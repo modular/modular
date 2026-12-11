@@ -59,7 +59,10 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from max.pipelines.speculative.config import SpeculativeMethod
+from max.pipelines.speculative.config import (
+    SpeculativeConfig,
+    SpeculativeMethod,
+)
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
@@ -70,8 +73,9 @@ from .vision_encoder import DeepseekV41VisionConfig
 _DEFAULT_DSPARK_STAGES = 3
 
 
-def _env_switch(name: str) -> bool:
-    return os.environ.get(name, "1").strip().lower() not in (
+def _env_switch(name: str, *, default: bool = True) -> bool:
+    unset = "1" if default else "0"
+    return os.environ.get(name, unset).strip().lower() not in (
         "0",
         "false",
         "off",
@@ -95,6 +99,33 @@ def mxfp8_splitk_enabled() -> bool:
     return _env_switch(MXFP8_SPLITK_ENV)
 
 
+FUSED_SHARED_FFN_ENV = "MAX_DSV41_FUSED_SHARED_FFN"
+
+
+def fused_shared_ffn_enabled() -> bool:
+    """Whether the data-parallel shared expert runs as one op.
+
+    On (``MAX_DSV41_FUSED_SHARED_FFN=1``): ``dsv41.shared_ffn.mxfp8``, whose
+    gate_up GEMM writes the quantized SwiGLU itself at decode M, two
+    launches in place of three, with the same bits. Off (default): the
+    gate_up GEMM, the SwiGLU quantize and the down GEMM as separate ops.
+    Read when the graph is built.
+    """
+    return os.environ.get(FUSED_SHARED_FFN_ENV, "0").strip().lower() in (
+        "1",
+        "true",
+        "on",
+    )
+
+
+SHARED_FFN_SIDE_STREAM_ENV = "MAX_DSV41_SHARED_FFN_SIDE_STREAM"
+
+
+def shared_ffn_side_stream_enabled() -> bool:
+    """Whether the trunk's shared expert runs on a side device stream."""
+    return _env_switch(SHARED_FFN_SIDE_STREAM_ENV, default=False)
+
+
 ENGRAM_HOST_GATHER_ENV = "MAX_ENGRAM_HOST_GATHER"
 
 
@@ -112,6 +143,41 @@ def engram_host_gather_enabled() -> bool:
     return accelerator_api() == "cuda" and _env_switch(ENGRAM_HOST_GATHER_ENV)
 
 
+ENGRAM_SIDE_STREAM_ENV = "MAX_DSV41_ENGRAM_SIDE_STREAM"
+ENGRAM_PROJECT_SIDE_STREAM_ENV = "MAX_DSV41_ENGRAM_PROJECT_SIDE_STREAM"
+
+
+def engram_side_stream_enabled() -> bool:
+    """Whether ModuleV3 overlaps the Engram lookup on a side stream.
+
+    Off by default (``MAX_DSV41_ENGRAM_SIDE_STREAM=1`` opts in). When on,
+    the trunk launches ``EngramLookup.full_on_side_stream`` before layer 0
+    so the lookup runs in parallel with the layers preceding the first
+    Engram layer, joins once before that layer, and reuses the joined
+    second layer's operand at the second Engram layer.
+    """
+    return os.environ.get(ENGRAM_SIDE_STREAM_ENV, "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def engram_project_side_stream_enabled() -> bool:
+    """Whether ModuleV3 also runs both Engram ``wkv`` GEMMs on the side stream.
+
+    Requires ``MAX_DSV41_ENGRAM_SIDE_STREAM=1``. When on, the side-stream
+    region produces both layers' projected ``[T, (hc_mult + 1) * hidden]``
+    bf16 KV tensors directly; ``engram.gate_masked`` consumes them late at
+    each Engram layer with no ``engram.join`` copy and no exposed main-stream
+    ``wkv`` GEMM.
+    """
+    return os.environ.get(
+        ENGRAM_PROJECT_SIDE_STREAM_ENV, ""
+    ).strip().lower() in ("1", "true", "yes", "on")
+
+
 MAX_IMAGES_PER_REQUEST = "max_images_per_request"
 """The one ``--vision-config-overrides`` key DeepSeek-V4.1 reads."""
 
@@ -120,7 +186,7 @@ def max_images_per_request(pipeline_config: PipelineConfig) -> int | None:
     """Returns the per-request image cap, ``None`` for no cap.
 
     Set with ``--vision-config-overrides '{"max_images_per_request": N}'``,
-    as vLLM's ``--limit-mm-per-prompt``. ``0`` serves text only: the vision
+    like a per-prompt multimodal limit. ``0`` serves text only: the vision
     encoder is neither loaded nor planned, and the router rejects any
     request with an image.
 
@@ -267,6 +333,19 @@ def forward_row_bound(pipeline_config: PipelineConfig, max_length: int) -> int:
     """Return the maximum forward rows, including DSpark drafts."""
     return forward_rows(pipeline_config.runtime, max_length) + draft_rows(
         pipeline_config
+    )
+
+
+def replicates_spec_head(speculative: SpeculativeConfig | None) -> bool:
+    """Returns whether every DP rank loads the whole LM head for its draft head.
+
+    A per-replica draft head reads the whole head on its own device, unless
+    the replica logits delivery scores its rows against a vocabulary shard.
+    """
+    return (
+        speculative is not None
+        and speculative.draft_head_parallelism == "replica"
+        and speculative.logits_delivery != "replica"
     )
 
 
@@ -878,10 +957,8 @@ class DeepseekV41Config(ArchConfigWithKVCache):
             data_parallel_degree=model_config.data_parallel_degree,
             max_batch_rows=forward_row_bound(pipeline_config, max_seq_len),
             artifact_export=pipeline_config.artifact_export,
-            replicate_spec_head=(
-                pipeline_config.speculative is not None
-                and pipeline_config.speculative.draft_head_parallelism
-                == "replica"
+            replicate_spec_head=replicates_spec_head(
+                pipeline_config.speculative
             ),
             routed_expert_format=RoutedExpertFormat.of(hf_config),
             has_vision=interface.has_vision_tower(hf_config),

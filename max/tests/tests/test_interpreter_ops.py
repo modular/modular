@@ -69,7 +69,7 @@ from max.graph import ops as graph_ops
 from max.graph.ops import CoordinateTransformMode, RoundMode
 from max.nn import Linear as ExperimentalLinear
 from max.tensor import realization_context as rc
-from max.tensor.executor import (
+from max.tensor._executor import (
     CompilingExecutor,
     InterpreterExecutor,
     UnsupportedGraphError,

@@ -14,8 +14,8 @@
 // Per-target metadata for targets serviced by a dynamically-loaded compiler
 // plugin: a registered dispatcher that resolves a triple to the `TargetTraits`
 // each loaded plugin hands back through its `M_KGEN_getTargetTraits` entry
-// point. The dlopen'd plugin cannot register with this process's registry at
-// static-init, so the dispatcher pulls the traits at resolve time instead.
+// point. A dlopen'd plugin cannot reach this process's registry from its own
+// static-init, so the host registers what the plugin hands back.
 //
 //===----------------------------------------------------------------------===//
 
@@ -104,9 +104,19 @@ public:
   bool isBaseTarget() const override { return false; }
 };
 
+/// The dispatcher above answers only `resolve()`, so a query that walks the
+/// registry would miss a plugin's target.
+struct RegisterPluginTargets {
+  RegisterPluginTargets() {
+    for (const TargetTraits *traits : loadedPlugins().traits)
+      TargetTraitsRegistry::get().addExternal(traits);
+  }
+};
+
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wglobal-constructors"
 RegisterTargetTraits<PluginTraits> registerPluginTraits;
+RegisterPluginTargets registerPluginTargets;
 #pragma GCC diagnostic pop
 
 } // namespace

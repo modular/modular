@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext
 from layout import TileTensor, row_major
 from std.random import rand
@@ -54,60 +53,52 @@ def run_selective_scan_gpu[
 
     # Allocate host memory
 
-    var output_cpu_h = unsafe_alloc[Scalar[dtype]](batch * dim * seqlen)
-    var output_gpu_h = unsafe_alloc[Scalar[dtype]](batch * dim * seqlen)
-    var x_cpu_h = unsafe_alloc[Scalar[dtype]](
-        batch * dim * n_chunks * 2 * dstate
+    var output_cpu_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var output_gpu_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var x_cpu_h = List(
+        length=batch * dim * n_chunks * 2 * dstate, fill=Scalar[dtype](0)
     )
-    var x_gpu_h = unsafe_alloc[Scalar[dtype]](
-        batch * dim * n_chunks * 2 * dstate
+    var out_z_cpu_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var u_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var delta_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var A_h = List(length=dim * dstate, fill=Scalar[dtype](0))
+    var B_h = List(
+        length=batch * n_groups * dstate * seqlen, fill=Scalar[dtype](0)
     )
-    var out_z_cpu_h = unsafe_alloc[Scalar[dtype]](batch * dim * seqlen)
-    var out_z_gpu_h = unsafe_alloc[Scalar[dtype]](batch * dim * seqlen)
-
-    # Initialize output buffers to zero
-    for i in range(batch * dim * seqlen):
-        output_cpu_h[i] = Scalar[dtype](0)
-        output_gpu_h[i] = Scalar[dtype](0)
-        out_z_cpu_h[i] = Scalar[dtype](0)
-        out_z_gpu_h[i] = Scalar[dtype](0)
-    for i in range(batch * dim * n_chunks * 2 * dstate):
-        x_cpu_h[i] = Scalar[dtype](0)
-        x_gpu_h[i] = Scalar[dtype](0)
-    var u_h = unsafe_alloc[Scalar[dtype]](batch * dim * seqlen)
-    var delta_h = unsafe_alloc[Scalar[dtype]](batch * dim * seqlen)
-    var A_h = unsafe_alloc[Scalar[dtype]](dim * dstate)
-    var B_h = unsafe_alloc[Scalar[dtype]](batch * n_groups * dstate * seqlen)
-    var C_h = unsafe_alloc[Scalar[dtype]](batch * n_groups * dstate * seqlen)
+    var C_h = List(
+        length=batch * n_groups * dstate * seqlen, fill=Scalar[dtype](0)
+    )
     var D_size = dim if has_D else 0
-    var D_h = unsafe_alloc[Scalar[dtype]](max(D_size, 1))
+    var D_h = List(length=max(D_size, 1), fill=Scalar[dtype](0))
     var z_size = batch * dim * seqlen if has_z else 0
-    var z_h = unsafe_alloc[Scalar[dtype]](max(z_size, 1))
+    var z_h = List(length=max(z_size, 1), fill=Scalar[dtype](0))
     var delta_bias_size = dim if has_delta_bias else 0
-    var delta_bias_h = unsafe_alloc[Scalar[dtype]](max(delta_bias_size, 1))
+    var delta_bias_h = List(
+        length=max(delta_bias_size, 1), fill=Scalar[dtype](0)
+    )
 
     # Initialize input data
-    rand[dtype](u_h, batch * dim * seqlen)
-    rand[dtype](delta_h, batch * dim * seqlen)
-    rand[dtype](A_h, dim * dstate)
-    rand[dtype](B_h, batch * n_groups * dstate * seqlen)
-    rand[dtype](C_h, batch * n_groups * dstate * seqlen)
+    rand(u_h)
+    rand(delta_h)
+    rand(A_h)
+    rand(B_h)
+    rand(C_h)
     if has_D:
-        rand[dtype](D_h, D_size)
+        rand(D_h)
     if has_z:
-        rand[dtype](z_h, z_size)
+        rand(z_h)
     if has_delta_bias:
-        rand[dtype](delta_bias_h, delta_bias_size)
+        rand(delta_bias_h)
 
     # Scale A to be negative for stability
     for i in range(dim * dstate):
-        var val = A_h.unsafe_load(i)
-        A_h.unsafe_store(i, Scalar[dtype](Float32(val) * -0.5))
+        var val = A_h[i]
+        A_h[i] = Scalar[dtype](Float32(val) * -0.5)
 
     # Scale delta to be positive
     for i in range(batch * dim * seqlen):
-        var val = delta_h.unsafe_load(i)
-        delta_h.unsafe_store(i, Scalar[dtype](abs(Float32(val)) * 0.5))
+        var val = delta_h[i]
+        delta_h[i] = Scalar[dtype](abs(Float32(val)) * 0.5)
 
     # Allocate device memory
     var output_gpu_d = ctx.enqueue_create_buffer[dtype](batch * dim * seqlen)
@@ -317,26 +308,20 @@ def run_selective_scan_gpu[
     var flattened_size = batch * dim * seqlen
     for i in range(flattened_size):
         assert_almost_equal(
-            output_cpu_h.unsafe_load(i),
-            output_gpu_h.unsafe_load(i),
+            output_cpu_h[i],
+            output_gpu_h[i],
             rtol=rtol,
         )
 
-    # Cleanup
-    output_cpu_h.unsafe_free()
-    output_gpu_h.unsafe_free()
-    x_cpu_h.unsafe_free()
-    x_gpu_h.unsafe_free()
-    out_z_cpu_h.unsafe_free()
-    out_z_gpu_h.unsafe_free()
-    u_h.unsafe_free()
-    delta_h.unsafe_free()
-    A_h.unsafe_free()
-    B_h.unsafe_free()
-    C_h.unsafe_free()
-    D_h.unsafe_free()
-    z_h.unsafe_free()
-    delta_bias_h.unsafe_free()
+    # Keep the host inputs alive until the async H2D copies complete.
+    _ = u_h^
+    _ = delta_h^
+    _ = A_h^
+    _ = B_h^
+    _ = C_h^
+    _ = D_h^
+    _ = z_h^
+    _ = delta_bias_h^
 
 
 def run_selective_scan_update_gpu[
@@ -361,49 +346,45 @@ def run_selective_scan_update_gpu[
 
     # Allocate host memory
 
-    var state_in_h = unsafe_alloc[Scalar[dtype]](batch * dim * dstate)
-    var state_out_gpu_h = unsafe_alloc[Scalar[dtype]](batch * dim * dstate)
-    var state_out_cpu_h = unsafe_alloc[Scalar[dtype]](batch * dim * dstate)
-    var output_gpu_h = unsafe_alloc[Scalar[dtype]](batch * dim)
-    var output_cpu_h = unsafe_alloc[Scalar[dtype]](batch * dim)
-    var x_h = unsafe_alloc[Scalar[dtype]](batch * dim)
-    var dt_h = unsafe_alloc[Scalar[dtype]](batch * dim)
-    var A_h = unsafe_alloc[Scalar[dtype]](dim * dstate)
-    var B_h = unsafe_alloc[Scalar[dtype]](batch * n_groups * dstate)
-    var C_h = unsafe_alloc[Scalar[dtype]](batch * n_groups * dstate)
+    var state_in_h = List(length=batch * dim * dstate, fill=Scalar[dtype](0))
+    var state_out_gpu_h = List(
+        length=batch * dim * dstate, fill=Scalar[dtype](0)
+    )
+    var state_out_cpu_h = List(
+        length=batch * dim * dstate, fill=Scalar[dtype](0)
+    )
+    var output_gpu_h = List(length=batch * dim, fill=Scalar[dtype](0))
+    var output_cpu_h = List(length=batch * dim, fill=Scalar[dtype](0))
+    var x_h = List(length=batch * dim, fill=Scalar[dtype](0))
+    var dt_h = List(length=batch * dim, fill=Scalar[dtype](0))
+    var A_h = List(length=dim * dstate, fill=Scalar[dtype](0))
+    var B_h = List(length=batch * n_groups * dstate, fill=Scalar[dtype](0))
+    var C_h = List(length=batch * n_groups * dstate, fill=Scalar[dtype](0))
     var D_size = dim if has_D else 0
-    var D_h = unsafe_alloc[Scalar[dtype]](max(D_size, 1))
+    var D_h = List(length=max(D_size, 1), fill=Scalar[dtype](0))
     var z_size = batch * dim if has_z else 0
-    var z_h = unsafe_alloc[Scalar[dtype]](max(z_size, 1))
+    var z_h = List(length=max(z_size, 1), fill=Scalar[dtype](0))
     var dt_bias_size = dim if has_delta_bias else 0
-    var dt_bias_h = unsafe_alloc[Scalar[dtype]](max(dt_bias_size, 1))
-
-    # Initialize output buffers to zero
-    for i in range(batch * dim * dstate):
-        state_out_gpu_h[i] = Scalar[dtype](0)
-        state_out_cpu_h[i] = Scalar[dtype](0)
-    for i in range(batch * dim):
-        output_gpu_h[i] = Scalar[dtype](0)
-        output_cpu_h[i] = Scalar[dtype](0)
+    var dt_bias_h = List(length=max(dt_bias_size, 1), fill=Scalar[dtype](0))
 
     # Initialize input data
-    rand[dtype](state_in_h, batch * dim * dstate)
-    rand[dtype](x_h, batch * dim)
-    rand[dtype](dt_h, batch * dim)
-    rand[dtype](A_h, dim * dstate)
-    rand[dtype](B_h, batch * n_groups * dstate)
-    rand[dtype](C_h, batch * n_groups * dstate)
+    rand(state_in_h)
+    rand(x_h)
+    rand(dt_h)
+    rand(A_h)
+    rand(B_h)
+    rand(C_h)
     if has_D:
-        rand[dtype](D_h, D_size)
+        rand(D_h)
     if has_z:
-        rand[dtype](z_h, z_size)
+        rand(z_h)
     if has_delta_bias:
-        rand[dtype](dt_bias_h, dt_bias_size)
+        rand(dt_bias_h)
 
     # Scale A to be negative for stability
     for i in range(dim * dstate):
-        var val = A_h.unsafe_load(i)
-        A_h.unsafe_store(i, Scalar[dtype](Float32(val) * -0.5))
+        var val = A_h[i]
+        A_h[i] = Scalar[dtype](Float32(val) * -0.5)
 
     # Copy state_in for CPU and GPU
     for i in range(batch * dim * dstate):
@@ -615,21 +596,6 @@ def run_selective_scan_update_gpu[
             output_cpu_h[i],
             rtol=rtol,
         )
-
-    # Cleanup
-    state_in_h.unsafe_free()
-    state_out_gpu_h.unsafe_free()
-    state_out_cpu_h.unsafe_free()
-    output_gpu_h.unsafe_free()
-    output_cpu_h.unsafe_free()
-    x_h.unsafe_free()
-    dt_h.unsafe_free()
-    A_h.unsafe_free()
-    B_h.unsafe_free()
-    C_h.unsafe_free()
-    D_h.unsafe_free()
-    z_h.unsafe_free()
-    dt_bias_h.unsafe_free()
 
 
 # =============================================================================

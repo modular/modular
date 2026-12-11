@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 from unittest.mock import NonCallableMock, patch
 
 import block_pair_fixtures
@@ -80,7 +81,8 @@ from max.pipelines.speculative.spec_input_types import (
     SpecDecodeGraphInputs,
     spec_decode_input_tree,
 )
-from max.tensor import default_device, default_dtype
+from max.tensor import Tensor, default_device, default_dtype
+from max.tensor.compilation import CompiledCallable
 from safetensors.torch import save_file
 from test_common.simple_kv_cache import paged_kv_cache_inputs
 
@@ -197,11 +199,85 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
         module = pair.build_module(checkpoint=checkpoint)
     call = module.driver_call()
     weights = _seeded_weights(module, seed=7)
-    run = module.compile(
-        *call.arguments,
-        weights=weights,
-        name=pair.graph_name(),
+    # Every compile must land before the first device allocation, or
+    # the MEF record stops before it and the GPU pays at test time.
+    staged, registry = module.stage(
+        *call.arguments, weights=weights, name=pair.graph_name()
+    )
+    artifact = session.compile_reusing_mefs(staged.graph)
+    run: CompiledCallable[..., Any] = CompiledCallable(
+        staged.signature,
+        artifact,
+        session.init(artifact, weights_registry=dict(registry)),
+        registry,
+    )
+
+    # The plain side: the same target weights over the same attention pool,
+    # one token a step, argmax-committed.
+    pc_plain = NonCallableMock(
+        spec=PipelineConfig,
+        models=pair.config.models,
+        model=pair.config.model,
+        draft_model=pair.config.draft_model,
+        speculative=None,
+        runtime=pair.config.runtime,
+        needs_bitmask_constraints=True,
+        artifact_export=False,
+    )
+    plain_config = Qwen3_5Config.initialize(pc_plain, max_seq_len=MAX_LENGTH)
+    plain_config.finalize(
+        pair.config.model.huggingface_config,
+        {},
+        ModelOutputConfig(ReturnLogits.LAST_TOKEN, ReturnHiddenStates.NONE, ()),
+    )
+    plain_kv = plain_config.kv_params
+    assert isinstance(plain_kv, MultiKVCacheParams)
+    with (
+        F.lazy(),
+        default_dtype(DType.bfloat16),
+        default_device(device_mesh([device], 1)),
+    ):
+        plain_decoder = Qwen3_5Decoder(plain_config)
+    plain_graph = _DecoderGraph(
+        plain_decoder, return_hidden_states=ReturnHiddenStates.NONE
+    )
+    plain_types = decoder_input_types(plain_kv, ref)
+    plain_weights = {
+        name.removeprefix("target."): weight
+        for name, weight in weights.items()
+        if name.startswith("target.")
+    }
+    run_plain = plain_graph.compile(
+        plain_types,
+        weights=plain_weights,
+        name="plain_greedy_target",
         session=session,
+        signal_buffer_index=_signal_buffer_index(
+            plain_types, Qwen3_5Decoder.input_layout
+        ),
+    )
+
+    # Negating the bridge's write weights flips every layer's write
+    # delta; the same artifact serves both weight sets.
+    writes = weights["draft.selected_prefix_bridge.feature_write_weights"]
+    assert isinstance(writes.data, Buffer)
+    other_registry = dict(registry)
+    other_registry["draft.selected_prefix_bridge.feature_write_weights"] = (
+        Tensor.from_dlpack(
+            float32_array_to_buffer(
+                -bfloat16_as_uint16_to_float32(
+                    writes.data.view(DType.uint16).to_numpy()
+                ),
+                dtype=writes.dtype,
+                device=CPU(),
+            )
+        )
+    )
+    run_other: CompiledCallable[..., Any] = CompiledCallable(
+        staged.signature,
+        artifact,
+        session.init(artifact, weights_registry=other_registry),
+        other_registry,
     )
     spec = call.driver.input_spec
     kv = call.kv_params
@@ -290,52 +366,8 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
         )
         return spec_decode_input_tree(spec, inputs)
 
-    # The plain side: the same target weights over the same attention pool,
-    # one token a step, argmax-committed.
-    pc_plain = NonCallableMock(
-        spec=PipelineConfig,
-        models=pair.config.models,
-        model=pair.config.model,
-        draft_model=pair.config.draft_model,
-        speculative=None,
-        runtime=pair.config.runtime,
-        needs_bitmask_constraints=True,
-        artifact_export=False,
-    )
-    plain_config = Qwen3_5Config.initialize(pc_plain, max_seq_len=MAX_LENGTH)
-    plain_config.finalize(
-        pair.config.model.huggingface_config,
-        {},
-        ModelOutputConfig(ReturnLogits.LAST_TOKEN, ReturnHiddenStates.NONE, ()),
-    )
-    plain_kv = plain_config.kv_params
-    assert isinstance(plain_kv, MultiKVCacheParams)
     plain_state = _state_inputs(
         plain_kv.child("state", RecurrentStateParams), device, 1
-    )
-    with (
-        F.lazy(),
-        default_dtype(DType.bfloat16),
-        default_device(device_mesh([device], 1)),
-    ):
-        plain_decoder = Qwen3_5Decoder(plain_config)
-    plain_graph = _DecoderGraph(
-        plain_decoder, return_hidden_states=ReturnHiddenStates.NONE
-    )
-    plain_types = decoder_input_types(plain_kv, ref)
-    plain_weights = {
-        name.removeprefix("target."): weight
-        for name, weight in weights.items()
-        if name.startswith("target.")
-    }
-    run_plain = plain_graph.compile(
-        plain_types,
-        weights=plain_weights,
-        name="plain_greedy_target",
-        session=session,
-        signal_buffer_index=_signal_buffer_index(
-            plain_types, Qwen3_5Decoder.input_layout
-        ),
     )
 
     def plain_tree(
@@ -479,29 +511,6 @@ def test_spec_decode_commits_the_plain_greedy_tokens(
     )
     assert int(_row(accepted_buf)[0]) == 0
 
-    # The emitted drafts carry the drafter's own weights: negating the
-    # bridge's write weights flips every layer's write delta by construction.
-    writes = weights["draft.selected_prefix_bridge.feature_write_weights"]
-    assert isinstance(writes.data, Buffer)
-    other = dict(weights)
-    other["draft.selected_prefix_bridge.feature_write_weights"] = WeightData(
-        name=writes.name,
-        dtype=writes.dtype,
-        shape=writes.shape,
-        data=float32_array_to_buffer(
-            -bfloat16_as_uint16_to_float32(
-                writes.data.view(DType.uint16).to_numpy()
-            ),
-            dtype=writes.dtype,
-            device=CPU(),
-        ),
-    )
-    run_other = module.compile(
-        *call.arguments,
-        weights=other,
-        name=pair.graph_name(),
-        session=session,
-    )
     fresh_state = _state_inputs(state_params, device, 1)
     _, _, other_buf = run_other.execute_raw(
         *tree.leaves(

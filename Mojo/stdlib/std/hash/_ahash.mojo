@@ -19,8 +19,8 @@ from .hasher import Hasher
 
 comptime U256 = SIMD[.uint64, 4]
 comptime U128 = SIMD[.uint64, 2]
-comptime MULTIPLE = 6364136223846793005
-comptime ROT = 23
+comptime multiple = 6364136223846793005
+comptime rotation = 23
 
 
 @inline(.always)
@@ -133,7 +133,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
         Args:
             new_data: Value used for update.
         """
-        self.buffer = _folded_multiply(new_data ^ self.buffer, MULTIPLE)
+        self.buffer = _folded_multiply(new_data ^ self.buffer, multiple)
 
     @inline(.always)
     def _large_update(mut self, new_data: U128):
@@ -144,7 +144,9 @@ struct AHasher[key: U256](Defaultable, Hasher):
         """
         var xored = new_data ^ self.extra_keys
         var combined = _folded_multiply(xored[0], xored[1])
-        self.buffer = rotate_bits_left[ROT]((self.buffer + self.pad) ^ combined)
+        self.buffer = rotate_bits_left[rotation](
+            (self.buffer + self.pad) ^ combined
+        )
 
     def update(mut self, data: ImmSpan[Byte, _]):
         """Consume provided data to update the internal buffer.
@@ -154,7 +156,7 @@ struct AHasher[key: U256](Defaultable, Hasher):
         """
         var length = len(data)
         var ptr = data.unsafe_ptr()
-        self.buffer = (self.buffer + UInt64(length)) * MULTIPLE
+        self.buffer = (self.buffer + UInt64(length)) * multiple
         if length > 8:
             if length > 16:
                 var tail = (

@@ -49,7 +49,6 @@ from max.gpu.host import DeviceContext
 from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import Idx, TileTensor, row_major
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.utils.numerics import isinf, isnan
 from nn.attention.mha_mask import CausalMask
 from nn.attention.gpu.mla import SM100MLA, flare_mla_prefill
@@ -101,24 +100,25 @@ def run_finite_check[
     var v_size = k_size
     var o_size = batch_size * seq_len * num_heads * kv_depth
 
-    var q_ptr = unsafe_alloc[Scalar[qkv_type]](q_size)
-    var k_ptr = unsafe_alloc[Scalar[qkv_type]](k_size)
-    var v_ptr = unsafe_alloc[Scalar[qkv_type]](v_size)
-    var output_ptr = unsafe_alloc[Scalar[output_type]](o_size)
+    var q_ptr = List(length=q_size, fill=Scalar[qkv_type](0))
+    var k_ptr = List(length=k_size, fill=Scalar[qkv_type](0))
+    var v_ptr = List(length=v_size, fill=Scalar[qkv_type](0))
+    var output_ptr = List(length=o_size, fill=Scalar[output_type](0))
 
-    randn[qkv_type](q_ptr, q_size)
-    randn[qkv_type](k_ptr, k_size)
-    randn[qkv_type](v_ptr, v_size)
+    randn(q_ptr)
+    randn(k_ptr)
+    randn(v_ptr)
 
     # Row-offset tables. input_row_offsets indexes the query rows (seq_len);
     # cache_row_offsets indexes the ragged K/V rows (num_keys total).
-    var input_row_offsets_host = unsafe_alloc[UInt32](batch_size + 1)
-    var cache_row_offsets_host = unsafe_alloc[UInt32](batch_size + 1)
-    for i in range(batch_size):
-        input_row_offsets_host[i] = UInt32(i * seq_len)
-        cache_row_offsets_host[i] = UInt32(i * num_keys)
-    input_row_offsets_host[batch_size] = UInt32(batch_size * seq_len)
-    cache_row_offsets_host[batch_size] = UInt32(batch_size * num_keys)
+    var input_row_offsets_host = List[UInt32](
+        length=batch_size + 1,
+        fill_with=lambda i: UInt32(i * seq_len),
+    )
+    var cache_row_offsets_host = List[UInt32](
+        length=batch_size + 1,
+        fill_with=lambda i: UInt32(i * num_keys),
+    )
 
     var num_pages_per_batch = ceildiv(num_keys, page_size)
     var total_pages = batch_size * num_pages_per_batch
@@ -127,20 +127,20 @@ def run_finite_check[
     var block_elems = paged_block_elems(total_pages, page_size, CACHE_DEPTH)
     var scales_elems = paged_scale_block_elems(total_pages, page_size)
 
-    var blocks_host = unsafe_alloc[Scalar[k_rope_type]](block_elems)
-    var scales_host = unsafe_alloc[Float32](scales_elems)
-    var cache_lengths_host = unsafe_alloc[UInt32](batch_size)
-    var lookup_table_host = unsafe_alloc[UInt32](lut_size)
+    var blocks_host = List(length=block_elems, fill=Scalar[k_rope_type](0))
+    var scales_host = List(length=scales_elems, fill=Float32(0))
+    # cache_length(b) = the pre-existing prefix length (kernel start_pos).
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(cache_length))
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
 
     fill_paged_blocks_uniform[k_rope_type](
-        blocks_host, batch_size, num_keys, page_size
+        blocks_host.unsafe_ptr(), batch_size, num_keys, page_size
     )
-    fill_paged_block_scales(scales_host, batch_size, num_keys, page_size)
-    # cache_length(b) = the pre-existing prefix length (kernel start_pos).
-    for i in range(batch_size):
-        cache_lengths_host[i] = UInt32(cache_length)
+    fill_paged_block_scales(
+        scales_host.unsafe_ptr(), batch_size, num_keys, page_size
+    )
     fill_uniform_lookup_table(
-        lookup_table_host,
+        lookup_table_host.unsafe_ptr(),
         batch_size,
         num_keys,
         page_size,
@@ -273,20 +273,20 @@ def run_finite_check[
     # Finite-check every kernel-written output element.
     var num_nonfinite = 0
     for i in range(o_size):
-        var val = output_ptr.unsafe_load(i).cast[.float32]()
+        var val = output_ptr[i].cast[.float32]()
         if isnan(val) or isinf(val):
             num_nonfinite += 1
 
-    q_ptr.unsafe_free()
-    k_ptr.unsafe_free()
-    v_ptr.unsafe_free()
-    output_ptr.unsafe_free()
-    blocks_host.unsafe_free()
-    scales_host.unsafe_free()
-    cache_lengths_host.unsafe_free()
-    lookup_table_host.unsafe_free()
-    input_row_offsets_host.unsafe_free()
-    cache_row_offsets_host.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = q_ptr^
+    _ = k_ptr^
+    _ = v_ptr^
+    _ = blocks_host^
+    _ = scales_host^
+    _ = cache_lengths_host^
+    _ = lookup_table_host^
+    _ = input_row_offsets_host^
+    _ = cache_row_offsets_host^
 
     _ = q_device_buf
     _ = k_device_buf

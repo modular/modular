@@ -17,6 +17,7 @@ from __future__ import annotations
 from collections import OrderedDict
 
 import pytest
+from max import tree
 from max.dtype import DType
 from max.graph import (
     BufferType,
@@ -30,6 +31,7 @@ from max.graph import (
 from max.nn.kv_cache import MHAKVCacheParams
 from max.pipelines.speculative.ragged_token_merger import RaggedTokenMerger
 from max.pipelines.speculative.spec_input_types import (
+    SpecDecodeGraphSignature,
     SpecDecodeInputTypeSpec,
     build_spec_decode_input_types,
     declared_spec_decode_inputs,
@@ -38,6 +40,7 @@ from max.pipelines.speculative.spec_input_types import (
 )
 from max.pipelines.speculative.unified_graph_ops import (
     broadcast_per_device,
+    gather_accepted_hidden_states,
     merge_tokens_and_host_offsets,
     shift_corrected_tokens,
 )
@@ -117,6 +120,51 @@ def test_distributed_fused_spec_signature_declares_hisparse_once() -> None:
         )
         assert len(named.hisparse) == 17
         graph.output()
+
+
+class _HiSparseSignature(SpecDecodeGraphSignature):
+    def __init__(
+        self,
+        spec: SpecDecodeInputTypeSpec,
+        sparse: tuple[TensorType, ...],
+    ) -> None:
+        self._spec = spec
+        self._sparse = sparse
+
+    @property
+    def input_spec(self) -> SpecDecodeInputTypeSpec:
+        return self._spec
+
+    def ep_input_types(self) -> tuple[BufferType | TensorType, ...]:
+        return EP
+
+    def hisparse_input_types(self) -> tuple[TensorType, ...]:
+        return self._sparse
+
+
+def test_fused_spec_signature_names_its_hisparse_inputs() -> None:
+    # An artifact's engine binds a fused spec graph's inputs by group, so a
+    # HiSparse export must name its tables and host mirror.
+    devices = [DeviceRef.GPU(i) for i in range(2)]
+    kv = MHAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=64,
+        num_layers=2,
+        devices=devices,
+        n_kv_heads=8,
+    )
+    sparse = (
+        *(TensorType(DType.int32, ["batch", 12], device=d) for d in devices),
+        *(TensorType(DType.uint32, ["batch", 113], device=d) for d in devices),
+        TensorType(DType.uint8, ["hisparse_mirror_bytes"], device=CPU),
+    )
+    signature = _HiSparseSignature(
+        SpecDecodeInputTypeSpec(devices=devices, distributed=True), sparse
+    )
+    named = signature.input_tree(kv, ep=EP)
+    assert named is not None
+    assert tuple(tree.leaves(named["hisparse"])) == sparse
+    assert tuple(tree.leaves(named)) == signature.input_types(kv)
 
 
 @pytest.mark.parametrize("group", ["tokens", "kv", "spec", "return_n_logits"])
@@ -240,3 +288,32 @@ def test_only_a_symbolic_merge_names_its_length(
         assert merged.shape[0] == want
         assert shifted.shape[0] == want
         graph.output()
+
+
+def test_the_accepted_gather_takes_live_ends_with_host_counts() -> None:
+    gpu, cpu = DeviceRef.GPU(0), DeviceRef.CPU()
+    types = [
+        TensorType(DType.float32, [2, 4], device=gpu),
+        TensorType(DType.uint32, [3], device=gpu),
+        TensorType(DType.uint32, [3], device=gpu),
+        TensorType(DType.int32, [2], device=cpu),
+    ]
+    with Graph("accepted_gather_host_counts", input_types=types) as graph:
+        hidden, offsets, live_ends, counts = (v.tensor for v in graph.inputs)
+        gathered = gather_accepted_hidden_states(
+            [hidden],
+            merged_offsets=offsets,
+            merged_offsets_per_dev=[offsets],
+            num_accepted=counts,
+            num_draft_tokens=StaticDim(3),
+            batch_size=StaticDim(2),
+            data_parallel_degree=1,
+            data_parallel_splits=None,
+            signal_buffers=[],
+            device=gpu,
+            split_prefix="t",
+            merged_live_ends=live_ends,
+        )
+        assert gathered[0].device == gpu
+        assert [int(d) for d in gathered[0].shape] == [2, 4]
+        graph.output(gathered[0])

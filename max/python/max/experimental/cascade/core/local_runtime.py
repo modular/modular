@@ -18,11 +18,21 @@ import asyncio
 import inspect
 import itertools
 import logging
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any, cast
 
-from max.experimental.cascade.core.interfaces import Runtime, Worker
+from max.experimental.cascade.core.interfaces import (
+    InvalidRequestError,
+    Runtime,
+    Worker,
+)
 from max.experimental.cascade.core.type_hints import arg_types
 from max.support._taskgroups import CancelGroup
 from typing_extensions import TypeForm
@@ -164,6 +174,9 @@ class LocalRuntime(Runtime):
                 except asyncio.CancelledError:
                     future.cancel()
                     raise
+                except InvalidRequestError as exc:
+                    # The caller's mistake, which serving reports as a 400.
+                    future.set_exception(exc)
                 except Exception as exc:
                     self.logger.exception(
                         "Cascade worker method %s.%s failed",
@@ -210,8 +223,14 @@ class LocalRuntime(Runtime):
         if result_id not in self._stream_results:
             raise KeyError(f"Unknown result id: {result_id!r}")
         source = self._stream_results[result_id]
-        async for chunk in source:
-            yield chunk
+        try:
+            async for chunk in source:
+                yield chunk
+        finally:
+            # The one consumer stopped, so the worker method stops now rather
+            # than when the call's scope ends.
+            if isinstance(source, AsyncGenerator):
+                await source.aclose()
 
     async def get_metrics(self) -> str:
         """Return Prometheus exposition text for this runtime."""

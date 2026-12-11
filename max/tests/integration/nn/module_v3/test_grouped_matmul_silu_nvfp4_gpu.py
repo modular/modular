@@ -22,9 +22,11 @@ route each output takes is pinned on CPU by ``test_quant_ops.py``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
-from max import driver
-from max.driver import CPU, Accelerator, LaunchTraceEntry
+from max import driver, engine
+from max.driver import CPU, Accelerator, Buffer, LaunchTraceEntry
 from max.dtype import DType
 from max.graph import DeviceRef, TensorValue, ops
 from max.nn.common_layers import quant_ops
@@ -38,8 +40,7 @@ from max.nn.quant_config import (
     WeightScaleSpec,
 )
 from max.tensor import Tensor
-from max.tensor.executor import CompilingExecutor, set_default_executor
-from max.tensor.realization_context import lazy
+from max.tensor import realization_context as rc
 
 _NVFP4_BLOCK = (1, 16)
 _HIDDEN = 256
@@ -127,15 +128,17 @@ def _indices() -> tuple[Tensor, Tensor, Tensor]:
 
 def _down_projections(
     gate_up_out: np.ndarray, codes: np.ndarray, input_scale: float
-) -> tuple[Tensor, Tensor]:
+) -> Callable[[], tuple[Tensor, Tensor]]:
     """Stages both routes' down projections of ``gate_up_out`` as one graph.
 
-    The graph compiles once and touches the device only after that compile,
-    which is what lets precompile_mefs record it on a CPU build action. Only
-    the returned outputs outlive the lazy scope, so the intermediates stay
-    inside the graph rather than becoming outputs of it.
+    The graph is compiled through ``InferenceSession.load`` before anything
+    reads the device, so the compile happens in this process where
+    precompile_mefs records it; a composite-executor eager call compiles in a
+    forkserver the recording store never sees. Returns a runner that executes
+    the compiled graph, so the caller can bracket its launches in a trace.
     """
-    with set_default_executor(CompilingExecutor()), lazy():
+    ctx = rc.LazyRealizationContext()
+    with ctx, rc.realization_context(ctx):
         config = _nvfp4_quant_config()
         starts, ids, offsets = _indices()
         down = _down_weight(codes, input_scale)
@@ -162,7 +165,27 @@ def _down_projections(
             .to(CPU())
             for activation in (fused, plain)
         )
-        return from_fused, from_bf16
+        # Only the returned tensors stay live, matching a lazy block that
+        # finalizes after its locals die: intermediates stay inside the graph.
+        del x, plain, fused
+        outputs, graph = ctx.finalize_graph()
+
+    model = engine.InferenceSession(devices=[Accelerator()]).load(graph)
+    inputs = [
+        ctx.sources[inp._mlir_value].driver_tensor for inp in graph.inputs
+    ]
+    index = {id(tensor): i for i, tensor in enumerate(outputs)}
+
+    def _run() -> tuple[Tensor, Tensor]:
+        """Runs the compiled graph, so callers can bracket the launches."""
+        results = model.execute(*inputs)
+        fused_buffer = results[index[id(from_fused)]]
+        plain_buffer = results[index[id(from_bf16)]]
+        assert isinstance(fused_buffer, Buffer)
+        assert isinstance(plain_buffer, Buffer)
+        return Tensor(storage=fused_buffer), Tensor(storage=plain_buffer)
+
+    return _run
 
 
 def test_fused_and_bf16_swiglu_agree_through_the_down_matmul() -> None:
@@ -193,10 +216,11 @@ def test_fused_and_bf16_swiglu_agree_through_the_down_matmul() -> None:
         _NVFP4_MAX * _E4M3_MAX
     )
 
-    fused_out, plain_out = _down_projections(gate_up_out, codes, input_scale)
-    # Reading one output runs the whole graph, inside the trace.
+    run = _down_projections(gate_up_out, codes, input_scale)
+    # Executing the compiled graph runs every launch, inside the trace.
     with driver.launch_trace() as entries:
-        from_fused: np.ndarray = np.from_dlpack(fused_out)
+        fused_out, plain_out = run()
+    from_fused: np.ndarray = np.from_dlpack(fused_out)
     from_bf16: np.ndarray = np.from_dlpack(plain_out)
     kernels = [
         e.name

@@ -145,7 +145,7 @@ def _verify_results[
         in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
     var in_shards = Array[ShardType, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
+        fill_with=lambda i: ShardType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_shards[i].offset_ptr(0)
             ),
@@ -364,10 +364,8 @@ def bench_allgather_rmsnorm[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Gamma (shared; each rank reads GPU 0 via P2P as the standalone norm does).
@@ -397,7 +395,7 @@ def bench_allgather_rmsnorm[
         in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
     var in_shards = Array[ShardType, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
+        fill_with=lambda i: ShardType(
             rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_shards[i].unsafe_ptr()
             ),
@@ -405,17 +403,13 @@ def bench_allgather_rmsnorm[
         )
     )
     var normed_views = Array[FullType, ngpus](
-        fill_with=lambda (i: Int) {
-            mut normed, imm num_rows
-        } -> FullType: FullType(
+        fill_with=lambda i {mut normed, imm num_rows}: FullType(
             normed[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(num_rows, num_cols)),
         )
     )
     var sum_views = Array[FullType, ngpus](
-        fill_with=lambda (i: Int) {
-            mut sum_full, imm num_rows
-        } -> FullType: FullType(
+        fill_with=lambda i {mut sum_full, imm num_rows}: FullType(
             sum_full[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(num_rows, num_cols)),
         )
@@ -427,23 +421,23 @@ def bench_allgather_rmsnorm[
         row_major(Coord(num_cols)),
     )
     var rank_counts = Array[Int, ngpus](
-        fill_with=lambda (i: Int) -> Int: config.rank_units(i)
+        fill_with=lambda i: config.rank_units(i)
     )
 
     # Per-GPU ptrs captured once for the timed closures.
     comptime PtrType = MutPointer[Scalar[in_dtype], MutAnyOrigin]
     var cold_ptrs = Array[PtrType, ngpus](
-        fill_with=lambda (i: Int) {mut cold_full} -> PtrType: cold_full[i]
+        fill_with=lambda i {mut cold_full}: cold_full[i]
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )
     var ag_ptrs = Array[PtrType, ngpus](
-        fill_with=lambda (i: Int) {mut ag_full} -> PtrType: ag_full[i]
+        fill_with=lambda i {mut ag_full}: ag_full[i]
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )
     var normed_ptrs = Array[PtrType, ngpus](
-        fill_with=lambda (i: Int) {mut normed} -> PtrType: normed[i]
+        fill_with=lambda i {mut normed}: normed[i]
         .unsafe_ptr()
         .as_unsafe_any_origin()
     )

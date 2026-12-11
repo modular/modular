@@ -10,19 +10,28 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Supported architecture entry for the dSpark speculative draft."""
+"""Supported architecture entries for the dSpark speculative draft."""
 
 from collections.abc import Sequence
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
-from max.pipelines.lib import SupportedArchitecture, TextTokenizer, WeightRule
+from max.pipelines.lib import (
+    GraphRole,
+    SupportedArchitecture,
+    TextTokenizer,
+    WeightRule,
+)
 from max.pipelines.modeling.types import PipelineTask
 
-from ..speculators_common.draft_config import (
+from .draft import DSparkDrafter
+from .model import DSparkDraftArchConfig
+from .model_config import (
+    DSparkSpeculatorsDraftArchConfig,
     speculators_dspark_width,
 )
-from .model import DSparkDraftArchConfig
+from .registration import dspark_draft_registration
+from .weight_rules import speculators_dspark_weight_rules
 
 
 def dspark_draft_weight_rules(
@@ -63,5 +72,26 @@ dspark_speculators_draft_arch = SupportedArchitecture(
     config=DSparkDraftArchConfig,
     checkpoint_draft_width=speculators_dspark_width,
     weight_rules=dspark_draft_weight_rules,
+    use_weight_rules=True,
+)
+
+# The same checkpoint's draft on ModuleV3, which a ModuleV3 target pairs with.
+dspark_speculators_draft_modulev3_arch = SupportedArchitecture(
+    name="DSparkDraftModel_ModuleV3",
+    example_repo_ids=[
+        "RedHatAI/gemma-4-31B-it-speculator.dspark",
+    ],
+    default_encoding="bfloat16",
+    supported_encodings={"bfloat16"},
+    modules={GraphRole.DRAFT: DSparkDrafter},
+    draft=dspark_draft_registration,
+    context_type=TextContext,
+    tokenizer=TextTokenizer,
+    default_weights_format=WeightsFormat.safetensors,
+    multi_gpu_supported=False,
+    task=PipelineTask.TEXT_GENERATION,
+    config=DSparkSpeculatorsDraftArchConfig,
+    checkpoint_draft_width=speculators_dspark_width,
+    weight_rules=speculators_dspark_weight_rules,
     use_weight_rules=True,
 )

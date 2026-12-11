@@ -258,3 +258,39 @@ def test_variadic_args():
         "    var h = lambda (x: Int, *args: Int, var **kwargs: Int) {} -> Int: x\n"
     )
     assert_mojo_format(source, source)
+
+
+def test_unparenthesized_args():
+    """An untyped arg list without parentheses (Python overlap) is unchanged."""
+    source = "def main():\n    var f = lambda x, y: x + y\n"
+    assert_mojo_format(source, source)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "i {ref}",
+        "x -> Int",
+        "acc, x {scale}",
+        "i {ref ar, imm n} -> Int",
+        "x, y, -> Int",
+    ],
+)
+def test_unparenthesized_args_with_captures_and_return(header):
+    """An unparenthesized arg list can take a capture list and return type."""
+    source = f"def main():\n    var f = lambda {header}: x\n"
+    assert_mojo_format(source, source)
+
+
+def test_unparenthesized_args_reformats_tight_spacing():
+    """Tight spacing around a capture list and arrow after bare args is
+    normalized."""
+    source = "def main():\n    var f = lambda x{lo}->Bool:x>lo\n"
+    expected = "def main():\n    var f = lambda x {lo} -> Bool: x > lo\n"
+    assert_mojo_format(source, expected)
+
+
+def test_unparenthesized_args_in_comprehension_if():
+    """Bare args with a capture list also parse in the `old_lambdef` position."""
+    source = "def main():\n    var l = [x for x in y if lambda i {lo}: i]\n"
+    assert_mojo_format(source, source)

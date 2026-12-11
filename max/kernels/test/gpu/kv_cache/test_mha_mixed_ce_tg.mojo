@@ -91,10 +91,10 @@ def execute_ragged_flash_attention[
     var mixed_ce_q_ragged_host = mixed_ce_q_ragged.host_tensor()
 
     var true_ce_row_offsets_host_ptr = (
-        true_ce_cache_lengths_table.input_row_offsets.host_ptr
+        true_ce_cache_lengths_table.input_row_offsets.host.unsafe_ptr()
     )
     var mixed_ce_row_offsets_host_ptr = (
-        mixed_ce_cache_lengths_table.input_row_offsets.host_ptr
+        mixed_ce_cache_lengths_table.input_row_offsets.host.unsafe_ptr()
     )
 
     var head_stride = num_q_heads * kv_params.head_size

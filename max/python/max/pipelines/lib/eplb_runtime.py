@@ -12,206 +12,95 @@
 # ===----------------------------------------------------------------------=== #
 """The EPLB state a pipeline model owns, behind one object.
 
-A model adds EPLB with four calls, in load order::
+A model builds it once and sizes the EP config before EP init::
 
-    eplb = EplbRuntime(pipeline_config.runtime, metadata, devices)
-    eplb.install_placement(ep_config, n_groups=...)  # before EP init
-    state_dict = eplb.remap_weights(nn_model, state_dict)
-    eplb.bind(ep_comm_initializer)  # after EP init
+    eplb = EplbRuntime(pipeline_config.runtime, metadata)
+    eplb.install_counting(ep_config)
 
-and reads ``eplb.accumulator`` for routing profiling.
+An EPLB MEF export reads ``eplb.metadata`` for the engine's sidecar.
 """
 
 from __future__ import annotations
 
-import json
-import logging
-import os
-from collections.abc import Mapping, Sequence
-from typing import TypeVar
+from dataclasses import dataclass
 
-from max.driver import Buffer, Device, is_virtual_device_mode
-from max.graph.weights import WeightData
 from max.nn.ep_config import EPConfig
-from max.nn.legacy.layer import Module
-from max.nn.legacy.moe import apply_eplb_placement, router_fold_supported
 
-from .ep_initializer import EPInitializerLike
-from .eplb_stats import (
-    EplbPlacement,
-    EplbStatsAccumulator,
-    EplbStatsMetadata,
-    EplbStatsSnapshot,
-    eplb_planner_for,
-)
 from .pipeline_runtime_config import PipelineRuntimeConfig
 
-logger = logging.getLogger("max.pipelines")
+__all__ = ["EplbStatsMetadata"]
 
-_T = TypeVar("_T")
 
-EPLB_STATS_ENV = "MAX_SERVE_EPLB_STATS"
-"""Path to a routing snapshot; set by ``--eplb-stats``."""
+@dataclass(frozen=True)
+class EplbStatsMetadata:
+    """The shape of a model's expert-load statistics: one row per layer."""
+
+    num_layers: int
+    """Total transformer layers. Equals the expert-load tally's row count."""
+
+    num_moe_layers: int
+    """Count of true MoE (routing) layers. Dense layers are all-zero rows."""
+
+    moe_layer_indices: tuple[int, ...]
+    """Row indices that correspond to MoE layers (row i == layer i)."""
+
+    num_logical_experts: int
+    """Number of logical experts per layer."""
+
+    num_experts_per_token: int
+    """Top-k experts selected per token."""
+
+    def __post_init__(self) -> None:
+        assert self.num_layers > 0, (
+            f"num_layers must be > 0, got {self.num_layers!r}"
+        )
+        assert 0 < self.num_moe_layers <= self.num_layers, (
+            f"num_moe_layers must be in (0, {self.num_layers}], got "
+            f"{self.num_moe_layers!r}"
+        )
+        assert len(self.moe_layer_indices) == self.num_moe_layers, (
+            f"moe_layer_indices length {len(self.moe_layer_indices)} != "
+            f"num_moe_layers {self.num_moe_layers}"
+        )
+        assert all(0 <= i < self.num_layers for i in self.moe_layer_indices), (
+            f"moe_layer_indices out of range [0, {self.num_layers}): "
+            f"{self.moe_layer_indices!r}"
+        )
+        assert self.num_logical_experts > 0, (
+            f"num_logical_experts must be > 0, got {self.num_logical_experts!r}"
+        )
+        assert self.num_experts_per_token > 0, (
+            f"num_experts_per_token must be > 0, got "
+            f"{self.num_experts_per_token!r}"
+        )
+        assert self.num_experts_per_token <= self.num_logical_experts, (
+            "num_experts_per_token must be <= num_logical_experts, got "
+            f"{self.num_experts_per_token!r} and {self.num_logical_experts!r}"
+        )
 
 
 class EplbRuntime:
-    """Owns one model's EPLB placement, its device tables, and profiling."""
+    """Owns one model's EPLB expert-load counting."""
 
     def __init__(
-        self,
-        runtime: PipelineRuntimeConfig,
-        metadata: EplbStatsMetadata,
-        devices: Sequence[Device],
+        self, runtime: PipelineRuntimeConfig, metadata: EplbStatsMetadata
     ) -> None:
         """Initializes the runtime.
 
         Args:
             runtime: The pipeline runtime config carrying the EPLB options.
-            metadata: The routing-histogram shape of the model.
-            devices: The model's local devices.
+            metadata: The expert-load statistics shape of the model.
         """
         self._runtime = runtime
-        self._devices = list(devices)
         self.metadata = metadata
-        self.placement: EplbPlacement | None = None
-        self._fold_router = False
-        # Virtual exports stage devices that cannot service histogram
-        # buffers. The graph's histogram inputs are still exported, so a
-        # boot with the same env compiles the same graph; the serving
-        # process constructs its own accumulator from real devices.
-        self.accumulator: EplbStatsAccumulator | None = (
-            EplbStatsAccumulator(metadata=metadata, devices=self._devices)
-            if runtime.eplb_profile and not is_virtual_device_mode()
-            else None
-        )
 
-    def install_placement(
-        self, ep_config: EPConfig, *, n_groups: int
-    ) -> EplbPlacement | None:
-        """Plans a placement from the configured snapshot, if any.
+    def install_counting(self, ep_config: EPConfig) -> None:
+        """Turns on the dispatch's expert-load tally, if configured.
 
-        Sizes ``ep_config`` for the placement's physical slots, so call this
-        before the model and the EP communication buffers are built.
-
-        Args:
-            ep_config: The EP config to update in place.
-            n_groups: Number of expert groups the router selects from.
-
-        Returns:
-            The placement, or ``None`` when no snapshot is configured.
-
-        Raises:
-            ValueError: If the snapshot does not match the model.
+        Updates ``ep_config`` in place, so call this before the model and the
+        EP communication buffers are built.
         """
         if self._runtime.eplb_count_expert_load:
-            # The tally indexes rows the way the routing histogram does: one
-            # per profiled layer, dense layers left at zero.
+            # One tally row per layer, dense layers left at zero.
             ep_config.eplb_count_expert_load = True
             ep_config.num_moe_layers = self.metadata.num_layers
-        path = os.environ.get(EPLB_STATS_ENV)
-        if not path:
-            return None
-        with open(path) as f:
-            snap = EplbStatsSnapshot.from_dict(json.load(f))
-        md = self.metadata
-        if (
-            snap.metadata.num_layers != md.num_layers
-            or snap.metadata.num_logical_experts != md.num_logical_experts
-        ):
-            raise ValueError(
-                f"EPLB snapshot {snap.metadata} doesn't match model {md}"
-            )
-        logger.info(
-            "EPLB: loaded snapshot from %s "
-            "(num_moe_layers=%d, num_logical_experts=%d, total_tokens=%d, "
-            "planner=%s)",
-            path,
-            snap.metadata.num_moe_layers,
-            snap.metadata.num_logical_experts,
-            snap.total_tokens,
-            self._runtime.eplb_planner,
-        )
-
-        placement = EplbPlacement.from_snapshot(
-            snap,
-            ep_size=ep_config.n_gpus_per_node * ep_config.n_nodes,
-            n_nodes=ep_config.n_nodes,
-            n_groups=n_groups,
-            eplb_redundant_experts_per_gpu=self._runtime.eplb_redundant_experts_per_gpu,
-            planner=eplb_planner_for(self._runtime.eplb_planner),
-        )
-        ep_config.eplb_enabled = True
-        ep_config.num_moe_layers = placement.phy2log.shape[0]
-        ep_config.max_replicas = placement.max_replicas
-        ep_config.num_logical_experts = placement.log2phy.shape[1]
-        ep_config.n_experts = placement.num_phy
-        ep_config.eplb_phy2log_plan = placement.phy2log
-        # Decided here, before the model and its EP manager copy the config,
-        # so every copy agrees with how remap_weights lays out the routers.
-        self._fold_router = (
-            self._runtime.eplb_fold_router
-            and not self._runtime.eplb_profile
-            and int(placement.logcnt.max()) == 1
-            and n_groups == 1
-        )
-        ep_config.eplb_router_folded = self._fold_router
-        logger.info(
-            "EPLB: placement installed (num_phy=%d, max_replicas=%d, "
-            "num_moe_layers=%d)",
-            placement.num_phy,
-            placement.max_replicas,
-            placement.phy2log.shape[0],
-        )
-        self.placement = placement
-        return placement
-
-    def remap_weights(
-        self, model: Module, state_dict: Mapping[str, _T]
-    ) -> Mapping[str, _T | Buffer | WeightData]:
-        """Points every physical expert slot at its logical expert's weights.
-
-        For a permutation-only placement, also reorders each router's
-        expert rows (see ``eplb_fold_router``) to match what
-        :meth:`install_placement` told the EP config. Returns ``state_dict``
-        unchanged when no placement is installed.
-
-        Raises:
-            ValueError: If the placement was to be folded but some router
-                keeps an expert-indexed weight a row reorder cannot cover.
-        """
-        if self.placement is None:
-            return state_dict
-        phy2log = self.placement.phy2log
-        if self._fold_router and not router_fold_supported(model, phy2log):
-            raise ValueError(
-                "EPLB cannot fold this placement into the model's routers; "
-                "set eplb_fold_router=False"
-            )
-        logger.info(
-            "EPLB: %s",
-            "placement folded into the routers; no id remap at dispatch"
-            if self._fold_router
-            else "routers emit logical ids; dispatch remaps them",
-        )
-        return apply_eplb_placement(
-            model, state_dict, phy2log, fold_router=self._fold_router
-        )
-
-    def bind(self, ep_comm_initializer: EPInitializerLike | None) -> None:
-        """Hands the placement's device tables to the EP model inputs.
-
-        A no-op without a placement, or without an initializer (virtual
-        device compilation never executes the graph).
-        """
-        if self.placement is None or ep_comm_initializer is None:
-            return
-        ep_comm_initializer.set_eplb_placement(
-            [
-                Buffer.from_numpy(self.placement.log2phy).to(d)
-                for d in self._devices
-            ],
-            [
-                Buffer.from_numpy(self.placement.logcnt).to(d)
-                for d in self._devices
-            ],
-        )

@@ -112,7 +112,7 @@ from .grouped_tile_scheduler import (
 
 
 comptime _GroupPtrLayout[max_groups: Int] = RowMajorLayout[
-    *Coord[ComptimeInt[max_groups], ComptimeInt[1]].element_types
+    *Coord[ComptimeInt[max_groups], ComptimeInt[1]].Ts
 ]
 comptime _GroupPtrTile[
     max_groups: Int,
@@ -121,7 +121,7 @@ comptime _GroupPtrTile[
     .uint64, _GroupPtrLayout[max_groups], MutAnyOrigin, Engine=Engine
 ]
 comptime _ProblemSizesLayout[max_groups: Int] = RowMajorLayout[
-    *Coord[ComptimeInt[max_groups], ComptimeInt[4]].element_types
+    *Coord[ComptimeInt[max_groups], ComptimeInt[4]].Ts
 ]
 comptime _ProblemSizesTile[
     max_groups: Int,
@@ -2312,7 +2312,7 @@ struct GroupedBlockScaledMatmulKernel[
             bisect_right(
                 _num_groups,
                 linear_idx,
-                lambda (g: Int) {cumulative} -> UInt32: cumulative[g + 1],
+                lambda g {cumulative}: cumulative[g + 1],
             )
         )
 

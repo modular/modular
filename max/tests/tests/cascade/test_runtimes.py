@@ -356,9 +356,11 @@ async def test_textgen_pipeline(runtime: Runtime) -> None:
     tokens = [token async for token in pipeline.generate(req)]
 
     assert len(tokens) == 5
-    assert all(
-        token == GenAITextChunk(text="A", num_tokens=1) for token in tokens
-    )
+    assert [
+        (token.text, token.num_tokens)
+        for token in tokens
+        if isinstance(token, GenAITextChunk)
+    ] == [("A", 1)] * 5
 
 
 @pytest.mark.asyncio

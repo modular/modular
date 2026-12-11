@@ -202,3 +202,26 @@ def test_constant_folds_into_kernel_body(session: InferenceSession) -> None:
     bias_np = np.array([[10.0, 20.0], [30.0, 40.0]], dtype=np.float32)
     (out,) = run_and_verify_fusion(session, graph, a, fused=r"mo\.add")
     np.testing.assert_allclose(out, a + bias_np, rtol=1e-5, atol=1e-5)
+
+
+def test_adds_through_rebinds(session: InferenceSession) -> None:
+    """Two adds separated by `mo.rebind` ops compute the right values.
+
+    The first add reads its input through a chain of rebinds that renames a
+    symbolic dim and pins it to 1, and the second add reads the first add's
+    result through another rebind.
+    """
+    with Graph(
+        "adds_through_rebinds",
+        input_types=[
+            TensorType(DType.float32, [dim, 2, 3], device=DeviceRef.CPU())
+            for dim in ("A", "B", "C")
+        ],
+    ) as graph:
+        x, y, z = (v.tensor for v in graph.inputs)
+        x = x.rebind(["B", 2, 3]).rebind([1, 2, 3]).rebind(["B", 2, 3])
+        graph.output((x + y).rebind(["C", 2, 3]) + z)
+
+    ones = np.ones((1, 2, 3), dtype=np.float32)
+    (out,) = run_and_verify_fusion(session, graph, ones, ones, ones)
+    np.testing.assert_array_equal(out, np.full((1, 2, 3), 3.0))

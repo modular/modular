@@ -52,6 +52,9 @@ struct TuningConfigSM100(RegisterPassable, TuningConfig):
     var num_split_k: Int
     var num_pipeline_stages: Int  # 0 = auto-compute
     var is_small_bn: Bool
+    var weight_prefetch: Bool
+    """Whether the producer prefetches weight tiles before it waits on the
+    previous kernel (`prefetch_tiles_n` of the launch config)."""
 
     var batch_size: Int
 
@@ -73,6 +76,7 @@ struct TuningConfigSM100(RegisterPassable, TuningConfig):
         num_split_k: Int = 1,
         num_pipeline_stages: Int = 0,
         is_small_bn: Bool = False,
+        weight_prefetch: Bool = False,
         batch_size: Int = 1,
     ):
         self.M = M
@@ -92,6 +96,7 @@ struct TuningConfigSM100(RegisterPassable, TuningConfig):
         self.num_split_k = num_split_k
         self.num_pipeline_stages = num_pipeline_stages
         self.is_small_bn = is_small_bn
+        self.weight_prefetch = weight_prefetch
         self.batch_size = batch_size
 
     def write_to(self, mut writer: Some[Writer]):
@@ -130,6 +135,7 @@ struct TuningConfigSM100(RegisterPassable, TuningConfig):
         num_split_k: Int = 1,
         num_pipeline_stages: Int = 0,
         is_small_bn: Bool = False,
+        weight_prefetch: Bool = False,
         batch_size: Int = 1,
     ):
         self.M = M
@@ -153,6 +159,7 @@ struct TuningConfigSM100(RegisterPassable, TuningConfig):
         self.num_split_k = num_split_k
         self.num_pipeline_stages = num_pipeline_stages
         self.is_small_bn = is_small_bn
+        self.weight_prefetch = weight_prefetch
         self.batch_size = batch_size
 
 
@@ -1131,6 +1138,69 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
         # index: [42]
         TuningConfigSM100(
+            M=17,
+            M_end=129,
+            N=1024,
+            K=5120,
+            mma_shape=(128, 64, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=1,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=8,
+            num_pipeline_stages=5,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [43]
+        TuningConfigSM100(
+            M=129,
+            M_end=193,
+            N=1024,
+            K=5120,
+            mma_shape=(128, 96, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=1,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=8,
+            num_pipeline_stages=4,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [44]
+        TuningConfigSM100(
+            M=129,
+            M_end=257,
+            N=512,
+            K=5120,
+            mma_shape=(128, 64, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=1,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=8,
+            num_pipeline_stages=5,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [45]
+        TuningConfigSM100(
             M=129,
             M_end=257,
             N=288,
@@ -1150,7 +1220,28 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [43]
+        # index: [46]
+        TuningConfigSM100(
+            M=65,
+            M_end=97,
+            N=129280,
+            K=5120,
+            mma_shape=(128, 256, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=4,
+            rasterize_order=RasterOrder(1),
+            swapAB=False,
+            k_group_size=1,
+            num_accum_pipeline_stages=2,
+            num_clc_pipeline_stages=2,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [47]
         TuningConfigSM100(
             M=264,
             M_end=385,
@@ -1171,7 +1262,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [44]
+        # index: [48]
         TuningConfigSM100(
             M=513,
             M_end=577,
@@ -1192,7 +1283,49 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [45]
+        # index: [49]
+        TuningConfigSM100(
+            M=257,
+            M_end=385,
+            N=32320,
+            K=5120,
+            mma_shape=(128, 224, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=4,
+            rasterize_order=RasterOrder(1),
+            swapAB=False,
+            k_group_size=1,
+            num_accum_pipeline_stages=2,
+            num_clc_pipeline_stages=2,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [50]
+        TuningConfigSM100(
+            M=513,
+            M_end=577,
+            N=32320,
+            K=5120,
+            mma_shape=(256, 224, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=1,
+            rasterize_order=RasterOrder(1),
+            swapAB=False,
+            k_group_size=1,
+            num_accum_pipeline_stages=2,
+            num_clc_pipeline_stages=2,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [51]
         TuningConfigSM100(
             M=1,
             M_end=9,
@@ -1213,7 +1346,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [46]
+        # index: [52]
         TuningConfigSM100(
             M=9,
             M_end=17,
@@ -1234,7 +1367,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [47]
+        # index: [53]
         TuningConfigSM100(
             M=17,
             M_end=33,
@@ -1255,7 +1388,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [48]
+        # index: [54]
         TuningConfigSM100(
             M=33,
             M_end=65,
@@ -1276,7 +1409,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [49]
+        # index: [55]
         TuningConfigSM100(
             M=1,
             M_end=9,
@@ -1297,7 +1430,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [50]
+        # index: [56]
         TuningConfigSM100(
             M=9,
             M_end=17,
@@ -1318,7 +1451,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [51]
+        # index: [57]
         TuningConfigSM100(
             M=17,
             M_end=33,
@@ -1339,7 +1472,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [52]
+        # index: [58]
         TuningConfigSM100(
             M=33,
             M_end=49,
@@ -1360,7 +1493,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [53]
+        # index: [59]
         TuningConfigSM100(
             M=49,
             M_end=65,
@@ -1381,7 +1514,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [54]
+        # index: [60]
         TuningConfigSM100(
             M=32768,
             M_end=131072,
@@ -1402,7 +1535,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [55]
+        # index: [61]
         TuningConfigSM100(
             M=32768,
             M_end=131072,
@@ -1423,7 +1556,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [56]
+        # index: [62]
         TuningConfigSM100(
             M=32768,
             M_end=131072,
@@ -1444,7 +1577,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [57]
+        # index: [63]
         TuningConfigSM100(
             M=32768,
             M_end=131072,
@@ -1465,133 +1598,133 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [58]
-        TuningConfigSM100(
-            M=17,
-            M_end=32,
-            N=6144,
-            K=16384,
-            mma_shape=(128, 32, 16),
-            cta_group=2,
-            cluster_shape=(2, 1, 1),
-            block_swizzle_size=0,
-            rasterize_order=RasterOrder(1),
-            swapAB=True,
-            k_group_size=2,
-            num_accum_pipeline_stages=1,
-            num_clc_pipeline_stages=0,
-            num_split_k=1,
-            num_pipeline_stages=0,
-            is_small_bn=False,
-            batch_size=1,
-        ),
-        # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [59]
-        TuningConfigSM100(
-            M=65,
-            M_end=81,
-            N=6144,
-            K=16384,
-            mma_shape=(128, 80, 16),
-            cta_group=2,
-            cluster_shape=(2, 1, 1),
-            block_swizzle_size=0,
-            rasterize_order=RasterOrder(1),
-            swapAB=True,
-            k_group_size=2,
-            num_accum_pipeline_stages=1,
-            num_clc_pipeline_stages=0,
-            num_split_k=1,
-            num_pipeline_stages=0,
-            is_small_bn=False,
-            batch_size=1,
-        ),
-        # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [60]
-        TuningConfigSM100(
-            M=81,
-            M_end=97,
-            N=6144,
-            K=16384,
-            mma_shape=(128, 96, 16),
-            cta_group=2,
-            cluster_shape=(2, 1, 1),
-            block_swizzle_size=0,
-            rasterize_order=RasterOrder(1),
-            swapAB=True,
-            k_group_size=2,
-            num_accum_pipeline_stages=1,
-            num_clc_pipeline_stages=0,
-            num_split_k=1,
-            num_pipeline_stages=0,
-            is_small_bn=False,
-            batch_size=1,
-        ),
-        # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [61]
-        TuningConfigSM100(
-            M=17,
-            M_end=32,
-            N=6144,
-            K=2048,
-            mma_shape=(128, 32, 16),
-            cta_group=2,
-            cluster_shape=(2, 1, 1),
-            block_swizzle_size=0,
-            rasterize_order=RasterOrder(1),
-            swapAB=True,
-            k_group_size=2,
-            num_accum_pipeline_stages=1,
-            num_clc_pipeline_stages=0,
-            num_split_k=1,
-            num_pipeline_stages=0,
-            is_small_bn=False,
-            batch_size=1,
-        ),
-        # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [62]
-        TuningConfigSM100(
-            M=65,
-            M_end=81,
-            N=6144,
-            K=2048,
-            mma_shape=(128, 80, 16),
-            cta_group=2,
-            cluster_shape=(2, 1, 1),
-            block_swizzle_size=0,
-            rasterize_order=RasterOrder(1),
-            swapAB=True,
-            k_group_size=2,
-            num_accum_pipeline_stages=1,
-            num_clc_pipeline_stages=0,
-            num_split_k=1,
-            num_pipeline_stages=0,
-            is_small_bn=False,
-            batch_size=1,
-        ),
-        # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [63]
-        TuningConfigSM100(
-            M=81,
-            M_end=97,
-            N=6144,
-            K=2048,
-            mma_shape=(128, 96, 16),
-            cta_group=2,
-            cluster_shape=(2, 1, 1),
-            block_swizzle_size=0,
-            rasterize_order=RasterOrder(1),
-            swapAB=True,
-            k_group_size=2,
-            num_accum_pipeline_stages=1,
-            num_clc_pipeline_stages=0,
-            num_split_k=1,
-            num_pipeline_stages=0,
-            is_small_bn=False,
-            batch_size=1,
-        ),
-        # Automatically generated from [tuning_table_sm100_bf16.yaml]
         # index: [64]
+        TuningConfigSM100(
+            M=17,
+            M_end=32,
+            N=6144,
+            K=16384,
+            mma_shape=(128, 32, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [65]
+        TuningConfigSM100(
+            M=65,
+            M_end=81,
+            N=6144,
+            K=16384,
+            mma_shape=(128, 80, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [66]
+        TuningConfigSM100(
+            M=81,
+            M_end=97,
+            N=6144,
+            K=16384,
+            mma_shape=(128, 96, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [67]
+        TuningConfigSM100(
+            M=17,
+            M_end=32,
+            N=6144,
+            K=2048,
+            mma_shape=(128, 32, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [68]
+        TuningConfigSM100(
+            M=65,
+            M_end=81,
+            N=6144,
+            K=2048,
+            mma_shape=(128, 80, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [69]
+        TuningConfigSM100(
+            M=81,
+            M_end=97,
+            N=6144,
+            K=2048,
+            mma_shape=(128, 96, 16),
+            cta_group=2,
+            cluster_shape=(2, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [70]
         TuningConfigSM100(
             M=25,
             M_end=32,
@@ -1612,7 +1745,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [65]
+        # index: [71]
         TuningConfigSM100(
             M=25,
             M_end=32,
@@ -1633,7 +1766,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [66]
+        # index: [72]
         TuningConfigSM100(
             M=1,
             M_end=193,
@@ -1654,7 +1787,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [67]
+        # index: [73]
         TuningConfigSM100(
             M=1,
             M_end=257,
@@ -1675,7 +1808,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [68]
+        # index: [74]
         TuningConfigSM100(
             M=1,
             M_end=33,
@@ -1696,7 +1829,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [69]
+        # index: [75]
         TuningConfigSM100(
             M=33,
             M_end=65,
@@ -1717,7 +1850,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [70]
+        # index: [76]
         TuningConfigSM100(
             M=65,
             M_end=97,
@@ -1738,7 +1871,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [71]
+        # index: [77]
         TuningConfigSM100(
             M=97,
             M_end=129,
@@ -1759,7 +1892,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [72]
+        # index: [78]
         TuningConfigSM100(
             M=129,
             M_end=193,
@@ -1780,7 +1913,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [73]
+        # index: [79]
         TuningConfigSM100(
             M=49,
             M_end=81,
@@ -1801,7 +1934,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [74]
+        # index: [80]
         TuningConfigSM100(
             M=48,
             M_end=129,
@@ -1822,7 +1955,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [75]
+        # index: [81]
         TuningConfigSM100(
             M=32,
             M_end=72,
@@ -1843,7 +1976,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [76]
+        # index: [82]
         TuningConfigSM100(
             M=79,
             M_end=89,
@@ -1864,7 +1997,7 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             batch_size=1,
         ),
         # Automatically generated from [tuning_table_sm100_bf16.yaml]
-        # index: [77]
+        # index: [83]
         TuningConfigSM100(
             M=3072,
             M_end=131072,
@@ -1882,6 +2015,446 @@ def _get_tuning_list_sm100_bf16() -> List[TuningConfigSM100]:
             num_split_k=1,
             num_pipeline_stages=2,
             is_small_bn=False,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [84]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=2048,
+            K=3072,
+            mma_shape=(64, 24, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [85]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=2048,
+            K=3072,
+            mma_shape=(64, 16, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [86]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=1024,
+            K=3072,
+            mma_shape=(64, 16, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [87]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=1024,
+            K=3072,
+            mma_shape=(64, 16, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [88]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=576,
+            K=3072,
+            mma_shape=(64, 8, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [89]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=576,
+            K=3072,
+            mma_shape=(64, 8, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [90]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=1600,
+            K=3072,
+            mma_shape=(64, 16, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [91]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=1600,
+            K=3072,
+            mma_shape=(64, 24, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [92]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=2048,
+            K=1024,
+            mma_shape=(64, 24, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [93]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=2048,
+            K=1024,
+            mma_shape=(64, 32, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [94]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=4096,
+            K=1024,
+            mma_shape=(64, 32, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [95]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=3072,
+            K=2048,
+            mma_shape=(64, 24, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [96]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=1536,
+            K=3072,
+            mma_shape=(64, 16, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [97]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=1536,
+            K=3072,
+            mma_shape=(64, 24, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [98]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=3072,
+            K=1536,
+            mma_shape=(64, 24, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [99]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=3072,
+            K=1536,
+            mma_shape=(64, 32, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [100]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=768,
+            K=3072,
+            mma_shape=(64, 8, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [101]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=768,
+            K=3072,
+            mma_shape=(64, 16, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=4,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [102]
+        TuningConfigSM100(
+            M=32,
+            M_end=49,
+            N=3072,
+            K=384,
+            mma_shape=(64, 32, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
+            batch_size=1,
+        ),
+        # Automatically generated from [tuning_table_sm100_bf16.yaml]
+        # index: [103]
+        TuningConfigSM100(
+            M=49,
+            M_end=65,
+            N=3072,
+            K=384,
+            mma_shape=(64, 32, 16),
+            cta_group=1,
+            cluster_shape=(1, 1, 1),
+            block_swizzle_size=0,
+            rasterize_order=RasterOrder(1),
+            swapAB=True,
+            k_group_size=2,
+            num_accum_pipeline_stages=1,
+            num_clc_pipeline_stages=0,
+            num_split_k=1,
+            num_pipeline_stages=0,
+            is_small_bn=False,
+            weight_prefetch=True,
             batch_size=1,
         ),
         # ----------------END-TUNING-LIST-SM100-BF16----------------

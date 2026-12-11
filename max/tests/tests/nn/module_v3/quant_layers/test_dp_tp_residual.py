@@ -27,12 +27,12 @@ import pytest
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
+from max.nn.parallelism import ParallelismMode
 from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
     DeepseekV3_2Config,
     check_replica_layout,
 )
 from max.pipelines.architectures.deepseekV3_modulev3.layers.transformer_block import (
-    ParallelismMode,
     attention_tp_axis,
     post_attention,
     post_mlp,

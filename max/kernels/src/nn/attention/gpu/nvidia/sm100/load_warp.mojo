@@ -331,7 +331,7 @@ def fa4_load[
                     cta_group=cta_group, eviction_policy=eviction_policy
                 ](
                     QType(
-                        smem_dst.ptr.unsafe_offset(blk * BM * gran),
+                        smem_dst.unsafe_ptr().unsafe_offset(blk * BM * gran),
                         tt_row_major[q_elements](),
                     ),
                     mbar,
@@ -1519,14 +1519,14 @@ def fa4_load[
             BN, base_alignment, pair_cta, is_leader
         ](seq_info.prompt_idx, kv_row)
         _produce_k[partial=needs_partial, qk_stage=0, with_q=True](
-            kv_paged_rows, mbark0.smem.ptr, mbark0.mbar, k_nvp
+            kv_paged_rows, mbark0.smem.unsafe_ptr(), mbark0.mbar, k_nvp
         )
 
         # ---- First tile: K stages 1..num_qk_stages-1 (Q + K TMA) ----
         comptime for qk_stage in range(1, config.num_qk_stages):
             var mbark = pipeline_k.get_k[qk_stage=qk_stage]()  # no wait
             _produce_k[partial=needs_partial, qk_stage=qk_stage, with_q=True](
-                kv_paged_rows, mbark.smem.ptr, mbark.mbar, k_nvp
+                kv_paged_rows, mbark.smem.unsafe_ptr(), mbark.mbar, k_nvp
             )
 
         pipeline_k.commit_step()
@@ -1566,7 +1566,7 @@ def fa4_load[
         # ---- V0 (reuses kv_paged_rows from stage-0 populate) ----
         var mbarv0 = pipeline_v.get_tile[qk_stage=0]()
         _produce_v[partial=needs_partial](
-            kv_paged_rows, mbarv0.smem.ptr, mbarv0.mbar, v_nvp
+            kv_paged_rows, mbarv0.smem.unsafe_ptr(), mbarv0.mbar, v_nvp
         )
         pipeline_v.commit_step()
 
@@ -1604,7 +1604,7 @@ def fa4_load[
             ](seq_info.prompt_idx, kv_row)
             _produce_k[partial=False, qk_stage=0](
                 kv_paged_rows,
-                mbark0.smem.ptr,
+                mbark0.smem.unsafe_ptr(),
                 mbark0.mbar,
                 UInt32(k_pages_per_cta),
             )
@@ -1614,7 +1614,7 @@ def fa4_load[
                 var mbarkn = pipeline_k.get_k[qk_stage=k_stage]()
                 _produce_k[partial=False, qk_stage=k_stage](
                     kv_paged_rows,
-                    mbarkn.smem.ptr,
+                    mbarkn.smem.unsafe_ptr(),
                     mbarkn.mbar,
                     UInt32(k_pages_per_cta),
                 )
@@ -1625,7 +1625,7 @@ def fa4_load[
             var mbarvn = pipeline_v.get_tile[qk_stage=0]()
             _produce_v[partial=False](
                 kv_paged_rows,
-                mbarvn.smem.ptr,
+                mbarvn.smem.unsafe_ptr(),
                 mbarvn.mbar,
                 UInt32(KVPagedRows.num_pages),
             )
@@ -1660,7 +1660,10 @@ def fa4_load[
                         BN, base_alignment, pair_cta, is_leader
                     ](seq_info.prompt_idx, kv_row)
                     _produce_k[partial=True, qk_stage=0](
-                        kv_paged_rows, mbark0.smem.ptr, mbark0.mbar, k_nvp
+                        kv_paged_rows,
+                        mbark0.smem.unsafe_ptr(),
+                        mbark0.mbar,
+                        k_nvp,
                     )
                     # K stages 1+ (partial, no Q).
                     comptime for k_stage in range(1, config.num_qk_stages):
@@ -1668,7 +1671,7 @@ def fa4_load[
                         var mbarkn = pipeline_k.get_k[qk_stage=k_stage]()
                         _produce_k[partial=True, qk_stage=k_stage](
                             kv_paged_rows,
-                            mbarkn.smem.ptr,
+                            mbarkn.smem.unsafe_ptr(),
                             mbarkn.mbar,
                             k_nvp,
                         )
@@ -1679,7 +1682,7 @@ def fa4_load[
                     var mbarvn = pipeline_v.get_tile[qk_stage=0]()
                     _produce_v[partial=True](
                         kv_paged_rows,
-                        mbarvn.smem.ptr,
+                        mbarvn.smem.unsafe_ptr(),
                         mbarvn.mbar,
                         v_nvp,
                     )

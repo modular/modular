@@ -72,7 +72,7 @@ comptime _bare_air_target = CompilationTarget[
 comptime _nvptx_default_payload_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", opaque_plugin = `,
-        TypeList.of[DefaultPlugin]().values,
+        TypeList.Of[DefaultPlugin]().values,
         `, arch = "sm_90"> : !kgen.target`,
     ]
 ]()
@@ -82,7 +82,7 @@ comptime _nvptx_default_payload_target = CompilationTarget[
 comptime _nvptx_foreign_payload_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", opaque_plugin = `,
-        TypeList.of[Int32]().values,
+        TypeList.Of[Int32]().values,
         `, arch = "sm_90"> : !kgen.target`,
     ]
 ]()
@@ -107,7 +107,7 @@ struct _FourthGPUPlugin(StdPlugin):
 comptime _fourth_gpu_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "x86_64-unknown-linux-gnu", opaque_plugin = `,
-        TypeList.of[_FourthGPUPlugin]().values,
+        TypeList.Of[_FourthGPUPlugin]().values,
         `, arch = "x86-64"> : !kgen.target`,
     ]
 ]()
@@ -123,7 +123,7 @@ struct _NonGPUAcceleratorPlugin(StdPlugin):
 comptime _npu_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "x86_64-unknown-linux-gnu", opaque_plugin = `,
-        TypeList.of[_NonGPUAcceleratorPlugin]().values,
+        TypeList.Of[_NonGPUAcceleratorPlugin]().values,
         `, arch = "x86-64"> : !kgen.target`,
     ]
 ]()
@@ -242,22 +242,22 @@ def test_registry_follows_stdlib_plugin() raises:
         DefaultPlugin, MetalPlugin, CUDAPlugin, HIPPlugin
     ]
     # fmt: off
-    comptime assert selector.for_target[_host_target._mlir_value] == DefaultPlugin
-    comptime assert selector.for_target[_h100_target._mlir_value] == CUDAPlugin
-    comptime assert selector.for_target[_bare_nvptx_target._mlir_value] == CUDAPlugin
-    comptime assert selector.for_target[_bare_amdgcn_target._mlir_value] == HIPPlugin
-    comptime assert selector.for_target[_bare_air_target._mlir_value] == MetalPlugin
-    comptime assert selector.for_target[_nvptx_default_payload_target._mlir_value] == DefaultPlugin
+    comptime assert selector.ForTarget[_host_target._mlir_value] == DefaultPlugin
+    comptime assert selector.ForTarget[_h100_target._mlir_value] == CUDAPlugin
+    comptime assert selector.ForTarget[_bare_nvptx_target._mlir_value] == CUDAPlugin
+    comptime assert selector.ForTarget[_bare_amdgcn_target._mlir_value] == HIPPlugin
+    comptime assert selector.ForTarget[_bare_air_target._mlir_value] == MetalPlugin
+    comptime assert selector.ForTarget[_nvptx_default_payload_target._mlir_value] == DefaultPlugin
     # fmt: on
 
 
 def test_registry_falls_back_to_default() raises:
     comptime selector = PluginSelector[MetalPlugin, CUDAPlugin]
     # fmt: off
-    comptime assert selector.for_target_or_default[_h100_target._mlir_value, HIPPlugin] == CUDAPlugin
-    comptime assert selector.for_target_or_default[_bare_air_target._mlir_value, HIPPlugin] == MetalPlugin
-    comptime assert selector.for_target_or_default[_host_target._mlir_value, HIPPlugin] == HIPPlugin
-    comptime assert selector.for_target_or_default[_bare_amdgcn_target._mlir_value, DefaultPlugin] == DefaultPlugin
+    comptime assert selector.ForTargetOrDefault[_h100_target._mlir_value, HIPPlugin] == CUDAPlugin
+    comptime assert selector.ForTargetOrDefault[_bare_air_target._mlir_value, HIPPlugin] == MetalPlugin
+    comptime assert selector.ForTargetOrDefault[_host_target._mlir_value, HIPPlugin] == HIPPlugin
+    comptime assert selector.ForTargetOrDefault[_bare_amdgcn_target._mlir_value, DefaultPlugin] == DefaultPlugin
     # fmt: on
 
 

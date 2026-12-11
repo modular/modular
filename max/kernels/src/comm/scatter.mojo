@@ -166,10 +166,10 @@ def scatter[
         raise Error("Scatter currently requires P2P access between GPUs")
 
     comptime PtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
-    var input_ptrs = Array[_, dp_size](
-        fill_with=lambda (i: Int) -> PtrType: rebind[
-            ImmPointer[Scalar[dtype], ImmAnyOrigin]
-        ](input_buffers[i].ptr)
+    var input_ptrs = Array[PtrType, dp_size](
+        fill_with=lambda i: rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+            input_buffers[i].unsafe_ptr()
+        )
     )
     var chunk_num_elems_int = Array[Int, dp_size](fill=0)
     var chunk_num_elems = Array[Int32, dp_size](fill=Int32(0))

@@ -1428,7 +1428,7 @@ def run_cast_window_case[
         stats_tt,
         topk_tt,
         topk,
-        window=fused_window_tt.as_unsafe_any_origin().ptr,
+        window=fused_window_tt.as_unsafe_any_origin().unsafe_ptr(),
     )
     # The arm that serves the shapes the one-launch kernel does not.
     moe_cast_window_bf16[
@@ -1482,6 +1482,220 @@ def run_cast_window_case[
     _ = q_d
     _ = s_d
     _ = topk_d
+
+
+def _window_differs(
+    a: HostBuffer[.bfloat16], b: HostBuffer[.bfloat16], n: Int
+) -> Bool:
+    """Whether two window buffers differ over their first `n` elements."""
+    for p in range(n):
+        if bitcast[.uint16](a[p]) != bitcast[.uint16](b[p]):
+            return True
+    return False
+
+
+def run_source_window_case[
+    num_experts: Int = NUM_EXPERTS,
+    num_cols: Int = LATENT,
+    topk: Int = TOPK,
+    window_cols: Int = 1536,
+](num_tokens: Int, spread: String, ctx: DeviceContext) raises:
+    """The source-major scatter's in-CTA window narrowing.
+
+    The large-P arm already runs one CTA per source token row, so it rounds
+    that row's trailing window instead of leaving `moe_cast_window_bf16` a
+    launch of its own. Both arms read the same `moe_create_indices` restore,
+    so the payload, the scales and the window must match byte for byte.
+
+    The RED arm re-runs the folded kernel with its window pointer shifted by
+    one row -- the write a `t + 1` indexing bug produces -- and the window
+    comparison must catch it while the payload and scale bytes still match.
+    """
+    comptime scale_cols = num_cols // SF
+    comptime poison_cols = 32
+    comptime wide_cols = num_cols + window_cols + poison_cols
+    var slots = num_tokens * topk
+    var window_elems = num_tokens * window_cols
+    var topk_h = gen_topk_ids[num_experts, topk](spread, num_tokens, 7)
+    var latent_h = gen_latent[num_cols](num_tokens, 11)
+    # The row the merged entry GEMM writes: the latent, then the window with
+    # round-to-nearest-even ties, then NaN poison no arm may read.
+    var wide_h = List[Scalar[.float32]]()
+    var expect_h = ctx.enqueue_create_host_buffer[.bfloat16](window_elems)
+    var expect_tt = TileTensor(expect_h, row_major(num_tokens, window_cols))
+    for row in range(num_tokens):
+        for col in range(wide_cols):
+            if col < num_cols:
+                wide_h.append(
+                    _rounding_probe(latent_h[row * num_cols + col], col)
+                )
+            elif col < num_cols + window_cols:
+                var probe = _window_probe(
+                    latent_h[row * num_cols + (col - num_cols) % num_cols],
+                    col,
+                )
+                wide_h.append(probe)
+                expect_tt[row, col - num_cols] = _bf16_rne(probe)
+            else:
+                wide_h.append(_nan())
+
+    var topk_d = ctx.enqueue_create_buffer[.int32](slots)
+    var wide_d = ctx.enqueue_create_buffer[.float32](num_tokens * wide_cols)
+    var order_d = ctx.enqueue_create_buffer[.uint32](slots)
+    var start_d = ctx.enqueue_create_buffer[.uint32](num_experts + 1)
+    var restore_d = ctx.enqueue_create_buffer[.uint32](slots)
+    var ids_d = ctx.enqueue_create_buffer[.int32](num_experts)
+    var stats_d = ctx.enqueue_create_buffer[.uint32](2)
+    var ref_q_d = ctx.enqueue_create_buffer[.float8_e4m3fn](slots * num_cols)
+    var ref_s_d = ctx.enqueue_create_buffer[.float8_e8m0fnu](slots * scale_cols)
+    var cand_q_d = ctx.enqueue_create_buffer[.float8_e4m3fn](slots * num_cols)
+    var cand_s_d = ctx.enqueue_create_buffer[.float8_e8m0fnu](
+        slots * scale_cols
+    )
+    var ref_window_d = ctx.enqueue_create_buffer[.bfloat16](window_elems)
+    var cand_window_d = ctx.enqueue_create_buffer[.bfloat16](window_elems)
+    # One spare row: the RED arm's shifted pointer writes past the last row.
+    var red_window_elems = window_elems + window_cols
+    var red_window_d = ctx.enqueue_create_buffer[.bfloat16](red_window_elems)
+
+    var topk_tt = TileTensor(topk_d, row_major(slots))
+    var wide_tt = TileTensor(wide_d, row_major(num_tokens, wide_cols))
+    var order_tt = TileTensor(order_d, row_major(slots))
+    var start_tt = TileTensor(start_d, row_major(num_experts + 1))
+    var restore_tt = TileTensor(restore_d, row_major(slots))
+    var ids_tt = TileTensor(ids_d, row_major(num_experts))
+    var stats_tt = TileTensor(stats_d, row_major(2))
+    var ref_q_tt = TileTensor(ref_q_d, row_major(slots, num_cols))
+    var ref_s_tt = TileTensor(ref_s_d, row_major(slots, scale_cols))
+    var cand_q_tt = TileTensor(cand_q_d, row_major(slots, num_cols))
+    var cand_s_tt = TileTensor(cand_s_d, row_major(slots, scale_cols))
+    var ref_window_tt = TileTensor(
+        ref_window_d, row_major(num_tokens, window_cols)
+    )
+    var cand_window_tt = TileTensor(
+        cand_window_d, row_major(num_tokens, window_cols)
+    )
+    var red_window_tt = TileTensor(
+        red_window_d, row_major(num_tokens + 1, window_cols)
+    )
+
+    var poison_h = ctx.enqueue_create_host_buffer[.bfloat16](red_window_elems)
+    for p in range(red_window_elems):
+        poison_h[p] = bitcast[.bfloat16](UInt16(0xABCD))
+
+    ctx.enqueue_copy(topk_d, topk_h)
+    ctx.enqueue_copy(wide_d, wide_h)
+    ctx.enqueue_copy(cand_window_d, poison_h)
+    ctx.enqueue_copy(red_window_d, poison_h)
+
+    moe_create_indices[input_type=DType.int32](
+        order_tt, start_tt, restore_tt, ids_tt, stats_tt, topk_tt, ctx
+    )
+    # The unfolded reference: the window as its own launch, the scatter
+    # without one.
+    moe_cast_window_bf16[
+        in_dtype=DType.float32, num_cols=num_cols, cast_cols=window_cols
+    ](ctx, ref_window_tt, wide_tt)
+    moe_source_scatter_quantize_mx_amd[num_cols=num_cols](
+        ctx, ref_q_tt, ref_s_tt, wide_tt, restore_tt, topk
+    )
+    # The folded arm.
+    moe_source_scatter_quantize_mx_amd[
+        num_cols=num_cols, cast_cols=window_cols
+    ](
+        ctx,
+        cand_q_tt,
+        cand_s_tt,
+        wide_tt,
+        restore_tt,
+        topk,
+        cand_window_tt.as_unsafe_any_origin().unsafe_ptr(),
+    )
+
+    var ref_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
+        slots * num_cols
+    )
+    var ref_s_h = ctx.enqueue_create_host_buffer[.float8_e8m0fnu](
+        slots * scale_cols
+    )
+    var cand_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
+        slots * num_cols
+    )
+    var cand_s_h = ctx.enqueue_create_host_buffer[.float8_e8m0fnu](
+        slots * scale_cols
+    )
+    var ref_h = ctx.enqueue_create_host_buffer[.bfloat16](window_elems)
+    var cand_h = ctx.enqueue_create_host_buffer[.bfloat16](window_elems)
+    var red_h = ctx.enqueue_create_host_buffer[.bfloat16](red_window_elems)
+    ctx.enqueue_copy(ref_q_h, ref_q_d)
+    ctx.enqueue_copy(ref_s_h, ref_s_d)
+    ctx.enqueue_copy(cand_q_h, cand_q_d)
+    ctx.enqueue_copy(cand_s_h, cand_s_d)
+    ctx.enqueue_copy(ref_h, ref_window_d)
+    ctx.enqueue_copy(cand_h, cand_window_d)
+    ctx.synchronize()
+
+    check_bytes_equal[num_cols, scale_cols](
+        ref_q_h, ref_s_h, cand_q_h, cand_s_h, slots
+    )
+    for p in range(window_elems):
+        assert_equal(
+            bitcast[.uint16](cand_h[p]),
+            bitcast[.uint16](expect_h[p]),
+            String(
+                t"the folded window differs from the graph cast's at {p}"
+                t" (M={num_tokens}, spread={spread})"
+            ),
+        )
+        assert_equal(
+            bitcast[.uint16](cand_h[p]),
+            bitcast[.uint16](ref_h[p]),
+            String(
+                t"the folded window differs from the standalone cast's at {p}"
+                t" (M={num_tokens}, spread={spread})"
+            ),
+        )
+    print(
+        "ok source-window M=",
+        num_tokens,
+        " lat=",
+        num_cols,
+        " window=",
+        window_cols,
+        " spread=",
+        spread,
+        sep="",
+    )
+
+    # RED: the same launch with its window pointer one row ahead. The payload
+    # and scales must still match -- only the window moves -- and the window
+    # comparison above must reject it.
+    var red_window_p = red_window_tt.as_unsafe_any_origin().unsafe_ptr()
+    var shifted_p = red_window_p.unsafe_offset(window_cols)
+    moe_source_scatter_quantize_mx_amd[
+        num_cols=num_cols, cast_cols=window_cols
+    ](ctx, cand_q_tt, cand_s_tt, wide_tt, restore_tt, topk, shifted_p)
+    ctx.enqueue_copy(red_h, red_window_d)
+    ctx.enqueue_copy(cand_q_h, cand_q_d)
+    ctx.enqueue_copy(cand_s_h, cand_s_d)
+    ctx.synchronize()
+    check_bytes_equal[num_cols, scale_cols](
+        ref_q_h, ref_s_h, cand_q_h, cand_s_h, slots
+    )
+    assert_true(
+        _window_differs(ref_h, red_h, window_elems),
+        (
+            "the RED window arm (one row ahead) passed the window check: the"
+            " check has no teeth"
+        ),
+    )
+    print("ok source-window RED M=", num_tokens, " spread=", spread, sep="")
+
+    _ = order_d
+    _ = start_d
+    _ = restore_d
+    _ = ids_d
+    _ = stats_d
 
 
 def run_sort_out_of_range_case[
@@ -2928,6 +3142,15 @@ def main() raises:
         _ = sm_restore_d
         _ = sm_q_d
         _ = sm_s_d
+
+        # The source-major arm's window fold: the same bytes as the
+        # standalone cast, and a one-row offset must fail.
+        for m in [1, 16, 28, 32, 128]:
+            for spread in ["u", "s", "p"]:
+                run_source_window_case(m, spread, ctx)
+        # A window wider than one pass of the CTA's writers (it covers
+        # `num_cols` window columns per pass).
+        run_source_window_case[window_cols=4608](16, "u", ctx)
 
         run_source_major_teeth[1](ctx)
         run_source_major_teeth[2](ctx)

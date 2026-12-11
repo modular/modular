@@ -62,7 +62,7 @@ from layout.tma_async import (
     _default_desc_shape,
     TMATensorTile,
 )
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from nn.attention.gpu.nvidia.common import (
     NullPointer,
     OptionalPointer,
@@ -866,7 +866,7 @@ def tcgen05_ld_16x32bx2[
         ](tmem_addr)
         var ptr = Pointer(to=r).unsafe_bitcast[S]()
         return Array[S, repeat](
-            fill_with_unrolled=lambda [i: Int]() -> S: ptr[unsafe_offset=i]
+            fill_with_unrolled=lambda [i](): ptr[unsafe_offset=i]
         )
 
     # fmt: off
@@ -7068,10 +7068,8 @@ struct MLA_SM100_Decode_Common[
                             float2_register[j] = rebind[
                                 type_of(float2_register[j])
                             ](element * SIMD[Self.AccumType, 2](scale_value))
-                        var _o_st_corr = Array[_, o_band](
-                            fill_with_unrolled=lambda [i: Int]() -> Scalar[
-                                Self.AccumType
-                            ]: o_row_subtile[i]
+                        var _o_st_corr = Array[Scalar[Self.AccumType], o_band](
+                            fill_with_unrolled=lambda [i](): o_row_subtile[i]
                         )
                         tcgen05_st[
                             datapaths=32,

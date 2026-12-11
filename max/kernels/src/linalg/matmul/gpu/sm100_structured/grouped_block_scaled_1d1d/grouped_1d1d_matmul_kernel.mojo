@@ -41,7 +41,7 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections import Array, Optional
 from std.bit import count_trailing_zeros
 from std.math import align_up, ceildiv
-from std.memory import Pointer, bitcast
+from std.memory import MutOpaquePointer, Pointer, bitcast
 from max.gpu.compute.mma import st_matrix
 from std.math.uutils import ufloordiv, umod
 from std.sys import align_of, get_defined_int, size_of
@@ -140,7 +140,6 @@ from ..structured_kernels.tile_pipeline import (
     BlockScaledTilePayload,
 )
 from structured_kernels.pipeline import ProducerConsumerPipeline
-from ..structured_kernels.epilogue_components import AccumBarrier
 from ..structured_kernels.tmem import (
     BlockScaledTmem,
     TmemAllocation,
@@ -257,7 +256,7 @@ pipeline is well-fed; a large one means the warp is starved.
 
 MMA wait decomposition (per tile i):
     output_wait = T_MMA_OUTPUT_ACQ - T_MMA_DISPATCH  (wait on EPI to
-                  release output-pipeline slot via AccumBarrier.arrive)
+                  release output-pipeline slot via arrive_consumer)
     input_wait  = T_MMA_INPUT_ACQ  - T_MMA_OUTPUT_ACQ (wait on TMA load
                   data to land for k_tile=0)
     sfb_wait    = T_MMA_START      - T_MMA_INPUT_ACQ (wait on SFB-load
@@ -2050,7 +2049,7 @@ struct Grouped1D1DMatmulKernel[
                         with mma_ctx.output_pipeline.producer() as output_stage:
                             # T_MMA_OUTPUT_ACQ tile i: AFTER output-pipeline
                             # producer slot has been acquired (i.e. EPI[i-2]
-                            # has called AccumBarrier.arrive on its
+                            # has called arrive_consumer on its
                             # consumer_mbar); BEFORE input acquire or any
                             # MMA work. Slot 112 + i.
                             comptime if Self.swiglu_enable_trace:
@@ -3484,8 +3483,8 @@ struct Grouped1D1DMatmulKernel[
                 AccumTmemArrayLocal.Tile.wait_load()
 
                 comptime if loop_stage == num_stages - 1:
-                    AccumBarrier[Self.cta_group].arrive(
-                        output_stage.pipeline, output_stage.index
+                    output_stage.pipeline.arrive_consumer[Self.cta_group](
+                        output_stage.index
                     )
 
                 var upper_tok = rebind[TokPartialType](frags_tok.upper).copy()
@@ -3970,8 +3969,8 @@ struct Grouped1D1DMatmulKernel[
                         ip_repeats
                     ]()
                 else:
-                    AccumBarrier[Self.cta_group].arrive(
-                        output_stage.pipeline, output_stage.index
+                    output_stage.pipeline.arrive_consumer[Self.cta_group](
+                        output_stage.index
                     )
                 _ip_stage(upper_ip^, lower_ip^, loop_stage)
                 IpTmemArray.Tile.wait_load()
@@ -4203,8 +4202,8 @@ struct Grouped1D1DMatmulKernel[
                                 )
 
                     comptime if loop_stage == num_stages - 1:
-                        AccumBarrier[Self.cta_group].arrive(
-                            output_stage.pipeline, output_stage.index
+                        output_stage.pipeline.arrive_consumer[Self.cta_group](
+                            output_stage.index
                         )
 
                     var upper_partial = rebind[PartialType](frags.upper).copy()
@@ -4248,8 +4247,8 @@ struct Grouped1D1DMatmulKernel[
                         repeats * per_wg
                     ]()
                     AccumTmemArrayLocal.Tile.wait_load()
-                    AccumBarrier[Self.cta_group].arrive(
-                        output_stage.pipeline, output_stage.index
+                    output_stage.pipeline.arrive_consumer[Self.cta_group](
+                        output_stage.index
                     )
                     var upper_wg = rebind[WidePartial](frags_wg.upper).copy()
                     var lower_wg = WidePartial(uninitialized=True)

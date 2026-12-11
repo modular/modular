@@ -69,6 +69,11 @@ MojoTypeDataLayoutContext::Impl::calculateForStructLike(
   MojoTypeDataLayout layout;
 
   for (LIT::ASTType fieldType : fieldTypes) {
+    // A stored LIT reference is a pointer for layout and inspection. Unlike a
+    // REPL result reference, it must not be implicitly dereferenced.
+    if (auto refType = sugarDynCast<LIT::RefType>(fieldType.mlirType))
+      fieldType = LIT::ASTType(refType.getAsPointerType());
+
     auto &fieldLayout = getOrCalculate(fieldType);
     // If we cannot calculate the layout of a field, we bail because reporting
     // an incorrect size for this struct might result in miscalculating the

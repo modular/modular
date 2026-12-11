@@ -28,6 +28,6 @@ from std.math import rsqrt
 # AMD: call i32 @llvm.amdgcn.workitem.id.x()
 # AMD: call float @llvm.amdgcn.rsq.f32(
 @export
-def probe(p: MutPointer[Float32, MutAnyOrigin]) abi("Mojo"):
+def probe(p: MutPointer[Float32, MutAnyOrigin]) abi(.mojo):
     var i = thread_idx.x
     p[i] = rsqrt(p[i])

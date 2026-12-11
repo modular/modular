@@ -216,8 +216,7 @@ def mma_throughput_kernel[
         128,
     ), "BM must be in {32, 64, 128} (layouts G, E, D)"
     # MMA_N minimum: 16 for BM=128 (KIND_F16/F8F6F4 single-CTA M=128 path) and
-    # 8 for BM in {64, 32}. See `_get_f16_mma_shape` / `_get_f8f6f4_mma_shape`
-    # in `oss/.../mma_nvidia_sm100.mojo`.
+    # 8 for BM in {64, 32}, per the PTX ISA `tcgen05.mma` shape table.
     comptime min_BN = 16 if BM == 128 else 8
     comptime assert BN in (
         8,

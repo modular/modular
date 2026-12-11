@@ -19,7 +19,6 @@ calculations are hoisted out of the inner loops.
 """
 
 from std.math import sqrt
-from std.memory.alloc import unsafe_alloc
 
 from dcs_utils import GridDim, init_atoms, compute_total_energy
 
@@ -83,21 +82,23 @@ def main() raises:
     var atoms_size = numatoms * 4
     var grid_size = grid.x * grid.y
 
-    var h_atoms = unsafe_alloc[Float32](atoms_size)
-    var h_energygrid = unsafe_alloc[Float32](grid_size)
+    var h_atoms = List(length=atoms_size, fill=Float32(0))
+    var h_energygrid = List(length=grid_size, fill=Float32(0))
 
-    init_atoms(h_atoms, numatoms, gridspacing, grid.x, grid.y, 1)
-    for i in range(grid_size):
-        h_energygrid[i] = 0.0
+    init_atoms(h_atoms.unsafe_ptr(), numatoms, gridspacing, grid.x, grid.y, 1)
 
     cenergy_cpu_optimized(
-        h_energygrid, grid, gridspacing, z_coord, h_atoms, numatoms
+        h_energygrid.unsafe_ptr(),
+        grid,
+        gridspacing,
+        z_coord,
+        h_atoms.unsafe_ptr(),
+        numatoms,
     )
 
     print("Figure 21.4 CPU Optimized Execution Completed.")
 
-    var total_energy = compute_total_energy(h_energygrid, grid_size)
+    var total_energy = compute_total_energy(
+        h_energygrid.unsafe_ptr(), grid_size
+    )
     print("Total Energy:", total_energy)
-
-    h_atoms.unsafe_free()
-    h_energygrid.unsafe_free()

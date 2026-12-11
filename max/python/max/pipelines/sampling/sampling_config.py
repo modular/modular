@@ -73,7 +73,8 @@ class ToolCallPolicy(str, Enum):
     A best-effort policy enforces as much of a schema as the grammar can; a
     reject policy rejects the request when the grammar can't enforce the whole
     schema. Under ``FORCE_UNCONSTRAINED``, ``tool_choice=required`` cannot force
-    a call.
+    a call. ``SamplingConfig.response_format_policy`` reads the same values
+    for a ``response_format``'s ``json_schema``.
     """
 
     # Move to StrEnum in Python 3.11. This is for Python 3.10 compatibility.
@@ -206,6 +207,21 @@ class SamplingConfig(ConfigModel):
             "can't enforce a whole schema, _and_best_effort enforces what it "
             "can and _and_reject_unsupported rejects the request. "
             "force_unconstrained compiles no tool-call grammar."
+        ),
+    )
+
+    response_format_policy: ToolCallPolicy | None = Field(
+        default=None,
+        description=(
+            "Controls how cascade's Mach worker constrains a json_schema "
+            "response_format, with the --tool-call-policy values read against "
+            "json_schema.strict: a strict schema is held to its schema and "
+            "any other to any JSON value, and a keyword the grammar can't "
+            "enforce is dropped under _and_best_effort or rejects the request "
+            "under _and_reject_unsupported. Unset, cascade uses "
+            "default_strict_true_and_reject_unsupported. The legacy server "
+            "ignores it: it always holds a json_schema to its schema and "
+            "rejects one it can't enforce."
         ),
     )
 

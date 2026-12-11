@@ -618,7 +618,9 @@ def resize_linear[
 
     if input.layout.shape_coord() == output.layout.shape_coord():
         return unsafe_memcpy(
-            dest=output.ptr, src=input.ptr, count=input.num_elements()
+            dest=output.unsafe_ptr(),
+            src=input.unsafe_ptr(),
+            count=input.num_elements(),
         )
     var scales = StaticTuple[Float32, input.rank]()
     var resize_dims = List[Int](capacity=input.rank)
@@ -630,7 +632,7 @@ def resize_linear[
         if Int(input.dim(i)) != Int(output.dim(i)):
             resize_dims.append(i)
 
-    var in_ptr = input.ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+    var in_ptr = input.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     # SAFETY: Placeholder; always overwritten below.
     var out_ptr = MutPointer[Scalar[dtype], MutAnyOrigin].unsafe_dangling()
 
@@ -641,7 +643,7 @@ def resize_linear[
     # ping pong between using tmp_buffer1 and tmp_buffer2 to store outputs
     # of 1d interpolation pass across one of the dimensions
     if len(resize_dims) == 1:  # avoid allocating tmp_buffer
-        out_ptr = output.ptr.unsafe_origin_cast[MutAnyOrigin]()
+        out_ptr = output.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
     if len(resize_dims) > 1:  # avoid allocating second tmp_buffer
         tmp_buffer1 = List[Scalar[dtype]](unsafe_uninit_length=tmp_size)
         out_ptr = tmp_buffer1.unsafe_ptr().as_unsafe_any_origin()
@@ -657,7 +659,7 @@ def resize_linear[
     # interpolated dimension
     for dim_idx in range(len(resize_dims)):
         if dim_idx == len(resize_dims) - 1:
-            out_ptr = output.ptr.unsafe_origin_cast[MutAnyOrigin]()
+            out_ptr = output.unsafe_ptr().unsafe_origin_cast[MutAnyOrigin]()
         var resize_dim = resize_dims[dim_idx]
         out_shape[resize_dim] = Int(output.dim(resize_dim))
 
@@ -747,12 +749,14 @@ def resize_linear_gpu[
         return
 
     var scratch = List[DeviceBuffer[dtype]]()
-    var in_ptr = input.ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+    var in_ptr = input.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     for dim_idx in range(len(resize_dims)):
         var resize_dim = resize_dims[dim_idx]
         out_shape[resize_dim] = final_shape[resize_dim]
 
-        var out_ptr = output.ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        var out_ptr = output.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
         if dim_idx != len(resize_dims) - 1:
             var buffer = ctx.enqueue_create_buffer[dtype](
                 Int(Coord(out_shape).product())
@@ -1161,7 +1165,7 @@ struct _AxisTaps(Movable):
         return self.start_of(i) + self.count_of(i)
 
     @inline(.always)
-    def weights(self, i: Int) -> Span[Float32, origin_of(self.coeffs)]:
+    def weights(self, i: Int) -> type_of(Span(self.coeffs)):
         """Returns the weights of output i, one per input it reads."""
         return Span(self.coeffs).unsafe_subspan(
             offset=self.offset.unsafe_get(i), length=self.count_of(i)

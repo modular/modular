@@ -32,6 +32,14 @@ from max.benchmark.benchmark_shared.datasets.distribution import (
     NormalDistribution,
     UniformDistribution,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds, Stream
+
+
+@pytest.fixture
+def rng() -> Stream:
+    """A fresh stream, so each test draws the same values on every run."""
+    return Seeds(0).conversation(0).stream()
+
 
 # ---------------------------------------------------------------------------
 # ConstantDistribution
@@ -51,10 +59,10 @@ def test_float_returns_constant(param: float | str) -> None:
     assert dist.value == 42.0
 
 
-def test_returns_same_value() -> None:
+def test_returns_same_value(rng: Stream) -> None:
     dist = ConstantDistribution(value=42.0)
-    assert dist.sample_value() == 42.0
-    assert dist.sample_value() == 42.0
+    assert dist.sample_value(rng) == 42.0
+    assert dist.sample_value(rng) == 42.0
 
 
 # ---------------------------------------------------------------------------
@@ -96,12 +104,11 @@ def test_categorical_all_zero_weights_raises() -> None:
         CategoricalDistribution(values=[1.0, 2.0], weights=[0.0, 0.0])
 
 
-def test_categorical_weights_summing_to_inf_still_sample() -> None:
+def test_categorical_weights_summing_to_inf_still_sample(rng: Stream) -> None:
     """Each weight is finite, but their sum overflows; dividing by that sum
-    would send every probability to 0 and np.random.choice would reject it."""
-    np.random.seed(0)
+    would send every probability to 0 and ``choice`` would reject it."""
     dist = CategoricalDistribution(values=[1.0, 2.0], weights=[1e308, 1e308])
-    samples = [dist.sample_value() for _ in range(200)]
+    samples = [dist.sample_value(rng) for _ in range(200)]
     assert set(samples) == {1.0, 2.0}
     assert 0.3 < samples.count(1.0) / len(samples) < 0.7
 
@@ -126,10 +133,10 @@ def test_categorical_string_uniform_weights_default_to_one() -> None:
     assert dist.weights == [1.0, 1.0]
 
 
-def test_categorical_string_single_value() -> None:
+def test_categorical_string_single_value(rng: Stream) -> None:
     dist = BaseDistribution.from_distribution_parameter("Cat(512)")
     assert isinstance(dist, CategoricalDistribution)
-    assert dist.sample_value() == 512.0
+    assert dist.sample_value(rng) == 512.0
 
 
 def test_categorical_string_empty_entry_raises() -> None:
@@ -142,16 +149,15 @@ def test_categorical_string_non_numeric_raises() -> None:
         BaseDistribution.from_distribution_parameter("Cat(1:1, 2:notaweight)")
 
 
-def test_categorical_samples_only_given_values() -> None:
+def test_categorical_samples_only_given_values(rng: Stream) -> None:
     dist = CategoricalDistribution(values=[1.0, 2.0, 3.0], weights=[1, 1, 1])
-    samples = {dist.sample_value() for _ in range(200)}
+    samples = {dist.sample_value(rng) for _ in range(200)}
     assert samples <= {1.0, 2.0, 3.0}
 
 
-def test_categorical_weights_need_not_sum_to_one() -> None:
-    np.random.seed(0)
+def test_categorical_weights_need_not_sum_to_one(rng: Stream) -> None:
     dist = CategoricalDistribution(values=[1.0, 2.0], weights=[9.0, 1.0])
-    samples = [dist.sample_value() for _ in range(5000)]
+    samples = [dist.sample_value(rng) for _ in range(5000)]
     frequency_of_1 = samples.count(1.0) / len(samples)
     assert abs(frequency_of_1 - 0.9) < 0.03
 
@@ -171,10 +177,9 @@ def test_negative_std_raises() -> None:
         NormalDistribution(mean=100.0, std=-1.0)
 
 
-def test_samples_near_mean_std() -> None:
-    np.random.seed(0)
+def test_samples_near_mean_std(rng: Stream) -> None:
     dist = NormalDistribution(mean=100.0, std=1.0)
-    samples = [dist.sample_value() for _ in range(500)]
+    samples = [dist.sample_value(rng) for _ in range(500)]
     assert abs(np.mean(samples) - 100.0) < 5.0
     assert abs(np.std(samples) - 1.0) < 0.05
 
@@ -189,15 +194,15 @@ def test_lower_greater_than_upper_raises() -> None:
         UniformDistribution(lower=10.0, upper=1.0)
 
 
-def test_equal_bounds_returns_that_value() -> None:
+def test_equal_bounds_returns_that_value(rng: Stream) -> None:
     dist = UniformDistribution(lower=3.0, upper=3.0)
-    assert dist.sample_value() == 3.0
+    assert dist.sample_value(rng) == 3.0
 
 
-def test_get_value_within_bounds() -> None:
+def test_get_value_within_bounds(rng: Stream) -> None:
     dist = UniformDistribution(lower=1.0, upper=10.0)
     for _ in range(100):
-        val = dist.sample_value()
+        val = dist.sample_value(rng)
         assert 1.0 <= val <= 10.0
 
 
@@ -211,15 +216,15 @@ def test_discrete_uniform_lower_greater_than_upper_raises() -> None:
         DiscreteUniformDistribution(lower=10, upper=1)
 
 
-def test_discrete_uniform_equal_bounds() -> None:
+def test_discrete_uniform_equal_bounds(rng: Stream) -> None:
     dist = DiscreteUniformDistribution(lower=5, upper=5)
-    assert dist.sample_value() == 5
+    assert dist.sample_value(rng) == 5
 
 
-def test_discrete_uniform_returns_ints_within_bounds() -> None:
+def test_discrete_uniform_returns_ints_within_bounds(rng: Stream) -> None:
     dist = DiscreteUniformDistribution(lower=1, upper=10)
     for _ in range(200):
-        val = dist.sample_value()
+        val = dist.sample_value(rng)
         assert isinstance(val, int)
         assert 1 <= val <= 10
 
@@ -241,21 +246,20 @@ def test_nb_non_positive_n_raises() -> None:
         NegativeBinomialDistribution(n=-1, p=0.5)
 
 
-def test_nb_samples_always_at_least_one() -> None:
+def test_nb_samples_always_at_least_one(rng: Stream) -> None:
     dist = NegativeBinomialDistribution(n=1, p=0.99)
     for _ in range(500):
-        val = dist.sample_value()
+        val = dist.sample_value(rng)
         assert isinstance(val, int)
         assert val >= 1
 
 
-def test_nb_samples_near_expected_mean() -> None:
-    np.random.seed(0)
+def test_nb_samples_near_expected_mean(rng: Stream) -> None:
     n, p = 3, 0.4
     dist = NegativeBinomialDistribution(n=n, p=p)
     # Shifted NB mean = 1 + n*(1-p)/p
     expected_mean = 1 + n * (1 - p) / p
-    samples = [dist.sample_value() for _ in range(2000)]
+    samples = [dist.sample_value(rng) for _ in range(2000)]
     assert abs(np.mean(samples) - expected_mean) < 0.5
 
 
@@ -284,10 +288,11 @@ def test_gamma_string() -> None:
     assert dist.scale == 100.0
 
 
-def test_get_value_near_mean() -> None:
+def test_get_value_near_mean(rng: Stream) -> None:
     dist = GammaDistribution(shape=2.0, scale=100.0)
-    # Gamma(k=2, theta=100) has mean = k*theta = 200
-    values = [dist.sample_value() for _ in range(500)]
+    # Gamma(k=2, theta=100) has mean = k*theta = 200 and std ~141, so the
+    # mean of 5000 draws has std ~2 and the bound below holds for any seed.
+    values = [dist.sample_value(rng) for _ in range(5000)]
     mean = float(np.mean(values))
     assert 190 < mean < 210, f"Expected mean ~200, got {mean}"
 
@@ -302,18 +307,17 @@ def test_lognormal_negative_std_raises() -> None:
         LogNormalDistribution(mean=0.0, std=-1.0)
 
 
-def test_lognormal_samples_positive() -> None:
+def test_lognormal_samples_positive(rng: Stream) -> None:
     dist = LogNormalDistribution(mean=0.0, std=1.0)
     for _ in range(100):
-        assert dist.sample_value() > 0.0
+        assert dist.sample_value(rng) > 0.0
 
 
-def test_lognormal_samples_near_expected_mean() -> None:
-    np.random.seed(0)
+def test_lognormal_samples_near_expected_mean(rng: Stream) -> None:
     dist = LogNormalDistribution(mean=1.0, std=0.5)
     # LogNormal(mu=1, sigma=0.5) has mean = exp(mu + sigma^2/2) ≈ 3.08
     expected_mean = np.exp(1.0 + 0.5**2 / 2)
-    samples = [dist.sample_value() for _ in range(1000)]
+    samples = [dist.sample_value(rng) for _ in range(1000)]
     assert abs(np.mean(samples) - expected_mean) < 0.5
 
 
@@ -440,11 +444,10 @@ def test_burr12_sample_is_stable_for_tiny_u() -> None:
     assert abs(sample - expected) / expected < 0.01
 
 
-def test_burr12_samples_positive_and_match_median() -> None:
-    np.random.seed(0)
+def test_burr12_samples_positive_and_match_median(rng: Stream) -> None:
     c, d, scale = 2.389, 0.569, 214.8
     dist = Burr12Distribution(c=c, d=d, scale=scale)
-    samples = np.array([dist.sample_value() for _ in range(20_000)])
+    samples = np.array([dist.sample_value(rng) for _ in range(20_000)])
     assert (samples > 0).all()
     expected_median = scale * (2.0 ** (1.0 / d) - 1.0) ** (1.0 / c)
     assert abs(np.median(samples) - expected_median) / expected_median < 0.05
@@ -474,68 +477,67 @@ def test_discrete_distributions_are_discrete() -> None:
 # ---------------------------------------------------------------------------
 
 
-def _burr12_from_global_uniform() -> float:
-    u = np.random.uniform(low=0.0, high=1.0)
+def _burr12_from_uniform(stream: Stream) -> float:
+    u = stream.uniform(low=0.0, high=1.0)
     return float(214.8 * np.expm1(-np.log1p(-u) / 0.569) ** (1.0 / 2.389))
 
 
-# Each distribution that draws, paired with the np.random call it must match
-# when it samples from the global stream.
+# Each distribution that draws, paired with the stream call it must match.
 _DRAWING_DISTRIBUTIONS = [
     pytest.param(
         CategoricalDistribution(
             values=[1.0, 2.0, 3.0], weights=[1.0, 1.0, 2.0]
         ),
-        lambda: float(np.random.choice([1.0, 2.0, 3.0], p=[0.25, 0.25, 0.5])),
+        lambda s: float(s.choice([1.0, 2.0, 3.0], p=[0.25, 0.25, 0.5])),
         id="categorical",
     ),
     pytest.param(
         NormalDistribution(mean=100.0, std=5.0),
-        lambda: float(np.random.normal(loc=100.0, scale=5.0)),
+        lambda s: float(s.normal(loc=100.0, scale=5.0)),
         id="normal",
     ),
     pytest.param(
         UniformDistribution(lower=1.0, upper=9.0),
-        lambda: float(np.random.uniform(low=1.0, high=9.0)),
+        lambda s: float(s.uniform(low=1.0, high=9.0)),
         id="uniform",
     ),
     pytest.param(
         GammaDistribution(shape=2.0, scale=3.0),
-        lambda: float(np.random.gamma(shape=2.0, scale=3.0)),
+        lambda s: float(s.gamma(shape=2.0, scale=3.0)),
         id="gamma",
     ),
     pytest.param(
         LogNormalDistribution(mean=1.0, std=0.5),
-        lambda: float(np.random.lognormal(mean=1.0, sigma=0.5)),
+        lambda s: float(s.lognormal(mean=1.0, sigma=0.5)),
         id="lognormal",
     ),
     pytest.param(
         Burr12Distribution(c=2.389, d=0.569, scale=214.8),
-        _burr12_from_global_uniform,
+        _burr12_from_uniform,
         id="burr12",
     ),
     pytest.param(
         DiscreteUniformDistribution(lower=1, upper=1000),
-        lambda: int(np.random.randint(low=1, high=1001)),
+        lambda s: int(s.randint(low=1, high=1001)),
         id="discrete_uniform",
     ),
     pytest.param(
         NegativeBinomialDistribution(n=3, p=0.2),
-        lambda: int(np.random.negative_binomial(n=3, p=0.2)) + 1,
+        lambda s: int(s.negative_binomial(n=3, p=0.2)) + 1,
         id="negative_binomial",
     ),
 ]
 
 
-@pytest.mark.parametrize(("dist", "global_draw"), _DRAWING_DISTRIBUTIONS)
-def test_default_stream_matches_seeded_global_numpy_draws(
-    dist: BaseDistribution, global_draw: Callable[[], float]
+@pytest.mark.parametrize(("dist", "stream_draw"), _DRAWING_DISTRIBUTIONS)
+def test_sample_matches_the_streams_own_draws(
+    dist: BaseDistribution, stream_draw: Callable[[Stream], float]
 ) -> None:
-    np.random.seed(1234)
-    expected = [global_draw() for _ in range(8)]
+    expected_stream = np.random.RandomState(1234)
+    expected = [stream_draw(expected_stream) for _ in range(8)]
 
-    np.random.seed(1234)
-    assert [dist.sample_value() for _ in range(8)] == expected
+    stream = np.random.RandomState(1234)
+    assert [dist.sample_value(stream) for _ in range(8)] == expected
 
 
 @pytest.mark.parametrize(

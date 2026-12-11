@@ -13,14 +13,15 @@
 from std.sys.info import CompilationTarget
 from std.os import getenv
 from max._driver import Driver, Context, copy
+from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.device import (
     Device,
-    get_device_spec,
 )
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max._driver.max_license.hal.status import HALError
 from max._driver.max_license.hal.plugin import MemoryHandle
 from max.gpu import global_idx
-from std.memory import alloc, ArcPointer, OpaquePointer, Pointer
+from std.memory import ArcPointer, ImmOpaquePointer, Pointer
 from std.sys import size_of
 from std.testing import assert_equal
 
@@ -41,7 +42,7 @@ def do_execute[
     target: CompilationTarget,
 ](mut ctx: Context[target]) raises:
     # Compile the kernel and load it into the plugin.
-    ref (bundle, info) = ctx.compile[type_of(vec_add), vec_add]()
+    var (bundle, info) = ctx.compile[type_of(vec_add), vec_add]()
     print("Compiled and loaded bundle")
     print("  function_name:", info.function_name)
 
@@ -62,20 +63,21 @@ def do_execute[
     var queue = ctx.create_queue()
 
     # Fill host buffers and copy to device.
-    var in0_host = alloc[Float32]({length = length}).unsafe_leak()
-    var in1_host = alloc[Float32]({length = length}).unsafe_leak()
-    var out_host = alloc[Float32]({length = length}).unsafe_leak()
-    for i in range(length):
-        in0_host[unsafe_offset=i] = Float32(i)
-        in1_host[unsafe_offset=i] = Float32((i % 2) * -i * 2)
-        out_host[unsafe_offset=i] = Float32(0.0)
-
-    queue[].copy_to_device(in0_dev.view(), in0_host.unsafe_bitcast[UInt8]())
-    queue[].copy_to_device(
-        in1_dev.view(),
-        in1_host.unsafe_bitcast[UInt8](),
+    var in0_host = List[Float32](length=length, fill_with=lambda i: Float32(i))
+    var in1_host = List[Float32](
+        length=length,
+        fill_with=lambda i: Float32((i % 2) * -i * 2),
     )
-    queue[].synchronize()
+    var out_host = List(length=length, fill=Float32(0.0))
+
+    queue.copy_to_device(
+        in0_dev.view(), in0_host.unsafe_ptr().unsafe_bitcast[UInt8]()
+    )
+    queue.copy_to_device(
+        in1_dev.view(),
+        in1_host.unsafe_ptr().unsafe_bitcast[UInt8](),
+    )
+    queue.synchronize()
 
     # Get GPU addresses for each buffer.
     var in0_ptr = ctx.memory_get_address(in0_dev)
@@ -84,79 +86,74 @@ def do_execute[
     var length_val = Int(length)
 
     # Pack kernel arguments — order must match the kernel signature: a, b, result, n.
-    var args = alloc[OpaquePointer[ImmUntrackedOrigin]](
-        {length = 4}
-    ).unsafe_leak()
-    var arg_sizes = alloc[UInt64]({length = 4}).unsafe_leak()
-
-    args[unsafe_offset=0] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=in0_ptr)
-    )
-    args[unsafe_offset=1] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=in1_ptr)
-    )
-    args[unsafe_offset=2] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=out_ptr)
-    )
-    args[unsafe_offset=3] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=length_val)
-    )
-    arg_sizes[unsafe_offset=0] = UInt64(size_of[UInt64]())
-    arg_sizes[unsafe_offset=1] = UInt64(size_of[UInt64]())
-    arg_sizes[unsafe_offset=2] = UInt64(size_of[UInt64]())
-    arg_sizes[unsafe_offset=3] = UInt64(size_of[Int]())
+    var args: List[
+        ImmOpaquePointer[
+            ImmOrigin(origin_of(in0_ptr, in1_ptr, out_ptr, length_val))
+        ]
+    ] = [
+        ImmPointer(to=in0_ptr).unsafe_bitcast[NoneType](),
+        ImmPointer(to=in1_ptr).unsafe_bitcast[NoneType](),
+        ImmPointer(to=out_ptr).unsafe_bitcast[NoneType](),
+        ImmPointer(to=length_val).unsafe_bitcast[NoneType](),
+    ]
+    var arg_sizes: List[UInt64] = [
+        UInt64(size_of[UInt64]()),
+        UInt64(size_of[UInt64]()),
+        UInt64(size_of[UInt64]()),
+        UInt64(size_of[Int]()),
+    ]
 
     # Execute.
     comptime block_dim = UInt32(256)
     comptime grid_dim = UInt32(length // Int(block_dim))
 
-    queue[].execute(
+    queue.execute_raw_grid_block(
         func,
         grid=(grid_dim, UInt32(1), UInt32(1)),
         block=(block_dim, UInt32(1), UInt32(1)),
-        args=args,
-        arg_sizes=rebind[Pointer[UInt64, MutAnyOrigin]](arg_sizes),
-        num_args=UInt32(4),
+        args=UntypedKernelArgsSpan(
+            args.unsafe_ptr(), arg_sizes.unsafe_ptr(), UInt32(4)
+        ),
     )
+    _ = bundle
+    _ = info
 
     # Copy results back.
-    queue[].copy_from_device(
-        out_host.unsafe_bitcast[UInt8](),
+    queue.copy_from_device(
+        out_host.unsafe_ptr().unsafe_bitcast[UInt8](),
         out_dev.view(),
     )
-    queue[].synchronize()
+    queue.synchronize()
 
     # Verify.
     for i in range(length):
         var fi = Float32(i)
         var expected = (fi % 2) * -fi * 2 + fi
-        assert_equal(out_host[unsafe_offset=i], expected)
+        assert_equal(out_host[i], expected)
 
     # Also test out DtoD copies
     var out_dev_copy = ctx.alloc_sync(UInt64(buf_size))
-    var out_host_copy = alloc[Float32]({length = length}).unsafe_leak()
-    for i in range(length):
-        out_host_copy[unsafe_offset=i] = Float32(0.0)
+    var out_host_copy = List(length=length, fill=Float32(0.0))
 
-    queue[].copy_intra_device(out_dev_copy.view(), out_dev.view())
-    queue[].synchronize()
-    queue[].copy_from_device(
-        out_host_copy.unsafe_bitcast[UInt8](),
+    queue.copy_intra_device(out_dev_copy.view(), out_dev.view())
+    queue.synchronize()
+    queue.copy_from_device(
+        out_host_copy.unsafe_ptr().unsafe_bitcast[UInt8](),
         out_dev_copy.view(),
     )
-    queue[].synchronize()
+    queue.synchronize()
 
     for i in range(length):
-        assert_equal(out_host_copy[unsafe_offset=i], out_host[unsafe_offset=i])
+        assert_equal(out_host_copy[i], out_host[i])
 
     # Cleanup.
-    out_host_copy.unsafe_free()
-    args.unsafe_free()
-    arg_sizes.unsafe_free()
-    in0_host.unsafe_free()
-    in1_host.unsafe_free()
-    out_host.unsafe_free()
+    # Keep the host input lists alive until their async copies complete.
+    _ = in0_host^
+    _ = in1_host^
+    # Unloading the bundle needs the context, which the bundle doesn't keep
+    # alive, and it must outlive every launch of `func`.
     ctx.unload_function(func)
+    _ = bundle^
     ctx.free_sync(out_dev_copy^)
     ctx.free_sync(out_dev^)
     ctx.free_sync(in1_dev^)
@@ -174,32 +171,26 @@ def do_offset_copy_test[
     var stream = ctx.create_stream()
     var device_buffer = ctx.alloc_sync(UInt64(n))
 
-    var src = alloc[UInt8]({length = half}).unsafe_leak()
-    for i in range(half):
-        src[unsafe_offset=i] = UInt8(0xAB)
+    var src = List(length=half, fill=UInt8(0xAB))
 
     # Fill the lower half, then write the upper half at byte offset `half`.
-    stream[].set_memory(
+    stream.set_memory(
         device_buffer.view(byte_offset=UInt64(0), byte_size=UInt64(half)),
         value=UInt8(0xCD),
     )
-    stream[].copy_to_device(
+    stream.copy_to_device(
         device_buffer.view(byte_offset=UInt64(half), byte_size=UInt64(half)),
-        src.unsafe_bitcast[UInt8](),
+        src.unsafe_ptr(),
     )
 
-    var host = alloc[UInt8]({length = n}).unsafe_leak()
-    stream[].copy_from_device(
-        host.unsafe_bitcast[UInt8](), device_buffer.view()
-    )
-    stream[].synchronize()
+    var host = List(length=n, fill=UInt8(0))
+    stream.copy_from_device(host.unsafe_ptr(), device_buffer.view())
+    stream.synchronize()
     for i in range(n):
-        assert_equal(
-            host[unsafe_offset=i], UInt8(0xCD) if i < half else UInt8(0xAB)
-        )
+        assert_equal(host[i], UInt8(0xCD) if i < half else UInt8(0xAB))
 
-    src.unsafe_free()
-    host.unsafe_free()
+    # Keep the source list alive until its async copy completes.
+    _ = src^
     ctx.free_sync(device_buffer^)
 
 
@@ -213,24 +204,21 @@ def do_fill_test[
     var stream = ctx.create_stream()
     var device_buffer = ctx.alloc_sync(UInt64(n))
 
-    stream[].fill(
+    stream.fill(
         device_buffer.view(),
         value=UInt64(pattern),
         value_size=UInt64(4),
     )
 
-    var host = alloc[UInt8]({length = n}).unsafe_leak()
-    stream[].copy_from_device(
-        host.unsafe_bitcast[UInt8](), device_buffer.view()
-    )
-    stream[].synchronize()
+    var host = List(length=n, fill=UInt8(0))
+    stream.copy_from_device(host.unsafe_ptr(), device_buffer.view())
+    stream.synchronize()
 
     # 0xDEADBEEF stored little-endian repeats bytes EF BE AD DE.
     for i in range(n):
         var expected_byte = UInt8((pattern >> (8 * (i % 4))) & 0xFF)
-        assert_equal(host[unsafe_offset=i], expected_byte)
+        assert_equal(host[i], expected_byte)
 
-    host.unsafe_free()
     ctx.free_sync(device_buffer^)
 
 
@@ -254,9 +242,9 @@ def do_pinned_copy_test[
         out_ptr[unsafe_offset=i] = UInt8(0)
 
     # pinned -> device -> pinned through the queue's unified copy.
-    queue[].copy(dst=dev, src=pinned_in)
-    queue[].copy(dst=pinned_out, src=dev)
-    queue[].synchronize()
+    queue.copy(dst=dev, src=pinned_in)
+    queue.copy(dst=pinned_out, src=dev)
+    queue.synchronize()
     for i in range(n):
         assert_equal(out_ptr[unsafe_offset=i], UInt8(i % 251))
 
@@ -287,14 +275,14 @@ def main() raises:
     print("Driver:", driver[].name())
     print("Devices:", driver[].device_count())
 
-    var device: ArcPointer[Device[get_device_spec[0]()]]
+    var device: Device[default_accelerator()]
     try:
         device = driver[].get_device[0]()
     except e:
         raise Error(e)
-    print("Device", device[].id, "OK")
+    print("Device", device[]._core[].id, "OK")
 
-    var ctx: ArcPointer[Context[get_device_spec[0]()]]
+    var ctx: Context[default_accelerator()]
     try:
         ctx = device[].get_context()
     except e:

@@ -12,8 +12,13 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.os import abort
+from std.sys import CompilationTarget
 from std.memory import OpaquePointer
 from max.gpu.host import DeviceContext
+from max.gpu.host.info import (
+    default_accelerator,
+    try_default_accelerator_succeeds,
+)
 from std.python import Python, PythonObject
 from std.python.bindings import PythonModuleBuilder
 
@@ -29,20 +34,31 @@ from nn.attention.gpu.mha_decode_partition_heuristic import (
 )
 
 
+# These bindings read only the context's runtime properties, so a plugin target
+# the built-in table has no entry for takes the unknown target.
+comptime _CONTEXT_TARGET = CompilationTarget[
+    _mlir_value=(
+        default_accelerator()
+        ._mlir_value if try_default_accelerator_succeeds() else CompilationTarget._unknown()
+        ._mlir_value
+    )
+]()
+
+
 @export
-def PyInit_kv_cache_ops() abi("C") -> PythonObject:
+def PyInit_kv_cache_ops() abi(.c) -> PythonObject:
     """Creates a Python module with KV-cache helper bindings."""
     try:
         var b = PythonModuleBuilder("kv_cache_ops")
-        b.def_function[mha_decode_num_partitions](
-            "mha_decode_num_partitions",
-            docstring="Returns the MHA decode partition count.",
-        )
         b.def_function[mha_split_kv_decode_num_partitions](
             "mha_split_kv_decode_num_partitions",
             docstring=(
                 "Returns the decode partition count for a split KV cache."
             ),
+        )
+        b.def_function[mha_decode_num_partitions](
+            "mha_decode_num_partitions",
+            docstring="Returns the MHA decode partition count.",
         )
         b.def_function[multiprocessor_count](
             "multiprocessor_count",
@@ -58,8 +74,8 @@ def PyInit_kv_cache_ops() abi("C") -> PythonObject:
         b.def_function[attn_dispatch_resolve](
             "attn_dispatch_resolve",
             docstring=(
-                "Returns the decode dispatch of one KV cache: the key length,"
-                " then the key, then the dispatch record scalars."
+                "Returns the decode dispatch of one KV cache: the key"
+                " length, then the key, then the dispatch record scalars."
             ),
         )
         return b.finalize()
@@ -104,7 +120,7 @@ def mha_decode_num_partitions(
     if n_kv_heads < 1:
         raise Error("n_kv_heads must be positive.")
 
-    var device_ctx = DeviceContext(ctx)
+    var device_ctx = DeviceContext[_CONTEXT_TARGET](ctx)
     var num_partitions = mha_decoding_num_partitions(
         batch_size,
         max_cache_valid_length,
@@ -150,7 +166,9 @@ def mha_split_kv_decode_num_partitions(
 def multiprocessor_count(
     device_context_ptr: PythonObject,
 ) raises -> PythonObject:
-    var device_ctx = DeviceContext(_get_ctx(device_context_ptr))
+    var device_ctx = DeviceContext[_CONTEXT_TARGET](
+        _get_ctx(device_context_ptr)
+    )
     var sm_count = device_ctx.device().multiprocessor_count()
     ref cpython = Python().cpython()
     return PythonObject(from_owned=cpython.PyLong_FromSsize_t(sm_count))
@@ -198,7 +216,7 @@ def mla_dispatch_args_scalar(
     if page_size < 0:
         raise Error("page_size must be non-negative.")
 
-    var device_ctx = DeviceContext(ctx)
+    var device_ctx = DeviceContext[_CONTEXT_TARGET](ctx)
 
     var scalars = mla_decode_dispatch_scalars(
         device_ctx,
@@ -246,7 +264,7 @@ def attn_dispatch_resolve(
         flags=Int(py=fields_obj[8]),
     )
     var resolved = _attn_dispatch_resolve(
-        DeviceContext(_get_ctx(device_context_ptr)),
+        DeviceContext[_CONTEXT_TARGET](_get_ctx(device_context_ptr)),
         desc,
         Int(py=batch_size_obj),
         Int(py=q_max_seq_len_obj),

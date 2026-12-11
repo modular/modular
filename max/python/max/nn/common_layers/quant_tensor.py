@@ -143,6 +143,56 @@ class FP8BlockTensor(_QuantizedWeight):
             block_size=block_size,
         )
 
+    @classmethod
+    def stacked_zeros(
+        cls,
+        num_experts: int,
+        shape: tuple[int, int],
+        *,
+        block_size: tuple[int, int] = (128, 128),
+        scale_dtype: DType = DType.float32,
+        device: DeviceMapping | None = None,
+    ) -> FP8BlockTensor:
+        """Builds a zero-filled stack of ``num_experts`` weights of ``shape``.
+
+        ``weight`` and ``weight_scale_inv`` gain a leading expert axis on
+        ``device``. ``scale_dtype`` is the dtype the scales are stored in, which
+        a checkpoint may pick differently from the ``float32`` the kernels read;
+        :meth:`with_scale_dtype` casts them.
+        """
+        rows, cols = int(shape[0]), int(shape[1])
+        block_m, block_k = block_size
+        return cls(
+            weight=new_parameter(
+                (num_experts, rows, cols),
+                dtype=DType.float8_e4m3fn,
+                device=device,
+            ),
+            weight_scale_inv=new_parameter(
+                (
+                    num_experts,
+                    _ceildiv(rows, block_m),
+                    _ceildiv(cols, block_k),
+                ),
+                dtype=scale_dtype,
+                device=device,
+            ),
+            block_size=block_size,
+        )
+
+    def with_scale_dtype(self, dtype: DType) -> FP8BlockTensor:
+        """Returns this tensor with its scales cast to ``dtype``.
+
+        Returns ``self`` when the scales already have ``dtype``.
+        """
+        if self.weight_scale_inv.dtype == dtype:
+            return self
+        return FP8BlockTensor(
+            weight=self.weight,
+            weight_scale_inv=self.weight_scale_inv.cast(dtype),
+            block_size=self.block_size,
+        )
+
     @property
     def block_size(self) -> tuple[int, int]:
         """Quantization block shape as ``(rows, cols)``."""
@@ -1249,6 +1299,10 @@ class NVFP4TensorQuantizer(_Quantizer, NVFP4Tensor):
         ):
             mults.append(1.0)
         candidates = F.constant(mults, DType.float32, source.device)
+        # ``input_scale`` is cached on first read. Read it here, because the
+        # first read inside ``step`` would cache a value from the loop body
+        # that the quantization after the loop then returns.
+        _ = self.input_scale
         # One global scale for every candidate. A fused group already pinned
         # its shared amax; otherwise pin this tensor's own for the search.
         pinned = self._pinned_amax
@@ -1464,6 +1518,22 @@ QuantAwareTensor: TypeAlias = (
     | MXFP8Activation
     | FP8BlockActivation
 )
+"""A weight that a quantized layer accepts.
+
+It is a plain :class:`~max.tensor.Tensor` or one of the quantized tensor,
+quantizer, or activation wrappers in this module.
+"""
+
+
+def weight_mapping(weight: QuantAwareTensor) -> DeviceMapping:
+    """Reads the underlying tensor layout without materializing quantized data."""
+    if isinstance(weight, _Quantizer):
+        return weight._weight.mapping
+    if isinstance(weight, _QuantizedWeight):
+        return weight.weight.mapping
+    if isinstance(weight, Tensor):
+        return weight.mapping
+    return weight.data.mapping
 
 
 def all_fp8_block(

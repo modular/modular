@@ -13,9 +13,12 @@
 
 """Provides a persistent tile scheduler for grouped matmul GPU kernels."""
 
+from std.builtin._enum import EnumLike
+from std.bit import count_trailing_zeros
 from std.math import ceildiv
 
-from max.gpu import block_idx, grid_dim
+from max.gpu import WARP_SIZE, block_idx, grid_dim, lane_id
+import max.gpu.primitives.warp as warp
 
 from std.utils.fast_div import FastDiv
 from std.utils.coord import Coord
@@ -32,12 +35,12 @@ struct RasterOrder(EnumLike, TrivialRegisterPassable):
     comptime AlongN = Self(0)
     comptime AlongM = Self(1)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "AlongN".value,
         "AlongM".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -128,8 +131,12 @@ struct TileScheduler[
     swizzle: Bool = False,
     swapAB: Bool = True,
     invariant_offsets: Bool = True,
+    warp_scan: Bool = False,
 ](TrivialRegisterPassable):
     """Schedules output tiles across CTAs for a persistent grouped matmul kernel.
+
+    With `warp_scan` enabled, `fetch_next_work` is warp-collective. Every
+    lane of the warp must call it with the same scheduler state.
 
     Parameters:
         group_offsets_origin: Memory origin of `group_offsets` (inferred).
@@ -149,6 +156,7 @@ struct TileScheduler[
             (non-coherent) loads, which the compiler may schedule above a
             programmatic-dependent-launch wait. Set it to False when a
             predecessor grid writes `group_offsets`.
+        warp_scan: Whether lanes cooperate to scan a warp of groups at once.
     """
 
     var num_active_experts: Int
@@ -216,6 +224,16 @@ struct TileScheduler[
 
     @inline(.always)
     def fetch_next_work(mut self) -> WorkInfo:
+        """Returns this CTA's next work tile.
+
+        With `warp_scan` enabled, call collectively from the warp.
+
+        Returns:
+            The next work tile, or a done `WorkInfo` once no group is left.
+        """
+        comptime if Self.warp_scan:
+            return self._fetch_next_work_warp()
+
         self.current_iter += 1
         var next_block_idx = UInt32(self.current_iter) * UInt32(
             grid_dim.x
@@ -223,10 +241,8 @@ struct TileScheduler[
         var start_idx = self._group_offset(self.current_group_idx)
 
         var num_dynamic_dim_blocks: UInt32
-        # Trim to the next group
         while True:
             if self.current_group_idx >= UInt32(self.num_active_experts):
-                # at this point, we finished all groups
                 return WorkInfo(0, 0, False, True)
 
             var end_idx = self._group_offset(self.current_group_idx + 1)
@@ -252,13 +268,75 @@ struct TileScheduler[
             start_idx = end_idx
 
         var group_local_block_idx = next_block_idx - self.block_idx_start
-        var is_valid = (
-            group_local_block_idx
-            < num_dynamic_dim_blocks * Self.num_static_dim_blocks
+        return self._tile_work(
+            start_idx, group_local_block_idx, num_dynamic_dim_blocks
         )
-        if not is_valid:
-            return WorkInfo(0, 0, False, False)
 
+    # Not inlined: every warp role calls it, and one copy is faster than eight.
+    @inline(.never)
+    def _fetch_next_work_warp(mut self) -> WorkInfo:
+        self.current_iter += 1
+        var next_block_idx = UInt32(self.current_iter) * UInt32(
+            grid_dim.x
+        ) + UInt32(block_idx.x)
+        var target_dyn_block = next_block_idx // Self.num_static_dim_blocks
+
+        # Independent loads let each scan step cover `WARP_SIZE` groups.
+        var num_groups = UInt32(self.num_active_experts)
+        comptime mask_type = DType.uint32 if WARP_SIZE <= 32 else DType.uint64
+        while self.current_group_idx < num_groups:
+            var group = self.current_group_idx + UInt32(lane_id())
+            var group_start: UInt32 = 0
+            var group_blocks: UInt32 = 0
+            if group < num_groups:
+                group_start = self._group_offset(group)
+                group_blocks = ceildiv(
+                    self._group_offset(group + 1) - group_start,
+                    UInt32(Self.cta_group_tile_shape[Self.dynamic_dim]),
+                )
+            var blocks_through = self.current_dynamic_dim_cumsum + (
+                warp.prefix_sum(group_blocks)
+            )
+            # The first lane whose prefix passes the block owns it. An empty
+            # group leaves the prefix flat, so it never owns one.
+            var owners = warp.vote[mask_type](target_dyn_block < blocks_through)
+            if owners != 0:
+                var owner = UInt32(count_trailing_zeros(owners))
+                self.current_group_idx += owner
+                self.current_dynamic_dim_cumsum = warp.shuffle_idx(
+                    blocks_through - group_blocks, owner
+                )
+                var start_idx = warp.shuffle_idx(group_start, owner)
+                var num_dynamic_dim_blocks = warp.shuffle_idx(
+                    group_blocks, owner
+                )
+                var group_local_block_idx = (
+                    next_block_idx
+                    - self.current_dynamic_dim_cumsum
+                    * Self.num_static_dim_blocks
+                )
+                return self._tile_work(
+                    start_idx, group_local_block_idx, num_dynamic_dim_blocks
+                )
+
+            self.current_group_idx += UInt32(WARP_SIZE)
+            self.current_dynamic_dim_cumsum = warp.shuffle_idx(
+                blocks_through, UInt32(WARP_SIZE - 1)
+            )
+
+        return WorkInfo(0, 0, False, True)
+
+    @inline(.always)
+    def _tile_work(
+        self,
+        start_idx: UInt32,
+        group_local_block_idx: UInt32,
+        num_dynamic_dim_blocks: UInt32,
+    ) -> WorkInfo:
+        # Both scans stop at the group that owns the block, so no tile falls
+        # past its group. This is not a `debug_assert`: the PTX compiler
+        # crashes on the SM100 kernel when it carries the assert's failure
+        # path.
         var num_n_blocks = (
             num_dynamic_dim_blocks if Self.swapAB else Self.num_static_dim_blocks
         )
@@ -271,16 +349,7 @@ struct TileScheduler[
             n += start_idx
         else:
             m += start_idx
-        # In GMM scheduler, a tile may be invalid, but that is an independent
-        # condition from `is_done/terminate`, that is, the CTA might have more
-        # work to do in the next group. This is the consequence of not aligning
-        # each group with `num_n_blocks * num_m_blocks`.
-        return WorkInfo(
-            m,
-            n,
-            True,
-            False,
-        )
+        return WorkInfo(m, n, True, False)
 
     @inline(.always)
     def _get_swizzled_block_idx(

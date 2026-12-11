@@ -21,6 +21,7 @@ print(CompilationTarget.is_x86())
 ```
 """
 
+from std.builtin._enum import EnumLike
 from std.builtin.rebind import downcast
 from std.builtin.variadics import _MLIR
 from std.collections.string.string_span import _get_kgen_string
@@ -77,7 +78,7 @@ def current_accelerator() -> type_of(CompilationTarget.current()):
     return target
 
 
-comptime _ANY = "<any>"
+comptime _any = "<any>"
 
 comptime _empty_target = __mlir_attr[
     `#kgen.target<triple = "", `,
@@ -164,7 +165,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         """
 
         comptime note_text = note.map(
-            lambda (n: String) -> String: String(t" Note: {n}")
+            lambda n -> String: String(t" Note: {n}")
         ).or_else("")
         comptime msg = "Current compilation target does not support"
         comptime op_text = String(
@@ -184,7 +185,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         Returns:
             True if the triple matches and False otherwise.
         """
-        return StringLiteral[Self.__triple()]()._is_identical(name)
+        return Self.__triple()._is_identical(name)
 
     @inline(.nodebug)
     @staticmethod
@@ -214,9 +215,16 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     def _arch() -> StaticString:
         return StaticString(Self.__arch())
 
+    comptime _arch_value = __mlir_attr[
+        `#kgen.param.expr<target_get_field,`,
+        Self._mlir_value,
+        `, "arch" : !kgen.string`,
+        `> : !kgen.string`,
+    ]
+
     @inline(.nodebug)
     @staticmethod
-    def __arch() -> __mlir_type.`!kgen.string`:
+    def __arch() -> StringLiteral[Self._arch_value]:
         """Get the target processor string from the compilation target.
 
         Returns:
@@ -224,12 +232,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             the GPU architecture for an accelerator target (e.g., "sm_100a",
             "gfx942"). For the host architecture, see `__triple_arch()`.
         """
-        return __mlir_attr[
-            `#kgen.param.expr<target_get_field,`,
-            Self._mlir_value,
-            `, "arch" : !kgen.string`,
-            `> : !kgen.string`,
-        ]
+        return {}
 
     @staticmethod
     def _is_arch[name: StaticString]() -> Bool:
@@ -247,13 +250,18 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             True if the target processor is the same as the given name, False
             otherwise.
         """
-        return StringLiteral[Self.__arch()]()._is_identical(
-            StringLiteral._from[name]()
-        )
+        return Self.__arch()._is_identical(StringLiteral._From[name]())
+
+    comptime _triple_arch_value = __mlir_attr[
+        `#kgen.param.expr<target_get_field,`,
+        Self._mlir_value,
+        `, "triple_arch" : !kgen.string`,
+        `> : !kgen.string`,
+    ]
 
     @inline(.nodebug)
     @staticmethod
-    def __triple_arch() -> __mlir_type.`!kgen.string`:
+    def __triple_arch() -> StringLiteral[Self._triple_arch_value]:
         """Get the architecture of the compilation target's triple.
 
         Returns:
@@ -261,22 +269,19 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             Equivalent spellings are canonicalized, so an `arm64-apple-darwin`
             triple reports "aarch64" and an `i686-*` triple reports "i386".
         """
-        return __mlir_attr[
-            `#kgen.param.expr<target_get_field,`,
-            Self._mlir_value,
-            `, "triple_arch" : !kgen.string`,
-            `> : !kgen.string`,
-        ]
+        return {}
+
+    comptime _triple_value = __mlir_attr[
+        `#kgen.param.expr<target_get_field,`,
+        Self._mlir_value,
+        `, "triple" : !kgen.string`,
+        `> : !kgen.string`,
+    ]
 
     @inline(.nodebug)
     @staticmethod
-    def __triple() -> __mlir_type.`!kgen.string`:
-        return __mlir_attr[
-            `#kgen.param.expr<target_get_field,`,
-            Self._mlir_value,
-            `, "triple" : !kgen.string`,
-            `> : !kgen.string`,
-        ]
+    def __triple() -> StringLiteral[Self._triple_value]:
+        return {}
 
     @staticmethod
     def _is_triple_arch[name: StaticString]() -> Bool:
@@ -294,9 +299,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             True if the target's architecture is the same as the given name,
             False otherwise.
         """
-        return StringLiteral[Self.__triple_arch()]()._is_identical(
-            StringLiteral._from[name]()
-        )
+        return Self.__triple_arch()._is_identical(StringLiteral._From[name]())
 
     @staticmethod
     def _eq_triple_and_arch[other: CompilationTarget]() -> Bool:
@@ -312,43 +315,41 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
             True if both the triple and the processor architecture are the same
             as those of `other`, False otherwise.
         """
-        return StringLiteral[Self.__triple()]()._is_identical(
-            StringLiteral[other.__triple()]()
-        ) and StringLiteral[Self.__arch()]()._is_identical(
-            StringLiteral[other.__arch()]()
-        )
+        return Self.__triple()._is_identical(
+            other.__triple()
+        ) and Self.__arch()._is_identical(other.__arch())
 
     @inline(.nodebug)
     @staticmethod
     def _os() -> StaticString:
-        var res = __mlir_attr[
+        comptime res = __mlir_attr[
             `#kgen.param.expr<target_get_field,`,
             Self._mlir_value,
             `, "os" : !kgen.string`,
             `> : !kgen.string`,
         ]
-        return StaticString(res)
+        return StringLiteral[res]().as_string_slice()
 
     # ===----------------------------------------------------------------------=== #
     # Plugin attribute access
     # ===----------------------------------------------------------------------=== #
 
-    comptime _first_conforming_plugin[
-        Trait: type_of(AnyType), *, default: Trait
+    comptime _FirstConformingPlugin[
+        Trait: type_of(AnyType), *, Default: Trait
     ] = TargetPluginSelector[
         Self(),
-        default,
+        Default,
     ].selected
     """The first conforming plugin implementing `Trait` set on this target, or
-    `default` if no such plugin is set.
+    `Default` if no such plugin is set.
 
     Parameters:
         Trait: The plugin trait to look for.
-        default: The default implementation of `Trait` to use if no conforming plugin is set.
+        Default: The default implementation of `Trait` to use if no conforming plugin is set.
     """
 
-    comptime _std_plugin: StdPlugin = Self._first_conforming_plugin[
-        StdPlugin, default=_default_std_plugin[Self()]
+    comptime _std_plugin: StdPlugin = Self._FirstConformingPlugin[
+        StdPlugin, Default=_default_std_plugin[Self()]
     ]
     """The stdlib plugin selected for this target, before specialization.
 
@@ -775,7 +776,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     # NOTE: Uses a sentinel instead of Optional to avoid recursive elaboration.
     # TODO(MOCO-5022): Make these @staticmethod's once side effect bug is fixed
     @inline(.nodebug)
-    def is_nvidia_gpu[subarch: StaticString = _ANY](self) -> Bool:
+    def is_nvidia_gpu[subarch: StaticString = _any](self) -> Bool:
         """Returns True if the target triple is `nvptx64-nvidia-cuda`,
         and optionally if the target is also the specified sub-architecture, and False otherwise.
 
@@ -787,7 +788,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         """
         comptime is_nvidia = Self.is_triple["nvptx64-nvidia-cuda"]()
 
-        comptime if not StringLiteral._from[subarch]()._is_identical(_ANY):
+        comptime if not StringLiteral._From[subarch]()._is_identical(_any):
             return is_nvidia and Self._is_arch[subarch]()
         else:
             return is_nvidia
@@ -795,7 +796,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     # NOTE: Uses a sentinel instead of Optional to avoid recursive elaboration.
     # TODO(MOCO-5022): Make these @staticmethod's once side effect bug is fixed
     @inline(.nodebug)
-    def is_amd_gpu[subarch: StaticString = _ANY](self) -> Bool:
+    def is_amd_gpu[subarch: StaticString = _any](self) -> Bool:
         """Returns True if the target triple is an AMD GPU triple, and
         optionally if the target is also the specified sub-architecture,
         and False otherwise.
@@ -813,7 +814,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         # legacy `amdgcn` -- to `amdgpu`.
         comptime is_amd = Self._is_triple_arch["amdgpu"]()
 
-        comptime if not StringLiteral._from[subarch]()._is_identical(_ANY):
+        comptime if not StringLiteral._From[subarch]()._is_identical(_any):
             return is_amd and Self._is_arch[subarch]()
         else:
             return is_amd
@@ -821,7 +822,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
     # NOTE: Uses a sentinel instead of Optional to avoid recursive elaboration.
     # TODO(MOCO-5022): Make these @staticmethod's once side effect bug is fixed
     @inline(.nodebug)
-    def is_apple_gpu[subarch: StaticString = _ANY](self) -> Bool:
+    def is_apple_gpu[subarch: StaticString = _any](self) -> Bool:
         """Returns True if the target triple is for Apple GPU (Metal, `air64-apple-macosx`),
         and optionally if the target is alos the specified sub-architecture, and False otherwise.
 
@@ -833,7 +834,7 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
         """
         comptime is_apple = Self.is_triple["air64-apple-macosx"]()
 
-        comptime if not StringLiteral._from[subarch]()._is_identical(_ANY):
+        comptime if not StringLiteral._From[subarch]()._is_identical(_any):
             return is_apple and Self._is_arch[subarch]()
         else:
             return is_apple
@@ -854,33 +855,33 @@ struct CompilationTarget[_mlir_value: _TargetType = _current_target(), //](
 
     @inline(.nodebug)
     def _is_sm_8x(self) -> Bool:
-        return self._is_nvidia_gpu_any[_SM_80X_ARCHS]()
+        return self._is_nvidia_gpu_any[_sm_80x_archs]()
 
     @inline(.nodebug)
     def _is_sm_9x(self) -> Bool:
-        return self._is_nvidia_gpu_any[_SM_90X_ARCHS]()
+        return self._is_nvidia_gpu_any[_sm_90x_archs]()
 
     @inline(.nodebug)
     def _has_blackwell_tcgen05(self) -> Bool:
         return self._is_nvidia_gpu_any[
-            _SM_100X_ARCHS + _SM_101X_ARCHS + _SM_103X_ARCHS
+            _sm_100x_archs + _sm_101x_archs + _sm_103x_archs
         ]()
 
     @inline(.nodebug)
     def _is_sm_100x(self) -> Bool:
-        return self._is_nvidia_gpu_any[_SM_100X_ARCHS]()
+        return self._is_nvidia_gpu_any[_sm_100x_archs]()
 
     @inline(.nodebug)
     def _is_sm_110x(self) -> Bool:
-        return self._is_nvidia_gpu_any[_SM_110X_ARCHS]()
+        return self._is_nvidia_gpu_any[_sm_110x_archs]()
 
     @inline(.nodebug)
     def _is_sm_120x(self) -> Bool:
-        return self._is_nvidia_gpu_any[_SM_120X_ARCHS]()
+        return self._is_nvidia_gpu_any[_sm_120x_archs]()
 
     @inline(.nodebug)
     def _is_sm_121x(self) -> Bool:
-        return self._is_nvidia_gpu_any[_SM_121X_ARCHS]()
+        return self._is_nvidia_gpu_any[_sm_121x_archs]()
 
     #
     # 'or newer' variants
@@ -1006,19 +1007,20 @@ def _accelerator_arch() -> StaticString:
     Returns:
         The accelerator architecture string for the current target accelerator.
     """
-    return StaticString(
+    comptime arch = (
         __mlir_attr.`#kgen.param.expr<accelerator_arch> : !kgen.string`
     )
+    return StringLiteral[arch]().as_string_slice()
 
 
-comptime _SM_80X_ARCHS: List[StaticString] = ["sm_80", "sm_86", "sm_89"]
-comptime _SM_90X_ARCHS: List[StaticString] = ["sm_90", "sm_90a"]
-comptime _SM_100X_ARCHS: List[StaticString] = ["sm_100", "sm_100a"]
-comptime _SM_101X_ARCHS: List[StaticString] = ["sm_101", "sm_101a"]
-comptime _SM_103X_ARCHS: List[StaticString] = ["sm_103", "sm_103a"]
-comptime _SM_110X_ARCHS: List[StaticString] = ["sm_110", "sm_110a"]
-comptime _SM_120X_ARCHS: List[StaticString] = ["sm_120", "sm_120a"]
-comptime _SM_121X_ARCHS: List[StaticString] = ["sm_121", "sm_121a"]
+comptime _sm_80x_archs: List[StaticString] = ["sm_80", "sm_86", "sm_89"]
+comptime _sm_90x_archs: List[StaticString] = ["sm_90", "sm_90a"]
+comptime _sm_100x_archs: List[StaticString] = ["sm_100", "sm_100a"]
+comptime _sm_101x_archs: List[StaticString] = ["sm_101", "sm_101a"]
+comptime _sm_103x_archs: List[StaticString] = ["sm_103", "sm_103a"]
+comptime _sm_110x_archs: List[StaticString] = ["sm_110", "sm_110a"]
+comptime _sm_120x_archs: List[StaticString] = ["sm_120", "sm_120a"]
+comptime _sm_121x_archs: List[StaticString] = ["sm_121", "sm_121a"]
 
 
 @inline(.nodebug)
@@ -1079,7 +1081,7 @@ def is_gpu() -> Bool:
 
 
 @inline(.nodebug)
-def is_nvidia_gpu[subarch: StaticString = _ANY]() -> Bool:
+def is_nvidia_gpu[subarch: StaticString = _any]() -> Bool:
     """Checks whether the current compilation target is an NVIDIA GPU.
 
     Equivalent to `CompilationTarget.current().is_nvidia_gpu[subarch]()`.
@@ -1094,7 +1096,7 @@ def is_nvidia_gpu[subarch: StaticString = _ANY]() -> Bool:
 
 
 @inline(.nodebug)
-def is_amd_gpu[subarch: StaticString = _ANY]() -> Bool:
+def is_amd_gpu[subarch: StaticString = _any]() -> Bool:
     """Checks whether the current compilation target is an AMD GPU.
 
     Equivalent to `CompilationTarget.current().is_amd_gpu[subarch]()`.
@@ -1109,7 +1111,7 @@ def is_amd_gpu[subarch: StaticString = _ANY]() -> Bool:
 
 
 @inline(.nodebug)
-def is_apple_gpu[subarch: StaticString = _ANY]() -> Bool:
+def is_apple_gpu[subarch: StaticString = _any]() -> Bool:
     """Checks whether the current compilation target is an Apple GPU.
 
     Equivalent to `CompilationTarget.current().is_apple_gpu[subarch]()`.
@@ -1123,7 +1125,7 @@ def is_apple_gpu[subarch: StaticString = _ANY]() -> Bool:
     return CompilationTarget.current().is_apple_gpu[subarch]()
 
 
-comptime _AMD_GCN_ARCHS: List[StaticString] = [
+comptime _amd_gcn_archs: List[StaticString] = [
     "gfx600",
     "gfx601",
     "gfx602",
@@ -1154,13 +1156,13 @@ def _is_amd_gcn() -> Bool:
     Returns:
         True if GCN and False otherwise.
     """
-    comptime for arch in _AMD_GCN_ARCHS:
+    comptime for arch in _amd_gcn_archs:
         comptime if is_amd_gpu[arch]():
             return True
     return False
 
 
-comptime _AMD_RDNA1_ARCHS: List[StaticString] = [
+comptime _amd_rdna1_archs: List[StaticString] = [
     "gfx1010",  # Navi 10 (RX 5700 XT/5700)
     "gfx1011",  # Navi 12
     "gfx1012",  # Navi 14 (RX 5500 XT/5500)
@@ -1182,13 +1184,13 @@ def _is_amd_rdna1() -> Bool:
     Returns:
         True if the RDNA1 and False otherwise.
     """
-    comptime for arch in _AMD_RDNA1_ARCHS:
+    comptime for arch in _amd_rdna1_archs:
         comptime if is_amd_gpu[arch]():
             return True
     return False
 
 
-comptime _AMD_RDNA2_ARCHS: List[StaticString] = [
+comptime _amd_rdna2_archs: List[StaticString] = [
     "gfx1030",  # Navi 21 (RX 6900/6800)
     "gfx1031",  # Navi 22 (RX 6700)
     "gfx1032",  # Navi 23 (RX 6600)
@@ -1216,13 +1218,13 @@ def _is_amd_rdna2() -> Bool:
     Returns:
         True if the RDNA2 and False otherwise.
     """
-    comptime for arch in _AMD_RDNA2_ARCHS:
+    comptime for arch in _amd_rdna2_archs:
         comptime if is_amd_gpu[arch]():
             return True
     return False
 
 
-comptime _AMD_RDNA3_ARCHS: List[StaticString] = [
+comptime _amd_rdna3_archs: List[StaticString] = [
     "gfx1100",  # Navi 31
     "gfx1101",  # Navi 32
     "gfx1102",  # Navi 33
@@ -1252,7 +1254,7 @@ def _is_amd_rdna3() -> Bool:
     Returns:
         True if the RDNA3 and False otherwise.
     """
-    comptime for arch in _AMD_RDNA3_ARCHS:
+    comptime for arch in _amd_rdna3_archs:
         comptime if is_amd_gpu[arch]():
             return True
     return False
@@ -1397,12 +1399,12 @@ struct Endian(EnumLike, Equatable, TrivialRegisterPassable, Writable):
 
     # Case names are listed in `_value` order, so `_value` is the
     # discriminant.
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "big".value, "little".value
     ].values
     comptime _enum_case_types: _MLIR.KGENParamListType[
         AnyType
-    ] = TypeList.splat[2, Tuple[]].values
+    ] = TypeList.Splat[2, Tuple[]].values
 
     @inline(.always)
     def _get_enum_discriminant(self) -> Int:
@@ -1491,28 +1493,27 @@ def stdlib_plugin[target: _TargetType = _current_target()]() -> StaticString:
     Returns:
         The stdlib plugin name for the specified target.
     """
-    return StaticString(
-        __mlir_attr[
-            `#kgen.param.expr<target_get_field,`,
-            target,
-            `, "stdlib_plugin" : !kgen.string`,
-            `> : !kgen.string`,
-        ]
-    )
+    comptime plugin = __mlir_attr[
+        `#kgen.param.expr<target_get_field,`,
+        target,
+        `, "stdlib_plugin" : !kgen.string`,
+        `> : !kgen.string`,
+    ]
+    return StringLiteral[plugin]().as_string_slice()
 
 
 @inline(.nodebug)
 def size_of[
-    type: AnyType, target: CompilationTarget = CompilationTarget.current()
+    T: AnyType, target: CompilationTarget = CompilationTarget.current()
 ]() -> Int:
     """Returns the size of (in bytes) of the type.
 
     The size includes any padding required by the type's alignment, so it is
-    always a multiple of `align_of[type]()` and always matches the stride
+    always a multiple of `align_of[T]()` and always matches the stride
     between adjacent elements of an array of the type.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
@@ -1536,7 +1537,7 @@ def size_of[
     """
     comptime mlir_type = __mlir_attr[
         `#kgen.param.expr<rebind, #kgen.type<!kgen.param<`,
-        type,
+        T,
         `>> : `,
         AnyType,
         `> : !kgen.type`,
@@ -1578,12 +1579,12 @@ def size_of[
 
 @always_inline("builtin")
 def align_of[
-    type: AnyType, target: CompilationTarget = CompilationTarget.current()
+    T: AnyType, target: CompilationTarget = CompilationTarget.current()
 ]() -> Int:
     """Returns the align of (in bytes) of the type.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
@@ -1591,7 +1592,7 @@ def align_of[
     """
     comptime mlir_type = __mlir_attr[
         `#kgen.param.expr<rebind, #kgen.type<!kgen.param<`,
-        type,
+        T,
         `>> : `,
         AnyType,
         `> : !kgen.type`,
@@ -1633,20 +1634,20 @@ def align_of[
 
 @inline(.nodebug)
 def bit_width_of[
-    type: RegisterPassable,
+    T: RegisterPassable,
     target: CompilationTarget = CompilationTarget.current(),
 ]() -> Int:
     """Returns the size of (in bits) of the type.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
         The size of the type in bits.
     """
     comptime CHAR_BIT = 8
-    return CHAR_BIT * size_of[type, target=target]()
+    return CHAR_BIT * size_of[T, target=target]()
 
 
 @inline(.nodebug)
@@ -1667,19 +1668,19 @@ def bit_width_of[
 
 @inline(.nodebug)
 def simd_width_of[
-    type: RegisterPassable,
+    T: RegisterPassable,
     target: CompilationTarget = CompilationTarget.current(),
 ]() -> Int:
     """Returns the vector size of the type on the host system.
 
     Parameters:
-        type: The type in question.
+        T: The type in question.
         target: The target architecture.
 
     Returns:
         The vector size of the type on the host system.
     """
-    return simd_bit_width[target]() // bit_width_of[type, target]()
+    return simd_bit_width[target]() // bit_width_of[T, target]()
 
 
 @inline(.nodebug)

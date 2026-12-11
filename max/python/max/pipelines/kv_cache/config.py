@@ -427,21 +427,25 @@ class KVCacheConfig(ConfigModel):
     )
     """Optional 32-byte hex seed for KV-cache hashing."""
 
-    sparse_offload: bool = Field(
+    hisparse_offload: bool = Field(
         default=False,
         description=(
             "Build the graph for Hybrid HiSparse, which lets a decoding "
             "request give up the GPU copy of its older latent pages to a "
             "pinned host mirror and read back only the rows its indexer "
             "selects, through a per-request hot buffer. Only the GLM-5.x "
-            "ModuleV3 architecture reads it, and only with an FP8 latent "
-            "at data-parallel degree 1; everything else ignores it."
+            "and DeepSeek-V3.2 ModuleV3 architectures read it, with an FP8 "
+            "latent and no context parallelism. Set it on max export and "
+            "serve the artifact on Mach with --hisparse-host-gb: max serve "
+            "and max generate refuse it."
         ),
     )
     """Whether the graph takes Hybrid HiSparse's host and hot tables.
 
-    The exporter's ``--hisparse`` sets it; the sizes it implies are recorded
-    in the export's input-spec sidecar, which the engine checks at boot.
+    ``max export --hisparse-offload`` and gen-mef's ``--hisparse`` set it.
+    gen-mef records the sizes it implies in the input-spec sidecar; a
+    pipeline artifact marks the offloaded pool leaf, and its hot table's
+    width carries the hot pages.
     """
 
     _config_file_section_name: str = PrivateAttr(default="kv_cache_config")
@@ -469,7 +473,9 @@ class KVCacheConfig(ConfigModel):
         stride_alignment: int | None = None,
         scratch: bool = False,
         v_head_dim: int | None = None,
+        int32_value_row_ids: bool = True,
         *,
+        request_private: bool = False,
         mha_num_q_heads: int | None = None,
         mha_attention_mask_window: int | None = None,
     ) -> KVCacheParams:
@@ -526,6 +532,12 @@ class KVCacheConfig(ConfigModel):
             v_head_dim: Dimension of each value head, when it differs from
                 ``head_dim``. Defaults to ``None``, the same as ``head_dim``.
                 See :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.v_head_dim`.
+            int32_value_row_ids: Whether the cache's kernels fold a value row
+                into an int32 id, which caps the pages the pool holds. See
+                :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.int32_value_row_ids`.
+            request_private: Whether a prefix hit rebuilds the window cache's
+                pages instead of sharing them (see
+                :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.request_private`).
 
         Returns:
             The constructed KV cache parameters.
@@ -557,6 +569,8 @@ class KVCacheConfig(ConfigModel):
             stride_alignment=stride_alignment,
             scratch=scratch,
             v_head_dim=v_head_dim,
+            int32_value_row_ids=int32_value_row_ids,
+            request_private=request_private,
         )
         if is_mla:
             if num_q_heads is None:

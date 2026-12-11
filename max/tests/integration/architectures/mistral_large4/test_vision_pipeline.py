@@ -12,34 +12,20 @@
 # ===----------------------------------------------------------------------=== #
 """Mistral Large 4's vision pipeline: registration, preprocessing, wiring.
 
-S3 makes the architecture text+vision, so the retired S2 gate
-(``test_vision_gating.py``, which pinned the model OUT of the vision drive
-until the tokenizer and context landed) is replaced here by the pins that
-hold the wiring together:
-
-* the architecture registers the vision tokenizer, the vision context and
-  image input, and the pipeline model satisfies the structural
-  ``SupportsVisionEncoding`` protocol the pipeline drives -- spec, methods
-  and vision context land together, never a spec that nothing can execute;
+* the architecture registers its decoder and vision tower by role, the
+  vision tokenizer, the vision context and image input, and its batch
+  processor implements the ``SupportsVisionEncoding`` protocol the pipeline's
+  vision cache drives;
 * the processor grows each image placeholder into rows of image tokens
   closed by break tokens and one end token, sizes like the HF reference
   (shrink past 1540 with floor, round every side up to a token multiple,
   never upscale), and its token layout is exact against the S1 golden
   prompts, through the real tokenizer, wherever the fixture is present;
-* ``graph_specs`` returns both graph roles -- the decoder with the
-  vision-merge inputs at its ABI tail and the vision tower on device 0 --
-  and both trace; a module built without ``encodes_images`` keeps the
-  text-only ABI, which is what the fused DSpark graph traces against;
-* a batch with no image never enters vision encoding, and the vision
-  encoder cache is enabled: the arch config sizes its worst-case entry,
-  so the pipeline reserves a budget instead of silently re-encoding;
-* the exporter's language-only build compiles the decoder alone with the
-  text-only ABI, and the shared input packing keeps the text-only
-  buffer layout whenever the vision fields are unset.
-
-The graph_specs trace runs on a virtual B200 (no GPU, no compile); the
-seeded model instance traces the production method, so the roles, the ABI
-order and the two weight slices are what serving builds.
+* the vision encoder cache is enabled: the arch config sizes its worst-case
+  entry, so the pipeline reserves a budget instead of silently re-encoding;
+* the decoder declares the image rows only when the tower is built, which a
+  pipeline artifact and the fused DSpark graph don't, and a checkpoint
+  without a tower is refused while it loads.
 """
 
 from __future__ import annotations
@@ -51,35 +37,18 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import Mock
 
 import numpy as np
 import pytest
-from max import functional as F
-from max.driver import (
-    CPU,
-    Accelerator,
-    Buffer,
-    Device,
-    set_virtual_device_api,
-    set_virtual_device_count,
-    set_virtual_device_target_arch,
-)
+from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef, TensorType
-from max.nn._weight_utils import valued_parameters
-from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.deepseekV3_modulev3.batch_processor import (
-    DeepseekV3ModuleV3BatchProcessor,
-)
-from max.pipelines.architectures.deepseekV3_modulev3.inputs import (
-    DeepseekV3Inputs,
-)
-from max.pipelines.architectures.mistral_large4_modulev3 import (
-    model as ml4_model,
-)
+from max.graph import DeviceRef
+from max.nn.legacy.transformer import ReturnLogits
 from max.pipelines.architectures.mistral_large4_modulev3.arch import (
     mistral_large4_modulev3_arch,
+)
+from max.pipelines.architectures.mistral_large4_modulev3.batch_processor import (
+    MistralLarge4BatchProcessor,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.config import (
     MistralLarge4Config,
@@ -88,14 +57,12 @@ from max.pipelines.architectures.mistral_large4_modulev3.config import (
 from max.pipelines.architectures.mistral_large4_modulev3.context import (
     MistralLarge4VisionContext,
 )
-from max.pipelines.architectures.mistral_large4_modulev3.mistral_large4 import (
-    MistralLarge4,
-)
-from max.pipelines.architectures.mistral_large4_modulev3.model import (
-    MistralLarge4Model,
-)
 from max.pipelines.architectures.mistral_large4_modulev3.model_config import (
     MistralLarge4NormalizedConfig,
+)
+from max.pipelines.architectures.mistral_large4_modulev3.modules import (
+    MistralLarge4Decoder,
+    MistralLarge4VisionTower,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.processor import (
     MistralLarge4Processor,
@@ -104,29 +71,19 @@ from max.pipelines.architectures.mistral_large4_modulev3.tokenizer import (
     MistralLarge4VisionTokenizer,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.vision import (
-    MistralLarge4Vision,
     MistralLarge4VisionConfig,
-    vision_input_types,
-)
-from max.pipelines.architectures.mistral_large4_modulev3.weight_contract import (
-    VISION_PREFIXES,
 )
 from max.pipelines.context import TextAndVisionContext
 from max.pipelines.lib import KVCacheConfig
-from max.pipelines.lib.graph_specs import GraphRole, GraphSpec
+from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.interfaces import arch_has_vision_tower
-from max.pipelines.lib.interfaces.batch_processor import BatchProcessorRuntime
+from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.memory_plan import _vision_row, vision_cache_plan
-from max.pipelines.lib.registration_runtime import (
-    ExpertParallelInputs,
-    ModuleRuntime,
-)
 from max.pipelines.lib.vision_encoder_cache import (
     SupportsVisionEncoding,
     VisionEncoderCache,
 )
 from max.pipelines.modeling.types import InputModality
-from max.tensor import default_device, default_dtype
 from max.tensor.sharding import DeviceMesh
 from safetensors import safe_open
 from transformers import PretrainedConfig
@@ -218,11 +175,13 @@ def test_the_architecture_registers_the_vision_pipeline() -> None:
         mistral_large4_modulev3_arch.context_type is MistralLarge4VisionContext
     )
     assert issubclass(MistralLarge4VisionContext, TextAndVisionContext)
-    # The structural protocol both text-generation variants drive: with the
-    # vision graph spec, the entry points and the vision context type all
-    # present, the model is in the vision drive -- the state the S2 gate
-    # held out until these landed together.
-    assert issubclass(MistralLarge4Model, SupportsVisionEncoding)
+    # The decoder and the tower register by role, and the batch processor
+    # encodes the images the pipeline's vision cache selects.
+    assert mistral_large4_modulev3_arch.modules == {
+        GraphRole.DECODER: MistralLarge4Decoder,
+        GraphRole.VISION: MistralLarge4VisionTower,
+    }
+    assert issubclass(MistralLarge4BatchProcessor, SupportsVisionEncoding)
 
 
 def test_the_context_stores_its_own_scatter_indices() -> None:
@@ -461,303 +420,6 @@ def test_the_processor_pixels_match_the_goldens(case: dict[str, Any]) -> None:
             assert max_diff <= 0.05, case["id"]
 
 
-def _params() -> dict[str, Any]:
-    """The checkpoint's own geometry, cut down to two text layers."""
-    params = copy.deepcopy(
-        json.loads((_TESTDATA / "ml4_nvfp4_params.json").read_text())
-    )
-    params["n_layers"] = 2
-    params["nope"] = "rope,rope"
-    dsa = params["dsa"]
-    dsa["sharing"] = "full,full"
-    kv_sharing = params["kv_sharing"]
-    kv_sharing["source_layers_str"] = "0,1"
-    moe = params["moe"]
-    moe["first_k_dense_replace"] = 1
-    return params
-
-
-def _seeded_model(
-    n_devices: int = 1,
-) -> tuple[MistralLarge4Model, MistralLarge4Config]:
-    """A MistralLarge4Model instance far enough built to run graph_specs.
-
-    The instance is seeded by hand: graph_specs reads the parsed checkpoint,
-    the config, the batch processor and the runtime switches, all of which a
-    real construction would hold by the time it compiles. The checkpoint
-    values are the two lazily built modules' own parameters -- zero
-    allocation, the production names.
-    """
-    normalized = MistralLarge4NormalizedConfig.from_params_json(_params())
-    device_refs = [DeviceRef.GPU(i) for i in range(n_devices)]
-    full_kind = "full"
-    shared_kind = "shared"
-    kv_params = build_kv_params(
-        rope_layers=list(normalized.layers.rope),
-        kv_source_layers=list(normalized.layers.kv_source),
-        indexer_types=[
-            full_kind if owns else shared_kind
-            for owns in normalized.layers.owns_indexer
-        ],
-        num_attention_heads=normalized.n_heads,
-        index_head_dim=normalized.index_head_dim,
-        index_topk=normalized.index_topk,
-        devices=device_refs,
-        kv_cache_config=KVCacheConfig(kv_cache_page_size=128),
-        cache_dtype=DType.float8_e4m3fn,
-    )
-    config = MistralLarge4Config.from_normalized(
-        normalized,
-        kv_params=kv_params,
-        devices=device_refs,
-        max_seq_len=256,
-        graph_mode="prefill",
-    )
-    config.quant_config = config.nvfp4_config
-    config.mesh = DeviceMesh(
-        tuple(Accelerator(i) for i in range(n_devices)), (n_devices,), ("tp",)
-    )
-    config.encodes_images = True
-    # The module harvest below builds the two-layer text module at the
-    # mesh's own width, and a multi-device build refuses to place the 128
-    # routed experts without splitting them: the EP config the runtime init
-    # would build is seeded here first, so the harvest and the spec build
-    # see the same split.
-    if n_devices > 1:
-        config.ep_config = config.expert_parallel_config(
-            ModuleRuntime(
-                mesh=config.mesh,
-                data_parallel_degree=1,
-                max_batch_input_tokens=512,
-                max_batch_total_tokens=None,
-                ep_size=n_devices,
-                ep_use_allreduce=False,
-            )
-        )
-
-    # The hand-seeded instance assigns private attributes a real
-    # construction owns, so the local stays Any for the seeding block.
-    model = cast(Any, object.__new__(MistralLarge4Model))
-    model.devices = [Accelerator(i) for i in range(n_devices)]
-    model.device_refs = device_refs
-    hf_config = PretrainedConfig(
-        text_config=PretrainedConfig(
-            hidden_size=6144, rms_norm_eps=1e-5, vocab_size=204800
-        ),
-        vision_config=PretrainedConfig(
-            hidden_size=2048,
-            intermediate_size=6144,
-            num_hidden_layers=30,
-            num_attention_heads=16,
-            num_channels=3,
-            patch_size=14,
-            image_size=1540,
-            rope_parameters={"rope_theta": 10000.0, "rope_type": "axial"},
-        ),
-        spatial_merge_size=2,
-    )
-    # Two devices run the checkpoint the way the branch serves it at TP2:
-    # attention tensor-parallel, the routed experts split by EP2. The
-    # distributed-runtime init graph_specs runs builds the EP config and
-    # the batch manager off these switches, in virtual-device mode without
-    # a live NVSHMEM runtime.
-    model.pipeline_config = SimpleNamespace(
-        runtime=SimpleNamespace(
-            ep_size=1 if n_devices == 1 else n_devices,
-            ep_use_allreduce=False,
-            ep_fuse_ffn_combine_send=False,
-            max_batch_input_tokens=512,
-        ),
-        model=SimpleNamespace(
-            data_parallel_degree=1,
-            kv_cache=SimpleNamespace(kv_cache_page_size=128),
-            huggingface_config=hf_config,
-            quantization_encoding="bfloat16",
-            # The resolved-cast shortcut: the encoding is settled, so the
-            # resolver never reads the weight repo the stub does not
-            # carry.
-            _resolved_dtype_cast=(None, None),
-        ),
-    )
-    model.kv_params = kv_params
-    # graph_specs sets this through the distributed-runtime init; the
-    # ABI-boundary test reads the input types directly.
-    model._modulev3_extra_input_types = []
-    model.return_logits = ReturnLogits.LAST_TOKEN
-    model.return_hidden_states = ReturnHiddenStates.NONE
-    # What the real construction configures for the config-creation path
-    # the language-only MEF test drives: the model reads both off its
-    # memory plan.
-    model.memory_plan = SimpleNamespace(
-        planned_max_length=256, planned_max_batch_total_tokens=None
-    )
-    model._lora_manager = None
-    model._batch_processor = DeepseekV3ModuleV3BatchProcessor(
-        config,
-        BatchProcessorRuntime(
-            pipeline_config=model.pipeline_config,
-            devices=model.devices,
-            return_logits=ReturnLogits.LAST_TOKEN,
-            max_batch_size=1,
-            max_seq_len=256,
-            max_batch_input_tokens=512,
-        ),
-    )
-    with (
-        F.lazy(),
-        default_device(config.mesh),
-        default_dtype(DType.bfloat16),
-    ):
-        text_module = MistralLarge4(config, kv_params, config.ep_config)
-        vision_module = MistralLarge4Vision(VISION_CONFIG)
-    # The modules' own weights stand in for the parsed checkpoint: the
-    # production names, exactly what a ModuleV3 graph stages with when it is
-    # handed no weights of its own. Valued, because a module built to be
-    # compiled declares its parameters, and a declaration holds no data.
-    model._checkpoint = {
-        **valued_parameters(cast(Any, text_module).parameters),
-        **valued_parameters(cast(Any, vision_module).parameters),
-    }
-    return cast(MistralLarge4Model, model), config
-
-
-def test_graph_specs_traces_both_graph_roles() -> None:
-    """The decoder carries the vision tail; the tower sits on device 0.
-
-    Staged on a virtual B200: graph staging only, no compile, no GPU. The
-    seeded checkpoint's vision names are the vision module's own
-    parameters, so both weight slices carry the production names without an
-    allocation.
-    """
-    set_virtual_device_api("cuda")
-    set_virtual_device_target_arch("sm_100a")
-    set_virtual_device_count(1)
-    try:
-        model, config = _seeded_model()
-        specs = model.graph_specs(config)
-        assert set(specs) == {GraphRole.DECODER, GraphRole.VISION}
-
-        vision = specs[GraphRole.VISION]
-        assert vision.name == "MistralLarge4Vision"
-        # The spec passes the tower's own ABI through, so compare the two
-        # rather than restating its arity here.
-        assert list(vision.input_types) == vision_input_types(
-            VISION_CONFIG, DeviceRef.GPU(0)
-        )
-        vision_weights = set(vision.weights or {})
-        assert vision_weights == {
-            name
-            for name in model._checkpoint
-            if name.startswith(VISION_PREFIXES)
-        }
-        patch_conv = "vision_encoder.patch_conv"
-        assert patch_conv in vision_weights
-        first_wq = "vision_encoder.transformer.layers.0.attention.wq.weight"
-        assert first_wq in vision_weights
-
-        decoder = specs[GraphRole.DECODER]
-        decoder_weights = set(decoder.weights or {})
-        assert not any(
-            name.startswith(VISION_PREFIXES) for name in decoder_weights
-        )
-        assert decoder_weights | vision_weights == set(model._checkpoint)
-
-        input_types = list(decoder.input_types)
-        embeddings_type, indices_type = input_types[-2:]
-        assert isinstance(embeddings_type, TensorType)
-        assert embeddings_type.dtype == DType.bfloat16
-        assert list(embeddings_type.shape) == [
-            "num_image_tokens",
-            config.hidden_size,
-        ]
-        assert embeddings_type.device == DeviceRef.GPU(0)
-        assert isinstance(indices_type, TensorType)
-        assert indices_type.dtype == DType.int32
-        assert list(indices_type.shape) == ["total_image_tokens"]
-        assert indices_type.device == DeviceRef.GPU(0)
-
-        decoder_trace = str(decoder.trace())
-        # The scatter: image rows into the prompt's placeholder positions,
-        # once, fed by the two vision inputs at the ABI tail.
-        assert (
-            decoder_trace.count("gather_scatter.scatter_nd.skip_oob_indices")
-            == 1
-        )
-
-        vision_trace = str(vision.trace())
-        assert vision_trace.count("attention.mha.ragged.no_cache") == (
-            VISION_CONFIG.vision_num_hidden_layers
-        )
-        assert patch_conv in vision_trace
-        self_attn = ".self_attn."
-        assert self_attn not in vision_trace
-    finally:
-        set_virtual_device_count(0)
-
-
-def test_a_module_without_the_vision_flag_keeps_the_text_abi() -> None:
-    """``encodes_images`` is the ABI boundary the fused graph relies on.
-
-    The DSpark pairing builds its target with the flag off and traces
-    ``verify`` against the text-only input list; the pipeline model turns
-    the flag on and its decoder declares the vision tail.
-    """
-    set_virtual_device_api("cuda")
-    set_virtual_device_target_arch("sm_100a")
-    set_virtual_device_count(1)
-    try:
-        model, config = _seeded_model()
-        with_images = model._get_compile_input_types(config)
-        config.encodes_images = False
-        without_images = model._get_compile_input_types(config)
-        config.encodes_images = True
-        assert len(without_images) == len(with_images) - 2
-        assert without_images == tuple(with_images[:-2])
-    finally:
-        set_virtual_device_count(0)
-
-
-def test_a_text_only_batch_never_enters_vision_encoding() -> None:
-    """The pipeline's vision drive skips a batch with no image to encode.
-
-    A text-only request's context holds no image, so the run returns before
-    the model's packing or encoding is ever reached -- text-only traffic
-    never pays the tower. The spies hold that to the methods themselves:
-    had the drive reached the model, the pack or the encode would have run.
-    """
-    set_virtual_device_api("cuda")
-    set_virtual_device_target_arch("sm_100a")
-    set_virtual_device_count(1)
-    try:
-        model, _ = _seeded_model()
-        context = MistralLarge4VisionContext.new_padding_context(
-            max_length=16, model_name="m"
-        )
-        assert not context.needs_vision_encoding
-
-        def _record(name: str) -> Any:
-            def _spy(*args: Any, **kwargs: Any) -> Any:
-                del args, kwargs
-                raise AssertionError(
-                    f"a text-only batch reached the vision drive: {name}"
-                )
-
-            return _spy
-
-        seeded: Any = model
-        seeded.pack_vision_inputs = _record("the vision pack")
-        seeded.vision_execute = _record("the vision encode")
-        cache: VisionEncoderCache[MistralLarge4VisionContext] = (
-            VisionEncoderCache()
-        )
-        result = cache.run_vision_encode(
-            cast(Any, model), [[context]], model.devices
-        )
-        assert result is None
-    finally:
-        set_virtual_device_count(0)
-
-
 def _vision_hf_config() -> Any:
     """The multimodal HF config shape the vision-cache facts read."""
     return PretrainedConfig(
@@ -808,280 +470,87 @@ def test_ml4_reserves_a_vision_encoder_cache() -> None:
     assert cache.enabled
 
 
-def test_the_shared_inputs_pack_the_text_only_buffers_unchanged() -> None:
-    """``DeepseekV3Inputs.buffers`` is the pre-vision layout without the pair.
-
-    The vision fields default empty and only the pipeline's vision seam
-    sets them, so a text-only architecture packs exactly the buffers it
-    always did -- the shared file's blast radius stops at an unset field.
-    With the pair set, the ABI tail appends the device-0 element of each.
-    """
-    tokens = Buffer.from_numpy(np.zeros(4, np.int64))
-    return_n_logits = Buffer.from_numpy(np.array([1], np.int32))
-    offsets = Buffer.from_numpy(np.array([0, 4], np.uint32))
-    context_length = Buffer.from_numpy(np.array([128], np.int32))
-    inputs = DeepseekV3Inputs(
-        tokens=tokens,
-        input_row_offsets=offsets,
-        return_n_logits=return_n_logits,
-        batch_context_lengths=[context_length],
+def _params() -> dict[str, Any]:
+    """The checkpoint's own geometry, cut down to two text layers."""
+    params = copy.deepcopy(
+        json.loads((_TESTDATA / "ml4_nvfp4_params.json").read_text())
     )
-    text_only = inputs.buffers
-    assert len(text_only) == 4
-    for got, want in zip(
-        text_only,
-        (tokens, return_n_logits, offsets, context_length),
-        strict=True,
-    ):
-        assert got is want
-
-    embeddings = [Buffer.from_numpy(np.zeros((0, 6144), np.float32))]
-    indices = [Buffer.from_numpy(np.zeros(0, np.int32))]
-    inputs.vision_embeddings = embeddings
-    inputs.vision_scatter_indices = indices
-    with_pair = inputs.buffers
-    assert len(with_pair) == len(text_only) + 2
-    for i in range(len(text_only)):
-        assert with_pair[i] is text_only[i]
-    assert with_pair[-2] is embeddings[0]
-    assert with_pair[-1] is indices[0]
+    params["n_layers"] = 2
+    params["nope"] = "rope,rope"
+    dsa = params["dsa"]
+    dsa["sharing"] = "full,full"
+    kv_sharing = params["kv_sharing"]
+    kv_sharing["source_layers_str"] = "0,1"
+    moe = params["moe"]
+    moe["first_k_dense_replace"] = 1
+    return params
 
 
-def _trace_error(spec: GraphSpec) -> ValueError | None:
-    """Traces ``spec``, returning its verifier error instead of raising."""
-    try:
-        str(spec.trace())
-    except ValueError as error:
-        return error
-    return None
+def _config(vision: MistralLarge4VisionConfig | None) -> MistralLarge4Config:
+    """A two-layer config over one device, with or without the tower."""
+    normalized = MistralLarge4NormalizedConfig.from_params_json(_params())
+    devices = [DeviceRef.GPU(0)]
+    kv_params = build_kv_params(
+        rope_layers=list(normalized.layers.rope),
+        kv_source_layers=list(normalized.layers.kv_source),
+        indexer_types=[
+            "full" if owns else "shared"
+            for owns in normalized.layers.owns_indexer
+        ],
+        num_attention_heads=normalized.n_heads,
+        index_head_dim=normalized.index_head_dim,
+        index_topk=normalized.index_topk,
+        devices=devices,
+        kv_cache_config=KVCacheConfig(kv_cache_page_size=128),
+        cache_dtype=DType.float8_e4m3fn,
+    )
+    config = MistralLarge4Config.from_normalized(
+        normalized, kv_params=kv_params, devices=devices, max_seq_len=256
+    )
+    config.vision = vision
+    config.encodes_images = vision is not None
+    return config
 
 
-def _no_vision_graph(self: Any, model_config: Any) -> bool:
-    """What the MEF exporter patches in for a language-only build."""
-    del self, model_config
-    return False
+def test_the_decoder_merges_image_rows_only_when_the_tower_is_built() -> None:
+    """The decoder declares the image rows exactly when the tower is built.
 
-
-_EP_COMBINE_CONCAT_DIM = (
-    "add(div(add(total_seq_len, 1), 2), div(total_seq_len, 2))"
-)
-"""The EP-combine operand the rebind gap trips on.
-
-The EP combine concatenates ceil(s/2) + floor(s/2) EP-split rows, and
-the shape verifier reports the concatenated dimension by its symbolic
-spelling -- a key no vision-side fault could produce.
-"""
-
-
-def test_empty_vision_embeddings_follow_the_devices_asked_for(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The empties answer the device list the cache asks for.
-
-    The pipeline asks with the model devices, whose empties are built once
-    and reused; a caller handing a different list gets fresh zero-row
-    buffers for it, not the cached ones.
-
-    The allocation is stubbed: a virtual device accepts no memory operation,
-    so a real zero-row buffer cannot land on one, and what this gate is about
-    is the device list the wiring forwards and the geometry it sizes to -- not
-    the copy.
+    A pipeline artifact and the fused DSpark graph build no tower, so their
+    decoder takes no image rows; MAX Serve builds both. The rows arrive
+    replicated on every device of the decoder's mesh.
     """
-    set_virtual_device_api("cuda")
-    set_virtual_device_target_arch("sm_100a")
-    set_virtual_device_count(2)
-    allocated: list[tuple[list[Any], int, DType]] = []
+    config = _config(VISION_CONFIG)
+    mesh = DeviceMesh((CPU(),), (1,), ("tp",))
+    assert MistralLarge4VisionTower.is_enabled(config)
+    vision = MistralLarge4Decoder.vision_input_types(config, mesh)
+    assert vision is not None
+    assert vision.embeddings.dtype == VISION_CONFIG.dtype
+    assert int(vision.embeddings.shape[-1]) == config.hidden_size
+    assert vision.scatter_indices.dtype == DType.int32
 
-    def record(
-        devices: list[Any], hidden_size: int, dtype: DType = DType.bfloat16
-    ) -> list[Any]:
-        allocated.append((list(devices), hidden_size, dtype))
-        return [object() for _ in devices]
-
-    monkeypatch.setattr(ml4_model, "create_empty_image_embeddings", record)
-    try:
-        model, _ = _seeded_model()
-        asked = model.empty_vision_embeddings(model.devices)
-        assert asked is model._empty_vision_embeddings
-        assert allocated == [
-            (
-                model.devices,
-                model._vision_config.hidden_size,
-                model._vision_config.dtype,
-            )
-        ]
-
-        others: list[Device] = [Accelerator(0), Accelerator(1)]
-        fresh = model.empty_vision_embeddings(others)
-        assert fresh is not model._empty_vision_embeddings
-        assert len(fresh) == 2
-        assert allocated[-1][0] == others
-        assert allocated[-1][1] == model._vision_config.hidden_size
-        assert allocated[-1][2] == model._vision_config.dtype
-    finally:
-        set_virtual_device_count(0)
+    config.encodes_images = False
+    assert not MistralLarge4VisionTower.is_enabled(config)
+    assert MistralLarge4Decoder.vision_input_types(config, mesh) is None
 
 
-def test_graph_specs_stages_the_tp_pair_on_a_two_device_mesh(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Two devices: the vision pair replicates onto every rank of the mesh.
-
-    The tower still runs once, on device 0; the language graph takes the
-    rows and the indices from device 0 and broadcasts them so every
-    tensor-parallel rank scatters the same rows at the same replicated
-    positions. Staged on a virtual pair of B200s -- the multi-device
-    build needs the routed experts under EP2 -- with the decoder trace
-    held behind a known rebind gap: the EP combine concatenates
-    ceil(s/2) + floor(s/2) EP-split rows, which the graph verifier
-    cannot prove equal to s without an explicit rebind. The gap is
-    proven vision-independent by a control -- the same two-device
-    staging with the vision graph excluded, exactly what a language-only
-    MEF compiles, fails the same verifier at the same EP-combine
-    operand -- so the xfail keys on that operand rather than on the
-    generic op-constructor wrapper a vision fault would also trip. The
-    served-pipeline TP arm (S5) needs the rebind fix.
-    """
-    set_virtual_device_api("cuda")
-    set_virtual_device_target_arch("sm_100a")
-    set_virtual_device_count(2)
-    try:
-        model, config = _seeded_model(n_devices=2)
-        # The trace needs only the EP inputs, not the compiled init graph.
-        monkeypatch.setattr(
-            ExpertParallelInputs,
-            "initialize",
-            lambda self, session, ep, mesh: (ep, None, {}),
-        )
-        model._session = Mock()
-        specs = model.graph_specs(config)
-        assert set(specs) == {GraphRole.DECODER, GraphRole.VISION}
-
-        vision = specs[GraphRole.VISION]
-        # The tower runs on device 0 alone: every device input sits on
-        # GPU(0), beside the one host scalar its ABI carries.
-        for t in vision.input_types:
-            device = cast(Any, t).device
-            assert device == DeviceRef.GPU(0) or device == DeviceRef.CPU()
-
-        decoder = specs[GraphRole.DECODER]
-        input_types = list(decoder.input_types)
-        embeddings_type, indices_type = input_types[-2:]
-        assert isinstance(embeddings_type, TensorType)
-        assert embeddings_type.device == DeviceRef.GPU(0)
-        assert isinstance(indices_type, TensorType)
-        assert indices_type.device == DeviceRef.GPU(0)
-
-        # The control: the same mesh and EP split, the language graph
-        # alone. Whatever its trace does, it does without any vision
-        # code in the graph.
-        monkeypatch.setattr(
-            MistralLarge4Model, "_include_vision_graph", _no_vision_graph
-        )
-        config.encodes_images = False
-        control_specs = model.graph_specs(config)
-        assert set(control_specs) == {GraphRole.DECODER}
-        control_error = _trace_error(control_specs[GraphRole.DECODER])
-        config.encodes_images = True
-
-        try:
-            decoder_trace = str(decoder.trace())
-        except ValueError as error:
-            # Only the EP-combine rebind gap may hide this trace, and only
-            # when the vision-free control failed at the same operand: a
-            # fault in the staged vision pair fails the test.
-            if control_error is None or not all(
-                _EP_COMBINE_CONCAT_DIM in str(each)
-                for each in (error, control_error)
-            ):
-                raise
-            pytest.xfail(
-                "the EP combine rows need an explicit rebind at TP>1,"
-                " vision or not -- the vision-free control fails the same"
-                f" shape verifier: {error}"
-            )
-        # The staged batch and the vision pair replicate onto the mesh:
-        # tokens, offsets, embeddings and indices each transfer.
-        assert decoder_trace.count("mo.transfer") >= 4
-        assert (
-            decoder_trace.count("gather_scatter.scatter_nd.skip_oob_indices")
-            >= 1
-        )
-    finally:
-        set_virtual_device_count(0)
-
-
-def test_the_language_only_mef_build_keeps_the_text_only_abi(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """What the gen_mef language-only export builds: the decoder alone.
-
-    The exporter replaces the ``_include_vision_graph`` hook for the
-    language build, and the production ``_create_model_config`` is what
-    turns that hook into the config flag and the config flag into the
-    ABI -- so the export drops the vision role and the decoder
-    vision-merge inputs together, the text-only language ABI the engine
-    ML4 slot map declares until S4 lands the engine-side vision
-    contract. The real config-creation path runs on the real class; only
-    the config constructor stands in, because the hand-seeded model
-    cannot fill the HF config it reads.
-    """
-    set_virtual_device_api("cuda")
-    set_virtual_device_target_arch("sm_100a")
-    set_virtual_device_count(1)
-    try:
-        model, config = _seeded_model()
-
-        def _seeded_initialize(pipeline_config: Any, **_: Any) -> Any:
-            del pipeline_config
-            return config
-
-        monkeypatch.setattr(
-            MistralLarge4Model, "_include_vision_graph", _no_vision_graph
-        )
-        monkeypatch.setattr(
-            MistralLarge4Config, "initialize", _seeded_initialize
-        )
-        language_config = model._create_model_config({})
-        assert isinstance(language_config, MistralLarge4Config)
-        assert not language_config.encodes_images
-        specs = model.graph_specs(language_config)
-        assert GraphRole.VISION not in specs
-        language_only = model._get_compile_input_types(language_config)
-
-        language_config.encodes_images = True
-        with_vision = model._get_compile_input_types(language_config)
-        assert len(language_only) == len(with_vision) - 2
-        assert language_only == tuple(with_vision[:-2])
-    finally:
-        set_virtual_device_count(0)
-
-
-def test_a_towerless_checkpoint_is_refused_while_it_loads(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_finalize_refuses_a_towerless_checkpoint() -> None:
     """A checkpoint without a vision tower never starts serving.
 
-    The architecture has no text-only mode to fall back to: its
-    tokenizer expands image placeholders and every prepared batch runs
-    the empty-image drive, both of which read the vision geometry. The
-    refusal lands in ``_create_model_config``, which the pipeline runs
-    while it loads -- a tower-less checkpoint fails with a clear error
-    instead of starting and dying on its first request.
+    The architecture has no text-only mode to fall back to: its tokenizer
+    expands image placeholders, which only the tower's rows fill. The
+    refusal lands when the config is finalized against the checkpoint,
+    while the pipeline loads. With a tower, finalizing loads the routed
+    experts as NVFP4 and returns the outputs the pipeline asks for.
     """
-    set_virtual_device_api("cuda")
-    set_virtual_device_target_arch("sm_100a")
-    set_virtual_device_count(1)
-    try:
-        model, _ = _seeded_model()
-        towerless = PretrainedConfig(
-            text_config=PretrainedConfig(hidden_size=6144, vocab_size=204800)
-        )
-        assert getattr(towerless, "vision_config", None) is None
-        monkeypatch.setattr(
-            model.pipeline_config.model, "huggingface_config", towerless
-        )
-        with pytest.raises(ValueError, match="vision_config"):
-            model._create_model_config({})
-    finally:
-        set_virtual_device_count(0)
+    with pytest.raises(ValueError, match="vision_config"):
+        _config(None).finalize(None, {}, ModelOutputConfig())
+
+    config = _config(VISION_CONFIG)
+    config.finalize(
+        None,
+        {},
+        ModelOutputConfig(return_logits=ReturnLogits.VARIABLE),
+    )
+    assert config.quant_config is not None
+    assert config.quant_config.is_nvfp4
+    assert config.return_logits is ReturnLogits.VARIABLE

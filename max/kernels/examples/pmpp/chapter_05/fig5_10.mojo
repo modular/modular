@@ -18,7 +18,6 @@ from std.math import ceildiv
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
@@ -78,9 +77,9 @@ def matrix_mul_tiled_kernel(
 
 
 def matmul_tiled(
-    h_a: MutPointer[Float32, MutUntrackedOrigin],
-    h_b: MutPointer[Float32, MutUntrackedOrigin],
-    h_c: MutPointer[Float32, MutUntrackedOrigin],
+    h_a: ImmPointer[Float32, _],
+    h_b: ImmPointer[Float32, _],
+    h_c: MutPointer[Float32, _],
     width: Int,
     ctx: DeviceContext,
 ) raises:
@@ -132,9 +131,9 @@ def matmul_tiled(
 
 
 def matmul_cpu(
-    a: MutPointer[Float32, MutUntrackedOrigin],
-    b: MutPointer[Float32, MutUntrackedOrigin],
-    c: MutPointer[Float32, MutUntrackedOrigin],
+    a: ImmPointer[Float32, _],
+    b: ImmPointer[Float32, _],
+    c: MutPointer[Float32, _],
     width: Int,
 ):
     """CPU reference implementation for matrix multiplication.
@@ -154,8 +153,8 @@ def matmul_cpu(
 
 
 def initialize(
-    a: MutPointer[Float32, MutUntrackedOrigin],
-    b: MutPointer[Float32, MutUntrackedOrigin],
+    a: MutPointer[Float32, _],
+    b: MutPointer[Float32, _],
     width: Int,
 ):
     """Initialize input matrices with test data.
@@ -175,20 +174,22 @@ def main() raises:
     var size = width * width
 
     # Allocate host memory
-    var h_a = unsafe_alloc[Float32](size)
-    var h_b = unsafe_alloc[Float32](size)
-    var h_c = unsafe_alloc[Float32](size)
-    var h_ref = unsafe_alloc[Float32](size)
+    var h_a = List(length=size, fill=Float32(0))
+    var h_b = List(length=size, fill=Float32(0))
+    var h_c = List(length=size, fill=Float32(0))
+    var h_ref = List(length=size, fill=Float32(0))
 
     # Initialize input matrices
-    initialize(h_a, h_b, width)
+    initialize(h_a.unsafe_ptr(), h_b.unsafe_ptr(), width)
 
     # Run GPU matrix multiplication
     with DeviceContext() as ctx:
-        matmul_tiled(h_a, h_b, h_c, width, ctx)
+        matmul_tiled(
+            h_a.unsafe_ptr(), h_b.unsafe_ptr(), h_c.unsafe_ptr(), width, ctx
+        )
 
     # Run CPU reference
-    matmul_cpu(h_a, h_b, h_ref, width)
+    matmul_cpu(h_a.unsafe_ptr(), h_b.unsafe_ptr(), h_ref.unsafe_ptr(), width)
 
     # Compare results
     var errors = 0
@@ -213,9 +214,3 @@ def main() raises:
         print("Total errors:", errors)
     else:
         print("Success!")
-
-    # Cleanup
-    h_a.unsafe_free()
-    h_b.unsafe_free()
-    h_c.unsafe_free()
-    h_ref.unsafe_free()

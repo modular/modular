@@ -97,7 +97,6 @@ from .matmul.gpu.sm100.matmul import WarpRole, consumer_main_loop, stsm_helper
 from .matmul.gpu.sm100.pipeline import ProducerConsumerPipeline
 from structured_kernels.tile_types import (
     SMemTileArray2D,
-    swizzle_mode_to_bytes,
 )
 from .grouped_matmul_tile_scheduler import TileScheduler
 from .utils import ElementwiseEpilogueFn, no_epilogue_fn
@@ -1117,8 +1116,8 @@ def load_AB[
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
     comptime a_scales_tma_load_size = _idx_product[a_scales_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = load_mma_pipeline.producer_stage()
 
@@ -2123,8 +2122,8 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     # keep the physical SMEM buffer BM x MMA_N
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, swizzle_mode=config.a_swizzle
@@ -2170,14 +2169,14 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ](a_smem_base)
     var b_smem_tt = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ](b_smem_base)
     var load_mma_mbar_ptr = (
         a_scales_smem_base.unsafe_offset(a_scales_smem_size)

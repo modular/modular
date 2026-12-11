@@ -29,7 +29,7 @@ from std.reflection import call_location, SourceLocation
 comptime ASSERT_MODE = get_defined_string["ASSERT", "safe"]()
 """The compile-time assertion mode from the ASSERT environment variable."""
 
-comptime _NO_MESSAGE = "assertion failed"
+comptime _no_message = "assertion failed"
 """Must remain a string literal: the no-message path passes `byte_length() + 1`
 and relies on the trailing nul in static memory."""
 
@@ -101,7 +101,7 @@ def _debug_assert_fail[*Ts: Writable](*messages: *Ts, location: SourceLocation):
 
     comptime if messages.__len__() == 0:
         _debug_assert_msg(
-            _NO_MESSAGE.ptr(), _NO_MESSAGE.byte_length() + 1, location
+            _no_message.ptr(), _no_message.byte_length() + 1, location
         )
     else:
         _debug_assert_fail_format(location, *messages)

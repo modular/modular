@@ -32,9 +32,9 @@ from std.sys import Endian
 from std.builtin.globals import global_constant
 
 from .constants import (
-    MANTISSA_EXPLICIT_BITS,
-    POWERS_OF_10,
-    SMALLEST_POWER_OF_5,
+    mantissa_explicit_bits,
+    powers_of_10,
+    smallest_power_of_5,
     get_power_of_5,
 )
 
@@ -72,9 +72,9 @@ def can_use_clinger_fast_path(w: UInt64, q: Int64) -> Bool:
 @inline(.always)
 def clinger_fast_path(w: UInt64, q: Int64) -> Float64:
     if q >= 0:
-        return Float64(w) * global_constant[POWERS_OF_10]()[q]
+        return Float64(w) * global_constant[powers_of_10]()[q]
     else:
-        return Float64(w) / global_constant[POWERS_OF_10]()[-q]
+        return Float64(w) / global_constant[powers_of_10]()[-q]
 
 
 @inline(.always)
@@ -88,8 +88,8 @@ def full_multiplication(x: UInt64, y: UInt64) -> UInt128Decomposed:
 
 @inline(.always)
 def get_128_bit_truncated_product(w: UInt64, q: Int64) -> UInt128Decomposed:
-    comptime bit_precision = MANTISSA_EXPLICIT_BITS + 3
-    var index = 2 * (q - SMALLEST_POWER_OF_5)
+    comptime bit_precision = mantissa_explicit_bits + 3
+    var index = 2 * (q - smallest_power_of_5)
     var first_product = full_multiplication(w, get_power_of_5(Int(index)))
 
     # The product keeps `bit_precision` bits of `high`; when every bit below
@@ -113,8 +113,8 @@ def create_subnormal_float64(m: UInt64) -> Float64:
 
 @inline(.always)
 def create_float64(m: UInt64, p: Int64) -> Float64:
-    var m_mask = UInt64(2**MANTISSA_EXPLICIT_BITS - 1)
-    var p_shifted = UInt64(p + 1023) << MANTISSA_EXPLICIT_BITS
+    var m_mask = UInt64(2**mantissa_explicit_bits - 1)
+    var p_shifted = UInt64(p + 1023) << mantissa_explicit_bits
     var representation_as_int = (m & m_mask) | p_shifted
     return std.memory.bitcast[.float64](representation_as_int)
 
@@ -174,7 +174,7 @@ def lemire_algorithm(var w: UInt64, var q: Int64) -> Float64:
         if m % 2 == 1:
             m += 1
         m >>= 1
-        if m >= UInt64(2**MANTISSA_EXPLICIT_BITS):
+        if m >= UInt64(2**mantissa_explicit_bits):
             return create_float64(m, -1022)
         return create_subnormal_float64(m)
 
@@ -216,8 +216,8 @@ def lemire_algorithm(var w: UInt64, var q: Int64) -> Float64:
 # or an exact big-integer comparison, in that order of cost.
 # ===----------------------------------------------------------------------=== #
 
-comptime _MAX_SIGNIFICANT_DIGITS = 19
-comptime _MAX_EXACT_DIGITS = 768
+comptime _max_significant_digits = 19
+comptime _max_exact_digits = 768
 
 
 # Eight-digit SWAR helpers (Lemire, "Number Parsing at a Gigabyte per
@@ -304,7 +304,7 @@ def _load_up_to_eight(bytes: ImmSpan[Byte, _], pos: Int) -> UInt64:
     var word: UInt64 = 0
     var ptr = bytes.unsafe_ptr()
     for j in range(end - pos):
-        word |= UInt64(ptr[unsafe_offset=pos + j]) << UInt64(8 * j)
+        word |= UInt64(ptr.unsafe_offset(pos + j)[]) << UInt64(8 * j)
     return word
 
 
@@ -351,7 +351,7 @@ struct DecimalParts(TrivialRegisterPassable):
             digit: The digit value.
             in_fraction: Whether the digit follows the decimal point.
         """
-        if self.digit_count < _MAX_SIGNIFICANT_DIGITS:
+        if self.digit_count < _max_significant_digits:
             self.mantissa = self.mantissa * 10 + UInt64(digit)
             self.digit_count += Int(self.mantissa != 0)
             self.exponent -= Int(in_fraction)
@@ -384,7 +384,7 @@ struct DecimalParts(TrivialRegisterPassable):
             while rest > 0:
                 rest //= 10
                 significant += 1
-        if self.digit_count + significant > _MAX_SIGNIFICANT_DIGITS:
+        if self.digit_count + significant > _max_significant_digits:
             return False
         comptime pow10: Array[UInt64, 9] = [
             1,
@@ -439,7 +439,7 @@ struct DecimalParts(TrivialRegisterPassable):
                 return pos - start
         var ptr = bytes.unsafe_ptr()
         while pos < end:
-            var byte = ptr[unsafe_offset=pos]
+            var byte = ptr.unsafe_offset(pos)[]
             if byte < ord_0 or byte > ord_9:
                 break
             self.push_digit(byte - ord_0, in_fraction)
@@ -472,7 +472,7 @@ struct FastDecimal(TrivialRegisterPassable):
     a dependent load when it looks for an exponent."""
 
 
-comptime _FAST_FAIL = FastDecimal(0, 0, 0, 0, -1, False, False, 0)
+comptime _fast_fail = FastDecimal(0, 0, 0, 0, -1, False, False, 0)
 
 
 @inline(.always)
@@ -493,13 +493,13 @@ def scan_short_decimal(bytes: ImmSpan[Byte, _], start: Int) -> FastDecimal:
         start: Where the number begins, at its sign if it has one.
 
     Returns:
-        The scanned number, or `_FAST_FAIL`.
+        The scanned number, or `_fast_fail`.
     """
     comptime ord_dot = Byte(ord("."))
     comptime ord_dash = Byte(ord("-"))
     var end = len(bytes)
     if start < 0 or start >= end:
-        return _FAST_FAIL
+        return _fast_fail
     var ptr = bytes.unsafe_ptr()
     var word = _load_up_to_eight(bytes, start)
     # The one-word fold applies when the mantissa ends inside the word. Its
@@ -561,13 +561,13 @@ def scan_short_decimal(bytes: ImmSpan[Byte, _], start: Int) -> FastDecimal:
     var pos = start + Int(negative)
     var int_digits = _digit_prefix_length(lead)
     if int_digits == 8 or (negative and int_digits == 7):
-        return _FAST_FAIL
+        return _fast_fail
     var mantissa: UInt64 = 0
     if int_digits > 0:
         mantissa = _digit_prefix_value(lead, int_digits)
     pos += int_digits
     var frac_digits = -1
-    if pos < end and ptr[unsafe_offset=pos] == ord_dot:
+    if pos < end and ptr.unsafe_offset(pos)[] == ord_dot:
         pos += 1
         comptime pow10: Array[UInt64, 9] = [
             1,
@@ -595,7 +595,7 @@ def scan_short_decimal(bytes: ImmSpan[Byte, _], start: Int) -> FastDecimal:
             var second = _load_up_to_eight(bytes, pos)
             var more = _digit_prefix_length(second)
             if more == 8:
-                return _FAST_FAIL
+                return _fast_fail
             frac_digits = 8 + more
             if more > 0:
                 mantissa = mantissa * materialize[pow10]()[
@@ -603,11 +603,11 @@ def scan_short_decimal(bytes: ImmSpan[Byte, _], start: Int) -> FastDecimal:
                 ] + _digit_prefix_value(second, more)
             pos += more
     var fraction = frac_digits if frac_digits > 0 else 0
-    if int_digits + fraction > _MAX_SIGNIFICANT_DIGITS:
-        return _FAST_FAIL
+    if int_digits + fraction > _max_significant_digits:
+        return _fast_fail
     var terminator: Byte = 0
     if pos < end:
-        terminator = ptr[unsafe_offset=pos]
+        terminator = ptr.unsafe_offset(pos)[]
     return FastDecimal(
         mantissa,
         -fraction,
@@ -765,7 +765,7 @@ def _round_exactly(
         if byte == ord_dot:
             after_dot = True
             continue
-        if digit_count < _MAX_EXACT_DIGITS:
+        if digit_count < _max_exact_digits:
             value.multiply_add(10, UInt32(byte - ord_0))
             if not value.is_zero():
                 digit_count += 1
@@ -803,9 +803,9 @@ def _is_nan(stripped: StringSpan) -> Bool:
     comptime `a` = Byte(ord("a"))
     var ptr = stripped.as_bytes().unsafe_ptr()
     return stripped.byte_length() == 3 and (
-        (ptr[unsafe_offset=0] | _ascii_lower == `n`)
-        and (ptr[unsafe_offset=1] | _ascii_lower == `a`)
-        and (ptr[unsafe_offset=2] | _ascii_lower == `n`)
+        (ptr.unsafe_offset(0)[] | _ascii_lower == `n`)
+        and (ptr.unsafe_offset(1)[] | _ascii_lower == `a`)
+        and (ptr.unsafe_offset(2)[] | _ascii_lower == `n`)
     )
 
 
@@ -817,8 +817,8 @@ def _is_inf(stripped: StringSpan) -> Bool:
     comptime `t` = Byte(ord("t"))
     comptime `y` = Byte(ord("y"))
     var ptr = stripped.as_bytes().unsafe_ptr()
-    var in_start = (ptr[unsafe_offset=0] | _ascii_lower == `i`) and (
-        ptr[unsafe_offset=1] | _ascii_lower == `n`
+    var in_start = (ptr.unsafe_offset(0)[] | _ascii_lower == `i`) and (
+        ptr.unsafe_offset(1)[] | _ascii_lower == `n`
     )
     # f was removed previously
     var is_in = stripped.byte_length() == 2 and in_start
@@ -826,12 +826,12 @@ def _is_inf(stripped: StringSpan) -> Bool:
         is_in
         or (
             stripped.byte_length() == 8
-            and (ptr[unsafe_offset=2] | _ascii_lower == `f`)
-            and (ptr[unsafe_offset=3] | _ascii_lower == `i`)
-            and (ptr[unsafe_offset=4] | _ascii_lower == `n`)
-            and (ptr[unsafe_offset=5] | _ascii_lower == `i`)
-            and (ptr[unsafe_offset=6] | _ascii_lower == `t`)
-            and (ptr[unsafe_offset=7] | _ascii_lower == `y`)
+            and (ptr.unsafe_offset(2)[] | _ascii_lower == `f`)
+            and (ptr.unsafe_offset(3)[] | _ascii_lower == `i`)
+            and (ptr.unsafe_offset(4)[] | _ascii_lower == `n`)
+            and (ptr.unsafe_offset(5)[] | _ascii_lower == `i`)
+            and (ptr.unsafe_offset(6)[] | _ascii_lower == `t`)
+            and (ptr.unsafe_offset(7)[] | _ascii_lower == `y`)
         )
     )
 
@@ -851,16 +851,16 @@ def _parse_exponent(
     pos += 1
     var negative = False
     if pos < end and (
-        ptr[unsafe_offset=pos] == ord_plus
-        or ptr[unsafe_offset=pos] == ord_minus
+        ptr.unsafe_offset(pos)[] == ord_plus
+        or ptr.unsafe_offset(pos)[] == ord_minus
     ):
-        negative = ptr[unsafe_offset=pos] == ord_minus
+        negative = ptr.unsafe_offset(pos)[] == ord_minus
         pos += 1
     if pos >= end:
         raise Error(t"Invalid character(s) in the number: '{text}'")
     var value = 0
     while pos < end:
-        var byte = ptr[unsafe_offset=pos]
+        var byte = ptr.unsafe_offset(pos)[]
         if byte < ord_0 or byte > ord_9:
             raise Error(t"Invalid character(s) in the number: '{text}'")
         if value < 100000:
@@ -880,7 +880,7 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
     var end = len(bytes)
     var ptr = bytes.unsafe_ptr()
     if end == 0 or not (
-        _is_digit(ptr[unsafe_offset=0]) or ptr[unsafe_offset=0] == ord_dot
+        _is_digit(ptr.unsafe_offset(0)[]) or ptr.unsafe_offset(0)[] == ord_dot
     ):
         raise Error(
             (
@@ -888,7 +888,7 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
                 t" convert it to a float."
             ),
         )
-    var last = ptr[unsafe_offset=end - 1]
+    var last = ptr.unsafe_offset(end - 1)[]
     if not (_is_digit(last) or last == ord_dot):
         raise Error(
             "The last character of '",
@@ -908,8 +908,8 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
             var exponent = 0
             if pos < end:
                 if not (
-                    ptr[unsafe_offset=pos] == ord_e
-                    or ptr[unsafe_offset=pos] == ord_E
+                    ptr.unsafe_offset(pos)[] == ord_e
+                    or ptr.unsafe_offset(pos)[] == ord_E
                 ):
                     raise Error(
                         "Invalid character(s) in the number: '", text, "'"
@@ -921,7 +921,7 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
     var parts = DecimalParts()
     var pos = 0
     var digits = parts.scan_digits(bytes, pos, False)
-    if pos < end and ptr[unsafe_offset=pos] == ord_dot:
+    if pos < end and ptr.unsafe_offset(pos)[] == ord_dot:
         pos += 1
         digits += parts.scan_digits(bytes, pos, True)
     if digits == 0:
@@ -930,7 +930,8 @@ def _parse_decimal_text(text: StringSpan) raises -> Float64:
     var explicit_exponent = 0
     if pos < end:
         if not (
-            ptr[unsafe_offset=pos] == ord_e or ptr[unsafe_offset=pos] == ord_E
+            ptr.unsafe_offset(pos)[] == ord_e
+            or ptr.unsafe_offset(pos)[] == ord_E
         ):
             raise Error(t"Invalid character(s) in the number: '{text}'")
         explicit_exponent = _parse_exponent(text, bytes, pos)

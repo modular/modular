@@ -2462,7 +2462,6 @@ static std::optional<ErrorTree> rewriteCompileOffloadOp(
                    llvm::DenseMap<std::string,
                                   DenseMap<uint64_t, OffloadCompilationResult>>>
         &compiledOffload) {
-  // Plug offload compilation results as strings back to the elaborated IR.
   auto kernelId = cast<IntegerAttr>(op.getKernelIDAttr()).getInt();
   EmitAs emissionKind = cast<EmitAsAttr>(op.getEmissionKindAttr()).getValue();
   TargetInfoAttr target =
@@ -2483,20 +2482,10 @@ static std::optional<ErrorTree> rewriteCompileOffloadOp(
     return ErrorTree(loc, "compile offload result missing kernelId " +
                               std::to_string(kernelId));
 
-  ImplicitLocOpBuilder b(op.getLoc(), OpBuilder(op));
-  StringAttr content = iter->second.contents.lookup(emissionKind);
-  StringAttr moduleName = iter->second.moduleNames.lookup(emissionKind);
-  auto structType = StructType::get(op->getContext(),
-                                    {content.getType(), moduleName.getType()});
-
-  SmallVector<Value> values;
-  values.push_back(ParamConstantOp::create(b, content));
-  values.push_back(ParamConstantOp::create(b, moduleName));
-  auto newOp = StructCreateOp::create(b, op->getLoc(), structType, values);
-
-  op->replaceUsesOfWith(op.getResult(), newOp);
-  op.replaceAllUsesWith(newOp.getResult());
-  op.erase();
+  if (auto error = materializeOffloadResult(
+          op, iter->second.contents.lookup(emissionKind),
+          iter->second.moduleNames.lookup(emissionKind)))
+    return error.takeError();
   return std::nullopt;
 }
 

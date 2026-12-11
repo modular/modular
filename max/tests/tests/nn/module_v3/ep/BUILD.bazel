@@ -43,6 +43,11 @@ modular_py_test(
     name = "test_no_legacy_ep_imports",
     srcs = ["test_no_legacy_ep_imports.py"],
     data = ALL_ARCHITECTURES + [
+        # The community architectures: a ModuleV2 model that uses the legacy
+        # exchange may live there, as Qwen3 does.
+        "//max/contrib/python/max_contrib/architectures",
+        "//max/contrib/python/max_contrib/architectures/gemma3",
+        "//max/contrib/python/max_contrib/architectures/qwen3",
         "//max/tests/integration/architectures/beam_modulev3:py_srcs",
         "//max/tests/integration/architectures/deepseekV3:py_srcs",
         "//max/tests/integration/architectures/deepseekV3_2:py_srcs",

@@ -30,7 +30,6 @@ MXFP4 rows, and the protocol combine after the local dispatch.
 
 from std.collections import Dict
 from std.math import align_up, max, min
-from std.memory.alloc import unsafe_alloc
 from std.memory.unsafe import bitcast
 from std.random import randn, random_float64, seed
 from std.sys import size_of
@@ -160,13 +159,12 @@ def _to_list[
 ](ctx: DeviceContext, buf: DeviceBuffer[dtype], count: Int) raises -> List[
     Scalar[dtype]
 ]:
-    var host = unsafe_alloc[Scalar[dtype]](count)
+    var host = List(length=count, fill=Scalar[dtype](0))
     ctx.enqueue_copy(host, buf.create_sub_buffer[dtype](0, count))
     ctx.synchronize()
     var values = List[Scalar[dtype]](capacity=count)
     for i in range(count):
         values.append(host[i])
-    host.unsafe_free()
     return values^
 
 
@@ -300,29 +298,35 @@ def run_case[
     var combined = ctx.enqueue_create_buffer[DType.bfloat16](max(n, 1) * H)
     # fmt: on
 
-    var h_topk = unsafe_alloc[Int32](max(n, 1) * TOP_K)
-    var h_tokens = unsafe_alloc[BFloat16](max(n, 1) * H)
-    var h_weights = unsafe_alloc[Float32](max(n, 1) * TOP_K)
+    var h_topk = List(length=max(n, 1) * TOP_K, fill=Int32(0))
+    var h_tokens = List(length=max(n, 1) * H, fill=BFloat16(0))
+    var h_weights = List(length=max(n, 1) * TOP_K, fill=Float32(0))
     seed(n * 7 + Int(skew))
-    make_routing(h_topk, n, skew)
-    randn(h_tokens, n * H)
-    randn(h_weights, n * TOP_K)
+    make_routing(h_topk.unsafe_ptr(), n, skew)
+    randn(h_tokens)
+    randn(h_weights)
     ctx.enqueue_copy(topk, h_topk)
     ctx.enqueue_copy(tokens, h_tokens)
     ctx.enqueue_copy(weights, h_weights)
 
     comptime N_PTR = 8
-    var ptrs = unsafe_alloc[UInt64](4 * N_PTR)
+    var ptrs = List(length=4 * N_PTR, fill=UInt64(0))
     ptrs[my_rank] = UInt64(Int(d_send.unsafe_ptr()))
     ptrs[N_PTR + my_rank] = UInt64(Int(d_recv.unsafe_ptr()))
     ptrs[2 * N_PTR + my_rank] = UInt64(Int(d_recv_count.unsafe_ptr()))
     ptrs[3 * N_PTR + my_rank] = UInt64(Int(c_recv.unsafe_ptr()))
     var ptrs_layout = row_major[N_PTR]()
-    var send_tt = TileTensor(ptrs, ptrs_layout)
-    var recv_tt = TileTensor(ptrs.unsafe_offset(N_PTR), ptrs_layout)
-    var count_tt = TileTensor(ptrs.unsafe_offset(2 * N_PTR), ptrs_layout)
-    var c_recv_tt = TileTensor(ptrs.unsafe_offset(3 * N_PTR), ptrs_layout)
-    var c_count_ptrs = unsafe_alloc[UInt64](N_PTR)
+    var send_tt = TileTensor(ptrs, ptrs_layout).as_imm()
+    var recv_tt = TileTensor(
+        ptrs.unsafe_ptr().unsafe_offset(N_PTR), ptrs_layout
+    ).as_imm()
+    var count_tt = TileTensor(
+        ptrs.unsafe_ptr().unsafe_offset(2 * N_PTR), ptrs_layout
+    ).as_imm()
+    var c_recv_tt = TileTensor(
+        ptrs.unsafe_ptr().unsafe_offset(3 * N_PTR), ptrs_layout
+    ).as_imm()
+    var c_count_ptrs = List(length=N_PTR, fill=UInt64(0))
     c_count_ptrs[my_rank] = UInt64(Int(c_recv_count.unsafe_ptr()))
     var c_count_tt = TileTensor(c_count_ptrs, ptrs_layout)
 
@@ -619,11 +623,10 @@ def run_case[
     check(run[False, True](), "local combine", False)
     check(run[True, False](), "local dispatch", True)
 
-    h_topk.unsafe_free()
-    h_tokens.unsafe_free()
-    h_weights.unsafe_free()
-    ptrs.unsafe_free()
-    c_count_ptrs.unsafe_free()
+    # Keep these buffers alive until the async work above completes.
+    _ = h_topk^
+    _ = h_tokens^
+    _ = h_weights^
     _ = d_send^
     _ = d_recv^
     _ = d_recv_count^

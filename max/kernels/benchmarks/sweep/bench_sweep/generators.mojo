@@ -25,7 +25,6 @@ offload functions ahead of time drops the kernels entirely with
 """
 
 from std.math import ceildiv, fma, min
-from std.memory.alloc import unsafe_alloc
 from std.random import rand
 from std.sys import get_defined_int
 
@@ -121,14 +120,10 @@ def _device_to_host[
 ]:
     """Returns a copy of `buf`'s contents, through the same device-to-host
     transfer as `_copy_to_device`."""
-    var host = unsafe_alloc[Scalar[dtype]](len(buf))
+    var host = List(length=len(buf), fill=Scalar[dtype](0))
     ctx.enqueue_copy(host, buf)
     ctx.synchronize()
-    var out = List[Scalar[dtype]](capacity=len(buf))
-    for i in range(len(buf)):
-        out.append(host[unsafe_offset=i])
-    host.unsafe_free()
-    return out^
+    return host^
 
 
 # ===----------------------------------------------------------------------=== #

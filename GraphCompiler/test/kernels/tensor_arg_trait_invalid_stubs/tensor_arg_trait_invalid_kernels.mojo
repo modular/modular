@@ -20,8 +20,8 @@
 from std.collections.string import StaticString
 from max.gpu.host import DeviceContext, DeviceGraphBuilder
 from std.utils import IndexList
+from std.utils.coord import DynamicCoord
 
-from layout import coord_to_index_list
 
 import extensibility
 from extensibility import (
@@ -257,15 +257,15 @@ struct TraitPrivateParentOnly:
 @extensibility.register_shape_function("trait_shape_fn_with_role")
 def trait_shape_fn_with_role[
     T: Input & TileTensorable
-](x: T) -> IndexList[T.rank]:
-    return rebind[IndexList[T.rank]](coord_to_index_list(x.shape()))
+](x: T) -> type_of(x.shape()):
+    return x.shape()
 
 
 # A shape-function tensor argument carrying `Fused`. Fusion is an `execute`-only
 # concept; rejected on a shape-fn arg.
 @extensibility.register_shape_function("trait_shape_fn_fused")
-def trait_shape_fn_fused[T: Fused & TileTensorable](x: T) -> IndexList[T.rank]:
-    return rebind[IndexList[T.rank]](coord_to_index_list(x.shape()))
+def trait_shape_fn_fused[T: Fused & TileTensorable](x: T) -> type_of(x.shape()):
+    return x.shape()
 
 
 # A shape-function tensor argument carrying `Loadable` (a fusion access
@@ -274,14 +274,16 @@ def trait_shape_fn_fused[T: Fused & TileTensorable](x: T) -> IndexList[T.rank]:
 @extensibility.register_shape_function("trait_shape_fn_loadable")
 def trait_shape_fn_loadable[
     T: Loadable & TileTensorable
-](x: T) -> IndexList[T.rank]:
-    return rebind[IndexList[T.rank]](coord_to_index_list(x.shape()))
+](x: T) -> type_of(x.shape()):
+    return x.shape()
 
 
 # A shape-function tensor argument bound only by the private parent `_Typed`.
 @extensibility.register_shape_function("trait_shape_fn_private_parent_only")
-def trait_shape_fn_private_parent_only(x: Some[_Typed]) -> IndexList[1]:
-    return IndexList[1]()
+def trait_shape_fn_private_parent_only(
+    x: Some[_Typed],
+) -> DynamicCoord[.int, 1]:
+    return DynamicCoord[.int, 1]()
 
 
 # ========================================================================== #
@@ -333,25 +335,44 @@ struct TraitStableFused:
 @extensibility.register_shape_function("trait_shape_fn_stable")
 def trait_shape_fn_stable[
     T: Stable & TileTensorable
-](x: T) -> IndexList[T.rank]:
-    return rebind[IndexList[T.rank]](coord_to_index_list(x.shape()))
+](x: T) -> type_of(x.shape()):
+    return x.shape()
+
+
+# Shape functions that return a type other than `Coord`: the graph compiler
+# holds a shape function's result as a `Coord`.
+@extensibility.register_shape_function("indexlist_shape_fn")
+def indexlist_shape_fn(x: Some[Tensor]) -> IndexList[1]:
+    return IndexList[1](0)
+
+
+@extensibility.register_shape_function("int_shape_fn")
+def int_shape_fn(x: Some[Tensor]) -> Int:
+    return 0
+
+
+@extensibility.register_shape_function("raising_indexlist_shape_fn")
+def raising_indexlist_shape_fn(x: Some[Tensor]) raises -> IndexList[1]:
+    return IndexList[1](0)
 
 
 # Unbound IO parameters must not hide a legacy shape-function tensor argument.
 @extensibility.register_shape_function("legacy_shape_tensor")
-def legacy_shape_tensor(x: ManagedTensorSlice, y: InputTensor) -> IndexList[1]:
-    return IndexList[1]()
+def legacy_shape_tensor(
+    x: ManagedTensorSlice, y: InputTensor
+) -> DynamicCoord[.int, 1]:
+    return DynamicCoord[.int, 1]()
 
 
 @extensibility.register_shape_function("legacy_shape_variadic")
 def legacy_shape_variadic(
     x: VariadicTensors, y: InputVariadicTensors
-) -> IndexList[1]:
-    return IndexList[1]()
+) -> DynamicCoord[.int, 1]:
+    return DynamicCoord[.int, 1]()
 
 
 @extensibility.register_shape_function("legacy_shape_fused_variadic")
 def legacy_shape_fused_variadic(
     x: FusedInputVariadicTensors, y: FusedOutputVariadicTensors
-) -> IndexList[1]:
-    return IndexList[1]()
+) -> DynamicCoord[.int, 1]:
+    return DynamicCoord[.int, 1]()

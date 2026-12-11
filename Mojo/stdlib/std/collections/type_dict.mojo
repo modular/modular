@@ -19,7 +19,7 @@ struct TypeDict[
     Trait: type_of(AnyType),
     //,
     keys: List[T],
-    *values: Trait,
+    *Values: Trait,
 ](TrivialRegisterPassable):
     """A compile-time map from a value of type `T` to a type.
 
@@ -32,7 +32,7 @@ struct TypeDict[
         T: The type of the key values.
         Trait: The trait that every mapped type conforms to.
         keys: The key values, one per mapped type.
-        values: The mapped types, parallel to `keys`.
+        Values: The mapped types, parallel to `keys`.
 
     Examples:
 
@@ -48,19 +48,19 @@ struct TypeDict[
     ]
 
     def main() raises:
-        comptime assert td.get[1] == Int
-        comptime assert td.get[2] == String
-        comptime assert td.get[3] == Float64
+        comptime assert td.Get[1] == Int
+        comptime assert td.Get[2] == String
+        comptime assert td.Get[3] == Float64
         assert_equal(td.length, 3)
     ```
     """
 
-    comptime length = len(Self.values)
+    comptime length = len(Self.Values)
     """The number of entries in the map."""
 
     comptime _index[key: Self.T] = Self.keys.try_index(key)
 
-    comptime get[key: Self.T] = Self.values[
+    comptime Get[key: Self.T] = Self.Values[
         Self._index[key].or_else(Self._assert_key_is_present[key]())
     ]
     """Gets the type mapped to `key`.
@@ -71,6 +71,11 @@ struct TypeDict[
     Constraints:
         `key` must be present in `keys`.
     """
+
+    @doc_hidden
+    @deprecated(use=Get)
+    comptime get[key: Self.T] = Self.Get[key]
+    """Alias for `Get`."""
 
     @staticmethod
     def _assert_key_is_present[key: Self.T]() -> Int:
@@ -92,10 +97,10 @@ struct TypeDict[
         """Constructs a `TypeDict`.
 
         Constraints:
-            `keys` and `values` must have the same length.
+            `keys` and `Values` must have the same length.
         """
         comptime assert len(Self.keys) == len(
-            Self.values
+            Self.Values
         ), "TypeDict requires one type per key"
 
     @inline(.always)

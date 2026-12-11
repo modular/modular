@@ -36,24 +36,18 @@ __union Tok(ImplicitlyCopyable):
 # CHECK:       } then {
 # CHECK-NEXT:    [[WORD:%.*]] = lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}<:!Int {:scalar<index> 1}
 # CHECK:      [[W_STORAGE:%.*]] = lit.ref.struct.ger [[WORD]][_mlir_value]
-# CHECK-NEXT: [[W_PTR:%.*]] = lit.ref.to_pointer [[W_STORAGE]]
-# CHECK-NEXT: [[W_ELT:%.*]] = kgen.struct.gep [[W_PTR]][0]
-# CHECK-NEXT: [[W:%.*]] = lit.ref.from_kgen_ptr [[W_ELT]]
+# CHECK-NEXT: [[W:%.*]] = lit.ref.struct.ger [[W_STORAGE]][idx 0]
 # CHECK-NEXT:    %w = lit.var.decl "w" ref
 # CHECK-NEXT:    lit.ref.store [[W]], %w
 # CHECK-NEXT:    lit.call {{.*}}@"case_callee{{.*}}<index> 1
 # CHECK:       } else {
 # CHECK-NEXT:    [[SPAN:%.*]] = lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}<:!Int {:scalar<index> 2}
 # CHECK:      [[FIRST_STORAGE:%.*]] = lit.ref.struct.ger [[SPAN]][_mlir_value]
-# CHECK-NEXT: [[FIRST_PTR:%.*]] = lit.ref.to_pointer [[FIRST_STORAGE]]
-# CHECK-NEXT: [[FIRST_ELT:%.*]] = kgen.struct.gep [[FIRST_PTR]][0]
-# CHECK-NEXT: [[FIRST:%.*]] = lit.ref.from_kgen_ptr [[FIRST_ELT]]
+# CHECK-NEXT: [[FIRST:%.*]] = lit.ref.struct.ger [[FIRST_STORAGE]][idx 0]
 # CHECK:         lit.call {{.*}}@"__eq__
 # CHECK:         hlcf.if %{{.*}} {
 # CHECK:      [[SECOND_STORAGE:%.*]] = lit.ref.struct.ger [[SPAN]][_mlir_value]
-# CHECK-NEXT: [[SECOND_PTR:%.*]] = lit.ref.to_pointer [[SECOND_STORAGE]]
-# CHECK-NEXT: [[SECOND_ELT:%.*]] = kgen.struct.gep [[SECOND_PTR]][1]
-# CHECK-NEXT: [[SECOND:%.*]] = lit.ref.from_kgen_ptr [[SECOND_ELT]]
+# CHECK-NEXT: [[SECOND:%.*]] = lit.ref.struct.ger [[SECOND_STORAGE]][idx 1]
 # CHECK-NEXT:      %b = lit.var.decl "b" ref
 # CHECK-NEXT:      lit.ref.store [[SECOND]], %b
 # CHECK-NEXT:      lit.call {{.*}}@"case_callee{{.*}}<index> 2

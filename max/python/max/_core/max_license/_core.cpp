@@ -20,9 +20,11 @@
 #include "_core/AsyncRT/Bindings.h"
 #include "_core/Graph/Bindings.h"
 #include "_core/Graph/Checked.h"
+#include "_core/Graph/InferContext.h"
 #include "max/c/common.h"
 #include "mlir-c/Bindings/Python/Interop.h"
 #include "mlir-c/IR.h"
+#include "mlir/Bytecode/BytecodeReader.h"
 #include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/IR/Attributes.h"
 #include "mlir/IR/Builders.h"
@@ -206,6 +208,20 @@ void set_config_override_vars() {
   }
 }
 
+// Parses a module from MLIR bytecode. Text is refused, although
+// parseSourceString would accept it.
+static mlir::ModuleOp parseBytecode(mlir::MLIRContext *context,
+                                    nb::bytes data) {
+  llvm::StringRef bytes(data.c_str(), data.size());
+  if (!mlir::isBytecode(llvm::MemoryBufferRef(bytes, "")))
+    throw std::invalid_argument("data is not MLIR bytecode");
+  mlir::OwningOpRef<mlir::ModuleOp> module =
+      mlir::parseSourceString<mlir::ModuleOp>(bytes, context);
+  if (!module)
+    throw std::invalid_argument("Failed to parse MLIR module from bytecode");
+  return module.release();
+}
+
 NB_MODULE(_core, m) {
   set_config_override_vars();
 
@@ -224,6 +240,7 @@ NB_MODULE(_core, m) {
   Python::bindXXHashModule(m.def_submodule("xxhash"));
   Python::bindXGrammarModule(m.def_submodule("xgrammar"));
   Python::bindMetricsModule(m.def_submodule("metrics"));
+  Python::bindTelemetryModule(m.def_submodule("telemetry"));
   Python::bindRequestContextModule(m.def_submodule("request_context"));
   Python::bindDLPackModule(m.def_submodule("dlpack"));
 
@@ -585,18 +602,15 @@ NB_MODULE(_core, m) {
                    })
       // Parse MLIR bytecode (as produced by ``bytecode``) into a detached
       // ``builtin.ModuleOp`` owned by the returned Python wrapper. The module
-      // is materialized in ``context``, so this is the lossless way to move a
-      // module between MLIRContexts.
+      // is materialized in ``context``, or the current context when it is
+      // omitted, so this is the lossless way to move a module between
+      // MLIRContexts.
+      .def_static("from_bytecode", Python::infer_context(&parseBytecode),
+                  "data"_a)
       .def_static(
           "from_bytecode",
-          [](nb::bytes data, mlir::MLIRContext *context) -> mlir::ModuleOp {
-            llvm::StringRef bytes(data.c_str(), data.size());
-            mlir::OwningOpRef<mlir::ModuleOp> module =
-                mlir::parseSourceString<mlir::ModuleOp>(bytes, context);
-            if (!module)
-              throw std::invalid_argument(
-                  "Failed to parse MLIR module from bytecode");
-            return module.release();
+          [](nb::bytes data, mlir::MLIRContext *context) {
+            return parseBytecode(context, data);
           },
           "data"_a, "context"_a, nb::keep_alive<0, 2>())
       .def("__repr__",

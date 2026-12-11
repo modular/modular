@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory import Allocation, Layout, dealloc
+from std.memory import alloc, Allocation, Layout, dealloc
 
 from max.gpu.host import DeviceBuffer, DeviceContext
 

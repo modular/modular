@@ -433,11 +433,11 @@ def _pristine_pool_can_satisfy(
     """Returns whether an empty pool can carve ``demand`` blocks per cache.
 
     A huge block is carved for exactly one cache, so every cache's demand,
-    converted at its own ratio, is charged against the same huge blocks.
-    Depends on the geometry alone, not on a pool instance.
+    converted at its own ratio, is charged against the same huge blocks, plus
+    the page each cache's null block pins. Depends on the geometry alone, not
+    on a pool instance.
     """
     claimable = allocatable_huge_blocks
-    for cache_id, num_blocks in demand.items():
-        if num_blocks > 0:
-            claimable -= ceildiv(num_blocks, cache_ratios[cache_id])
+    for cache_id, ratio in cache_ratios.items():
+        claimable -= ceildiv(max(demand.get(cache_id, 0), 0) + 1, ratio)
     return claimable >= 0

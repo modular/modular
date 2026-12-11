@@ -720,7 +720,6 @@ class Gemma4Tokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
         context = Gemma4Context(
             request_id=request.request_id,
             eos_tracker=eos_tracker,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             mm_token_type_ids=mm_token_type_ids.astype(np.int64, copy=False),
             pixel_position_ids=pixel_position_ids_ordered,

@@ -517,14 +517,15 @@ def test_attention[
     ctx.free_sync(q^)
 
 
-def main() raises:
+def run_gpt2_kernels_ukl_tests[target: CompilationTarget]() raises:
+    """Runs the GPT-2 kernel suites on the first device of `target`."""
     var driver = Driver.create(driver_plugins())
-    var device = driver[].get_device[0]()
+    var device = driver[].get_device[0, target]()
     var ctx = device[].get_context()
     var queue = ctx[].create_queue()
 
-    test_matmul_bias(ctx[], queue[])
-    test_layer_norm(ctx[], queue[])
-    test_gelu(ctx[], queue[])
-    test_softmax(ctx[], queue[])
-    test_attention(ctx[], queue[])
+    test_matmul_bias(ctx[], queue)
+    test_layer_norm(ctx[], queue)
+    test_gelu(ctx[], queue)
+    test_softmax(ctx[], queue)
+    test_attention(ctx[], queue)

@@ -18,12 +18,19 @@ paths:
         [Open Responses](https://huggingface.co/blog/open-responses)
         specification.
 
-        To enable this endpoint, set the `MAX_SERVE_API_TYPES` environment
-        variable:
+        This endpoint is off by default. To enable it, add `responses` to the
+        `MAX_SERVE_API_TYPES` environment variable before you start the
+        server:
 
         ```
-        export MAX_SERVE_API_TYPES='["responses"]'
+        export MAX_SERVE_API_TYPES='["openai","responses"]'
         ```
+
+        Keep `openai` in the list, or the server doesn't serve the OpenAI
+        routes, such as `/v1/models` and `/v1/chat/completions`.
+
+        This endpoint doesn't support streaming. If you set `stream` to
+        `true`, the server returns a `422` error.
 
         For detailed usage examples, see the
         [image generation guide](/serve/image-generation), the
@@ -42,8 +49,9 @@ paths:
                 model:
                   type: string
                   description: |
-                    ID of the model to use. Determines whether image or video
-                    provider options apply.
+                    ID of the model to use. It must match the model the server
+                    is serving, or the request fails with a `404` error. The
+                    served model determines the output modality.
                 input:
                   description: |
                     Input for the request. Use a plain string for text-only
@@ -88,6 +96,12 @@ paths:
                                   description: |
                                     Text prompt or transformation instruction.
                                     Required when `type` is `input_text`.
+                seed:
+                  type: integer
+                  description: |
+                    The seed for the random noise that generation starts from.
+                    To reproduce an output, use the same seed and options. If
+                    you omit it, the server picks a random seed.
                 provider_options:
                   type: object
                   description: |
@@ -138,15 +152,15 @@ paths:
                         secondary_prompt:
                           type: string
                           description: |
-                            Second text prompt passed to the second text
-                            encoder. Supported by FLUX and Z-Image models;
-                            ignored by others.
+                            Text prompt for the model's second text encoder.
+                            Models that don't have a second text encoder
+                            ignore it.
                         secondary_negative_prompt:
                           type: string
                           description: |
-                            Second negative prompt passed to the second text
-                            encoder. Supported by FLUX and Z-Image models;
-                            ignored by others.
+                            Negative prompt for the model's second text
+                            encoder. Models that don't have a second text
+                            encoder ignore it.
                         num_images:
                           type: integer
                           description: |
@@ -190,15 +204,6 @@ paths:
                             time `t_norm` exceeds this value.
                           default: 1.0
                           exclusiveMinimum: 0.0
-                        residual_threshold:
-                          type: number
-                          description: |
-                            First-block cache (FBCache) reuse threshold.
-                            Lower values skip fewer denoising steps (higher
-                            quality, slower). Uses the model default when
-                            omitted. Requires `--first-block-caching` at
-                            server startup.
-                          exclusiveMinimum: 0.0
                         response_format:
                           type: string
                           description: |
@@ -207,6 +212,12 @@ paths:
                             inline in `output[0].content[0].image_data`.
                             `url` — the server saves the image and returns a
                             download URL.
+
+                            The default is `b64_json` when the request sets
+                            `provider_options.image` or omits
+                            `provider_options`. If the request sets
+                            `provider_options` without an `image` key, the
+                            default is `url`.
                           default: b64_json
                           enum: [b64_json, url]
                     video:
@@ -229,8 +240,11 @@ paths:
                           type: integer
                           description: |
                             Number of frames to generate. Total duration equals
-                            `num_frames / frames_per_second`. Defaults to the
-                            model's recommended clip length.
+                            `num_frames / frames_per_second`. Defaults to `1`.
+                            With one frame, the server returns an image
+                            (`output_image`) instead of a video, so set this
+                            field to generate a video. For example, 81 frames
+                            at 16 fps make about 5 seconds of video.
                           minimum: 1
                         frames_per_second:
                           type: integer
@@ -283,14 +297,15 @@ paths:
                             time `t_norm` exceeds this value.
                           default: 1.0
                           exclusiveMinimum: 0.0
-                        residual_threshold:
+                        flow_shift:
                           type: number
                           description: |
-                            First-block cache (FBCache) reuse threshold.
-                            Lower values skip fewer denoising steps (higher
-                            quality, slower). Uses the model default when
-                            omitted. Requires `--first-block-caching` at
-                            server startup.
+                            The shift of the flow-matching noise schedule.
+                            Higher values push the schedule toward later
+                            timesteps, which tends to give smoother motion in
+                            long videos. Lower values weight early timesteps
+                            more. If you omit it, the model uses its default.
+                            Only Wan models read this field.
                           exclusiveMinimum: 0.0
                         response_format:
                           type: string
@@ -362,7 +377,7 @@ paths:
                     - role: user
                       content:
                         - type: input_image
-                          image_url: "https://example.com/input.jpg"
+                          image_url: "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
                         - type: input_text
                           text: "Transform this into a watercolor painting"
                   provider_options:
@@ -391,9 +406,9 @@ paths:
                     - role: user
                       content:
                         - type: input_image
-                          image_url: "data:image/png;base64,<base64-encoded-image>"
+                          image_url: "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg"
                         - type: input_text
-                          text: "The campfire grows larger, sparks spiraling upward"
+                          text: "The rabbit hops forward through the grass"
                   provider_options:
                     video:
                       height: 512
@@ -434,7 +449,7 @@ paths:
                     description: Model used to generate the response.
                   status:
                     type: string
-                    description: Completion status of the response.
+                    description: Always `completed`.
                   output:
                     type: array
                     description: |
@@ -443,9 +458,17 @@ paths:
                     items:
                       type: object
                       properties:
+                        id:
+                          type: string
+                          description: |
+                            The message ID, in the form
+                            `msg_<request_id>_0`.
                         role:
                           type: string
                           description: Always `assistant`.
+                        status:
+                          type: string
+                          description: Always `completed`.
                         content:
                           type: array
                           items:
@@ -456,7 +479,14 @@ paths:
                                 description: |
                                   Base64-encoded image data. Present when
                                   `provider_options.image.response_format` is
-                                  `b64_json` (the default for image models).
+                                  `b64_json`.
+                              image_url:
+                                type: string
+                                description: |
+                                  URL to download the generated image. Present
+                                  when `provider_options.image.response_format`
+                                  is `url`. The URL points to
+                                  `GET /v1/images/{image_id}/content`.
                               video_data:
                                 type: string
                                 description: |
@@ -474,17 +504,30 @@ paths:
                               type:
                                 type: string
                                 description: |
-                                  Content-part discriminator. For audio
-                                  output this is `output_audio`.
+                                  The type of the content part:
+                                  `output_image`, `output_video`, or
+                                  `output_audio`.
                               audio_url:
                                 type: string
                                 description: |
-                                  URL to download the generated audio.
+                                  URL to download the generated audio. The
+                                  server always returns audio as a URL that
+                                  points to
+                                  `GET /v1/audio/{audio_id}/content`.
+                              frames_per_second:
+                                type: integer
+                                description: |
+                                  Frame rate of the generated video.
+                              num_frames:
+                                type: integer
+                                description: |
+                                  Number of frames in the generated video.
                               format:
                                 type: string
                                 description: |
-                                  Format of the generated audio. Only
-                                  `wav` is supported.
+                                  The file format of the generated media:
+                                  `jpeg`, `png`, or `webp` for images, `mp4`
+                                  for video, and `wav` for audio.
                               sample_rate:
                                 type: integer
                                 description: |
@@ -498,9 +541,11 @@ paths:
                   usage:
                     type: object
                     description: |
-                      Token and resource usage for the response. For image
-                      generation, token counts are 0; see
-                      `image_generation_details` for image-specific metadata.
+                      Token and resource usage for the response. For images
+                      and audio, the token counts are `0`, and
+                      `image_generation_details` or `audio_generation_details`
+                      describes the output. Video responses don't include
+                      `usage`.
                     properties:
                       input_tokens:
                         type: integer
@@ -511,12 +556,6 @@ paths:
                       total_tokens:
                         type: integer
                         description: The total number of input and output tokens.
-                      input_tokens_details:
-                        type: object
-                        description: Detailed breakdown of input token counts.
-                      output_tokens_details:
-                        type: object
-                        description: Detailed breakdown of output token counts.
                       image_generation_details:
                         type: object
                         description: |
@@ -579,53 +618,233 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: |
+            The `model` value doesn't match the model the server is serving.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '422':
+          description: |
+            The request body doesn't match the schema. For example, it sets
+            `stream` to `true`, includes more than one input message, or
+            includes an unknown field in `provider_options`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '507':
+          description: |
+            The server's storage for generated media is full.
+            `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` sets the limit, which
+            defaults to 512 MiB.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/images/{image_id}/content:
+    get:
+      operationId: getImageContent
+      summary: Download an image
+      description: |
+        Downloads an image that
+        [`POST /v1/responses`](/rest-api/create-response) generated. The
+        `image_url` field of that response holds the full URL of this
+        endpoint. This endpoint requires the `responses` API type.
+
+        The file format matches `provider_options.image.output_format` in
+        the request. If the request sets
+        `provider_options.image.response_format` to `b64_json`, the response
+        contains the image and the server doesn't store it.
+
+        The server keeps generated files on local disk until it shuts
+        down. When the stored files exceed the limit that
+        `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` sets (512 MiB by default),
+        the server deletes the least recently downloaded files first.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl -o output.jpg \
+              http://localhost:8000/v1/images/<image_id>/content
+      parameters:
+        - name: image_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: |
+            The ID from the `image_url` that
+            `POST /v1/responses` returned.
+      responses:
+        '200':
+          description: |
+            The image file. The `Content-Disposition` header names the file
+            after the image ID.
+          content:
+            image/jpeg:
+              schema:
+                type: string
+                format: binary
+            image/png:
+              schema:
+                type: string
+                format: binary
+            image/webp:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: |
+            The ID is unknown, or the server has already deleted the file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/videos/{video_id}/content:
+    get:
+      operationId: getVideoContent
+      summary: Download a video
+      description: |
+        Downloads a video that
+        [`POST /v1/responses`](/rest-api/create-response) generated. The
+        `video_url` field of that response holds the full URL of this
+        endpoint. This endpoint requires the `responses` API type.
+
+        If the request sets `provider_options.video.response_format` to
+        `b64_json`, the response contains the video and the server doesn't
+        store it.
+
+        The server keeps generated files on local disk until it shuts
+        down. When the stored files exceed the limit that
+        `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` sets (512 MiB by default),
+        the server deletes the least recently downloaded files first.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl -o output.mp4 \
+              http://localhost:8000/v1/videos/<video_id>/content
+      parameters:
+        - name: video_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: |
+            The ID from the `video_url` that
+            `POST /v1/responses` returned.
+      responses:
+        '200':
+          description: |
+            The MP4 file. The `Content-Disposition` header names the file
+            after the video ID.
+          content:
+            video/mp4:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: |
+            The ID is unknown, or the server has already deleted the file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /v1/audio/{audio_id}/content:
+    get:
+      operationId: getAudioContent
+      summary: Download audio
+      description: |
+        Downloads audio that
+        [`POST /v1/responses`](/rest-api/create-response) generated. The
+        `audio_url` field of that response holds the full URL of this
+        endpoint. This endpoint requires the `responses` API type.
+
+        The server keeps generated files on local disk until it shuts
+        down. When the stored files exceed the limit that
+        `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` sets (512 MiB by default),
+        the server deletes the least recently downloaded files first.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl -o output.wav \
+              http://localhost:8000/v1/audio/<audio_id>/content
+      parameters:
+        - name: audio_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: |
+            The ID from the `audio_url` that
+            `POST /v1/responses` returned.
+      responses:
+        '200':
+          description: |
+            The WAV file. The `Content-Disposition` header names the file
+            after the audio ID.
+          content:
+            audio/wav:
+              schema:
+                type: string
+                format: binary
+        '404':
+          description: |
+            The ID is unknown, or the server has already deleted the file.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /v1/chat/completions:
     post:
       operationId: createChatCompletion
       summary: Create chat completion
       description: |
-        Creates a completion for the chat message. MAX supports a subset of
-        OpenAI's chat completion parameters.
-        Streaming is supported, but
-        [chat-object](https://platform.openai.com/docs/api-reference/chat-streaming/streaming)
-        and
-        [chat-streaming](https://platform.openai.com/docs/api-reference/chat-streaming)
-        response formats have limitations.
+        Creates a completion for the chat message. MAX supports streaming and
+        a subset of OpenAI's chat completion parameters. For compatibility
+        with OpenAI clients, MAX accepts some additional OpenAI parameters.
+        These parameters have no effect on the response.
+
+        MAX returns one choice for each request.
+        When `stream` is `true`, the response is a stream of server-sent
+        events that each hold a `chat.completion.chunk` object.
       x-codeSamples:
         - lang: Python
           source: |
             from openai import OpenAI
 
             client = OpenAI(
-                base_url="http://0.0.0.0:8000/v1",
+                base_url="http://localhost:8000/v1",
                 api_key="EMPTY",
             )
 
             completion = client.chat.completions.create(
-                model="modularai/Llama-3.1-8B-Instruct-GGUF",
+                model="Qwen/Qwen3.8-27B",
                 messages=[
                     {
                       "role": "user",
                       "content": "Who won the world series in 2020?"
                     },
                 ],
-                max_completion_tokens=100
+                max_completion_tokens=100,
+                extra_body={"reasoning": {"enabled": False}},
             )
 
             print(completion.choices[0].message.content)
         - lang: curl
           source: |
-            curl -X POST http://0.0.0.0:8000/v1/chat/completions \
+            curl -X POST http://localhost:8000/v1/chat/completions \
               -H "Content-Type: application/json" \
               -d '{
-                "model": "modularai/Llama-3.1-8B-Instruct-GGUF",
+                "model": "Qwen/Qwen3.8-27B",
                 "messages": [
                   {
                     "role": "user",
                     "content": "Who won the world series in 2020?"
                   }
                 ],
-                "max_completion_tokens": 100
+                "max_completion_tokens": 100,
+                "reasoning": {"enabled": false}
               }'
       requestBody:
         required: true
@@ -637,15 +856,17 @@ paths:
               basic:
                 summary: Basic chat completion
                 value:
-                  model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                  model: "Qwen/Qwen3.8-27B"
                   messages:
                     - role: "user"
                       content: "Who won the world series in 2020?"
                   max_completion_tokens: 100
+                  reasoning:
+                    enabled: false
               streaming:
                 summary: Streaming chat completion
                 value:
-                  model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                  model: "Qwen/Qwen3.8-27B"
                   messages:
                     - role: "system"
                       content: "You are a helpful assistant."
@@ -653,10 +874,12 @@ paths:
                       content: "Write a short poem about AI."
                   stream: true
                   max_completion_tokens: 100
+                  reasoning:
+                    enabled: false
               withTools:
                 summary: Chat completion with tools
                 value:
-                  model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                  model: "Qwen/Qwen3.8-27B"
                   messages:
                     - role: "system"
                       content: "You are a helpful assistant."
@@ -675,10 +898,12 @@ paths:
                           required: ["location"]
                   tool_choice: "auto"
                   max_completion_tokens: 100
+                  reasoning:
+                    enabled: false
               jsonResponse:
                 summary: Chat completion with JSON response format
                 value:
-                  model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                  model: "Qwen/Qwen3.8-27B"
                   messages:
                     - role: "system"
                       content: "You are a helpful assistant."
@@ -687,10 +912,12 @@ paths:
                   response_format:
                     type: "json_object"
                   max_completion_tokens: 100
+                  reasoning:
+                    enabled: false
               withImage:
                 summary: Chat completion with image
                 value:
-                  model: "Qwen/Qwen2.5-VL-7B-Instruct"
+                  model: "Qwen/Qwen3.8-27B"
                   messages:
                     - role: "system"
                       content: "You are a helpful assistant that can analyze images."
@@ -703,11 +930,13 @@ paths:
                         {
                           "type": "image_url",
                           "image_url": {
-                            "url": "https://example.com/image.jpg",
+                            "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/0052a70beed5bf71b92610a43a52df6d286cd5f3/diffusers/rabbit.jpg",
                           }
                         }
                       ]
                   max_completion_tokens: 300
+                  reasoning:
+                    enabled: false
       responses:
         '200':
           description: OK
@@ -719,15 +948,15 @@ paths:
                 basic:
                   summary: Basic chat completion response
                   value:
-                    id: "bb41aa81eac24f4b9ed7ecd0ea593815"
+                    id: "4ca60f4300254acfa24cf07913d61174"
                     object: "chat.completion"
-                    created: 1743183374
-                    model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                    created: 1796318843
+                    model: "Qwen/Qwen3.8-27B"
                     choices:
                       - index: 0
                         message:
                           role: "assistant"
-                          content: "The Los Angeles Dodgers won the 2020 World Series. They defeated the Tampa Bay Rays in the series 4 games to 2. This was the Dodgers' first World Series title since 1988."
+                          content: "The **Los Angeles Dodgers** won the 2020 World Series.\n\nThey defeated the Tampa Bay Rays in the best-of-seven series, winning **4 games to 2**. The 2020 season was shortened to 60 games due to the coronavirus pandemic, and the World Series was played in a neutral site in Arlington, Texas."
                           refusal: ""
                           tool_calls: null
                           function_call: null
@@ -736,27 +965,57 @@ paths:
                     service_tier: null
                     system_fingerprint: null
                     usage:
-                      completion_tokens: 17
-                      prompt_tokens: null
-                      total_tokens: 17
+                      prompt_tokens: 24
+                      completion_tokens: 74
+                      total_tokens: 98
+                      prompt_tokens_details:
+                        cached_tokens: 0
+                      completion_tokens_details:
+                        reasoning_tokens: 0
                 withTools:
                   summary: Chat completion response with tool calls
                   value:
-                    id: "chatcmpl-123456789"
+                    id: "a498d47651d34b9ea5fa168864119813"
                     object: "chat.completion"
-                    created: 1677858242
-                    model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                    created: 1796318576
+                    model: "Qwen/Qwen3.8-27B"
                     choices:
                       - index: 0
                         message:
                           role: "assistant"
-                          content: null
+                          content: ""
+                          refusal: ""
                           tool_calls:
-                            - id: "call_abc123"
+                            - id: "call_39ad339e51bd4b5e"
                               type: "function"
                               function:
                                 name: "get_weather"
-                                arguments: "{\"location\":\"San Francisco, CA\"}"
+                                arguments: "{\"location\": \"San Francisco\"}"
+                          function_call: null
+                        finish_reason: "tool_calls"
+                        logprobs: { "content": [], "refusal": [] }
+                    usage:
+                      prompt_tokens: 292
+                      completion_tokens: 27
+                      total_tokens: 319
+                      prompt_tokens_details:
+                        cached_tokens: 0
+                      completion_tokens_details:
+                        reasoning_tokens: 0
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/CreateChatCompletionChunk'
+              examples:
+                streaming:
+                  summary: Streamed chunks for a five-token answer, with `stream_options.include_usage` set to `true`
+                  value: |
+                    data: {"id":"899d64c5324b4e44acd055135803e295","choices":[{"delta":{"content":"A","role":"assistant"},"index":0}],"created":1796333950,"model":"Qwen/Qwen3.5-2B","object":"chat.completion.chunk"}
+
+                    data: {"id":"899d64c5324b4e44acd055135803e295","choices":[{"delta":{"content":" mirror made of light","role":"assistant"},"index":0,"finish_reason":"length"}],"created":1796333950,"model":"Qwen/Qwen3.5-2B","object":"chat.completion.chunk"}
+
+                    data: {"id":"899d64c5324b4e44acd055135803e295","choices":[],"created":1796333950,"model":"Qwen/Qwen3.5-2B","object":"chat.completion.chunk","moderation":null,"obfuscation":null,"service_tier":null,"system_fingerprint":null,"usage":{"completion_tokens":5,"prompt_tokens":19,"total_tokens":24,"completion_tokens_details":{"accepted_prediction_tokens":null,"audio_tokens":null,"reasoning_tokens":0,"rejected_prediction_tokens":null,"text_tokens":null},"prompt_tokens_details":{"audio_tokens":null,"cache_write_tokens":null,"cached_tokens":0,"image_tokens":null,"text_tokens":null}}}
+
+                    data: [DONE]
         '400':
           description: Bad request
           content:
@@ -768,33 +1027,40 @@ paths:
       operationId: createCompletion
       summary: Create completion
       description: |
-        Creates a completion for the provided prompt.
-        MAX supports a subset of OpenAI's completion parameters.
+        Completes the provided prompt. MAX supports streaming
+        and a subset of OpenAI's completion parameters. For compatibility
+        with OpenAI clients, MAX accepts some additional OpenAI parameters.
+        These parameters have no effect on the response.
+
+        When `stream` is `true`, the response is a stream of server-sent
+        events that each hold a `text_completion` object.
       x-codeSamples:
         - lang: Python
           source: |
             from openai import OpenAI
 
             client = OpenAI(
-                base_url="http://0.0.0.0:8000/v1",
+                base_url="http://localhost:8000/v1",
                 api_key="EMPTY",
             )
 
             completion = client.completions.create(
-                model="modularai/Llama-3.1-8B-Instruct-GGUF",
+                model="Qwen/Qwen3.8-27B",
                 prompt="Once upon a time",
-                max_tokens=50
+                max_tokens=50,
+                extra_body={"reasoning_split": False},
             )
 
             print(completion.choices[0].text)
         - lang: curl
           source: |
-            curl -X POST http://0.0.0.0:8000/v1/completions \
+            curl -X POST http://localhost:8000/v1/completions \
               -H "Content-Type: application/json" \
               -d '{
-                "model": "modularai/Llama-3.1-8B-Instruct-GGUF",
+                "model": "Qwen/Qwen3.8-27B",
                 "prompt": "Once upon a time",
-                "max_tokens": 50
+                "max_tokens": 50,
+                "reasoning_split": false
               }'
       requestBody:
         required: true
@@ -806,30 +1072,26 @@ paths:
               basic:
                 summary: Basic completion
                 value:
-                  model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                  model: "Qwen/Qwen3.8-27B"
                   prompt: "Once upon a time"
                   max_tokens: 50
-              withEcho:
-                summary: Completion with echo
-                value:
-                  model: "modularai/Llama-3.1-8B-Instruct-GGUF"
-                  prompt: "Complete this sentence: The quick brown fox"
-                  max_tokens: 20
-                  echo: true
+                  reasoning_split: false
               withLogprobs:
                 summary: Completion with logprobs
                 value:
-                  model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                  model: "Qwen/Qwen3.8-27B"
                   prompt: "The capital of France is"
-                  max_tokens: 5
-                  logprobs: 5
+                  max_tokens: 1
+                  logprobs: 3
+                  reasoning_split: false
               streaming:
                 summary: Streaming completion
                 value:
-                  model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                  model: "Qwen/Qwen3.8-27B"
                   prompt: "Write a short story about"
                   max_tokens: 100
                   stream: true
+                  reasoning_split: false
       responses:
         '200':
           description: OK
@@ -841,14 +1103,14 @@ paths:
                 basic:
                   summary: Basic completion response
                   value:
-                    id: "2dd7bad9bd1b4caea0114cb292f5b23a"
+                    id: "b7513b63520d4cbeb1861b435edcb94e"
                     object: "text_completion"
-                    created: 1743183506
-                    model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                    created: 1796318822
+                    model: "Qwen/Qwen3.8-27B"
                     choices:
                       - index: 0
-                        text: ", there was a brave knight who lived in a small village at the edge of a great forest. The knight was known throughout the land for his kindness and courage."
-                        finish_reason: "stop"
+                        text: ", in the vast and mysterious world of space, there was a story about a special journey. Imagine there was a spacecraft, a little brave hero on a long and exciting trip to a faraway place called Alpha Centauri.\n\nYou know,"
+                        finish_reason: "length"
                         logprobs:
                           text_offset: null
                           token_logprobs: []
@@ -856,26 +1118,43 @@ paths:
                           top_logprobs: []
                     system_fingerprint: null
                     usage:
-                      prompt_tokens: 5
-                      completion_tokens: 36
-                      total_tokens: 41
+                      prompt_tokens: 4
+                      completion_tokens: 50
+                      total_tokens: 54
+                      prompt_tokens_details:
+                        cached_tokens: 0
+                      completion_tokens_details:
+                        reasoning_tokens: 0
                 withLogprobs:
                   summary: Completion response with logprobs
                   value:
-                    id: "cmpl-123456789"
+                    id: "63e64d62782a43789ea3ac75a38b462b"
                     object: "text_completion"
-                    created: 1677858242
-                    model: "modularai/Llama-3.1-8B-Instruct-GGUF"
+                    created: 1796318823
+                    model: "Qwen/Qwen3.8-27B"
                     choices:
                       - index: 0
                         text: " Paris"
+                        finish_reason: "length"
                         logprobs:
-                          tokens: [" Paris"]
-                          token_logprobs: [-0.34]
+                          text_offset: null
+                          token_logprobs: [-0.4790515899658203]
+                          tokens: null
                           top_logprobs: [
-                            {" Paris": -0.34, " London": -2.1, " New": -2.5}
+                            {" Paris": -0.4790515899658203, " not": -3.2915515899658203, " a": -3.5415515899658203}
                           ]
-                          text_offset: [24]
+                    system_fingerprint: null
+                    usage:
+                      prompt_tokens: 5
+                      completion_tokens: 1
+                      total_tokens: 6
+                      prompt_tokens_details:
+                        cached_tokens: 0
+                      completion_tokens_details:
+                        reasoning_tokens: 0
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/CreateCompletionChunk'
         '400':
           description: Bad request
           content:
@@ -887,22 +1166,26 @@ paths:
       operationId: createEmbedding
       summary: Create embeddings
       description: |
-        Creates an embedding vector representing the input text. MAX supports
-        [sentence-transformers/all-mpnet-base-v2](https://huggingface.co/sentence-transformers/all-mpnet-base-v2)
-        model. Only string and list of strings are supported for the
-        input parameter.
+        Creates an embedding vector for each input. The server must serve an
+        embedding model, such as Qwen3-Embedding, BERT, or MPNet. If the model
+        also supports text generation, as Qwen3-Embedding does, start the
+        server with `--task embeddings_generation`. For the embedding models
+        that MAX supports, see [Supported models](/models).
+
+        For compatibility with OpenAI clients, MAX accepts some additional
+        OpenAI parameters. These parameters have no effect on the response.
       x-codeSamples:
         - lang: Python
           source: |
             from openai import OpenAI
 
             client = OpenAI(
-                base_url="http://0.0.0.0:8000/v1",
+                base_url="http://localhost:8000/v1",
                 api_key="EMPTY",
             )
 
             response = client.embeddings.create(
-                model="sentence-transformers/all-mpnet-base-v2",
+                model="Qwen/Qwen3-Embedding-0.6B",
                 input="The food was delicious and the service was excellent."
             )
 
@@ -910,10 +1193,10 @@ paths:
             print(f"First 5 values: {response.data[0].embedding[:5]}")
         - lang: curl
           source: |
-            curl -X POST http://0.0.0.0:8000/v1/embeddings \
+            curl -X POST http://localhost:8000/v1/embeddings \
               -H "Content-Type: application/json" \
               -d '{
-                "model": "sentence-transformers/all-mpnet-base-v2",
+                "model": "Qwen/Qwen3-Embedding-0.6B",
                 "input": "The food was delicious and the service was excellent."
               }'
       requestBody:
@@ -926,12 +1209,12 @@ paths:
               singleString:
                 summary: Single string embedding
                 value:
-                  model: "sentence-transformers/all-mpnet-base-v2"
+                  model: "Qwen/Qwen3-Embedding-0.6B"
                   input: "The food was delicious and the service was excellent."
               multipleStrings:
                 summary: Multiple strings embedding
                 value:
-                  model: "sentence-transformers/all-mpnet-base-v2"
+                  model: "Qwen/Qwen3-Embedding-0.6B"
                   input: [
                     "The food was delicious and the service was excellent.",
                     "The restaurant was very expensive and the food was mediocre."
@@ -945,34 +1228,40 @@ paths:
                 $ref: '#/components/schemas/CreateEmbeddingResponse'
               examples:
                 singleString:
-                  summary: Single string embedding response
+                  summary: Single string embedding response (vector shortened)
                   value:
                     object: "list"
                     data: [
                       {
                         object: "embedding",
-                        embedding: [0.0023064255, -0.009327292, 0.01842359, -0.0028842522, 0.0044457657],
+                        embedding: [-0.037869, -0.034291, -0.007492, 0.018562, -0.00464],
                         index: 0
                       }
                     ]
-                    model: "sentence-transformers/all-mpnet-base-v2"
+                    model: "Qwen/Qwen3-Embedding-0.6B"
+                    usage:
+                      prompt_tokens: 0
+                      total_tokens: 0
                 multipleStrings:
-                  summary: Multiple strings embedding response
+                  summary: Multiple strings embedding response (vectors shortened)
                   value:
                     object: "list"
                     data: [
                       {
                         object: "embedding",
-                        embedding: [0.0023064255, -0.009327292, 0.01842359, -0.0028842522, 0.0044457657],
+                        embedding: [-0.037869, -0.034291, -0.007492, 0.018562, -0.00464],
                         index: 0
                       },
                       {
                         object: "embedding",
-                        embedding: [0.0018843175, -0.007852346, 0.02157294, -0.0031256843, 0.0051234568],
+                        embedding: [-0.055051, -0.029988, -0.006085, 0.02825, 0.023469],
                         index: 1
                       }
                     ]
-                    model: "sentence-transformers/all-mpnet-base-v2"
+                    model: "Qwen/Qwen3-Embedding-0.6B"
+                    usage:
+                      prompt_tokens: 0
+                      total_tokens: 0
         '400':
           description: Bad request
           content:
@@ -994,7 +1283,7 @@ paths:
       x-codeSamples:
         - lang: curl
           source: |
-            curl -X POST http://0.0.0.0:8000/v1/decisions \
+            curl -X POST http://localhost:8000/v1/decisions \
               -H "Content-Type: application/json" \
               -d '{
                 "model": "Qwen/Qwen3.5-2B",
@@ -1069,11 +1358,19 @@ paths:
             model ID is unknown, an answer label isn't a single token, a
             prompt exceeds the context length, or the server uses speculative
             decoding, LoRA, or variable logits.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: |
             The request body doesn't match the schema. For example, a question
             type is unknown, a question has too many options or levels, or the
             request has more than 64 questions.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
 
   /v1/audio/speech:
     post:
@@ -1081,7 +1378,9 @@ paths:
       summary: Create speech
       description: |
         Generates audio from a text prompt. Only compatible with
-        audio or music generation models.
+        audio or music generation models. For compatibility with OpenAI
+        clients, MAX accepts some additional OpenAI parameters. These
+        parameters have no effect on the response.
 
         For a full walkthrough, see the
         [audio generation guide](/serve/audio-generation).
@@ -1091,7 +1390,7 @@ paths:
             from openai import OpenAI
 
             client = OpenAI(
-                base_url="http://0.0.0.0:8000/v1",
+                base_url="http://localhost:8000/v1",
                 api_key="EMPTY",
             )
 
@@ -1107,7 +1406,7 @@ paths:
             response.write_to_file("song.wav")
         - lang: curl
           source: |
-            curl -X POST http://0.0.0.0:8000/v1/audio/speech \
+            curl -X POST http://localhost:8000/v1/audio/speech \
               -H "Content-Type: application/json" \
               -o song.wav \
               -d '{
@@ -1142,11 +1441,6 @@ paths:
                     A description of how the audio sounds,
                     such as the genre, tempo, key, mood, vocal, and
                     arrangement. Music models require this field.
-                voice:
-                  type: string
-                  description: |
-                    The voice to use. Exists for OpenAI compatibility only;
-                    MAX accepts the field and ignores its value.
                 response_format:
                   type: string
                   description: |
@@ -1159,9 +1453,8 @@ paths:
                   type: number
                   description: |
                     The maximum length of the generated audio, in seconds.
-                    If you omit this field, the
-                    model uses its own default duration.
-                  default: 60
+                    If you omit this field, the model uses its own default
+                    duration. For MiniMax-Music3, the default is 60 seconds.
                   exclusiveMinimum: 0.0
                 steps:
                   type: integer
@@ -1169,21 +1462,36 @@ paths:
                     The number of denoising steps in the flow-matching
                     stage. Higher values improve the audio quality and
                     increase the latency. If you omit this field, the model
-                    uses its own default.
-                  default: 30
+                    uses its own default. For MiniMax-Music3, the default is
+                    30.
                   minimum: 1
                 guidance_scale:
                   type: number
                   description: |
-                    The classifier-free guidance scale.
-                  default: 1.7
+                    The classifier-free guidance scale. If you omit this
+                    field, the model uses its own default. For
+                    MiniMax-Music3, the default is 1.7.
                   exclusiveMinimum: 0.0
                 seed:
                   type: integer
                   description: |
                     The seed for the sampling and noise draws. The same seed
-                    and the same prompt reproduce the same audio.
-                  default: 0
+                    and the same prompt reproduce the same audio. If you omit
+                    this field, the model uses its own default. For
+                    MiniMax-Music3, the default is 0.
+                speed:
+                  type: number
+                  description: |
+                    Accepted for OpenAI compatibility. Any value other than
+                    `1.0` returns a `400` error. To control the length of the
+                    audio, use `audio_duration`.
+                stream_format:
+                  type: string
+                  enum: [audio, sse]
+                  description: |
+                    Accepted for OpenAI compatibility. `sse` returns a `400`
+                    error because the model generates the whole waveform at
+                    once.
             examples:
               musicGeneration:
                 summary: Music generation from a caption and lyrics
@@ -1203,9 +1511,20 @@ paths:
                 format: binary
                 description: |
                   The generated audio as 16-bit PCM WAV at the model's own
-                  sample rate.
+                  sample rate. The `Content-Disposition` header names the
+                  file `speech.wav`.
         '400':
-          description: Bad request
+          description: |
+            The request is missing a required value or asks for something the
+            server doesn't support. For example, `instructions` is missing or
+            empty, `response_format` isn't `wav`, `speed` isn't `1.0`, `stream_format` is `sse`, or
+            `model` isn't the served model.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: The server isn't serving an audio generation model.
           content:
             application/json:
               schema:
@@ -1215,10 +1534,11 @@ paths:
       operationId: loadLoraAdapter
       summary: Load a LoRA adapter
       description: |
-        Loads a LoRA adapter from a local path into a serving instance
-        started with the `--enable-lora` argument. After the adapter loads,
-        its name appears in the [models list](/rest-api/list-models) and
-        you can pass it as the `model` value in inference requests.
+        Loads a LoRA adapter from a local path or a Hugging Face repository
+        into a serving instance started with the `--enable-lora` argument.
+        After the adapter loads, its name appears in the
+        [models list](/rest-api/list-models) and you can pass it as the
+        `model` value in inference requests.
 
         For adapter requirements, such as supported base models, weight
         format, and layer targets, see the
@@ -1226,7 +1546,7 @@ paths:
       x-codeSamples:
         - lang: curl
           source: |
-            curl -X POST http://0.0.0.0:8000/v1/load_lora_adapter \
+            curl -X POST http://localhost:8000/v1/load_lora_adapter \
               -H "Content-Type: application/json" \
               -d '{
                     "lora_name": "example",
@@ -1241,8 +1561,8 @@ paths:
       responses:
         '200':
           description: |
-            The adapter loaded. Loading a name that is already in use
-            from the same path also returns `200`.
+            The adapter loaded. Loading a name that's already in use
+            from the same local path also returns `200`.
           content:
             application/json:
               schema:
@@ -1255,8 +1575,9 @@ paths:
                     message: "LoRA adapter 'example' loaded successfully"
         '400':
           description: |
-            The adapter path does not exist locally, the adapter directory
-            is invalid, or the request body is malformed.
+            The request body is malformed, the adapter directory is invalid, or
+            the adapter path is neither an existing local path nor an accessible
+            Hugging Face repository.
           content:
             application/json:
               schema:
@@ -1297,7 +1618,7 @@ paths:
       x-codeSamples:
         - lang: curl
           source: |
-            curl -X POST http://0.0.0.0:8000/v1/unload_lora_adapter \
+            curl -X POST http://localhost:8000/v1/unload_lora_adapter \
               -H "Content-Type: application/json" \
               -d '{
                     "lora_name": "example"
@@ -1352,15 +1673,16 @@ paths:
       operationId: listModels
       summary: List models
       description: |
-        Lists the currently available models.
-        MAX returns only the one model that it's currently serving.
+        Lists the model that the server is serving, followed by any LoRA
+        adapters that are loaded. Use an adapter's `id` as the `model` value
+        in a request to apply that adapter.
       x-codeSamples:
         - lang: Python
           source: |
             from openai import OpenAI
 
             client = OpenAI(
-                base_url="http://0.0.0.0:8000/v1",
+                base_url="http://localhost:8000/v1",
                 api_key="EMPTY",
             )
 
@@ -1372,7 +1694,7 @@ paths:
                 print(f"Owned By: {model.owned_by}")
         - lang: curl
           source: |
-            curl -X GET http://0.0.0.0:8000/v1/models \
+            curl -X GET http://localhost:8000/v1/models \
               -H "Content-Type: application/json"
       responses:
         '200':
@@ -1388,14 +1710,61 @@ paths:
                     object: "list"
                     data: [
                       {
-                        id: "modularai/Llama-3.1-8B-Instruct-GGUF",
+                        id: "Qwen/Qwen3.8-27B",
                         object: "model",
-                        created: null,
-                        owned_by: ""
+                        created: 1796318572,
+                        owned_by: "",
+                        max_model_len: 262144
                       }
                     ]
-        '400':
-          description: Bad request
+  /v1/models/{model_id}:
+    get:
+      operationId: retrieveModel
+      summary: Retrieve a model
+      description: |
+        Returns the model that the server is serving.
+      x-codeSamples:
+        - lang: Python
+          source: |
+            from openai import OpenAI
+
+            client = OpenAI(
+                base_url="http://localhost:8000/v1",
+                api_key="EMPTY",
+            )
+
+            model = client.models.retrieve("Qwen3.8-27B")
+            print(model.max_model_len)
+        - lang: curl
+          source: |
+            curl http://localhost:8000/v1/models/Qwen3.8-27B
+      parameters:
+        - name: model_id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: |
+            The part of the model ID after the last `/`, or the whole ID if
+            it has no `/`.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Model'
+              examples:
+                model:
+                  summary: Model response
+                  value:
+                    id: "Qwen/Qwen3.8-27B"
+                    object: "model"
+                    created: 1796318572
+                    owned_by: ""
+                    max_model_len: 262144
+        '404':
+          description: The server isn't serving a model with this ID.
           content:
             application/json:
               schema:
@@ -1405,35 +1774,70 @@ paths:
       operationId: health
       summary: Health check
       description: |
-        Returns the health status of the service. Used by tools like lm-eval
-        to determine when the service is ready to accept requests.
+        Checks whether the server is ready to accept requests. The server
+        doesn't accept connections until the model has loaded, so a `200`
+        response means the server is ready. Tools such as lm-eval use this
+        endpoint to wait for the server.
+
+        `GET /v1/health` returns the same response.
       x-codeSamples:
         - lang: curl
           source: |
-            curl -X GET http://0.0.0.0:8000/health
+            curl -i http://localhost:8000/health
       responses:
         '200':
-          description: Service is healthy
+          description: The server is ready. The response body is empty.
+  /version:
+    get:
+      operationId: getVersion
+      summary: Get version
+      description: |
+        Returns the version of the `max` package that runs the server.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl http://localhost:8000/version
+      responses:
+        '200':
+          description: OK
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/HealthResponse'
+                type: object
+                properties:
+                  version:
+                    type: string
+                    description: |
+                      The `max` package version, or `unknown` if the server
+                      can't find the package.
               examples:
-                healthy:
-                  summary: Healthy response
+                version:
+                  summary: Version response
                   value:
-                    status: "ok"
-        '503':
-          description: Service unavailable
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/HealthResponse'
-              examples:
-                unhealthy:
-                  summary: Unhealthy response
-                  value:
-                    status: "unavailable"
+                    version: "26.8.0.dev2026120305"
+  /reset_prefix_cache:
+    post:
+      operationId: resetPrefixCache
+      summary: Reset prefix cache
+      description: |
+        Clears the [prefix cache](/serve/prefix-caching), so later requests
+        don't reuse cached prompt tokens. The request has no body. The
+        server queues the reset and responds before the cache is clear.
+        Responses are plain text.
+      x-codeSamples:
+        - lang: curl
+          source: |
+            curl -X POST http://localhost:8000/reset_prefix_cache
+      responses:
+        '200':
+          description: The server queued the reset. The body is `Success`.
+        '400':
+          description: |
+            The server didn't reset the cache. The body is
+            `Prefix caching is not enabled. Ignoring request` when the
+            server runs without prefix caching, or
+            `No main model configured (diffusion pipeline). Ignoring request`
+            when it serves a diffusion model.
 components:
   schemas:
     CreateChatCompletionRequest:
@@ -1445,15 +1849,16 @@ components:
         model:
           type: string
           description: |
-            ID of the model to use.
-            Supported by MAX but handled by frontend load balancer to route traffic to nodes.
+            ID of the model to use. It must match the model the server is
+            serving or the name of a loaded LoRA adapter. With any other value,
+            the request fails with a `400` error. To list the valid values, call
+            [`GET /v1/models`](/rest-api/list-models).
         messages:
           type: array
           items:
             $ref: '#/components/schemas/ChatCompletionMessage'
           description: |
             A list of messages comprising the conversation so far.
-            MAX supports content and role parameters.
         max_tokens:
           type: integer
           minimum: 1
@@ -1467,6 +1872,60 @@ components:
             The maximum number of tokens to generate in the chat completion.
             Preferred alias for `max_tokens`. If both are supplied,
             `max_completion_tokens` takes precedence (no error is raised).
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: |
+            The sampling temperature. Higher values make the output more
+            random, and `0` always picks the most likely token. If you omit it, the
+            server falls back to its `--temperature` value, then to the
+            model's `generation_config.json`, then to `1.0`.
+        top_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: |
+            The probability threshold for nucleus sampling. The model samples
+            only from the most likely tokens whose probabilities add up to
+            `top_p`. If you omit it, the
+            server falls back to the model's `generation_config.json`, then to
+            `1.0`.
+        frequency_penalty:
+          type: number
+          minimum: -2
+          maximum: 2
+          default: 0
+          description: |
+            Penalizes each token in proportion to how often it already
+            appears in the output. Positive values reduce repetition. Takes
+            effect only when the server runs with `--enable-penalties`.
+            Otherwise, the server ignores it and logs a warning.
+        presence_penalty:
+          type: number
+          minimum: -2
+          maximum: 2
+          default: 0
+          description: |
+            Penalizes every token that already appears in the output by the
+            same amount. Positive values encourage new topics. Takes effect
+            only when the server runs with `--enable-penalties`. Otherwise,
+            the server ignores it and logs a warning.
+        stop:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+          description: |
+            One or more strings that stop generation. Pass a string or a list
+            of strings.
+            The output doesn't include the matched text.
+        seed:
+          type: integer
+          description: |
+            The seed for random sampling. If you omit it or set it to `0`, the
+            server picks a random seed.
         reasoning_effort:
           type: string
           enum: [none, minimal, low, medium, high, xhigh, max]
@@ -1505,15 +1964,18 @@ components:
           properties:
             enabled:
               type: boolean
-              description: Whether to enable reasoning.
+              description: |
+                Whether to enable reasoning. `false` turns reasoning off and
+                discards any `effort` value.
             effort:
               type: string
               enum: [none, minimal, low, medium, high, xhigh, max]
               description: |
-                Controls reasoning effort when `reasoning.enabled` is not set.
-                Set to `none` to disable thinking, or `minimal`, `low`,
-                `medium`, `high`, `xhigh`, or `max` to enable reasoning at the
-                specified level. Ignored when `enabled` is explicitly set.
+                The reasoning level. Set to `none` to turn reasoning off,
+                even when `enabled` is `true`. Set to `minimal`, `low`,
+                `medium`, `high`, `xhigh`, or `max` to turn reasoning on at
+                that level. MAX ignores the whole `reasoning` object when
+                the request also sets the top-level `reasoning_effort`.
             max_tokens:
               type: integer
               description: Accepted for client compatibility. Not used by MAX Serve.
@@ -1522,8 +1984,25 @@ components:
               description: Accepted for client compatibility. Not used by MAX Serve.
         logprobs:
           type: boolean
+          default: false
           description: |
-            Whether to return log probabilities of the output tokens or not.
+            Whether to return log probabilities of the output tokens.
+            Log probabilities don't work with the overlap scheduler, which
+            MAX turns on automatically for some models. To use them, start the
+            server with `--no-enable-overlap-scheduler`. Otherwise, the request
+            fails with a `400` error, unless the server runs with
+            `--allow-unsupported-logprobs`, which ignores this field.
+            Speculative decoding doesn't support log probabilities.
+        top_logprobs:
+          type: integer
+          minimum: 0
+          maximum: 7
+          default: 1
+          description: |
+            The number of most likely tokens to return at each position, each
+            with its log probability. If the sampled token isn't one of them,
+            the list also includes the sampled token. Takes effect only when
+            `logprobs` is `true`. `0` returns no log probabilities.
         return_token_ids:
           type: boolean
           default: false
@@ -1539,19 +2018,25 @@ components:
           maxLength: 512
           description: |
             Per-request salt that isolates this prompt's prefix-cache
-            entries in multi-tenant deployments. Requires
-            `MAX_SERVE_USE_CLIENT_CACHE_SALT` to be enabled. If both this
+            entries in multi-tenant deployments. Takes effect only when
+            you enable `MAX_SERVE_USE_CLIENT_CACHE_SALT`. If both this
             field and the `X-Cache-Salt` header are present, the header
             takes precedence. Works with any `kv_cache_hash_algo`.
         response_format:
           type: object
           description: |
-            An object specifying the format that the model must output.
+            An object specifying the format that the model must output. The
+            server must run with `--enable-structured-output`, or the request
+            fails with a `400` error. To get plain text output, omit this
+            field.
           properties:
             type:
               type: string
-              enum: [text, json_object, json_schema]
-              description: The format type
+              enum: [json_object, json_schema]
+              description: |
+                The format type. `json_object` lets the model output any JSON
+                object. `json_schema` requires the output to match the schema in
+                `json_schema.schema`.
             json_schema:
               type: object
               description: |
@@ -1571,7 +2056,25 @@ components:
           type: boolean
           default: false
           description: |
-            If set, partial message deltas will be sent.
+            If `true`, the server streams the response as server-sent events.
+            Each event is a `data:` line that holds a `chat.completion.chunk`
+            object, and the stream ends with `data: [DONE]`. If an error
+            occurs after streaming starts, the server sends a `data:` line that
+            holds an `error` object and ends the stream without
+            `data: [DONE]`.
+        stream_options:
+          type: object
+          description: |
+            Options for a streamed response. The server ignores this field
+            unless `stream` is `true`.
+          properties:
+            include_usage:
+              type: boolean
+              default: false
+              description: |
+                If `true`, the server sends an extra chunk immediately before
+                `data: [DONE]`. That chunk has an empty `choices` array and
+                a `usage` object for the whole request.
         tools:
           type: array
           items:
@@ -1598,13 +2101,101 @@ components:
                     name:
                       type: string
           description: |
-            Controls which (if any) tool is called by the model.
+            Controls whether the model calls a tool:
+
+            - `none`: The model will not call any tools.
+            - `auto`: The model decides whether to call a tool. This is the
+              default when the request includes `tools`.
+            - `required`: The model must call a tool.
+            - An object that names a function: The model must call that
+              function.
+
+            `required` and a named function constrain the output only for
+            models whose tool parser supports grammar-constrained tool calls.
+        top_k:
+          type: integer
+          minimum: -1
+          description: |
+            MAX extension. The model samples only from the `top_k` most likely
+            tokens. A value of `-1` or `0` turns top-k sampling off. If you
+            omit it, the server falls back to its `--top-k` value, then to the
+            model's `generation_config.json`, then to `-1`.
+        min_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0
+          description: |
+            MAX extension. The minimum probability that a token needs for the
+            model to sample it. A value of `0` turns min-p sampling off.
+        repetition_penalty:
+          type: number
+          exclusiveMinimum: 0
+          description: |
+            MAX extension. Divides the logits of tokens that have already
+            appeared, so values greater than `1` reduce repetition. If you
+            omit it, the server falls back to the model's
+            `generation_config.json`, then to `1.0`. Takes effect only when
+            the server runs with `--enable-penalties`, which turns on
+            automatically when the model's `generation_config.json` sets a
+            repetition penalty.
+        min_tokens:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            MAX extension. The minimum number of tokens to generate before
+            the model can stop. Takes effect only when the server runs with
+            `--enable-min-tokens`. Otherwise, the server ignores it and logs a
+            warning. The prompt length plus `min_tokens` can't exceed the
+            model's maximum length.
+        ignore_eos:
+          type: boolean
+          default: false
+          description: |
+            MAX extension. If `true`, generation doesn't stop at the model's
+            end-of-sequence tokens or at `stop_token_ids`. Instead, it stops at
+            `max_completion_tokens` or at a `stop` string.
+        stop_token_ids:
+          type: array
+          items:
+            type: integer
+          description: |
+            MAX extension. Token IDs that end generation, in addition to the
+            model's end-of-sequence tokens.
+        thinking_temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: |
+            MAX extension. The sampling temperature for the model's reasoning.
+            The answer still uses `temperature`. Requires a reasoning parser,
+            either from `--reasoning-parser` or the model's default parser. If you omit it,
+            the server falls back to its `--thinking-temperature` value, then
+            to `temperature`.
+        chat_template_kwargs:
+          type: object
+          additionalProperties: true
+          description: |
+            MAX extension. Extra variables to pass to the model's chat
+            template. Which variables a template reads depends on the model.
+            MAX also adds `reasoning_effort`, `reasoning`, and `thinking` to
+            this object. Keys that you set here take precedence over the
+            ones that MAX adds.
+        prompt_tokens:
+          type: array
+          items:
+            type: integer
+          description: |
+            MAX extension. Token IDs to use as the prompt instead of applying
+            the chat template to `messages`. The request must still include
+            `messages`. A request that includes images or videos in
+            `messages` can't use this field.
 
     ChatCompletionMessage:
       type: object
       required:
         - role
-        - content
       properties:
         role:
           type: string
@@ -1612,9 +2203,14 @@ components:
           description: |
             The role of the message author. Use `tool` for a message that
             carries the result of a tool call (paired with `tool_call_id`).
-            `root` is a model-gated vendor role accepted only when the model's
-            tokenizer enables it.
+            `function` is a legacy OpenAI role that MAX accepts but doesn't
+            use. Use `tool` instead. `root` is a model-gated vendor role
+            accepted only when the model's tokenizer enables it.
         content:
+          description: |
+            The content of the message. It's optional and can be `null` or
+            an empty string. For example, an `assistant` message that only
+            makes tool calls has no content.
           oneOf:
             - type: string
               description: |
@@ -1657,14 +2253,16 @@ components:
                           detail:
                             type: string
                             description: |
-                              Optional quality tier. Mutually exclusive with
-                              max_long_side_pixel.
+                              Optional, model-specific quality hint. Most
+                              models ignore it.
                           max_long_side_pixel:
                             type: integer
                             minimum: 1
                             description: |
-                              Optional sizing hint. Downscale the image so its
-                              longest side is at most this many pixels.
+                              Optional, model-specific sizing hint that asks
+                              the model to downscale the image so its longest
+                              side is at most this many pixels. Most models
+                              ignore it.
                   - type: object
                     required:
                       - type
@@ -1687,27 +2285,31 @@ components:
                             type: number
                             exclusiveMinimum: 0
                             description: |
-                              Optional sampling hint. Frames per second to
-                              sample the video at.
+                              Optional, model-specific sampling hint that asks
+                              the model to sample this many frames per second
+                              from the video. Most models ignore it.
                           max_frames:
                             type: integer
                             minimum: 1
                             description: |
-                              Optional sampling hint. Maximum number of frames
-                              to sample from the video.
+                              Optional, model-specific sampling hint that asks
+                              the model to sample at most this many frames
+                              from the video. Most models ignore it.
                           detail:
                             type: string
                             description: |
-                              Optional quality tier. Mutually exclusive with
-                              max_long_side_pixel.
+                              Optional, model-specific quality hint. Most
+                              models ignore it.
                           max_long_side_pixel:
                             type: integer
                             minimum: 1
                             description: |
-                              Optional sizing hint. Downscale the video so its
-                              longest side is at most this many pixels.
+                              Optional, model-specific sizing hint that asks
+                              the model to downscale the video so its longest
+                              side is at most this many pixels. Most models
+                              ignore it.
         reasoning:
-          type: string
+          type: [string, "null"]
           description: |
             The reasoning model's chain-of-thought, populated in response
             messages when the model produces reasoning text. This is the
@@ -1715,17 +2317,13 @@ components:
             config emits it under `reasoning_content` instead. Exactly one
             of the two is populated per response.
         reasoning_content:
-          type: string
+          type: [string, "null"]
           description: |
             Alternate chain-of-thought field, populated in response
             messages instead of `reasoning` when the
             `emit_reasoning_content` server config is enabled (the naming
             used by vLLM, SGLang, and the DeepSeek API). Also accepted in
             request messages to pass prior reasoning back to the model.
-        name:
-          type: string
-          description: |
-            The name of the author of this message.
         tool_call_id:
           type: string
           description: |
@@ -1734,7 +2332,7 @@ components:
             `tool_calls`; a missing, mismatched, or incomplete set of tool
             replies is rejected with a 400 error.
         tool_calls:
-          type: array
+          type: [array, "null"]
           description: |
             Tool calls generated by the model on an `assistant` message. Echo
             them back unchanged in the follow-up request, each paired with a
@@ -1774,18 +2372,26 @@ components:
       properties:
         name:
           type: string
-          maxLength: 64
+          maxLength: 1024
+          pattern: '^[a-zA-Z0-9_-]+$'
           description: |
-            The name of the function to be called. Must be at most 64
-            characters. The default character set is `[a-zA-Z0-9_-]`; some model
-            parsers widen it to allow dotted or namespaced names (for example,
-            `my-tool.v2`).
+            The name of the function to call. It can be up to 1024 characters
+            long and can contain only letters, digits, underscores, and
+            hyphens.
         description:
           type: string
           description: A description of what the function does
         parameters:
           type: object
           description: The parameters the function accepts, described as a JSON Schema object
+        strict:
+          type: boolean
+          default: false
+          description: |
+            If `true`, MAX constrains the call's arguments to match
+            `parameters` as closely as the grammar allows. If `false`, MAX
+            constrains only the structure of the tool call. The server's
+            `--tool-call-policy` setting can override this value.
 
     CreateChatCompletionResponse:
       type: object
@@ -1814,8 +2420,7 @@ components:
           items:
             $ref: '#/components/schemas/ChatCompletionChoice'
           description: |
-            A list of chat completion choices.
-            MAX does not support `finish_reason` and `logprobs` in choices.
+            A list of chat completion choices. MAX always returns one choice.
         usage:
           $ref: '#/components/schemas/Usage'
           description: |
@@ -1833,20 +2438,148 @@ components:
         message:
           $ref: '#/components/schemas/ChatCompletionMessage'
           description: The chat completion message
+        finish_reason:
+          type: string
+          enum: [stop, length, tool_calls]
+          description: |
+            Why the model stopped generating tokens. `stop` means the model
+            reached a stop sequence or its end-of-sequence token. `length`
+            means it reached `max_completion_tokens` or the context limit.
+            `tool_calls` means the model called a tool.
+        logprobs:
+          type: object
+          description: |
+            Log probability information for the choice. When the request
+            doesn't set `logprobs` to `true`, `content` and `refusal` are both
+            empty.
+          properties:
+            content:
+              type: array
+              description: |
+                Log probabilities for each generated token. Each item has
+                `token`, `logprob`, `bytes`, and `top_logprobs` fields.
+              items:
+                type: object
+            refusal:
+              type: array
+              description: Always an empty list.
+              items:
+                type: object
         token_ids:
           type: array
           items:
             type: integer
           description: |
-            The generated token IDs. Only returned when the request sets
+            The generated token IDs. Returned only when the request sets
             `return_token_ids` to `true`.
         prompt_token_ids:
           type: array
           items:
             type: integer
           description: |
-            The prompt token IDs. Only returned when the request sets
+            The prompt token IDs. Returned only when the request sets
             `return_token_ids` to `true`.
+
+    CreateChatCompletionChunk:
+      type: object
+      description: |
+        One event in a streamed chat completion. The server omits fields
+        whose value is `null`, except in the final usage chunk.
+      required:
+        - id
+        - object
+        - created
+        - model
+        - choices
+      properties:
+        id:
+          type: string
+          description: |
+            The completion ID. Every chunk in a stream has the same ID.
+        object:
+          type: string
+          enum: [chat.completion.chunk]
+          description: The object type, which is always `chat.completion.chunk`.
+        created:
+          type: integer
+          description: |
+            The Unix timestamp (in seconds) of when the server created the
+            chunk.
+        model:
+          type: string
+          description: The model that generated the completion.
+        choices:
+          type: array
+          description: |
+            Contains one choice. The usage chunk that
+            `stream_options.include_usage` adds has an empty array.
+          items:
+            type: object
+            required:
+              - index
+              - delta
+            properties:
+              index:
+                type: integer
+                description: Always `0`.
+              delta:
+                type: object
+                description: |
+                  The new part of the message. A chunk can't contain both
+                  reasoning text and answer text.
+                properties:
+                  role:
+                    type: string
+                    enum: [assistant]
+                    description: Always `assistant`.
+                  content:
+                    type: string
+                    description: The new answer text.
+                  reasoning:
+                    type: string
+                    description: |
+                      The new reasoning text. Requires a reasoning parser.
+                  tool_calls:
+                    type: array
+                    description: |
+                      Parts of tool calls. Each item has an `index`, and the
+                      first part of a call also has `id`, `type`, and
+                      `function.name`. To get the full arguments, concatenate
+                      the `function.arguments` strings of all parts that have
+                      the same `index`.
+                    items:
+                      type: object
+              finish_reason:
+                type: string
+                enum: [stop, length, tool_calls]
+                description: |
+                  The reason the model stopped generating tokens. The server
+                  sends it only in the last chunk that has a choice.
+              logprobs:
+                type: object
+                description: |
+                  Log probability information for the tokens in this chunk.
+                  Returned only when the request sets `logprobs` to `true`.
+              token_ids:
+                type: array
+                items:
+                  type: integer
+                description: |
+                  The token IDs generated since the previous chunk. Returned
+                  only when the request sets `return_token_ids` to `true`.
+              prompt_token_ids:
+                type: array
+                items:
+                  type: integer
+                description: |
+                  The prompt token IDs, sent once. Returned only when the
+                  request sets `return_token_ids` to `true`.
+        usage:
+          $ref: '#/components/schemas/Usage'
+          description: |
+            Token usage for the whole request. The server sends it only
+            in the final chunk, when the request sets
+            `stream_options.include_usage` to `true`.
 
     CreateCompletionRequest:
       type: object
@@ -1857,35 +2590,140 @@ components:
         model:
           type: string
           description: |
-            ID of the model to use.
+            ID of the model to use. It must match the model the server is
+            serving or the name of a loaded LoRA adapter. With any other value,
+            the request fails with a `400` error. To list the valid values, call
+            [`GET /v1/models`](/rest-api/list-models).
         prompt:
           oneOf:
             - type: string
             - type: array
               items:
                 type: string
+            - type: array
+              items:
+                type: integer
+            - type: array
+              items:
+                type: array
+                items:
+                  type: integer
           description: |
-            The prompt to generate completions for.
+            The prompt to generate completions for. Pass a string, a list of
+            strings, a list of token IDs, or a list of token ID lists.
         echo:
           type: boolean
           default: false
           description: |
-            Echo back the prompt in addition to the completion.
+            Adds log probabilities for the prompt tokens to the response. It
+            takes effect only when `logprobs` is 1 or higher, and it doesn't
+            add the prompt to the generated text. On models that compute log
+            probabilities, the server must run with `--enable-echo`, or the
+            request fails with a `400` error.
         max_tokens:
           type: integer
           minimum: 1
           description: |
             The maximum number of tokens to generate in the completion.
+        temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: |
+            The sampling temperature. Higher values make the output more
+            random, and `0` always picks the most likely token. If you omit it, the
+            server falls back to its `--temperature` value, then to the
+            model's `generation_config.json`, then to `1.0`.
+        top_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          description: |
+            The probability threshold for nucleus sampling. The model samples
+            only from the most likely tokens whose probabilities add up to
+            `top_p`. If you omit it, the
+            server falls back to the model's `generation_config.json`, then to
+            `1.0`.
+        frequency_penalty:
+          type: number
+          minimum: -2
+          maximum: 2
+          default: 0
+          description: |
+            Penalizes each token in proportion to how often it already
+            appears in the output. Positive values reduce repetition. Takes
+            effect only when the server runs with `--enable-penalties`.
+            Otherwise, the server ignores it and logs a warning.
+        presence_penalty:
+          type: number
+          minimum: -2
+          maximum: 2
+          default: 0
+          description: |
+            Penalizes every token that already appears in the output by the
+            same amount. Positive values encourage new topics. Takes effect
+            only when the server runs with `--enable-penalties`. Otherwise,
+            the server ignores it and logs a warning.
+        stop:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+          description: |
+            One or more strings that stop generation. Pass a string or a list
+            of strings.
+            The output doesn't include the matched text.
+        seed:
+          type: integer
+          description: |
+            The seed for random sampling. If you omit it or set it to `0`, the
+            server picks a random seed.
         stream:
           type: boolean
           default: false
           description: |
-            Whether to stream back partial progress.
+            If `true`, the server streams the response as server-sent events.
+            Each event is a `data:` line that holds a `text_completion`
+            object, and the stream ends with `data: [DONE]`. If an error
+            occurs after streaming starts, the server sends a `data:` line
+            that holds an `error` object and ends the stream without
+            `data: [DONE]`. Streaming supports only one prompt.
+        stream_options:
+          type: object
+          description: |
+            Options for a streamed response. The server ignores this field
+            unless `stream` is `true`.
+          properties:
+            include_usage:
+              type: boolean
+              default: false
+              description: |
+                If `true`, the server sends an extra chunk immediately before
+                `data: [DONE]`. That chunk has an empty `choices` array and
+                a `usage` object for the whole request.
         logprobs:
           type: integer
           minimum: 0
+          maximum: 7
           description: |
-            Include the log probabilities on the logprobs most likely tokens.
+            At each token position, the number of most likely tokens to return
+            log probabilities for. `0` turns log probabilities off.
+            Log probabilities don't work with the overlap scheduler, which
+            MAX turns on automatically for some models. To use them, start the
+            server with `--no-enable-overlap-scheduler`. Otherwise, the request
+            fails with a `400` error, unless the server runs with
+            `--allow-unsupported-logprobs`, which ignores this field.
+            Speculative decoding doesn't support log probabilities.
+        reasoning_split:
+          type: boolean
+          default: true
+          description: |
+            Whether to run the model's reasoning parser on the output. When
+            `true`, MAX leaves reasoning tokens out of `text` and `logprobs`.
+            For some reasoning models, such as Qwen3.8, the parser treats all
+            the generated text as reasoning, so `text` is empty. Set it to
+            `false` to return every generated token in `text`.
         return_token_ids:
           type: boolean
           default: false
@@ -1895,6 +2733,76 @@ components:
             `prompt_token_ids` contains the prompt token IDs. When streaming,
             each chunk's `token_ids` contains only that chunk's new tokens,
             and `prompt_token_ids` appears only once.
+        cache_salt:
+          type: string
+          maxLength: 512
+          description: |
+            Per-request salt that isolates this prompt's prefix-cache
+            entries in multi-tenant deployments. Takes effect only when
+            you enable `MAX_SERVE_USE_CLIENT_CACHE_SALT`. If both this
+            field and the `X-Cache-Salt` header are present, the header
+            takes precedence. Works with any `kv_cache_hash_algo`.
+        top_k:
+          type: integer
+          minimum: -1
+          description: |
+            MAX extension. The model samples only from the `top_k` most likely
+            tokens. A value of `-1` or `0` turns top-k sampling off. If you
+            omit it, the server falls back to its `--top-k` value, then to the
+            model's `generation_config.json`, then to `-1`.
+        min_p:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0
+          description: |
+            MAX extension. The minimum probability that a token needs for the
+            model to sample it. A value of `0` turns min-p sampling off.
+        repetition_penalty:
+          type: number
+          exclusiveMinimum: 0
+          description: |
+            MAX extension. Divides the logits of tokens that have already
+            appeared, so values greater than `1` reduce repetition. If you
+            omit it, the server falls back to the model's
+            `generation_config.json`, then to `1.0`. Takes effect only when
+            the server runs with `--enable-penalties`, which turns on
+            automatically when the model's `generation_config.json` sets a
+            repetition penalty.
+        min_tokens:
+          type: integer
+          minimum: 0
+          default: 0
+          description: |
+            MAX extension. The minimum number of tokens to generate before
+            the model can stop. Takes effect only when the server runs with
+            `--enable-min-tokens`. Otherwise, the server ignores it and logs a
+            warning. The prompt length plus `min_tokens` can't exceed the
+            model's maximum length.
+        ignore_eos:
+          type: boolean
+          default: false
+          description: |
+            MAX extension. If `true`, generation doesn't stop at the model's
+            end-of-sequence tokens or at `stop_token_ids`. Instead, it stops at
+            `max_tokens` or at a `stop` string.
+        stop_token_ids:
+          type: array
+          items:
+            type: integer
+          description: |
+            MAX extension. Token IDs that end generation, in addition to the
+            model's end-of-sequence tokens.
+        thinking_temperature:
+          type: number
+          minimum: 0
+          maximum: 2
+          description: |
+            MAX extension. The sampling temperature for the model's reasoning.
+            The answer still uses `temperature`. Requires a reasoning parser,
+            either from `--reasoning-parser` or the model's default parser. If you omit it,
+            the server falls back to its `--thinking-temperature` value, then
+            to `temperature`.
 
     CreateCompletionResponse:
       type: object
@@ -1922,7 +2830,8 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CompletionChoice'
-          description: A list of completion choices
+          description: |
+            One choice for each prompt, in the same order as the prompts.
         usage:
           $ref: '#/components/schemas/Usage'
           description: |
@@ -1942,22 +2851,131 @@ components:
           description: The generated text
         finish_reason:
           type: string
-          enum: [stop, length, content_filter, null]
-          description: The reason the completion finished
+          enum: [stop, length]
+          description: |
+            Why the model stopped generating tokens. `stop` means the model
+            reached a stop sequence or its end-of-sequence token. `length`
+            means it reached `max_tokens` or the context limit.
+        logprobs:
+          type: object
+          description: |
+            Log probability information for the choice. MAX fills only
+            `token_logprobs` and `top_logprobs`. `tokens` and `text_offset`
+            are always `null`. When the request doesn't set `logprobs`, both
+            lists are empty.
+          properties:
+            token_logprobs:
+              type: array
+              items:
+                type: number
+              description: The log probability of each token.
+            top_logprobs:
+              type: array
+              items:
+                type: object
+                additionalProperties:
+                  type: number
+              description: |
+                For each token position, a map from the most likely tokens to
+                their log probabilities. If the sampled token isn't one of
+                them, the map also includes the sampled token.
+            tokens:
+              type: "null"
+              description: Always `null`.
+            text_offset:
+              type: "null"
+              description: Always `null`.
         token_ids:
           type: array
           items:
             type: integer
           description: |
-            The generated token IDs. Only returned when the request sets
+            The generated token IDs. Returned only when the request sets
             `return_token_ids` to `true`.
         prompt_token_ids:
           type: array
           items:
             type: integer
           description: |
-            The prompt token IDs. Only returned when the request sets
+            The prompt token IDs. Returned only when the request sets
             `return_token_ids` to `true`.
+
+    CreateCompletionChunk:
+      type: object
+      description: One event in a streamed completion.
+      required:
+        - id
+        - object
+        - created
+        - model
+        - choices
+      properties:
+        id:
+          type: string
+          description: |
+            The completion ID. Every chunk in a stream has the same ID.
+        object:
+          type: string
+          enum: [text_completion]
+          description: The object type, which is always `text_completion`.
+        created:
+          type: integer
+          description: |
+            The Unix timestamp (in seconds) of when the server created the
+            chunk.
+        model:
+          type: string
+          description: The model that generated the completion.
+        choices:
+          type: array
+          description: |
+            Contains one choice. The usage chunk that
+            `stream_options.include_usage` adds has an empty array.
+          items:
+            type: object
+            required:
+              - index
+              - text
+            properties:
+              index:
+                type: integer
+                description: Always `0`.
+              text:
+                type: string
+                description: The text generated since the previous chunk.
+              finish_reason:
+                type: [string, "null"]
+                enum: [stop, length, null]
+                description: |
+                  The reason the model stopped generating tokens. The value is
+                  `null` in every chunk except the last one that has a choice.
+              logprobs:
+                type: object
+                description: |
+                  Log probability information for the tokens in this chunk,
+                  in the same format as a non-streamed choice.
+              token_ids:
+                type: array
+                items:
+                  type: integer
+                description: |
+                  The token IDs generated since the previous chunk. Returned
+                  only when the request sets `return_token_ids` to `true`.
+              prompt_token_ids:
+                type: array
+                items:
+                  type: integer
+                description: |
+                  The prompt token IDs, sent once. Returned only when the
+                  request sets `return_token_ids` to `true`.
+        usage:
+          oneOf:
+            - $ref: '#/components/schemas/Usage'
+            - type: "null"
+          description: |
+            Token usage for the whole request. The value is `null` in every
+            chunk except the final one, which the server sends when the request
+            sets `stream_options.include_usage` to `true`.
 
     CreateEmbeddingRequest:
       type: object
@@ -1968,31 +2986,28 @@ components:
         model:
           type: string
           description: |
-            ID of the model to use. MAX supports
-            [sentence-transformers/all-mpnet-base-v2](https://huggingface.co/sentence-transformers/all-mpnet-base-v2).
+            ID of the model to use. It must match the embedding model the
+            server is serving, or the request fails with a `400` error. For
+            the embedding models that MAX supports, see
+            [Supported models](/models).
         input:
           oneOf:
             - type: string
             - type: array
               items:
                 type: string
+            - type: array
+              items:
+                type: integer
+            - type: array
+              items:
+                type: array
+                items:
+                  type: integer
           description: |
-            The text to embed.
-            MAX supports strings and list of strings.
-        encoding_format:
-          type: string
-          enum: [float, base64]
-          default: float
-          description: |
-            The format to return the embeddings in.
-        dimensions:
-          type: integer
-          description: |
-            The number of dimensions the resulting output embeddings should have.
-        user:
-          type: string
-          description: |
-            A unique identifier representing your end-user.
+            The input to embed. Send a string, a list of strings, a list of
+            token IDs, or a list of token ID lists. MAX returns one embedding
+            for each string or token ID list.
 
     CreateDecisionsRequest:
       type: object
@@ -2239,6 +3254,35 @@ components:
             required: [type, x_label_mass]
             properties:
               type: {type: string, enum: [noul, choice, score]}
+              noul:
+                type: number
+                description: |
+                  The probability of a yes answer. Present only in `noul` answers.
+              choice:
+                type: string
+                description: |
+                  The most likely option name. Present only in `choice` answers.
+              score:
+                type: number
+                description: |
+                  The expected level, weighted by `probabilities`. Present
+                  only in `score` answers.
+              confidence:
+                type: number
+                description: |
+                  How clearly the top answer stands out, from 0 to 1. Present only
+                  in `choice` and `score` answers.
+              probabilities:
+                type: object
+                additionalProperties: {type: number}
+                description: |
+                  The probability of each option or level. Present only in
+                  `choice` and `score` answers.
+              legend:
+                type: object
+                description: |
+                  Maps each level index to its description from the request.
+                  Present only in `score` answers.
               x_label_mass: {type: number}
         usage:
           type: object
@@ -2352,8 +3396,20 @@ components:
           type: string
           description: The model used for the embeddings
         usage:
-          $ref: '#/components/schemas/Usage'
-          description: Usage statistics for the embedding request
+          type: object
+          required:
+            - prompt_tokens
+            - total_tokens
+          description: |
+            Usage statistics for the embedding request. MAX doesn't count
+            embedding tokens, so both fields are always 0.
+          properties:
+            prompt_tokens:
+              type: integer
+              description: Always 0.
+            total_tokens:
+              type: integer
+              description: Always 0.
 
     Embedding:
       type: object
@@ -2390,7 +3446,9 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Model'
-          description: A list of model objects. MAX returns only one model.
+          description: |
+            One entry for the served model, followed by one entry for each
+            loaded LoRA adapter.
     Model:
       type: object
       required:
@@ -2401,17 +3459,27 @@ components:
       properties:
         id:
           type: string
-          description: The model identifier
+          description: |
+            The model identifier, or the name of a loaded LoRA adapter. Pass
+            this ID as the `model` value in a request.
         object:
           type: string
           enum: [model]
           description: The object type, which is always model
         created:
           type: integer
-          description: The Unix timestamp (in seconds) of when the model was created
+          description: |
+            The Unix timestamp (in seconds) of when the server built this
+            response. It doesn't show when the model was created.
         owned_by:
           type: string
-          description: The organization that owns the model
+          description: Always an empty string.
+        max_model_len:
+          type: [integer, "null"]
+          description: |
+            The longest sequence, in tokens, that the server accepts for this
+            model. It's `null` for models that don't have a single context
+            length, such as image, video, and audio generation models.
     Usage:
       type: object
       required:
@@ -2424,10 +3492,23 @@ components:
           description: Number of tokens in the prompt
         completion_tokens:
           type: integer
-          description: Number of tokens in the generated completion
+          description: |
+            Number of tokens in the generated completion, including any
+            reasoning tokens.
         total_tokens:
           type: integer
           description: Total number of tokens used in the request (prompt + completion)
+        prompt_tokens_details:
+          type: object
+          description: |
+            Breakdown of the prompt tokens.
+          properties:
+            cached_tokens:
+              type: integer
+              description: |
+                Number of prompt tokens served from the prefix cache. It's 0
+                when prefix caching is off or no cached prefix matches the
+                prompt.
         completion_tokens_details:
           type: object
           description: |
@@ -2457,27 +3538,29 @@ components:
           properties:
             message:
               type: string
-              description: A human-readable error message
+              description: A description of the error.
             type:
               type: string
-              description: The type of error
+              enum:
+                - invalid_request_error
+                - authentication_error
+                - permission_error
+                - not_found_error
+                - conflict_error
+                - rate_limit_error
+                - api_error
+              description: |
+                The error category, based on the HTTP status code:
+                `authentication_error` for `401`, `permission_error` for `403`,
+                `not_found_error` for `404`, `conflict_error` for `409`,
+                `rate_limit_error` for `429`, and `api_error` for `500` and
+                higher. Other `4xx` codes use `invalid_request_error`.
             code:
               type: string
-              description: A machine-readable error code
+              description: The HTTP status code as a string, such as `"400"`.
             param:
               type: string
-              description: The parameter that caused the error
-    HealthResponse:
-      type: object
-      description: |
-        Health check response from the MAX REST API.
-      required:
-        - status
-      properties:
-        status:
-          type: string
-          enum: [ok, unavailable]
-          description: The health status of the service
+              description: Always an empty string.
     LoadLoraAdapterRequest:
       type: object
       description: |
@@ -2494,8 +3577,9 @@ components:
         lora_path:
           type: string
           description: |
-            Local path to the adapter directory. Remote repositories
-            are not supported.
+            Local path to the adapter directory, or a Hugging Face repository
+            ID. MAX downloads the adapter's `adapter_config.json` and
+            safetensors weights from the repository.
     UnloadLoraAdapterRequest:
       type: object
       description: |

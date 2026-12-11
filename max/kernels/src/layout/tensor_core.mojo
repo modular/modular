@@ -115,14 +115,10 @@ def num_matrix_reg[dim_1: Int, dim_2: Int]() -> Int:
 
 
 # shapes
-comptime shape_16x8x4 = DynamicCoord[.int, 3](16, 8, 4)
-"""Tensor core shape 16x8x4."""
 comptime shape_16x8x8 = DynamicCoord[.int, 3](16, 8, 8)
 """Tensor core shape 16x8x8."""
 comptime shape_16x8x16 = DynamicCoord[.int, 3](16, 8, 16)
 """Tensor core shape 16x8x16."""
-comptime shape_8x8x4 = DynamicCoord[.int, 3](8, 8, 4)
-"""Tensor core shape 8x8x4."""
 comptime shape_16x8x32 = DynamicCoord[.int, 3](16, 8, 32)
 """Tensor core shape 16x8x32."""
 
@@ -236,41 +232,6 @@ struct TensorCore[
         Initialize a new TensorCore instance.
         """
         pass
-
-    @staticmethod
-    def get_shapes[
-        _out_type: DType, _in_type: DType
-    ]() -> List[DynamicCoord[.int, 3]]:
-        """
-        Get supported shapes for given data types.
-
-        Returns a list of valid shapes for the specified output and input data types.
-
-        Parameters:
-            _out_type: The output/accumulation data type.
-            _in_type: The input matrix data type.
-
-        Returns:
-            List[DynamicCoord[.int, 3]]: Valid shapes for the matrix operations given the specified types.
-
-        Note:
-            The returned shapes are hardware-dependent. Different shapes are supported
-            for different combinations of input and output types.
-        """
-
-        comptime match (_out_type, _in_type):
-            case (.float32, .float32):
-                return [shape_16x8x4, shape_16x8x8]
-            case (.float32, .bfloat16):
-                return [shape_16x8x8, shape_16x8x16]
-            case (.float32, .float16):
-                return [shape_16x8x8, shape_8x8x4]
-            case (.float32, .float8_e4m3fn) | (.float32, .float8_e5m2):
-                return [shape_16x8x32]
-            case (.float64, .float64):
-                return [shape_8x8x4, shape_16x8x4, shape_16x8x8, shape_16x8x16]
-            case _:
-                comptime assert False, "No valid shape of mma"
 
     @staticmethod
     @inline(.always)
@@ -1297,7 +1258,7 @@ def _load_matrix_frag[
     # `base_shift` moves the base back by that many elements so the swizzle
     # is evaluated with the index inside the enclosing shared tile.
     return ld_matrix[res.length, transpose=transposed](
-        mma_tile.ptr.unsafe_offset(lane_offset - base_shift)
+        mma_tile.unsafe_ptr().unsafe_offset(lane_offset - base_shift)
     )
 
 

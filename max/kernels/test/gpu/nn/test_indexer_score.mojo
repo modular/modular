@@ -32,7 +32,6 @@ from nn.attention.indexer_score import (
     indexer_score_grid,
     indexer_score_ragged_paged,
 )
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal, assert_true
 
 comptime N_CAND = 2048
@@ -57,13 +56,14 @@ def run[
     var pages_per = ceildiv(CAP + rows_per + 2, PAGE)
     var total_pages = batch * pages_per
 
-    var offsets_h = unsafe_alloc[UInt32](batch + 1)
-    var base_h = unsafe_alloc[Int32](batch)
-    var cutoff_h = unsafe_alloc[Int32](m)
-    var lens_h = unsafe_alloc[UInt32](batch)
-    var lut_h = unsafe_alloc[UInt32](total_pages)
-    for b in range(batch + 1):
-        offsets_h[b] = UInt32(b * rows_per)
+    var offsets_h = List[UInt32](
+        length=batch + 1,
+        fill_with=lambda b: UInt32(b * rows_per),
+    )
+    var base_h = List(length=batch, fill=Int32(0))
+    var cutoff_h = List(length=m, fill=Int32(0))
+    var lens_h = List(length=batch, fill=UInt32(0))
+    var lut_h = List(length=total_pages, fill=UInt32(0))
     for b in range(batch):
         # Closed entries anywhere from none to every candidate column.
         var closed = Int(random_ui64(0, CAP))
@@ -78,10 +78,10 @@ def run[
                 ((b * pages_per + p) * 7919) % total_pages
             )
 
-    var q_h = unsafe_alloc[BFloat16](m * H * D)
-    var w_h = unsafe_alloc[Float32](m * H)
+    var q_h = List(length=m * H * D, fill=BFloat16(0))
+    var w_h = List(length=m * H, fill=Float32(0))
     var kv_elems = total_pages * PAGE * D
-    var kv_h = unsafe_alloc[Scalar[kv_type]](kv_elems)
+    var kv_h = List(length=kv_elems, fill=Scalar[kv_type](0))
     random(
         TileTensor(q_h, row_major(Int64(m * H * D))), BFloat16(-1), BFloat16(1)
     )
@@ -199,9 +199,12 @@ def run[
                 N_CAND,
                 ctx,
             )
-    var out_h = unsafe_alloc[Float32](m * N_CAND)
+    var out_h = List(length=m * N_CAND, fill=Float32(0))
     ctx.enqueue_copy(out_h, out_d)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = offsets_h^
+    _ = lens_h^
 
     # Every column of the checked rows against fp64: dead columns are 0 and
     # live ones sum each head's clamped dot product with its weight.
@@ -242,7 +245,9 @@ def run[
     )
     assert_true(bad == 0, "indexer_score differs from the fp64 reference")
 
-    var digest = _fnv1a(out_h.unsafe_bitcast[UInt8](), m * N_CAND * 4)
+    var digest = _fnv1a(
+        out_h.unsafe_ptr().unsafe_bitcast[UInt8](), m * N_CAND * 4
+    )
     if H == 32 and D == 128 and max_col_blocks == 0:
         print(
             "indexer_score kv=",

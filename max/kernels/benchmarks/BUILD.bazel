@@ -23,7 +23,6 @@ _EXTRA_DEPS = {
         "//max/kernels/benchmarks/router_gate_prefill_utils",
     ],
     "algorithm/parallelize_overhead.mojo": ["//max:max_mojo"],
-    "gpu/nn/bench_argmax.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_normalization.mojo": ["//max:builtin_kernels"],
     "gpu/nn/bench_rms_norm_residual_add_prefill.mojo": [
         "//max:builtin_kernels",
@@ -220,6 +219,7 @@ _EXTRA_CONSTRAINTS = {
     "gpu/linalg/bench_matmul_tma_epilogue.mojo": ["//:b200_gpu"],  # SM100-specific TMA epilogue matmul
     "gpu/linalg/bench_matmul_1d_tma_epilogue.mojo": ["//:b200_gpu"],  # SM100-specific 1D bias TMA epilogue matmul
     "gpu/linalg/bench_matmul_sm100_bf16_config.mojo": ["//:b200_gpu"],  # SM100-specific tcgen05 bf16 GEMM, explicit config
+    "gpu/linalg/bench_lmhead_replica_bf16.mojo": ["//:b200_gpu"],  # SM100-specific tcgen05 bf16 GEMM, replica LM-head shape/config sweep
     "gpu/bench_cp_async_bulk.mojo": ["//:b200_gpu"],  # cp.async.bulk requires SM100+ architecture
     "gpu/comm/bench_scatter.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
@@ -413,6 +413,8 @@ mojo_binary(
             "gpu/linalg/bench_grouped_fp8_unaligned_starts.mojo",
             # Same reason: the GLM-5.3-Flash router arms, timed on remote B200.
             "gpu/linalg/bench_router_gate_gemv_glm.mojo",
+            # Same reason: the K3 MoE routing-glue arms, timed on remote MI355.
+            "gpu/nn/bench_moe_glue_chain.mojo",
         ],
     )
 ]
@@ -475,6 +477,8 @@ mojo_binary(
             "gpu/linalg/bench_grouped_fp8_unaligned_starts.mojo",
             # Same reason: the GLM-5.3-Flash router arms, timed on remote B200.
             "gpu/linalg/bench_router_gate_gemv_glm.mojo",
+            # Same reason: the K3 MoE routing-glue arms, timed on remote MI355.
+            "gpu/nn/bench_moe_glue_chain.mojo",
         ],
     )
 ]
@@ -607,6 +611,37 @@ build_test(
     name = "gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo.test",
     tags = ["gpu"],
     targets = ["gpu/linalg/bench_grouped_matmul_bf16_tile_n.mojo.run"],
+)
+
+# The K3 MoE routing-glue chain and its fused arms (`--test_arg=--M=...`,
+# `--kernels=...`); out of the `gpu/**` glob so it can be timed on remote
+# MI355, as the benchmarks above.
+mojo_test(
+    name = "gpu/nn/bench_moe_glue_chain.mojo.run",
+    size = "enormous",
+    srcs = ["gpu/nn/bench_moe_glue_chain.mojo"],
+    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+    enable_assertions = False,
+    exec_properties = {
+        "test.resources:gpu-memory": "32",
+    },
+    tags = [
+        "gpu",
+        "manual",
+    ],
+    target_compatible_with = ["//:mi355_gpu"],
+    deps = [
+        "//max:internal_utils",
+        "//max:layout",
+        "//max:nn",
+        "@mojo//:std",
+    ],
+)
+
+build_test(
+    name = "gpu/nn/bench_moe_glue_chain.mojo.test",
+    tags = ["gpu"],
+    targets = ["gpu/nn/bench_moe_glue_chain.mojo.run"],
 )
 
 # SM100 blockwise-FP8 grouped matmul at GLM-5.3-Flash's EP4 MoE shapes, one

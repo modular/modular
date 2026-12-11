@@ -56,6 +56,9 @@ class RowwiseSpec:
     device: DeviceRef
     """Device the graph is pinned to."""
 
+    shape: tuple[int, int] | None = None
+    """Static `[rows, cols]` input shape, or `None` for symbolic dimensions."""
+
 
 _DTYPE_TAGS = {
     DType.bfloat16: "bf16",
@@ -86,7 +89,7 @@ def _spec(op: str, dtype: DType, axis: int, device: str) -> RowwiseSpec:
 _BOTH_DEVICES = ("cpu", "gpu")
 
 # Inner-axis matrix: precision-sensitive ops in both dtypes; exact
-# selection/compare ops (max/min_and_max/arg) in bfloat16 only.
+# selection/compare ops (max/arg) in bfloat16 only.
 #
 # reduce_min/argmin are deliberately absent: each is redundant with a sibling
 # already in this matrix (reduce_max, argmax respectively) -- same
@@ -110,7 +113,6 @@ _INNER_BOTH = [
 _INNER_BF16_ONLY = [
     "reduce_max",
     "argmax",
-    "reduce_min_and_max",
 ]
 _INNER_CASES = (
     [(op, DType.bfloat16) for op in _INNER_BOTH + _INNER_BF16_ONLY]
@@ -153,7 +155,6 @@ _NONINNER_CASES = [
         "reduce_max",
         "reduce_product",
         "argmax",
-        "reduce_min_and_max",
     ]
 ] + [(op, DType.float32) for op in ["reduce_sum"]]
 
@@ -205,10 +206,10 @@ WIDE_CPU_SPECS = [
 #                      dtypes, so `bool` (1 byte) falls through.
 #
 # The sub-word integers are the same bug class -- `int8`/`int16` are legal graph
-# op inputs for `reduce_max`/`reduce_min`/`reduce_min_and_max` and sit outside
+# op inputs for `reduce_max`/`reduce_min` and sit outside
 # every fast-reducer dtype list -- but the legacy kernels that still handle
 # these ops cannot compile them, so those cases arrive with the change that
-# routes each op through the Row API (`bool` is not legal for `min_and_max`).
+# routes each op through the Row API.
 _GPU_SUBWORD_CASES = [
     ("reduce_product", DType.float16),
     ("reduce_product", DType.bfloat16),
@@ -237,6 +238,31 @@ _SPLITK_OPS = [
 ]
 
 GPU_SPLITK_SPECS = [_spec(op, DType.float32, -1, "gpu") for op in _SPLITK_OPS]
+
+# Static shapes, so argmax/argmin fold an si32 index (a symbolic axis keeps
+# si64) and the bf16 kernel runs at width 8. One shape per GPU tier that a heavy
+# reduce-shaped body takes at that width: the warp tier at its 2-chunk cap, the
+# block tier at half width (one full-width pass needs 2048 elements), and split
+# K above `_SPLITK_MAX_SIMD` on few long rows.
+_GPU_STATIC_ARG_CASES = [
+    ("argmax", (4, 512)),
+    ("argmax", (1, 1024)),
+    ("argmin", (1, 1536)),
+    ("argmax", (1, 262144)),
+    ("argmin", (16, 196608)),
+]
+
+GPU_STATIC_ARG_SPECS = [
+    RowwiseSpec(
+        f"{op}_bf16_inner_gpu_{rows}x{cols}",
+        op,
+        DType.bfloat16,
+        -1,
+        _DEVICE_REFS["gpu"],
+        (rows, cols),
+    )
+    for op, (rows, cols) in _GPU_STATIC_ARG_CASES
+]
 
 
 @dataclass(frozen=True)
@@ -456,6 +482,43 @@ SOFTMAX_SPECS = (
     ]
 )
 
+
+@dataclass(frozen=True)
+class LaneGroupSpec:
+    """One static-shape GPU graph whose rows are shorter than a warp's span."""
+
+    op: str
+    """``"softmax"``, ``"rms_norm"``, ``"layer_norm"``, ``"reduce_max"`` or
+    ``"reduce_min"``."""
+
+    dtype: DType
+    """Element type of the input."""
+
+    shape: tuple[int, int, int]
+    """The input shape; the op reduces the last dim."""
+
+    @property
+    def name(self) -> str:
+        dims = "x".join(str(d) for d in self.shape)
+        return f"{self.op}_{_DTYPE_TAGS[self.dtype]}_{dims}_lane_groups_gpu"
+
+
+# On a GPU, rows shorter than a warp's span share a warp, one aligned group of
+# lanes per row (64-lane warps too). The shapes are static, so the row decode
+# divides by the middle dim at compile time. At a 16-byte SIMD width a row
+# takes 8 lanes (softmax, which caches the row), 2, 4 (layer_norm, whose state
+# is several words), 16, and 1 (a row of one SIMD vector). The last two row
+# counts leave the last warp part empty.
+LANE_GROUP_SPECS = [
+    LaneGroupSpec("softmax", DType.bfloat16, (4, 64, 64)),
+    LaneGroupSpec("rms_norm", DType.bfloat16, (2, 96, 16)),
+    LaneGroupSpec("layer_norm", DType.bfloat16, (4, 32, 32)),
+    LaneGroupSpec("reduce_max", DType.float32, (8, 12, 64)),
+    LaneGroupSpec("reduce_min", DType.float32, (2, 64, 4)),
+    LaneGroupSpec("softmax", DType.bfloat16, (3, 5, 64)),
+    LaneGroupSpec("layer_norm", DType.bfloat16, (1, 7, 128)),
+]
+
 SPECS_BY_NAME: dict[str, RowwiseSpec] = {
     spec.name: spec
     for spec in (
@@ -464,12 +527,14 @@ SPECS_BY_NAME: dict[str, RowwiseSpec] = {
         *WIDE_CPU_SPECS,
         *GPU_SUBWORD_SPECS,
         *GPU_SPLITK_SPECS,
+        *GPU_STATIC_ARG_SPECS,
     )
 }
 
 
 def build_graph(spec: RowwiseSpec) -> Graph:
-    """Builds ``spec``'s single-reduction graph with symbolic dimensions.
+    """Builds ``spec``'s single-reduction graph, with symbolic dimensions
+    unless ``spec.shape`` fixes them.
 
     This is the single construction path the CPU producer compiles and the GPU
     consumer initializes.
@@ -480,7 +545,11 @@ def build_graph(spec: RowwiseSpec) -> Graph:
     Returns:
         The constructed :class:`~max.graph.Graph`, ready to compile.
     """
-    x_t = TensorType(spec.dtype, ["r", "c"], device=spec.device)
+    x_t = TensorType(
+        spec.dtype,
+        list(spec.shape) if spec.shape else ["r", "c"],
+        device=spec.device,
+    )
     w_t = TensorType(spec.dtype, ["c"], device=spec.device)
     # A per-row input: one value per row of the reduction.
     row_t = TensorType(
@@ -643,3 +712,24 @@ def _build_fused(
         e = ops.exp(xf - ops.max(xf, axis=axis))
         return ops.cast(e * (1.0 / ops.sum(e, axis=axis)), x.dtype)
     raise ValueError(f"unknown fused graph {op!r}")
+
+
+def build_lane_group_graph(spec: LaneGroupSpec) -> Graph:
+    """Builds ``spec``'s graph, with ``spec.shape`` static.
+
+    Args:
+        spec: The parametrization to build.
+
+    Returns:
+        The constructed :class:`~max.graph.Graph`, ready to compile.
+    """
+    device = _DEVICE_REFS["gpu"]
+    input_types = [TensorType(spec.dtype, list(spec.shape), device=device)]
+    num_weights = {"rms_norm": 1, "layer_norm": 2}.get(spec.op, 0)
+    input_types += [
+        TensorType(spec.dtype, [spec.shape[-1]], device=device)
+    ] * num_weights
+    with Graph(spec.name, input_types=input_types) as graph:
+        x, *weights = (inp.tensor for inp in graph.inputs)
+        graph.output(build_reduction(spec.op, x, -1, weights=weights))
+    return graph

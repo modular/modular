@@ -204,7 +204,8 @@ def execute_decode_compare[
         CausalMask(),
         test_output_tensor,
         immut_tile_tensor_1d(
-            valid_lengths_tensor.ptr, valid_lengths_tensor.num_elements()
+            valid_lengths_tensor.unsafe_ptr(),
+            valid_lengths_tensor.num_elements(),
         ),
         scale,
         batch_size,

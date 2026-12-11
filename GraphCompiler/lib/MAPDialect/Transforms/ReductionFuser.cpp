@@ -132,7 +132,6 @@
 
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
-#include "llvm/ADT/BitVector.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
@@ -289,41 +288,19 @@ bool canFuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer) {
   return !needsSink(dst, consumer) || canSinkTo(dst, consumer);
 }
 
-// Rebuilds `op` with the outputs in `kept` plus one per `extraTypes`. Dropped
-// outputs must be unused.
-IterRowwiseOp rebuildResults(IterRowwiseOp op, ArrayRef<unsigned> kept,
-                             TypeRange extraTypes, RewriterBase &rewriter) {
-  Value oldChain = op.getOutputChain();
-  SmallVector<Type> types;
-  for (unsigned idx : kept)
-    types.push_back(op.getResult(idx).getType());
-  llvm::append_range(types, extraTypes);
-  if (oldChain)
-    types.push_back(oldChain.getType());
+// `dst` rebuilt with the outputs in `kept`, then one per `extraTypes`.
+IterRowwiseOp rebuildWithOutputs(IterRowwiseOp dst, ArrayRef<unsigned> kept,
+                                 TypeRange extraTypes, RewriterBase &rewriter) {
+  return cast<IterRowwiseOp>(StructuredIterOpInterface(dst)
+                                 .rebuildWithOutputs(kept, extraTypes, rewriter)
+                                 .getOperation());
+}
 
-  Block &body = op.getBody().front();
-  unsigned numInputs = op.getInputs().size();
-  unsigned numOutputs = op.getOutputBlockArgs().size();
-  BitVector dropArgs(body.getNumArguments());
-  for (unsigned idx = 0; idx < numOutputs; ++idx)
-    if (!llvm::is_contained(kept, idx))
-      dropArgs.set(numInputs + idx);
-  body.eraseArguments(dropArgs);
-  unsigned rowIdx = body.getNumArguments() - 1;
-  for (Type type : extraTypes)
-    body.insertArgument(rowIdx++, type, op.getLoc());
-
-  rewriter.setInsertionPoint(op);
-  auto newOp = IterRowwiseOp::create(
-      rewriter, op.getLoc(), types, op->getOperands(), op.getProperties(),
-      op->getDiscardableAttrDictionary().getValue());
-  newOp.getBody().takeBody(op.getBody());
-  for (auto [newIdx, oldIdx] : llvm::enumerate(kept))
-    rewriter.replaceAllUsesWith(op.getResult(oldIdx), newOp.getResult(newIdx));
-  if (oldChain)
-    rewriter.replaceAllUsesWith(oldChain, newOp.getOutputChain());
-  rewriter.eraseOp(op);
-  return newOp;
+// `dst` without the outputs nothing reads anymore.
+IterRowwiseOp dropUnreadOutputs(IterRowwiseOp dst, RewriterBase &rewriter) {
+  return cast<IterRowwiseOp>(StructuredIterOpInterface(dst)
+                                 .dropUnreadOutputs(rewriter)
+                                 .getOperation());
 }
 
 IterRowwiseOp fuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
@@ -336,13 +313,11 @@ IterRowwiseOp fuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
 
   // Loads of a per-row result read the stored value instead.
   DenseMap<BlockArgument, Value> storedValues;
-  SmallVector<unsigned> readResults;
   for (auto [i, input] : llvm::enumerate(consumer.getInputs())) {
     auto result = dyn_cast<OpResult>(input);
     BlockArgument arg = consumerBody.getArgument(i);
     if (result && result.getOwner() == dst) {
       storedValues[arg] = perRowStore(dst, result.getResultNumber()).getValue();
-      readResults.push_back(result.getResultNumber());
       continue;
     }
     unsigned idx = dst.getInputs().size();
@@ -356,7 +331,7 @@ IterRowwiseOp fuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
   bool storesToBuffer = isa<MO::ChainType>(consumerResult.getType());
   unsigned numOutputs = dst.getOutputBlockArgs().size();
   auto all = llvm::to_vector(llvm::seq<unsigned>(0, numOutputs));
-  IterRowwiseOp newDst = rebuildResults(
+  IterRowwiseOp newDst = rebuildWithOutputs(
       dst, all,
       storesToBuffer ? TypeRange{} : TypeRange{consumerResult.getType()},
       rewriter);
@@ -390,21 +365,7 @@ IterRowwiseOp fuseConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
     rewriter.replaceAllUsesWith(consumerResult, newDst.getResult(numOutputs));
   rewriter.eraseOp(consumer);
   IterOpInterface(newDst).dedupeInputs(rewriter);
-
-  // Drop outputs only the consumer read.
-  SmallVector<unsigned> kept;
-  for (unsigned idx = 0, e = newDst.getOutputBlockArgs().size(); idx < e;
-       ++idx) {
-    if (!llvm::is_contained(readResults, idx) ||
-        !newDst.getResult(idx).use_empty()) {
-      kept.push_back(idx);
-      continue;
-    }
-    rewriter.eraseOp(perRowStore(newDst, idx));
-  }
-  if (kept.size() == newDst.getOutputBlockArgs().size())
-    return newDst;
-  return rebuildResults(newDst, kept, TypeRange{}, rewriter);
+  return dropUnreadOutputs(newDst, rewriter);
 }
 
 // Whether a load whose index is loop dimensions `dims` reads the element at
@@ -680,7 +641,7 @@ IterRowwiseOp fuseFullRowConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
   bool reshaped = consumer.getShape() != rowShape;
   unsigned numOutputs = dst.getOutputBlockArgs().size();
   auto all = llvm::to_vector(llvm::seq<unsigned>(0, numOutputs));
-  IterRowwiseOp newDst = rebuildResults(
+  IterRowwiseOp newDst = rebuildWithOutputs(
       dst, all, TypeRange{consumerTy.cloneWith(rowShape)}, rewriter);
   BlockArgument newOutput = newDst.getOutputBlockArgs().back();
   mapping.map(consumerBody.getArgument(consumer.getInputs().size()), newOutput);
@@ -752,23 +713,7 @@ IterRowwiseOp fuseFullRowConsumer(IterRowwiseOp dst, IterElementwiseOp consumer,
   rewriter.replaceAllUsesWith(consumerResult, fused);
   rewriter.eraseOp(consumer);
   IterOpInterface(newDst).dedupeInputs(rewriter);
-
-  // Drop the outputs nothing reads anymore.
-  SmallVector<unsigned> kept;
-  for (unsigned idx = 0, e = newDst.getOutputBlockArgs().size(); idx < e;
-       ++idx) {
-    StoreOp store = perRowStore(newDst, idx);
-    if (!store)
-      store = perElementStore(newDst, idx);
-    if (!store || !newDst.getResult(idx).use_empty()) {
-      kept.push_back(idx);
-      continue;
-    }
-    rewriter.eraseOp(store);
-  }
-  if (kept.size() == newDst.getOutputBlockArgs().size())
-    return newDst;
-  return rebuildResults(newDst, kept, TypeRange{}, rewriter);
+  return dropUnreadOutputs(newDst, rewriter);
 }
 
 // Whether `consumer` reads its input `arg`, a per-row tensor, only at its own
@@ -899,9 +844,9 @@ IterRowwiseOp fuseRowwiseConsumer(IterRowwiseOp dst, IterRowwiseOp consumer,
   IterRowwiseOp newConsumer =
       keptTypes.empty()
           ? consumer
-          : rebuildResults(consumer,
-                           llvm::to_vector(llvm::seq<unsigned>(0, numOutputs)),
-                           keptTypes, rewriter);
+          : rebuildWithOutputs(
+                consumer, llvm::to_vector(llvm::seq<unsigned>(0, numOutputs)),
+                keptTypes, rewriter);
 
   IRMapping mapping;
   for (auto [input, arg] :

@@ -413,6 +413,8 @@ LITLowerer::lowerStructDecl(StructDeclOp structDecl,
   else
     info.minAlignment =
         IntegerAttr::get(IndexType::get(structDecl.getContext()), 1);
+  info.isTransparentWrapper = structDecl.getTransparentWrapper();
+  info.isClosureStorage = structDecl.getSymName().ends_with("::__storage");
   info.loc = structDecl.getLoc();
 
   // Collect the struct fields.
@@ -1133,6 +1135,12 @@ public:
       walk(ptr.getAddressSpace(), indirect);
       return;
     }
+    // A stored reference lowers to a pointer, not an inline pointee.
+    if (auto ref = dyn_cast<RefType>(type)) {
+      walk(ref.getElementType(), /*indirect=*/true);
+      walk(ref.getAddressSpace(), indirect);
+      return;
+    }
     // A function-typed field also lowers to a pointer.
     if (isa<FuncTypeGeneratorType>(type)) {
       walkSubElements(type, /*indirect=*/true);
@@ -1519,10 +1527,20 @@ static FailureOr<Type> lowerStructType(StructDecls &decls,
 
   SmallVector<Type> fieldTypes;
   for (Type type : llvm::make_second_range(decl.fields)) {
+    // Neither kind of indirection needs the pointee's layout. Lower field
+    // accesses to the typed pointer separately.
     if (auto ptrType = dyn_cast<PointerType>(type)) {
       fieldTypes.push_back(PointerType::get(
           noneType, evaluator.getReboundAttribute(ptrType.getAddressSpace()),
           ptrType.getIsNonNull()));
+      continue;
+    }
+    // Kernel argument decomposition follows the pointee types of borrowed
+    // closure captures to recover the ABI's leaf arguments.
+    if (auto refType = dyn_cast<RefType>(type);
+        refType && !decl.isClosureStorage) {
+      fieldTypes.push_back(PointerType::get(
+          noneType, evaluator.getReboundAttribute(refType.getAddressSpace())));
       continue;
     }
 
@@ -1531,7 +1549,7 @@ static FailureOr<Type> lowerStructType(StructDecls &decls,
       return failure();
     fieldTypes.push_back(reboundType);
   }
-  if (decl.isSingleElement())
+  if (decl.isTransparentWrapper)
     return replacer.asType.replace(fieldTypes.front());
   // Replace each field type individually, then create the struct.
   SmallVector<Type> replacedTypes;
@@ -1819,7 +1837,7 @@ static void populateTypeDomainRules(StructDecls &decls,
           values.push_back(value);
         }
 
-        if (decl.isSingleElement())
+        if (decl.isTransparentWrapper)
           return values.front();
 
         auto refOr = replacer.asType.replace(ref);
@@ -1838,7 +1856,7 @@ static void populateTypeDomainRules(StructDecls &decls,
         auto valueOr = replacer.asType.replaceParameter(attr.getStructValue());
         if (failed(valueOr))
           return failure();
-        if (decls.get(ref.getName()).isSingleElement())
+        if (decls.get(ref.getName()).isTransparentWrapper)
           return *valueOr;
         return KGEN::StructExtractAttr::get(*valueOr, idx);
       });
@@ -1855,8 +1873,7 @@ static void populateTypeDomainRules(StructDecls &decls,
       [=](TraitType) -> FailureOr<Type> { return typeType; });
 
   replacer.asType.addRule([&](TraitSymbolAttr attr) -> FailureOr<Attribute> {
-    if (attr.getSymbol().getLeafReference().strref().ends_with(
-            UNI_CLOSURE_TRAIT_NAME)) {
+    if (isClosureTraitName(attr.getSymbol().getLeafReference().strref())) {
       SmallVector<TypedAttr> params;
       for (auto param : attr.getParamValues()) {
         // Pog lists are irrelevant after lower-lit.
@@ -1965,9 +1982,8 @@ struct LITTypeLowerer : public IRRewriter, LowerLITReplacer {
   int getField(StringAttr name, LIT::StructType ref) {
     return structDecls.fieldIndices.lookup({ref.getName(), name});
   }
-  /// Return true if the struct is single element.
-  bool isSingleElement(LIT::StructType ref) {
-    return structDecls.get(ref.getName()).isSingleElement();
+  bool isTransparentWrapper(LIT::StructType ref) {
+    return structDecls.get(ref.getName()).isTransparentWrapper;
   }
   Value getCastedToType(Location loc, Value value, Type type);
 
@@ -2084,23 +2100,59 @@ LITTypeLowerer::LITTypeLowerer(ModuleOp module, StructDecls &structDecls,
 static Value lowerOp(StructInsertOp op, StructInsertOpAdaptor adaptor,
                      LITTypeLowerer &b) {
   LIT::StructType ref = op.getContainer().getType();
-  if (b.isSingleElement(ref))
+  if (b.isTransparentWrapper(ref))
     return adaptor.getValue();
 
   int index = b.getField(op.getFieldAttr(), ref);
   return StructReplaceOp::create(b, op.getLoc(), adaptor.getValue(),
-                                 adaptor.getContainer(), index);
+                                 adaptor.getContainer(),
+                                 b.getArrayAttr({b.getIndexAttr(index)}));
+}
+
+/// True when another index can be appended to `parent`'s chain. `structType` is
+/// what `parent` reaches, and it must reach it by its own indices alone:
+///
+///   %p = kgen.struct.gep %s[0] : <struct<(struct<(i32)>)>>  // absorbed
+///   %p = kgen.struct.gep %s[I] : <struct<(T)>> -> <struct<(i32)>>  // not
+///
+/// The second spells its result type because `T` is a parameter, so it says
+/// what the chain reaches rather than walks there. Elaboration may specialize
+/// `T` to something with no field to walk into, and the merged chain would
+/// then index a type that has none. `kgen.struct.extract` spells a chain the
+/// same way, so it takes the same test.
+template <typename OpT>
+static bool absorbsParent(OpT parent, KGEN::StructType structType) {
+  return structType && OpT::inferResultType(parent.getContainer().getType(),
+                                            parent.getIndices().getValue()) ==
+                           parent.getType();
+}
+
+/// Build a `kgen.struct.extract` for `index` out of `container`, extending a
+/// parent extract's chain rather than starting a new one. A parent kept alive
+/// by other users still computes its own extraction, so absorbing it can at
+/// worst leave a duplicate, never a wrong value.
+static Value createStructExtract(LITTypeLowerer &b, Location loc,
+                                 Value container, TypedAttr index) {
+  SmallVector<Attribute> indices;
+  auto parent = container.getDefiningOp<KGEN::StructExtractOp>();
+  if (parent &&
+      absorbsParent(parent, dyn_cast<KGEN::StructType>(parent.getType()))) {
+    llvm::append_range(indices, parent.getIndices().getValue());
+    container = parent.getContainer();
+  }
+  indices.push_back(index);
+  return KGEN::StructExtractOp::create(b, loc, container, indices);
 }
 
 static Value lowerOp(LIT::StructExtractOp op,
                      LIT::StructExtractOpAdaptor adaptor, LITTypeLowerer &b) {
   LIT::StructType ref = op.getContainer().getType();
-  if (b.isSingleElement(ref))
+  if (b.isTransparentWrapper(ref))
     return adaptor.getContainer();
 
   int index = b.getField(op.getFieldAttr(), ref);
-  return KGEN::StructExtractOp::create(b, op.getLoc(), adaptor.getContainer(),
-                                       b.getIndexAttr(index));
+  return createStructExtract(b, op.getLoc(), adaptor.getContainer(),
+                             b.getIndexAttr(index));
 }
 
 static TypedAttr getAlignmentFromType(Type type, LITTypeLowerer &b) {
@@ -2197,11 +2249,6 @@ static Value lowerOp(RefFromPointerREPLOp op,
   return adaptor.getPtr();
 }
 
-static Value lowerOp(RefToKgenPtrOp op, RefToKgenPtrOpAdaptor adaptor,
-                     LITTypeLowerer &b) {
-  return adaptor.getRef();
-}
-
 static Value lowerOp(RefFromKgenPtrOp op, RefFromKgenPtrOpAdaptor adaptor,
                      LITTypeLowerer &b) {
   return adaptor.getPointer();
@@ -2241,17 +2288,44 @@ static Value lowerOp(MemcpyOp op, MemcpyOpAdaptor adaptor, LITTypeLowerer &b) {
   return {};
 }
 
+/// Build a `kgen.struct.gep` for `index` into `container`, extending a parent
+/// gep's chain rather than starting a new one. Unlike the canonicalizer, this
+/// cannot ask whether every user of the parent absorbs it, because lowering is
+/// still adding them. A parent a later user keeps alive computes its own
+/// address anyway, so absorbing it can at worst leave a duplicate address
+/// computation, never a wrong one.
+static Value createStructGEP(LITTypeLowerer &b, Location loc, Value container,
+                             TypedAttr index, Type resultType = {}) {
+  if (!resultType) {
+    resultType = StructGEPOp::inferResultType(
+        cast<PointerType>(container.getType()), {index});
+    if (!resultType)
+      return nullptr;
+  }
+
+  SmallVector<Attribute> indices;
+  auto parent = container.getDefiningOp<StructGEPOp>();
+  if (parent && absorbsParent(parent, dyn_cast<KGEN::StructType>(
+                                          parent.getType().getElementType()))) {
+    llvm::append_range(indices, parent.getIndices().getValue());
+    container = parent.getContainer();
+  }
+  indices.push_back(index);
+  return StructGEPOp::create(b, loc, resultType, container, indices);
+}
+
 static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
                      LITTypeLowerer &b) {
   if (op.usesFieldAccess()) {
     // Field name access: lower to kgen.struct.gep with computed index
     auto ref =
         cast<LIT::StructType>(op.getContainer().getType().getElementType());
-    if (b.isSingleElement(ref))
+    if (b.isTransparentWrapper(ref))
       return adaptor.getContainer();
 
     int index = b.getField(op.getFieldAttr(), ref);
-    return StructGEPOp::create(b, op.getLoc(), adaptor.getContainer(), index);
+    return createStructGEP(b, op.getLoc(), adaptor.getContainer(),
+                           b.getIndexAttr(index));
   } else {
     // Index access: lower to kgen.struct.gep with parametric index
 
@@ -2260,7 +2334,7 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     // return it directly instead of creating a GEP.
     auto elementType = op.getContainer().getType().getElementType();
     if (auto ref = dyn_cast<LIT::StructType>(elementType)) {
-      if (b.isSingleElement(ref))
+      if (b.isTransparentWrapper(ref))
         return adaptor.getContainer();
     }
 
@@ -2291,8 +2365,8 @@ static Value lowerOp(RefStructGEROp op, RefStructGEROpAdaptor adaptor,
     if (isIdentity || isFlattenedNonStruct)
       return adaptor.getContainer();
 
-    return StructGEPOp::create(b, op.getLoc(), resultType,
-                               adaptor.getContainer(), *op.getIndex());
+    return createStructGEP(b, op.getLoc(), adaptor.getContainer(),
+                           *op.getIndex(), resultType);
   }
 }
 
@@ -2318,8 +2392,8 @@ static Value lowerOp(RefPackCreateOp op, RefPackCreateOpAdaptor adaptor,
 // lit.ref.pack.extract => kgen.struct.extract
 static Value lowerOp(RefPackExtractOp op, RefPackExtractOpAdaptor adaptor,
                      LITTypeLowerer &b) {
-  Value value = KGEN::StructExtractOp::create(b, op.getLoc(), adaptor.getPack(),
-                                              adaptor.getIndex());
+  Value value = createStructExtract(b, op.getLoc(), adaptor.getPack(),
+                                    adaptor.getIndex());
   // If the result didn't fold to a pointer type, we need to emit a rebind.
   FailureOr<Type> expectedOr = b.asType.replace(op.getType());
   if (failed(expectedOr))
@@ -2442,12 +2516,11 @@ static LogicalResult lowerLITTypes(ModuleOp module, StructDecls &state,
     return llvm::TypeSwitch<Operation *, LogicalResult>(op)
         .Case<MaterializeIntoOp, StructInsertOp, LIT::StructExtractOp,
               RefImmutOp, RefUpcastOp, RefToPointerOp, RefFromPointerOp,
-              RefFromPointerREPLOp, RefToKgenPtrOp, RefFromKgenPtrOp,
-              RefStructGEROp, RefUnionCastOp, RefLoadOp, RefStoreOp, MemcpyOp,
-              RebindOp, RefPackCreateOp, RefPackExtractOp,
-              RefPackFromPointerPackOp, RefPackConcatOp, VarDeclOp,
-              VarLifetimeStartOp, VarLifetimeEndOp, MojoVersionMajorOp,
-              MojoVersionMinorOp, MojoVersionPatchOp>(
+              RefFromPointerREPLOp, RefFromKgenPtrOp, RefStructGEROp,
+              RefUnionCastOp, RefLoadOp, RefStoreOp, MemcpyOp, RebindOp,
+              RefPackCreateOp, RefPackExtractOp, RefPackFromPointerPackOp,
+              RefPackConcatOp, VarDeclOp, VarLifetimeStartOp, VarLifetimeEndOp,
+              MojoVersionMajorOp, MojoVersionMinorOp, MojoVersionPatchOp>(
             [&](auto op) { return b.materializeLowering(op); })
         .Default([&](auto op) { return success(); });
   });

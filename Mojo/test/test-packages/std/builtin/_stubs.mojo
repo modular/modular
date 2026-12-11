@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct __MLIRType[T: __mlir_type.`!kgen.non_struct_type`](
     TrivialRegisterPassable
 ):

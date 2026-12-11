@@ -135,7 +135,7 @@ def _tile_io_copy[
             thread_cols,
             simd_size,
             _CopyDirection.DRAMToSRAM,
-        ](src_ptr, dst_ptr, smem.ptr)
+        ](src_ptr, dst_ptr, smem.unsafe_ptr())
 
     barrier()
 
@@ -153,7 +153,7 @@ def _tile_io_copy[
             thread_cols,
             simd_size,
             _CopyDirection.SRAMToDRAM,
-        ](src_ptr, dst_ptr, smem.ptr)
+        ](src_ptr, dst_ptr, smem.unsafe_ptr())
 
 
 def tile_io_copy_roundtrip_kernel[

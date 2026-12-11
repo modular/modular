@@ -177,7 +177,11 @@ def test_swiglu_bias[
 
     var c_tensor = TileTensor(c_device, c_shape)
     matmul_swiglu_dispatch_sm100[config](
-        c_tensor, a_tensor, b_tensor, ctx, OptionalReg(bias_tensor.ptr.as_imm())
+        c_tensor,
+        a_tensor,
+        b_tensor,
+        ctx,
+        OptionalReg(bias_tensor.unsafe_ptr().as_imm()),
     )
 
     ctx.enqueue_copy(c_host_buf, c_device)

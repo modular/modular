@@ -38,9 +38,9 @@ __all__ = [
     "DecoderGraphInputs",
     "DecoderGraphScratch",
     "DecoderOutputs",
-    "EPLBProfile",
     "EPPayload",
     "GraphGroup",
+    "HiSparseTables",
     "HiddenStates",
     "ItemPositions",
     "Logits",
@@ -50,6 +50,7 @@ __all__ = [
     "SparseIndices",
     "SpecDecode",
     "SpecDecodeOutputs",
+    "StageBoundary",
     "StaticBuffers",
     "TPSignals",
     "TokenBitmask",
@@ -309,6 +310,46 @@ class DecoderGraphScratch(GraphGroup[str, _ScratchT]):
     kind = "decoder_scratch"
 
 
+class HiSparseTables(GraphGroup[str, Any]):
+    """Holds the inputs of Hybrid HiSparse.
+
+    Hybrid HiSparse serves a sparse latent cache's older pages from a pinned
+    host mirror.
+
+    ``host_table`` holds one ``int32`` table per device, the host mirror page
+    of each logical latent page, and ``hot_table`` one ``uint32`` table per
+    device, each request's hot pages then its state page. The engine stages
+    both each step like the latent cache's lookup table. ``host_mirror`` is
+    the one ``uint8`` CPU mirror the engine binds once at boot. Flattened,
+    the group keeps the order the graph declares them in.
+    """
+
+    kind = "hisparse"
+
+    @classmethod
+    def of(cls, values: Sequence[Any]) -> HiSparseTables:
+        """Groups the inputs in graph order.
+
+        Args:
+            values: The host tables, then the hot tables, then the host mirror.
+
+        Raises:
+            ValueError: If there is not one host and one hot table per device
+                and one mirror.
+        """
+        if len(values) < 3 or len(values) % 2 == 0:
+            raise ValueError(
+                "HiSparse takes one host table and one hot table per device"
+                f" and one host mirror; got {len(values)} inputs"
+            )
+        n = (len(values) - 1) // 2
+        return cls(
+            host_table=tuple(values[:n]),
+            hot_table=tuple(values[n : 2 * n]),
+            host_mirror=values[-1],
+        )
+
+
 class StaticBuffers(GraphGroup[str, Any]):
     """Named host buffers that a static initializer graph fills at startup.
 
@@ -320,17 +361,6 @@ class StaticBuffers(GraphGroup[str, Any]):
     """
 
     kind = "static_buffers"
-
-
-class EPLBProfile(GraphGroup[str, tuple[BufferType, ...]]):
-    """Per-layer expert counters an EPLB-profiling graph writes in place.
-
-    ``expert_counts`` holds one ``int64`` ``[n_experts]`` buffer per layer and
-    device, layer-major: every device's buffer for the first layer, then every
-    device's buffer for the next.
-    """
-
-    kind = "eplb_profile"
 
 
 LogitsName = Literal["next_token_logits", "logits", "logit_offsets"]
@@ -398,6 +428,17 @@ class HiddenStates(GraphGroup[str, tuple[_TensorT, ...]]):
         """
         (states,) = self.values()
         return states
+
+
+class StageBoundary(GraphGroup[str, tuple[_TensorT, ...]]):
+    """What the previous pipeline stage's decoder returned, on a later stage.
+
+    ``values`` holds the tensors the previous stage returns under
+    :class:`HiddenStates`'s ``"stage_boundary"`` entry, in that order. They
+    are the stage's last graph inputs.
+    """
+
+    kind = "stage_boundary"
 
 
 class ConvStates(GraphGroup[str, tuple[TensorValue, ...]]):

@@ -1,0 +1,12 @@
+load("//bazel:api.bzl", "mojo_binary")
+
+# gazelle:default_visibility //visibility:public
+
+package(default_visibility = ["//visibility:public"])
+
+# Placeholder binary
+mojo_binary(
+    name = "mojo-format-prebuilt-example",
+    srcs = ["prebuilt_example.mojo"],
+    override_toolchain = "//bazel/internal:prebuilt_mojo_toolchain",
+)

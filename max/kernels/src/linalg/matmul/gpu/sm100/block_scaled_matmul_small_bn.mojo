@@ -82,7 +82,6 @@ from structured_kernels.tile_types import (
     internal_sf_k_major,
     sf_tile_dim0,
     sf_tile_dim1,
-    swizzle_mode_to_bytes,
 )
 from linalg.matmul.gpu.sm100_structured.structured_kernels.config import (
     OutputPipelineConfig,
@@ -445,8 +444,8 @@ def load_AB_SFA[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var stage = load_mma_pipeline.producer_stage()
     var tma_mbar = load_mma_pipeline.producer_mbar(stage)
@@ -475,13 +474,13 @@ def load_AB_SFA[
             var sfa_smem_tile = sfa_smem_tiles[offset]
 
             var a_smem_slice = type_of(a_smem_tile)(
-                a_smem_tile.ptr.unsafe_offset(
+                a_smem_tile.unsafe_ptr().unsafe_offset(
                     peer_cta_coord[2] * a_tma_load_size
                 ),
                 a_smem_tile.layout,
             )
             var b_smem_slice = type_of(b_smem_tile)(
-                b_smem_tile.ptr.unsafe_offset(
+                b_smem_tile.unsafe_ptr().unsafe_offset(
                     peer_cta_coord[1] * b_tma_load_size
                 ),
                 b_smem_tile.layout,
@@ -558,8 +557,8 @@ def _prefetch_weight_tiles_l2_sbn[
     comptime BN = block_tile_shape[1]
     comptime BK = block_tile_shape[2]
     comptime MMA_N = mma_shape[1]
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
     var batch_coord = work_tile_coord[2]
 
     comptime for j in range(k_group_size):
@@ -662,8 +661,8 @@ def _prefetch_weight_tiles_sbn[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -688,7 +687,7 @@ def _prefetch_weight_tiles_sbn[
             comptime if not AB_swapped:
                 var b_smem_tile = b_smem_tiles[offset]
                 var b_smem_slice = type_of(b_smem_tile)(
-                    b_smem_tile.ptr.unsafe_offset(
+                    b_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[1] * b_tma_load_size
                     ),
                     b_smem_tile.layout,
@@ -706,7 +705,7 @@ def _prefetch_weight_tiles_sbn[
             else:
                 var a_smem_tile = a_smem_tiles[offset]
                 var a_smem_slice = type_of(a_smem_tile)(
-                    a_smem_tile.ptr.unsafe_offset(
+                    a_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[2] * a_tma_load_size
                     ),
                     a_smem_tile.layout,
@@ -793,8 +792,8 @@ def _complete_activation_tiles_sbn[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -814,7 +813,7 @@ def _complete_activation_tiles_sbn[
             comptime if not AB_swapped:
                 var a_smem_tile = a_smem_tiles[offset]
                 var a_smem_slice = type_of(a_smem_tile)(
-                    a_smem_tile.ptr.unsafe_offset(
+                    a_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[2] * a_tma_load_size
                     ),
                     a_smem_tile.layout,
@@ -844,7 +843,7 @@ def _complete_activation_tiles_sbn[
             else:
                 var b_smem_tile = b_smem_tiles[offset]
                 var b_smem_slice = type_of(b_smem_tile)(
-                    b_smem_tile.ptr.unsafe_offset(
+                    b_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[1] * b_tma_load_size
                     ),
                     b_smem_tile.layout,
@@ -1478,8 +1477,8 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     # keep the physical SMEM buffer BM x MMA_N
 
@@ -1577,14 +1576,14 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         BM,
         BK,
         num_ab_tiles,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ]
     comptime BSMemTiles = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_ab_tiles,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ]
     comptime assert ASMemTiles.tile_size == BM * BK, "A SMEM tile size mismatch"
     comptime assert BSMemTiles.tile_size == BN * BK, "B SMEM tile size mismatch"
@@ -2305,7 +2304,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                 )
 
                 # TileWriter handles: TMEM load -> alpha scale -> SMEM write
-                # -> TMA store -> AccumBarrier.arrive()
+                # -> TMA store -> arrive_consumer()
                 comptime if has_epilogue_fn:
                     tile_writer.write_batched(
                         c_tiles,
@@ -2461,7 +2460,7 @@ def _create_tma_and_launch[
     comptime sbn_fin_m = (
         sbn_c_m
         if not config.AB_swapped
-        else c_tma_tile_shape.element_types[1].static_value
+        else c_tma_tile_shape.Ts[1].static_value
     )
     comptime sbn_fin_n = (
         sbn_c_n
@@ -2520,7 +2519,7 @@ def _create_tma_and_launch[
 
     # SFB global pointer and strides for cp.async path.
     # 5D layout: (batch, n_groups, k_tiles, SF_ATOM_M[0], SF_ATOM_M[1]*SF_ATOM_K)
-    var sfb_ptr = sfb_5d_tensor.ptr
+    var sfb_ptr = sfb_5d_tensor.unsafe_ptr()
     var _sfb_k_tiles = Int(sfb_5d_tensor.dim[2]())
     var _sfb_n_stride_val = Int(sfb_5d_tensor.dynamic_stride(1))
     var _sfb_batch_stride_val = Int(sfb_5d_tensor.dynamic_stride(0))

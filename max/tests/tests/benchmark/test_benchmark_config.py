@@ -19,7 +19,7 @@ import logging
 import os
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 import pytest
 import yaml
@@ -39,6 +39,7 @@ from max.benchmark.benchmark_shared.datasets import DistributionParameter
 from max.benchmark.benchmark_shared.datasets.all import (
     _resolve_agentic_tool_profiles,
 )
+from max.benchmark.benchmark_shared.datasets.types import RequestSamples
 from max.benchmark.benchmark_shared.goodput import GoodputTargets
 from max.benchmark.benchmark_shared.iteration import resolve_seed
 from max.benchmark.benchmark_shared.metrics import BenchmarkResult
@@ -273,14 +274,30 @@ class TestServingConfigFileLoading:
 # ===----------------------------------------------------------------------=== #
 
 
+class _CliOverrides(TypedDict, total=False):
+    max_concurrency: list[int]
+
+
 @pytest.mark.usefixtures("offline_dryrun_mocks")
 class TestWorkloadMaxConcurrency:
     """Tests that max-concurrency from a workload YAML is applied correctly."""
 
-    def test_workload_max_concurrency_applied_when_cli_not_set(
-        self, tmp_path: Path
+    @pytest.mark.parametrize(
+        ("cli_overrides", "expected"),
+        [
+            pytest.param({}, 1, id="workload_applied_when_cli_not_set"),
+            pytest.param(
+                {"max_concurrency": [4]}, 4, id="cli_beats_workload_yaml"
+            ),
+        ],
+    )
+    def test_max_concurrency_precedence(
+        self,
+        tmp_path: Path,
+        cli_overrides: _CliOverrides,
+        expected: int,
     ) -> None:
-        """Workload YAML max-concurrency is used when the caller did not set one."""
+        """Workload YAML max-concurrency applies unless the caller set one."""
         workload = tmp_path / "workload.yaml"
         workload.write_text("max-concurrency: 1\nnum-prompts: 10\n")
 
@@ -288,51 +305,50 @@ class TestWorkloadMaxConcurrency:
             model="HuggingFaceTB/SmolLM2-135M",
             workload_config=str(workload),
             dry_run=True,
+            **cli_overrides,
         )
 
         results = list(main_with_parsed_args(config))
         assert len(results) == 1
-        assert results[0].max_concurrency == 1
-
-    def test_cli_max_concurrency_beats_workload_yaml(
-        self, tmp_path: Path
-    ) -> None:
-        """Explicitly supplied max_concurrency takes precedence over workload YAML."""
-        workload = tmp_path / "workload.yaml"
-        workload.write_text("max-concurrency: 1\nnum-prompts: 10\n")
-
-        config = ServingBenchmarkConfig(
-            model="HuggingFaceTB/SmolLM2-135M",
-            workload_config=str(workload),
-            max_concurrency=[4],
-            dry_run=True,
-        )
-
-        results = list(main_with_parsed_args(config))
-        assert len(results) == 1
-        assert results[0].max_concurrency == 4
+        assert results[0].max_concurrency == expected
 
 
 @pytest.mark.usefixtures("offline_dryrun_mocks")
-def test_live_run_stats_json_reflects_server_clamped_limit(
+def test_session_waits_for_the_server_limit_before_sampling(
     tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    """A live run writes --workload-stats-json after the server-ready clamp.
-
-    The clamp adopts the server's tighter ``max_model_len`` once it is
-    reachable; writing the stats before it would describe a workload the
-    server would truncate.
-    """
+    """The dataset downloads before the wait, and sampling sees the limit."""
+    events: list[str] = []
     stats_path = tmp_path / "stats.json"
-    # The server is unreachable while the session builds (the first probe
-    # misses) and reports a tighter limit once ready.
+    # The server is unreachable at the first probe and reports its limit
+    # once ready.
     mocker.patch.object(
         benchmark_serving,
         "fetch_server_max_model_len",
         side_effect=[None, 2048],
     )
     mocker.patch.object(
-        benchmark_serving, "wait_for_server_ready", return_value=None
+        benchmark_serving,
+        "wait_for_server_ready",
+        side_effect=lambda *a, **kw: events.append("wait"),
+    )
+
+    def dataset(*args: object, **kwargs: object) -> object:
+        events.append("dataset")
+        return mocker.MagicMock()
+
+    def tokenizer(*args: object, **kwargs: object) -> object:
+        events.append("tokenizer")
+        return mocker.MagicMock()
+
+    def sample(*args: object, **kwargs: object) -> RequestSamples:
+        events.append("sample")
+        return RequestSamples(requests=[])
+
+    mocker.patch.object(benchmark_serving, "resolve_dataset", dataset)
+    mocker.patch.object(benchmark_serving, "get_tokenizer", tokenizer)
+    sample_for_seed = mocker.patch.object(
+        benchmark_serving, "_sample_for_seed", side_effect=sample
     )
     mocker.patch.object(
         benchmark_serving, "_run_benchmark_sweep", return_value=iter(())
@@ -344,8 +360,57 @@ def test_live_run_stats_json_reflects_server_clamped_limit(
     )
     list(main_with_parsed_args(config))
 
-    blob = json.loads(stats_path.read_text())
-    assert blob["context_limit"] == 2048
+    assert events[:4] == ["dataset", "tokenizer", "wait", "sample"]
+    sample_for_seed.assert_called_once()
+    assert json.loads(stats_path.read_text())["context_limit"] == 2048
+
+
+@pytest.mark.usefixtures("offline_dryrun_mocks")
+def test_session_falls_back_to_the_model_config_limit(
+    tmp_path: Path, mocker: MockerFixture
+) -> None:
+    """A server that reports no limit leaves the model config's."""
+    stats_path = tmp_path / "stats.json"
+    mocker.patch.object(
+        benchmark_serving, "fetch_server_max_model_len", return_value=None
+    )
+    mocker.patch.object(
+        benchmark_serving, "fetch_model_config_max_length", return_value=8192
+    )
+    wait = mocker.patch.object(benchmark_serving, "wait_for_server_ready")
+    mocker.patch.object(
+        benchmark_serving, "_run_benchmark_sweep", return_value=iter(())
+    )
+
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M",
+        workload_stats_json=str(stats_path),
+    )
+    list(main_with_parsed_args(config))
+
+    assert wait.call_count == 2
+    assert json.loads(stats_path.read_text())["context_limit"] == 8192
+
+
+@pytest.mark.usefixtures("offline_dryrun_mocks")
+def test_dry_run_samples_without_waiting_for_a_server(
+    mocker: MockerFixture,
+) -> None:
+    """A dry run previews the workload without a server."""
+    mocker.patch.object(
+        benchmark_serving, "fetch_server_max_model_len", return_value=None
+    )
+    mocker.patch.object(
+        benchmark_serving, "fetch_model_config_max_length", return_value=4096
+    )
+    wait = mocker.patch.object(benchmark_serving, "wait_for_server_ready")
+
+    config = ServingBenchmarkConfig(
+        model="HuggingFaceTB/SmolLM2-135M", dry_run=True
+    )
+    list(main_with_parsed_args(config))
+
+    wait.assert_not_called()
 
 
 def test_mach_metrics_settle_before_they_are_read(
@@ -591,7 +656,6 @@ def test_engine_state_comes_from_the_first_iteration(
         return next(outcomes)
 
     mocker.patch.object(benchmark_serving, "benchmark", fake_benchmark)
-    mocker.patch.object(benchmark_serving, "_sample_for_seed")
     mocker.patch.object(benchmark_serving, "retain_result")
     mocker.patch.object(benchmark_serving, "flush_prefix_cache")
     emit = mocker.patch.object(benchmark_serving, "_emit_engine_state")

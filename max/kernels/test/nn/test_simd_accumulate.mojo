@@ -161,7 +161,7 @@ def test_accumulate_with_offsets[
             )
 
     var a_base_stack = Array[Int32, num_rows](
-        fill_with=lambda (i: Int) -> Int32: Int32(i * length)
+        fill_with=lambda i: Int32(i * length)
     )
     var a_base_offsets = TileTensor(a_base_stack, row_major[num_rows]())
 

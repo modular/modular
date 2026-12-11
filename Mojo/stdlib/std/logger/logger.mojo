@@ -46,13 +46,19 @@ from std.utils._ansi import Text, Color
 from std.reflection import call_location, SourceLocation
 
 # ===-----------------------------------------------------------------------===#
-# DEFAULT_LEVEL
+# default_level
 # ===-----------------------------------------------------------------------===#
 
-comptime DEFAULT_LEVEL = Level._from_str(
+comptime default_level = Level._from_str(
     get_defined_string["LOGGING_LEVEL", "NOTSET"]()
 )
 """The default logging level, determined by the LOGGING_LEVEL environment variable."""
+
+
+@doc_hidden
+@deprecated(use=default_level)
+comptime DEFAULT_LEVEL = default_level
+"""Alias for `default_level`."""
 
 # ===-----------------------------------------------------------------------===#
 # Level
@@ -224,7 +230,7 @@ struct Level(
 # ===-----------------------------------------------------------------------===#
 
 
-struct Logger[level: Level = DEFAULT_LEVEL](ImplicitlyCopyable):
+struct Logger[level: Level = default_level](ImplicitlyCopyable):
     """A logger that outputs messages at or above a specified severity level.
 
     Parameters:

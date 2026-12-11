@@ -13,8 +13,8 @@
 """Mistral Large 4's Pixtral vision tower and projector (ModuleV3).
 
 The checkpoint's vision subtree is unquantized BF16 and carries Mistral's
-consolidated names, so every module below binds :mod:`.weight_contract`'s
-vision table directly: the tower under ``vision_encoder.*`` (conv patch
+consolidated names, so every module below binds the checkpoint's names, the
+conv patch embed's aside: the tower under ``vision_encoder.*`` (conv patch
 embed, ``ln_pre``, 30 blocks of ``attention.{wq,wk,wv,wo}`` /
 ``feed_forward.{w1,w2,w3}`` with axial 2D RoPE) and the projector's
 ``pre_mm_projector_norm``, ``patch_merger.merging_layer`` and
@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import cached_property
 
 from max import functional as F
 from max.dtype import DType
@@ -45,11 +46,6 @@ from max.nn.sequential import ModuleList
 from max.tensor import Tensor
 from transformers import PretrainedConfig
 from typing_extensions import Self
-
-from ..pixtral_modulev3.vision_encoder.attention_utils import rotate_half
-from ..pixtral_modulev3.vision_encoder.rotary_embedding_2d import (
-    RotaryEmbedding2D,
-)
 
 _VISION_DTYPE = DType.bfloat16
 """The vision subtree's storage and compute dtype; it is never quantized."""
@@ -153,6 +149,39 @@ def _rope_theta(vision: PretrainedConfig) -> float:
     return float(rope["rope_theta"])
 
 
+def rotate_half(x: TensorValue) -> TensorValue:
+    """Rotates half the hidden dims of the input."""
+    x1 = x[..., : x.shape[-1] // 2]
+    x2 = x[..., x.shape[-1] // 2 :]
+    return ops.concat((-x2, x1), axis=-1)
+
+
+def rotate_half_rows(weight: Tensor, n_heads: int) -> Tensor:
+    """Reorders a Q or K projection's rows from interleaved to rotate-half rope.
+
+    The checkpoint stores each head's rope rows interleaved, adjacent pairs
+    ``(x0, x1), (x2, x3), ...`` sharing one frequency, while the tower applies
+    rotate-half rope, so within every head the even rows move ahead of the odd
+    ones. This is transformers' ``PermuteForRope`` vision rule for this
+    checkpoint. The permutation reads only the weight, so the graph compiler
+    hoists it into ``$init``.
+
+    Args:
+        weight: A ``[heads * head_dim, hidden]`` projection, as stored.
+        n_heads: The tower's attention heads.
+
+    Returns:
+        The same rows, each head's even rows first.
+    """
+    rows, width = (int(dim) for dim in weight.shape)
+    half_head = rows // n_heads // 2
+    return (
+        weight.reshape([n_heads, half_head, 2, width])
+        .permute([0, 2, 1, 3])
+        .reshape([rows, width])
+    )
+
+
 class MistralLarge4VisionAttention(Module[..., Tensor]):
     """Block-diagonal bidirectional attention over each image's patches.
 
@@ -201,8 +230,10 @@ class MistralLarge4VisionAttention(Module[..., Tensor]):
             self.n_heads,
             self.head_dim,
         ]
-        xq = TensorValue(self.wq(x).reshape(shape))
-        xk = TensorValue(self.wk(x).reshape(shape))
+        wq = rotate_half_rows(self.wq.weight, self.n_heads)
+        wk = rotate_half_rows(self.wk.weight, self.n_heads)
+        xq = TensorValue((x.cast(wq.dtype) @ wq.T).reshape(shape))
+        xk = TensorValue((x.cast(wk.dtype) @ wk.T).reshape(shape))
         xv = TensorValue(self.wv(x).reshape(shape))
 
         # Axial 2D RoPE, broadcast over the heads.
@@ -302,6 +333,122 @@ class MistralLarge4VisionTransformer(Module[..., Tensor]):
         for layer in self.layers:
             x = layer(x, position_embeddings, cu_seqlens, max_seq_len)
         return x
+
+
+@dataclass
+class RotaryEmbedding2D(Module[..., tuple[TensorValue, TensorValue]]):
+    """Rotary embedding layer for 2D patch positions.
+
+    Calculates and applies the frequency tensor for complex
+    exponentials over each patch's height and width indices.
+    """
+
+    dim: int
+    n_heads: int
+    theta: float
+    """Hyperparameter used to control the frequency scaling of the sinusoidal components of the embeddings."""
+    max_patches_per_side: int
+    """The maximum number of patches per side for model's input (images)."""
+
+    def __init__(
+        self,
+        dim: int,
+        n_heads: int,
+        theta: float,
+        max_patches_per_side: int,
+    ) -> None:
+        super().__init__()
+
+        self.dim = dim
+        self.n_heads = n_heads
+        self.theta = theta
+        self.max_patches_per_side = max_patches_per_side
+
+    def freqs_cis_base(self) -> TensorValue:
+        """Builds the frequency tensor for the block's patches.
+
+        ``seq_len`` is the number of patches in a block, so one image. The
+        tensor is scaled by theta and cast to complex exponentials, which is
+        what applies rotary position embedding to a tensor. See 'Roformer:
+        Enhanced Transformer with Rotary Embedding'
+        (arxiv.org/pdf/2104.09864).
+
+        Returns:
+            The frequency tensor for complex exponentials with shape
+                (max_patches_per_side**2, head_dim).
+        """
+        head_dim = self.dim // self.n_heads
+        # float64 avoids an overflow in the exponential; the frequencies are
+        # cast back to float32.
+        iota = ops.range(
+            0,
+            head_dim,
+            2,
+            out_dim=head_dim // 2,
+            device=DeviceRef.GPU(),
+            dtype=DType.float64,
+        )
+        freqs = ops.cast(1.0 / (self.theta ** (iota / head_dim)), DType.float32)
+
+        h = ops.range(
+            0,
+            self.max_patches_per_side,
+            1,
+            device=DeviceRef.GPU(),
+            dtype=DType.float32,
+        )
+        w = ops.range(
+            0,
+            self.max_patches_per_side,
+            1,
+            device=DeviceRef.GPU(),
+            dtype=DType.float32,
+        )
+        freqs_h = ops.outer(h, freqs[::2])
+        freqs_w = ops.outer(w, freqs[1::2])
+
+        _inv_freq = ops.concat(
+            [
+                ops.tile(
+                    ops.unsqueeze(freqs_h, 1), (1, self.max_patches_per_side, 1)
+                ),
+                ops.tile(
+                    ops.unsqueeze(freqs_w, 0), (self.max_patches_per_side, 1, 1)
+                ),
+            ],
+            axis=-1,
+        ).reshape((-1, head_dim // 2))
+
+        _inv_freq = ops.concat((_inv_freq, _inv_freq), axis=-1)
+        return TensorValue(_inv_freq)
+
+    @cached_property
+    def freqs_cis(self) -> TensorValue:
+        """The rotary frequencies, computed once and cached."""
+        return self.freqs_cis_base()
+
+    def forward(
+        self, x: Tensor, position_ids: TensorValue
+    ) -> tuple[TensorValue, TensorValue]:
+        """Applies rotary positional embeddings (RoPE) to `x`.
+
+        Args:
+            x: Activation tensor with shape (batch, seq_len, n_kv_heads, head_dim).
+            position_ids: starting position of input tensor
+
+        Returns:
+            Input activation tensor with rotary positional embeddings applied and
+            the same shape as `x`.
+        """
+        v = TensorValue(x)
+
+        freqs_cis_sliced = ops.gather(self.freqs_cis, position_ids, 0)
+        # The cast follows the gather because the activation dtype is not
+        # known when the table is built.
+        cos = ops.cast(ops.cos(freqs_cis_sliced), v.dtype)
+        sin = ops.cast(ops.sin(freqs_cis_sliced), v.dtype)
+
+        return cos, sin
 
 
 class MistralLarge4VisionEncoder(Module[..., Tensor]):

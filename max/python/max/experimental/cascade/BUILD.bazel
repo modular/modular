@@ -1,3 +1,5 @@
+load("@bazel_skylib//lib:selects.bzl", "selects")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load("//bazel:api.bzl", "modular_py_library")
 
 package(default_visibility = ["//max:consumers"])
@@ -23,5 +25,38 @@ modular_py_library(
         "//max/python/max/experimental/cascade/pipelines",
         "//max/python/max/experimental/cascade/pipelines:all_pipelines",
         "//max/python/max/experimental/cascade/serve",
+    ],
+)
+
+# Whether the build carries the Mach engine in the cascade Rust runtime, which
+# `max serve --cascade` then serves on. The open-source build currently turns
+# it off, because the Mach crates are not yet exported.
+bool_flag(
+    name = "with_mach",
+    build_setting_default = True,
+)
+
+# The Mach crates build on Linux and macOS, so the flag alone is not enough.
+# `constraint_values` is AND, so the OS disjunction needs one setting per OS.
+config_setting(
+    name = "with_mach_linux",
+    constraint_values = ["@platforms//os:linux"],
+    flag_values = {":with_mach": "true"},
+)
+
+config_setting(
+    name = "with_mach_macos",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {":with_mach": "true"},
+)
+
+# Matches either OS setting: when the flag is off, or on another OS,
+# neither member matches, so every consumer's select falls through to its
+# own default arm.
+selects.config_setting_group(
+    name = "with_mach_enabled",
+    match_any = [
+        ":with_mach_linux",
+        ":with_mach_macos",
     ],
 )

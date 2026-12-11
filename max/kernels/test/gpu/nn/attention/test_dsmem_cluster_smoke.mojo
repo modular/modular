@@ -126,7 +126,7 @@ def run_dsmem_test[
         )
         ctx.enqueue_function[kernel](
             out_dev,
-            execution_config=rebind[DeviceContext[].ExecutionConfigType](
+            execution_config=rebind[DeviceContext[].ContextExecutionConfigType](
                 config
             ),
         )
@@ -167,7 +167,7 @@ def run_dsmem_test[
 
 def main() raises:
     comptime assert conforms_to(
-        DeviceContext[].ExecutionConfigType, ClusterExecutionConfig
+        DeviceContext[].ContextExecutionConfigType, ClusterExecutionConfig
     ), "this target must support cluster launch"
     with DeviceContext() as ctx:
         run_dsmem_test[2](ctx)

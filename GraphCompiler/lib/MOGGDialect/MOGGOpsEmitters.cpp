@@ -370,20 +370,10 @@ LogicalResult FuncOp::emitMojoMOGGABI(EmitMojoState &state) {
   // The MOGG-ABI stub takes raw runtime handles (a `!mogg.pointer` per input
   // then output, the dynamic `!mogg.dim`s, a `!mogg.context`) and emits
   // straight-line Mojo, with no async wrapping or `void**` marshalling.
-  // `mlirTypeToMojoType` renders an opaque as a bare `OpaquePointer`, but here
-  // it crosses as the kernel's own struct (`SIMDPair[4, 8]`).
-  auto typeToMojo = [&](Type type) -> MOGG::MojoValue {
-    if (auto opaqueType = dyn_cast<MO::OpaqueType>(type)) {
-      MOGG::MojoValue baseTy = state.mlirOpaqueTypeToMojoType(opaqueType);
-      auto params = EmitMojoState::getOpaqueTypeParameters(opaqueType);
-      return params.empty() ? baseTy : baseTy[params];
-    }
-    return state.mlirTypeToMojoType(type);
-  };
 
   SmallVector<MOGG::NamedMojoDef> inputTypes;
   for (BlockArgument arg : getBody().getArguments()) {
-    MOGG::NamedMojoDef input("arg", typeToMojo(arg.getType()));
+    MOGG::NamedMojoDef input("arg", state.mlirTypeToMojoType(arg.getType()));
     // A device-graph recording body records through its builder parameter, and
     // `DeviceGraphBuilder`'s recording methods take `mut self`.
     if (isa<MGP::DeviceGraphBuilderType>(arg.getType()))
@@ -391,17 +381,19 @@ LogicalResult FuncOp::emitMojoMOGGABI(EmitMojoState &state) {
     inputTypes.push_back(std::move(input));
   }
 
-  // A shape function's shape, or a kernel-allocated opaque, hands back a value.
+  // A shape function hands back its shape.
   // A recording body may hand back several; they cross as one Mojo tuple, which
   // `mogg.call` destructures at the call site.
   MOGG::OutputOp bodyOutput = getBodyTerminator();
   SmallVector<Value> returned(bodyOutput.getOperands());
   std::optional<MOGG::MojoValue> returnType;
   if (returned.size() == 1) {
-    returnType = typeToMojo(returned.front().getType());
+    returnType = state.mlirTypeToMojoType(returned.front().getType());
   } else if (returned.size() > 1) {
-    returnType = state.file->tupleType(llvm::map_to_vector(
-        returned, [&](Value value) { return typeToMojo(value.getType()); }));
+    returnType =
+        state.file->tupleType(llvm::map_to_vector(returned, [&](Value value) {
+          return state.mlirTypeToMojoType(value.getType());
+        }));
   }
 
   bool errOccurred = false;
@@ -419,14 +411,8 @@ LogicalResult FuncOp::emitMojoMOGGABI(EmitMojoState &state) {
         });
         if (!errOccurred && !returned.empty()) {
           SmallVector<MOGG::MojoValue> values;
-          for (Value value : returned) {
-            MOGG::MojoValue mojo = state.getMojoValueFor(value);
-            // An opaque struct need not be `ImplicitlyCopyable` (`SIMDPair` is
-            // only `RegisterPassable`), so transfer rather than copy it out.
-            if (isa<MO::OpaqueType>(value.getType()))
-              mojo = mojo.transfer();
-            values.push_back(mojo);
-          }
+          for (Value value : returned)
+            values.push_back(state.getMojoValueFor(value));
           state.file->returnsValue(values.size() == 1
                                        ? values.front()
                                        : state.file->tupleLiteral(values));
@@ -944,10 +930,6 @@ static LogicalResult emitDeclarativeLaunch(CallOpaqueOp op,
 // Emits a call to the kernel's `execute`, which launches the kernel itself:
 //
 //   Kernel[...].execute[...](output0, input0, ctx)
-//
-// or, for a kernel that returns an `!mo.opaque`, binds the result:
-//
-//   var result = Kernel[...].execute[...](input0, ctx)
 static LogicalResult emitExecuteCall(CallOpaqueOp op, EmitMojoState &state,
                                      KernelDeclAdaptor &adaptor) {
   // DPS: outputs, then inputs, then `$device_contexts` (wired by `MAPToMOGG`)
@@ -967,13 +949,7 @@ static LogicalResult emitExecuteCall(CallOpaqueOp op, EmitMojoState &state,
   if (failed(execute))
     return failure();
 
-  // A kernel returning an `!mo.opaque` returns it by value, so bind the call's
-  // result to a var the enclosing `mogg.output` can forward, instead of
-  // emitting the call as a bare statement.
-  if (Value opaqueRes = op.getOpaqueResult())
-    state.setMojoValueFor(opaqueRes, state.file->var((*execute)(operands)));
-  else
-    state.file->call(execute->function, execute->parameters, operands);
+  state.file->call(execute->function, execute->parameters, operands);
   state.genAllKeepAliveStatements();
   return success();
 }
@@ -3003,16 +2979,6 @@ LogicalResult GraphBlobForeachOp::emitMojo(EmitMojoState &state) {
   return success();
 }
 
-//===----------------------------------------------------------------------===//
-// ToMGPFromOpaqueOp
-//===----------------------------------------------------------------------===//
-
-LogicalResult ToMGPFromOpaqueOp::emitMojo(EmitMojoState &state) {
-  // In the emit-mojo path mo.opaque and mgp.opaque are the same value.
-  state.setMojoValueFor(getDataPointer(), state.getMojoValueFor(getInput()));
-  return success();
-}
-
 LogicalResult AsyncUnpackOp::emitMojo(EmitMojoState &state) {
   MojoValue unpackedValue;
   mlir::TypedValue<mlir::Type> input = getInput();
@@ -3057,10 +3023,18 @@ LogicalResult AsyncUnpackOp::emitMojo(EmitMojoState &state) {
 
     // The graph's device is static, so type the context by it instead of
     // leaving every consumer to cast.
+    llvm::StringRef mojoTarget = state.getMojoTargetFor(context.getDevice());
     MojoValue asyncUnpackFunc{kFnUnpackDeviceCtx};
     MojoValue deviceKind = MojoValue(context.getDevice().getLabel()).quote();
-    unpackedValue =
-        asyncUnpackFunc[{deviceKind}]({state.getMojoValueFor((input))});
+    if (!mojoTarget.empty()) {
+      // The device's driver plugin names its target, so the context type
+      // never depends on `default_accelerator()`.
+      unpackedValue = asyncUnpackFunc[{deviceKind, MojoValue(mojoTarget)()}](
+          {state.getMojoValueFor(input)});
+    } else {
+      unpackedValue =
+          asyncUnpackFunc[{deviceKind}]({state.getMojoValueFor((input))});
+    }
 
   } else if (isa<MGP::ContextType>(inputType)) {
 
@@ -3078,22 +3052,7 @@ LogicalResult AsyncUnpackOp::emitMojo(EmitMojoState &state) {
         state.getMojoValueFor(input));
   }
 
-  MojoValue finalValue = state.file->var(unpackedValue);
-
-  // Opaque types: bitcast from LegacyOpaquePointer to the parameterized type,
-  // then dereference at the use site:
-  //   var_XX = value.unsafe_bitcast[Type]()
-  //   ... later: var_XX[]
-  if (auto opaqueType = dyn_cast<MO::OpaqueType>(getType())) {
-    MojoValue baseTy = state.mlirOpaqueTypeToMojoType(opaqueType);
-    auto params = EmitMojoState::getOpaqueTypeParameters(opaqueType);
-    MojoValue opaqueTypeStr = params.empty() ? baseTy : baseTy[params];
-    OpaquePointerRef opaquePtr(finalValue);
-    MojoValue ptrVar = state.file->var(opaquePtr.bitcast(opaqueTypeStr)());
-    finalValue = state.file->var(OpaquePointerRef(ptrVar).takePointee());
-  }
-
-  state.setMojoValueFor(getResult(), finalValue);
+  state.setMojoValueFor(getResult(), state.file->var(unpackedValue));
   return success();
 }
 
@@ -3106,11 +3065,10 @@ LogicalResult RebindOp::emitMojo(EmitMojoState &state) {
   // codegen handle a MOGG-ABI stub argument expects.
   Type resultType = getOutput().getType();
 
-  // Context / dim / opaque casts are code-generation no-ops:
-  // `mogg.async.unpack` already produced the Mojo type the stub expects (a
-  // `DeviceContext`, an `Int`, or the kernel's own struct), so forward it
-  // unchanged.
-  if (isa<MOGG::ContextType, MOGG::DimType, MO::OpaqueType>(resultType)) {
+  // Context / dim casts are code-generation no-ops: `mogg.async.unpack`
+  // already produced the Mojo type the stub expects (a `DeviceContext` or an
+  // `Int`), so forward it unchanged.
+  if (isa<MOGG::ContextType, MOGG::DimType>(resultType)) {
     state.setMojoValueFor(getResult(), state.getMojoValueFor(getInput()));
     return success();
   }
@@ -3157,8 +3115,7 @@ LogicalResult AsyncPackOp::emitMojo(EmitMojoState &state) {
     // rather than a var.
     //
     // Opaque Mojo values may be move-only, so the pack must consume them.
-    bool isMoveOnly =
-        isa<MO::OpaqueType, MGP::OpaqueType, MGP::DeviceGraphType>(inputType);
+    bool isMoveOnly = isa<MGP::OpaqueType, MGP::DeviceGraphType>(inputType);
     if (!isa<mlir::IndexType, mlir::IntegerType, KGEN::SIMDType>(inputType) &&
         (isMoveOnly || getInput().hasOneUse()))
       input = input.transfer();
@@ -3597,8 +3554,8 @@ LogicalResult CallShapeOp::emitMojo(EmitMojoState &state) {
     return emitError() << "Failed to infer all the kernel parameters: "
                        << maybeParams.takeError();
 
-  // A shape function returns a `Coord` or a legacy `IndexList`;
-  // `shape_func_result` gives either the `!mogg.shape_func_result` form.
+  // `shape_func_result` erases the static dims of the shape function's
+  // `Coord` to give the `!mogg.shape_func_result` form.
   MojoValue shapeFn(getCallee());
   MojoValue shape =
       shapeFn[maybeParams->structParameters][maybeParams->functionParameters](
@@ -3783,29 +3740,11 @@ LogicalResult YieldOp::emitMojo(EmitMojoState &state) {
     return success();
 
   for (auto [operand, result] :
-       llvm::zip_equal(getOperands(), parent->getResults())) {
-    MojoValue value = state.getMojoValueFor(operand);
-    // An opaque struct need not be `ImplicitlyCopyable` (`SIMDPair` is only
-    // `RegisterPassable`), so transfer it into the result variable rather than
-    // copying -- as `emitMojoMOGGABI` does when returning one.
-    if (isa<MO::OpaqueType>(operand.getType()))
-      value = value.transfer();
-    state.file->assign(state.getMojoValueFor(result), value);
-  }
+       llvm::zip_equal(getOperands(), parent->getResults()))
+    state.file->assign(state.getMojoValueFor(result),
+                       state.getMojoValueFor(operand));
 
   return success();
-}
-
-/// Renders a value crossing a stub boundary, where an opaque is the kernel's
-/// own struct rather than the `Pointer[NoneType]` `mlirTypeToMojoType` erases
-/// it to. Same mapping `emitMojoMOGGABI` builds inline.
-static MojoValue boundaryTypeToMojo(EmitMojoState &state, Type type) {
-  auto opaqueType = dyn_cast<MO::OpaqueType>(type);
-  if (!opaqueType)
-    return state.mlirTypeToMojoType(type);
-  MojoValue baseTy = state.mlirOpaqueTypeToMojoType(opaqueType);
-  auto params = EmitMojoState::getOpaqueTypeParameters(opaqueType);
-  return params.empty() ? baseTy : baseTy[params];
 }
 
 LogicalResult WithTraceOp::emitMojo(EmitMojoState &state) {
@@ -3857,8 +3796,8 @@ LogicalResult WithTraceOp::emitMojo(EmitMojoState &state) {
   // assign it and the op consuming this trace's results still sees it in scope.
   // Same shape `TryOp::emitMojo` uses for a non-MGP ABI.
   for (OpResult result : getResults())
-    state.setMojoValueFor(result, state.file->varDecl(boundaryTypeToMojo(
-                                      state, result.getType())));
+    state.setMojoValueFor(result, state.file->varDecl(state.mlirTypeToMojoType(
+                                      result.getType())));
 
   bool errOccurred = false;
   state.file->with_(traceExpr, [&]() {
@@ -3975,7 +3914,7 @@ LogicalResult TryOp::emitMojo(EmitMojoState &state) {
         isMGPAbi
             ? state.file->var(kStructAnyAsyncValueRef(),
                               /*cache=*/false)
-            : state.file->varDecl(boundaryTypeToMojo(state, result.getType()));
+            : state.file->varDecl(state.mlirTypeToMojoType(result.getType()));
     state.setMojoValueFor(result, resultVar);
   }
 

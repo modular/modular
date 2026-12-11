@@ -15,7 +15,6 @@ from max.gpu.host import DeviceContext
 from layout import Idx, TileTensor, row_major
 from layout._fillers import random
 from linalg.grouped_matmul_nvfp4 import grouped_matmul_nvfp4
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_almost_equal
 
 from std.utils import IndexList
@@ -109,14 +108,19 @@ def test_grouped_matmul_nvfp4[
     var b_scales_size = num_experts * N * (K // 16)
     var c_size = total_num_tokens * N
 
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
-    var b_host_ptr = unsafe_alloc[UInt8](b_size)
-    var b_scales_host_ptr = unsafe_alloc[Scalar[.float8_e4m3fn]](b_scales_size)
-    var expert_scales_host_ptr = unsafe_alloc[Float32](num_experts)
-    var c_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var c_ref_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var a_offsets_host_ptr = unsafe_alloc[UInt32](num_active_experts + 1)
-    var expert_ids_host_ptr = unsafe_alloc[Int32](num_active_experts)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
+    var b_host_ptr = List(length=b_size, fill=UInt8(0))
+    var b_scales_host_ptr = List(
+        length=b_scales_size, fill=Scalar[.float8_e4m3fn](0)
+    )
+    var expert_scales_host_ptr = List[Float32](
+        length=num_experts,
+        fill_with=lambda e: (Float32(1.0) + Float32(e) * Float32(0.25)),
+    )
+    var c_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var c_ref_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var a_offsets_host_ptr = List(length=num_active_experts + 1, fill=UInt32(0))
+    var expert_ids_host_ptr = List(length=num_active_experts, fill=Int32(0))
 
     var a_host = TileTensor(a_host_ptr, row_major(total_num_tokens, Idx[K]))
     var b_host = TileTensor(b_host_ptr, row_major[num_experts, N, K // 2]())
@@ -152,7 +156,6 @@ def test_grouped_matmul_nvfp4[
                 b_scales_host[e, n, g] = Scalar[.float8_e4m3fn](
                     _block_scale_value(e + n + g)
                 )
-        expert_scales_host_ptr[e] = Float32(1.0) + Float32(e) * Float32(0.25)
 
     # Reference: group of a row decides the expert, which owns the weights.
     for e in range(num_active_experts):
@@ -232,6 +235,12 @@ def test_grouped_matmul_nvfp4[
 
     ctx.enqueue_copy(c_host_ptr, c_dev_buffer)
     ctx.synchronize()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
+    _ = b_scales_host_ptr^
+    _ = expert_scales_host_ptr^
+    _ = a_offsets_host_ptr^
+    _ = expert_ids_host_ptr^
 
     var rtol = 1e-2
     for m in range(total_num_tokens):

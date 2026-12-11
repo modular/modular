@@ -468,7 +468,11 @@ trait Arrives(BarrierRoute):
 
 trait SealsToBarrier(BarrierRoute):
     """A seal built with a barrier arrives on it once everything this
-    thread issued on the engine before the seal has completed."""
+    thread issued on the engine before the seal has completed.
+
+    Each seal is one arrival, so a barrier's arrival count includes one for
+    each seal in a phase, alongside any other arrivals it expects.
+    """
 
     comptime Seal[origin: MutOrigin]: CommitAtom
     """The seal, built with a reference to the barrier `Wait` reads.
@@ -582,11 +586,11 @@ trait DataAtom(Atom, TrivialRegisterPassable):
     """The unit that runs the instruction. Its routes say how the results
     can complete."""
 
-    # The trait cannot require `ParameterList[type=Int, ...]` of an atom: a
+    # The trait cannot require `ParameterList[T=Int, ...]` of an atom: a
     # wildcard list never unifies with a concrete one. Atoms set the list's
     # values, and `shape` is built from them.
     comptime shape_values: _MLIR.KGENParamListType[Int]
-    """The values of `shape`, set as `ParameterList.of[...]().values`."""
+    """The values of `shape`, set as `ParameterList.Of[...]().values`."""
 
     comptime shape: ParameterList[Self.shape_values] = ParameterList[
         Self.shape_values

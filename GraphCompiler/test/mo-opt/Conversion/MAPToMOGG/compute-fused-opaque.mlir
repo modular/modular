@@ -1,5 +1,5 @@
-// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers --map-to-mogg | FileCheck %s
-// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers --map-to-mogg="enable-compute-lambdas=false" | FileCheck %s --check-prefix=NOCOMPUTE
+// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-to-mogg | FileCheck %s
+// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-fuse-kernels --map-to-mogg="enable-compute-lambdas=false" | FileCheck %s --check-prefix=NOCOMPUTE
 
 // The GPU matmul declares its output as a `_LegacyComputeOutput` slot, so an
 // epilogue fused into it can be a COMPUTE lambda: the body yields the value the

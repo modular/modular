@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """Kernel arguments for a typed `Queue.execute`.
 
-Defines the device memory handles a launch takes, the packed arguments a
-plugin's launcher reads, and the plugin hook that packs them.
+Defines the device memory handles a launch takes, the packed arguments the
+MAX plugin's `enqueue` reads, and the `ArgPacker` traits that pack them.
 """
 
 from std.builtin.device_passable import (
@@ -23,14 +23,16 @@ from std.builtin.device_passable import (
 )
 from std.builtin.rebind import downcast
 from std.math import align_up
-from std.memory import unsafe_memcpy
+from std.memory import MutOpaquePointer, OpaquePointer, unsafe_memcpy
 from std.reflection import reflect
-from std.sys import size_of
+from std.sys import align_of, size_of
 from std.sys.info import CompilationTarget, _TargetType, _current_target
 
 from max.gpu.host._launch_args import (
     DenseArgs,
     DeviceFunctionWrapper,
+    SlotLayout,
+    _encoded_arg_slot,
     check_encodable_argument,
 )
 
@@ -92,7 +94,9 @@ def view_device_address[
         If the plugin can't report the allocation's address.
     """
     return (
-        context._raw[].get_memory_property["address", UInt64](view.memory)
+        context._core[]
+        ._raw[]
+        .get_memory_property["address", UInt64](view.memory)
         + view.offset
     )
 
@@ -146,47 +150,6 @@ struct KernelArgSlotKind(Equatable, TrivialRegisterPassable):
     comptime DEVICE_ADDRESS = Self(_value=1)
     """The slot points at the 64-bit device address of memory the kernel
     reads through."""
-
-
-trait HalKernelArgs(Deinitable, Movable):
-    """The packed arguments of one launch, as the plugin's runtime reads them.
-
-    Holds the bytes its slots point at, so it must outlive the enqueue that
-    reads them. The core packs the arguments with the plugin's `ArgPacker`
-    and hands them to the plugin's launcher, or to the queue's raw `execute`.
-    """
-
-    comptime max_slots: Int
-    """The capacity of the slot arrays `slots` and `slot_kinds` return."""
-
-    def num_slots(self) -> Int:
-        """Returns the number of slots the launch reads."""
-        ...
-
-    def slots[
-        origin: ImmOrigin
-    ](ref[origin] self, out result: DenseArgs[origin, Self.max_slots]):
-        """Returns the address and size of each slot.
-
-        Parameters:
-            origin: The origin of `self`, which the slot addresses point into.
-
-        Returns:
-            The first `num_slots()` addresses and sizes, in the order the
-            kernel reads them.
-        """
-        ...
-
-    def slot_kinds(self) -> Array[KernelArgSlotKind, Self.max_slots]:
-        """Returns how the launch reads each slot.
-
-        Returns:
-            The kind of each of the first `num_slots()` slots; by default
-            every slot is a `VALUE`.
-        """
-        return Array[KernelArgSlotKind, Self.max_slots](
-            fill=KernelArgSlotKind.VALUE
-        )
 
 
 trait HalArgPacker:
@@ -246,16 +209,67 @@ trait HalArgPacker:
         ...
 
 
+trait HalKernelArgs(Deinitable, Movable):
+    """The packed arguments of one launch, as the plugin's runtime reads them.
+
+    Holds the bytes its slots point at, so it must outlive the enqueue that
+    reads them. The core packs the arguments with the MAX plugin's `ArgPacker`
+    and hands them to its `enqueue`, or to the queue's raw `execute`.
+    """
+
+    comptime max_slots: Int
+    """The capacity of the slot arrays `slots` and `slot_kinds` return."""
+
+    def num_slots(self) -> Int:
+        """Returns the number of slots the launch reads."""
+        ...
+
+    def slots[
+        origin: ImmOrigin
+    ](ref[origin] self, out result: DenseArgs[origin, Self.max_slots]):
+        """Returns the address and size of each slot.
+
+        Parameters:
+            origin: The origin of `self`, which the slot addresses point into.
+
+        Returns:
+            The first `num_slots()` addresses and sizes, in the order the
+            kernel reads them.
+        """
+        ...
+
+    def slot_kinds(self) -> Array[KernelArgSlotKind, Self.max_slots]:
+        """Returns how the launch reads each slot.
+
+        Returns:
+            The kind of each of the first `num_slots()` slots; by default
+            every slot is a `VALUE`.
+        """
+        return Array[KernelArgSlotKind, Self.max_slots](
+            fill=KernelArgSlotKind.VALUE
+        )
+
+
+@align(alignment)
+struct _AlignedBytes[size: Int, alignment: Int](Movable):
+    """Zeroed bytes whose first byte is `alignment`-aligned."""
+
+    var bytes: Array[Byte, Self.size]
+
+    def __init__(out self):
+        self.bytes = Array[Byte, Self.size](fill=0)
+
+
 struct DenseKernelArgs[
     target: CompilationTarget,
     declared_arg_types: TypeList[Trait=AnyType, ...],
     Ts: TypeList[Trait=AnyType, ...],
     HostArgs: TypeList[Trait=RegisterPassable, ...],
 ](HalKernelArgs):
-    """Arguments packed back to back, each encoded as the kernel declares it.
+    """Arguments packed in order, each encoded as the kernel declares it.
 
-    Every argument takes one slot holding its device encoding, the layout
-    `DeviceContext.enqueue_function` launches with, and a device memory
+    Every argument takes one slot holding its device encoding, in the slot
+    layout `DeviceContext.enqueue_function` launches with, and a device memory
     handle takes one slot holding its device address. Each host-layout
     argument then takes one slot holding a copy of its bytes. Zero-sized
     arguments take no slot.
@@ -272,23 +286,44 @@ struct DenseKernelArgs[
     comptime _encoder_target = Self._Encoder.target()
 
     @staticmethod
-    def _encoded_size[T: AnyType]() -> Int:
+    def _encoded_slot[T: AnyType]() -> SlotLayout:
         comptime if conforms_to(T, DeviceMemoryHandle):
-            return size_of[UInt64]()
+            return SlotLayout(size_of[UInt64](), align_of[UInt64]())
         elif conforms_to(T, DevicePassable):
-            return size_of[
-                downcast[T, DevicePassable].device_type,
-                target=Self._encoder_target,
+            return _encoded_arg_slot[
+                downcast[T, DevicePassable], Self._encoder_target
             ]()
         else:
-            return 0
+            return SlotLayout(0, 1)
+
+    @staticmethod
+    def _encoded_size[T: AnyType]() -> Int:
+        return Self._encoded_slot[T]().size
+
+    @staticmethod
+    def _encoded_end[count: Int]() -> Int:
+        """Returns the end offset of the slots of the first `count`
+        arguments."""
+        var end = 0
+        comptime for i in range(count):
+            comptime slot = Self._encoded_slot[Self.Ts[i]]()
+            comptime if slot.size != 0:
+                end = align_up(end, slot.align) + slot.size
+        return end
 
     @staticmethod
     def _offset[index: Int]() -> Int:
-        var offset = 0
-        comptime for i in range(index):
-            offset += align_up(Self._encoded_size[Self.Ts[i]](), 8)
-        return offset
+        return align_up(
+            Self._encoded_end[index](),
+            Self._encoded_slot[Self.Ts[index]]().align,
+        )
+
+    @staticmethod
+    def _buffer_align() -> Int:
+        var align = 8
+        comptime for i in range(Self.Ts.length):
+            align = max(align, Self._encoded_slot[Self.Ts[i]]().align)
+        return align
 
     @staticmethod
     def _slot_count[index: Int]() -> Int:
@@ -300,7 +335,7 @@ struct DenseKernelArgs[
 
     @staticmethod
     def _host_offset[index: Int]() -> Int:
-        var offset = Self._offset[Self.Ts.length]()
+        var offset = align_up(Self._encoded_end[Self.Ts.length](), 8)
         comptime for i in range(index):
             offset += align_up(size_of[Self.HostArgs[i]](), 8)
         return offset
@@ -315,10 +350,12 @@ struct DenseKernelArgs[
 
     comptime _num_slots = Self._host_slot_count[Self.HostArgs.length]()
     comptime max_slots = max(Self._num_slots, 1)
-    # Words rather than bytes, so every slot is 8-byte aligned.
-    comptime _num_words = max(Self._host_offset[Self.HostArgs.length]() // 8, 1)
+    comptime _Buffer = _AlignedBytes[
+        max(Self._host_offset[Self.HostArgs.length](), 1),
+        Self._buffer_align(),
+    ]
 
-    var _words: Array[UInt64, Self._num_words]
+    var _buffer: Self._Buffer
 
     def __init__[
         *ArgTs: AnyType
@@ -354,7 +391,7 @@ struct DenseKernelArgs[
             " arguments but the launch passes ",
             Self.Ts.length + Self.HostArgs.length,
         )
-        self._words = Array[UInt64, Self._num_words](fill=0)
+        self._buffer = Self._Buffer()
         var encoder = Self._Encoder()
 
         comptime for i in range(ArgTs.length):
@@ -362,8 +399,7 @@ struct DenseKernelArgs[
             comptime assert T == Self.Ts[i]
             comptime declared = Self.declared_arg_types[i]
             var dst = (
-                self._words.unsafe_ptr()
-                .unsafe_bitcast[UInt8]()
+                self._buffer.bytes.unsafe_ptr()
                 .unsafe_offset(Self._offset[i]())
                 .unsafe_bitcast[NoneType]()
             )
@@ -399,9 +435,9 @@ struct DenseKernelArgs[
             comptime size = size_of[Self.HostArgs[i]]()
             comptime if size != 0:
                 unsafe_memcpy(
-                    dest=self._words.unsafe_ptr()
-                    .unsafe_bitcast[UInt8]()
-                    .unsafe_offset(Self._host_offset[i]()),
+                    dest=self._buffer.bytes.unsafe_ptr().unsafe_offset(
+                        Self._host_offset[i]()
+                    ),
                     src=Pointer(to=host_args[i]).unsafe_bitcast[UInt8](),
                     count=size,
                 )
@@ -413,11 +449,7 @@ struct DenseKernelArgs[
         origin: ImmOrigin
     ](ref[origin] self, out result: DenseArgs[origin, Self.max_slots]):
         result = DenseArgs[origin, Self.max_slots]()
-        var base = (
-            self._words.unsafe_ptr()
-            .unsafe_bitcast[UInt8]()
-            .unsafe_origin_cast[origin]()
-        )
+        var base = self._buffer.bytes.unsafe_ptr().unsafe_origin_cast[origin]()
         comptime for i in range(Self.Ts.length):
             comptime size = Self._encoded_size[Self.Ts[i]]()
             comptime if size != 0:
@@ -466,3 +498,35 @@ struct DenseArgPacker(HalArgPacker):
         return DenseKernelArgs[target, declared_arg_types, Ts, HostArgs](
             context, *args, host_args=host_args
         )
+
+
+# ===-------------------------------------------------------------------===#
+# Untyped kernel args span
+# ===-------------------------------------------------------------------===#
+
+
+@fieldwise_init
+struct UntypedKernelArgsSpan[
+    args_origin: ImmOrigin,
+    addrs_origin: ImmOrigin,
+    sizes_origin: ImmOrigin,
+](TrivialRegisterPassable):
+    """A view of the packed argument slots of a launch, as the plugin's
+    `execute` entry point takes them.
+
+    Slot `i` of `addrs` points at the bytes of the `i`-th argument, and slot
+    `i` of `sizes` is that argument's size in bytes. The span doesn't own
+    either array.
+
+    Parameters:
+        args_origin: The origin the argument address pointers borrow from.
+        addrs_origin: The origin of the array of argument addresses.
+        sizes_origin: The origin of the array of argument sizes.
+    """
+
+    var addrs: Pointer[OpaquePointer[Self.args_origin], Self.addrs_origin]
+    """The address of each argument's bytes."""
+    var sizes: ImmPointer[UInt64, Self.sizes_origin]
+    """The size in bytes of each argument."""
+    var num_args: UInt32
+    """The number of arguments, the length of `addrs` and `sizes`."""

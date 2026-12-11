@@ -326,50 +326,6 @@ def MO_Chain : MO_Type<"Chain", "chain"> {
 }
 
 //===----------------------------------------------------------------------===//
-// MO_Opaque
-//===----------------------------------------------------------------------===//
-
-def MO_Opaque : MO_Type<"Opaque", "opaque",
-  [DeclareTypeInterfaceMethods<MO_KernelOperandTypeInterface,
-                               ["getKernelOperandOpaqueName"]>]> {
-  let summary = "Opaque MO type.";
-  let description = [{
-    A custom user-defined type.
-      Example:
-      ```mlir
-        !mo.opaque<"my_list">
-        !mo.opaque<"my_list", {foo = 42}>
-      ```
-  }];
-
-  let parameters = (ins
-    "StringAttr": $symbol,
-    DefaultValuedParameter<"::mlir::DictionaryAttr",
-                           "::mlir::DictionaryAttr::get($_ctxt)">:$parameters
-  );
-
-  let builders = [
-    TypeBuilder<(ins "StringAttr": $symbol, "DictionaryAttr": $parameters)>,
-    TypeBuilderWithInferredContext<(ins "StringAttr": $symbol)>,
-    TypeBuilderWithInferredContext<(ins "StringAttr": $symbol,
-                                        "DictionaryAttr": $parameters)>,
-  ];
-
-  let assemblyFormat = "`<` $symbol (`,` $parameters^)? `>`";
-  let skipDefaultBuilders = true;
-
-  let extraClassDeclaration = [{
-    /// For converting to MGP::OpaqueType; std::nullopt if empty.
-    std::optional<DictionaryAttr> getOptionalParameters() const {
-      DictionaryAttr params = getParameters();
-      if (params && !params.empty())
-        return params;
-      return std::nullopt;
-    }
-  }];
-}
-
-//===----------------------------------------------------------------------===//
 // ODS constraints to inject verifier logic via type annotation.
 //===----------------------------------------------------------------------===//
 

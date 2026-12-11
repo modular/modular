@@ -44,8 +44,7 @@ def test_a_pairing_takes_images_exactly_when_its_target_encodes_them() -> None:
     and refuses them at admission otherwise; its draft has no say.
 
     These targets encode for a pairing, so theirs serve images, though no
-    draft declares image input. Mistral Large 4 + DSpark refuses them
-    (``test_spec_decode_layout``).
+    draft declares image input.
     """
     vision_pairings: list[tuple[str, Literal["mtp", "dspark"]]] = [
         ("Qwen3_5ForConditionalGeneration", "mtp"),

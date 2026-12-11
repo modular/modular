@@ -46,7 +46,6 @@ its timer excludes the host's launch work; the slowest rank's time is
 reported.
 """
 
-from std.memory.alloc import unsafe_alloc
 from std.os import getenv
 from std.random import randint, randn, seed
 from std.time import global_perf_counter_ns
@@ -193,9 +192,9 @@ struct DispatchCase[n_ranks: Int, max_tokens: Int, mxfp8: Bool]:
     var src_info: List[DeviceBuffer[.int32]]
     var handlers: List[Self.Fmt]
     # One uint64 address per rank, the form the kernel API takes.
-    var p_send: MutPointer[UInt64, MutUntrackedOrigin]
-    var p_recv: MutPointer[UInt64, MutUntrackedOrigin]
-    var p_recv_count: MutPointer[UInt64, MutUntrackedOrigin]
+    var p_send: List[UInt64]
+    var p_recv: List[UInt64]
+    var p_recv_count: List[UInt64]
 
     def __init__(out self, ctxs: List[DeviceContext[]]) raises:
         self.ctxs = ctxs.copy()
@@ -212,15 +211,9 @@ struct DispatchCase[n_ranks: Int, max_tokens: Int, mxfp8: Bool]:
         self.expert_ids = []
         self.src_info = []
         self.handlers = []
-        self.p_send = unsafe_alloc[UInt64](Self.n_ranks).unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
-        self.p_recv = unsafe_alloc[UInt64](Self.n_ranks).unsafe_origin_cast[
-            MutUntrackedOrigin
-        ]()
-        self.p_recv_count = unsafe_alloc[UInt64](
-            Self.n_ranks
-        ).unsafe_origin_cast[MutUntrackedOrigin]()
+        self.p_send = List(length=Self.n_ranks, fill=UInt64(0))
+        self.p_recv = List(length=Self.n_ranks, fill=UInt64(0))
+        self.p_recv_count = List(length=Self.n_ranks, fill=UInt64(0))
         for r in range(Self.n_ranks):
             var ctx = self.ctxs[r]
             # fmt: off
@@ -254,11 +247,6 @@ struct DispatchCase[n_ranks: Int, max_tokens: Int, mxfp8: Bool]:
                 )
             )
         self.sync()
-
-    def __deinit__(deinit self):
-        self.p_send.unsafe_free()
-        self.p_recv.unsafe_free()
-        self.p_recv_count.unsafe_free()
 
     def sync(self) raises:
         for r in range(Self.n_ranks):
@@ -413,8 +401,8 @@ struct HostInputs(Movable):
             var x = List[BFloat16](length=max(n, 1) * HIDDEN, fill=0)
             var t = List[Int32](length=max(n, 1) * TOP_K, fill=0)
             if n > 0:
-                randn(x.unsafe_ptr(), n * HIDDEN)
-                randint(t.unsafe_ptr(), n * TOP_K, 0, n_experts - 1)
+                randn(x)
+                randint(t, 0, n_experts - 1)
                 legalize_topk_ids(t.unsafe_ptr(), n, n_experts)
             for i in range(n * TOP_K):
                 var e = Int(t[i])

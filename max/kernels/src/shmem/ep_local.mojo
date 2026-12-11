@@ -993,7 +993,7 @@ def ep_local_dispatch[
         src_info,
         EPLocalSyncCounters[n_local](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         ),
         chunk_counts,
@@ -1487,7 +1487,7 @@ def ep_local_combine[
     comptime sm_count = gpu_ctx.default_device_info.sm_count
     var ep_counters = EPLocalSyncCounters[n_local](
         MutPointer[Int32, MutUntrackedOrigin](
-            unsafe_from_address=Int(atomic_counters.ptr)
+            unsafe_from_address=Int(atomic_counters.unsafe_ptr())
         )
     )
     var slot_rows = MutPointer[Int32, MutUntrackedOrigin](

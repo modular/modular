@@ -21,12 +21,10 @@ never take effect.
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from enum import Enum
 from pathlib import Path
 from types import UnionType
 from typing import (
-    Annotated,
     Any,
     Literal,
     Union,
@@ -36,20 +34,16 @@ from typing import (
 
 import click
 import click.testing
-import cyclopts
 import pytest
 import yaml
-from cyclopts import Parameter
 from max._entrypoints.cli.config import pipeline_config_options
 from max.config import ConfigModel
-from max.experimental.cascade.deployment.context_config import ContextConfig
 from max.pipelines.lib import PipelineArgs, PipelineConfig, ProfilingConfig
 from max.pipelines.lib.config.model_config import MAXModelConfig
 from max.pipelines.lib.model_manifest import ModelManifest
 from max.pipelines.lib.pipeline_args import (
     _FLAT_KWARG_SUBTREES,
     _SHARED_CONFIG_FIELDS,
-    _flatten_set_fields,
 )
 from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
 from max.pipelines.sampling import ToolCallPolicy
@@ -78,7 +72,10 @@ def test_every_cli_flag_routes_to_a_known_destination() -> None:
 
     destinations = set(PipelineArgs.model_fields)
     for _path, config_class in _FLAT_KWARG_SUBTREES:
-        destinations |= set(config_class.model_fields)
+        destinations |= {
+            field.alias or name
+            for name, field in config_class.model_fields.items()
+        }
     destinations |= {f"draft_{field}" for field in MAXModelConfig.model_fields}
 
     unroutable = flags - destinations - _CLI_ONLY_FLAGS
@@ -160,18 +157,16 @@ def test_tokenizer_impl_reaches_the_pipeline_config() -> None:
     assert PipelineConfig.from_args(PipelineArgs()).tokenizer_impl is None
 
 
-def test_cascade_skips_huggingface_manifest_probe() -> None:
-    # Cascade accepts Cascade-only model paths (e.g. ``echo:``) that the
-    # HuggingFace manifest probe rejects. With ``--cascade`` set, the probe
-    # must be skipped so ``from_flat_kwargs`` does not fail before the serve
-    # entrypoint can forward to Cascade.
-    with pytest.raises(ValueError):
-        PipelineArgs.from_flat_kwargs(model_path="echo:org/some-model")
-    args = PipelineArgs.from_flat_kwargs(
-        cascade=True, model_path="echo:org/some-model"
-    )
-    assert args.cascade is True
-    assert args.model_path == "echo:org/some-model"
+def test_cascade_field_does_not_control_the_probe() -> None:
+    # The probe skip is keyed on the model path, not on ``--cascade``: an
+    # echo fixture needs no network with or without the flag, and a real
+    # model is probed either way.
+    for cascade in (False, True):
+        args = PipelineArgs.from_flat_kwargs(
+            cascade=cascade, model_path="echo:org/some-model"
+        )
+        assert args.cascade is cascade
+        assert args.model_path == "echo:org/some-model"
 
 
 def test_empty_models_kwarg_is_not_a_manifest_override() -> None:
@@ -374,6 +369,22 @@ def test_tool_call_policy_reaches_worker_config() -> None:
     )
 
 
+def test_response_format_policy_reaches_worker_config() -> None:
+    config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(
+            response_format_policy=ToolCallPolicy.FORCE_STRICT_FALSE
+        )
+    )
+    assert (
+        config.sampling.response_format_policy
+        is ToolCallPolicy.FORCE_STRICT_FALSE
+    )
+    assert (
+        PipelineConfig.from_args(PipelineArgs()).sampling.response_format_policy
+        is None
+    )
+
+
 def test_pipeline_args_surface_is_frozen() -> None:
     """Top-level fields are fixed at construction; assignment raises."""
     args = PipelineArgs(max_length=128)
@@ -404,37 +415,6 @@ def test_private_attrs_stay_assignable() -> None:
     assert args._weights_repo_id == "org/weights-repo"
 
 
-def test_cyclopts_flat_binding_constructs_a_new_instance() -> None:
-    """The cascade CLI binds PipelineArgs with ``Parameter(name="*")`` and a
-    default instance; cyclopts must build a fresh instance from parsed flags
-    (the constructor path) rather than mutating the default in place.
-    """
-    app = cyclopts.App(name="probe", help_formatter="plain")
-    default_args = PipelineArgs()
-    received: list[PipelineArgs] = []
-
-    @app.default
-    def probe(
-        pipeline_args: Annotated[
-            PipelineArgs, Parameter(name="*")
-        ] = default_args,
-    ) -> None:
-        received.append(pipeline_args)
-
-    try:
-        app(["--model-path", "org/some-model", "--max-length", "1234"])
-    except SystemExit as e:  # cyclopts may exit(0) after a command
-        if e.code:
-            raise
-
-    (args,) = received
-    assert args is not default_args
-    assert args.model_path == "org/some-model"
-    assert args.max_length == 1234
-    assert default_args.model_path == ""
-    assert default_args.max_length is None
-
-
 @pytest.mark.parametrize(
     ("flag", "field"),
     [
@@ -463,295 +443,212 @@ def test_use_dummy_weights_flag_routes_to_header_only_weights(
     }
 
 
-def _cyclopts_probe(argv: list[str]) -> PipelineArgs:
-    """Parses ``argv`` the way the cascade serve CLI binds PipelineArgs."""
-    app = cyclopts.App(name="probe", help_formatter="plain")
-    received: list[PipelineArgs] = []
+def test_local_fixtures_skip_huggingface_manifest_probe() -> None:
+    """Cascade's in-process fixtures have no Hugging Face repo to probe.
 
-    @app.default
-    def probe(
-        pipeline_args: Annotated[
-            PipelineArgs, Parameter(name="*")
-        ] = PipelineArgs(),  # noqa: B008
-    ) -> None:
-        received.append(pipeline_args)
-
-    try:
-        app(argv)
-    except SystemExit as e:  # cyclopts may exit(0) after a command
-        if e.code:
-            raise
-    (args,) = received
-    return args
+    ``dummy_textgen``, ``dummy_imgen``, and ``echo:<repo>`` are selected by
+    their model path alone, so building their arguments must not reach the
+    network. Every other model path is still probed.
+    """
+    for model_path in (
+        "dummy_textgen",
+        "dummy_imgen",
+        "echo:org/some-model",
+    ):
+        args = PipelineArgs.from_flat_kwargs(model_path=model_path)
+        assert args.model_path == model_path
 
 
-@pytest.mark.parametrize(
-    ("argv", "check"),
-    [
-        pytest.param(
-            ["--max-batch-size", "4"],
-            lambda a: a.runtime.max_batch_size == 4,
-            id="runtime",
-        ),
-        pytest.param(
-            ["--kv-cache-page-size", "128"],
-            lambda a: a.kv_cache.kv_cache_page_size == 128,
-            id="kv-cache",
-        ),
-        pytest.param(
-            [
-                "--speculative-method",
-                "eagle",
-                "--num-speculative-tokens",
-                "4",
-            ],
-            lambda a: (
-                a.speculative is not None
-                and a.speculative.num_speculative_tokens == 4
-            ),
-            id="speculative",
-        ),
-        pytest.param(
-            ["--enable-lora"],
-            lambda a: a.lora is not None and a.lora.enable_lora,
-            id="lora",
-        ),
-        pytest.param(
-            ["--draft-model-path", "org/tiny-draft"],
-            lambda a: (
-                a.draft_model is not None
-                and a.draft_model.model_path == "org/tiny-draft"
-            ),
-            id="draft-model",
-        ),
-        pytest.param(
-            ["--draft-devices", "gpu:1"],
-            lambda a: (
-                a.draft_model is not None
-                and [d.id for d in a.draft_model.device_specs] == [1]
-            ),
-            id="draft-devices",
-        ),
-        pytest.param(
-            ["--draft-use-dummy-weights"],
-            lambda a: (
-                a.draft_model is not None and a.draft_model.header_only_weights
-            ),
-            id="draft-use-dummy-weights",
-        ),
-        pytest.param(
-            ["--model", "org/some-model"],
-            lambda a: a.model_path == "org/some-model",
-            id="model-alias",
-        ),
-        pytest.param(
-            ["--use-dummy-weights"],
-            lambda a: a.header_only_weights,
-            id="use-dummy-weights",
-        ),
-        pytest.param(
-            ["--devices", "gpu:0"],
-            lambda a: [d.id for d in a.device_specs] == [0],
-            id="devices-alias",
-        ),
-    ],
-)
-def test_cyclopts_flat_flags_parse(
-    argv: list[str], check: Callable[[PipelineArgs], bool]
+def test_real_models_still_probe_the_manifest(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Each flattened flag family parses into the right PipelineArgs field.
-
-    The cascade CLI flattens the nested sub-configs (``runtime``,
-    ``kv_cache``, ``speculative``, ``lora``, ``draft_model``) so their
-    flags match ``max serve``'s flat spellings.
+    """Removing the ``--cascade`` shortcut must not drop the probe for real
+    models: multi-component detection still has to run on both serve paths.
     """
-    assert check(_cyclopts_probe(argv))
+    calls: list[str] = []
+
+    class _Probed(Exception):
+        pass
+
+    # Stop at the probe: the repository does not exist, and the test only
+    # needs to see that the probe ran.
+    def probe(
+        model_path: str, revision: str | None = None, **kwargs: object
+    ) -> ModelManifest:
+        calls.append(model_path)
+        raise _Probed
+
+    monkeypatch.setattr(ModelManifest, "from_model_path", probe)
+    with pytest.raises(_Probed):
+        PipelineArgs.from_flat_kwargs(model_path="org/real-model")
+    assert calls == ["org/real-model"]
 
 
-def test_cyclopts_probe_needs_no_network() -> None:
-    """The cascade entrypoint rebuilds with cascade=True, so a plain argv
-    with a model path must not probe HuggingFace: the dummy and echo
-    pipelines the entrypoint documents have no repo to probe.
-    """
-
-    args = _cyclopts_probe(["--model-path", "dummy_textgen"])
-    rebuilt = PipelineArgs.from_flat_kwargs(
-        **{**_flatten_set_fields(args), "cascade": True}
+def test_speculative_recipe_rejects_internal_width_key(tmp_path: Path) -> None:
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text(
+        "speculative:\n  speculative_method: mtp\n  verify_widths: '3,5'\n"
     )
-    assert rebuilt.model_path == "dummy_textgen"
+    with pytest.raises(ValidationError, match="verify_widths"):
+        PipelineArgs.from_flat_kwargs(config_file=str(recipe), cascade=True)
 
 
-def test_flatten_set_fields_round_trips_parsed_flags() -> None:
-    """_flatten_set_fields emits exactly the supplied flags as flat kwargs,
-    so from_flat_kwargs rebuilds the instance with max serve semantics.
-    """
+@pytest.mark.parametrize("width", ["3,5", "nonsense"])
+def test_explicit_click_width_is_validated_without_speculation(
+    width: str,
+) -> None:
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs) -> None:
+        kwargs["cascade"] = True
+        args = PipelineArgs.from_flat_kwargs(**kwargs)
+        assert args.speculative is None
 
-    args = _cyclopts_probe(
-        [
-            "--model-path",
-            "org/some-model",
-            "--max-batch-size",
-            "4",
-            # Skips HuggingFace manifest probing, as the real cascade
-            # entrypoint does: the probe needs network access.
-            "--cascade",
-        ]
+    result = click.testing.CliRunner().invoke(
+        cli, ["--num-speculative-tokens", width]
     )
-    flat = _flatten_set_fields(args)
-    assert flat == {
-        "model_path": "org/some-model",
-        "max_batch_size": 4,
-        "cascade": True,
-    }
-
-    rebuilt = PipelineArgs.from_flat_kwargs(**flat)
-    assert rebuilt.model_path == "org/some-model"
-    assert rebuilt.runtime.max_batch_size == 4
+    if width == "nonsense":
+        assert result.exit_code == 2, result.output
+        assert "--num-speculative-tokens" in result.output
+        assert "as a verify width" in result.output
+    else:
+        assert result.exit_code == 0, result.output
 
 
-def test_click_and_cyclopts_paths_agree() -> None:
-    """The same argv must produce equal PipelineArgs through the click
-    ``max serve`` path and the cascade cyclopts path.
-
-    The click path parses flags into flat kwargs and builds via
-    ``from_flat_kwargs``. The cascade path parses with cyclopts, then
-    rebuilds via ``_flatten_set_fields`` + ``from_flat_kwargs``. Flag-name
-    parity without behavioral parity would silently change semantics.
-    """
-
-    argv = [
-        "--model-path",
-        "org/some-model",
-        "--max-batch-size",
-        "4",
-        "--kv-cache-page-size",
-        "128",
-        "--max-length",
-        "4096",
-    ]
-
+def _click_flat_kwargs(argv: list[str]) -> dict[str, Any]:
+    """Parses ``argv`` the way ``max serve`` binds its config flags."""
     seen: dict[str, Any] = {}
 
     @click.command()
     @pipeline_config_options
-    def cli(**kwargs) -> None:
+    def cli(**kwargs: Any) -> None:
         seen.update(kwargs)
 
     result = click.testing.CliRunner().invoke(cli, argv)
     assert result.exit_code == 0, result.output
-    # ``--cascade`` is a dedicated click option on ``max serve``, not a
-    # config field, so the click side sets it directly. It skips the
-    # HuggingFace manifest probe, which needs network access.
-    seen["cascade"] = True
-    click_args = PipelineArgs.from_flat_kwargs(**seen)
+    return seen
 
-    cascade_args = PipelineArgs.from_flat_kwargs(
-        **_flatten_set_fields(_cyclopts_probe([*argv, "--cascade"]))
+
+@pytest.mark.parametrize("width", ["5", "3,5"])
+def test_click_speculative_width_flag(width: str) -> None:
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs(
+            [
+                "--model-path",
+                "echo:org/some-model",
+                "--speculative-method",
+                "mtp",
+                "--num-speculative-tokens",
+                width,
+            ]
+        )
+    )
+    assert args.speculative is not None
+    assert args.speculative.num_speculative_tokens == 5
+    assert args.speculative.adaptive_verify_widths == (
+        (3, 5) if width == "3,5" else None
     )
 
-    assert click_args == cascade_args
 
-
-def test_click_and_cyclopts_paths_agree_with_config_file(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    ("spec_flags", "k", "floor"),
+    [
+        ([], 5, 1),
+        (["--num-speculative-tokens", "3,7"], 7, 1),
+        (["--adaptive-speculative-min-batch-size", "2"], 5, 2),
+    ],
+)
+def test_click_speculative_flags_merge_with_the_recipe(
+    tmp_path: Path, spec_flags: list[str], k: int, floor: int
 ) -> None:
-    """A PipelineConfig-shaped recipe merges identically through both paths.
-
-    The cascade CLI must not route ``--config-file`` into the PipelineArgs
-    constructor: the ConfigFileModel validator loads the YAML there, and a
-    ``model:`` section fails pydantic as an extra field. The serve
-    entrypoint takes the flag itself and passes it to from_flat_kwargs,
-    which owns the merge. This test reproduces the entrypoint's wiring on
-    both sides.
-    """
-
     recipe = {
-        "model": {
-            "model_path": "org/config-model",
-            "max_length": 2048,
-        },
-        "runtime": {
-            "max_batch_size": 8,
+        "model": {"model_path": "org/config-model", "max_length": 2048},
+        "runtime": {"max_batch_size": 8},
+        "speculative": {
+            "speculative_method": "mtp",
+            "num_speculative_tokens": [5, 3, 3],
         },
     }
     config_path = tmp_path / "recipe.yaml"
     config_path.write_text(yaml.dump(recipe))
 
-    argv = [
-        f"--config-file={config_path}",
-        "--max-batch-size",
-        "4",  # CLI overrides the recipe's runtime value
-    ]
-
-    seen: dict[str, Any] = {}
-
-    @click.command()
-    @pipeline_config_options
-    def cli(**kwargs) -> None:
-        seen.update(kwargs)
-
-    result = click.testing.CliRunner().invoke(cli, argv)
-    assert result.exit_code == 0, result.output
-    seen["cascade"] = True
-    click_args = PipelineArgs.from_flat_kwargs(**seen)
-
-    # The cascade side: --config-file is a serve() parameter, not a
-    # PipelineArgs flag, so the probe sees only the model flags and the
-    # entrypoint passes config_file into the rebuild.
-    cascade_args = PipelineArgs.from_flat_kwargs(
-        **{
-            **_flatten_set_fields(
-                _cyclopts_probe(["--max-batch-size", "4", "--cascade"])
-            ),
-            "config_file": str(config_path),
-            "cascade": True,
-        }
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs(
+            [f"--config-file={config_path}", "--max-batch-size", "4"]
+            + spec_flags
+        )
     )
+    assert args.model_path == "org/config-model"
+    assert args.max_length == 2048
+    assert args.runtime.max_batch_size == 4
+    assert args.speculative is not None
+    assert args.speculative.num_speculative_tokens == k
+    assert args.speculative.adaptive_verify_widths == (3, k)
+    assert args.speculative.adaptive_speculative_min_batch_size == floor
 
-    assert click_args == cascade_args
-    assert cascade_args.model_path == "org/config-model"
-    assert cascade_args.max_length == 2048
-    assert cascade_args.runtime.max_batch_size == 4
+
+def test_click_validates_speculative_floor_after_recipe_merge(
+    tmp_path: Path,
+) -> None:
+    overrides = _click_flat_kwargs(
+        [
+            "--num-speculative-tokens",
+            "5",
+            "--adaptive-speculative-min-batch-size",
+            "2",
+        ]
+    )
+    assert PipelineArgs.from_flat_kwargs(**overrides).speculative is None
+
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text("speculative:\n  speculative_method: mtp\n")
+    with pytest.raises(ValidationError, match="requires a width list"):
+        PipelineArgs.from_flat_kwargs(
+            **{**overrides, "config_file": str(recipe)}
+        )
 
 
-def test_cascade_knob_aliases_parse() -> None:
-    """``max serve --cascade``'s prefixed worker-pool spellings parse.
-
-    The knobs are gated behind ``--cascade`` on the click side, which is
-    where the prefix comes from; the cascade entry point accepts both
-    spellings so a ``max serve --cascade`` command line can be copied to
-    ``//mach:cascade`` verbatim.
-    """
-    app = cyclopts.App(name="probe", help_formatter="plain")
-    received: list[ContextConfig] = []
-
-    @app.default
-    def probe(
-        context_config: Annotated[
-            ContextConfig, Parameter(name="*")
-        ] = ContextConfig(),  # noqa: B008
-    ) -> None:
-        received.append(context_config)
-
-    try:
-        app(
+def test_click_repeated_bucket_flags() -> None:
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs(
             [
-                "--cascade-transport",
-                "grpc",
-                "--cascade-local-cpu-workers",
-                "0",
-                "--cascade-remote-cpu-workers",
-                "host-a:9001",
-                "--cascade-remote-gpu-workers",
-                "host-b:9001",
+                "--enable-shape-bucketing",
+                "--prefill-seq-len-buckets",
+                "100",
+                "--prefill-seq-len-buckets",
+                "8192",
+                "--decode-batch-buckets",
+                "1",
+                "--decode-batch-buckets",
+                "4",
+                "--decode-batch-buckets",
+                "64",
             ]
         )
-    except SystemExit as e:
-        if e.code:
-            raise
+    )
+    runtime = PipelineConfig.from_args(args).runtime
+    assert runtime.enable_shape_bucketing is True
+    assert runtime.prefill_seq_len_buckets == [100, 8192]
+    assert runtime.decode_batch_buckets == [1, 4, 64]
 
-    (config,) = received
-    assert config.transport == "grpc"
-    assert config.local_cpu_workers == 0
-    assert config.remote_cpu_workers == ("host-a:9001",)
-    assert config.remote_gpu_workers == ("host-b:9001",)
+
+def test_click_unsupplied_list_flags_keep_config_file_values(
+    tmp_path: Path,
+) -> None:
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text(
+        yaml.safe_dump(
+            {
+                "runtime": {
+                    "enable_shape_bucketing": True,
+                    "prefill_seq_len_buckets": [8192],
+                    "decode_batch_buckets": [1, 4, 64, 128],
+                }
+            }
+        )
+    )
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs([f"--config-file={recipe}"])
+    )
+    assert args.runtime.prefill_seq_len_buckets == [8192]
+    assert args.runtime.decode_batch_buckets == [1, 4, 64, 128]

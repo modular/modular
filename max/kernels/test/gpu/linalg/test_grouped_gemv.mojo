@@ -16,7 +16,6 @@ from layout import Idx, TileTensor, row_major
 from layout._fillers import random
 from linalg.grouped_gemv import grouped_gemv_decode
 from linalg.grouped_matmul import grouped_matmul, naive_grouped_matmul
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_almost_equal
 
 from std.utils import IndexList
@@ -73,12 +72,12 @@ def test_grouped_gemv[
     var b_size = num_experts * N * K
     var c_size = total_num_tokens * N
 
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
-    var b_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
-    var c_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var c_ref_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var a_offsets_host_ptr = unsafe_alloc[UInt32](num_active_experts + 1)
-    var expert_ids_host_ptr = unsafe_alloc[Int32](num_active_experts)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
+    var b_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
+    var c_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var c_ref_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var a_offsets_host_ptr = List(length=num_active_experts + 1, fill=UInt32(0))
+    var expert_ids_host_ptr = List(length=num_active_experts, fill=Int32(0))
 
     var a_host = TileTensor(
         a_host_ptr,
@@ -171,6 +170,10 @@ def test_grouped_gemv[
     ctx.enqueue_copy(c_ref_host_ptr, c_ref_dev_buffer)
     ctx.enqueue_copy(c_host_ptr, c_dev_buffer)
     ctx.synchronize()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
+    _ = a_offsets_host_ptr^
+    _ = expert_ids_host_ptr^
 
     var rtol = 1e-2
     for m in range(total_num_tokens):

@@ -101,9 +101,7 @@ def test_dim_3d() raises:
 
 def test_value_returns_working_tile_tensor() raises:
     """Value() unwraps the pointer and allows element access."""
-    var data = Array[Int32, 6](
-        fill_with=lambda (i: Int) -> Int32: Int32(i * 10)
-    )
+    var data = Array[Int32, 6](fill_with=lambda i: Int32(i * 10))
 
     var tile = TileTensor(data, row_major[2, 3]())
     var nullable = NullableTileTensor(tile)

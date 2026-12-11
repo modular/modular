@@ -79,7 +79,9 @@ Direct API (for special cases):
 
 from std.sys import size_of
 
-from .pipeline_backend import PipelineBackend, NvidiaMbarBackend
+from max.gpu.sync import umma_arrive_leader_cta
+
+from .pipeline_backend import MbarPtr, PipelineBackend, NvidiaMbarBackend
 
 # SM100 (B200) warp-specialized pipeline backoff hint, in nanoseconds.
 #
@@ -245,6 +247,27 @@ struct ProducerConsumerPipeline[
             The shared memory barrier that the consumer signals.
         """
         return self.backend.empty_handle(stage)
+
+    @inline(.always)
+    def arrive_consumer[cta_group: Int](self, stage: UInt32):
+        """Arrives on the consumer barrier of `stage` for an MMA issued by a
+        group of `cta_group` CTAs.
+
+        With one CTA this is a plain arrive. With a CTA pair, only the leader
+        CTA's MMA warp waits on the barrier, so both CTAs arrive on the
+        leader's copy with `umma_arrive_leader_cta`, which needs the default
+        `NvidiaMbarBackend`.
+
+        Parameters:
+            cta_group: The number of CTAs that issue the MMA, 1 or 2.
+
+        Args:
+            stage: The pipeline stage.
+        """
+        comptime if cta_group == 1:
+            self.backend.arrive_empty(stage)
+        else:
+            umma_arrive_leader_cta(rebind[MbarPtr](self.consumer_mbar(stage)))
 
     @inline(.always)
     def producer_stage(self) -> UInt32:
@@ -414,12 +437,9 @@ struct ProducerConsumerPipeline[
                     stage.arrive()  # Lane-guarded arrive
             # __exit__ only advances, does NOT arrive
 
-        For specialized signaling (e.g., umma_arrive_leader_cta):
+        For an MMA issued by a CTA pair:
             with pipeline.consume_explicit() as stage:
-                if cta_group == 1:
-                    stage.arrive()
-                else:
-                    umma_arrive_leader_cta(stage.mbar())
+                stage.arrive[cta_group]()
 
         Parameters:
             origin: Origin of the mutable borrow of `self` (inferred).
@@ -687,21 +707,25 @@ struct ConsumerStage[
     def mbar(self) -> Self.Backend.Handle:
         """Get the barrier for manual signaling.
 
-        Use this for specialized signaling patterns like umma_arrive_leader_cta.
+        Use this for signaling that `arrive()` does not cover.
         For standard usage, just call release().
         """
         return self.pipeline[].backend.empty_handle(self._index)
 
     @inline(.always)
-    def arrive(self):
+    def arrive[cta_group: Int = 1](self):
         """Manually arrive on the consumer barrier.
 
         Use for lane-guarded patterns:
             if lane_id() < CLUSTER_SIZE:
                 stage.arrive()
             stage^.release_without_signal()
+
+        Parameters:
+            cta_group: The number of CTAs that issue the MMA this stage
+                feeds. See `ProducerConsumerPipeline.arrive_consumer`.
         """
-        self.pipeline[].backend.arrive_empty(self._index)
+        self.pipeline[].arrive_consumer[cta_group](self._index)
 
     @inline(.always)
     def release(deinit self):

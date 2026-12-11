@@ -31,7 +31,7 @@ from layout.tileops import tiled_load
 @fieldwise_init
 struct GroupedLoad(LoadAtom):
     comptime AsyncEngine = CpAsyncEngine
-    comptime shape_values = ParameterList.of[4]().values
+    comptime shape_values = ParameterList.Of[4]().values
     comptime dtype = DType.float32
     comptime Engine = DefaultEngine[element_width=1]
     comptime mem_map = vector_map(4, size_of[DType.float32]())

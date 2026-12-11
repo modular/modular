@@ -447,6 +447,70 @@ def mojo98(n: Int):
         a.x = i
 
 
+@fieldwise_init
+struct TrivialPair(TrivialRegisterPassable):
+    var a: Int
+    var b: Int
+
+
+def use(p: TrivialPair):
+    pass
+
+
+# MOCO-5494: an arm that stores to one field of a trivial value still reads
+# the others, so the lifetime of the value does not end at the arm's entry.
+# CHECK-LABEL: lit.fn @"trivial_field_store_in_if
+def trivial_field_store_in_if(cond: Bool):
+    # CHECK: lifetime.start %p
+    var p = TrivialPair(1, 2)
+    # CHECK: hlcf.if
+    # CHECK-NOT: lifetime.end %p
+    # CHECK: lit.ref.store {{.*}}->a>
+    # CHECK-NEXT: hlcf.yield
+    # CHECK-NEXT: } else {
+    # CHECK-NEXT: hlcf.yield
+    # CHECK-NEXT: }
+    if cond:
+        p.a = p.b
+    # CHECK-NEXT: lit.ref.load %p
+    # CHECK-NEXT: lifetime.end %p
+    use(p)
+
+
+# The lifetime still ends at the entry of an arm that does not use the value.
+# CHECK-LABEL: lit.fn @"trivial_field_store_in_one_arm
+def trivial_field_store_in_one_arm(cond: Bool):
+    # CHECK: lifetime.start %p
+    var p = TrivialPair(1, 2)
+    # CHECK: hlcf.if
+    # CHECK-NOT: lifetime.end %p
+    # CHECK: lit.ref.store {{.*}}->a>
+    # CHECK-NEXT: lit.ref.load %p
+    # CHECK-NEXT: lifetime.end %p
+    # CHECK: } else {
+    # CHECK-NEXT: lifetime.end %p
+    # CHECK-NEXT: hlcf.yield
+    if cond:
+        p.a = 3
+        use(p)
+
+
+# A store to one field between two uses does not end the lifetime of the value
+# at the first use.
+# CHECK-LABEL: lit.fn @"trivial_field_store_between_uses
+def trivial_field_store_between_uses():
+    # CHECK: lifetime.start %p
+    var p = TrivialPair(1, 2)
+    # CHECK: lit.ref.load %p
+    # CHECK-NOT: lifetime.end %p
+    use(p)
+    # CHECK: lit.ref.store {{.*}}->a>
+    # CHECK-NEXT: lit.ref.load %p
+    # CHECK-NEXT: lifetime.end %p
+    p.a = 3
+    use(p)
+
+
 struct MyStringReturningCtx(Movable):
     var s: String
 

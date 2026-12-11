@@ -55,12 +55,21 @@ leading to the final output.
 from max.gpu.host import DeviceContext
 from max.gpu import block_idx
 from max.gpu.sync import barrier
-from layout import TensorLayout, TileTensor, coord, row_major, stack_allocation
+from layout import (
+    ImmTileTensor,
+    MutTileTensor,
+    TensorLayout,
+    TileTensor,
+    coord,
+    row_major,
+    stack_allocation,
+)
 from layout.math import max, sum
 from layout.tensor_core import TensorCore
 
 from extensibility import Input, Output, Tensor, TileTensorable, register
 
+from std.sys import align_of, simd_width_of
 from std.utils import Index
 
 
@@ -128,19 +137,19 @@ def fused_attention[
     # Query tensor
     var Q = TileTensor(
         ptr=query.to_tile_tensor[dtype]().unsafe_ptr(), layout=query.layout()
-    ).as_unsafe_any_origin()
+    )
     # Key tensor
     var K = TileTensor(
         ptr=key.to_tile_tensor[dtype]().unsafe_ptr(), layout=key.layout()
-    ).as_unsafe_any_origin()
+    )
     # Value tensor
     var V = TileTensor(
         ptr=value.to_tile_tensor[dtype]().unsafe_ptr(), layout=value.layout()
-    ).as_unsafe_any_origin()
+    )
     # Attention output tensor
     var O = TileTensor(
         ptr=output.to_tile_tensor[dtype]().unsafe_ptr(), layout=output.layout()
-    ).as_unsafe_any_origin()
+    )
 
     comptime if ctx.target.is_cpu():
         print("Running on CPU")
@@ -252,6 +261,19 @@ def fused_attention_cpu[
             O.tile[BN, BD](tile_n, tile_d).copy_from(O_i)
 
 
+def _tile_alignment[dtype: DType]() -> Int:
+    """Returns the alignment that `copy_from` assumes for a stack tile.
+
+    On a GPU, `copy_from` between row-major tiles uses SIMD loads and
+    stores aligned to the full vector, but `stack_allocation` aligns a
+    tile only to its element type by default, so the kernel's stack tiles
+    request the vector alignment explicitly.
+    """
+    # TODO(GPUA-358): Remove once `stack_allocation`'s default alignment
+    # matches what `copy_from` assumes.
+    return align_of[SIMD[dtype, simd_width_of[dtype]()]]()
+
+
 @inline(.always)
 def matmul[
     dtype: DType,
@@ -264,13 +286,25 @@ def matmul[
     rhs: TileTensor[rhs_dtype, ...],
     out res: TileTensor[
         dtype,
-        type_of(row_major[lhs.static_shape[0], rhs.static_shape[0]]()),
+        type_of(
+            row_major[
+                lhs.static_shape[0],
+                rhs.static_shape[0] if transpose_b else rhs.static_shape[1],
+            ]()
+        ),
         MutUntrackedOrigin,
         address_space=lhs.address_space,
     ],
 ):
-    res = stack_allocation[dtype, address_space=lhs.address_space](
-        row_major[lhs.static_shape[0], rhs.static_shape[0]]()
+    res = stack_allocation[
+        dtype,
+        address_space=lhs.address_space,
+        alignment=_tile_alignment[dtype](),
+    ](
+        row_major[
+            lhs.static_shape[0],
+            rhs.static_shape[0] if transpose_b else rhs.static_shape[1],
+        ]()
     )
 
     comptime if is_cpu:
@@ -284,7 +318,7 @@ def matmul[
                     ) * rebind[res.ElementType](rhs[k, n].cast[res.dtype]())
     else:
         comptime M = lhs.static_shape[0]
-        comptime N = rhs.static_shape[0]
+        comptime N = res.static_shape[1]
         comptime K = lhs.static_shape[1]
 
         var out_sram = stack_allocation[res.dtype, address_space=.shared](
@@ -344,21 +378,26 @@ def fused_attention_kernel[
     BN: Int,
     BD: Int,
 ](
-    Q: TileTensor[q_dtype, q_layout, MutAnyOrigin],
-    K: TileTensor[k_dtype, k_layout, MutAnyOrigin],
-    V: TileTensor[v_dtype, v_layout, MutAnyOrigin],
-    O: TileTensor[o_dtype, o_layout, MutAnyOrigin],
+    Q: ImmTileTensor[q_dtype, q_layout, ImmUntrackedOrigin],
+    K: ImmTileTensor[k_dtype, k_layout, ImmUntrackedOrigin],
+    V: ImmTileTensor[v_dtype, v_layout, ImmUntrackedOrigin],
+    O: MutTileTensor[o_dtype, o_layout, MutUntrackedOrigin],
 ):
     comptime N = Q.static_shape[0]
     comptime D = Q.static_shape[1]
+    comptime tile_alignment = _tile_alignment[q_dtype]()
 
     var Q_tile = Q.tile[BN, D](block_idx.y, 0)
 
-    var m_1 = stack_allocation[q_dtype](row_major[BN]()).fill(
-        Scalar[q_dtype].min
-    )
-    var l_1 = stack_allocation[q_dtype](row_major[BN]()).fill(0)
-    var O_i = stack_allocation[q_dtype](row_major[BN, BD]()).fill(0)
+    var m_1 = stack_allocation[q_dtype, alignment=tile_alignment](
+        row_major[BN]()
+    ).fill(Scalar[q_dtype].min)
+    var l_1 = stack_allocation[q_dtype, alignment=tile_alignment](
+        row_major[BN]()
+    ).fill(0)
+    var O_i = stack_allocation[q_dtype, alignment=tile_alignment](
+        row_major[BN, BD]()
+    ).fill(0)
 
     comptime BN_1 = 8
 
@@ -366,21 +405,29 @@ def fused_attention_kernel[
         var K_tile = K.tile[BN_1, D](tile_n_idx, 0)
         var V_tile = V.tile[BN_1, BD](tile_n_idx, block_idx.x)
         var S = matmul[is_cpu=False, transpose_b=True](Q_tile, K_tile)
-        var m_2 = stack_allocation[q_dtype](row_major[BN]())
+        var m_2 = stack_allocation[q_dtype, alignment=tile_alignment](
+            row_major[BN]()
+        )
         max[axis=1](S, m_2)
         m_2.max(m_1)
 
         # l_2 = exp(m_1 - m_2) * l_1 + sum(axis=1, exp(S - m_2))
-        var l_2 = stack_allocation[q_dtype](row_major[BN]())
+        var l_2 = stack_allocation[q_dtype, alignment=tile_alignment](
+            row_major[BN]()
+        )
         l_2.copy_from(m_1)
         l_2 -= m_2
         l_2.exp()
         l_2 *= l_1
-        var E = stack_allocation[q_dtype](row_major[BN, BN_1]())
+        var E = stack_allocation[q_dtype, alignment=tile_alignment](
+            row_major[BN, BN_1]()
+        )
         E.copy_from(S)
         E -= m_2
         E.exp()
-        var l_2_sum = stack_allocation[q_dtype](row_major[BN]())
+        var l_2_sum = stack_allocation[q_dtype, alignment=tile_alignment](
+            row_major[BN]()
+        )
         sum[axis=1](E, l_2_sum)
         l_2 += l_2_sum
 
@@ -388,7 +435,9 @@ def fused_attention_kernel[
         E /= l_2
         O_i *= l_1
         O_i /= l_2
-        var m_1_delta = stack_allocation[q_dtype](row_major[BN]())
+        var m_1_delta = stack_allocation[q_dtype, alignment=tile_alignment](
+            row_major[BN]()
+        )
         m_1_delta.copy_from(m_1)
         m_1_delta -= m_2
         m_1_delta.exp()
@@ -423,9 +472,9 @@ def fused_attention_gpu[
         BD,
     ]
     ctx.enqueue_function[kernel_func](
-        Q,
-        K,
-        V,
+        Q.as_imm(),
+        K.as_imm(),
+        V.as_imm(),
         O,
         grid_dim=(Int(Q.dim[1]()) // BD, Int(Q.dim[0]()) // BN),
         block_dim=(32),

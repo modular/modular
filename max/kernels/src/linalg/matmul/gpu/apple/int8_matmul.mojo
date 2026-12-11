@@ -353,9 +353,9 @@ struct AppleM5Int8MatMul[
         var lo16 = flat.load[width=16, alignment=align]((Int(lo_off),))
         var hi16 = flat.load[width=16, alignment=align]((Int(hi_off),))
         return {
-            fill_with_unrolled = lambda [j: Int]() -> SIMD[
-                .int8, 8
-            ]: lo16.slice[4, offset=4 * j]().join(hi16.slice[4, offset=4 * j]())
+            fill_with_unrolled = lambda [j](): lo16.slice[
+                4, offset=4 * j
+            ]().join(hi16.slice[4, offset=4 * j]())
         }
 
     @staticmethod
@@ -429,9 +429,9 @@ struct AppleM5Int8MatMul[
             Coord(abs_row + 8, abs_k)
         )
         var out = Array[SIMD[.int8, 8], 4](
-            fill_with_unrolled=lambda [j: Int]() -> SIMD[.int8, 8]: lo16.slice[
-                4, offset=4 * j
-            ]().join(hi16.slice[4, offset=4 * j]())
+            fill_with_unrolled=lambda [j](): lo16.slice[4, offset=4 * j]().join(
+                hi16.slice[4, offset=4 * j]()
+            )
         )
         return out^
 
@@ -506,10 +506,10 @@ struct AppleM5Int8MatMul[
         var lo_mask = kmask if rb < valid_along_row else Int16(0)
         var hi_mask = kmask if (rb + 8) < valid_along_row else Int16(0)
         var lo = gmem_edge_masked_load[4](
-            sub.ptr.unsafe_offset(rb * row_stride + cb), lo_mask
+            sub.unsafe_ptr().unsafe_offset(rb * row_stride + cb), lo_mask
         )
         var hi = gmem_edge_masked_load[4](
-            sub.ptr.unsafe_offset((rb + 8) * row_stride + cb), hi_mask
+            sub.unsafe_ptr().unsafe_offset((rb + 8) * row_stride + cb), hi_mask
         )
         return lo.join(hi)
 
@@ -539,10 +539,8 @@ struct AppleM5Int8MatMul[
             var kb_valid = max(
                 0, min(Int(Self.MMA_K), k_valid - ki * Self.MMA_K)
             )
-            var b_frags = Array[_, Self.NUM_MMA_N](
-                fill_with_unrolled=lambda [ni: Int]() -> SIMD[
-                    .int8, 8
-                ]: Self._masked_frag(
+            var b_frags = Array[SIMD[.int8, 8], Self.NUM_MMA_N](
+                fill_with_unrolled=lambda [ni](): Self._masked_frag(
                     b_strip.tile[16, 16](ni, ki),
                     b_rs,
                     rb,

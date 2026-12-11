@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Trait and utilities for copying data between `TileTensor`s."""
 
+from std.builtin._enum import EnumLike
 from std.collections import Optional, OptionalReg
 from max.gpu import block_dim, lane_id, thread_idx
 from max.gpu.memory import CacheEviction, Fill
@@ -76,12 +77,12 @@ struct ThreadScope(EnumLike, TrivialRegisterPassable, Writable):
     """Represents operations at the warp level, where only threads within the
     same warp participate."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "BLOCK".value,
         "WARP".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

@@ -18,7 +18,7 @@ from std.compile import compile_info
 from max.gpu import thread_idx
 from std.memory import unsafe_stack_allocation
 from std.sys.info import _cdna_4_or_newer, CompilationTarget
-from std.sys.compile import SanitizeAddress
+from std.sys.compile import sanitize_address
 
 from max.gpu import barrier
 from max.gpu.host import get_gpu_target
@@ -102,7 +102,7 @@ def test_data_layout_asm() raises:
 
 
 def test_cross_compile() raises:
-    comptime if SanitizeAddress:
+    comptime if sanitize_address:
         # TODO: MOCO-2593, this test deadlocks in mojo build in ASAN
         return
 

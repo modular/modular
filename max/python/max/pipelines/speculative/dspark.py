@@ -17,21 +17,28 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from typing import Protocol, runtime_checkable
 
+from max import functional as F
 from max.dtype import DType
 from max.graph import BufferValue, TensorValue, Weight, ops
-from max.nn.kv_cache import PagedCacheValues
+from max.nn import Module as ModuleV3
+from max.nn.kv_cache import KVCacheInputsPerDevice, PagedCacheValues
 from max.nn.legacy.embedding import Embedding, VocabParallelEmbedding
 from max.nn.legacy.linear import ColumnParallelLinear, Linear
+from max.tensor import Tensor
 
+from ._tensor_compat import as_graph_values, as_tensors
 from .block_driver import (
     Accepted,
     BlockBatch,
     DraftSampler,
     block_kv_with_dispatch,
 )
+from .driver import TensorAdapter
 
 __all__ = [
     "DSparkDraft",
+    "DSparkModuleV3Draft",
+    "DSparkModuleV3Proposer",
     "DSparkProposer",
     "DSparkTargetHeadDraft",
     "DSparkTargetHeadProposer",
@@ -247,6 +254,154 @@ class DSparkProposer:
             accepted.next_tokens,
             sampler=lambda logits, step: sampler.sample_next(
                 logits, step, token_ids=target_ids
+            ),
+        )
+
+
+@runtime_checkable
+class DSparkModuleV3Draft(Protocol):
+    """What :class:`DSparkModuleV3Proposer` calls on its ModuleV3 draft.
+
+    :class:`DSparkDraft`'s calls, on one device's ``Tensor`` values. The
+    draft maps its sampled columns into the target's vocabulary itself, so
+    its sampler takes each column's target id.
+    """
+
+    @property
+    def embed_tokens(self) -> ModuleV3[[Tensor], Tensor]:
+        """The draft's own embedding."""
+        ...
+
+    @property
+    def lm_head(self) -> ModuleV3[[Tensor], Tensor]:
+        """The draft's own head over its pruned vocabulary."""
+        ...
+
+    def project_target_hidden(self, target_hidden: Tensor, /) -> Tensor:
+        """Projects the captured target layers to the draft's width."""
+        ...
+
+    def materialize_kv(
+        self,
+        *,
+        ctx_hidden: Tensor,
+        input_row_offsets: Tensor,
+        kv_collection: PagedCacheValues,
+    ) -> None:
+        """Writes the context's K/V into the draft's cache."""
+        ...
+
+    def forward_block(
+        self,
+        *,
+        input_embeds: Tensor,
+        kv_collection: PagedCacheValues,
+        input_row_offsets: Tensor,
+    ) -> Tensor:
+        """Runs the draft over one embedded block."""
+        ...
+
+    def sample_draft_tokens(
+        self,
+        base_logits: Tensor,
+        anchor_tokens: Tensor,
+        sampler: Callable[[Tensor, int, Tensor], Tensor],
+    ) -> Tensor:
+        """Samples the Markov-corrected draft tokens, slot by slot."""
+        ...
+
+
+def _sample_next(
+    logits: TensorValue,
+    token_ids: TensorValue,
+    *,
+    sampler: DraftSampler,
+    position: int,
+) -> TensorValue:
+    return sampler.sample_next(logits, position, token_ids=token_ids)
+
+
+class DSparkModuleV3Proposer(TensorAdapter):
+    """Drafts a block through a ModuleV3 DSpark draft's own embedding and head.
+
+    :class:`DSparkProposer`'s block and head, for a draft on one device. The
+    anchor slot carries the committed token, so its position proposes
+    nothing.
+    """
+
+    samples_from_anchor = False
+    supports_zero_draft_rows = False
+
+    def __init__(
+        self,
+        draft: DSparkModuleV3Draft,
+        *,
+        block_size: int,
+        mask_token_id: int,
+        hidden_size: int,
+    ) -> None:
+        self.draft = draft
+        self.block_size = block_size
+        self.mask_token_id = mask_token_id
+        self.hidden_size = hidden_size
+
+    def materialize(
+        self,
+        batch: BlockBatch[Tensor, Tensor, Tensor],
+        target_hidden: list[Tensor],
+        ctx_kv: list[KVCacheInputsPerDevice[Tensor, Tensor]],
+    ) -> None:
+        """Writes the target's context K/V into the draft's cache."""
+        (hidden,) = target_hidden
+        (kv,) = as_graph_values(ctx_kv)
+        self.draft.materialize_kv(
+            ctx_hidden=self.draft.project_target_hidden(hidden),
+            input_row_offsets=batch.merged_offsets,
+            kv_collection=kv,
+        )
+
+    def embed_block(
+        self, batch: BlockBatch[Tensor, Tensor, Tensor], block_ids: Tensor
+    ) -> list[Tensor]:
+        """Embeds the block through the draft's own embedding."""
+        return [self.draft.embed_tokens(block_ids)]
+
+    def forward_block(
+        self,
+        batch: BlockBatch[Tensor, Tensor, Tensor],
+        embeds: list[Tensor],
+        offsets: list[Tensor],
+        block_kv: list[KVCacheInputsPerDevice[Tensor, Tensor]],
+    ) -> Tensor:
+        """Runs the draft over the embedded block."""
+        (kv,) = block_kv_with_dispatch(
+            as_graph_values(block_kv), self.block_size
+        )
+        (block_embeds,), (block_offsets,) = embeds, offsets
+        return self.draft.forward_block(
+            input_embeds=block_embeds,
+            kv_collection=kv,
+            input_row_offsets=block_offsets,
+        )
+
+    def head(
+        self,
+        batch: BlockBatch[Tensor, Tensor, Tensor],
+        block_hs: Tensor,
+        accepted: Accepted,
+        sampler: DraftSampler,
+    ) -> Tensor:
+        """Scores the drafted slots and samples the Markov chain."""
+        block_hs = block_hs.reshape(
+            ["batch_size", self.block_size, self.hidden_size]
+        )
+        base_logits = self.draft.lm_head(block_hs[:, 1:, :])
+        sample = F.functional(_sample_next)
+        return self.draft.sample_draft_tokens(
+            base_logits,
+            as_tensors(accepted.next_tokens),
+            lambda logits, position, token_ids: sample(
+                logits, token_ids, sampler=sampler, position=position
             ),
         )
 

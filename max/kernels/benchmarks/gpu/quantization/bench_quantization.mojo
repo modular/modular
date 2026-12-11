@@ -28,7 +28,6 @@ from std.benchmark import (
     ThroughputMeasure,
     BenchMetric,
 )
-from std.memory.alloc import unsafe_alloc
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from layout import Idx, TileTensor, row_major
@@ -181,11 +180,11 @@ def bench_grouped_quantization[
     # tile. That makes the occupied tile count track the expert count rather
     # than the row count. The `spread=False` layout parks every row on one
     # expert and is the easy case, kept only as a contrast.
-    var host_row_offsets = unsafe_alloc[UInt32](num_experts + 1)
-    var host_scales_offsets = unsafe_alloc[UInt32](num_experts)
-    var host_expert_ids = unsafe_alloc[Int32](num_experts)
-    var host_sf = unsafe_alloc[Float32](num_experts)
-    var tile_starts = unsafe_alloc[Int](num_experts + 1)
+    var host_row_offsets = List(length=num_experts + 1, fill=UInt32(0))
+    var host_scales_offsets = List(length=num_experts, fill=UInt32(0))
+    var host_expert_ids = List(length=num_experts, fill=Int32(0))
+    var host_sf = List(length=num_experts, fill=Float32(0))
+    var tile_starts = List(length=num_experts + 1, fill=0)
 
     host_row_offsets[0] = 0
     tile_starts[0] = 0
@@ -221,7 +220,7 @@ def bench_grouped_quantization[
     # The group max feeds a data-dependent branch, so the input has to be
     # defined: an all-zero buffer skips the reciprocal path that real
     # activations always take.
-    var host_input = unsafe_alloc[Scalar[in_dtype]](rows * cols)
+    var host_input = List(length=rows * cols, fill=Scalar[in_dtype](0))
     var host_input_tensor = TileTensor(host_input, row_major(rows, Idx[cols]))
     random(host_input_tensor, min=-1.0, max=1.0)
     ctx.enqueue_copy(dev_in, host_input)
@@ -301,6 +300,12 @@ def bench_grouped_quantization[
         ),
     )
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = host_row_offsets^
+    _ = host_scales_offsets^
+    _ = host_expert_ids^
+    _ = host_sf^
+    _ = host_input^
 
 
 @__name("bench_silu_mul_kernel")

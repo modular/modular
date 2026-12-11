@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests that a Mojo function declared with the abi("C") effect is compiled
+# Tests that a Mojo function declared with the abi(.c) effect is compiled
 # with C ABI at its definition site.
 #
 # Two struct types exercise different ABI classification classes:
@@ -26,7 +26,7 @@
 #      site; processCABIFunctionDefinition applies it at the definition entry
 #      and exit.  Both sides must agree for the result to be correct.
 #
-#   2. Call through abi("C") pointer: taking &mojo_add_one yields the address
+#   2. Call through abi(.c) pointer: taking &mojo_add_one yields the address
 #      of the C-ABI function (modified in place, not a Mojo-ABI impl), so the
 #      existing call_indirect coercion path also works correctly.
 #
@@ -55,12 +55,12 @@ struct FloatPair(TrivialRegisterPassable):
     var y: Float32
 
 
-def mojo_add_one(p: FloatPair) abi("C") -> FloatPair:
+def mojo_add_one(p: FloatPair) abi(.c) -> FloatPair:
     return FloatPair(p.x + 1.0, p.y + 1.0)
 
 
 def test_direct():
-    # Direct Mojo-to-Mojo call through a abi("C") function definition.
+    # Direct Mojo-to-Mojo call through a abi(.c) function definition.
     # ConvertKGENCall inserts C ABI coercion at the call site;
     # processCABIFunctionDefinition inserts it at the function entry/exit.
     var r = mojo_add_one(FloatPair(1.0, 2.0))
@@ -71,10 +71,10 @@ def test_direct():
 
 
 def test_through_pointer():
-    # Taking the address of a abi("C") function gives the C-ABI function's
+    # Taking the address of a abi(.c) function gives the C-ABI function's
     # address (in-place rewrite, no rename).  The existing call_indirect
     # coercion path then applies C ABI coercion at the call site.
-    var fp: def(FloatPair) thin abi("C") -> FloatPair = mojo_add_one
+    var fp: def(FloatPair) thin abi(.c) -> FloatPair = mojo_add_one
     var r = fp(FloatPair(3.0, 4.0))
     print(r.x, r.y)
 
@@ -83,7 +83,7 @@ def test_through_pointer():
 
 
 def test_c_calls_mojo():
-    # Pass the Mojo-defined abi("C") function to C as a callback.
+    # Pass the Mojo-defined abi(.c) function to C as a callback.
     # C invokes it using C ABI; the function must have been compiled with C ABI
     # at its definition site for the result to be correct.
     var r = external_call["c_apply_float_pair_fn", FloatPair](
@@ -109,12 +109,12 @@ struct BigStruct(TrivialRegisterPassable):
     var c: Int64
 
 
-def mojo_big_add_one(p: BigStruct) abi("C") -> BigStruct:
+def mojo_big_add_one(p: BigStruct) abi(.c) -> BigStruct:
     return BigStruct(p.a + 1, p.b + 1, p.c + 1)
 
 
 def test_direct_big():
-    # Direct Mojo-to-Mojo call through a abi("C") function definition whose
+    # Direct Mojo-to-Mojo call through a abi(.c) function definition whose
     # arg and return are Memory-class.  Both the call site and the definition
     # must coerce to byval/sret consistently.
     var r = mojo_big_add_one(BigStruct(1, 2, 3))
@@ -125,10 +125,10 @@ def test_direct_big():
 
 
 def test_through_pointer_big():
-    # Taking the address of a abi("C") function gives the C-ABI function's
+    # Taking the address of a abi(.c) function gives the C-ABI function's
     # address; calling through the pointer goes through the call_indirect
     # coercion path with byval/sret.
-    var fp: def(BigStruct) thin abi("C") -> BigStruct = mojo_big_add_one
+    var fp: def(BigStruct) thin abi(.c) -> BigStruct = mojo_big_add_one
     var r = fp(BigStruct(10, 20, 30))
     print(r.a, r.b, r.c)
 
@@ -137,7 +137,7 @@ def test_through_pointer_big():
 
 
 def test_c_calls_mojo_big():
-    # Regression test for MOCO-3939.  Pass the Mojo-defined abi("C") function
+    # Regression test for MOCO-3939.  Pass the Mojo-defined abi(.c) function
     # to C as a callback; C invokes it with a 24-byte struct that must travel
     # via llvm.byval pointer (caller writes, callee reloads).  Before the fix,
     # processCABIFunctionDefinition's non-external branch did not set byval on

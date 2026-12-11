@@ -50,7 +50,7 @@ def main() raises:
     # that raises would abandon the allocation without deallocating it.
     var red_values = List[UInt8](capacity=pixel_count)
     for i in range(pixel_count):
-        red_values.append(img[unsafe_offset=i * bpp])
+        red_values.append(img.unsafe_offset(i * bpp)[])
 
     dealloc(allocation^)
 

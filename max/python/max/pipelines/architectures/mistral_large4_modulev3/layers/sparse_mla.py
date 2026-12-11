@@ -57,8 +57,9 @@ from max.nn.norm import RMSNorm
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, NamedMapping
 
-from ...deepseekV3_2.layers.sparse_mla import sparse_selection_width
+from ..config import sparse_selection_width
 from ..model_config import ML4_DSPARK_VERIFY_ROWS, pins_verify_split
+from .fp8_block import checkpoint_linear
 from .indexer import MistralLarge4Indexer
 from .ssmax import SSMaxScaling
 
@@ -238,11 +239,8 @@ class MistralLarge4SparseMLA(
             row_invariant_decode, graph_mode
         )
         self.norm_eps = norm_eps
-        self.wq = QuantizedLinear(
-            in_dim=hidden_size,
-            out_dim=num_attention_heads * self.qk_head_dim,
-            bias=False,
-            quant_config=quant_config,
+        self.wq = checkpoint_linear(
+            hidden_size, num_attention_heads * self.qk_head_dim, quant_config
         )
         if owns_kv:
             self.wkv_a_with_mqa = Linear(
@@ -257,11 +255,8 @@ class MistralLarge4SparseMLA(
             out_dim=num_attention_heads * (qk_nope_head_dim + v_head_dim),
             bias=False,
         )
-        self.wo = QuantizedLinear(
-            in_dim=num_attention_heads * v_head_dim,
-            out_dim=hidden_size,
-            bias=False,
-            quant_config=quant_config,
+        self.wo = checkpoint_linear(
+            num_attention_heads * v_head_dim, hidden_size, quant_config
         )
         self.ssmax_scaling = SSMaxScaling(num_attention_heads)
         self.indexer = (

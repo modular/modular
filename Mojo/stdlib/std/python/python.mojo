@@ -31,7 +31,7 @@ from ._cpython import (
 )
 from .python_object import PythonObject
 
-comptime _PYTHON_GLOBAL = _Global[
+comptime _PythonGlobalSlot = _Global[
     StorageType=_PythonGlobal, name="Python", init_fn=_PythonGlobal.__init__
 ]
 
@@ -53,7 +53,9 @@ def _get_python_interface() raises -> Pointer[CPython, ImmStaticOrigin]:
     this global variable. Once it is initialized, it may not be mutated.
     """
 
-    var python = _PYTHON_GLOBAL.get_or_create_indexed_ptr(_Global._python_idx)
+    var python = _PythonGlobalSlot.get_or_create_indexed_ptr(
+        _Global._python_idx
+    )
     var cpython_instance = (
         Pointer(to=python[].cpython)
         .as_imm()
@@ -481,7 +483,9 @@ struct Python(Defaultable, ImplicitlyCopyable):
             Mojo string representing the given Python object.
         """
         ref cpy = self.cpython()
-        return cpy.PyUnicode_AsUTF8AndSize(obj._obj_ptr).or_else("")
+        return cpy.PyUnicode_AsUTF8AndSize(obj._obj_ptr).or_else(
+            StaticString("")
+        )
 
     @staticmethod
     def type(obj: PythonObject) -> PythonObject:

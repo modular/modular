@@ -882,7 +882,7 @@ class TextTokenizer(
     def take_chat_encoder_outcomes(self) -> dict[str, int]:
         """Returns the chats encoded since the last call, and forgets them.
 
-        ``custom`` counts the chats the ``--tokenizer-impl`` encoder served,
+        ``custom`` counts the chats the fast chat encoder served,
         and ``fallback`` the ones it failed on, which HuggingFace encoded.
         Chats are not counted when no encoder is in use.
         """
@@ -987,7 +987,6 @@ class TextTokenizer(
             grammar_state=grammar_state,
             sampling_params=request.sampling_params,
             model_name=request.model_name,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             cache_salt=request.cache_salt,
         )
@@ -1396,7 +1395,6 @@ class TextAndVisionTokenizer(
             grammar_state=grammar_state,
             sampling_params=request.sampling_params,
             model_name=request.model_name,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             images=[
                 ImageMetadata(

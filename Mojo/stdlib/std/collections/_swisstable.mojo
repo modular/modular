@@ -22,7 +22,7 @@ or an h2 fingerprint (0x00-0x7F) derived from the top 7 bits of the hash.
 """
 
 from std.bit import count_trailing_zeros, next_power_of_two
-from std.hash import Hasher, default_hasher
+from std.hash import Hasher, DefaultHasher, HasherBuilder
 from std.math import ceildiv
 from std.memory import (
     alloc,
@@ -34,21 +34,21 @@ from std.memory import (
     pack_bits,
 )
 from std.memory.alloc import Layout
-from std.traits import IsTriviallyDeinitable
+from std.traits import is_trivially_deinitable
 from std.sys.intrinsics import likely
 
 # ===-----------------------------------------------------------------------===#
 # SwissTable constants and helpers
 # ===-----------------------------------------------------------------------===#
 
-comptime CTRL_EMPTY: UInt8 = 0xFF
+comptime ctrl_empty: UInt8 = 0xFF
 """Control byte for an empty slot."""
-comptime CTRL_DELETED: UInt8 = 0x80
+comptime ctrl_deleted: UInt8 = 0x80
 """Control byte for a deleted (tombstone) slot."""
-comptime GROUP_WIDTH: Int = 16
+comptime group_width: Int = 16
 """Number of control bytes processed in one SIMD operation."""
-comptime INITIAL_CAPACITY: Int = 16
-"""Minimum table capacity. Must be >= GROUP_WIDTH."""
+comptime initial_capacity: Int = 16
+"""Minimum table capacity. Must be >= group_width."""
 
 
 @inline(.always)
@@ -77,7 +77,7 @@ def is_occupied(ctrl: UInt8) -> Bool:
     Returns:
         True if the slot is occupied.
     """
-    return ctrl < CTRL_DELETED
+    return ctrl < ctrl_deleted
 
 
 # ===-----------------------------------------------------------------------===#
@@ -93,7 +93,7 @@ struct Group(Copyable, Movable):
     SIMD comparison operations, enabling fast hash table lookups.
     """
 
-    var ctrl: SIMD[.uint8, GROUP_WIDTH]
+    var ctrl: SIMD[.uint8, group_width]
 
     @inline(.always)
     def __init__(out self, ptr: Pointer[UInt8, _]):
@@ -102,7 +102,7 @@ struct Group(Copyable, Movable):
         Args:
             ptr: Pointer to the start of 16 consecutive control bytes.
         """
-        self.ctrl = ptr.unsafe_load[width=GROUP_WIDTH]()
+        self.ctrl = ptr.unsafe_load[width=group_width]()
 
     # TODO: Remove `__is_run_in_comptime_interpreter` branches once `pack_bits` is supported
     # by the compile-time interpreter. Currently `pack_bits` uses `pop.bitcast`
@@ -121,7 +121,7 @@ struct Group(Copyable, Movable):
         """
         if __is_run_in_comptime_interpreter:
             return Self._scalar_match(self.ctrl, h2_val)
-        return pack_bits(self.ctrl.eq(SIMD[.uint8, GROUP_WIDTH](h2_val)))
+        return pack_bits(self.ctrl.eq(SIMD[.uint8, group_width](h2_val)))
 
     @inline(.always)
     def match_empty(self) -> UInt16:
@@ -131,8 +131,8 @@ struct Group(Copyable, Movable):
             A bitmask where bit i is set if ctrl[i] == EMPTY (0xFF).
         """
         if __is_run_in_comptime_interpreter:
-            return Self._scalar_match(self.ctrl, CTRL_EMPTY)
-        return pack_bits(self.ctrl.eq(SIMD[.uint8, GROUP_WIDTH](CTRL_EMPTY)))
+            return Self._scalar_match(self.ctrl, ctrl_empty)
+        return pack_bits(self.ctrl.eq(SIMD[.uint8, group_width](ctrl_empty)))
 
     @inline(.always)
     def match_empty_or_deleted(self) -> UInt16:
@@ -147,16 +147,16 @@ struct Group(Copyable, Movable):
         if __is_run_in_comptime_interpreter:
             var result = UInt16(0)
 
-            comptime for i in range(GROUP_WIDTH):
-                if self.ctrl[i] >= CTRL_DELETED:
+            comptime for i in range(group_width):
+                if self.ctrl[i] >= ctrl_deleted:
                     result |= UInt16(1) << UInt16(i)
             return result
-        return pack_bits(self.ctrl.ge(SIMD[.uint8, GROUP_WIDTH](CTRL_DELETED)))
+        return pack_bits(self.ctrl.ge(SIMD[.uint8, group_width](ctrl_deleted)))
 
     @inline(.always)
     def convert_special_to_empty_and_full_to_deleted(
         self,
-    ) -> SIMD[.uint8, GROUP_WIDTH]:
+    ) -> SIMD[.uint8, group_width]:
         """Convert ctrl bytes for in-place rehash preparation.
 
         EMPTY  (0xFF) -> EMPTY  (0xFF)  (unchanged)
@@ -167,23 +167,23 @@ struct Group(Copyable, Movable):
             Transformed control byte vector.
         """
         if __is_run_in_comptime_interpreter:
-            var result = SIMD[.uint8, GROUP_WIDTH](0)
+            var result = SIMD[.uint8, group_width](0)
 
-            comptime for i in range(GROUP_WIDTH):
-                if self.ctrl[i] < CTRL_DELETED:
-                    result[i] = CTRL_DELETED
+            comptime for i in range(group_width):
+                if self.ctrl[i] < ctrl_deleted:
+                    result[i] = ctrl_deleted
                 else:
-                    result[i] = CTRL_EMPTY
+                    result[i] = ctrl_empty
             return result
-        var is_full = self.ctrl.lt(SIMD[.uint8, GROUP_WIDTH](CTRL_DELETED))
+        var is_full = self.ctrl.lt(SIMD[.uint8, group_width](ctrl_deleted))
         return is_full.select(
-            SIMD[.uint8, GROUP_WIDTH](CTRL_DELETED),
-            SIMD[.uint8, GROUP_WIDTH](CTRL_EMPTY),
+            SIMD[.uint8, group_width](ctrl_deleted),
+            SIMD[.uint8, group_width](ctrl_empty),
         )
 
     @staticmethod
     @inline(.always)
-    def _scalar_match(ctrl: SIMD[.uint8, GROUP_WIDTH], target: UInt8) -> UInt16:
+    def _scalar_match(ctrl: SIMD[.uint8, group_width], target: UInt8) -> UInt16:
         """Scalar fallback for compile-time evaluation.
 
         Args:
@@ -195,7 +195,7 @@ struct Group(Copyable, Movable):
         """
         var result = UInt16(0)
 
-        comptime for i in range(GROUP_WIDTH):
+        comptime for i in range(group_width):
             if ctrl[i] == target:
                 result |= UInt16(1) << UInt16(i)
         return result
@@ -210,7 +210,6 @@ struct Group(Copyable, Movable):
 struct SwissTableEntry[
     K: KeyElement,
     V: Movable,
-    H: Hasher & Defaultable & Deinitable,
 ](
     Copyable where conforms_to(K, Copyable) and conforms_to(V, Copyable),
     Deinitable where (
@@ -228,7 +227,6 @@ struct SwissTableEntry[
             `Copyable` is required only for entry copy construction.
         V: The value type. Must be `Movable`. `Copyable` is required only for
             entry copy construction.
-        H: The type of the hasher used to hash the key.
     """
 
     var _hash: UInt64
@@ -238,14 +236,20 @@ struct SwissTableEntry[
     var value: Self.V
     """The value associated with the key."""
 
-    def __init__(out self, var key: Self.K, var value: Self.V):
+    def __init__[
+        S: HasherBuilder
+    ](out self, var key: Self.K, var value: Self.V, state: S):
         """Create an entry from a key and value, computing the hash.
 
         Args:
             key: The key of the entry.
             value: The value of the entry.
+            state: The hasher state used for hashing the key.
+
+        Parameters:
+            S: The hasher state used to hash the key.
         """
-        self._hash = hash[Self.H](key)
+        self._hash = state.hash(key)
         self.key = key^
         self.value = value^
 
@@ -313,7 +317,6 @@ struct SwissTableEntry[
 struct SwissTable[
     K: KeyElement,
     V: Movable,
-    H: Hasher & Defaultable & Deinitable = default_hasher,
 ](
     Copyable where conforms_to(K, Copyable) and conforms_to(V, Copyable),
     Deinitable where (
@@ -335,18 +338,15 @@ struct SwissTable[
             `Copyable` is required only for table copy construction.
         V: The value type. Must be `Movable`. `Copyable` is required only for
             table copy construction.
-        H: The hasher type.
     """
 
     var _ctrl: Pointer[UInt8, MutUntrackedOrigin]
-    """Control byte array. Size is _capacity + GROUP_WIDTH.
+    """Control byte array. Size is _capacity + group_width.
     Each byte is EMPTY (0xFF), DELETED (0x80), or h2 fingerprint (0x00-0x7F).
-    The last GROUP_WIDTH bytes mirror the first GROUP_WIDTH for SIMD wrapping.
+    The last group_width bytes mirror the first group_width for SIMD wrapping.
     """
 
-    var _slots: Pointer[
-        SwissTableEntry[Self.K, Self.V, Self.H], MutUntrackedOrigin
-    ]
+    var _slots: Pointer[SwissTableEntry[Self.K, Self.V], MutUntrackedOrigin]
     """Flat slot array. Size is _capacity. Only occupied slots are initialized.
     """
 
@@ -354,7 +354,7 @@ struct SwissTable[
     """The number of live elements currently stored."""
 
     var _capacity: Int
-    """The number of slots (always a power of 2, >= INITIAL_CAPACITY)."""
+    """The number of slots (always a power of 2, >= initial_capacity)."""
 
     var _growth_left: Int
     """Number of EMPTY slots remaining before a resize is needed.
@@ -389,16 +389,14 @@ struct SwissTable[
             return
 
         self._capacity = max(
-            next_power_of_two(ceildiv(capacity * 8, 7)), INITIAL_CAPACITY
+            next_power_of_two(ceildiv(capacity * 8, 7)), initial_capacity
         )
         self._ctrl = alloc(
-            Layout[UInt8](length=self._capacity + GROUP_WIDTH)
+            Layout[UInt8](length=self._capacity + group_width)
         ).unsafe_leak()
-        unsafe_memset(self._ctrl, CTRL_EMPTY, self._capacity + GROUP_WIDTH)
+        unsafe_memset(self._ctrl, ctrl_empty, self._capacity + group_width)
         self._slots = alloc(
-            Layout[SwissTableEntry[Self.K, Self.V, Self.H]](
-                length=self._capacity
-            )
+            Layout[SwissTableEntry[Self.K, Self.V]](length=self._capacity)
         ).unsafe_leak()
         self._len = 0
         self._growth_left = self._capacity * 7 // 8
@@ -420,21 +418,19 @@ struct SwissTable[
         self._growth_left = copy._growth_left
 
         self._ctrl = alloc(
-            Layout[UInt8](length=self._capacity + GROUP_WIDTH)
+            Layout[UInt8](length=self._capacity + group_width)
         ).unsafe_leak()
         unsafe_memcpy(
             dest=self._ctrl,
             src=copy._ctrl,
-            count=self._capacity + GROUP_WIDTH,
+            count=self._capacity + group_width,
         )
 
         self._slots = alloc(
-            Layout[SwissTableEntry[Self.K, Self.V, Self.H]](
-                length=self._capacity
-            )
+            Layout[SwissTableEntry[Self.K, Self.V]](length=self._capacity)
         ).unsafe_leak()
         for i in range(self._capacity):
-            if is_occupied(self._ctrl[unsafe_offset=i]):
+            if is_occupied(self._ctrl.unsafe_offset(i)[]):
                 (self._slots.unsafe_offset(i)).unsafe_write(
                     copy=(copy._slots.unsafe_offset(i))[]
                 )
@@ -475,7 +471,7 @@ struct SwissTable[
         if self._capacity > 0:
             dealloc(
                 ThinAllocation(unsafe_owned_ptr=self._ctrl).unsafe_with_layout(
-                    {length = self._capacity + GROUP_WIDTH}
+                    {length = self._capacity + group_width}
                 )
             )
             dealloc(
@@ -501,11 +497,11 @@ struct SwissTable[
             Both `K` and `V` must be `Deinitable`, since entries are
             destroyed in place.
         """
-        comptime if not IsTriviallyDeinitable[
-            SwissTableEntry[Self.K, Self.V, Self.H]
+        comptime if not is_trivially_deinitable[
+            SwissTableEntry[Self.K, Self.V]
         ]:
             for i in range(self._capacity):
-                if is_occupied(self._ctrl[unsafe_offset=i]):
+                if is_occupied(self._ctrl.unsafe_offset(i)[]):
                     (self._slots.unsafe_offset(i)).unsafe_deinit_pointee()
 
     @inline(.always)
@@ -517,7 +513,7 @@ struct SwissTable[
         The closure counterpart of `_delete_occupied_entries`.
         """
         for i in range(self._capacity):
-            if is_occupied(self._ctrl[unsafe_offset=i]):
+            if is_occupied(self._ctrl.unsafe_offset(i)[]):
                 (
                     self._slots.unsafe_offset(i)
                 ).unsafe_take_pointee().deinit_with(destroy_func)
@@ -535,9 +531,9 @@ struct SwissTable[
             value: The control byte value (h2, EMPTY, or DELETED).
         """
         assert 0 <= index < self._capacity, "ctrl index out of bounds"
-        self._ctrl[unsafe_offset=index] = value
-        if index < GROUP_WIDTH:
-            self._ctrl[unsafe_offset=self._capacity + index] = value
+        self._ctrl.unsafe_offset(index)[] = value
+        if index < group_width:
+            self._ctrl.unsafe_offset(self._capacity + index)[] = value
 
     @inline(.always)
     def find_slot(self, hash: UInt64, key: Self.K) -> Tuple[Bool, Int]:
@@ -560,7 +556,7 @@ struct SwissTable[
 
         return self.find_slot_matching(
             hash,
-            lambda (stored_key: Self.K) {imm key} -> Bool: (stored_key == key),
+            lambda stored_key {imm key}: (stored_key == key),
         )
 
     @inline(.always)
@@ -613,7 +609,7 @@ struct SwissTable[
                 var bit = count_trailing_zeros(Int(empty_mask))
                 return (False, (pos + bit) & (self._capacity - 1))
 
-            pos = (pos + GROUP_WIDTH) & (self._capacity - 1)
+            pos = (pos + group_width) & (self._capacity - 1)
 
     @inline(.always)
     def find_slot_or_deleted(
@@ -680,7 +676,7 @@ struct SwissTable[
                 var bit = count_trailing_zeros(Int(empty_mask))
                 return (False, (pos + bit) & (self._capacity - 1))
 
-            pos = (pos + GROUP_WIDTH) & (self._capacity - 1)
+            pos = (pos + group_width) & (self._capacity - 1)
 
     @inline(.always)
     def find_empty_slot(self, hash: UInt64) -> Int:
@@ -703,7 +699,7 @@ struct SwissTable[
             if mask != 0:
                 var bit = count_trailing_zeros(Int(mask))
                 return (pos + bit) & (self._capacity - 1)
-            pos = (pos + GROUP_WIDTH) & (self._capacity - 1)
+            pos = (pos + group_width) & (self._capacity - 1)
 
     def clear(
         mut self,
@@ -719,7 +715,7 @@ struct SwissTable[
 
         self._delete_occupied_entries()
 
-        unsafe_memset(self._ctrl, CTRL_EMPTY, self._capacity + GROUP_WIDTH)
+        unsafe_memset(self._ctrl, ctrl_empty, self._capacity + group_width)
         self._len = 0
         self._growth_left = self._capacity * 7 // 8
 
@@ -737,7 +733,7 @@ struct SwissTable[
 
         self._delete_occupied_entries_with(destroy_func)
 
-        unsafe_memset(self._ctrl, CTRL_EMPTY, self._capacity + GROUP_WIDTH)
+        unsafe_memset(self._ctrl, ctrl_empty, self._capacity + group_width)
         self._len = 0
         self._growth_left = self._capacity * 7 // 8
 
@@ -775,11 +771,11 @@ struct SwissTable[
         var old_capacity = self._capacity
 
         self._ctrl = alloc(
-            Layout[UInt8](length=new_capacity + GROUP_WIDTH)
+            Layout[UInt8](length=new_capacity + group_width)
         ).unsafe_leak()
-        unsafe_memset(self._ctrl, CTRL_EMPTY, new_capacity + GROUP_WIDTH)
+        unsafe_memset(self._ctrl, ctrl_empty, new_capacity + group_width)
         self._slots = alloc(
-            Layout[SwissTableEntry[Self.K, Self.V, Self.H]](length=new_capacity)
+            Layout[SwissTableEntry[Self.K, Self.V]](length=new_capacity)
         ).unsafe_leak()
         self._capacity = new_capacity
         self._growth_left = new_capacity * 7 // 8 - self._len
@@ -787,7 +783,7 @@ struct SwissTable[
         var relocations = List[Tuple[Int, Int]](capacity=self._len)
 
         for i in range(old_capacity):
-            if is_occupied(old_ctrl[unsafe_offset=i]):
+            if is_occupied(old_ctrl.unsafe_offset(i)[]):
                 var entry = (old_slots.unsafe_offset(i)).unsafe_take_pointee()
                 var h2_val = h2(entry._hash)
                 var new_slot = self.find_empty_slot(entry._hash)
@@ -798,7 +794,7 @@ struct SwissTable[
         if old_capacity > 0:
             dealloc(
                 ThinAllocation(unsafe_owned_ptr=old_ctrl).unsafe_with_layout(
-                    {length = old_capacity + GROUP_WIDTH}
+                    {length = old_capacity + group_width}
                 )
             )
             dealloc(
@@ -826,7 +822,7 @@ struct SwissTable[
         ), "in-place rehash called when table is too full"
 
         # Step 1: Rewrite ctrl bytes.
-        for pos in range(0, self._capacity, GROUP_WIDTH):
+        for pos in range(0, self._capacity, group_width):
             var group = Group(self._ctrl.unsafe_offset(pos))
             var converted = group.convert_special_to_empty_and_full_to_deleted()
             (self._ctrl.unsafe_offset(pos)).unsafe_store(converted)
@@ -835,33 +831,31 @@ struct SwissTable[
         unsafe_memcpy(
             dest=self._ctrl.unsafe_offset(self._capacity),
             src=self._ctrl,
-            count=GROUP_WIDTH,
+            count=group_width,
         )
 
         # Step 3: Relocate entries.
         var slot_map_alloc = alloc(Layout[Int32](length=self._capacity))
-        _ = slot_map_alloc.storage().unsafe_init_with(
-            lambda (i: Int) -> Int32: Int32(i)
-        )
+        _ = slot_map_alloc.storage().unsafe_init_with(lambda i: Int32(i))
         var slot_map = slot_map_alloc.unsafe_ptr()
 
         for i in range(self._capacity):
-            if self._ctrl[unsafe_offset=i] != CTRL_DELETED:
+            if self._ctrl.unsafe_offset(i)[] != ctrl_deleted:
                 continue
 
             var entry = (self._slots.unsafe_offset(i)).unsafe_take_pointee()
-            self.set_ctrl(i, CTRL_EMPTY)
+            self.set_ctrl(i, ctrl_empty)
 
             var source = i
             var target = self.find_empty_slot(entry._hash)
 
-            while self._ctrl[unsafe_offset=target] == CTRL_DELETED:
+            while self._ctrl.unsafe_offset(target)[] == ctrl_deleted:
                 self.set_ctrl(target, h2(entry._hash))
                 var displaced = (
                     self._slots.unsafe_offset(target)
                 ).unsafe_take_pointee()
                 (self._slots.unsafe_offset(target)).unsafe_write(entry^)
-                slot_map[unsafe_offset=source] = Int32(target)
+                slot_map.unsafe_offset(source)[] = Int32(target)
 
                 entry = displaced^
                 source = target
@@ -869,7 +863,7 @@ struct SwissTable[
 
             self.set_ctrl(target, h2(entry._hash))
             (self._slots.unsafe_offset(target)).unsafe_write(entry^)
-            slot_map[unsafe_offset=source] = Int32(target)
+            slot_map.unsafe_offset(source)[] = Int32(target)
 
         # Reset growth_left (all tombstones are now EMPTY).
         self._growth_left = self._capacity * 7 // 8 - self._len

@@ -21,9 +21,9 @@ from std.memory import MaybeUninit
 from std.hash.hasher import Hasher
 from std.reflection import call_location
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from ._nicheable import UnsafeNicheable, NicheIndex, UnsafeCustomNicheStorage
 from std.os import abort
@@ -33,7 +33,7 @@ from std.sys import align_of, size_of
 # Variant Storages
 # ===----------------------------------------------------------------------=== #
 
-comptime _InvalidTypeIndex: Int = -1
+comptime _invalid_type_index: Int = -1
 
 
 @inline(.always)
@@ -41,7 +41,7 @@ def _get_type_index[T: AnyType, *Ts: AnyType]() -> Int:
     comptime for i in range(Ts.length):
         comptime if Ts[i] == T:
             return i
-    return _InvalidTypeIndex
+    return _invalid_type_index
 
 
 trait _VariantStorage(Copyable, Deinitable):
@@ -112,7 +112,7 @@ struct _DefaultNicheStorage[T: AnyType](
     Defaultable, not Movable, _NicheStorage
 ):
     """Default niche backing: stores the value in `MaybeUninit[T]`
-    (lowers to `pop.array<1, T>`)."""
+    (lowers to `kgen.untagged_union<T>`)."""
 
     var _memory: MaybeUninit[Self.T]
 
@@ -184,9 +184,9 @@ struct _NichedOptionalStorage[
     pattern) is repurposed to encode the "empty" state, eliminating the extra
     byte of overhead that `_DefaultVariantStorage` would require."""
 
-    comptime __unsafe_is_trivially_deinitable = IsTriviallyDeinitable[Self.T]
-    comptime __unsafe_is_trivially_copyable = IsTriviallyCopyable[Self.T]
-    comptime __unsafe_is_trivially_movable = IsTriviallyMovable[Self.T]
+    comptime __unsafe_is_trivially_deinitable = is_trivially_deinitable[Self.T]
+    comptime __unsafe_is_trivially_copyable = is_trivially_copyable[Self.T]
+    comptime __unsafe_is_trivially_movable = is_trivially_movable[Self.T]
 
     var _memory: _NicheStorageFor[Self.T]
 
@@ -288,10 +288,12 @@ struct _DefaultVariantStorage[*Ts: AnyType](
     variant types do not qualify for the niche-optimized path."""
 
     comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
-        IsTriviallyDeinitable
+        is_trivially_deinitable
     ]()
-    comptime __unsafe_is_trivially_copyable = Self.Ts.all[IsTriviallyCopyable]()
-    comptime __unsafe_is_trivially_movable = Self.Ts.all[IsTriviallyMovable]()
+    comptime __unsafe_is_trivially_copyable = Self.Ts.all[
+        is_trivially_copyable
+    ]()
+    comptime __unsafe_is_trivially_movable = Self.Ts.all[is_trivially_movable]()
 
     comptime _mlir_type = __mlir_type[
         `!kgen.variant<[rebind(:`,
@@ -366,7 +368,7 @@ struct _DefaultVariantStorage[*Ts: AnyType](
             _type=__mlir_type.`!kgen.pointer<scalar<ui8>>`
         ](Pointer(to=self._impl)._get_kgen_pointer())
         return Pointer[_, origin_of(self)](
-            _mlir_value=discr_ptr
+            kgen_pointer=discr_ptr
         ).unsafe_bitcast[UInt8]()[]
 
     @inline(.nodebug)
@@ -377,30 +379,51 @@ struct _DefaultVariantStorage[*Ts: AnyType](
     @inline(.nodebug)
     def unsafe_ptr[T: AnyType](ref self) -> Pointer[T, origin_of(self)]:
         comptime idx = _get_type_index[T, *Self.Ts]()
+        return Self._unsafe_payload_ptr[T, idx](
+            Pointer(to=self._impl)
+        ).unsafe_origin_cast[origin_of(self)]()
+
+    @staticmethod
+    @inline(.always)
+    def _unsafe_payload_ptr[
+        origin: Origin,
+        address_space: AddressSpace,
+        //,
+        T: AnyType,
+        index: Int,
+    ](
+        storage: Pointer[Self._mlir_type, origin, address_space=address_space],
+    ) -> Pointer[T, origin, address_space=address_space] __accesses(
+        none origin
+    ):
+        # The op checks the payload type and index, but not the active tag.
+        # The caller must check the tag before reading through this pointer.
         return {
-            _mlir_value = __mlir_op.`pop.variant.bitcast`[
-                _type=Pointer[T, origin_of(self)]._mlir_type,
-                index=idx.__mlir_index__(),
-            ](Pointer(to=self._impl)._get_kgen_pointer())
+            kgen_pointer = __mlir_op.`pop.variant.bitcast`[
+                _type=Pointer[
+                    T, origin, address_space=address_space
+                ]._mlir_kgen_pointer_type,
+                index=index.__mlir_index__(),
+            ](storage._get_kgen_pointer())
         }
 
 
 # TODO(MOCO-3653): size_of[T]() == 0 does not work correctly in some cases when
 # an `Optional` is used as a comptime parameter's field.
-comptime _IsEmptyType[T: AnyType]: Bool = reflect[
+comptime _is_empty_type[T: AnyType]: Bool = reflect[
     T
 ].field_count() == 0 and conforms_to(T, TrivialRegisterPassable)
 """True if `T` is a zero-sized, trivially passable type (i.e. carries no state,
 like `NoneType`). Used to identify the "empty" type of a niche-optimized variant."""
 
-comptime _IsNicheablePair[T: AnyType, U: AnyType]: Bool = conforms_to(
+comptime _is_nicheable_pair[T: AnyType, U: AnyType]: Bool = conforms_to(
     T, UnsafeNicheable
-) and _IsEmptyType[U]
+) and _is_empty_type[U]
 """True if `T` is `UnsafeNicheable` and `U` is an empty type. Called twice with
-swapped args by `_IsNicheEligible` to handle either ordering."""
+swapped args by `_is_niche_eligible` to handle either ordering."""
 
-comptime _IsNicheEligible[*Ts: AnyType]: Bool = (Ts.length == 2) and (
-    _IsNicheablePair[Ts[0], Ts[1]] or _IsNicheablePair[Ts[1], Ts[0]]
+comptime _is_niche_eligible[*Ts: AnyType]: Bool = (Ts.length == 2) and (
+    _is_nicheable_pair[Ts[0], Ts[1]] or _is_nicheable_pair[Ts[1], Ts[0]]
 )
 """True if `Ts` qualifies for niche-optimized storage: exactly two types
 where one is `UnsafeNicheable` and the other is an empty type."""
@@ -417,7 +440,7 @@ regardless of which position the `UnsafeNicheable` type occupies in `Ts`."""
 
 comptime _VariantStorageFor[*Ts: AnyType] = _NichedStorageFor[
     *Ts
-] if _IsNicheEligible[*Ts] else _DefaultVariantStorage[*Ts]
+] if _is_niche_eligible[*Ts] else _DefaultVariantStorage[*Ts]
 """Selects the storage strategy for `Variant[*Ts]`: niche-optimized storage
 when eligible, falling back to the general discriminant-tagged storage."""
 
@@ -550,11 +573,13 @@ struct Variant[*Ts: AnyType](
 
     comptime _Storage: _VariantStorage = _VariantStorageFor[*Self.Ts]
 
-    comptime __unsafe_is_trivially_deinitable = IsTriviallyDeinitable[
+    comptime __unsafe_is_trivially_deinitable = is_trivially_deinitable[
         Self._Storage
     ]
-    comptime __unsafe_is_trivially_copyable = IsTriviallyCopyable[Self._Storage]
-    comptime __unsafe_is_trivially_movable = IsTriviallyMovable[Self._Storage]
+    comptime __unsafe_is_trivially_copyable = is_trivially_copyable[
+        Self._Storage
+    ]
+    comptime __unsafe_is_trivially_movable = is_trivially_movable[Self._Storage]
 
     comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
         "value"
@@ -567,7 +592,7 @@ struct Variant[*Ts: AnyType](
     def _check[T: AnyType]():
         comptime idx = _get_type_index[T, *Self.Ts]()
         comptime assert (
-            idx != _InvalidTypeIndex
+            idx != _invalid_type_index
         ), "Type does not exist in Variant."
 
     # ===-------------------------------------------------------------------===#
@@ -943,7 +968,7 @@ struct Variant[*Ts: AnyType](
         self._storage = Self._Storage(unsafe_uninitialized=())
         self._storage.unsafe_set_active[T]()
         self._storage.unsafe_ptr[T]().unsafe_write(
-            init_with=lambda () {ref} -> T: init_with()
+            init_with=lambda () {ref}: init_with()
         )
 
     def isa[T: AnyType](self) -> Bool:

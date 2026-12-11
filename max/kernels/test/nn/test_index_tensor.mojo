@@ -45,7 +45,7 @@ def test_index_tensor_DLRM() raises:
     var input_stack = Array[
         Scalar[input_type],
         align_up(input_layout.product(), simd_width_of[input_type]()),
-    ](fill_with=lambda (i: Int) -> Scalar[input_type]: Int32(i))
+    ](fill_with=lambda i: Int32(i))
     var input = TileTensor(input_stack, input_layout)
 
     # We have two 1D tensors with index_len elements each.
@@ -55,7 +55,7 @@ def test_index_tensor_DLRM() raises:
     # input.
     var a_stack = Array[
         UInt64, align_up(index_len, simd_width_of[DType.uint64]())
-    ](fill_with=lambda (_i: Int) -> UInt64: random_ui64(0, dim_1 - 1))
+    ](fill_with=lambda _i: random_ui64(0, dim_1 - 1))
     var index_a = TileTensor(a_stack, row_major[index_len]())
 
     # index_len-element input tensor.
@@ -63,7 +63,7 @@ def test_index_tensor_DLRM() raises:
     # input.
     var b_stack = Array[
         UInt64, align_up(index_len, simd_width_of[DType.uint64]())
-    ](fill_with=lambda (_i: Int) -> UInt64: random_ui64(0, dim_2 - 1))
+    ](fill_with=lambda _i: random_ui64(0, dim_2 - 1))
     var index_b = TileTensor(b_stack, row_major[index_len]())
 
     # The two 1D tensors are used as coordinates to dimensions 1 and 2 in the
@@ -134,7 +134,7 @@ def test_index_tensor_DLRM_batch() raises:
     var input_stack = Array[
         Scalar[input_type],
         align_up(input_layout.product(), simd_width_of[input_type]()),
-    ](fill_with=lambda (i: Int) -> Scalar[input_type]: Int32(i))
+    ](fill_with=lambda i: Int32(i))
     var input = TileTensor(input_stack, input_layout)
 
     # We have two 1D tensors with index_len elements each.
@@ -143,14 +143,14 @@ def test_index_tensor_DLRM_batch() raises:
     # Initialize with random values within [0-dim_3)
     var a_stack = Array[
         UInt64, align_up(index_len, simd_width_of[DType.uint64]())
-    ](fill_with=lambda (_i: Int) -> UInt64: random_ui64(0, dim_3 - 1))
+    ](fill_with=lambda _i: random_ui64(0, dim_3 - 1))
     var index_a = TileTensor(a_stack, row_major[index_len]())
 
     # index_len-element input tensor.
     # Initialize with random values within [0-dim_4)
     var b_stack = Array[
         UInt64, align_up(index_len, simd_width_of[DType.uint64]())
-    ](fill_with=lambda (_i: Int) -> UInt64: random_ui64(0, dim_4 - 1))
+    ](fill_with=lambda _i: random_ui64(0, dim_4 - 1))
     var index_b = TileTensor(b_stack, row_major[index_len]())
 
     # The two 1D tensors are used as coordinates to dimensions 1 and 2 in the
@@ -222,7 +222,7 @@ def test_index_tensor_CLIPVIT() raises:
     var input_stack = Array[
         Scalar[input_type],
         align_up(input_layout.product(), simd_width_of[input_type]()),
-    ](fill_with=lambda (i: Int) -> Scalar[input_type]: Int32(i))
+    ](fill_with=lambda i: Int32(i))
     var input = TileTensor(input_stack, input_layout)
 
     # We have two 2D tensors with 1 element each.
@@ -231,14 +231,14 @@ def test_index_tensor_CLIPVIT() raises:
     # Initialize with [0,1]
     var a_stack = Array[
         UInt64, align_up(index_len, simd_width_of[DType.uint64]())
-    ](fill_with=lambda (i: Int) -> UInt64: UInt64(i))
+    ](fill_with=lambda i: UInt64(i))
     var index_a = TileTensor(a_stack, row_major[index_len]())
 
     # 1-element input tensor.
     # Initialize with [1,0]
     var b_stack = Array[
         UInt64, align_up(index_len, simd_width_of[DType.uint64]())
-    ](fill_with=lambda (i: Int) -> UInt64: 1 if i == 0 else 0)
+    ](fill_with=lambda i: 1 if i == 0 else 0)
     var index_b = TileTensor(b_stack, row_major[index_len]())
 
     # Reference output of shape dim_0 x dim_2
@@ -248,7 +248,7 @@ def test_index_tensor_CLIPVIT() raises:
         Scalar[input_type],
         align_up(ref_layout.product(), simd_width_of[input_type]()),
     ](
-        fill_with=lambda (idx: Int) -> Scalar[input_type]: (
+        fill_with=lambda idx: (
             input[Int(index_a[0]), Int(index_a[1]), idx % dim_2] if idx // dim_2
             == 0 else input[Int(index_b[0]), Int(index_b[1]), idx % dim_2]
         )
@@ -330,7 +330,7 @@ def test_index_tensor_llama2_mistral() raises:
     var input_stack = Array[
         Scalar[input_type],
         align_up(input_layout.product(), simd_width_of[input_type]()),
-    ](fill_with=lambda (i: Int) -> Scalar[input_type]: Int32(i))
+    ](fill_with=lambda i: Int32(i))
     var input = TileTensor(input_stack, input_layout)
 
     # We have one 2D tensor with index_len elements each.

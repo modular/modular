@@ -26,6 +26,7 @@ underlying GPU architecture.
 """
 
 from std.atomic import Ordering
+from std.builtin._enum import EnumLike
 from std.ffi import external_call
 from std.sys import (
     is_amd_gpu,
@@ -351,29 +352,6 @@ def _byte_permute_inst() -> StaticString:
 
 
 # ===-----------------------------------------------------------------------===#
-# get_ib_sts
-# ===-----------------------------------------------------------------------===#
-
-
-@inline(.always)
-def get_ib_sts() -> Int32:
-    """Returns the IB status of the current thread.
-
-    Returns:
-        The IB status of the current thread.
-    """
-    if is_amd_gpu():
-        return inlined_assembly[
-            "s_getreg_b32 $0, hwreg(HW_REG_IB_STS);",
-            Int32,
-            constraints="=r",
-            has_side_effect=False,
-        ]()
-    else:
-        return 0
-
-
-# ===-----------------------------------------------------------------------===#
 # threadfence
 # ===-----------------------------------------------------------------------===#
 
@@ -413,7 +391,7 @@ struct Scope(EnumLike, Equatable, ImplicitlyCopyable, Writable):
     comptime SYSTEM = Self(6)
     """System-wide scope. Memory operations ordered across the entire system."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NONE".value,
         "THREAD".value,
         "WARP".value,
@@ -423,7 +401,7 @@ struct Scope(EnumLike, Equatable, ImplicitlyCopyable, Writable):
         "SYSTEM".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -1179,6 +1157,135 @@ def ds_read_tr8_b64[
     # Must use v2i32 return type; v8i8 crashes LLVM type legalizer.
     var raw = llvm_intrinsic[
         "llvm.amdgcn.ds.read.tr8.b64",
+        SIMD[.uint32, 2],
+        has_side_effect=True,
+    ](shared_ptr)
+    return bitcast[dtype, 8](raw)
+
+
+@inline(.always)
+def ds_load_tr16_b128[
+    dtype: DType,
+    //,
+](shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...]) -> SIMD[
+    dtype, 8
+]:
+    """Reads a 128-bit LDS block transposed over 16-bit elements.
+
+    One instruction reads 16 bytes per lane and gives back the transpose of
+    eight 8-element rows: lanes `8 g .. 8 g + 7` each read 8 contiguous
+    halfwords, and destination lane `8 g + j` receives halfword `j` of each of
+    those eight source lanes, in source-lane order. With `l = 16 y + x` the
+    wave32 map is therefore, for the 16-byte block lane `l` addresses
+    (`r = 8 y + (x % 8)`, `c = 8 * (x // 8)` blocks into the row):
+
+    - source: lane `16 y + x` reads 8 halfwords at columns
+      `c .. c + 7` of row `r`;
+    - result: element `e` of the returned vector is the halfword at column
+      `c + x % 8` of row `8 y + e`.
+
+    Every lane reads its own row, so the source rows of one instruction are
+    `0 .. 15` in steps of 8 per y half: the instruction transposes a 16 x 8
+    halfword block into 16 lanes x 8 halfwords. It is how a row-major tile is
+    read as its own transpose, e.g. `V^T` out of a `[keys, head_dim]` tile.
+
+    The lane map is a property of the instruction, not of this wrapper: it was
+    measured on the gfx1250 emulator against an identity-indexed LDS tile, and
+    agrees with the address arithmetic of the shipped AITER hd128 FMHA kernel,
+    which forms
+    `((lane & 7) + 8 * (lane >> 4)) * row_pitch + ((lane >> 3) & 1) * 16`.
+
+    Parameters:
+        dtype: Data type of the elements (must be a 16-bit type).
+
+    Args:
+        shared_ptr: Address of this lane's 16-byte block in LDS.
+
+    Returns:
+        The 8 halfwords this lane's row of the transposed block contributes.
+
+    Constraints:
+        AMD CDNA5 (gfx1250) or newer, and a 32-lane wave: the instruction takes
+        a wave32 VGPR block and has no wave64 form.
+
+    Safety:
+        `shared_ptr` must be 16-byte aligned, since the instruction reads 16
+        bytes, and every lane must address a block inside LDS.
+
+    Notes:
+        - Maps directly to `llvm.amdgcn.ds.load.tr16.b128`, one
+          `ds_load_tr16_b128` writing four VGPRs.
+        - The result width is fixed to 8 elements of `dtype`.
+    """
+
+    comptime assert (
+        is_amd_gpu()
+    ), "The ds_load_tr16_b128 function is only applicable on AMDGPU hardware."
+
+    comptime assert (
+        size_of[dtype]() == 2
+    ), "ds_load_tr16_b128 supports 16-bit dtypes."
+
+    comptime assert (
+        _cdna_5_or_newer()
+    ), "ds_load_tr16_b128 is only supported on CDNA5+"
+
+    return llvm_intrinsic[
+        "llvm.amdgcn.ds.load.tr16.b128", SIMD[dtype, 8], has_side_effect=True
+    ](shared_ptr)
+
+
+@inline(.always)
+def ds_load_tr8_b64[
+    dtype: DType,
+    //,
+](shared_ptr: Pointer[Scalar[dtype], address_space=.shared, ...]) -> SIMD[
+    dtype, 8
+]:
+    """Reads a 64-bit LDS block transposed over 8-bit elements (gfx1250).
+
+    The CDNA5 form of `ds_read_tr8_b64`: one instruction reads 8 bytes per lane
+    and writes two VGPRs. The wave32 lane map is measured on the gfx1250
+    emulator: with lane `l = 16 y + x` addressing element
+    `(8 y + x % 4 + 4 * (x // 8), 8 * ((x // 4) % 2))` of a row-major byte
+    tile, element `e` of the returned vector is the tile element
+    `(8 y + e, x)`.
+
+    Parameters:
+        dtype: Data type of the elements (must be an 8-bit type).
+
+    Args:
+        shared_ptr: Address of this lane's 8-byte block in LDS.
+
+    Returns:
+        The 8 bytes this lane's row of the transposed block contributes.
+
+    Constraints:
+        AMD CDNA5 (gfx1250) or newer, and a 32-lane wave.
+
+    Safety:
+        `shared_ptr` must be 8-byte aligned and inside LDS in every lane.
+
+    Notes:
+        - Maps directly to `llvm.amdgcn.ds.load.tr8.b64`, one `ds_load_tr8_b64`.
+        - The result goes through a `v2i32` value: `v8i8` crashes the LLVM type
+          legalizer, as for `ds_read_tr8_b64`.
+    """
+
+    comptime assert (
+        is_amd_gpu()
+    ), "The ds_load_tr8_b64 function is only applicable on AMDGPU hardware."
+
+    comptime assert (
+        size_of[dtype]() == 1
+    ), "ds_load_tr8_b64 supports 8-bit dtypes."
+
+    comptime assert (
+        _cdna_5_or_newer()
+    ), "ds_load_tr8_b64 is only supported on CDNA5+"
+
+    var raw = llvm_intrinsic[
+        "llvm.amdgcn.ds.load.tr8.b64",
         SIMD[.uint32, 2],
         has_side_effect=True,
     ](shared_ptr)

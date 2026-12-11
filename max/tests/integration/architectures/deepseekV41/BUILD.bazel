@@ -20,11 +20,8 @@ modular_py_library(
     ],
     data = ["//max/tests/integration/architectures/deepseekV41/testdata"],
     imports = ["."],
-    # The Mach contract recorder wraps this library's staging; the package
-    # default stays //max/tests-only.
     visibility = [
         "//:__pkg__",
-        "//mach/tools/deepseek-v41-contract:__pkg__",
         "//max/tests:__subpackages__",
         "//oss/modular/max/tests:__subpackages__",
     ],
@@ -65,6 +62,7 @@ modular_py_test(
         ":abi_contract",
         "//max/python/max:tensor",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/pipelines/architectures/deepseekV41",
     ],
 )
@@ -303,7 +301,7 @@ modular_py_library(
 # its image layout export (vision_metadata_for, max/_artifact/vision.py),
 # the vision cache's encode protocol (vision_encoder_cache.VisionEncodeResult,
 # concat_device_buffers, vision_batching.create_empty_image_embeddings), and
-# TextTokenizer's --tokenizer-impl chat encoder (pipelines/lib/tokenizer.py,
+# TextTokenizer's tokenizer_impl chat encoder (pipelines/lib/tokenizer.py,
 # pipelines/lib/_chat_encoder.py). CPU only; nothing compiles.
 modular_py_test(
     name = "test_vision_contract",
@@ -326,6 +324,38 @@ modular_py_test(
         "//max/python/max/pipelines/lib",
         requirement("numpy"),
         requirement("transformers"),
+    ],
+)
+
+# The vision_preprocess graph max export ships: its outputs are the
+# encoder's inputs for one image, bit for bit what MAX serve packs (the RoPE
+# tables are the correctly rounded ones), and the span codes read the rows the
+# old span gather did. CPU only.
+modular_py_test(
+    name = "test_vision_preprocess",
+    size = "medium",
+    srcs = ["test_vision_preprocess.py"],
+    data = ["//max/tests/integration/architectures/deepseekV41/testdata"],
+    env = {
+        "PIPELINES_TESTDATA": "max/tests/integration/architectures/deepseekV41/testdata",
+    },
+    imports = ["."],
+    deps = [
+        ":abi_contract",
+        ":vision_fixtures",
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/lib",
+        "//max/tests/integration/test_common:vision_preprocess_parity",
+        requirement("numpy"),
+        requirement("pillow"),
     ],
 )
 

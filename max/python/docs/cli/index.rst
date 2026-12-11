@@ -11,9 +11,8 @@
     To prepare a deployment, use `max warm-cache` to compile and cache a model,
     `max warm-interpreter-cache` to compile the eager interpreter's operations
     for the current machine, and `max export` to write a compiled pipeline
-    artifact. Use `max quantize` to write a quantized checkpoint and
-    `max quantize-report` to print the per-layer quantization error from the
-    directory a run with `--error-report-dir` wrote.
+    artifact. Use `max quantize` to write a quantized checkpoint, or set
+    `--error-report-dir` on a quantization run to report per-layer errors.
 
     To install the `max` CLI, follow the [install guide](/install/).
 
@@ -32,7 +31,6 @@
    generate.rst
    list.rst
    quantize.rst
-   quantize-report.rst
    serve.rst
    warm-cache.rst
    warm-interpreter-cache.rst

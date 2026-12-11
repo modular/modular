@@ -1,0 +1,340 @@
+---
+title: 'Tour of ownership'
+sidebar_label: 'Ownership'
+description: >
+  Manage who owns a value: implicit and explicit copies, ownership transfer
+  with the ^ sigil, owned function arguments, and returned values.
+---
+
+{/*
+Compiler verified: 2026-11-18, Mojo 1.3.0.dev2026111705 (298d4f45) and repo
+compiler at fd65d7cfe7e, with -Werror -D ASSERT=all.
+Last updated: 2026-12-08 (editorial review; verification pending).
+Code: none yet. Probes in ~/here/studio-claude/tour-ownership/ (o*.mojo).
+Links: checked against repo source, not yet against mojolang.org.
+*/}
+
+Every variable and struct field provides storage for values of a single
+type. Every value has exactly one *owner*, even though there can be
+multiple references to that value. An owner can be a variable, a field,
+or a function argument.
+
+Mojo tracks the lifetime of each value and automatically destroys it
+when it's no longer needed.
+
+So what happens when you assign a value to another variable or pass it to a
+function? You can copy a value, transfer its ownership, or let a function
+access it through a reference. In this section, you'll learn how these
+operations affect ownership and how values travel into and out of functions.
+
+## Copy a value
+
+Mojo automatically copies values such as `Int` when you assign them. The
+new variable gets its own value, and the two change independently:
+
+```mojo
+def main():
+    var retries = 3
+    var limit = retries
+    limit += 2
+    print(retries, limit)
+```
+
+```output
+3 5
+```
+
+Try the same thing with a `List`, and you get a compile error instead
+because `List` doesn't conform to the `ImplicitlyCopyable` trait. When you
+want a second list, ask for it explicitly with `copy()`:
+
+```mojo
+def main():
+    var jobs: List[String] = ["resize", "upload"]
+    var backup = jobs.copy()
+    jobs.append("notify")
+    print(jobs)
+    print(backup)
+```
+
+```output
+[resize, upload, notify]
+[resize, upload]
+```
+
+:::note Takeaways
+
+- Types that conform to
+  [`ImplicitlyCopyable`](/docs/std/traits/copyable/ImplicitlyCopyable/), such
+  as `Int`, `Float64`, `Bool`, and `String`, copy on assignment.
+- To copy other copyable types, such as `List` and `Dict`, use an explicit
+  `copy()` call.
+- Each copy is a separate value with its own exclusive owner.
+- If you can't call `copy()`, the type may not be `Copyable`.
+
+:::
+
+## Transfer ownership with `^`
+
+Copying some values can be expensive. If you're done using the original
+variable but the value still has work to do, there's no reason to pay for
+a copy. Instead, hand the value to a new owner by putting the `^` transfer
+sigil after the variable name:
+
+```mojo
+def main():
+    var jobs: List[String] = ["resize", "upload"]
+    var queue = jobs^
+    queue.append("notify")
+    print(queue)
+```
+
+```output
+[resize, upload, notify]
+```
+
+`queue` now owns the list, and Mojo didn't copy a single element.
+
+So what's left in `jobs`? Nothing. A variable is either initialized or
+uninitialized. The transfer sigil allows Mojo to *move* the value, initializing
+the new variable and deinitializing the old one. You can't read an
+uninitialized variable, but you can assign it a new value of the same type:
+
+```mojo
+def main():
+    var jobs: List[String]  # `jobs` is uninitialized
+    jobs = ["resize", "upload"]  # `jobs` is initialized
+    var queue = jobs^
+    # `jobs` is uninitialized here, so reading it would be a compilation error.
+    jobs = ["thumbnail"]  # `jobs` is initialized
+    print(queue)
+    print(jobs)
+```
+
+```output
+[resize, upload]
+[thumbnail]
+```
+
+:::note Takeaways
+
+- `queue = jobs^` moves the value to `queue` and leaves `jobs`
+  uninitialized.
+- The compiler tracks which variables are initialized, so it catches every
+  read of an uninitialized one.
+- Don't transfer a simple ("*trivial*") value such as an `Int`. These
+  values are always copied, not moved. The compiler warns that the `^`
+  sigil has no effect.
+:::
+
+## Give a function its own value with `var`
+
+By default, a function receives its arguments as immutable references.
+These let the function read the original values but not change them. Use
+`mut` to receive a mutable reference instead. In either case, the caller
+retains ownership of the value. If you want the function to own the value,
+declare that argument with `var`:
+
+```mojo
+def run_all(var jobs: List[String]):
+    jobs.append("cleanup")
+    for job in jobs:
+        print(t"running {job}")
+
+def main():
+    var new_jobs: List[String] = ["resize", "upload"]
+    run_all(new_jobs^)
+```
+
+```output
+running resize
+running upload
+running cleanup
+```
+
+`run_all()` owns the list now, so its change to the list stays inside the
+function. `new_jobs` is now uninitialized. Using it before assigning it
+a new value produces a compile-time error.
+
+A `var` argument requires an owned value. The caller can provide a copy
+of a value *or* transfer ownership of the original. For types that conform
+to `ImplicitlyCopyable`, the copy can happen automatically. Other
+copyable types require an explicit `copy()` call when not transferring
+ownership.
+
+:::note Takeaways
+
+- A [`var`](/docs/reference/function-declarations/#var) argument owns its
+  value, and the caller decides where that value comes from: `new_jobs^`
+  transfers ownership of the original, and `new_jobs.copy()` provides a
+  copy while the caller retains ownership of the original.
+- Values of `ImplicitlyCopyable` types copy into `var` arguments
+  automatically when you don't transfer ownership.
+
+:::
+
+## Return a value with `^`
+
+Returning a value gives the caller ownership of that value. This differs
+from returning a reference, which provides access without transferring
+ownership. To return a value that won't copy implicitly, transfer it:
+
+```mojo
+def default_jobs() -> List[String]:
+    var jobs: List[String] = ["resize", "upload"]
+    jobs.append("notify")
+    return jobs^
+
+def main():
+    var queue = default_jobs()
+    print(queue)
+```
+
+```output
+[resize, upload, notify]
+```
+
+The caller's `queue` becomes the list's new owner. Leave off the `^`, and
+the compiler stops you. `return jobs` would copy the list and you
+didn't call `.copy()`.
+
+:::note Takeaways
+
+- Use `^` to transfer ownership of an existing value into a `var`
+  argument, out of a function, or into a collection with `append()`.
+- Returning an `Int` or another `ImplicitlyCopyable` value needs no `^`.
+- For more, read about [ownership](/docs/manual/values/ownership/).
+
+:::
+
+## What you learned
+
+- **Copies**: implicit copies of `ImplicitlyCopyable` types, and explicit
+  `copy()` calls for other copyable types
+- **Transfers**: the `^` sigil, and uninitialized variables after a transfer
+- **Functions**: accessing values through references, owning values through
+  `var` arguments, and returning values with `^`
+
+## Test yourself
+
+Predict the output or solve the problem in each of these examples.
+
+### Track the owners
+
+What does this print?
+
+```mojo
+def main():
+    var jobs: List[String] = ["resize", "upload"]
+    var count = len(jobs)
+    var queue = jobs^
+    queue.append("notify")
+    jobs = queue.copy()
+    jobs.append("archive")
+    print(count, len(queue), len(jobs))
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+2 3 4
+```
+
+`count` stores the original list length, so it stays `2`.
+
+The transfer hands the list to `queue` and leaves `jobs` uninitialized.
+`queue` grows to three jobs. Assigning a fresh copy of `queue` to `jobs`
+initializes it again. The new list grows to four on its own.
+
+</details>
+
+### Find the line that doesn't compile
+
+One line in this program is a compiler error. Which one, and what's the
+best fix?
+
+```mojo
+def main():
+    var host = String("db.internal")
+    var backup_host = host
+    var jobs: List[String] = ["resize", "upload"]
+    var backup_jobs = jobs
+    print(backup_host, len(backup_jobs))
+```
+
+<details>
+<summary>Answer</summary>
+
+`var backup_jobs = jobs` doesn't compile. A `String` copies on assignment,
+but a `List` doesn't copy implicitly.
+
+`var backup_jobs = jobs.copy()` works, but nothing reads `jobs` afterward,
+so a copy wastes work. Transfer it instead:
+
+```mojo
+    var backup_jobs = jobs^
+```
+
+</details>
+
+### Fix the call to a `var` argument
+
+Why doesn't this compile?
+
+```mojo
+def run_all(var jobs: List[String]):
+    jobs.append("cleanup")
+    print(jobs)
+
+def main():
+    var jobs: List[String] = ["resize", "upload"]
+    run_all(jobs)
+    print(jobs)
+```
+
+<details>
+<summary>Answer</summary>
+
+`run_all()` needs its own list, and Mojo won't copy a `List` implicitly.
+Passing `jobs^` would leave `jobs` uninitialized. But `main()` still
+needs to read it after the call, so pass a copy:
+
+```mojo
+    run_all(jobs.copy())
+```
+
+The program then prints `[resize, upload, cleanup]`, followed by
+`[resize, upload]`.
+
+</details>
+
+### Fix the returned list
+
+Why doesn't this compile?
+
+```mojo
+def nightly_jobs() -> List[String]:
+    var jobs: List[String] = ["backup", "reindex"]
+    var count = len(jobs)
+    jobs.append(String(t"report {count} jobs"))
+    return jobs
+
+def main():
+    print(nightly_jobs())
+```
+
+<details>
+<summary>Answer</summary>
+
+`return jobs` would copy the list to the caller, and Mojo won't copy a `List`
+implicitly. Transfer it instead:
+
+```mojo
+    return jobs^
+```
+
+`count` is an `Int`, so using it needs no `^`. The program then prints
+`[backup, reindex, report 2 jobs]`.
+
+</details>

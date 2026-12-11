@@ -16,6 +16,7 @@ from std.pathlib import Path
 from std.ffi import _find_dylib
 from std.ffi import _get_dylib_function as _ffi_get_dylib_function
 from std.ffi import _Global, OwnedDLHandle
+from std.memory import OpaquePointer
 
 from std.utils import StaticTuple
 
@@ -324,7 +325,7 @@ def cudnnConvolutionBackwardData(
             type_of(beta),
             type_of(dx_desc),
             type_of(dx),
-        ) thin abi("C") -> cudnnStatus_t,
+        ) thin abi(.c) -> cudnnStatus_t,
     ]()(
         handle,
         alpha,

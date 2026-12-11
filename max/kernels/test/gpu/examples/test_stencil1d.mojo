@@ -16,7 +16,6 @@ from std.math import ceildiv
 from max.gpu import global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
 from layout import TileTensor, row_major
 
 comptime BLOCK_DIM = 8
@@ -104,12 +103,8 @@ def run_stencil1d[smem: Bool](ctx: DeviceContext) raises:
     comptime coeff2 = 4
     comptime iterations = 4
 
-    var a_host = unsafe_alloc[Float32](m)
-    var b_host = unsafe_alloc[Float32](m)
-
-    for i in range(m):
-        a_host[i] = Float32(i)
-        b_host[i] = 0
+    var a_host = List[Float32](length=m, fill_with=lambda i: Float32(i))
+    var b_host = List(length=m, fill=Float32(0))
 
     var a_device = ctx.enqueue_create_buffer[.float32](m)
     var b_device = ctx.enqueue_create_buffer[.float32](m)
@@ -142,6 +137,8 @@ def run_stencil1d[smem: Bool](ctx: DeviceContext) raises:
     ctx.enqueue_copy(b_host, b_device)
 
     ctx.synchronize()
+    # Keep `a_host` alive until its async copy completes.
+    _ = a_host^
 
     # CHECK: 912.0 ,1692.0 ,2430.0 ,3159.0 ,3888.0 ,4617.0 ,5346.0 ,6075.0 ,
     # CHECK: 6804.0 ,7533.0 ,8262.0 ,8991.0 ,9720.0 ,10449.0 ,11178.0 ,11907.0 ,

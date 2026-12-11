@@ -1407,7 +1407,9 @@ def flash_attention_dispatch[
                             # codegen at the comptime monomorphization
                             # level.
                             var q_off_ptr = (
-                                valid_length.value().as_unsafe_any_origin().ptr
+                                valid_length.value()
+                                .as_unsafe_any_origin()
+                                .unsafe_ptr()
                             )
                             # Sink-weights pointer: when `sink=True` the
                             # caller MUST pass non-None `sink_weights`
@@ -1420,7 +1422,7 @@ def flash_attention_dispatch[
                                 var sw_ptr = (
                                     sink_weights.value()
                                     .as_unsafe_any_origin()
-                                    .ptr
+                                    .unsafe_ptr()
                                 )
                                 if case .some(offsets) = kv_input_row_offsets:
                                     mha_prefill_v2_ragged[
@@ -1435,7 +1437,7 @@ def flash_attention_dispatch[
                                         mask_functor,
                                         scale,
                                         q_off_ptr,
-                                        offsets.as_unsafe_any_origin().ptr,
+                                        offsets.as_unsafe_any_origin().unsafe_ptr(),
                                         max_prompt_len,
                                         batch_size,
                                         ctx,
@@ -1470,7 +1472,7 @@ def flash_attention_dispatch[
                                         mask_functor,
                                         scale,
                                         q_off_ptr,
-                                        offsets.as_unsafe_any_origin().ptr,
+                                        offsets.as_unsafe_any_origin().unsafe_ptr(),
                                         max_prompt_len,
                                         batch_size,
                                         ctx,
@@ -1513,7 +1515,7 @@ def flash_attention_dispatch[
                                     ctx,
                                     sink_weights.value()
                                     .as_unsafe_any_origin()
-                                    .ptr,
+                                    .unsafe_ptr(),
                                 )
                             else:
                                 mha_prefill_v2[v2_config](
@@ -2905,7 +2907,7 @@ def mha[
                 ImmPointer[Scalar[q_type], ImmAnyOrigin]
             ]()
             comptime if sink:
-                sink_weights_ptr = sink_weights.value().ptr
+                sink_weights_ptr = sink_weights.value().unsafe_ptr()
 
             comptime if _is_amd_rdna():
                 var attention = AttentionRDNA[config, group, sink](
@@ -4631,7 +4633,7 @@ def mha_decoding[
             ImmPointer[Scalar[q_type], ImmAnyOrigin]
         ]()
         comptime if sink:
-            sink_weights_ptr = sink_weights.value().ptr
+            sink_weights_ptr = sink_weights.value().unsafe_ptr()
 
         comptime if _is_amd_rdna():
             # MHA_STREAMING_DECODE is CDNA-only and is intentionally

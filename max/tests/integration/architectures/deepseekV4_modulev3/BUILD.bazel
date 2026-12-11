@@ -1,4 +1,5 @@
-load("//bazel:api.bzl", "modular_py_test")
+load("//bazel:api.bzl", "modular_py_test", "requirement")
+load("//bazel:config.bzl", "REQUIRES_INTERNAL_KERNELS")
 
 package(default_visibility = [
     "//:__pkg__",
@@ -19,11 +20,73 @@ modular_py_test(
 )
 
 modular_py_test(
+    name = "test_weight_rules",
+    srcs = ["test_weight_rules.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
+        "//max/python/max/pipelines/lib",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_registration",
+    srcs = ["test_registration.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
+        "//max/python/max/pipelines/lib",
+        requirement("numpy"),
+        requirement("transformers"),
+    ],
+)
+
+modular_py_test(
     name = "test_wo_a_gate",
     srcs = ["test_wo_a_gate.py"],
     deps = [
         "//max/python/max/driver",
         "//max/python/max/graph",
         "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
+    ],
+)
+
+# The rules path's weight stacks and casts must land in $init. The check
+# reads the IR dump a compile writes, which a cache hit skips. The graph
+# needs `hyper_connection.mega_mhc`, which only the closed-source kernels
+# register.
+modular_py_test(
+    name = "test_init_hoisting_ir",
+    size = "large",
+    srcs = ["test_init_hoisting_ir.py"],
+    env = {"MODULAR_MAX_ENABLE_MODEL_IR_CACHE": "false"},
+    target_compatible_with = select({
+        # No NVPTX target for the staged sm_100a virtual devices.
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }) + REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/tests/integration/test_common:mef_callables",
+        requirement("transformers"),
     ],
 )

@@ -41,7 +41,7 @@ that bypass some of those checks use the `unsafe_` prefix. For example:
 
 - **`unsafe_ptr()`** to hand foreign code a raw pointer.
 - **`unsafe_bitcast()`** to reinterpret one.
-- **`unsafe_offset=`** to index past the first element.
+- **`unsafe_offset()`** to index past the first element.
 - **`String(unsafe_from_utf8_ptr=)`** to trust bytes foreign code gave you.
 
 With each `unsafe_` operation, you take responsibility for a guarantee
@@ -88,11 +88,11 @@ are useful, but they don't verify a function against its C declaration.
 - **Return types must be `RegisterPassable`**: `return_type` is bound to
   `RegisterPassable`, so the compiler rejects a return type that doesn't
   conform.
-- **`raises` on `abi("C")` functions** (`@export`): An `abi("C")`
+- **`raises` on `abi(.c)` functions** (`@export`): An `abi(.c)`
   function can't be marked `raises`, and the compiler rejects it. Foreign
   callers have no way to receive a Mojo error, so return failures as
-  values. An `@export` without `abi("C")` only gets a warning, and a
-  raising function builds, so always write `abi("C")` on exports.
+  values. An `@export` without `abi(.c)` only gets a warning, and a
+  raising function builds, so always write `abi(.c)` on exports.
 
 ## Availability checks
 
@@ -213,11 +213,11 @@ on another platform.
 
 ### Callbacks and exports
 
-- **Callbacks without `abi("C")`:** A Mojo function passed to foreign
-  code as a callback needs `abi("C")`.
+- **Callbacks without `abi(.c)`:** A Mojo function passed to foreign
+  code as a callback needs `abi(.c)`.
 - **Capturing lambdas as callbacks:** Use thin lambdas, not closures that
   capture values.
-- **Exported signatures** (`@export`): An `abi("C")` export accepts Mojo
+- **Exported signatures** (`@export`): An `abi(.c)` export accepts Mojo
   types such as `String` and `List`, and symbol names C can't spell,
   such as `not-a-c-name`. Foreign callers can't construct those types
   or name those symbols. Use only C-compatible types and valid C

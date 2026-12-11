@@ -51,6 +51,7 @@ from typing import Any, cast
 
 from max.driver import DeviceSpec
 from max.examples.diffusion.profiler import profile_execute
+from max.nn import Module
 from max.pipelines import PIPELINE_REGISTRY, MAXModelConfig, PipelineConfig
 from max.pipelines.context import PixelContext
 from max.pipelines.diffusion.config import (
@@ -86,6 +87,7 @@ from PIL import Image
 
 _FLUX2_ARCH_NAMES = {
     "Flux2Pipeline",
+    "Flux2Pipeline_ModuleV3",
     "Flux2KleinPipeline",
 }
 QWEN_IMAGE_ARCH_NAMES = {
@@ -551,19 +553,20 @@ async def generate_image(args: argparse.Namespace) -> None:
 
     # Step 3: Initialize the pipeline
     # The pipeline executes the diffusion model. PixelGenerationPipeline
-    # accepts either a DiffusionPipeline (ModuleV3) or a PipelineExecutor
-    # (ModuleV2) subclass, so the type check here mirrors that.
+    # accepts a DiffusionPipeline, a PipelineExecutor or a Module subclass,
+    # so the type check here mirrors that.
     if msg := getattr(arch.pipeline_model, "not_implemented_message", None):
         raise NotImplementedError(msg)
     if arch.pipeline_model is None or not issubclass(
-        arch.pipeline_model, (DiffusionPipeline, PipelineExecutor)
+        arch.pipeline_model, (DiffusionPipeline, PipelineExecutor, Module)
     ):
         raise TypeError(
-            "Selected architecture does not implement DiffusionPipeline or "
-            f"PipelineExecutor: {arch.pipeline_model}"
+            "Selected architecture does not implement DiffusionPipeline, "
+            f"PipelineExecutor or Module: {arch.pipeline_model}"
         )
     pipeline_model = cast(
-        "type[DiffusionPipeline | PipelineExecutor[Any, Any, Any]]",
+        "type[DiffusionPipeline | PipelineExecutor[Any, Any, Any]"
+        " | Module[Any, Any]]",
         arch.pipeline_model,
     )
     pipeline = PixelGenerationPipeline[PixelContext](

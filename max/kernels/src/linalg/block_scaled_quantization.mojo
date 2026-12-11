@@ -17,6 +17,7 @@ from std.atomic import Atomic, Ordering
 from std.math import align_up, ceildiv, iota, rsqrt
 from std.math.uutils import uceildiv, udivmod, ufloordiv
 from std.memory import unsafe_stack_allocation
+from std.os import abort
 from max.gpu import (
     block_idx,
     thread_idx,
@@ -169,14 +170,10 @@ def quantize_dynamic_scaled_fp4fp8[
     rope_dim: Int = 0,
     rope_head_dim: Int = 0,
     rope_inverse: Bool = False,
-    rope_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    rope_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
     grid_by_occupancy: Bool = False,
     given_block_amax: Bool = False,
-    block_amax_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    block_amax_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
 ](
     ctx: DeviceContext,
     output_tile: TileTensor[mut=True, out_dtype, address_space=.generic, ...],
@@ -388,13 +385,9 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
     rope_dim: Int = 0,
     rope_head_dim: Int = 0,
     rope_inverse: Bool = False,
-    rope_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    rope_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
     given_block_amax: Bool = False,
-    block_amax_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    block_amax_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
 ](
     output: TileTensor[out_dtype, output_layout, MutAnyOrigin],
     scales: TileTensor[scales_dtype, scales_layout, MutAnyOrigin],
@@ -463,7 +456,7 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
             var pf_row = row + UInt32(grid_dim.x)
             if thread_idx.x == 0 and block_idx.y == 0 and pf_row < num_rows:
                 cp_async_bulk_prefetch(
-                    input.ptr.unsafe_offset(
+                    input.unsafe_ptr().unsafe_offset(
                         Int(pf_row) * Int(input_layout.static_shape[1])
                     ),
                     Int32(input_layout.static_shape[1] * size_of[in_dtype]()),
@@ -1493,13 +1486,13 @@ def quantize_dynamic_scaled_fp4_async[
     ](ctx, scales_4d_tensor)
 
     comptime smem_use = (
-        input_tma_tile_shape.element_types[0].static_value
-        * input_tma_tile_shape.element_types[1].static_value
+        input_tma_tile_shape.Ts[0].static_value
+        * input_tma_tile_shape.Ts[1].static_value
         * size_of[input_dtype]()
         * NUM_PIPELINES_STAGES
     ) + (
-        output_tma_tile_shape.element_types[0].static_value
-        * output_tma_tile_shape.element_types[1].static_value
+        output_tma_tile_shape.Ts[0].static_value
+        * output_tma_tile_shape.Ts[1].static_value
         * size_of[output_dtype]()
     ) + (
         size_of[SharedMemBarrier]() * NUM_PIPELINES_STAGES
@@ -1524,7 +1517,7 @@ def quantize_dynamic_scaled_fp4_async[
         NUM_PIPELINES_STAGES=NUM_PIPELINES_STAGES,
     ]
 
-    ctx.enqueue_function[kernel, dump_asm=False](
+    ctx.enqueue_function[kernel](
         input_tma_op,
         output_tma_op,
         scales_tma_op,
@@ -1697,9 +1690,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
     ScalesOffsetsEngine: TensorEngine,
     ExpertIdsEngine: TensorEngine,
     SfEngine: TensorEngine,
-    row_indices_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    row_indices_layout: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -2048,9 +2039,7 @@ def grouped_quantize_dynamic_scaled_fp4_async[
     ScalesOffsetsEngine: TensorEngine,
     ExpertIdsEngine: TensorEngine,
     SfEngine: TensorEngine,
-    RowIndicesLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    RowIndicesLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -2426,7 +2415,7 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
         for k_tile in range(
             Int(warp_id()), num_k_tiles, num_threads // WARP_SIZE
         ):
-            var line_ptr = scales_tensor.ptr.unsafe_offset(
+            var line_ptr = scales_tensor.unsafe_ptr().unsafe_offset(
                 (tile * num_k_tiles + k_tile) * SF_TILE_BYTES
                 + line * SF_ROW_BYTES
             )
@@ -2535,13 +2524,13 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
                     quantized_sf = input_sf
                     quantized = True
                 if data >= 0 and col_is_valid:
-                    output_tensor.ptr.unsafe_offset(
+                    output_tensor.unsafe_ptr().unsafe_offset(
                         data + data_col
                     ).unsafe_store[alignment=CHUNK // 2](
                         rebind[SIMD[output_dtype, CHUNK // 2]](output_vector)
                     )
                     if lead:
-                        scales_tensor.ptr.unsafe_offset(
+                        scales_tensor.unsafe_ptr().unsafe_offset(
                             Int(dest_scale[k]) + scale_col
                         ).unsafe_store[alignment=SF_ATOM_K](
                             bitcast[scales_dtype, SF_ATOM_K](factors)
@@ -2757,9 +2746,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
     RowOffsetsEngine: TensorEngine,
     ScalesOffsetsEngine: TensorEngine,
     input_fn: Optional[nvfp4_row_input_fn_type],
-    row_indices_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    row_indices_layout: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -3137,9 +3124,7 @@ def grouped_quantize_nvfp4_row_amax[
     ScalesOffsetsEngine: TensorEngine,
     *,
     input_fn: Optional[nvfp4_row_input_fn_type] = None,
-    RowIndicesLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    RowIndicesLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -5388,9 +5373,12 @@ def moe_gather_quantize_mx_amd[
 
 
 # The one-launch sort+gather+quantize covers at most this many fanned slots:
-# past it the per-CTA O(P) rank scan stops paying against the two-launch
-# `moe_create_indices` + `moe_source_scatter_quantize_mx_amd` chain; the
-# fused arm measured ahead at every covered decode batch.
+# past it the per-CTA O(P) rank scan stops paying against the
+# `moe_create_indices` chain. Measured on MI355 at K3's widths, this launch
+# against `moe_cast_window_bf16` + `moe_create_indices` + the source-major
+# scatter (back-to-back batch mean): 1024 slots 8.0 vs 13.4 us, 2048 14.8 vs
+# 15.7 us, 4096 30.3 vs 20.7 us -- a wash at 2048, behind past it, so the
+# rank scan stays bounded by the slots one block can hold.
 comptime _MOE_SORT_FUSED_MAX_SLOTS = 1024
 
 # Fused-reduce query slots per CTA: the CTA's own pair-key rank plus the CSR
@@ -5649,7 +5637,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
                     result[q] = UInt32(0)
             barrier()
 
-        # Fused scan: count the chunk's keys below every query bound, then
+        # Fused scan: count this thread's keys below every query bound, then
         # reduce all counts in one pass (warp shuffle, one LDS partial per
         # query per warp, warp 0 folds the per-warp partials; a ragged
         # block folds the same counts through LDS atomics instead).
@@ -5667,7 +5655,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
             else:
                 _ = Atomic[UInt32, scope="workgroup"].fetch_add[
                     ordering=.relaxed
-                ](result.ptr.unsafe_offset(q), cnt)
+                ](result.unsafe_ptr().unsafe_offset(q), cnt)
         barrier()
         comptime if warp_aligned:
             if wid == 0:
@@ -5692,7 +5680,10 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
                     if keys[l] != _MOE_SORT_INVALID_KEY:
                         _ = Atomic[UInt32, scope="workgroup"].fetch_add[
                             ordering=.relaxed
-                        ](hist.ptr.unsafe_offset(Int(keys[l]) >> 16), UInt32(1))
+                        ](
+                            hist.unsafe_ptr().unsafe_offset(Int(keys[l]) >> 16),
+                            UInt32(1),
+                        )
             barrier()
             comptime if warp_aligned:
                 var local_max = UInt32(0)
@@ -6202,6 +6193,8 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     ScalesEngine: TensorEngine,
     InputEngine: TensorEngine,
     RestoreEngine: TensorEngine,
+    *,
+    cast_cols: Int = 0,
 ](
     output: TileTensor[
         .float8_e4m3fn, output_layout, MutAnyOrigin, Engine=OutputEngine
@@ -6215,6 +6208,7 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     ],
     topk: Int32,
     num_slots: Int32,
+    window: Optional[MutPointer[Scalar[.bfloat16], MutAnyOrigin]],
 ):
     """Source-major fan-out scatter + MXFP8 quantize, AMD CDNA4 (MI355X).
 
@@ -6227,7 +6221,9 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     fan-out this reads each bf16 row once instead of `topk` times, cutting
     the glue chain's dominant traffic. A pair whose expert id was out of
     range never lands in the CSR; its restore entry holds the `num_slots`
-    sentinel and the write is skipped.
+    sentinel and the write is skipped. At `cast_cols > 0` the CTA also
+    rounds the producer row's trailing window to bfloat16 -- the cast
+    `moe_cast_window_bf16` would otherwise run as its own launch.
     """
     comptime assert OutputEngine.element_size == 1
     comptime assert ScalesEngine.element_size == 1
@@ -6267,6 +6263,34 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
                 if tid % 4 == 0:
                     scales.store((pos, tid // 4), e8m0_scale)
 
+        # The producer row's trailing window, rounded to bfloat16 for its own
+        # consumer. The CTA already owns token row `t`, so this costs one
+        # vector step per pass and saves a launch.
+        comptime if cast_cols > 0:
+            guard case .some(window_ptr) = window else:
+                abort(
+                    "moe_source_scatter_quantize_mx_amd: cast_cols is set but"
+                    " no window pointer was passed"
+                )
+            var window_tile = TileTensor(
+                window_ptr,
+                row_major((Int(input.dim(0)), Idx[cast_cols])),
+            )
+            comptime out_align_bf16 = align_of[SIMD[.bfloat16, 8]]()
+            # The CTA has `num_cols // 8` threads, so a window wider than the
+            # quantized columns needs more than one pass.
+            comptime vec = 8
+            comptime stride = num_cols
+            var window_col = vec * tid
+            while window_col < cast_cols:
+                var window_vec = input.load[width=vec, alignment=in_align](
+                    (t, num_cols + window_col)
+                )
+                window_tile.store[alignment=out_align_bf16](
+                    (t, window_col), window_vec.cast[.bfloat16]()
+                )
+                window_col += stride
+
 
 @inline(.always)
 def moe_source_scatter_quantize_mx_amd[
@@ -6274,6 +6298,7 @@ def moe_source_scatter_quantize_mx_amd[
     out_dtype: DType = .float8_e4m3fn,
     scales_dtype: DType = .float8_e8m0fnu,
     in_dtype: DType = .bfloat16,
+    cast_cols: Int = 0,
     //,
     OutputEngine: TensorEngine,
     ScalesEngine: TensorEngine,
@@ -6294,6 +6319,7 @@ def moe_source_scatter_quantize_mx_amd[
         mut=False, .uint32, address_space=.generic, ..., Engine=RestoreEngine
     ],
     topk: Int,
+    window: Optional[MutPointer[Scalar[.bfloat16], MutAnyOrigin]] = None,
 ) raises:
     """Scatters each token's MXFP8-quantized row to its sorted slots.
 
@@ -6318,6 +6344,9 @@ def moe_source_scatter_quantize_mx_amd[
             reduce's output, read without the separate bf16 cast -- rounds
             through bfloat16 before the quantize, so it produces the same
             payload and scales.
+        cast_cols: Width of the trailing window the CTA also rounds to
+            bfloat16, at columns `[num_cols, num_cols + cast_cols)`. Zero
+            leaves the window untouched.
         OutputEngine: Engine policy of the `output_tile` tensor.
         ScalesEngine: Engine policy of the `scales_tile` tensor.
         InputEngine: Engine policy of the `input_tile` tensor.
@@ -6335,6 +6364,8 @@ def moe_source_scatter_quantize_mx_amd[
             uint32 with `P == M * topk`. A pair whose expert id was out of
             range holds the `P` sentinel and is skipped.
         topk: Experts per token; at least 1.
+        window: The `[M, cast_cols]` bfloat16 window output, row-major
+            contiguous when `cast_cols > 0`; unused otherwise.
 
     Raises:
         Error: If any tensor's shape or stride disagrees with the
@@ -6390,6 +6421,20 @@ def moe_source_scatter_quantize_mx_amd[
             "moe_source_scatter_quantize_mx_amd: an output's shape disagrees"
             " with the moe_create_indices + gather+quantize contract"
         )
+    comptime if cast_cols > 0:
+        comptime assert (
+            cast_cols % 8 == 0
+        ), "a cast window needs a multiple of 8 columns"
+        if not window:
+            raise Error(
+                "moe_source_scatter_quantize_mx_amd: cast_cols is set but no"
+                " window was given"
+            )
+        if Int(input_tile.dim[1]()) < num_cols + cast_cols:
+            raise Error(
+                "moe_source_scatter_quantize_mx_amd: the input row must hold"
+                " num_cols + cast_cols columns to cast the window"
+            )
     if not moe_source_scatter_quantize_supported(num_cols):
         raise Error(
             "moe_source_scatter_quantize_mx_amd: "
@@ -6426,6 +6471,7 @@ def moe_source_scatter_quantize_mx_amd[
         ScalesEngine,
         InputEngine,
         RestoreEngine,
+        cast_cols=cast_cols,
     ]
 
     ctx.enqueue_function[kernel](
@@ -6435,6 +6481,7 @@ def moe_source_scatter_quantize_mx_amd[
         restore_tile,
         Int32(topk),
         Int32(num_slots),
+        window,
         grid_dim=(num_tokens, 1, 1),
         block_dim=(num_cols // 8, 1, 1),
         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -6892,10 +6939,10 @@ def _mxfp4_dotprod[
                 (a_scales_offset + ko,)
             )
         ).cast[.float32]()
-        var b_scale = Array[_, BLOCK_N](
-            fill_with_unrolled=lambda [bn: Int]() {
+        var b_scale = Array[Float32, BLOCK_N](
+            fill_with_unrolled=lambda [bn]() {
                 imm b_scales_flat, imm b_scales_offset, imm k_groups, imm ko
-            } -> Float32: b_scales_flat.load[width=1, invariant=False](
+            }: b_scales_flat.load[width=1, invariant=False](
                 (b_scales_offset + bn * k_groups + ko,)
             ).cast[
                 .float32
@@ -6908,10 +6955,10 @@ def _mxfp4_dotprod[
                     width=4, alignment=align_of[DType.uint8](), invariant=False
                 ]((a_local_offset + ki,))
             )
-            var b_data = Array[_, BLOCK_N](
-                fill_with_unrolled=lambda [bn: Int]() {
+            var b_data = Array[Int32, BLOCK_N](
+                fill_with_unrolled=lambda [bn]() {
                     imm b_flat, imm b_local_offset, imm K
-                } -> Int32: bitcast[.int32, 1](
+                }: bitcast[.int32, 1](
                     b_flat.load[
                         width=4,
                         alignment=align_of[DType.uint8](),

@@ -281,7 +281,7 @@ def amd_4wave_conv_fprop_with_residual[
                 output_2d,
                 ctx,
                 source_ptr=ImmPointer[Scalar[out_type], ImmAnyOrigin](
-                    unsafe_from_address=Int(source.ptr)
+                    unsafe_from_address=Int(source.unsafe_ptr())
                 ),
                 source_row_stride=_source_row_stride,
                 beta=beta,
@@ -332,7 +332,7 @@ def amd_4wave_conv_fprop_with_residual[
                 output_2d,
                 ctx,
                 source_ptr=ImmPointer[Scalar[out_type], ImmAnyOrigin](
-                    unsafe_from_address=Int(source.ptr)
+                    unsafe_from_address=Int(source.unsafe_ptr())
                 ),
                 source_row_stride=_source_row_stride,
                 beta=beta,

@@ -27,12 +27,12 @@ from max.gpu.host.info import _a100_target
 
 
 @extern("my_i32_inc")
-def my_i32_inc(x: Pointer[Int32, MutAnyOrigin]) abi("Mojo"):
+def my_i32_inc(x: Pointer[Int32, MutAnyOrigin]) abi(.mojo):
     ...
 
 
 @extern("my_i32_dec")
-def my_i32_dec(x: Pointer[Int32, MutAnyOrigin]) abi("Mojo"):
+def my_i32_dec(x: Pointer[Int32, MutAnyOrigin]) abi(.mojo):
     ...
 
 

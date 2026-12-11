@@ -18,6 +18,7 @@ inputs. The submodules group them by family.
 """
 
 from .attention import (
+    cross_attention_ragged,
     flash_attention,
     flash_attention_gpu,
     flash_attention_ragged,
@@ -41,12 +42,16 @@ from .hyper_connection import (
 )
 from .linalg import row_invariant_matmul
 from .mla import (
+    cp_merge_partials,
     cp_merge_topk,
+    cp_pack_partials,
     flare_mla_prefill_plan,
     hisparse_gather_group,
     hisparse_resolve,
+    indexer_k_norm_quant_store,
     indexer_k_quantize_store,
     indexer_q_rope_quantize,
+    indexer_q_rope_weights_quantize,
     indexer_q_ssmax_rope_quantize,
     kv_cache_pack_owned_rows,
     kv_cache_row_bytes,
@@ -60,6 +65,7 @@ from .mla import (
     mla_kpool_append,
     mla_kpool_compress,
     mla_kpool_expand_topk,
+    mla_kpool_pool_store,
     mla_kpool_ring_close,
     mla_kpool_seed_tail,
     mla_prefill_decode_graph,
@@ -135,7 +141,10 @@ from .vision import spatial_merge
 
 __all__ = [
     "block_scales_interleave",
+    "cp_merge_partials",
     "cp_merge_topk",
+    "cp_pack_partials",
+    "cross_attention_ragged",
     "dynamic_block_scaled_matmul",
     "dynamic_block_scaled_matmul_amd",
     "dynamic_scaled_matmul",
@@ -164,8 +173,10 @@ __all__ = [
     "hisparse_gather_group",
     "hisparse_resolve",
     "hyper_connection_gates",
+    "indexer_k_norm_quant_store",
     "indexer_k_quantize_store",
     "indexer_q_rope_quantize",
+    "indexer_q_rope_weights_quantize",
     "indexer_q_ssmax_rope_quantize",
     "kda_chunk",
     "kda_chunk_conv",
@@ -197,6 +208,7 @@ __all__ = [
     "mla_kpool_append",
     "mla_kpool_compress",
     "mla_kpool_expand_topk",
+    "mla_kpool_pool_store",
     "mla_kpool_ring_close",
     "mla_kpool_seed_tail",
     "mla_prefill_decode_graph",

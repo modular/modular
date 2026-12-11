@@ -312,8 +312,8 @@ struct AttentionRDNA[
         Self.num_heads * Self.q_depth if not Self.token_gen else Self.q_depth
     )
     comptime QTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.q_depth]].element_types,
-        Coord[ComptimeInt[Self._q_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.q_depth]].Ts,
+        Coord[ComptimeInt[Self._q_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _output_stride0 = (
@@ -321,14 +321,14 @@ struct AttentionRDNA[
         * Self.output_depth if not Self.token_gen else Self.output_depth
     )
     comptime OutputTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.output_depth]].element_types,
-        Coord[ComptimeInt[Self._output_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.output_depth]].Ts,
+        Coord[ComptimeInt[Self._output_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _kv_stride0 = Self.kv_num_heads * Self.depth
     comptime KvTileLayout = MixedLayout[
-        Coord[Int64, ComptimeInt[Self.depth]].element_types,
-        Coord[ComptimeInt[Self._kv_stride0], ComptimeInt[1]].element_types,
+        Coord[Int64, ComptimeInt[Self.depth]].Ts,
+        Coord[ComptimeInt[Self._kv_stride0], ComptimeInt[1]].Ts,
     ]
 
     comptime _smem_alignment = align_of[

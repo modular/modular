@@ -18,6 +18,8 @@
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "mlir/Transforms/RegionUtils.h"
+#include "llvm/ADT/SetVector.h"
 
 using namespace M;
 using namespace MO;
@@ -32,6 +34,27 @@ namespace M::MO {
 } // namespace M::MO
 
 namespace {
+
+// Rebinds each outer tensor `op`'s regions read to its aliased type, before
+// `op`: the type replacement retypes only values made inside `op`. Before `op`
+// is outside every region, so an mo.parallel body stays rebind-free.
+void rebindCapturedValues(Operation *op, mlir::AttrTypeReplacer &replacer,
+                          DeviceAwareRewriter &rewriter) {
+  llvm::SetVector<Value> captured;
+  mlir::getUsedValuesDefinedAbove(op->getRegions(), captured);
+  for (Value value : captured) {
+    if (!isa<MO::TensorType>(value.getType()))
+      continue;
+    Type aliased = replacer.replace(value.getType());
+    if (aliased == value.getType())
+      continue;
+    rewriter.setInsertionPoint(op);
+    auto rebind = rewriter.create<MO::RebindOp>(op->getLoc(), aliased, value);
+    for (OpOperand &use : llvm::make_early_inc_range(value.getUses()))
+      if (op->isProperAncestor(use.getOwner()))
+        rewriter.modifyOpInPlace(use.getOwner(), [&] { use.set(rebind); });
+  }
+}
 
 struct RewriteParamExprTypes : public RewritePattern {
   RewriteParamExprTypes(
@@ -164,6 +187,8 @@ struct RewriteParamExprTypes : public RewritePattern {
           op->getLoc(), replacer.replace(inp.getType()), inp);
     }
 
+    rebindCapturedValues(op, replacer, rewriter);
+
     replacer.recursivelyReplaceElementsIn(op, /*replaceAttrs=*/true,
                                           /*replaceLocs=*/true,
                                           /*replaceTypes=*/true);
@@ -177,10 +202,8 @@ struct RewriteParamExprTypes : public RewritePattern {
       }
     }
 
-    // `mo.yield` operand types must equal the rewritten `mo.if` result types,
-    // but `recursivelyReplaceElementsIn` only rewrites values produced inside
-    // the regions. Rebind yields of outer values (or differently canonicalized
-    // expressions) to the result type.
+    // `mo.yield` operand types must equal the rewritten `mo.if` result types;
+    // a yielded value can still name an expression in another canonical form.
     if (auto ifOp = dyn_cast<MO::IfOp>(op)) {
       TypeRange resultTys = ifOp.getResultTypes();
       for (Region *region : {&ifOp.getThenRegion(), &ifOp.getElseRegion()}) {

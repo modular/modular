@@ -262,7 +262,7 @@ def moe_create_indices_kernel[
                     continue
                 _ = Atomic[UInt32, scope=atomic_scope].fetch_add[
                     ordering=.relaxed
-                ](counts.ptr.unsafe_offset(e), UInt32(1))
+                ](counts.unsafe_ptr().unsafe_offset(e), UInt32(1))
             barrier()
 
             var count_val = counts[tid]
@@ -351,7 +351,7 @@ def moe_create_indices_kernel[
                     continue
                 var pos = Atomic[UInt32, scope=atomic_scope].fetch_add[
                     ordering=.relaxed
-                ](counts.ptr.unsafe_offset(e), UInt32(1))
+                ](counts.unsafe_ptr().unsafe_offset(e), UInt32(1))
                 token_expert_order[pos] = UInt32(i)
                 restore_token_order[i] = pos.cast[restore_type]()
                 comptime if slot_layout:
@@ -452,7 +452,7 @@ def _moe_histogram_kernel[
             if e < 0 or e >= num_experts:
                 continue
             _ = Atomic[UInt32, scope=atomic_scope].fetch_add[ordering=.relaxed](
-                counts.ptr.unsafe_offset(e), UInt32(1)
+                counts.unsafe_ptr().unsafe_offset(e), UInt32(1)
             )
         barrier()
         comptime for r in range(experts_per_thread):
@@ -594,7 +594,7 @@ def _moe_scatter_kernel[
                 continue
             var pos = Atomic[UInt32, scope=atomic_scope].fetch_add[
                 ordering=.relaxed
-            ](cursor.ptr.unsafe_offset(e), UInt32(1))
+            ](cursor.unsafe_ptr().unsafe_offset(e), UInt32(1))
             token_expert_order[unsafe_offset=Int(pos)] = UInt32(i)
             restore_token_order[unsafe_offset=i] = pos
 

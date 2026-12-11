@@ -526,6 +526,25 @@ def test_unknown_function_or_parameter_falls_back_to_best_effort() -> None:
     assert _complete_args(_call(unlisted="5"), _SCHEMAS) == {"unlisted": 5}
 
 
+@pytest.mark.parametrize("decode", [_complete_args, _streamed_args])
+def test_undeclared_key_decodes_by_additional_properties(decode: Any) -> None:
+    strings = {
+        "lookup": {
+            "type": "object",
+            "additionalProperties": {"type": "string"},
+        }
+    }
+    response = _call(**{"Unit price (€)": "12.50", "km/h": "80"})
+    assert decode(response, strings) == {
+        "Unit price (€)": "12.50",
+        "km/h": "80",
+    }
+
+    open_object = {"lookup": {"type": "object", "additionalProperties": True}}
+    response = _call(値="42", メール通知="True")
+    assert decode(response, open_object) == {"値": 42, "メール通知": True}
+
+
 def test_reset_drops_schemas_from_the_previous_request() -> None:
     parser = Qwen3_5ToolParser()
     parser.set_tool_schemas(_SCHEMAS)

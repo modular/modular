@@ -199,6 +199,48 @@ def test_resolve_single_special_token_raises_when_multi_id() -> None:
         resolve_single_special_token(delegate, "<think>")
 
 
+class _ThinkTagParser(ReasoningParser):
+    """Scans for token 1 (``<think>``) and 2 (``</think>``), keeping the
+    base class's :meth:`will_reason_after_prompt`."""
+
+    def stream(
+        self,
+        delta_token_ids: Sequence[int],
+        is_currently_reasoning: bool = True,
+    ) -> ParsedReasoningDelta:
+        reasoning = is_currently_reasoning
+        for token_id in delta_token_ids:
+            if token_id in (1, 2):
+                reasoning = token_id == 1
+        return ParsedReasoningDelta(
+            span=ReasoningSpan((0, 0), (0, 0)), is_still_reasoning=reasoning
+        )
+
+    @classmethod
+    async def from_tokenizer(cls, tokenizer: Any) -> "_ThinkTagParser":
+        return cls()
+
+    @classmethod
+    async def reasoning_end_token_id(cls, tokenizer: Any) -> int | None:
+        return 2
+
+
+@pytest.mark.parametrize(
+    ("prompt", "expected"),
+    [
+        pytest.param([5, 1], True, id="template_opens_think"),
+        pytest.param([5, 1, 2], False, id="think_off"),
+        pytest.param([5, 6], False, id="raw_completion_prompt"),
+        pytest.param([], False, id="empty"),
+    ],
+)
+def test_default_will_reason_after_prompt_starts_in_content(
+    prompt: list[int], expected: bool
+) -> None:
+    """A prompt no chat template rendered has no pre-filled opener."""
+    assert _ThinkTagParser().will_reason_after_prompt(prompt) is expected
+
+
 # ---------------------------------------------------------------------------
 # _ThinkingRegionNewContext lazy-resolution race
 # ---------------------------------------------------------------------------

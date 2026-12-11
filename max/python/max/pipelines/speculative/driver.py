@@ -64,7 +64,7 @@ from max.nn._graph_ops.sampling import (
     _draft_step_seed,
     _reshape_target_logits,
 )
-from max.nn.common_layers.mesh_axis import DP, TP
+from max.nn.common_layers.mesh_axis import DP, replica_size
 from max.nn.kv_cache import KVCacheInputsPerDevice, PagedCacheValues
 from max.nn.legacy.layer import Module
 from max.nn.outputs import ReturnHiddenStates
@@ -86,7 +86,7 @@ from .config import (
     MAGIC_DRAFT_TOKEN_ID,
     SpeculativeConfig,
 )
-from .draft_prefix import merge_draft_prefixes
+from .draft_prefix import merge_draft_prefixes, prefix_row_indices
 from .draft_scores import top_token_logit
 from .ragged_token_merger import (
     RaggedTokenMerger,
@@ -321,6 +321,13 @@ class SequentialBatch(Generic[_T, _B, _V]):
 
     The selection floors these rows' survival and the accept zeroes
     their count, so both read one flag rather than each recounting."""
+
+    merged_live_ends: _T | None = None
+    """Each row's live end in the merged frame, ``None`` on other exports.
+
+    A merge whose layout parks filler behind a row's live end needs this
+    tensor where a consumer wants the row's last live row, because
+    ``merged_offsets[j + 1]`` then names the span end instead."""
 
     @property
     def drafts_all_rows(self) -> bool:
@@ -725,6 +732,7 @@ def gather_prefix_rows(
     return_n_logits: Tensor,
     mesh: DeviceMesh,
     data_parallel_degree: int = 1,
+    live_ends: Tensor | None = None,
 ) -> tuple[Tensor, Tensor]:
     """Gathers each row's verify prefix: ``k_r + 1`` rows, ``n`` slots wide.
 
@@ -737,9 +745,14 @@ def gather_prefix_rows(
     placeholder drafts that always reject. Also returns the offsets the
     fixed-width block needs, ``return_n_logits`` apart.
 
+    ``end_r`` is the row's live end, ``live_ends[r]`` when the merge's
+    layout can park filler behind it and the span end
+    ``input_row_offsets[r + 1]`` otherwise.
+
     ``verify_lengths`` must already sit on ``mesh`` (see
     :func:`mesh_verify_lengths`): the rule-less body runs on every
     device, so a single-device tensor is unreadable on the others.
+    ``live_ends``, when given, must sit on ``mesh`` the same way.
 
     Under data parallelism (``data_parallel_degree > 1``), ``h`` holds
     each replica's own rows and ``input_row_offsets`` and
@@ -749,7 +762,12 @@ def gather_prefix_rows(
     cross devices. The offsets then span the joined batch.
     """
     variable_h = _gather_prefix_rows(
-        h, input_row_offsets, verify_lengths, return_n_logits, mesh
+        h,
+        input_row_offsets,
+        verify_lengths,
+        return_n_logits,
+        mesh,
+        live_ends=live_ends,
     )
     return _join_replicas(
         variable_h, return_n_logits, mesh, data_parallel_degree
@@ -762,6 +780,7 @@ def _gather_prefix_rows(
     verify_lengths: Tensor,
     return_n_logits: Tensor,
     mesh: DeviceMesh,
+    live_ends: Tensor | None = None,
 ) -> Tensor:
     n = return_n_logits[0]
     t_range = _mesh_range(0, n, 1, "return_n_logits_range", mesh)
@@ -777,12 +796,30 @@ def _gather_prefix_rows(
         # dims do not, so rebind before the elementwise ops.
         ends = ends.rebind(lengths.shape + [1])
         k = ops.cast(ops.unsqueeze(lengths, -1), DType.int64)
-        rows = ends - (k + 1) + ops.min(t_range, k)
-        return ops.gather(h, ops.reshape(rows, (-1,)), axis=0)
+        return ops.gather(
+            h, prefix_row_indices(ends - (k + 1), k, t_range), axis=0
+        )
+
+    def _body_live(
+        h: TensorValue,
+        ends: TensorValue,
+        lengths: TensorValue,
+        t_range: TensorValue,
+    ) -> TensorValue:
+        live = ops.cast(ops.unsqueeze(ends, -1), DType.int64)
+        live = live.rebind(lengths.shape + [1])
+        k = ops.cast(ops.unsqueeze(lengths, -1), DType.int64)
+        return ops.gather(
+            h, prefix_row_indices(live - (k + 1), k, t_range), axis=0
+        )
 
     # The rule-less body gathers each device's own rows.
-    return F.functional(_body)(
-        h, input_row_offsets, verify_lengths, t_range
+    if live_ends is None:
+        return F.functional(_body)(
+            h, input_row_offsets, verify_lengths, t_range
+        ).rebind_mapping(h.mapping)
+    return F.functional(_body_live)(
+        h, live_ends, verify_lengths, t_range
     ).rebind_mapping(h.mapping)
 
 
@@ -820,14 +857,6 @@ def slice_requests(
     return Tensor.from_shard_values(shards, mapping)
 
 
-def replica_size(mesh: DeviceMesh) -> int:
-    """Returns the devices one data-parallel replica spans.
-
-    It is the ``tp`` axis of a ``(dp, tp)`` mesh, else one device.
-    """
-    return mesh.axis_size(TP) if TP in mesh.axis_names else 1
-
-
 def gather_verify_prefix(
     h: Tensor,
     input_row_offsets: Tensor,
@@ -836,11 +865,14 @@ def gather_verify_prefix(
     return_n_logits: Tensor,
     mesh: DeviceMesh,
     data_parallel_degree: int,
+    live_ends: Tensor | None = None,
 ) -> tuple[Tensor, Tensor]:
     """Gathers each row's verify prefix from the driver's global lengths.
 
     Places ``verify_lengths`` with :func:`mesh_verify_lengths`, then
-    gathers with :func:`gather_prefix_rows`.
+    gathers with :func:`gather_prefix_rows`. ``live_ends``, when given,
+    must already sit on ``mesh`` in each replica's local frame, like
+    ``input_row_offsets``.
     """
     lengths = mesh_verify_lengths(
         verify_lengths, data_parallel_splits, mesh, data_parallel_degree
@@ -852,6 +884,7 @@ def gather_verify_prefix(
         return_n_logits,
         mesh,
         data_parallel_degree=data_parallel_degree,
+        live_ends=live_ends,
     )
 
 
@@ -1098,11 +1131,6 @@ class SequentialDriver(
                     "use_greedy_acceptance"
                 )
             if speculative_config is not None:
-                if speculative_config.synthetic_acceptance_rate is not None:
-                    raise ValueError(
-                        "draft_proposal='sampled' is incompatible with "
-                        "synthetic_acceptance_rate"
-                    )
                 if speculative_config.use_relaxed_acceptance_for_thinking:
                     raise ValueError(
                         "draft_proposal='sampled' is incompatible with "
@@ -1134,6 +1162,11 @@ class SequentialDriver(
             draft_proposal=draft_proposal,
             vocab_size=vocab_size,
             fold_index_glue=fold_index_glue,
+            synthetic_acceptance_schedule=(
+                speculative_config.synthetic_acceptance_schedule
+                if speculative_config
+                else "geometric"
+            ),
         )
         # Registered under the names the hand-written modules used, so the
         # state_dict keys and the weights registry are unchanged.
@@ -1369,6 +1402,8 @@ class SequentialDriver(
             signals = signal_buffers or []
             verify_lengths: TensorValue | None = None
             no_proposals: TensorValue | None = None
+            merged_live_ends: TensorValue | None = None
+            anchor_splits: TensorValue | None = None
             packed: Dim | None = None
             if self._input_spec.include_per_row_verify:
                 assert draft_scores is not None
@@ -1412,19 +1447,29 @@ class SequentialDriver(
                     w,
                     data_parallel_splits,
                 )
-                merged_tokens, merged_offsets = merge_draft_prefixes(
-                    tokens,
-                    input_row_offsets,
-                    draft_tokens,
-                    verify_lengths,
-                    packed,
+                # One replica keeps the compacted merge, so a DP1 graph is
+                # unchanged; more anchor each replica at its mirror slot.
+                anchor_splits = (
+                    data_parallel_splits
+                    if self.data_parallel_degree > 1
+                    else None
+                )
+                merged_tokens, merged_offsets, merged_live_ends = (
+                    merge_draft_prefixes(
+                        tokens,
+                        input_row_offsets,
+                        draft_tokens,
+                        verify_lengths,
+                        packed,
+                        anchor_splits,
+                    )
                 )
                 merged_tokens = ops.rebind(merged_tokens, ["merged_seq_len"])
                 merged_offsets = ops.rebind(
                     merged_offsets, ["input_row_offsets_len"]
                 )
-                # Each replica's lengths sum to its exact B_r * w, so the
-                # uniform stride serves the mirror's replica boundaries.
+                # Lengths sum to at most B_r * w: anchoring meets the mirror at
+                # each replica boundary; one replica's underspend is a tail.
                 host_merged_offsets = (
                     compute_host_merged_offsets(
                         host_input_row_offsets, return_n_logits[0] - 1
@@ -1506,6 +1551,7 @@ class SequentialDriver(
                 draft_block_offsets=draft_block_offsets,
                 verify_lengths=verify_lengths,
                 rows_without_proposals=no_proposals,
+                merged_live_ends=merged_live_ends,
             )
 
             verified = self._verify(batch)
@@ -1577,6 +1623,7 @@ class SequentialDriver(
                 verify_lengths=verify_lengths,
                 packed=packed,
                 host_input_row_offsets=host_input_row_offsets,
+                data_parallel_splits=anchor_splits,
             )
 
             all_draft_tokens, all_draft_dists, all_draft_scores = self._propose(
@@ -1767,6 +1814,7 @@ class SequentialDriver(
                     n_devs=len(self.devices),
                     device=batch.device0,
                     verify_lengths=batch.verify_lengths,
+                    merged_live_ends=batch.merged_live_ends,
                 )
 
             if prefill.token is not None:

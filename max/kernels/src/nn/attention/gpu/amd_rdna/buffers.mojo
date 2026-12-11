@@ -939,7 +939,7 @@ struct PRegisterBufferRDNA[
         var lane = lane_id()
         var lane_key_group, lane_seq_offset = divmod(lane, 16)
 
-        var reg_ptr = self.reg_tile.ptr
+        var reg_ptr = self.reg_tile.unsafe_ptr()
 
         comptime for m_mma in range(Self.num_m_mmas):
             comptime for n_mma_local in range(num_n_mmas_per_bk):

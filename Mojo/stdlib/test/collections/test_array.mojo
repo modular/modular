@@ -17,9 +17,9 @@ from std.compile import compile_info
 from std.hash import hash
 from std.memory import MaybeUninit
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from test_utils import (
     CopyCounter,
@@ -153,11 +153,11 @@ def test_array_getitem_slice() raises:
 
 
 def test_array_fill_with() raises:
-    var squares = Array[Int, 5](fill_with=lambda (i: Int) -> Int: i * i)
+    var squares = Array[Int, 5](fill_with=lambda i: i * i)
     for i in range(5):
         assert_equal(squares[i], i * i)
 
-    var strs = Array[String, 3](fill_with=lambda (i: Int) -> String: String(i))
+    var strs = Array[String, 3](fill_with=lambda i: String(i))
     for i in range(3):
         assert_equal(strs[i], String(i))
 
@@ -172,9 +172,7 @@ def test_array_fill_with_named_function() raises:
 
 
 def test_array_fill_with_non_movable() raises:
-    var arr = Array[NonMovable, 3](
-        fill_with=lambda (i: Int) -> NonMovable: NonMovable(i * 10)
-    )
+    var arr = Array[NonMovable, 3](fill_with=lambda i: NonMovable(i * 10))
     assert_equal(arr[0].value, 0)
     assert_equal(arr[1].value, 10)
     assert_equal(arr[2].value, 20)
@@ -185,7 +183,7 @@ def test_array_fill_with_wide_element() raises:
     # remainder here -- a different batch/remainder split than any scalar case.
     comptime size = 21
     var arr = Array[Array[Int, 4], size](
-        fill_with=lambda (i: Int) -> Array[Int, 4]: Array[Int, 4](fill=i)
+        fill_with=lambda i: Array[Int, 4](fill=i)
     )
     for i in range(size):
         for j in range(4):
@@ -194,21 +192,21 @@ def test_array_fill_with_wide_element() raises:
 
 def test_array_fill_with_crosses_batch_boundary() raises:
     comptime size = 130
-    var arr = Array[Int, size](fill_with=lambda (i: Int) -> Int: i + 1)
+    var arr = Array[Int, size](fill_with=lambda i: i + 1)
     for i in range(size):
         assert_equal(arr[i], i + 1)
 
 
 def test_array_fill_with_non_raising_closure_constructs_in_place() raises:
     var squares = Array[MoveCounter[Int], 3](
-        fill_with=lambda (i: Int) -> MoveCounter[Int]: MoveCounter(i * i)
+        fill_with=lambda i: MoveCounter(i * i)
     )
     for i in range(3):
         assert_equal(squares[i].move_count, 0)
 
 
 def test_array_fill_with_raising_closure() raises:
-    var squares = Array[Int, 3](fill_with=lambda (i: Int) raises -> Int: i * i)
+    var squares = Array[Int, 3](fill_with=lambda (i) raises: i * i)
     for i in range(3):
         assert_equal(squares[i], i * i)
 
@@ -291,21 +289,21 @@ def test_array_int_pointer() raises:
     var arr: Array[Int, 3] = [0, 10, 20]
 
     var ptr = arr.unsafe_ptr()
-    assert_equal(ptr[unsafe_offset=0], 0)
-    assert_equal(ptr[unsafe_offset=1], 10)
-    assert_equal(ptr[unsafe_offset=2], 20)
+    assert_equal(ptr.unsafe_offset(0)[], 0)
+    assert_equal(ptr.unsafe_offset(1)[], 10)
+    assert_equal(ptr.unsafe_offset(2)[], 20)
 
-    ptr[unsafe_offset=0] = 0
-    ptr[unsafe_offset=1] = 1
-    ptr[unsafe_offset=2] = 2
+    ptr.unsafe_offset(0)[] = 0
+    ptr.unsafe_offset(1)[] = 1
+    ptr.unsafe_offset(2)[] = 2
 
     assert_equal(arr[0], 0)
     assert_equal(arr[1], 1)
     assert_equal(arr[2], 2)
 
-    assert_equal(ptr[unsafe_offset=0], 0)
-    assert_equal(ptr[unsafe_offset=1], 1)
-    assert_equal(ptr[unsafe_offset=2], 2)
+    assert_equal(ptr.unsafe_offset(0)[], 0)
+    assert_equal(ptr.unsafe_offset(1)[], 1)
+    assert_equal(ptr.unsafe_offset(2)[], 2)
 
     # We make sure it lives long enough
     _ = arr
@@ -380,7 +378,7 @@ def test_unsafe_ptr() raises:
 
     var ptr = arr.unsafe_ptr()
     for i in range(N):
-        assert_equal(arr[i], ptr[unsafe_offset=i])
+        assert_equal(arr[i], ptr.unsafe_offset(i)[])
 
 
 def _test_size_of_array[current_type: Copyable, capacity: Int]() raises:
@@ -503,13 +501,13 @@ def test_write_repr_to() raises:
 
 
 def test_array_triviality() raises:
-    assert_true(IsTriviallyDeinitable[Array[Int, 1]])
-    assert_true(IsTriviallyCopyable[Array[Int, 1]])
-    assert_true(IsTriviallyMovable[Array[Int, 1]])
+    assert_true(is_trivially_deinitable[Array[Int, 1]])
+    assert_true(is_trivially_copyable[Array[Int, 1]])
+    assert_true(is_trivially_movable[Array[Int, 1]])
 
-    assert_false(IsTriviallyDeinitable[Array[String, 1]])
-    assert_false(IsTriviallyCopyable[Array[String, 1]])
-    assert_true(IsTriviallyMovable[Array[String, 1]])
+    assert_false(is_trivially_deinitable[Array[String, 1]])
+    assert_false(is_trivially_copyable[Array[String, 1]])
+    assert_true(is_trivially_movable[Array[String, 1]])
 
 
 def _return_array[copy: Bool = False]() -> Array[Int32, 4]:

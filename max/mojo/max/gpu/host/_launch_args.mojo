@@ -22,6 +22,7 @@ from std.sys import CompilationTarget, align_of, size_of
 from std.math import align_up
 
 from std.builtin.device_passable import DevicePassable
+from std.memory import OpaquePointer
 from std.reflection import reflect
 
 
@@ -46,6 +47,28 @@ struct DenseArgs[addrs_origin: Origin, length: Int]:
             uninitialized=True
         )
         self.sizes = Array[UInt64, Self.length](fill=0)
+
+    # TODO: Should this be restricted to TrivialRegisterPassable?
+    @inline(.always)
+    def __init__[
+        *Ts: AnyType
+    ](*args: *Ts, out self: DenseArgs[args.origin, Ts.length]):
+        """Initializes the slots from a variadic pack of launch arguments.
+
+        Parameters:
+            Ts: The types of the launch arguments.
+
+        Args:
+            args: The launch arguments.
+        """
+        self = DenseArgs[args.origin, Ts.length]()
+
+        comptime for i in range(Ts.length):
+            self.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
+                NoneType
+            ]()
+
+            self.sizes.unsafe_get(i) = UInt64(size_of[Ts[i]]())
 
 
 trait DeviceFunctionWrapper:
@@ -259,18 +282,49 @@ def _validate_encodable_arguments[
             actual_arg_type=actual_arg_type,
         ]()
 
-        var aligned_type_size = align_up(
-            size_of[actual_arg_type.device_type, target=target](), 8
-        )
-        if aligned_type_size != 0:
+        comptime slot = _encoded_arg_slot[actual_arg_type, target]()
+        comptime if slot.size != 0:
             num_translated_args += 1
+            tmp_arg_offset = align_up(tmp_arg_offset, slot.align)
             translated_arg_offsets[i] = tmp_arg_offset
-            tmp_arg_offset += aligned_type_size
+            tmp_arg_offset += slot.size
         else:
             # Zero-sized types (ZSTs) should not be stored directly.
             translated_arg_offsets[i] = -1
 
     return (num_translated_args, translated_arg_offsets^)
+
+
+def _encoded_arg_slot[
+    T: DevicePassable, target: CompilationTarget
+]() -> SlotLayout:
+    """Returns the launch buffer slot that holds an encoded `T`.
+
+    The host writes `T.device_type` into the slot, so the slot satisfies the
+    host and the device alignment of that type. The slot is also at least
+    8-byte aligned, so types with an alignment of 8 or less keep the same
+    slot offsets.
+    """
+    comptime device = SlotLayout.of[T.device_type, target]()
+    return SlotLayout(
+        device.size, max(8, device.align, align_of[T.device_type]())
+    )
+
+
+def _encoded_args_layout[
+    target: CompilationTarget,
+    ActualArgTypes: TypeList[Trait=DevicePassable, ...],
+]() -> SlotLayout:
+    """Returns the size and alignment of the buffer that holds the encoded
+    arguments at the offsets `_validate_encodable_arguments` returns."""
+    var size = 0
+    var align = 1
+    comptime for i in range(ActualArgTypes.length):
+        comptime slot = _encoded_arg_slot[ActualArgTypes[i], target]()
+        comptime if slot.size != 0:
+            size = align_up(size, slot.align) + slot.size
+            align = max(align, slot.align)
+    return SlotLayout(size, align)
 
 
 @inline(.always)

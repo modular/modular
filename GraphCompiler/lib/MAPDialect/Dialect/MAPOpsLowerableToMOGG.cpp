@@ -495,7 +495,7 @@ consumingKernelArg(Value mapResult, bool isOutput, MAPToMOGGState &state) {
           callInputs, callOp.getOutputs(), *adaptor.executeFunction,
           callOp.getCallee(), callOp.getHasSameVariadicOperandSize(),
           /*hasExtraOutputShapeArgument=*/false,
-          /*resultLeavesByValue=*/callOp.getOpaqueResult() != nullptr,
+          /*resultLeavesByValue=*/false,
           /*allowMutToImmut=*/true);
   if (mapping.isError())
     return std::nullopt;
@@ -774,13 +774,12 @@ LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
       consumingFusedContract(getResult(), /*isOutput=*/true, state);
   bool computeOutputArg = kind != MOGG::KernelOutputFusionLambdaType::Output;
 
-  // Set by `AllocateAccumulatingBuffers`.
-  Value intermediateTensor = getIntermediateTensor();
-  if (!intermediateTensor)
-    return emitOpError("MAPToMOGG: epilogue has no source tensor");
+  // Capture 0 is the store target. Only a compute lane, where the kernel does
+  // the store, writes through this pointer.
+  if (moggCaptures.empty())
+    return emitOpError("MAPToMOGG: epilogue has no store-target capture");
   Value outputPtr = MOGG::TensorGetPtrOp::create(
-      state.builder, loc, MOGG::PointerType::get(ctx),
-      state.mapping.lookup(intermediateTensor));
+      state.builder, loc, MOGG::PointerType::get(ctx), moggCaptures.front());
 
   bool isComputeTile = kind == MOGG::KernelOutputFusionLambdaType::ComputeTile;
   if (isTile)
@@ -919,8 +918,6 @@ LogicalResult CallOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   SmallVector<Value> callOutputs;
   for (Value callOut : getOutputs())
     callOutputs.push_back(state.mapping.lookup(callOut));
-  Value opaqueOut = getOpaqueResult();
-  Type opaqueResultTy = opaqueOut ? opaqueOut.getType() : Type();
 
   // Baked in so emit never inspects an output's producer.
   bool hasEpilogueFusion = llvm::any_of(callOutputs, [](Value out) {
@@ -941,14 +938,10 @@ LogicalResult CallOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
         fn->inputArguments.back().isVariadicContextType())))
     contexts = state.contextArgs;
 
-  auto call = MOGG::CallOpaqueOp::create(
-      state.builder, getLoc(),
-      opaqueResultTy ? TypeRange{opaqueResultTy} : TypeRange{}, getCalleeAttr(),
-      callInputs, callOutputs, contexts, getParams(),
-      state.builder.getBoolAttr(hasEpilogueFusion),
+  MOGG::CallOpaqueOp::create(
+      state.builder, getLoc(), getCalleeAttr(), callInputs, callOutputs,
+      contexts, getParams(), state.builder.getBoolAttr(hasEpilogueFusion),
       state.builder.getBoolAttr(getHasSameVariadicOperandSize()));
-  if (opaqueOut)
-    state.mapping.map(opaqueOut, call.getOpaqueResult());
   return success();
 }
 
@@ -1432,24 +1425,21 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   collectDynamicDims(getOperation(), state);
   getBody().walk([&](Operation *op) { collectDynamicDims(op, state); });
 
-  // Body block args: non-chain inputs, DPS outputs, dims, contexts. A
-  // tensor-like entry gets a pointer; an opaque input crosses as itself.
+  // Body block args: non-chain inputs, DPS outputs, dims, contexts. Each
+  // input and output gets a pointer.
   Block *body = builder.createBlock(&kernel.getBody());
-  auto addBodyArg = [&](Type ty) {
-    return body->addArgument(
-        isa<MO::OpaqueType>(ty) ? ty : Type(MOGG::PointerType::get(ctx)), loc);
+  auto addPointerArg = [&] {
+    return body->addArgument(MOGG::PointerType::get(ctx), loc);
   };
   SmallVector<BlockArgument> inputArgs;
-  // Indexed by result number; null for a by-value opaque or the chain.
+  // Indexed by result number; null for the chain.
   SmallVector<BlockArgument> outputArgs(resultTypes.size(), BlockArgument());
-  for (Value in : inputs)
-    inputArgs.push_back(addBodyArg(in.getType()));
+  for (size_t i = 0, e = inputs.size(); i < e; ++i)
+    inputArgs.push_back(addPointerArg());
   for (size_t i = 0, e = resultTypes.size(); i < e; ++i) {
     if (hasOutputChain && i + 1 == e)
       break;
-    if (isa<MO::OpaqueType>(resultTypes[i]))
-      continue;
-    outputArgs[i] = addBodyArg(resultTypes[i]);
+    outputArgs[i] = addPointerArg();
   }
   // E.g. `!mogg.dim<batch>`. Shapes hold no dim expressions, so each dynamic
   // dim is a `ParamDeclRefAttr`.
@@ -1497,10 +1487,6 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   // Keyed on the block args, since the region is isolated from above.
   Block::BlockArgListType inputBlockArgs = getInputBlockArgs();
   for (auto [i, in] : llvm::enumerate(inputs)) {
-    if (isa<MO::OpaqueType>(in.getType())) {
-      state.mapping.map(inputBlockArgs[i], inputArgs[i]);
-      continue;
-    }
     if (workspaces.contains(inputBlockArgs[i])) {
       state.mapping.map(inputBlockArgs[i],
                         buildWorkspace(loc, inputArgs[i], in.getType(), state));
@@ -1519,21 +1505,8 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
                       buildTensor(loc, outputArgs[i], resultTypes[i],
                                   MO::IOKind::Output, /*isMut=*/true, state));
 
-  // `map.yield` becomes the `mogg.output` forwarding the by-value result.
-  auto yieldOp = dyn_cast<YieldOp>(opaqueBody.back());
-  if (failed(state.lowerRegionBody(
-          opaqueBody, [&](Operation *op) { return op != yieldOp; })))
+  if (failed(state.lowerRegionBody(opaqueBody)))
     return failure();
-
-  // A yielded DPS output block arg is redundant and not forwarded.
-  if (getOpaqueResult() && yieldOp) {
-    Block::BlockArgListType outputArgs = getOutputBlockArgs();
-    for (Value operand : yieldOp.getOperands())
-      if (!llvm::is_contained(outputArgs, operand)) {
-        MOGG::OutputOp::create(builder, loc, state.mapping.lookup(operand));
-        break;
-      }
-  }
 
   replaceAllUsesWith(kernel.getResults());
   erase();

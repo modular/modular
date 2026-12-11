@@ -1468,10 +1468,10 @@ ParseResult ExprParser::parseFunctionType(ExprNode *&result) {
       internElements<ParsedArgument>(fnSignature.parsedArgs),
       internElements<ParsedArgument>(fnSignature.resultArg)[0],
       fnSignature.effects, fnSignature.isThin, fnSignature.thrownTypeExpr,
-      fnSignature.nestedOriginAccess,
+      fnSignature.abiExpr, fnSignature.nestedOriginAccess,
       internElements<ParsedOriginAccess>(fnSignature.refinedAccesses),
-      originExpr, internElements<ParsedConstraint>(paramList.bodyConstraints),
-      endLoc);
+      originExpr, fnSignature.closureConvention,
+      internElements<ParsedConstraint>(paramList.bodyConstraints), endLoc);
   return success();
 }
 
@@ -1521,16 +1521,12 @@ ParseResult ExprParser::parseLambda(ExprNode *&result) {
   // parentheses (otherwise the ":" introducing the body would be ambiguous).
   // A lambda may also take no arguments at all (e.g. `lambda: expr`), in which
   // case there is nothing to parse here.
-  if (getToken().is(Token::l_paren)) {
-    if (fnSignature.parseArgumentListAndEffects(*this, ArgListKind::kArgList))
+  if (getToken().is(Token::l_paren) || getToken().is(Token::identifier)) {
+    auto argListKind = getToken().is(Token::identifier)
+                           ? ArgListKind::kBareLambdaArgList
+                           : ArgListKind::kArgList;
+    if (fnSignature.parseArgumentListAndEffects(*this, argListKind))
       return failure();
-  } else if (getToken().is(Token::identifier)) {
-    // Python-style unparenthesized args (`lambda x, y: ...`) are not supported.
-    emitError(getToken().getLoc(),
-              "unparenthesized lambda arguments are not supported; write them "
-              "in parentheses, with types, e.g. "
-              "`lambda (x: Int, y: Int) -> Int: x + y`");
-    return failure();
   }
 
   // Capture list `{...}`, if present (no-op otherwise).
@@ -1551,7 +1547,7 @@ ParseResult ExprParser::parseLambda(ExprNode *&result) {
       lambdaLoc, internElements<ParsedArgument>(paramList.params),
       internElements<ParsedArgument>(fnSignature.parsedArgs),
       internElements<ParsedArgument>(fnSignature.resultArg)[0],
-      fnSignature.effects, fnSignature.thrownTypeExpr,
+      fnSignature.effects, fnSignature.thrownTypeExpr, fnSignature.abiExpr,
       internElements<std::tuple<StringRef, CaptureConvention, SMLoc>>(
           captureList.parsedCaptures),
       captureList.hasExplicitCaptureList, captureList.captureAllByConvention,

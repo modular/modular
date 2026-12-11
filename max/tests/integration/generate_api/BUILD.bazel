@@ -40,6 +40,10 @@ _ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/gemma4_modulev3",
 ]
 
+# Gemma 4's checkpoint name resolves through its graph-API variant, even
+# though gemma4_modulev3 serves the model.
+_GEMMA4_GRAPH_API = ["//max/python/max/pipelines/architectures/gemma4"]
+
 modular_py_library(
     name = "generate_api",
     testonly = True,
@@ -74,9 +78,9 @@ modular_py_test(
     env = _ENV | _REFERENCES_ENV,
     exec_properties = {"test.resources:gpu-memory": "180"},
     gpu_constraints = ["//:has_gpu"],
-    ignore_extra_deps = _ARCHITECTURES + [requirement("jinja2")],
+    ignore_extra_deps = _ARCHITECTURES + _GEMMA4_GRAPH_API + [requirement("jinja2")],
     tags = _TAGS,
-    deps = _TEST_DEPS + [requirement("transformers")],
+    deps = _TEST_DEPS + _GEMMA4_GRAPH_API + [requirement("transformers")],
 )
 
 modular_py_test(
@@ -87,9 +91,9 @@ modular_py_test(
     env = _ENV | _REFERENCES_ENV,
     exec_properties = {"test.resources:gpu-memory": "180"},
     gpu_constraints = ["//:has_gpu"],
-    ignore_extra_deps = _ARCHITECTURES + [requirement("jinja2")],
+    ignore_extra_deps = _ARCHITECTURES + _GEMMA4_GRAPH_API + [requirement("jinja2")],
     tags = _TAGS,
-    deps = _TEST_DEPS,
+    deps = _TEST_DEPS + _GEMMA4_GRAPH_API,
 )
 
 modular_py_test(

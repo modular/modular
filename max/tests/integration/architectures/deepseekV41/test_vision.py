@@ -107,8 +107,31 @@ def test_encoder_declares_the_checkpoints_vision_tensors() -> None:
 
 
 def test_encoder_input_types_name_the_packed_dims() -> None:
+    """The tree groups the inputs by how a serving engine packs images.
+
+    The leaves keep the encoder's argument order, which Mach's registry
+    boot wires slot by slot.
+    """
     config = vision_config()
-    types = vision_input_types(config, DeviceRef.GPU(0), DType.bfloat16)
+    tree = vision_input_types(config, DeviceRef.GPU(0), DType.bfloat16)
+    assert [(name, group.kind) for name, group in tree.items()] == [
+        ("patches", "vision_rows"),
+        ("segments", "vision_segments"),
+        ("segment_bound", "vision_host_max"),
+        ("aligner", "vision_row_index"),
+        ("span", "vision_rows"),
+    ]
+    names = [name for group in tree.values() for name in group]
+    assert names == [
+        "patches",
+        "rot_cos",
+        "rot_sin",
+        "cu_seqlens",
+        "max_seqlen",
+        "aligner_index",
+        "span_layout",
+    ]
+    types = [t for group in tree.values() for t in group.values()]
     assert [t.dtype for t in types] == [
         DType.bfloat16,
         DType.float32,
@@ -138,9 +161,45 @@ def test_packed_inputs_cover_each_images_patches_and_span() -> None:
     assert int(host.aligner_index.max()) == patches
     spans = [span_tokens(h, w, 3) for h, w in grids]
     assert spans == [2 * 3 + 2, 1 * 2 + 2]
-    assert host.span_index.shape == (sum(spans),)
-    # Rows 0-4 are aligner rows; 5, 6 and 7 the start, newline and end.
-    assert host.span_index.tolist() == [5, 0, 1, 6, 2, 3, 6, 7, 5, 4, 6, 7]
+    # Each image's codes stand alone: start, rows of image positions each
+    # ended by a newline, then end.
+    assert host.span_layout.tolist() == [1, 0, 0, 2, 0, 0, 2, 3, 1, 0, 2, 3]
+
+
+def test_images_pack_by_their_input_groups() -> None:
+    """Packing each image's own inputs by its group's rule gives the inputs
+    of the images packed together, as Mach's ``VisionPlan::pack`` packs
+    the ``vision_preprocess`` graph's per-image outputs."""
+    config = vision_config()
+    grids = [(4, 5), (3, 3), (7, 2), (1, 1)]
+    singles = [vision_inputs([grid], config) for grid in grids]
+    rows = [h * w for h, w in grids]
+    offsets = np.cumsum([0, *rows])
+    total = int(offsets[-1])
+    aligner = []
+    for single, base, n in zip(singles, offsets[:-1], rows, strict=True):
+        index = single.aligner_index
+        aligner.append(np.where(index == n, total, index + base))
+    packed = vision_inputs(grids, config)
+    for name in ("rot_cos", "rot_sin", "span_layout"):
+        np.testing.assert_array_equal(
+            np.concatenate([getattr(s, name) for s in singles]),
+            getattr(packed, name),
+        )
+    np.testing.assert_array_equal(
+        np.concatenate(
+            [
+                [0],
+                *(
+                    s.cu_seqlens[1:] + b
+                    for s, b in zip(singles, offsets[:-1], strict=True)
+                ),
+            ]
+        ),
+        packed.cu_seqlens,
+    )
+    assert int(packed.max_seqlen) == max(int(s.max_seqlen) for s in singles)
+    np.testing.assert_array_equal(np.concatenate(aligner), packed.aligner_index)
 
 
 def test_vision_rope_theta_may_be_a_float() -> None:
@@ -212,7 +271,7 @@ def test_each_launch_packs_its_own_images() -> None:
         assert launch[0].shape == (sum(h * w for h, w in grids), 588)
         np.testing.assert_array_equal(launch[3].to_numpy(), host.cu_seqlens)
         np.testing.assert_array_equal(launch[5].to_numpy(), host.aligner_index)
-        np.testing.assert_array_equal(launch[6].to_numpy(), host.span_index)
+        np.testing.assert_array_equal(launch[6].to_numpy(), host.span_layout)
     for launch, fills in zip(
         launches, [[1] * 9 + [2] * 9, [3] * 18], strict=True
     ):

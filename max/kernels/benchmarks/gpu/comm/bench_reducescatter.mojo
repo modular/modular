@@ -191,10 +191,10 @@ def bench_reducescatter_2d[
         )
         list_of_ctx[gpu_idx].enqueue_memset[.uint8](signal_buffers[gpu_idx], 0)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with_unrolled=lambda [i]() {ref}: Signal.unsafe_ptr_from(
+            signal_buffers[i]
+        )
     )
 
     # Create 2D input and output TileTensors.
@@ -244,7 +244,7 @@ def bench_reducescatter_2d[
                 var input = cb_inputs[ctx_idx].offset_ptr(cache_iter)
                 reducescatter_quant[dtype, ngpus, quant_bits](
                     input.as_unsafe_any_origin().as_imm(),
-                    out_bufs[ctx_idx].ptr.as_unsafe_any_origin(),
+                    out_bufs[ctx_idx].unsafe_ptr().as_unsafe_any_origin(),
                     input.as_unsafe_any_origin().as_imm(),
                     M,
                     D,
@@ -438,10 +438,8 @@ def bench_reducescatter[
         )
         list_of_ctx[gpu_idx].enqueue_memset[.uint8](signal_buffers[gpu_idx], 0)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Create input and output TileTensors

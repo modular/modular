@@ -20,14 +20,14 @@ from std._gpu.host.info import (
     TargetAccelerator,
     TargetAcceleratorCollection,
     TargetAcceleratorType,
-    _K,
-    _KB,
+    _k,
+    _kb,
 )
 from std._plugin.hip import HIPPlugin
 
 from . import HipMaxPlugin
 
-comptime HIP_PLUGINS = TypeList.of[HIPPlugin, HipMaxPlugin]().values
+comptime HIP_PLUGINS = TypeList.Of[HIPPlugin, HipMaxPlugin]().values
 """The `opaque_plugin` payload of every AMD target."""
 
 
@@ -37,7 +37,7 @@ struct HipTargets(TargetAcceleratorCollection):
     comptime vendor_name: String = "AMD"
 
     # fmt: off
-    comptime RAW_TARGETS = TypeList.of[
+    comptime RAW_TARGETS = TypeList.Of[
         Trait=TargetAcceleratorType,
         MI250X     ._with_cli_values[["gfx90a", "mi250x"]],
         MI300X     ._with_cli_values[["gfx942", "mi300x"]],
@@ -100,45 +100,45 @@ struct HipTargets(TargetAcceleratorCollection):
 comptime AMDCDNA2Family = AcceleratorArchitectureFamily(
     warp_size=64,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=64 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=64 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """AMD CDNA2 architecture family (gfx90a)."""
 
 comptime AMDCDNA3Family = AcceleratorArchitectureFamily(
     warp_size=64,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=64 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=64 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """AMD CDNA3 architecture family (gfx94x)."""
 
 comptime AMDCDNA4Family = AcceleratorArchitectureFamily(
     warp_size=64,
     threads_per_multiprocessor=64 * 32,
-    shared_memory_per_multiprocessor=160 * _KB,
-    max_registers_per_block=64 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=160 * _kb,
+    max_registers_per_block=64 * _k,
+    max_thread_block_size=_k,
 )
 """AMD CDNA4 architecture family (gfx95x)."""
 
 comptime AMDCDNA5Family = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=32 * 32,
-    shared_memory_per_multiprocessor=320 * _KB,
-    max_registers_per_block=32 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=320 * _kb,
+    max_registers_per_block=32 * _k,
+    max_thread_block_size=_k,
 )
 """AMD CDNA5 architecture family (gfx125x)."""
 
 comptime AMDRDNAFamily = AcceleratorArchitectureFamily(
     warp_size=32,
     threads_per_multiprocessor=32 * 32,
-    shared_memory_per_multiprocessor=32 * _KB,
-    max_registers_per_block=32 * _K,
-    max_thread_block_size=_K,
+    shared_memory_per_multiprocessor=32 * _kb,
+    max_registers_per_block=32 * _k,
+    max_thread_block_size=_k,
 )
 """AMD RDNA architecture family."""
 

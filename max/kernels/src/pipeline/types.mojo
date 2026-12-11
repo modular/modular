@@ -17,6 +17,7 @@ OpCost, TargetCostModel, OpDesc, DepKind, DepEdge, EdgeRule, and
 the annotate_ops helper.
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import Array
 from std.collections import List
 
@@ -136,7 +137,7 @@ struct _Ops(EnumLike, ScheduleOps):
     # exhaustive. An unknown tag maps past the case indices.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "BARRIER".value,
         "WAIT_VM".value,
         "WAIT_LGKM".value,
@@ -146,7 +147,7 @@ struct _Ops(EnumLike, ScheduleOps):
         "NONE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -221,13 +222,13 @@ struct Phase(EnumLike, Equatable, ImplicitlyCopyable, Movable):
     comptime KERNEL = Self(1)
     comptime EPILOGUE = Self(2)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "PROLOGUE".value,
         "KERNEL".value,
         "EPILOGUE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -274,7 +275,7 @@ struct OpRole(EnumLike, Equatable, ImplicitlyCopyable, Movable):
     # named cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "GLOBAL_LOAD".value,
         "SHARED_STORE".value,
         "FRAGMENT_LOAD".value,
@@ -285,7 +286,7 @@ struct OpRole(EnumLike, Equatable, ImplicitlyCopyable, Movable):
         "NONE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

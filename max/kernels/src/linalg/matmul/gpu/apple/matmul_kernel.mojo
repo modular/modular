@@ -758,8 +758,8 @@ struct AppleM5MatMul[
         comptime assert (
             L.b_type == Self.b_type
         ), "A-loader b_type must match the kernel's b_type"
-        var c_ptr = c.ptr
-        var b_ptr = b.ptr
+        var c_ptr = c.unsafe_ptr()
+        var b_ptr = b.unsafe_ptr()
         var m = Int(c.dim[0]())
         var n = Int(c.dim[1]())
 
@@ -1392,7 +1392,7 @@ struct AppleM5MatMul[
         # (struct fields cannot expose `AnyOrigin`); `a` outlives the body.
         var row_base = Self._sg_row_base(log2_grid_m, log2_grid_n)
         var sg_row_idx = row_base // Int32(SG_M)
-        var a_ptr = a.ptr.unsafe_origin_cast[ImmUntrackedOrigin]()
+        var a_ptr = a.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
 
         var a_mat = TileTensor[linear_idx_type=Self.linear_idx_type](
             a_ptr, Layout(Coord(m, k), Coord(k, Idx[1]))
@@ -1470,7 +1470,7 @@ struct AppleM5MatMul[
 
         var row_base = Self._sg_row_base(log2_grid_m, log2_grid_n)
         var sg_row_idx = row_base // Int32(SG_M)
-        var a_ptr = a.ptr.unsafe_origin_cast[ImmUntrackedOrigin]()
+        var a_ptr = a.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
 
         # Same A-slab clamp shift as `run` (see its comment). Unconditional
         # here since the `comptime assert` above guarantees `clamp_edge=True`.
@@ -1774,7 +1774,7 @@ struct AppleM5MatMul[
             Self.NUM_MMA_N,
             c_aligned=c_aligned,
         ](
-            input.ptr.unsafe_origin_cast[ImmUntrackedOrigin](),
+            input.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
             row_base,
             rb,
             cb,
@@ -1848,8 +1848,8 @@ struct AppleM5MatMul[
             k_per_split: K extent per split, a multiple of `BK`; split `s`
                 owns `[s*k_per_split, min(K, (s+1)*k_per_split))`.
         """
-        var a_ptr = a.ptr
-        var b_ptr = b.ptr
+        var a_ptr = a.unsafe_ptr()
+        var b_ptr = b.unsafe_ptr()
         var m = Int(a.dim[0]())
         var k = Int(a.dim[1]())
         var n = Int(b.dim[0]()) if Self.transpose_b else Int(b.dim[1]())
@@ -2107,7 +2107,7 @@ struct AppleM5MatMul[
         compute_fn: ComputeFnType,
     ):
         var _num_splits = Int(num_splits)
-        var c_ptr = c.ptr
+        var c_ptr = c.unsafe_ptr()
         var m = Int(c.dim[0]())
         var n = Int(c.dim[1]())
 

@@ -27,6 +27,7 @@ from max.driver import DeviceSpec
 from max.experimental.cascade import (
     ChatMessage,
     GenAIRequest,
+    GenAIStreamMetadata,
     GenAITextChunk,
     LocalRuntime,
     TextGenOptions,
@@ -100,7 +101,9 @@ async def test_decode_streams_requested_token_count(model_path: str) -> None:
         # One deploy (one model-worker subprocess), several decode requests.
         for num_tokens in (4, 8):
             req = TextGenOptions(num_tokens=num_tokens, ignore_eos=True)
-            chunks = [chunk async for chunk in await proxy.decode(req, prompt)]
+            items = [item async for item in await proxy.decode(req, prompt)]
+            assert isinstance(items[0], GenAIStreamMetadata)
+            chunks = [item for item in items if isinstance(item, np.ndarray)]
             generated = (
                 np.concatenate(chunks)
                 if chunks
@@ -118,7 +121,11 @@ async def test_decode_stops_on_eos(model_path: str) -> None:
     async with LocalRuntime() as rt, _pipeline_method_scope():
         proxy = await rt.deploy(pipeline.model)
         req = TextGenOptions(num_tokens=16, ignore_eos=False)
-        chunks = [chunk async for chunk in await proxy.decode(req, prompt)]
+        chunks = [
+            chunk
+            async for chunk in await proxy.decode(req, prompt)
+            if isinstance(chunk, np.ndarray)
+        ]
         generated = (
             np.concatenate(chunks) if chunks else np.array([], dtype=np.int32)
         )
@@ -140,9 +147,13 @@ async def test_greedy_decode_answers_capital_of_france(model_path: str) -> None:
         tokenizer = await rt.deploy(pipeline.tokenizer)
         model = await rt.deploy(pipeline.model)
 
-        prompt = await (await tokenizer.encode(messages))
+        prompt = await (await tokenizer.encode(messages, None))
         req = TextGenOptions(num_tokens=20, temperature=0.0)
-        chunks = [chunk async for chunk in await model.decode(req, prompt)]
+        chunks = [
+            chunk
+            async for chunk in await model.decode(req, prompt)
+            if isinstance(chunk, np.ndarray)
+        ]
         generated = (
             np.concatenate(chunks) if chunks else np.array([], dtype=np.int32)
         )

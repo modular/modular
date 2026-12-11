@@ -63,13 +63,14 @@ deepseekV41_arch = SupportedArchitecture(
     weight_rules=weight_adapters.deepseek_v41_weight_rules,
     use_weight_rules=True,
     weight_rules_for_artifacts_only=True,
-    # The trunk serves every request with a zero window start and a zero
-    # write floor; a request resumed from cached pages would read its
-    # window from position 0 and land compressor and indexer writes in
-    # blocks the cached prefix shares with other sessions. Prefix caching
-    # stays off until resuming from cached pages is supported, and an
-    # artifact export records it off.
+    # A request resumed from cached pages must rebuild its window below the
+    # hit and write no compressor or indexer block the cached prefix shares.
+    # MAX Serve stages a zero window start and write floor and shares the
+    # window's pages, so it serves with prefix caching off. The Mach engine
+    # rebuilds the request-private window and stages both bounds, so an
+    # artifact export records prefix caching on.
     required_arguments={"enable_prefix_caching": False},
+    prefix_caching_in_artifacts=True,
     config=RegisteredDeepseekV41Config,
     batching=RegisteredDeepseekV41BatchProcessor,
     reasoning_parser="deepseekv4",
@@ -78,4 +79,7 @@ deepseekV41_arch = SupportedArchitecture(
     checkpoint_drafts={"dspark": "DSparkDeepseekV41DraftModel"},
     # The serving engine boots the fused graph by this name.
     spec_decode_graph_names={"dspark": "UnifiedDSparkDeepseekV41"},
+    # The trunk's decoder plans the kept-row replay, the one mechanism a
+    # per-row verify export cannot serve.
+    plans_decoder_replay=True,
 )

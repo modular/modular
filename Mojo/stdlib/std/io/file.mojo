@@ -233,7 +233,7 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
 
     comptime _kgen_niched_field_name = "_fd".value
 
-    def read(self, size: Int = -1) raises -> String:
+    def read(self, size: Int = -1) raises IOError -> String:
         """Reads data from a file and sets the file handle seek position. If
         size is left as the default of -1, it will read to the end of the file.
         Setting size to a number larger than what's in the file will set
@@ -246,8 +246,8 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
           The contents of the file.
 
         Raises:
-            An error if this file handle is invalid, or if the file read
-            returned a failure.
+            `IOError` if the read fails, or with kind `invalid_data` if the
+            bytes read aren't valid UTF-8.
 
         Examples:
 
@@ -285,7 +285,10 @@ struct FileHandle(Movable, Writer, _FieldNicheable):
         """
 
         var bytes = self.read_bytes(size)
-        return String(from_utf8=bytes)
+        try:
+            return String(from_utf8=bytes)
+        except e:
+            raise IOError(utf8_error=e, operation="read")
 
     def read[
         dtype: DType, origin: MutOrigin

@@ -23,7 +23,7 @@
 
 # expected-error @+2{{function instantiation failed}}
 @export
-def entry_method() abi("Mojo"):
+def entry_method() abi(.mojo):
     foo()  # expected-note {{call expansion failed}}
 
 
@@ -55,7 +55,7 @@ def my_rebind[
     //,
     dest_type: TrivialRegisterPassable,
 ](src: src_type) -> dest_type:
-    # expected-note @below {{rebind input type '!kgen.scalar<f32>' does not match result type '!kgen.scalar<index>'}}
+    # expected-note @below {{rebind input type '!kgen.struct<(struct<(scalar<f32>)>)>' does not match result type '!kgen.struct<(struct<(scalar<index>)>)>'}}
     return __mlir_op.`kgen.rebind`[_type=dest_type](src)
 
 

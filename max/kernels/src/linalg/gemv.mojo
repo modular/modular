@@ -13,6 +13,7 @@
 
 """Provides general matrix-vector (GEMV) and general vector-matrix (GEVM) kernels for CPU and GPU."""
 
+from std.builtin._enum import EnumLike
 from std.math import align_down, align_up, ceildiv
 from std.math.uutils import ufloordiv
 from std.sys import (
@@ -101,7 +102,7 @@ struct GEMVAlgorithm(
     on runtime shape information and target architecture.
     """
 
-    comptime _enum_case_types = TypeList.of[
+    comptime _enum_case_types = TypeList.Of[
         Tuple[],
         Tuple[],
         Tuple[],
@@ -110,7 +111,7 @@ struct GEMVAlgorithm(
         Tuple[],
         Tuple[],
     ].values
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "GemvKernel".value,
         "GemvKernelVector".value,
         "GemvSplitK".value,
@@ -4710,8 +4711,10 @@ struct _MmaCpAsyncGmemLoaderA[
                     1 + next_stage * 2
                 ][].try_wait(next_phase)
 
-            var gmem_base = self.act.ptr.unsafe_address_space_cast[.global]()
-            var smem_tile_ptr = self.smem_a[self.stage].ptr
+            var gmem_base = self.act.unsafe_ptr().unsafe_address_space_cast[
+                .global
+            ]()
+            var smem_tile_ptr = self.smem_a[self.stage].unsafe_ptr()
             comptime for v in range(Self.vec_per_iter):
                 var linear = (
                     self.local_tid * Self.VEC_ELEMS
@@ -4850,8 +4853,10 @@ struct _MmaCpAsyncGmemLoaderB[
                     1 + next_stage * 2
                 ][].try_wait(next_phase)
 
-            var gmem_base = self.weight.ptr.unsafe_address_space_cast[.global]()
-            var smem_tile_ptr = self.smem_b[self.stage].ptr
+            var gmem_base = self.weight.unsafe_ptr().unsafe_address_space_cast[
+                .global
+            ]()
+            var smem_tile_ptr = self.smem_b[self.stage].unsafe_ptr()
             comptime for v in range(Self.vec_per_iter):
                 var linear = (
                     self.local_tid * Self.VEC_ELEMS
@@ -4962,8 +4967,8 @@ struct _MmaCpAsyncMmaComputer[
         for loop_idx in range(k_iters):
             self.smem_barrier[self.stage * 2][].wait(self.phase)
 
-            var a_tile_ptr = self.smem_a[self.stage].ptr
-            var b_tile_ptr = self.smem_b[self.stage].ptr
+            var a_tile_ptr = self.smem_a[self.stage].unsafe_ptr()
+            var b_tile_ptr = self.smem_b[self.stage].unsafe_ptr()
             comptime for phase in range(Self.k_phases):
                 var k_in_tile = self.warp_k_off + phase * 16
 
@@ -5415,7 +5420,9 @@ def _gemm_mma_cpasync_kernel_impl[
     var cta_n = tile_n * block_idx.y
     var batch_idx = block_idx.z
 
-    var out_ptr = output.ptr.unsafe_offset(batch_idx * _gemm_m * _gemm_n)
+    var out_ptr = output.unsafe_ptr().unsafe_offset(
+        batch_idx * _gemm_m * _gemm_n
+    )
 
     # K-loop parameters.
     var k_iters = _gemm_k // tile_k
@@ -5953,7 +5960,7 @@ def _enqueue_gemm_mma_cpasync[
             pdl_level=pdl_level,
             swapAB=swapAB,
         ]
-        ctx.enqueue_function[kernel, dump_asm=False](
+        ctx.enqueue_function[kernel](
             c,
             a_operand,
             b_operand,
@@ -5986,7 +5993,7 @@ def _enqueue_gemm_mma_cpasync[
             pdl_level=pdl_level,
             swapAB=swapAB,
         ]
-        ctx.enqueue_function[kernel, dump_asm=False](
+        ctx.enqueue_function[kernel](
             c,
             a_operand,
             b_operand,
@@ -6018,7 +6025,7 @@ def _enqueue_gemm_mma_cpasync[
             pdl_level=pdl_level,
             swapAB=swapAB,
         ]
-        ctx.enqueue_function[kernel, dump_asm=False](
+        ctx.enqueue_function[kernel](
             c,
             a_operand,
             b_operand,

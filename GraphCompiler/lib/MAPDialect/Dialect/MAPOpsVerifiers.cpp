@@ -60,16 +60,6 @@ CallOpaqueOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
   return mlir::success();
 }
 
-LogicalResult CallOpaqueOp::verify() {
-  // `$outputs` is `AnyType`; a by-value `!mo.opaque` belongs in
-  // `$opaqueResult`.
-  for (Value output : getOutputs())
-    if (isa<MO::OpaqueType>(output.getType()))
-      return emitOpError("an opaque is returned through its result, not passed "
-                         "as a destination in 'outputs'");
-  return mlir::success();
-}
-
 //===----------------------------------------------------------------------===//
 // map.call.elementwise
 //===----------------------------------------------------------------------===//
@@ -89,33 +79,12 @@ CallElementwiseOp::verifySymbolUses(SymbolTableCollection &symbolTable) {
 
 LogicalResult IterOpaqueOp::verify() {
   // The block-arg accessors and the epilogue fusers (result `i` <-> output
-  // block arg `i`) rely on [DPS results..., by-value opaque?, chain?]; any
-  // other order would silently misalign them.
-  bool seenByValue = false;
-  for (Value result : getResults()) {
-    Type ty = result.getType();
-    if (isa<MO::OpaqueType>(ty) || isa<MO::ChainType>(ty)) {
-      seenByValue = true;
-      continue;
-    }
-    if (seenByValue)
-      return emitOpError("destination-passing results must precede a by-value "
-                         "opaque result and the output chain");
-  }
-
-  // A by-value result needs a `map.yield` of something other than a DPS
-  // output block arg (yielding only those is legal but redundant).
-  if (getOpaqueResult()) {
-    auto yieldOp = dyn_cast<YieldOp>(getBody().front().back());
-    Block::BlockArgListType outputArgs = getOutputBlockArgs();
-    bool yieldsByValue =
-        yieldOp && llvm::any_of(yieldOp.getOperands(), [&](Value operand) {
-          return !llvm::is_contained(outputArgs, operand);
-        });
-    if (!yieldsByValue)
-      return emitOpError("has a by-value result but its body does not "
-                         "map.yield a value for it");
-  }
+  // block arg `i`) rely on [DPS results..., chain?]; any other order would
+  // silently misalign them.
+  ResultRange results = getResults();
+  for (auto [i, result] : llvm::enumerate(results))
+    if (isa<MO::ChainType>(result.getType()) && i + 1 != results.size())
+      return emitOpError("only the last result may be a chain");
 
   return mlir::success();
 }

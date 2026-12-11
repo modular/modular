@@ -159,7 +159,7 @@ def testNestedClosures(p: Pointer[Int, MutAnyOrigin]) -> Int:
     def outer() {var} -> Int:
         # expected-note @below {{add '@__allow_legacy_any_origin_fields'}}
         def inner() {var} -> Int:
-            # expected-warning @below {{capture 'p' of type}}
+            # expected-warning @below @times(2) {{capture 'p' of type}}
             return p[]
 
         return inner()

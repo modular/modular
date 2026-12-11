@@ -35,6 +35,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/STLExtras.h"
 
 using namespace M;
 using namespace KGEN;
@@ -103,21 +104,15 @@ struct LowerAsyncBuildContext {
   Coroutine createCoroutine(FuncOp originalFunction, Temp temperature);
 
 private:
-  /// Given a function, calculate the full coroutine type. If include args is
-  /// true, the arguments are assumed to be in state -1. Otherwise they are
-  /// considered to be in state 0. In the former case they are always added to
-  /// the frame.
-  COTypes calculateFrame(FuncOp original, bool includeArgs);
+  /// Given a function, calculate the full coroutine type. When `isHot` is
+  /// false, every function argument stays in the frame.
+  COTypes calculateFrame(FuncOp original, bool isHot);
 
   FuncOp createColdRamp(StringRef prefix, FuncType originalSignature,
                         COTypes &coTypes, FuncOp resumeFunction);
   /// Given an async function (a:A...) -> B, create a resume function
   /// (continuation:C) -> ()
   FuncOp createColdResume(StringRef prefix, FuncOp funcOp, COTypes &coTypes);
-  /// Given an async function and cold and hot coroutine types, create a resume
-  /// function that can be shared by hot and cold ramps.
-  FuncOp createSharedResume(StringRef prefix, FuncOp funcOp,
-                            COTypes &coldCoTypes, Type hotCoroType);
   void populateHotResumeFrom(FuncOp original, FuncOp target,
                              COTypes &coTypesOfOriginal);
 
@@ -689,61 +684,6 @@ void LowerAsyncBuildContext::populateHotResumeFrom(FuncOp original,
                     resumeFunction.getResultTypes())));
 }
 
-FuncOp LowerAsyncBuildContext::createSharedResume(StringRef prefix,
-                                                  FuncOp originalAsyncFunc,
-                                                  COTypes &coldcoTypes,
-                                                  Type hotCoroType) {
-  // (1) Create the cold resume.
-  FuncOp resumeFunction =
-      createColdResume(prefix, originalAsyncFunc, coldcoTypes);
-
-  // (2) Replace coldContType with hotContType.
-  mlir::AttrTypeReplacer walker;
-  Type coldContType = resumeFunction.getCoroutineType().value();
-  walker.addReplacement([coldContType, hotCoroType](Type type) {
-    if (type == coldContType)
-      return hotCoroType;
-    return type;
-  });
-  walker.recursivelyReplaceElementsIn(resumeFunction, true, true, true);
-
-  // (3) Bitcast the continuation to the cold type in the first state.
-  builder.setInsertionPointToStart(&resumeFunction.getBodyRegion().front());
-  Value hotStartContinuation = resumeFunction.getArgument(0);
-  size_t hotContSize =
-      cast<StructType>(
-          cast<PointerType>(hotStartContinuation.getType()).getElementType())
-          .getElementTypes()
-          ->size();
-  auto pointerBitcast = PointerBitcastOp::create(
-      builder, PointerType::get(coldContType), hotStartContinuation);
-  Value coldStartContinuation = pointerBitcast.getResult();
-  for (VirtualBlock virtualBlock :
-       coldcoTypes.getFrameData()->frame->firstStateVirtualBlocks()) {
-    Operation *current = virtualBlock;
-    while (current->getPrevNode()) {
-      Operation *prev = current->getPrevNode();
-      if (isa<SuspendOp, HLCF::ControlFlowNode>(prev))
-        break;
-      current = prev;
-    }
-
-    while (current) {
-      auto gep = dyn_cast<StructGEPOp>(current);
-      if (gep && gep.getContainer() == hotStartContinuation) {
-        auto indexAttr = cast<IntegerAttr>(gep.getIndex());
-        if (static_cast<size_t>(indexAttr.getInt()) >= hotContSize)
-          current->setOperand(0, coldStartContinuation);
-      }
-      Operation *next = current->getNextNode();
-      if (next && isa<HLCF::ControlFlowNode, HLCF::ControlFlowTerminator,
-                      CO::SuspendOp>(next))
-        break;
-      current = next;
-    }
-  }
-  return resumeFunction;
-}
 FuncOp LowerAsyncBuildContext::createHotRamp(StringRef prefix, FuncOp original,
                                              COTypes &coTypes,
                                              FuncOp resumeFunction,
@@ -899,8 +839,7 @@ FuncOp LowerAsyncBuildContext::createColdRamp(StringRef prefix,
   return rampFunction;
 }
 
-COTypes LowerAsyncBuildContext::calculateFrame(FuncOp original,
-                                               bool includeArgs) {
+COTypes LowerAsyncBuildContext::calculateFrame(FuncOp original, bool isHot) {
   auto [errorValue, memoryResultValue] = getErrorAndMemoryValues(original);
   // Clones ops whose values should not be stored in the frame before each use
   // that crosses a suspend. This includes constants and pointer offsets.
@@ -908,8 +847,7 @@ COTypes LowerAsyncBuildContext::calculateFrame(FuncOp original,
     cloneFrameArgs(original, builder, dominanceInfo, frame);
   };
   FrameData frameData(original, errorValue, memoryResultValue,
-                      rematerializeFrameValues, /*isHot=*/!includeArgs,
-                      evaluateFrame);
+                      rematerializeFrameValues, /*isHot=*/isHot, evaluateFrame);
   COTypes coTypes(
       builder.getContext(), std::move(frameData),
       StructType::get(original.getContext(), original.getResultTypes()));
@@ -922,7 +860,7 @@ Coroutine LowerAsyncBuildContext::createCoroutine(FuncOp originalAsyncFunc,
   if (temperature == Temp::Cold) {
     FuncType originalSignature =
         originalAsyncFunc.getFuncTypeGenerator().getBody();
-    COTypes coTypes(calculateFrame(originalAsyncFunc, /*includeArgs=*/true));
+    COTypes coTypes(calculateFrame(originalAsyncFunc, /*isHot=*/false));
     FuncOp resumeFunction =
         createColdResume(prefix, originalAsyncFunc, coTypes);
     FuncOp coldRamp =
@@ -931,8 +869,7 @@ Coroutine LowerAsyncBuildContext::createCoroutine(FuncOp originalAsyncFunc,
     originalAsyncFunc->erase();
     return coro;
   } else if (temperature == Temp::Hot) {
-    COTypes hotCoTypes(
-        calculateFrame(originalAsyncFunc, /*includeArgs=*/false));
+    COTypes hotCoTypes(calculateFrame(originalAsyncFunc, /*isHot=*/true));
     builder.setInsertionPoint(originalAsyncFunc);
     StringAttr resumeName = builder.getStringAttr(prefix + "_resume");
     auto resumeSignature =
@@ -958,10 +895,23 @@ Coroutine LowerAsyncBuildContext::createCoroutine(FuncOp originalAsyncFunc,
     FuncType originalSignature =
         originalAsyncFunc.getFuncTypeGenerator().getBody();
     FuncOp clone = originalAsyncFunc.clone();
-    COTypes hotCoTypes(calculateFrame(clone, /*includeArgs=*/false));
-    COTypes coTypes(calculateFrame(originalAsyncFunc, /*includeArgs=*/true));
-    FuncOp sharedResume = createSharedResume(prefix, originalAsyncFunc, coTypes,
-                                             hotCoTypes.getContinuationType());
+    // Both starts share one resume, so they must share one frame.
+    COTypes hotCoTypes(calculateFrame(clone, /*isHot=*/false));
+    COTypes coTypes(calculateFrame(originalAsyncFunc, /*isHot=*/false));
+    assert(coTypes.getFrameData()->frameTypes ==
+               hotCoTypes.getFrameData()->frameTypes &&
+           "hot and cold starts must compute the same frame layout");
+    assert(llvm::equal(coTypes.getFrameData()->argsInFrame,
+                       hotCoTypes.getFrameData()->argsInFrame,
+                       [](const FrameData::ArgInFrame &a,
+                          const FrameData::ArgInFrame &b) {
+                         return a.argIndex == b.argIndex &&
+                                a.frameIndex == b.frameIndex;
+                       }) &&
+           "hot and cold starts must give each argument the same frame slot");
+    assert(hotCoTypes.getContinuationType() == coTypes.getContinuationType() &&
+           "hot and cold starts must compute the same continuation type");
+    FuncOp sharedResume = createColdResume(prefix, originalAsyncFunc, coTypes);
     FuncOp hotRamp = createHotRamp(prefix, clone, hotCoTypes, sharedResume,
                                    /*takeOriginal=*/true);
     FuncOp coldRamp =

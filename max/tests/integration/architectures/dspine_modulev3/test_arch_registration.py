@@ -62,9 +62,13 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeVisionPipelineModel,
     _takes_images,
     _target_architecture,
+    route_verifies_per_row,
     spec_decode_architecture,
 )
-from max.pipelines.lib.registration_draft import GraphApiModule
+from max.pipelines.lib.registration_draft import (
+    GraphApiModule,
+    method_state_pool_dtype,
+)
 from max.pipelines.speculative import SpeculativeMethod, proposers
 from max.pipelines.speculative.config import SpeculativeConfig
 from transformers import AutoConfig
@@ -179,11 +183,15 @@ def test_the_width_matches_pipeline_request(
     assert config.speculative.draft_width == expected
 
 
-@pytest.mark.parametrize("requested", [0, 16], ids=["zero", "overflow"])
+@pytest.mark.parametrize(
+    ("requested", "message"),
+    [(0, r"0 is not a verify width"), (16, r"width 16 .*\[1, 15\]")],
+    ids=["zero", "overflow"],
+)
 def test_pipeline_refuses_out_of_range_width(
-    pipeline_args: PipelineArgs, requested: int
+    pipeline_args: PipelineArgs, requested: int, message: str
 ) -> None:
-    with pytest.raises(ValueError, match=rf"width {requested} .*\[1, 15\]"):
+    with pytest.raises(ValueError, match=message):
         _pipeline_with_width(pipeline_args, requested)
 
 
@@ -436,6 +444,23 @@ def test_the_pair_stores_its_state_pools_at_float32(
     assert config.speculative is not None
     assert config.speculative.speculative_method == "dspine"
     assert _state_leaf(config).regions[0].dtype is DType.float32
+
+
+def test_drafts_that_disagree_on_the_state_pool_dtype_refuse(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    draft = PIPELINE_REGISTRY.retrieve_architecture(
+        _DRAFT, prefer_module_v3=True
+    )
+    assert draft is not None and draft.draft is not None
+    twin = replace(
+        draft,
+        name=f"{draft.name}Bf16",
+        draft=replace(draft.draft, state_pool_dtype=DType.bfloat16),
+    )
+    monkeypatch.setitem(PIPELINE_REGISTRY.architectures, twin.name, twin)
+    with pytest.raises(ValueError, match="disagree on the state-pool dtype"):
+        method_state_pool_dtype("dspine")
 
 
 def test_an_explicit_state_pool_knob_still_wins(
@@ -759,7 +784,8 @@ def test_module_builder_requires_a_draft_registration(
 ) -> None:
     with pytest.raises(
         ValueError,
-        match=r"DFlashDraftModel is not registered for method 'dspine'",
+        match=r"DFlashDraftModel_ModuleV3 is registered for 'dflash',"
+        r" but you requested 'dspine'",
     ):
         _pipeline_with_width(pipeline_args, None)
 
@@ -771,3 +797,9 @@ def test_registered_draft_methods_have_draft_registrations() -> None:
         if arch.draft is not None
     }
     assert proposers.REGISTERED_DRAFT_METHODS <= methods
+
+
+def test_the_dspine_route_verifies_per_row() -> None:
+    """The per-row export gate reads the target adapter's declaration."""
+    assert route_verifies_per_row(_TARGET, "dspine", prefer_module_v3=True)
+    assert not route_verifies_per_row(_TARGET, "dflash2", prefer_module_v3=True)

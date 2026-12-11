@@ -19,7 +19,6 @@ from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 comptime INF_DIST = Float32.max
 
@@ -168,12 +167,12 @@ def main() raises:
     var matrix_size = num_vertices * num_vertices
 
     # Allocate host memory
-    var h_dist = unsafe_alloc[Float32](matrix_size)
-    var h_ref = unsafe_alloc[Float32](matrix_size)
+    var h_dist = List(length=matrix_size, fill=Float32(0))
+    var h_ref = List(length=matrix_size, fill=Float32(0))
 
     # Initialize distance matrix
     print("Initializing", num_vertices, "x", num_vertices, "distance matrix")
-    initialize_dist(h_dist, num_vertices)
+    initialize_dist(h_dist.unsafe_ptr(), num_vertices)
 
     # Add some random edges for testing
     var rng = SimpleRandom(42)  # Fixed seed for reproducibility
@@ -193,7 +192,7 @@ def main() raises:
 
     # Print initial state (first 10x10)
     if num_vertices <= 20:
-        print_dist(h_dist, num_vertices, "Initial distance matrix")
+        print_dist(h_dist.unsafe_ptr(), num_vertices, "Initial distance matrix")
 
     # GPU computation
     with DeviceContext() as ctx:
@@ -246,16 +245,20 @@ def main() raises:
 
     # Print GPU result (first 10x10)
     if num_vertices <= 20:
-        print_dist(h_dist, num_vertices, "GPU Floyd-Warshall result")
+        print_dist(
+            h_dist.unsafe_ptr(), num_vertices, "GPU Floyd-Warshall result"
+        )
 
     # Run CPU reference for comparison
     print("Running CPU Floyd-Warshall reference...")
-    cpu_floyd_warshall(h_ref, num_vertices)
+    cpu_floyd_warshall(h_ref.unsafe_ptr(), num_vertices)
     print("CPU Floyd-Warshall completed")
 
     # Print CPU result (first 10x10)
     if num_vertices <= 20:
-        print_dist(h_ref, num_vertices, "CPU Floyd-Warshall result")
+        print_dist(
+            h_ref.unsafe_ptr(), num_vertices, "CPU Floyd-Warshall result"
+        )
 
     # Verify GPU result matches CPU result
     var errors = 0
@@ -283,7 +286,3 @@ def main() raises:
         print("\n✓ SUCCESS: GPU and CPU results match!")
     else:
         print("\n✗ ERROR: Found", errors, "mismatches between GPU and CPU")
-
-    # Cleanup
-    h_dist.unsafe_free()
-    h_ref.unsafe_free()

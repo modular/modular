@@ -16,7 +16,6 @@
 # Uses parameterized tile width with shared memory
 
 from std.math import ceildiv, sqrt
-from std.memory.alloc import unsafe_alloc
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
@@ -92,9 +91,9 @@ def matrixMulKernel(
 
 
 def cpu_matmul(
-    a: MutPointer[Float32, MutUntrackedOrigin],
-    b: MutPointer[Float32, MutUntrackedOrigin],
-    c: MutPointer[Float32, MutUntrackedOrigin],
+    a: ImmPointer[Float32, _],
+    b: ImmPointer[Float32, _],
+    c: MutPointer[Float32, _],
     width: Int,
 ):
     """CPU reference implementation for matrix multiplication.
@@ -112,8 +111,8 @@ def cpu_matmul(
 
 
 def initialize(
-    a: MutPointer[Float32, MutUntrackedOrigin],
-    b: MutPointer[Float32, MutUntrackedOrigin],
+    a: MutPointer[Float32, _],
+    b: MutPointer[Float32, _],
     width: Int,
 ):
     """Initialize input matrices with test data.
@@ -150,16 +149,13 @@ def main() raises:
     comptime dtype = DType.float32
 
     # declare and allocate buff mem
-    var h_a = unsafe_alloc[Float32](total_bytes)
-    var h_b = unsafe_alloc[Float32](total_bytes)
-    var h_c = unsafe_alloc[Float32](total_bytes)
-    var h_ref = unsafe_alloc[Float32](total_bytes)
+    var h_a = List(length=total_bytes, fill=Float32(0))
+    var h_b = List(length=total_bytes, fill=Float32(0))
+    var h_c = List(length=total_bytes, fill=Float32(0))
+    var h_ref = List(length=total_bytes, fill=Float32(0))
 
     # initialize and copy bufs
-    initialize(h_a, h_b, width)
-    for i in range(total_bytes):
-        h_c[i] = 0
-        h_ref[i] = 0
+    initialize(h_a.unsafe_ptr(), h_b.unsafe_ptr(), width)
 
     # Run GPU matrix multiplication
     with DeviceContext() as ctx:
@@ -204,7 +200,7 @@ def main() raises:
         ctx.synchronize()
 
     # call cpu ref
-    cpu_matmul(h_a, h_b, h_ref, width)
+    cpu_matmul(h_a.unsafe_ptr(), h_b.unsafe_ptr(), h_ref.unsafe_ptr(), width)
 
     # compare error
     for i in range(width * width):
@@ -221,11 +217,5 @@ def main() raises:
                 ", diff is",
                 diff,
             )
-
-    # free everything
-    h_a.unsafe_free()
-    h_b.unsafe_free()
-    h_c.unsafe_free()
-    h_ref.unsafe_free()
 
     print("Success")

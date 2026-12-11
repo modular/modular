@@ -1,0 +1,15 @@
+load("//bazel:api.bzl", "modular_py_test")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+modular_py_test(
+    name = "test_text_only",
+    srcs = ["test_text_only.py"],
+    deps = [
+        "//max/python/max/pipelines/architectures/lfm2_vl",
+    ],
+)

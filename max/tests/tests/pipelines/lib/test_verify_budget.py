@@ -31,9 +31,11 @@ from speculative_test_helpers import (
     RANKED_SURVIVAL,
     build_floored_lengths_model,
     build_lengths_model,
+    build_replica_lengths_model,
     check_replica_budgets,
     reference_lengths,
     reference_survival,
+    run_replica_lengths,
     sorted_survival,
 )
 from speculative_test_helpers import cpu_session as cpu_session
@@ -205,12 +207,12 @@ def test_a_magic_pad_row_yields_its_replica_budget_to_the_real_row(
     survival = reference_survival(scores, coeffs)
     survival[1] = -1.0
     np.testing.assert_allclose(survival_out.to_numpy(), survival, atol=1e-6)
-    # The real row ranks as if the pad row were absent from the rank, over
-    # the replica's whole padded budget.
-    _, real = reference_lengths(survival[:1], 2 * width)
+    # The real row ranks as if the pad row were absent from the rank and
+    # the budget: the pad row holds no share for it to spend.
+    _, real = reference_lengths(survival[:1], width)
     _, other = reference_lengths(survival[2:], width)
     np.testing.assert_array_equal(lengths, [real[0], 0, other[0]])
-    assert lengths[0] == min(2 * width, k)
+    assert lengths[0] == min(width, k)
     expected_drafts = np.where(np.arange(k) >= lengths[:, None], -1, drafts)
     np.testing.assert_array_equal(masked.to_numpy(), expected_drafts)
 
@@ -261,3 +263,54 @@ def test_a_no_proposal_row_gets_no_slots_beside_real_rows(
         Buffer.from_numpy(splits),
     )
     np.testing.assert_array_equal(lengths_out.to_numpy(), [4, 0, 4])
+
+
+def test_the_budget_counts_only_rows_with_proposals(
+    session: InferenceSession,
+) -> None:
+    """One replica: the budget is live rows x width, not batch x width.
+
+    A no-proposal row's floored survival holds no share, so the live
+    rows split only the live count's slots.
+    """
+    survival = np.array(
+        [[0.9, 0.8, 0.7], [-1.0, -1.0, -1.0], [0.6, 0.5, 0.4]],
+        dtype=np.float32,
+    )
+    model = build_replica_lengths_model(session, survival.shape, 2)
+    lengths = run_replica_lengths(
+        model, survival, np.array([0, 3], dtype=np.int64), 2
+    )
+    # Two live rows x width 2: the no-proposal row holds no share.
+    assert lengths.sum() == 4
+    _, expected = reference_lengths(survival, 4)
+    np.testing.assert_array_equal(lengths, expected)
+    np.testing.assert_array_equal(lengths, [3, 0, 1])
+
+
+def test_a_replicas_budget_counts_only_its_live_rows(
+    session: InferenceSession,
+) -> None:
+    """Each replica's budget is its own live rows x width.
+
+    A no-proposal row in one replica adds no share there, while the
+    all-live replica keeps its full budget.
+    """
+    survival = np.array(
+        [
+            [0.9, 0.8, 0.7, 0.6],
+            [-1.0, -1.0, -1.0, -1.0],
+            [0.5, 0.4, 0.3, 0.2],
+            [0.5, 0.4, 0.3, 0.2],
+        ],
+        dtype=np.float32,
+    )
+    model = build_replica_lengths_model(session, survival.shape, 3)
+    lengths = run_replica_lengths(
+        model, survival, np.array([0, 2, 4], dtype=np.int64), 2
+    )
+    # Replica 0 holds one live row, so it spends 1 x 2; replica 1
+    # spends 2 x 2.
+    assert lengths[:2].sum() == 2
+    assert lengths[2:].sum() == 4
+    np.testing.assert_array_equal(lengths, [2, 0, 2, 2])

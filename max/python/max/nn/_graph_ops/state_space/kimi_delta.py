@@ -504,7 +504,6 @@ def amd_kda_chunk_workspace_bytes(
     head_dim: int,
     lower_bound: float | None,
     state_dtype: DType,
-    decode_only: bool,
     max_batch_input_tokens: int,
     enable_chunked_prefill: bool,
     max_batch_size: int | None,
@@ -525,7 +524,6 @@ def amd_kda_chunk_workspace_bytes(
         lower_bound: The forget gate's lower bound, ``None`` for the
             unbounded gate.
         state_dtype: Dtype of the recurrent state pool.
-        decode_only: Whether the pipeline never prefills.
         max_batch_input_tokens: Most tokens one execute prefills.
         enable_chunked_prefill: Whether the scheduler splits long prompts.
         max_batch_size: Most sequences in one batch, or ``None`` when not
@@ -536,7 +534,7 @@ def amd_kda_chunk_workspace_bytes(
     Returns:
         Workspace bytes for ``num_heads``.
     """
-    if decode_only or not amd_kda_chunk_eligible(
+    if not amd_kda_chunk_eligible(
         head_dim, kda_gate_mode(lower_bound), state_dtype
     ):
         return 0

@@ -44,7 +44,12 @@ from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import KVCacheInputs, MultiKVCacheParams
-from max.nn.legacy.graph_groups import BatchContext, StaticBuffers
+from max.nn.legacy.graph_groups import (
+    BatchContext,
+    GraphGroup,
+    StaticBuffers,
+)
+from max.nn.legacy.image_preprocess import image_preprocess_input_types
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import (
     ImageMetadata,
@@ -52,6 +57,7 @@ from max.pipelines.context import (
     TextContext,
 )
 from max.pipelines.lib import PipelineConfig
+from max.pipelines.lib.graph_specs import GraphSpec
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.interfaces.batch_processor import (
     BatchProcessorRuntime,
@@ -103,6 +109,7 @@ from .model import (
 from .model_config import DeepseekV41Config, max_images_per_request
 from .vision_encoder import DeepseekV41VisionModel, vision_input_types
 from .vision_inputs import pack_uncached_images
+from .vision_preprocess import DeepseekV41ImagePreprocess
 from .weight_adapters import AdapterResult, check_expert_gate_up_scale_pairs
 
 
@@ -378,8 +385,10 @@ class DeepseekV41RequestState(RequestStateStore):
         self._splits: np.ndarray | None = None
         self._return_n_logits = 1
         self._window = config.sliding_window
-        self._verify_width = (
-            config.dspark_block_size if config.dspark_trailing_inputs else 0
+        self._verify_rows_per_request = (
+            runtime.verify_rows_per_request(config.dspark_block_size)
+            if config.dspark_trailing_inputs
+            else 0
         )
 
     def _group(self, values: Sequence[Any]) -> tuple[Any, ...]:
@@ -408,7 +417,7 @@ class DeepseekV41RequestState(RequestStateStore):
         runtime = self.processor.runtime
         batch = runtime.max_global_batch_size
         tokens = runtime.max_batch_active_tokens
-        merged = tokens + batch * self._verify_width
+        merged = tokens + batch * self._verify_rows_per_request
         dims = {
             "replica_0_batch_size": batch,
             "global_batch_rows": batch,
@@ -424,7 +433,7 @@ class DeepseekV41RequestState(RequestStateStore):
         for r in range(max(1, runtime.data_parallel_degree)):
             dims[f"replay_kept_rows_{r}"] = merged
             dims[f"replay_kept_bounds_{r}"] = batch + 1
-            dims[f"replay_longest_{r}"] = tokens + self._verify_width
+            dims[f"replay_longest_{r}"] = tokens + self._verify_rows_per_request
         return dims
 
     def set_layout(
@@ -837,13 +846,38 @@ class DeepseekV41VisionEncoder(DeepseekV41VisionModel):
 
         ``None`` when the checkpoint's config names no ``image_token_id``.
         """
-        # TODO(CLIN-2266): V4.1 has no ``vision_preprocess`` graph, so
-        # ``max export`` refuses this layout. Record the layout when Mach
-        # preprocesses the images, or export a ``vision_preprocess`` graph.
         del cls, config
         return deepseek_v41_vision_metadata(
             pipeline_config.model.huggingface_config,
             max_images_per_request(pipeline_config),
+        )
+
+    @classmethod
+    def vision_preprocess_spec(
+        cls,
+        pipeline_config: PipelineConfig,
+        config: RegisteredDeepseekV41Config,
+    ) -> GraphSpec | None:
+        """Returns the CPU graph that prepares one image's encoder inputs.
+
+        ``max export`` ships it beside the layout, so a serving engine
+        lays out and preprocesses each image from the artifact alone.
+        ``None`` when the checkpoint's config names no ``image_token_id``,
+        as for :meth:`vision_metadata`.
+        """
+        del cls
+        huggingface_config = pipeline_config.model.huggingface_config
+        if getattr(huggingface_config, "image_token_id", None) is None:
+            return None
+        assert config.vision is not None
+        return GraphSpec(
+            DeepseekV41ImagePreprocess(
+                DeepseekV41ImageProcessor(huggingface_config.vision_config),
+                config.vision,
+            ),
+            "deepseek_v41_vision_preprocess",
+            image_preprocess_input_types(),
+            weights={},
         )
 
     def __init__(self, config: RegisteredDeepseekV41Config) -> None:
@@ -855,8 +889,12 @@ class DeepseekV41VisionEncoder(DeepseekV41VisionModel):
         self.embedding_dtype = DType.bfloat16
         self.embedding_dim = config.vision.text_dim
 
-    def input_types(self) -> tuple[TensorType, ...]:
-        """Returns the packed patches, RoPE tables and gather indices."""
+    def input_types(self) -> OrderedDict[str, GraphGroup[str, Any]]:
+        """Returns the packed patches, RoPE tables, gather and span codes.
+
+        They are grouped by how a serving engine packs images
+        (:func:`~.vision_encoder.vision_input_types`).
+        """
         return vision_input_types(
             self.vision_config, self.input_device, DType.bfloat16
         )

@@ -95,6 +95,9 @@ common --@rules_cc//cc/toolchains/args/archiver_flags:use_libtool_on_macos=false
 
 common --features=skip_virtual_includes --host_features=skip_virtual_includes
 
+# Enable C++ include scanning for packages that request it via REPO.bazel.
+build --cc_include_scanning
+
 # Enable parse_headers when the feature is added (only applies to first party code)
 common --process_headers_in_dependencies
 
@@ -147,6 +150,9 @@ build --modify_execution_info=CcLtoBackendCompile=+supports-path-mapping
 # build --modify_execution_info=CppLTOIndexing=+supports-path-mapping
 build --modify_execution_info=CppCompile=+supports-path-mapping
 build --modify_execution_info=CppModuleMap=+supports-path-mapping
+# Note: rules_cc only allows this if ThinLTO is off, if we ever turn it on this will break.
+# The alternative is turning on the `cpp_link_path_mapping` feature.
+build --modify_execution_info=CppLink=+supports-path-mapping
 build --modify_execution_info=Objc.*=+supports-path-mapping
 build --experimental_output_paths=strip
 

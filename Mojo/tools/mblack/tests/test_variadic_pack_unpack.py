@@ -48,7 +48,7 @@ def test_star_expr_with_trailers_in_subscript():
         "    pass\n"
         "\n"
         "\n"
-        "comptime MyHolder = Holder[*TypeList.of[Int, Int]()]\n"
+        "comptime MyHolder = Holder[*TypeList.Of[Int, Int]()]\n"
     )
     assert_mojo_format(source, source)
 

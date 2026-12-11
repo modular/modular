@@ -18,7 +18,6 @@ from std.math import ceildiv
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
@@ -91,9 +90,9 @@ def matrix_mul_tiled_boundary_kernel(
 
 
 def matmul_tiled_boundary(
-    h_a: MutPointer[Float32, MutUntrackedOrigin],
-    h_b: MutPointer[Float32, MutUntrackedOrigin],
-    h_c: MutPointer[Float32, MutUntrackedOrigin],
+    h_a: ImmPointer[Float32, _],
+    h_b: ImmPointer[Float32, _],
+    h_c: MutPointer[Float32, _],
     width: Int,
     ctx: DeviceContext,
 ) raises:
@@ -117,9 +116,7 @@ def matmul_tiled_boundary(
     var d_c = ctx.enqueue_create_buffer[dtype](size)
 
     # Initialize d_c to zero
-    var zeros = unsafe_alloc[Float32](size)
-    for i in range(size):
-        zeros[i] = 0.0
+    var zeros = List(length=size, fill=Float32(0))
 
     # Copy data to device
     ctx.enqueue_copy(d_a, h_a)
@@ -146,17 +143,17 @@ def matmul_tiled_boundary(
     ctx.enqueue_copy(h_c, d_c)
     ctx.synchronize()
 
-    # Cleanup
-    zeros.unsafe_free()
+    # Keep `zeros` alive until its async copy into `d_c` completes.
+    _ = zeros^
 
 
 # ========================== TEST CODE ==========================
 
 
 def cpu_matmul(
-    a: MutPointer[Float32, MutUntrackedOrigin],
-    b: MutPointer[Float32, MutUntrackedOrigin],
-    c: MutPointer[Float32, MutUntrackedOrigin],
+    a: ImmPointer[Float32, _],
+    b: ImmPointer[Float32, _],
+    c: MutPointer[Float32, _],
     width: Int,
 ):
     """CPU reference implementation for matrix multiplication.
@@ -175,8 +172,8 @@ def cpu_matmul(
 
 
 def initialize(
-    a: MutPointer[Float32, MutUntrackedOrigin],
-    b: MutPointer[Float32, MutUntrackedOrigin],
+    a: MutPointer[Float32, _],
+    b: MutPointer[Float32, _],
     width: Int,
 ):
     """Initialize input matrices with test data.
@@ -197,23 +194,22 @@ def main() raises:
     var size = width * width
 
     # Allocate host memory
-    var h_a = unsafe_alloc[Float32](size)
-    var h_b = unsafe_alloc[Float32](size)
-    var h_c = unsafe_alloc[Float32](size)
-    var h_ref = unsafe_alloc[Float32](size)
+    var h_a = List(length=size, fill=Float32(0))
+    var h_b = List(length=size, fill=Float32(0))
+    var h_c = List(length=size, fill=Float32(0))
+    var h_ref = List(length=size, fill=Float32(0))
 
     # Initialize buffers
-    initialize(h_a, h_b, width)
-    for i in range(size):
-        h_c[i] = 0
-        h_ref[i] = 0
+    initialize(h_a.unsafe_ptr(), h_b.unsafe_ptr(), width)
 
     # Run GPU matrix multiplication
     with DeviceContext() as ctx:
-        matmul_tiled_boundary(h_a, h_b, h_c, width, ctx)
+        matmul_tiled_boundary(
+            h_a.unsafe_ptr(), h_b.unsafe_ptr(), h_c.unsafe_ptr(), width, ctx
+        )
 
     # Run CPU reference
-    cpu_matmul(h_a, h_b, h_ref, width)
+    cpu_matmul(h_a.unsafe_ptr(), h_b.unsafe_ptr(), h_ref.unsafe_ptr(), width)
 
     # Compare results
     var errors = 0
@@ -238,9 +234,3 @@ def main() raises:
         print("Total errors:", errors)
     else:
         print("Success")
-
-    # Cleanup
-    h_a.unsafe_free()
-    h_b.unsafe_free()
-    h_c.unsafe_free()
-    h_ref.unsafe_free()

@@ -43,7 +43,7 @@ _TARGETS = ("host", "sm_90a", "sm_100a", "gfx950", "apple-m4")
 _TABLE_WIDTH = 55
 
 _SITES = {
-    "none": "    if idx + {i} >= n:\n        dst[unsafe_offset=1] = Byte({i})",
+    "none": "    if idx + {i} >= n:\n        dst.unsafe_offset(1)[] = Byte({i})",
     "bare": "    debug_assert(idx + {i} < n)",
     "literal": '    debug_assert(idx + {i} < n, "index {tag} out of bounds")',
     "formatted": (
@@ -123,9 +123,9 @@ def generate_source(shape: str, count: int, target: str) -> str:
 
 
 def sites(dst: MutPointer[Byte, MutUntrackedOrigin], n: Int):
-    var idx = Int(dst[unsafe_offset=0])
+    var idx = Int(dst.unsafe_offset(0)[])
 {sites}
-    dst[unsafe_offset=0] = Byte(idx)
+    dst.unsafe_offset(0)[] = Byte(idx)
 
 
 def main():

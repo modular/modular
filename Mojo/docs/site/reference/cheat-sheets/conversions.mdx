@@ -291,7 +291,7 @@ Dict.fromkeys(keys, v) # every key maps to v
 <Intro>access</Intro>
 
 ```mojo
-d.get_or_insert(key, default) # ref; inserts default if absent
+d.setdefault(key, default) # ref; inserts default if absent
 d.get(key), d.find(key) # Optional[V]
 d.get(key, default) # value, or default; never raises
 d.keys() d.values() # lazy iterators
@@ -330,7 +330,6 @@ Use `unsafe_ptr()` to access: `List`, `String`,
 
 ```mojo
 buf.unsafe_ptr() # -> Pointer[T]
-p[unsafe_offset=i] # deref one element
 p.unsafe_offset(i)[] # pointer arithmetic, then deref
 p.unsafe_load[width=N]() # read N lanes -> SIMD[T, N]
 ```

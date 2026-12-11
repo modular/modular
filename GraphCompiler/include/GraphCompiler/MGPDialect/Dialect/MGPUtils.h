@@ -21,6 +21,9 @@
 #include "GraphCompiler/MGPDialect/Dialect/MGPTypes.h"
 #include "Support/LLVMCompilerForwardDecls.h"
 #include "mlir/IR/Operation.h"
+#include "llvm/ADT/ArrayRef.h"
+#include "llvm/ADT/SmallBitVector.h"
+#include "llvm/ADT/SmallVector.h"
 
 namespace M::MGP {
 
@@ -53,6 +56,22 @@ bool isMutated(OpOperand &opOperand);
 /// The device a tensor/buffer graph input lives on. Both types default their
 /// `#M.device_ref` parameter to the host, so an omitted device reads as CPU.
 DeviceRefAttr graphInputDevice(Value v);
+
+/// A plan from `planBuffers`: one offset per allocation, and the bytes the
+/// pool needs.
+struct BufferPlan {
+  int64_t highWatermark = 0;
+  SmallVector<int64_t> offsets;
+};
+
+/// Places allocations by greedy best fit, in allocation order: each allocation
+/// takes the smallest existing block that fits and whose members can all share
+/// with it, or else a new block at the end of the pool. `canShare` is the
+/// row-major `n * n` sharing matrix. Places allocations like `BufferPlanState`
+/// in `buffer_plan.mojo`, which plans the allocations whose sizes are known
+/// only at runtime.
+BufferPlan planBuffers(ArrayRef<int64_t> sizes, ArrayRef<int64_t> alignments,
+                       const llvm::SmallBitVector &canShare);
 
 } // namespace M::MGP
 

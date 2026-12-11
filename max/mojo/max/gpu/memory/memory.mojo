@@ -49,7 +49,9 @@ from std.sys.info import (
 )
 from std.sys.intrinsics import _RegisterPackType
 
+from std.builtin._enum import EnumLike
 from std.builtin.dtype import _uint_type_of_width
+from std.memory import OpaquePointer
 from std.memory.address_space import AddressSpace
 from std.memory.unsafe import bitcast
 
@@ -133,7 +135,7 @@ struct CacheEviction(EnumLike, Equatable, TrivialRegisterPassable):
     - Streaming operations with no data reuse
     """
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "EVICT_NORMAL".value,
         "EVICT_FIRST".value,
         "EVICT_LAST".value,
@@ -141,7 +143,7 @@ struct CacheEviction(EnumLike, Equatable, TrivialRegisterPassable):
         "NO_ALLOCATE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -216,13 +218,13 @@ struct Fill(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     comptime NAN = Self(2)
     """Fill memory with NaN values. Useful for debugging floating point computations."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NONE".value,
         "ZERO".value,
         "NAN".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -308,14 +310,14 @@ struct Consistency(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     Ensures all previous memory operations are ordered before this operation.
     Paired with acquire operations for synchronization."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "WEAK".value,
         "RELAXED".value,
         "ACQUIRE".value,
         "RELEASE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -423,7 +425,7 @@ struct ReduceOp(EnumLike, Equatable, TrivialRegisterPassable, Writable):
 
     Performs bitwise XOR across all inputs."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "ADD".value,
         "MIN".value,
         "MAX".value,
@@ -432,7 +434,7 @@ struct ReduceOp(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         "XOR".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -887,8 +889,8 @@ def external_memory[
         StaticTuple[dtype, 0], MutUntrackedOrigin, address_space=address_space
     ]
     var extern_ptr_symbol = PtrTy(
-        _mlir_value=__mlir_op.`pop.extern_ptr_symbol`[
-            _type=PtrTy._mlir_type,
+        kgen_pointer=__mlir_op.`pop.extern_ptr_symbol`[
+            _type=PtrTy._mlir_kgen_pointer_type,
             name=_get_kgen_string[name](),
             alignment=alignment.__mlir_index__(),
         ]()

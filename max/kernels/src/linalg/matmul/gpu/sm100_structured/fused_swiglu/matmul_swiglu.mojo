@@ -170,7 +170,7 @@ def _blackwell_matmul_swiglu[
     # c_out is always user-frame [user_M, user_H]; derive H from c_out so
     # this is correct under both AB_swapped values.
     var c_gmem_ptr = rebind[MutPointer[Scalar[c_type], MutUntrackedOrigin]](
-        c_out.ptr
+        c_out.unsafe_ptr()
     )
     var c_gmem_stride = UInt32(Int(c_out.dim[1]()))
 

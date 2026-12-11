@@ -195,11 +195,11 @@ def _typed_row_major[
     var stride = 1
 
     comptime for i in range(rank - 1, -1, -1):
-        comptime if not shape_c.element_types[i].is_static_value:
-            shape_c[i] = rebind[shape_c.element_types[i]](Int64(shape[i]))
+        comptime if not shape_c.Ts[i].is_static_value:
+            shape_c[i] = rebind[shape_c.Ts[i]](Int64(shape[i]))
 
-        comptime if not stride_c.element_types[i].is_static_value:
-            stride_c[i] = rebind[stride_c.element_types[i]](Int64(stride))
+        comptime if not stride_c.Ts[i].is_static_value:
+            stride_c[i] = rebind[stride_c.Ts[i]](Int64(stride))
         stride *= shape[i]
 
     return ConcLayout(shape_c, stride_c)
@@ -502,7 +502,7 @@ def _run_paged_gather4_test[
     var kv_cache = collection.get_key_cache(0)
 
     # Create the TMA tile -- either directly or through MHAOperand.
-    # The tile type encodes box_width in tile_shape.element_types[1].static_value; no need to
+    # The tile type encodes box_width in tile_shape.Ts[1].static_value; no need to
     # compute it separately.
     var kv_tile = kv_cache.create_gather4_tma_tile[
         tile_width=row_width, swizzle_mode=swizzle_mode
@@ -959,7 +959,7 @@ def test_wide_gather4_device_buffer[
     var d_data = ctx.enqueue_create_buffer[dtype](num_elems)
     ctx.enqueue_copy(d_data, h_data)
 
-    # Create the TMA tile -- box_width is encoded in tile_shape.element_types[1].static_value.
+    # Create the TMA tile -- box_width is encoded in tile_shape.Ts[1].static_value.
     var kv_tile = create_tma_tile_gather4[
         dtype, tile_width=tile_width, swizzle_mode=swizzle_mode
     ](ctx, d_data, num_tokens)
@@ -1460,9 +1460,7 @@ def test_non_divisible_width[
         dtype, tile_width=tile_width, swizzle_mode=swizzle_mode
     ](ctx, d_data, num_tokens)
 
-    comptime box_width = Int(
-        type_of(kv_tile).tile_shape.element_types[1].static_value
-    )
+    comptime box_width = Int(type_of(kv_tile).tile_shape.Ts[1].static_value)
     comptime num_col_groups = ceildiv(tile_width, box_width)
     comptime padded_row_width = num_col_groups * box_width
 

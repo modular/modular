@@ -2,7 +2,10 @@ load("//bazel:api.bzl", "lit_tests", "mojo_test")
 
 package(default_visibility = ["//max:consumers"])
 
-exports_files(["test_device_buffer_host_ptr.mojo"])
+exports_files([
+    "test_device_buffer_host_ptr.mojo",
+    "test_kernel_dumps.mojo",
+])
 
 mojo_test(
     name = "test_device_type_encoder_target.mojo.test",
@@ -100,11 +103,85 @@ mojo_test(
     ],
 )
 
+# Kernel dumps. Only `test_kernel_dumps.mojo` launches; the others compile
+# for named GPU targets on the host. Like the codegen tests, they time out
+# under asan and need the prebuilt GPU compiler backends.
+mojo_test(
+    name = "test_kernel_dumps.mojo.test",
+    srcs = ["test_kernel_dumps.mojo"],
+    copts = [
+        "-D",
+        "DUMP_GPU_LLVM=./launch.ll",
+    ],
+    tags = ["gpu"],
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+[
+    mojo_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = copts,
+        target_compatible_with = select({
+            "//:oss_source_only_build": ["@platforms//:incompatible"],
+            "//:asan": ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
+        deps = [
+            "//max:max_mojo",
+            "@mojo//:std",
+        ],
+    )
+    for src, copts in {
+        "test_dump_forms.mojo": [],
+        "test_dump_kernel.mojo": [],
+        "test_dump_defines.mojo": [
+            "-D",
+            "DUMP_GPU_LLVM=False",
+            "-D",
+            "DUMP_GPU_ASM=./define.s",
+        ],
+    }.items()
+]
+
 # `//:has_gpu` excludes CPU-only build configs, where `DeviceContext` fails the
 # compile-time GPU-arch constraint.
 mojo_test(
     name = "test_device_is_host_unified.mojo.test",
     srcs = ["test_device_is_host_unified.mojo"],
+    tags = ["gpu"],
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+mojo_test(
+    name = "test_device_context_shared_context.mojo.test",
+    srcs = ["test_device_context_shared_context.mojo"],
+    data = select({
+        ":hal_nvidia_gpu": ["//Target:CUDAPlugin.so"],
+        ":hal_amd_gpu": ["//Target:HIPPlugin.so"],
+        ":hal_apple_gpu": ["//Target:MetalPlugin.so"],
+        "//conditions:default": [],
+    }),
+    env = select({
+        ":hal_nvidia_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "CUDA@$(rootpath //Target:CUDAPlugin.so)",
+        },
+        ":hal_amd_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "HIP@$(rootpath //Target:HIPPlugin.so)",
+        },
+        ":hal_apple_gpu": {
+            "MODULAR_DRIVER_PLUGINS": "Metal@$(rootpath //Target:MetalPlugin.so)",
+        },
+        "//conditions:default": {},
+    }),
     tags = ["gpu"],
     target_compatible_with = ["//:has_gpu"],
     deps = [
@@ -221,10 +298,22 @@ mojo_test(
     ],
 )
 
+mojo_test(
+    name = "test_encoded_args_layout.mojo.test",
+    srcs = ["test_encoded_args_layout.mojo"],
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
 lit_tests(
     name = "lit",
     size = "small",
-    srcs = ["test_device_arg_acceptor_size_mismatch_fail.mojo"],
+    srcs = [
+        "test_device_arg_acceptor_size_mismatch_fail.mojo",
+        "test_dump_sass_define_fail.mojo",
+    ],
     mojo_deps = [
         "//max:max_mojo",
         "@mojo//:std",

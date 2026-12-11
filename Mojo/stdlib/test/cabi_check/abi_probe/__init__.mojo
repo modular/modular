@@ -17,10 +17,10 @@ from test_utils.cabi_check import AbiConstant, AbiTypedefLike
 comptime CABI_INCLUDES: List[StaticString] = ["<stdint.h>"]
 """The headers that declare the C side."""
 
-comptime CABI_STRUCTS = TypeList.of[Trait=AnyType]()
+comptime CABI_STRUCTS = TypeList.Of[Trait=AnyType]()
 """The struct mirrors to check."""
 
-comptime CABI_TYPEDEFS = TypeList.of[Trait=AbiTypedefLike]()
+comptime CABI_TYPEDEFS = TypeList.Of[Trait=AbiTypedefLike]()
 """The type aliases to check."""
 
 # C gives `INT8_MIN` and `UINT16_MAX` the type `int`, so their mirrors are

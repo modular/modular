@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher, DefaultHashBuilder
 from std.math import align_up
 from std.math.uutils import umod, ufloordiv, udivmod
 from std.memory import bitcast
@@ -162,8 +162,8 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
@@ -300,7 +300,7 @@ def store_C[
     comptime num_m_mmas = BM // (mma_shape[0] // cta_group)
     comptime num_n_mmas = BN // (mma_shape[1] // cta_group)
 
-    comptime TMA_BN = c_tile_shape.element_types[1].static_value
+    comptime TMA_BN = c_tile_shape.Ts[1].static_value
     var warp_id = get_warp_id()
 
     # Rows each warp is responsible for:
@@ -534,8 +534,8 @@ def store_C[
             Int(thread_idx.x), 0
         ).reshape(
             row_major[
-                c_tile_shape.element_types[0].static_value,
-                c_tile_shape.element_types[1].static_value,
+                c_tile_shape.Ts[0].static_value,
+                c_tile_shape.Ts[1].static_value,
             ]()
         )
 
@@ -601,8 +601,8 @@ def kernel_6[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle
@@ -1084,9 +1084,11 @@ def get_dic_of_shapes(
 
 
 def make_dic_of_shapes() -> (
-    Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher]
+    Dict[Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]]
 ):
-    var dic = Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher]()
+    var dic = Dict[
+        Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]
+    ]()
     dic[0] = (4096, 4096, 4096)
     return dic^
 

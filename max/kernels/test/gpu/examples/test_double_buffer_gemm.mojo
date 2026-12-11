@@ -119,8 +119,10 @@ def sgemm_double_buffer[
         ],
         2,
     ] = [
-        TileTensor(a_smem.ptr, a_smem_layout),
-        TileTensor(a_smem.ptr.unsafe_offset(BK * BM_padded), a_smem_layout),
+        TileTensor(a_smem.unsafe_ptr(), a_smem_layout),
+        TileTensor(
+            a_smem.unsafe_ptr().unsafe_offset(BK * BM_padded), a_smem_layout
+        ),
     ]
 
     var b_smem = stack_allocation[
@@ -135,8 +137,10 @@ def sgemm_double_buffer[
         ],
         2,
     ] = [
-        TileTensor(b_smem.ptr, row_major[BK, BN]()),
-        TileTensor(b_smem.ptr.unsafe_offset(BK * BN), row_major[BK, BN]()),
+        TileTensor(b_smem.unsafe_ptr(), row_major[BK, BN]()),
+        TileTensor(
+            b_smem.unsafe_ptr().unsafe_offset(BK * BN), row_major[BK, BN]()
+        ),
     ]
 
     # Row major thread layout over the [BM, BK] global tile for coalesced

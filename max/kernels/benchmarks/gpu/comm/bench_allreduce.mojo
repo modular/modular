@@ -168,10 +168,10 @@ def bench_reduce[
         )
         init_signal_buffer(signal_buffers[gpu_idx], list_of_ctx[gpu_idx])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with_unrolled=lambda [i]() {ref}: Signal.unsafe_ptr_from(
+            signal_buffers[i]
+        )
     )
 
     # Create and initialize input and output buffers.

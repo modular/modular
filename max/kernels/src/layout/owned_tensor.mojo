@@ -161,7 +161,7 @@ struct OwnedTensor[
         ref self,
         a0: _IndexOrSlice[...],
     ) -> Self._View[origin_of(self)]._SubscriptViewType[
-        TypeList.of[Trait=_IndexOrSliceLike, type_of(a0)]()
+        TypeList.Of[Trait=_IndexOrSliceLike, type_of(a0)]()
     ]:
         """Fixes or narrows each dimension, returning a `TileTensor` view.
 
@@ -197,7 +197,7 @@ struct OwnedTensor[
         a0: _IndexOrSlice[...],
         a1: _IndexOrSlice[...],
     ) -> Self._View[origin_of(self)]._SubscriptViewType[
-        TypeList.of[Trait=_IndexOrSliceLike, type_of(a0), type_of(a1)]()
+        TypeList.Of[Trait=_IndexOrSliceLike, type_of(a0), type_of(a1)]()
     ]:
         """Fixes or narrows each of 2 dimensions, returning a `TileTensor`
         view.
@@ -220,7 +220,7 @@ struct OwnedTensor[
         a1: _IndexOrSlice[...],
         a2: _IndexOrSlice[...],
     ) -> Self._View[origin_of(self)]._SubscriptViewType[
-        TypeList.of[
+        TypeList.Of[
             Trait=_IndexOrSliceLike, type_of(a0), type_of(a1), type_of(a2)
         ]()
     ]:
@@ -247,7 +247,7 @@ struct OwnedTensor[
         a2: _IndexOrSlice[...],
         a3: _IndexOrSlice[...],
     ) -> Self._View[origin_of(self)]._SubscriptViewType[
-        TypeList.of[
+        TypeList.Of[
             Trait=_IndexOrSliceLike,
             type_of(a0),
             type_of(a1),
@@ -280,7 +280,7 @@ struct OwnedTensor[
         a3: _IndexOrSlice[...],
         a4: _IndexOrSlice[...],
     ) -> Self._View[origin_of(self)]._SubscriptViewType[
-        TypeList.of[
+        TypeList.Of[
             Trait=_IndexOrSliceLike,
             type_of(a0),
             type_of(a1),
@@ -316,7 +316,7 @@ struct OwnedTensor[
         a4: _IndexOrSlice[...],
         a5: _IndexOrSlice[...],
     ) -> Self._View[origin_of(self)]._SubscriptViewType[
-        TypeList.of[
+        TypeList.Of[
             Trait=_IndexOrSliceLike,
             type_of(a0),
             type_of(a1),

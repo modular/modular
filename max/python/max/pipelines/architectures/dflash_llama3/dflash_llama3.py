@@ -27,7 +27,7 @@ from max.nn.legacy.linear import MLP, Linear
 from max.nn.legacy.norm import RMSNorm
 from max.nn.legacy.transformer import TransformerBlock
 
-from ..llama3.model_config import Llama3Config, create_rope_embedding
+from .model_config import DFlashLlama3TransformerConfig, create_rope_embedding
 
 
 class DFlashLlama3(Module):
@@ -38,7 +38,7 @@ class DFlashLlama3(Module):
 
     def __init__(
         self,
-        config: Llama3Config,
+        config: DFlashLlama3TransformerConfig,
         *,
         num_context_features: int,
         layer_types: Sequence[str] | None = None,

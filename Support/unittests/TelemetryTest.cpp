@@ -944,6 +944,52 @@ TEST(Telemetry, MachineIdSourceResourceAttribute) {
   EXPECT_FALSE(err.isError()) << err.getError();
 }
 
+/// Emits one event with MODULAR_TELEMETRY_RUN_ID set to `runId` and returns
+/// whether its record carried the `telemetry.run_id` resource attribute.
+static bool emitsRunId(const char *runId) {
+  EnvGuard runIdGuard(kRunIdEnvVar.data(), runId);
+  LogFileSetup logFileSetup("logs");
+  TempFile tmpFile = logFileSetup.getLogFile("log", "0");
+  Config settings(logFileSetup.getConfig());
+  TelemetryContext ctx(settings);
+
+  ctx.getLogger("basic.log")->emitL0Event("test.RunId");
+  ctx.flush();
+
+  bool eventFound = false;
+  bool runIdFound = false;
+  auto err = readFileUnderLock(
+      tmpFile.getPath(), [&](const std::filesystem::path &path) {
+        auto mbufOr = llvm::MemoryBuffer::getFile(path.string(),
+                                                  /*IsText=*/true);
+        ASSERT_TRUE(mbufOr) << mbufOr.getError().message();
+        iterateMessages((*mbufOr)->getBuffer(), [&](StringRef message) {
+          if (getEventName(message) != "test.RunId")
+            return;
+          eventFound = true;
+          runIdFound =
+              message.contains("telemetry.run_id: " + std::string(runId));
+        });
+      });
+  EXPECT_FALSE(err.isError()) << err.getError();
+  EXPECT_TRUE(eventFound) << "expected to find test.RunId";
+  return runIdFound;
+}
+
+TEST(Telemetry, RunIdResourceAttribute) {
+  EXPECT_TRUE(emitsRunId("0123456789abcdef0123456789abcdef"));
+  EXPECT_FALSE(emitsRunId("/home/someone/model"));
+  EXPECT_FALSE(emitsRunId("0123456789ABCDEF0123456789ABCDEF"));
+}
+
+TEST(Telemetry, LogsEndpoint) {
+  Config settings;
+  EXPECT_FALSE(getLogsEndpoint(settings).empty());
+  settings.setValue("telemetry.exporters.logs.http_endpoint",
+                    "https://collector.example");
+  EXPECT_EQ(getLogsEndpoint(settings), "https://collector.example");
+}
+
 // RAII utility for overriding an environment variable.
 struct EnvSetter {
   EnvSetter(StringRef name, StringRef newValue)
@@ -1069,6 +1115,15 @@ TEST(Telemetry, OtlpHeadersDroppedForModular) {
     dropHeadersForModular(logOptions, endpoint);
     EXPECT_EQ(logOptions.http_headers.size(), expected) << endpoint.str();
   }
+}
+
+TEST(Telemetry, LogsHeaders) {
+  EnvGuard generic("OTEL_EXPORTER_OTLP_HEADERS", "");
+  EnvGuard logs("OTEL_EXPORTER_OTLP_LOGS_HEADERS", "authorization=secret");
+  using Headers = std::vector<std::pair<std::string, std::string>>;
+  EXPECT_EQ(getLogsHeaders("https://collector.example"),
+            (Headers{{"authorization", "secret"}}));
+  EXPECT_TRUE(getLogsHeaders("https://telemetry.modular.com").empty());
 }
 
 /// Verify that warnOnExportFailure emits a one-time warning to stderr with

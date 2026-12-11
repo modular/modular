@@ -74,8 +74,7 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
 
     The region is isolated from above: `inputs` and `outputs` are shadowed as
     body block arguments. Outputs are destination-passing, so the body needs no
-    terminator unless a `map.call.opaque` returns a by-value result, which
-    `map.yield` carries out.
+    terminator.
 
     ```mlir
     %mm = map.iter.opaque
@@ -106,7 +105,7 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
   }];
 
   let arguments = (ins
-    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer, MO_Opaque]>>:$inputs,
+    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$inputs,
     Optional<MO_Chain>:$inputChain,
     OptionalAttr<AnyAttr>:$fusionInfo,
     DefaultValuedOptionalAttr<BoolAttr, "false">:$hasReadEffect,
@@ -114,17 +113,13 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
     DefaultValuedOptionalAttr<MOGG_DispatchKindAttr,
                               "::M::MOGG::DispatchKind::Deferred">:$dispatch
   );
-  let results = (outs Variadic<AnyTypeOf<[MO_Tensor, MO_Opaque, MO_Chain]>>:$results);
+  let results = (outs Variadic<AnyTypeOf<[MO_Tensor, MO_Chain]>>:$results);
   let regions = (region SizedRegion<1>:$body);
 
   let extraClassDeclaration = [{
     /// The number of results that have a body block argument. `$results` is
-    /// ordered [DPS results..., by-value opaque?, chain?]; only the DPS ones
-    /// have one.
+    /// ordered [DPS results..., chain?]; only the DPS ones have one.
     unsigned getNumNonChainResults();
-
-    /// The by-value `!mo.opaque` result, or null when there is none.
-    ::mlir::Value getOpaqueResult();
 
     /// The trailing `getNumNonChainResults()` body block arguments (block
     /// arguments are ordered [non-chain inputs..., DPS outputs...]).
@@ -167,12 +162,11 @@ def MAP_IterOpaqueOp : MAP_Op<"iter.opaque", [
 //===----------------------------------------------------------------------===//
 
 def MAP_YieldOp : MAP_Op<"yield", [Terminator]> {
-  let summary = "Terminates a map.iter.opaque body, yielding its results.";
+  let summary = "Terminates a MAP region, yielding its results.";
   let description = [{
     Terminates a `map.iter.prologue`, a `map.iter.reduce` (yielding its
-    contribution), a `map.index.concat.select` region (yielding the value its
-    input holds), or a `map.iter.opaque` body whose `map.call.opaque` returns
-    a by-value result.
+    contribution), or a `map.index.concat.select` region (yielding the value
+    its input holds).
   }];
 
   let arguments = (ins Variadic<AnyType>:$operands);
@@ -188,7 +182,6 @@ def MAP_IterEpilogueOp : MAP_Op<"iter.epilogue", [
     IsolatedFromAbove,
     SingleBlock,
     NoTerminator,
-    AttrSizedOperandSegments,
     MAP_CapturingFusionClosure,
     DeclareOpInterfaceMethods<OpAsmOpInterface, ["getAsmBlockArgumentNames"]>,
     DeclareOpInterfaceMethods<LowerableToMOGGInterface>,
@@ -200,15 +193,10 @@ def MAP_IterEpilogueOp : MAP_Op<"iter.epilogue", [
     it. The leading block arguments are the value and the index; the rest
     shadow the captured operands. The `capturing {...}` clause is print/parse
     sugar over those operands.
-
-    `$intermediateTensor` (not a capture, so no block argument) is the tensor
-    whose base pointer the kernel-facing epilogue slice is built over. Set by
-    `AllocateAccumulatingBuffers`.
   }];
 
   let arguments = (ins
-    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$captures,
-    Optional<AnyType>:$intermediateTensor
+    Variadic<AnyTypeOf<[MO_Tensor, MO_Buffer]>>:$captures
   );
   let results = (outs AnyType:$result);
   let regions = (region SizedRegion<1>:$body);
@@ -308,15 +296,9 @@ def MAP_CallOpaqueOp : MAP_Op<"call.opaque", [
     DefaultValuedAttr<BoolAttr, "false">:$hasSameVariadicOperandSize
   );
 
-  // A by-value result, with no `$outputs` entry; carried out by `map.yield`.
-  let results = (outs Optional<MO_Opaque>:$opaqueResult);
-
-  let hasVerifier = 1;
-
   let assemblyFormat = [{
     $callee `[` custom<KernelParamsBody>($params) `]`
     `inputs` `(` $inputs `)` `outputs` `(` $outputs `)`
-    (`returns` type($opaqueResult)^)?
     `kernelName` `=` $kernelName
     (`hasSameVariadicOperandSize` `=` $hasSameVariadicOperandSize^)?
     attr-dict `:` functional-type($inputs, $outputs)

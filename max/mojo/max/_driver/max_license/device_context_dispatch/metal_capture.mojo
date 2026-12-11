@@ -18,6 +18,7 @@ extension, as `use_legacy_backend` selects.
 
 from .device_context import DeviceContext, use_legacy_backend
 from max._driver.max_license.hal.extensions.traits import (
+    SupportsDevicePrintV1,
     SupportsTraceCaptureV1,
 )
 from max._driver.max_license.hal.status import STATUS_UNSUPPORTED
@@ -102,21 +103,34 @@ def _end_metal_trace_capture(ctx: DeviceContext) raises:
 def _set_metal_gpu_print_enabled(ctx: DeviceContext, enabled: Bool) raises:
     """Enables or disables Metal GPU `print` for this context.
 
-    The HAL Metal plugin attaches no log state to its command buffers, so
-    under the HAL, GPU `print` is always off, captures are always replayable,
-    and the request changes nothing.
+    Metal refuses trace captures once a kernel that can print has run with
+    print on (under the legacy backend, any kernel), so disable print before
+    such a launch in a process that captures. A kernel compiled with
+    assertions enabled can print, because a failing assertion prints its
+    message, so it counts too.
+    Disabling also avoids `os_log` overhead during perf runs.
+    Under the HAL, copies of `ctx` share the setting and other contexts keep
+    their own.
 
     Args:
         ctx: The Metal device context.
         enabled: `False` to disable GPU print, `True` to re-enable it.
 
     Raises:
-        If `ctx` is not a Metal context.
+        If `ctx` is not a Metal context, or its plugin cannot toggle device
+        print.
     """
     comptime if use_legacy_backend():
         _legacy_set_metal_gpu_print_enabled(ctx, enabled)
     else:
         if ctx.api() != "metal":
             raise Error("Metal GPU print control needs a Metal device context")
-        # TODO(DRIV-352): forward `enabled` to the plugin once it supports GPU
-        # `print`; until then, enabling it is silently not honored.
+        comptime Ext = type_of(ctx._impl._context[].extensions())
+        comptime if conforms_to(Ext, SupportsDevicePrintV1):
+            ctx._impl._context[].extensions().set_device_print_enabled(
+                ctx._impl._context[].raw_driver()[],
+                ctx._impl._context[].handle(),
+                enabled,
+            )
+        else:
+            raise Error("Metal GPU print control needs a Metal plugin")

@@ -87,6 +87,7 @@ _GPU_MEMORY = {
     "test_ep_dispatch_prefill_send.mojo": "4",
     "test_kernel_load_gate.mojo": "2",
     "test_ep_p2p_small_path.mojo": "2",
+    "test_ep_p2p_small_nv_mxfp8.mojo": "4",
 }
 
 # Platform constraints for tests that do not run on every multi-GPU host; the
@@ -115,6 +116,12 @@ _TARGET_COMPATIBLE_WITH = {
     # The P2P small EP path it tests is AMD-only.
     "test_ep_p2p_small_path.mojo": select({
         "//:amd_gpu": ["//:has_multi_gpu"],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # The NVIDIA MXFP8 block-scaled P2P small EP path targets B200 (SM100),
+    # and the test runs the 4-rank EP4 layout.
+    "test_ep_p2p_small_nv_mxfp8.mojo": select({
+        "//:b200_gpu": ["//:has_4_gpus"],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
 }

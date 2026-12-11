@@ -36,7 +36,6 @@ from structured_kernels.kernel_common import _to_batched_3d
 from structured_kernels.tile_types import (
     SMemTileArray2D,
     SMemTileArray2DRowMajor,
-    swizzle_mode_to_bytes,
 )
 from layout.tma_async import SharedMemBarrier, TMATensorTile, create_tensor_tile
 from std.logger import Logger
@@ -192,14 +191,14 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
         BM,
         BK,
         1,
-        swizzle_mode_to_bytes[a_swizzle],
+        a_swizzle.bytes(),
     ]
     comptime BSMemTiles = SMemTileArray2D[
         b_type,
         BN,
         BK,
         1,
-        swizzle_mode_to_bytes[b_swizzle],
+        b_swizzle.bytes(),
     ]
     comptime assert ASMemTiles.tile_size == a_size, "A SMEM tile size mismatch"
     comptime assert BSMemTiles.tile_size == b_size, "B SMEM tile size mismatch"

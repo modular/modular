@@ -53,7 +53,9 @@ static void addTypeConversionDetail(MojoInflightDiag &diag,
   auto loc = operand.expr->getLoc();
   ASTType operandType = operand.ir.getRValueTypeIfResolvable();
   if (!operandType) {
-    diag.attachNote(loc) << "try resolving the overloaded function first";
+    // Additional information for unresolvable overload set.
+    if (operand.ir.getIfOverloadSet())
+      diag.attachNote(loc) << "try resolving the overloaded function first";
     return;
   }
   // Try to detect mismatched memory result type.

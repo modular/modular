@@ -17,8 +17,6 @@ identity -- and so does anything fused into its epilogue. Both used to be
 skipped entirely, leaving whatever the output buffer already held: a stale
 result from the previous execution on GPU, uninitialized memory on CPU.
 
-The kernel-level regressions live in
-``max/kernels/test/{algorithm,gpu/algorithm}/test_reduce_empty_axis.mojo``.
 This covers the shape the defect was reported at: a real reduction, then an
 empty one, alternating on the same compiled model so a stale value is as
 visible as an unwritten one.

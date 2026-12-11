@@ -46,6 +46,7 @@ from sequential_step_helpers import (
     CPU_DEVICE,
     HIDDEN,
     PROMPT_LENS,
+    VOCAB,
     B,
     K,
     RecordingProposer,
@@ -124,6 +125,48 @@ def test_the_host_mirror_strides_by_the_step_width(
     np.testing.assert_array_equal(outputs[-1], expected_offsets)
 
 
+def test_a_data_parallel_step_anchors_each_replica_at_its_mirror_slot(
+    session: InferenceSession,
+) -> None:
+    """Replica 0 underspends its budget. The driver still starts replica 1
+    at the host mirror's slot, and the shift writes each row's next token
+    at its live end, ahead of the filler behind it."""
+    prompt_lens = [1, 2, 1, 1]
+    rows = len(prompt_lens)
+    lengths = (1, 1, 2, 2)
+    model = session.load(
+        sequential_step_graph(
+            RecordingProposer(),
+            per_row=True,
+            host_mirrors=True,
+            data_parallel_degree=2,
+            batch_size=rows,
+        )
+    )
+    # Every slot rejects, so row r's next token is its slot-0 recovery.
+    logits = np.zeros((rows * (K + 1), VOCAB), dtype=np.float32)
+    for r in range(rows):
+        logits[r * (K + 1) : (r + 1) * (K + 1), 60 + r] = 10.0
+    scores, coeffs = per_row_inputs(lengths)
+    offsets, shifted, mirror = execute(
+        model,
+        per_row=True,
+        drafts=np.arange(rows * K, dtype=np.int64).reshape(rows, K) + 200,
+        logits=logits,
+        return_n_logits=np.array([W + 1], dtype=np.int64),
+        scores=scores,
+        coeffs=coeffs,
+        host_offsets=np.cumsum([0, *prompt_lens]).astype(np.uint32),
+        splits=np.array([0, 2, 4], dtype=np.int64),
+        prompt_lens=prompt_lens,
+    )
+    np.testing.assert_array_equal(mirror, [0, 3, 7, 10, 13])
+    assert offsets[2] == mirror[2]
+    assert offsets[-1] == mirror[-1]
+    live_ends = offsets[:-1] + np.array(prompt_lens) + np.array(lengths)
+    np.testing.assert_array_equal(shifted[live_ends - 1], 60 + np.arange(rows))
+
+
 def test_a_per_row_context_step_matches_the_flag_off_context_step(
     session: InferenceSession, per_row_step: Model
 ) -> None:
@@ -185,9 +228,9 @@ def test_an_all_magic_row_discards_its_proposals(per_row_step: Model) -> None:
         scores=scores,
         coeffs=coeffs,
     )
-    # The budget is B * 1: the live row takes both slots and the magic
-    # row's floored entries win none, so it verifies nothing.
-    np.testing.assert_array_equal(lengths, [0, 2])
+    # The budget is the live rows' 1 x 1: the live row takes it and the
+    # magic row's floored entries win none, so it verifies nothing.
+    np.testing.assert_array_equal(lengths, [0, 1])
     np.testing.assert_array_equal(num_accepted, [0, 0])
     # The committed token is re-picked at index 0: the magic row's own
     # slot-0 argmax (the magic id), not the sampler's first-reject pick.
@@ -227,10 +270,10 @@ def test_a_no_proposal_row_spends_no_slots_at_a_wider_budget(
     """The floor ranks a no-proposal row's entries last, on either row.
 
     Every real survival sits at the clamp floor, so only the -1 floor
-    separates the magic row; the live row takes its whole K prefix
-    whatever the row order, and the magic row keeps none. The 2 * W
-    budget exceeds K, so one slot stays unspent; the host's spendable
-    width cap keeps that shape off a real boot.
+    separates the magic row; the live row takes the whole live budget
+    whatever the row order, and the magic row keeps none. The staged
+    2 * W budget exceeds the live 1 * W, so slots stay unspent; the
+    host's spendable width rule keeps that shape off a real boot.
     """
     for magic_row in (0, 1):
         drafts = np.arange(B * K, dtype=np.int64).reshape(B, K) + 200
@@ -246,7 +289,7 @@ def test_a_no_proposal_row_spends_no_slots_at_a_wider_budget(
             scores=scores,
             coeffs=coeffs,
         )
-        expected = [0, K] if magic_row == 0 else [K, 0]
+        expected = [0, W] if magic_row == 0 else [W, 0]
         np.testing.assert_array_equal(lengths, expected)
         np.testing.assert_array_equal(num_accepted, [0, 0])
         np.testing.assert_array_equal(next_tokens, [100, 110])

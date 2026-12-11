@@ -29,8 +29,10 @@ from layout import (
     row_major,
 )
 from std.collections import OptionalReg
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
+from std.memory import MutOpaquePointer
 
 from extensibility import (
     Fused,
@@ -71,7 +73,7 @@ struct MaskName(EnumLike, Equatable, Writable):
     # `MaskName` accepts arbitrary strings, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NULL".value,
         "CAUSAL".value,
         "CHUNKED".value,
@@ -85,7 +87,7 @@ struct MaskName(EnumLike, Equatable, Writable):
         "RELATIVE_LOGITS".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

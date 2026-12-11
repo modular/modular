@@ -27,6 +27,7 @@
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 #include "Mojo/MojoParser/ASTDecl.h"
 #include "Mojo/MojoParser/DeclResolver.h"
 #include "Support/Compiler/OperationUtils.h"
@@ -142,7 +143,9 @@ static FnOp createFunction(
       argListAttrs.getContext(), numImplicitOriginDecls,
       getOriginsAccessibleByParams(paramListAttrs, params, shared,
                                    /*captureOrigins=*/nullptr),
-      /*definesInteriorOrigins=*/false, nestedOriginAccess);
+      typeMentionsInteriorOrigins(adjustedResultType,
+                                  shared.cachedOriginFinder),
+      nestedOriginAccess);
   FunctionType functionType =
       builder.getFunctionType(adjustedArgTypes, {adjustedResultType});
   Location location = shared.translateLocation(loc);
@@ -1204,9 +1207,10 @@ ASTDecl *LIT::lookupEnumSupportDecl(SharedState &shared, StringRef name,
 
 /// Return the `EnumLike` trait, emitting an error if it is missing.
 static TraitASTDecl *lookupEnumLikeTrait(SharedState &shared, SMLoc loc) {
-  TraitASTDecl *traitDecl = shared.lookupBuiltinTrait("EnumLike", loc);
+  TraitASTDecl *traitDecl = shared.lookupEnumLikeTrait(loc);
   if (!traitDecl)
-    shared.emitError(loc) << "internal error: enums require 'EnumLike'";
+    shared.emitError(loc) << "internal error: enums require 'EnumLike' from "
+                             "'std.builtin._enum'";
   return traitDecl;
 }
 

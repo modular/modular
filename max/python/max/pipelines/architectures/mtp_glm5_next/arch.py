@@ -14,9 +14,17 @@
 
 from __future__ import annotations
 
+from max.experimental.cascade.pipelines.common_textgen import (
+    CommonTextGenPipeline,
+)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
-from max.pipelines.lib import GraphRole, SupportedArchitecture, TextTokenizer
+from max.pipelines.lib import (
+    GraphRole,
+    ServeEngine,
+    SupportedArchitecture,
+    TextTokenizer,
+)
 from max.pipelines.modeling.types import PipelineTask
 
 from ..glm5_next.model_config import Glm5NextConfig
@@ -38,6 +46,7 @@ mtp_glm5_next_draft_arch = SupportedArchitecture(
     multi_gpu_supported=True,
     modules={GraphRole.DRAFT: Glm5NextMTP},
     draft=mtp_draft_registration,
+    per_row_sampling_acceptance=True,
     tokenizer=TextTokenizer,
     context_type=TextContext,
     default_weights_format=WeightsFormat.safetensors,
@@ -51,5 +60,6 @@ mtp_glm5_next_draft_arch = SupportedArchitecture(
     # Documents that only Mach serves this draft. Nothing reads it: serving
     # never runs a draft alone, and the fused `+mtp` architecture copies the
     # target's mark.
-    mach_only=True,
+    cascade_pipeline_factory=CommonTextGenPipeline,
+    engine=ServeEngine.MACH_ONLY,
 )

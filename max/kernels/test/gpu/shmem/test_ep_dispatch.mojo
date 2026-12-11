@@ -25,7 +25,6 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from layout import TileTensor, Idx
 from layout.layout import row_major
 from std.memory import Pointer
-from std.memory.alloc import unsafe_alloc
 from shmem import *
 from shmem.ep_comm import (
     EP_NO_INPUT_SCALES,
@@ -132,9 +131,9 @@ def test_dispatch[
     ctx.enqueue_memset(recv_count_buf, UInt64.max_finite)
     ctx.enqueue_memset(atomic_counter, Int32(0))
 
-    var host_topk_ids = unsafe_alloc[Int32](n_tokens_per_rank * top_k)
-    var host_input_tokens = unsafe_alloc[Scalar[input_type]](
-        n_tokens_per_rank * hidden_size
+    var host_topk_ids = List(length=n_tokens_per_rank * top_k, fill=Int32(0))
+    var host_input_tokens = List(
+        length=n_tokens_per_rank * hidden_size, fill=Scalar[input_type](0)
     )
 
     var device_topk_buf = ctx.enqueue_create_buffer[.int32](
@@ -279,16 +278,18 @@ def test_dispatch[
         # Initialize the topk ids and input tokens using fixed seed,
         # so that we can reproduce the results later on other ranks.
         seed(Int(my_rank) + i * n_ranks)
-        randint(host_topk_ids, n_tokens_per_rank * top_k, 0, n_experts - 1)
+        randint(host_topk_ids, 0, n_experts - 1)
 
         # The topk ids for a token is the expert id it needs to be sent to.
         # Since a token won't be sent to the same expert multiple times, we
         # need to legalize the topk ids to make sure they are unique for
         # each token.
-        legalize_topk_ids[n_experts, top_k](host_topk_ids, n_tokens_per_rank)
+        legalize_topk_ids[n_experts, top_k](
+            host_topk_ids.unsafe_ptr(), n_tokens_per_rank
+        )
 
         seed(Int(my_rank) + i * n_ranks)
-        randn(host_input_tokens, n_tokens_per_rank * hidden_size)
+        randn(host_input_tokens)
 
         ctx.enqueue_copy(device_topk_buf, host_topk_ids)
         ctx.enqueue_copy(device_input_buf, host_input_tokens)
@@ -326,28 +327,36 @@ def test_dispatch[
         # this time we do the clean up after we verify the results
 
         if not is_benchmark():
-            var host_output = unsafe_alloc[Scalar[input_type]](
-                n_tokens_per_rank * n_ranks * n_local_experts * hidden_size
+            var host_output = List(
+                length=n_tokens_per_rank
+                * n_ranks
+                * n_local_experts
+                * hidden_size,
+                fill=Scalar[input_type](0),
             )
             ctx.enqueue_copy(host_output, device_output_buf)
 
-            var host_row_offsets = unsafe_alloc[UInt32](n_local_experts + 1)
+            var host_row_offsets = List(
+                length=n_local_experts + 1, fill=UInt32(0)
+            )
             ctx.enqueue_copy(host_row_offsets, device_row_offsets_buf)
 
-            var host_expert_ids = unsafe_alloc[Int32](n_tokens_per_rank)
+            var host_expert_ids = List(length=n_tokens_per_rank, fill=Int32(0))
             ctx.enqueue_copy(host_expert_ids, device_expert_ids_buf)
 
-            var host_src_token_info = unsafe_alloc[Int32](
-                n_tokens_per_rank * n_ranks * n_local_experts * 2
+            var host_src_token_info = List(
+                length=n_tokens_per_rank * n_ranks * n_local_experts * 2,
+                fill=Int32(0),
             )
             ctx.enqueue_copy(host_src_token_info, device_src_token_info_buf)
 
-            var host_atomic_counter = unsafe_alloc[Int32](
-                EPLocalSyncCounters[n_experts].total_size()
+            var host_atomic_counter = List(
+                length=EPLocalSyncCounters[n_experts].total_size(),
+                fill=Int32(0),
             )
             ctx.enqueue_copy(host_atomic_counter, atomic_counter)
             var host_dispatch_wait_counter = EPLocalSyncCounters[n_experts](
-                host_atomic_counter
+                host_atomic_counter.unsafe_ptr()
             ).get_dispatch_wait_ptr()
 
             ctx.synchronize()
@@ -355,35 +364,26 @@ def test_dispatch[
             # Check the results
 
             # First, reproduce the input tokens and topk ids
-            var all_ranks_input_tokens = unsafe_alloc[Scalar[input_type]](
-                n_tokens_per_rank * n_ranks * hidden_size
+            var all_ranks_input_tokens = List(
+                length=n_tokens_per_rank * n_ranks * hidden_size,
+                fill=Scalar[input_type](0),
             )
-            var all_ranks_topk_ids = unsafe_alloc[Int32](
-                n_tokens_per_rank * n_ranks * top_k
+            var all_ranks_topk_ids = List(
+                length=n_tokens_per_rank * n_ranks * top_k, fill=Int32(0)
             )
 
             for rank in range(n_ranks):
+                var tokens_start = rank * n_tokens_per_rank * hidden_size
+                var tokens_end = tokens_start + n_tokens_per_rank * hidden_size
+                var topk_start = rank * n_tokens_per_rank * top_k
+                var topk_end = topk_start + n_tokens_per_rank * top_k
                 seed(Int(rank) + i * n_ranks)
-                randn(
-                    all_ranks_input_tokens.unsafe_offset(
-                        rank * n_tokens_per_rank * hidden_size
-                    ),
-                    n_tokens_per_rank * hidden_size,
-                )
+                randn(all_ranks_input_tokens[tokens_start:tokens_end])
                 seed(Int(rank) + i * n_ranks)
-                randint(
-                    all_ranks_topk_ids.unsafe_offset(
-                        rank * n_tokens_per_rank * top_k
-                    ),
-                    n_tokens_per_rank * top_k,
-                    0,
-                    n_experts - 1,
-                )
+                var topk = all_ranks_topk_ids[topk_start:topk_end]
+                randint(topk, 0, n_experts - 1)
                 legalize_topk_ids[n_experts, top_k](
-                    all_ranks_topk_ids.unsafe_offset(
-                        rank * n_tokens_per_rank * top_k
-                    ),
-                    n_tokens_per_rank,
+                    topk.unsafe_ptr(), n_tokens_per_rank
                 )
 
             # Check if we have received the correct number of tokens
@@ -429,7 +429,7 @@ def test_dispatch[
 
                     # check if curr_expert is in remote rank's topk_ids
                     var remote_rank_top_k_ids = (
-                        all_ranks_topk_ids.unsafe_offset(
+                        all_ranks_topk_ids.unsafe_ptr().unsafe_offset(
                             remote_rank * n_tokens_per_rank * top_k
                         )
                     )
@@ -444,7 +444,7 @@ def test_dispatch[
                     # check if the received token matches the remote rank's token
 
                     var remote_rank_input_tokens = (
-                        all_ranks_input_tokens.unsafe_offset(
+                        all_ranks_input_tokens.unsafe_ptr().unsafe_offset(
                             remote_rank * n_tokens_per_rank * hidden_size
                         )
                     )
@@ -460,6 +460,8 @@ def test_dispatch[
                             curr_token_val,
                             String(token_idx) + ", " + String(i),
                         )
+            # host_dispatch_wait_counter holds an untracked pointer into it.
+            _ = host_atomic_counter^
         clean_up(ctx)
 
     _printf[

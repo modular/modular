@@ -376,7 +376,7 @@ struct MLAPrefillSparseQKVFP8[
     comptime q_desc_shape = _default_desc_shape[
         FP8_TYPE, Self.q_tile_shape, SW64
     ]()
-    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.element_types[2].static_value
+    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.Ts[2].static_value
 
     # The gather descriptor reads the cache as int64 words when it is packed
     # NVFP4 (one full 320-byte row per box, no swizzle), else as k-major SW64
@@ -1957,8 +1957,8 @@ struct MLAPrefillSparseQKVFP8[
 
             if k > 0 and any_rescale:
                 tcgen05_load_wait()
-                var o_scaled_0 = Array[_, O_RESCALE_CHUNK](
-                    fill_with_unrolled=lambda [j: Int]() -> Float32: (
+                var o_scaled_0 = Array[Float32, O_RESCALE_CHUNK](
+                    fill_with_unrolled=lambda [j](): (
                         mul_ftz(o_chunk_prefetch[j], scale_for_old)
                     )
                 )
@@ -1978,8 +1978,8 @@ struct MLAPrefillSparseQKVFP8[
                         + UInt32(chunk_idx * O_RESCALE_CHUNK)
                     )
                     tcgen05_load_wait()
-                    var o_scaled = Array[_, O_RESCALE_CHUNK](
-                        fill_with_unrolled=lambda [j: Int]() -> Float32: (
+                    var o_scaled = Array[Float32, O_RESCALE_CHUNK](
+                        fill_with_unrolled=lambda [j](): (
                             mul_ftz(o_chunk[j], scale_for_old)
                         )
                     )
@@ -2177,7 +2177,8 @@ def mla_prefill_sparse_qkv_fp8[
             output,
             q,
             kv_cache,
-            indices.ptr.unsafe_mut_cast[True]()
+            indices.unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .unsafe_bitcast[Int32]()
             .as_unsafe_any_origin(),
             Int(indices_stride),

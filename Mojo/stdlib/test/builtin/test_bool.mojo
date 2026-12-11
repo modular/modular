@@ -144,9 +144,9 @@ def test_all() raises:
     assert_true(all(List[Int]()))
 
     var l = [1, 2, 3]
-    assert_true(all(map(l, lambda (x: Int) -> Bool: x > 0)))
+    assert_true(all(map(l, lambda x -> Bool: x > 0)))
     var l2 = [-1, 2, 3]
-    assert_false(all(map(l2, lambda (x: Int) -> Bool: x > 0)))
+    assert_false(all(map(l2, lambda x -> Bool: x > 0)))
 
 
 def test_any() raises:

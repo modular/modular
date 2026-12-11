@@ -17,6 +17,8 @@
 # before any case is looked at, however many named cases the match has. The
 # failed reading must not crash the compiler or claim a parametric enum.
 
+from std.builtin._enum import EnumLike
+
 
 struct MissingCaseNames(EnumLike):
     comptime _enum_case_types = TypeList.of[Tuple[]].values

@@ -999,7 +999,7 @@ def test_blockwise_mega_ffn_layer_reads_checkpoint_experts(
     def compile_layer() -> tuple[str, CompiledCallable[..., Tensor]]:
         staged, registry = module.stage(*input_types, weights=checkpoint)
         mlir = str(staged.graph)
-        return mlir, CompiledCallable(staged, registry, session=session)
+        return mlir, staged.compile(registry, session=session)
 
     mega_mlir, mega = compile_layer()
     assert '"moe.grouped.ffn.blockwise.fp8.amd"' in mega_mlir

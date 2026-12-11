@@ -25,10 +25,15 @@ from typing import cast
 
 import numpy as np
 import pytest
-from max.experimental.cascade.interfaces.gen_ai import RawTextChunk
+from max.experimental.cascade.interfaces.gen_ai import (
+    GenAIStreamMetadata,
+    RawTextChunk,
+)
 from max.experimental.cascade.workers.max_tokenizer import MAXTokenizer
+from max.experimental.cascade.workers.model_worker import TokenStreamItem
 from max.experimental.cascade.workers.tokenizer_worker import (
     _REPLACEMENT_CHAR,
+    stream_incremental_text,
 )
 from transformers import PreTrainedTokenizerBase
 
@@ -77,7 +82,7 @@ async def _decode_stream(
     # on the instance (the proxy path returns a ResultIter handle instead).
     stream = cast(
         "AsyncIterator[RawTextChunk]",
-        tok.decode_stream(token_iter(), True),
+        tok.decode_stream(token_iter(), None),
     )
     return [piece async for piece in stream]
 
@@ -144,3 +149,25 @@ async def test_decode_stream_counts_trailing_token_after_deferred_tail() -> (
 
     assert "".join(delta.text for delta in pieces) == "abc" + _REPLACEMENT_CHAR
     assert sum(delta.num_tokens for delta in pieces) == 4
+
+
+@pytest.mark.asyncio
+async def test_decode_stream_passes_the_metadata_packet_through() -> None:
+    """The model worker's metadata packet reaches the parser as it is."""
+    metadata = GenAIStreamMetadata(cached_prompt_tokens=7)
+
+    async def token_iter() -> AsyncIterator[TokenStreamItem]:
+        yield np.array([1], dtype=np.int32)
+        yield metadata
+
+    pieces = [
+        piece
+        async for piece in stream_incremental_text(
+            token_iter(), _FakeTokenizer().decode
+        )
+    ]
+
+    assert pieces[-1] is metadata
+    assert (
+        "".join(p.text for p in pieces if isinstance(p, RawTextChunk)) == "ab"
+    )

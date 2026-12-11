@@ -22,10 +22,12 @@
 #include "Mojo/MojoParser/Constraints.h"
 #include "Mojo/MojoParser/ModuleLoader.h"
 #include "MojoUtils.h"
+#include "ParamMatcher.h"
 #include "ParserBase.h"
 #include "ParserEvaluationContext.h"
 #include "ParserProfiler.h"
 #include "Signatures.h"
+#include "SpecializeInf.h"
 #include "StabilityMarkers.h"
 #include "StructEmitter.h"
 #include "Traits.h"
@@ -569,6 +571,9 @@ struct StructDecorators : public SharedStateUser {
 private:
   /// Process the @fieldwise_init body decorator on structs.
   void processFieldwiseInitDecorator(SMLoc decoratorLoc, bool isImplicit);
+
+  /// Process the @__transparent_wrapper body decorator on structs.
+  void processTransparentWrapperDecorator(SMLoc decoratorLoc);
 
   /// Match `@__annotation(...)`, returning the call node, or null if
   /// `decorator` is some other decorator. The bare `@__annotation` form is
@@ -1921,23 +1926,31 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
                                                IREmitter &emitter) {
   // Check ctxSig is fully resolved if present
   assert(!ctxSig || !ctxSig.hasUnresolvedEntry());
-  assert(lambda.getParams().size() <= ctxSig.getInputParamTypes().size() &&
-         lambda.getArgs().size() <= ctxSig.getArguments().size() &&
-         "signature must have the lambda's parameters and arguments");
-  // Build the synthetic anonymous `def` the lambda desugars to.
   SMLoc lambdaLoc = lambda.getLoc();
-  // TODO: check context sig is compatible with the Value here as well. It is
-  // possible that we have a unverified context signature provided by user
-  // (though unlikely) as in:
-  //
-  // var x : def (Int) thin -> Int = lambda () : return
-  //
-  // which we should reject.
+  // The contextual signature may come straight from a user-written type, so
+  // the lambda's own signature has not been checked against it yet.
+  if (ctxSig) {
+    SpecializeInf paramInf(emitter.getDeclScope(), lambda.getBodyExpr(),
+                           /*no params to infer*/ {},
+                           PogListAttr::get(ctxSig.getContext(), {}), lambdaLoc,
+                           /*discardError=*/false);
+    ParamMatcher matcher(lambda.getBodyExpr(), paramInf,
+                         /*allowImplicitConversions=*/false);
+    if (failed(matcher.matchFunctionTypes(lambda.getPartialSignature(), ctxSig,
+                                          /*isPartiallyTypedActual=*/true))) {
+      auto diag = emitter.emitError(lambdaLoc);
+      diag << "cannot implicitly convert lambda expression to "
+           << ASTType(ctxSig);
+      matcher.failureReason->addExplanation(diag);
+      return {};
+    }
+  }
+
   if (requireThin && !lambda.mightBeThin()) {
-    // TODO: better error message.
-    emitter.emitError(lambdaLoc,
-                      "lambda expression has explicit captures, can not be "
-                      "converted to a thin function pointer.");
+    auto diag = emitter.emitError(lambdaLoc);
+    diag << "cannot implicitly convert lambda with captures to a thin function";
+    if (ctxSig)
+      diag << " " << ASTType(ctxSig);
     return {};
   }
 
@@ -1946,17 +1959,17 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
       lambda.getCaptureAllByConvention();
   ASTDecl &parentScope = emitter.declScope;
 
-  // A null `emitter.builder` is exactly a parameter context.
+  // A null `emitter.builder` is exactly a parameter context. A compile-time
+  // lambda value cannot capture runtime vars, whatever type it converts to.
+  // (Implicit captures are dealt with after body analysis.)
   bool insideParamContext = !emitter.builder;
+  if (insideParamContext && (!captures.empty() || captureAllByConvention)) {
+    emitter.emitErrorForDynamicValueInParameter(
+        lambdaLoc, "cannot use a capturing lambda");
+    return {};
+  }
   OpBuilder paramBuilder(shared.getContext());
   if (insideParamContext) {
-    // A compile-time lambda value cannot capture runtime vars.
-    // (Implicit captures are dealt with after body analysis.)
-    if (!captures.empty() || captureAllByConvention) {
-      emitter.emitErrorForDynamicValueInParameter(
-          lambdaLoc, "cannot use a capturing lambda");
-      return {};
-    }
     // Anchor the synthetic def at the nearest enclosing declaration with an
     // operation. The param-list scope isn't an op, so walk up through it.
     Operation *anchor = nullptr;
@@ -1972,85 +1985,55 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
     paramBuilder.setInsertionPoint(anchor);
   }
   OpBuilder &builder = insideParamContext ? paramBuilder : *emitter.builder;
-  MLIRContext *ctx = builder.getContext();
-  Location mlirLoc = shared.translateLocation(lambdaLoc);
 
-  // 1. Provisional FnOp with a placeholder `() -> Error` signature, so
-  //    signature type-checking has an IR anchor.
-  auto errorType = builder.getType<TypeCheckErrorType>();
-  auto functionType = FunctionType::get(ctx, ArrayRef<Type>(), {errorType});
-  SmallVector<PogMetadataAttr> argPogs(
-      functionType.getNumInputs(),
-      PogMetadataAttr::get(StringAttr::get(ctx), PassingKind::PosOnly));
-  auto provisionalSig =
-      GeneratorType::get({},
-                         FuncType::get(functionType,
-                                       FnOriginMetadataAttr::get(
-                                           ctx, 0, OriginSetAttr::get(ctx, {}),
-                                           /*definesInteriorOrigins=*/false,
-                                           NestedOriginAccess::Unrestricted),
-                                       PogListAttr::get(ctx, argPogs)),
-                         PogListAttr::get(ctx));
+  Location mlirLoc = shared.translateLocation(lambdaLoc);
+  auto provisionalSig = ctxSig;
+  if (!provisionalSig) {
+    if (!lambda.hasFullyTypedArgParamList()) {
+      emitter.emitError(lambdaLoc) << "lambda is not fully typed, add missing "
+                                      "type annotations on arguments "
+                                      "and parameters";
+      return {};
+    }
+
+    // Use partial signature that contains input arg/param types that we can use
+    // for result type inference.
+    provisionalSig = lambda.getPartialSignature();
+  }
+
+  MLIRContext *ctx = builder.getContext();
   StringAttr emptyStr = StringAttr::get(ctx, "");
+  // TODO: using this as the source name does not look good on error message.
   StringAttr baseName = StringAttr::get(
       ctx, ("`lambda_" + Twine(anonymousClosureCounter++)).str());
   FnOp funcOp =
-      FnOp::create(builder, mlirLoc, emptyStr, emptyStr, provisionalSig);
-  funcOp->removeAttr("sym_name");
-  funcOp->setAttr("sym_namex", emptyStr);
-  funcOp.setSourceNameAttr(baseName);
+      FnOp::create(builder, mlirLoc, emptyStr, baseName, provisionalSig);
   {
     auto endBuilder = OpBuilder::atBlockEnd(funcOp.getBody());
     EndFnOp::create(endBuilder, funcOp.getLoc(), /*unresolved=*/true);
   }
 
-  // 2. Decls: one for the closure, plus a signature scope. Neither is listed
-  //    in the enclosing scope's name table, and the synthetic base name begins
-  //    with a backtick. A lambda is anonymous: the unlisted decl means no name
-  //    in user source resolves to it, and the leading backtick (which no user
-  //    identifier can contain -- backtick-quoted identifiers strip their
-  //    backticks) means user source cannot even spell the symbol it emits, so
-  //    user code can neither reference the closure nor collide with it.
-  auto &decl = cast<DefASTDecl>(addFullyResolvedDecl(
-      funcOp.getOperation(), StringAttr(), lambdaLoc, &parentScope));
-  ASTDecl &sigDecl = addFullyResolvedDecl(funcOp.getOperation(), StringAttr(),
-                                          lambdaLoc, &parentScope);
+  // Set up the draft decl where we speculatively evaluates things for result
+  // type inference etc.
+  ASTDecl &draftDecl =
+      addFullyResolvedDecl(nullptr, StringAttr(), lambdaLoc, &parentScope);
 
-  // 3. Set up captures before type-checking: emit copies/casts for named
-  //    captures, and record the default-all convention so free variables in
-  //    the body are captured rather than seen as unknown declarations.
-  for (auto [name, capture, location] : captures) {
-    IREmitter capEmitter(*decl.getParentDecl(), OpBuilder(funcOp),
-                         emitter.getRaiseContext());
-    if (!ClosureEmitter::addCaptureValue(decl, location, name, capture,
-                                         capEmitter, &sigDecl))
-      return {};
-  }
-  if (captureAllByConvention)
-    shared.setDefaultCaptureForScope(decl, *captureAllByConvention);
-  else if (!lambda.hasExplicitCaptureList() && !requireThin)
-    // An omitted capture list defaults to capturing free variables by `imm`;
-    // a body that captures nothing then yields a thin closure (empty storage).
-    shared.setDefaultCaptureForScope(decl, CaptureConvention::kConventionRead);
-
-  // 4. Rebuild the name based function type
-  //
-  // TODO: Do we really need this? this is probably going to be rebuilt in
-  // ClosureEmitter anyway?
+  // Rebuild the name based function type
   SmallVector<ParamDeclAttr> paramDeclAttrs;
   SmallVector<ASTDecl *> paramDecls;
   ParamRefRemapper paramRemapper;
   const ParsedArgument *nextUserParam = lambda.getParams().begin();
-  for (auto [idx, type, pog] : llvm::enumerate(
-           ctxSig.getInputParamTypes(), ctxSig.getParamListAttrs().getPogs())) {
+  for (auto [idx, type, pog] :
+       llvm::enumerate(provisionalSig.getInputParamTypes(),
+                       provisionalSig.getParamListAttrs().getPogs())) {
+    assert(!isa<UnresolvedType>(type));
     const ParsedArgument *userParam =
         isHiddenGeneratorParam(pog.getPassingKind(), pog.getName())
             ? nullptr
             : nextUserParam++;
-
-    StringAttr name = userParam
-                          ? sigDecl.mangleUserDefinedParamName(userParam->name)
-                          : pog.getName();
+    StringAttr name =
+        userParam ? draftDecl.mangleUserDefinedParamName(userParam->name)
+                  : pog.getName();
     auto paramDeclAttr = ParamDeclAttr::get(name, paramRemapper.replace(type));
     paramDeclAttrs.push_back(paramDeclAttr);
     paramRemapper.appendParamDecl(paramDeclAttr);
@@ -2058,7 +2041,7 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
       continue;
     auto &paramDecl =
         addFullyResolvedDecl(PValue(ParamDeclRefAttr::get(paramDeclAttr)),
-                             userParam->name, userParam->loc, &sigDecl);
+                             userParam->name, userParam->loc, &draftDecl);
     paramDecl.setArgOrParamNumber(static_cast<ssize_t>(idx),
                                   /*isParameter=*/true);
     paramDecls.push_back(&paramDecl);
@@ -2066,69 +2049,143 @@ AnyValue DeclResolver::resolveAnonymousClosure(LambdaUValue lambda,
   assert(nextUserParam == lambda.getParams().end() &&
          "every user parameter is in the signature");
 
-  // Each implicit origin is the origin of the reference type of the argument
-  // it was made for.
-  SmallVector<ParamDeclAttr> implicitOriginDecls(
-      ctxSig.getNumImplicitOriginDecls());
-  for (Type type : ctxSig.getArguments()) {
-    auto refType = dyn_cast<RefType>(type);
-    auto originRef = refType
-                         ? dyn_cast<ImplicitOriginRefAttr>(refType.getOrigin())
-                         : nullptr;
-    if (!originRef || originRef.getDepth() != 0)
-      continue;
-    unsigned originIdx = originRef.getIndex();
-    // each implicit origin should be unique
-    assert(!implicitOriginDecls[originIdx]);
-    implicitOriginDecls[originIdx] = ParamDeclAttr::get(
-        sigDecl.mangleParamName("#origin" + Twine(originIdx)),
-        originRef.getType());
-  }
-  // Must find all the implicit decl
-  assert(llvm::all_of(implicitOriginDecls, [](ParamDeclAttr originDecl) {
-    return static_cast<bool>(originDecl);
-  }));
+  auto populateOriginRef =
+      [baseName](FnTypeGeneratorType sig) -> SmallVector<ParamDeclAttr> {
+    SmallVector<ParamDeclAttr> implicitOriginDecls(
+        sig.getNumImplicitOriginDecls());
+    for (Type type : sig.getArguments()) {
+      auto refType = dyn_cast<RefType>(type);
+      auto originRef =
+          refType ? dyn_cast<ImplicitOriginRefAttr>(refType.getOrigin())
+                  : nullptr;
+      if (!originRef || originRef.getDepth() != 0)
+        continue;
+      unsigned originIdx = originRef.getIndex();
+      // each implicit origin should be unique
+      assert(!implicitOriginDecls[originIdx]);
+      // The name does not matter here as long as they are unique.
+      // TODO: kill implicit origin to get rid of the complexity.
+      implicitOriginDecls[originIdx] = ParamDeclAttr::get(
+          StringAttr::get(sig.getContext(),
+                          baseName.getValue() + "#origin#" + Twine(originIdx)),
+          originRef.getType());
+    }
+    // Must find all the implicit decl, each implicit origin is the origin
+    // of the reference type of the argument it was made for.
+    assert(llvm::all_of(implicitOriginDecls, [](ParamDeclAttr originDecl) {
+      return static_cast<bool>(originDecl);
+    }));
 
+    return implicitOriginDecls;
+  };
+
+  SmallVector<ParamDeclAttr> originDecls = populateOriginRef(provisionalSig);
   FunctionType namedFunctionType = replaceIndexRefsWithNamedRefs(
-      ctxSig.getBody().getValues(), paramDeclAttrs, implicitOriginDecls);
-  StringAttr resultName;
+      provisionalSig.getBody().getValues(), paramDeclAttrs, originDecls);
   SmallVector<ASTDecl *> argDecls;
-  for (auto [idx, type, convention] : llvm::enumerate(
-           namedFunctionType.getInputs(), ctxSig.getArgConventions())) {
 
-    const ParsedArgument *parsedArg = nullptr;
-    if (idx < lambda.getArgs().size())
-      parsedArg = &lambda.getArgs()[idx];
+  const ParsedArgument *outArg =
+      lambda.getResultArg().convention == ParsedArgument::kConventionOut
+          ? &lambda.getResultArg()
+          : nullptr;
 
+  // At this point, only create block argument for user input argument, those
+  // are required for emitting the body expression since we might still have a
+  // unresolved result type.
+  for (auto [idx, parsedArg] : llvm::enumerate(lambda.getArgs())) {
+    // Use the name based repo.
     BlockArgument bbArg = funcOp.getBody()->addArgument(
-        type,
-        shared.diags.translateLocation(parsedArg ? parsedArg->loc : lambdaLoc));
-    // Register user provided name
-    if (!parsedArg)
-      continue;
+        namedFunctionType.getInput(idx),
+        shared.diags.translateLocation(parsedArg.loc));
 
-    if (convention == ArgConvention::ByRefResult)
-      resultName = parsedArg->name;
-
-    auto &argDecl =
-        addFullyResolvedDecl(getFunctionArgumentValue(bbArg, convention),
-                             parsedArg->name, parsedArg->loc, &sigDecl);
+    assert(provisionalSig.getArgConvention(idx) != ArgConvention::Unresolved);
+    auto &argDecl = addFullyResolvedDecl(
+        getFunctionArgumentValue(bbArg, provisionalSig.getArgConvention(idx)),
+        parsedArg.name, parsedArg.loc, &draftDecl);
     argDecl.setArgOrParamNumber(static_cast<ssize_t>(idx),
                                 /*isParameter=*/false);
     argDecls.push_back(&argDecl);
   }
 
+  // At this point, we have register all the decls for arg/parameter, we can now
+  // infer the result type (if there isn't one).
+  auto resultType = provisionalSig.getUserResultType();
+  if (isa<UnresolvedType>(resultType)) {
+    // Emit a type_of(body_expr) for the missing result type.
+    IREmitter(draftDecl, EC_TypeOf)
+        .emitExpressionWithoutEvaluatingIt(
+            lambda.getBodyExpr(), EC_TypeOf,
+            [&](CValue result, IREmitter &emitter, Block &) {
+              resultType = result.getRValueType();
+              if (auto nm =
+                      ASTType(resultType).getNonmaterializableTarget(shared))
+                resultType = nm;
+            });
+
+    if (isa<UnresolvedType>(resultType))
+      return {};
+  }
+
+  if (!ctxSig) {
+    ctxSig = lambda.finalizeWithoutCtxSig(emitter, resultType);
+    // Finalizing renumbers the error and result slot origins, so the FnOp's
+    // implicit origin decls must come from the final signature.
+    originDecls = populateOriginRef(ctxSig);
+    namedFunctionType = replaceIndexRefsWithNamedRefs(
+        ctxSig.getBody().getValues(), paramDeclAttrs, originDecls);
+  }
+
+  // The error and result slots follow the user arguments in the final
+  // signature, whether it came from the context or from finalization.
+  auto numArgs = ctxSig.getArguments().size();
+  if (ctxSig.getUserThrownType()) {
+    funcOp.getBody()->addArgument(
+        namedFunctionType.getInputs()[numArgs - 2],
+        emitter.shared.diags.translateLocation(lambdaLoc));
+  }
+  if (ctxSig.hasMemoryOnlyResult()) {
+    SMLoc loc = outArg ? outArg->loc : lambdaLoc;
+    auto ret = funcOp.getBody()->addArgument(
+        namedFunctionType.getInputs().back(),
+        emitter.shared.diags.translateLocation(loc));
+    if (outArg) {
+      auto &argDecl = addFullyResolvedDecl(
+          getFunctionArgumentValue(ret, ctxSig.getArgConvention(numArgs - 1)),
+          outArg->name, outArg->loc, &draftDecl);
+      argDecl.setArgOrParamNumber(static_cast<ssize_t>(numArgs - 1),
+                                  /*isParameter=*/false);
+      argDecls.push_back(&argDecl);
+    }
+  }
+
+  // Now we have everything, create the actual ast decl for the function.
+  auto &decl = cast<DefASTDecl>(addFullyResolvedDecl(
+      funcOp.getOperation(), StringAttr(), lambdaLoc, &parentScope));
   // Move the param/arg decls from the signature scope into the closure decl so
   // the body resolves them as locals.
-  decl.takeDecls(sigDecl);
+  decl.takeDecls(draftDecl);
   decl.setParamDecls(paramDecls);
   decl.setArgDecls(argDecls);
+  // Set up captures before type-checking: emit copies/casts for named captures,
+  // and record the default-all convention so free variables in the body are
+  // captured rather than seen as unknown declarations.
+  for (auto [name, capture, location] : captures) {
+    IREmitter capEmitter(*decl.getParentDecl(), OpBuilder(funcOp),
+                         emitter.getRaiseContext());
+    if (!ClosureEmitter::addCaptureValue(decl, location, name, capture,
+                                         capEmitter))
+      return {};
+  }
+  if (captureAllByConvention)
+    shared.setDefaultCaptureForScope(decl, *captureAllByConvention);
+  else if (!lambda.hasExplicitCaptureList() && !requireThin)
+    shared.setDefaultCaptureForScope(decl, CaptureConvention::kConventionRead);
 
   // 5. Write the signature attributes onto the FnOp (shared with
   //    resolveSignature via finalizeResolvedFnOp), then register the symbol.
   finalizeResolvedFnOp(shared, funcOp, decl, ctxSig, namedFunctionType,
-                       paramDeclAttrs, implicitOriginDecls, resultName,
-                       baseName);
+                       paramDeclAttrs, originDecls,
+                       outArg ? outArg->name : nullptr, baseName);
   (void)finalizeFuncSignature(funcOp, decl);
 
   shared.setLocationDebugScope(funcOp);
@@ -4407,6 +4464,29 @@ void StructDecorators::processFieldwiseInitDecorator(SMLoc decoratorLoc,
   }
 }
 
+void StructDecorators::processTransparentWrapperDecorator(SMLoc decoratorLoc) {
+  auto fieldsRange = structOp.getFieldDecls();
+  if (std::distance(fieldsRange.begin(), fieldsRange.end()) != 1) {
+    emitError(decoratorLoc, "@__transparent_wrapper is only valid on structs "
+                            "with a single field");
+    return;
+  }
+  if (structOp.getMinAlignmentAttr()) {
+    emitError(decoratorLoc,
+              "@__transparent_wrapper is not valid on a struct with @align");
+    return;
+  }
+  // The memory-only flag of a struct does not stay on its field type, so a
+  // memory-only struct must stay a struct.
+  if (!structOp.isRegisterPassable()) {
+    emitError(decoratorLoc,
+              "@__transparent_wrapper is only valid on structs that "
+              "unconditionally conform to 'RegisterPassable'");
+    return;
+  }
+  structOp.setTransparentWrapper(true);
+}
+
 LogicalResult StructDecorators::processBodyDecorator(ExprNode *decorator) {
   if (auto declRef = dyn_cast<DeclRefNode>(decorator)) {
     if (declRef->spelling == "fieldwise_init") {
@@ -4419,6 +4499,10 @@ LogicalResult StructDecorators::processBodyDecorator(ExprNode *decorator) {
                                           structDecl);
       structDecl.setErroneous();
       return failure();
+    }
+    if (declRef->spelling == "__transparent_wrapper") {
+      processTransparentWrapperDecorator(decorator->getRangeStart());
+      return success();
     }
   }
   if (isAnnotationDecorator(decorator)) {
@@ -4756,6 +4840,12 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
 
   if (isErroneous())
     return success();
+
+  // An enum stores only its discriminant, so lowering replaces the enum with
+  // the discriminant. The conditions are those of `@__transparent_wrapper`.
+  if (structOp.isEnum() && structOp.isRegisterPassable() &&
+      !structOp.getMinAlignmentAttr())
+    structOp.setTransparentWrapper(true);
 
   // Finally, emit empty conformance tables.
   ImplicitLocOpBuilder b = ImplicitLocOpBuilder::atBlockEnd(

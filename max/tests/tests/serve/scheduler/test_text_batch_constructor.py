@@ -1777,7 +1777,7 @@ def test_text_batch_constructor__load_based_replica_assignment_with_kv_cache() -
 def test_text_batch_constructor__data_parallel_explicit_replica_assignment() -> (
     None
 ):
-    """Test explicit replica_idx assignment used by decode_scheduler.
+    """Test explicit replica_idx assignment, the placement hook tests use.
 
     This tests the code path where replica_idx is explicitly passed, ensuring
     requests go to the correct replica.

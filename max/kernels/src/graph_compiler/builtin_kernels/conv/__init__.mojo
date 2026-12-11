@@ -65,8 +65,6 @@ from std.sys import size_of
 
 comptime logger = Logger()
 
-from std.utils import IndexList
-from std.utils.index import Index
 
 # ===-----------------------------------------------------------------------===#
 from builtin_kernels.conv_filter_layout import (
@@ -288,7 +286,7 @@ struct PadConstant:
         # `paddings` stays a raw pointer: the pad kernels index it directly
         # rather than as a tensor. Under a storage policy that cannot produce a
         # flat pointer this aborts at run time rather than compile time.
-        var paddings_ptr = padding.to_tile_tensor().ptr
+        var paddings_ptr = padding.to_tile_tensor().unsafe_ptr()
 
         comptime if ctx.target.is_cpu():
             pad_constant(
@@ -299,9 +297,9 @@ struct PadConstant:
             )
         elif ctx.target.is_gpu():
             pad_constant_gpu(
-                output_tile.ptr,
+                output_tile.unsafe_ptr(),
                 output_tile.layout.shape_coord(),
-                input_tile.ptr,
+                input_tile.unsafe_ptr(),
                 input_tile.layout.shape_coord(),
                 paddings_ptr,
                 rebind[Scalar[out_dtype]](constant),
@@ -355,15 +353,15 @@ struct PadRepeat:
         var output_tile = output.to_tile_tensor()
         var input_tile = input.to_tile_tensor[dtype]()
         # See the note in `mo.pad.constant` on the raw `paddings` pointer.
-        var paddings_ptr = padding.to_tile_tensor().ptr
+        var paddings_ptr = padding.to_tile_tensor().unsafe_ptr()
 
         comptime if ctx.target.is_cpu():
             pad_repeat(output_tile, input_tile, paddings_ptr)
         elif ctx.target.is_gpu():
             pad_repeat_gpu(
-                output_tile.ptr,
+                output_tile.unsafe_ptr(),
                 output_tile.layout.shape_coord(),
-                input_tile.ptr,
+                input_tile.unsafe_ptr(),
                 input_tile.layout.shape_coord(),
                 paddings_ptr,
                 ctx,
@@ -406,15 +404,15 @@ struct PadReflect:
         var output_tile = output.to_tile_tensor()
         var input_tile = input.to_tile_tensor[dtype]()
         # See the note in `mo.pad.constant` on the raw `paddings` pointer.
-        var paddings_ptr = padding.to_tile_tensor().ptr
+        var paddings_ptr = padding.to_tile_tensor().unsafe_ptr()
 
         comptime if ctx.target.is_cpu():
             pad_reflect(output_tile, input_tile, paddings_ptr)
         elif ctx.target.is_gpu():
             pad_reflect_gpu(
-                output_tile.ptr,
+                output_tile.unsafe_ptr(),
                 output_tile.layout.shape_coord(),
-                input_tile.ptr,
+                input_tile.unsafe_ptr(),
                 input_tile.layout.shape_coord(),
                 paddings_ptr,
                 ctx,
@@ -443,10 +441,10 @@ struct _ConvAttrs[spatial_rank: Int]:
         spatial_rank: Number of spatial dimensions in the convolution.
     """
 
-    var stride: IndexList[Self.spatial_rank]
-    var dilation: IndexList[Self.spatial_rank]
+    var stride: DynamicCoord[.int, Self.spatial_rank]
+    var dilation: DynamicCoord[.int, Self.spatial_rank]
     # One `(before, after)` pair per spatial dimension, interleaved.
-    var padding: IndexList[2 * Self.spatial_rank]
+    var padding: DynamicCoord[.int, 2 * Self.spatial_rank]
 
     def __init__(
         out self,
@@ -467,30 +465,32 @@ struct _ConvAttrs[spatial_rank: Int]:
         if paddings.num_elements() != 2 * Self.spatial_rank:
             raise Error("(2*(input_rank-2)) value expected in conv paddings")
 
-        self.stride = _index_list[Self.spatial_rank](strides)
-        self.dilation = _index_list[Self.spatial_rank](dilation)
-        self.padding = _index_list[2 * Self.spatial_rank](paddings)
+        self.stride = _dynamic_coord[Self.spatial_rank](strides)
+        self.dilation = _dynamic_coord[Self.spatial_rank](dilation)
+        self.padding = _dynamic_coord[2 * Self.spatial_rank](paddings)
 
-    def pad_d(self) -> IndexList[2]:
+    def pad_d(self) -> DynamicCoord[.int, 2]:
         """Returns the depth padding, zero for a 1-D or 2-D convolution."""
         return self._pad[0]()
 
-    def pad_h(self) -> IndexList[2]:
+    def pad_h(self) -> DynamicCoord[.int, 2]:
         """Returns the height padding, zero for a 1-D convolution."""
         return self._pad[1]()
 
-    def pad_w(self) -> IndexList[2]:
+    def pad_w(self) -> DynamicCoord[.int, 2]:
         """Returns the width padding."""
         return self._pad[2]()
 
-    def _pad[dim: Int](self) -> IndexList[2]:
+    def _pad[dim: Int](self) -> DynamicCoord[.int, 2]:
         # `dim` counts depth, height, and width. A convolution with fewer
         # spatial dimensions lacks the leading ones.
         comptime i = dim - (3 - Self.spatial_rank)
         comptime if i < 0:
-            return IndexList[2](0)
+            return DynamicCoord[.int, 2]()
         else:
-            return Index(self.padding[2 * i], self.padding[2 * i + 1])
+            return DynamicCoord[.int, 2](
+                Int(self.padding[2 * i]), Int(self.padding[2 * i + 1])
+            )
 
 
 # Shared by both `ConvCPU.execute` overloads: the static attributes
@@ -590,11 +590,11 @@ struct ConvCPU:
             input.to_tile_tensor(),
             filter.to_tile_tensor(),
             row_major(output.shape()),
-            Coord(attrs.stride),
-            Coord(attrs.dilation),
-            Coord(attrs.pad_d()),
-            Coord(attrs.pad_h()),
-            Coord(attrs.pad_w()),
+            attrs.stride,
+            attrs.dilation,
+            attrs.pad_d(),
+            attrs.pad_h(),
+            attrs.pad_w(),
             Int(num_groups),
             output_fn,
             ctx,
@@ -648,11 +648,11 @@ struct ConvCPU:
             input.to_tile_tensor(),
             filter.to_tile_tensor(),
             output.to_tile_tensor(),
-            Coord(attrs.stride),
-            Coord(attrs.dilation),
-            Coord(attrs.pad_d()),
-            Coord(attrs.pad_h()),
-            Coord(attrs.pad_w()),
+            attrs.stride,
+            attrs.dilation,
+            attrs.pad_d(),
+            attrs.pad_h(),
+            attrs.pad_w(),
             Int(num_groups),
             no_conv_simd_epilogue_fn,
             Optional(ctx.assert_cpu_target()),
@@ -692,7 +692,9 @@ def _conv_gpu[
     var attrs = _ConvAttrs[input.rank - 2](strides, dilation, paddings)
 
     # `conv_gpu` takes its input as mutable but only reads it.
-    var input_mut = TileTensor(input.ptr.unsafe_mut_cast[True](), input.layout)
+    var input_mut = TileTensor(
+        input.unsafe_ptr().unsafe_mut_cast[True](), input.layout
+    )
     conv_gpu[
         input.dtype,
         filter.dtype,
@@ -703,9 +705,9 @@ def _conv_gpu[
         input_mut,
         filter,
         output,
-        Coord(attrs.stride),
-        Coord(attrs.dilation),
-        Coord(attrs.padding),
+        attrs.stride,
+        attrs.dilation,
+        attrs.padding,
         num_groups,
         ctx,
         epilogue_fn=epilogue_fn,
@@ -901,9 +903,11 @@ struct Conv2dResidualAdd:
 
             comptime if has_bias:
                 var c_idx = Int(coords[coords.rank - 1])
-                var bias_vec = bias_tt.ptr.unsafe_offset(c_idx).unsafe_load[
-                    width=_width
-                ]()
+                var bias_vec = (
+                    bias_tt.unsafe_ptr()
+                    .unsafe_offset(c_idx)
+                    .unsafe_load[width=_width]()
+                )
                 result = val + bias_vec.cast[_dtype]()
 
             out_view.store[
@@ -921,7 +925,7 @@ struct Conv2dResidualAdd:
         # `conv_gpu` takes its input as mutable but only reads it.
         var input_imm = input.to_tile_tensor[dtype]()
         var input_tt = TileTensor(
-            input_imm.ptr.unsafe_mut_cast[True](), input_imm.layout
+            input_imm.unsafe_ptr().unsafe_mut_cast[True](), input_imm.layout
         )
         var filter_tt = filter.to_tile_tensor()
 
@@ -957,7 +961,8 @@ struct Conv2dResidualAdd:
             1,  # num_groups
             ctx,
             source.to_tile_tensor[dtype]()
-            .ptr.unsafe_mut_cast[True]()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .as_unsafe_any_origin(),
             Float32(1.0),  # beta
             output_fn,
@@ -1017,11 +1022,11 @@ def _check_conv_transpose_attrs[
         )
 
 
-def _index_list[size: Int](values: TileTensor) -> IndexList[size]:
-    var result = IndexList[size](0)
+def _dynamic_coord[size: Int](values: TileTensor) -> DynamicCoord[.int, size]:
+    var result = DynamicCoord[.int, size]()
 
     comptime for i in range(size):
-        result[i] = Int(values.load((i,)))
+        result.replace_dynamic[i](Scalar[DType.int](Int(values.load((i,)))))
     return result
 
 
@@ -1050,20 +1055,20 @@ def _conv_transpose_cpu[
         strides, dilation, paddings, output_paddings
     )
 
-    var pads = _index_list[2 * spatial_rank](paddings)
-    var pad_d = IndexList[2](0)
-    var pad_h = IndexList[2](0)
-    var pad_w = IndexList[2](0)
+    var pads = _dynamic_coord[2 * spatial_rank](paddings)
+    var pad_d = DynamicCoord[.int, 2]()
+    var pad_h = DynamicCoord[.int, 2]()
+    var pad_w = DynamicCoord[.int, 2]()
 
     comptime if input.rank == 3:
-        pad_w = Index(pads[0], pads[1])
+        pad_w = DynamicCoord[.int, 2](Int(pads[0]), Int(pads[1]))
     elif input.rank == 4:
-        pad_h = Index(pads[0], pads[1])
-        pad_w = Index(pads[2], pads[3])
+        pad_h = DynamicCoord[.int, 2](Int(pads[0]), Int(pads[1]))
+        pad_w = DynamicCoord[.int, 2](Int(pads[2]), Int(pads[3]))
     elif input.rank == 5:
-        pad_d = Index(pads[0], pads[1])
-        pad_h = Index(pads[2], pads[3])
-        pad_w = Index(pads[4], pads[5])
+        pad_d = DynamicCoord[.int, 2](Int(pads[0]), Int(pads[1]))
+        pad_h = DynamicCoord[.int, 2](Int(pads[2]), Int(pads[3]))
+        pad_w = DynamicCoord[.int, 2](Int(pads[4]), Int(pads[5]))
 
     # FIXME: The fused epilogue captures output while the convolution also
     # takes it mutably; each row is read only after convolution writes it.
@@ -1076,11 +1081,11 @@ def _conv_transpose_cpu[
         output_untracked,
         input,
         filter,
-        Coord(_index_list[spatial_rank](strides)),
-        Coord(_index_list[spatial_rank](dilation)),
-        Coord(pad_d),
-        Coord(pad_h),
-        Coord(pad_w),
+        _dynamic_coord[spatial_rank](strides),
+        _dynamic_coord[spatial_rank](dilation),
+        pad_d,
+        pad_h,
+        pad_w,
         epilogue_fn,
         Optional(ctx.assert_cpu_target()),
     )
@@ -1199,9 +1204,9 @@ def _conv_transpose_gpu_attrs[
     paddings: TileTensor,
     output_paddings: TileTensor,
 ) raises -> Tuple[
-    IndexList[input.rank - 2],
-    IndexList[input.rank - 2],
-    IndexList[input.rank - 2],
+    DynamicCoord[.int, input.rank - 2],
+    DynamicCoord[.int, input.rank - 2],
+    DynamicCoord[.int, input.rank - 2],
 ]:
     comptime assert (
         input.rank == 4 and filter.rank == 4
@@ -1215,12 +1220,16 @@ def _conv_transpose_gpu_attrs[
         strides, dilation, paddings, output_paddings
     )
 
-    var padding = IndexList[spatial_rank](0)
-    padding[0] = Int(paddings.load((0,)))
-    padding[1] = Int(paddings.load((2,)))
+    # The GPU kernels take one pad per spatial dim: the `before` of each
+    # interleaved `(before, after)` pair.
+    var padding = DynamicCoord[.int, spatial_rank]()
+    comptime for i in range(spatial_rank):
+        padding.replace_dynamic[i](
+            Scalar[DType.int](Int(paddings.load((2 * i,))))
+        )
     return (
-        _index_list[spatial_rank](strides),
-        _index_list[spatial_rank](dilation),
+        _dynamic_coord[spatial_rank](strides),
+        _dynamic_coord[spatial_rank](dilation),
         padding,
     )
 
@@ -1297,9 +1306,9 @@ struct ConvTransposeGPU:
             row_major(output.shape()),
             input_tt,
             filter_tt,
-            Coord(attrs[0]),
-            Coord(attrs[1]),
-            Coord(attrs[2]),
+            attrs[0],
+            attrs[1],
+            attrs[2],
             output_fn,
             ctx,
         )
@@ -1343,9 +1352,9 @@ struct ConvTransposeGPU:
             output.to_tile_tensor(),
             input_tt,
             filter_tt,
-            Coord(attrs[0]),
-            Coord(attrs[1]),
-            Coord(attrs[2]),
+            attrs[0],
+            attrs[1],
+            attrs[2],
             ctx,
         )
 
@@ -1461,12 +1470,12 @@ def pack_conv_filter_shape_fn[
 
     return pack_filter_shape_conv[
         type_of(filter_buf).dtype,
-        Coord[*input_shape.element_types](),
-        Coord[*filter_shape.element_types](),
-        Coord[*output_shape.element_types](),
-        Coord[*strides.element_types](),
-        Coord[*dilations.element_types](),
-        Coord[*paddings.element_types](),
+        Coord[*input_shape.Ts](),
+        Coord[*filter_shape.Ts](),
+        Coord[*output_shape.Ts](),
+        Coord[*strides.Ts](),
+        Coord[*dilations.Ts](),
+        Coord[*paddings.Ts](),
         num_groups,
     ](filter_buf.to_tile_tensor())
 

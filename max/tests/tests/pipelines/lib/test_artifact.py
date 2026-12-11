@@ -15,11 +15,13 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import os
 import stat
+import struct
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +46,7 @@ from max._artifact.engine_config import (
     EnginePrefillContextParallel,
     EngineSamplingConfig,
     EngineSpeculativeConfig,
+    EngineStepLimits,
 )
 from max._artifact.format_spec import FormatSpec
 from max._artifact.kv_cache import (
@@ -58,14 +61,19 @@ from max._artifact.kv_cache import (
     RecurrentStateCache,
     StateRegion,
 )
-from max._artifact.metadata import ARTIFACT_VERSION
+from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
 from max._artifact.model_artifact import ModelArtifact
 from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.sampling_defaults import SamplingDefaults
 from max._artifact.serialization import deserialize, serialize
 from max._artifact.tokenizer import Tokenizer
-from max._artifact.value_types import sha256_file
+from max._artifact.value_types import JsonValue, decode_float, sha256_file
 from max._artifact.vision import VisionMetadata
+from max._artifact.weight_census import (
+    CheckpointCensus,
+    TensorRecord,
+    WeightCensus,
+)
 from max.driver import DeviceSpec
 from max.dtype import DType
 from max.pipelines.lib import (
@@ -76,7 +84,7 @@ from max.pipelines.lib import (
     WeightRenaming,
     WeightTransform,
 )
-from typing_extensions import Self
+from typing_extensions import Self, TypedDict
 
 MODEL_REVISION = "a" * 40
 MODEL_REF = HuggingFaceRef("org/model", MODEL_REVISION)
@@ -265,8 +273,20 @@ def test_metadata(tmp_path: Path) -> None:
         "artifact.json": sha256_file(dest / "artifact.json"),
         "x.txt": sha256_file(dest / "x.txt"),
     }
+    assert metadata["export_inputs"] is None
     sections = json.loads((dest / "artifact.json").read_text())
     assert sections == {"scratch": {"f": {"$file": "x.txt"}}}
+
+
+def test_metadata_records_the_export_inputs(tmp_path: Path) -> None:
+    inputs: dict[str, JsonValue] = {
+        "pipeline": {"max_length": 128},
+        "target": None,
+    }
+    dest = serialize(_artifact(), tmp_path / "a.m", export_inputs=inputs)
+    metadata = json.loads((dest / "metadata.json").read_text())
+    assert metadata["export_inputs"] == inputs
+    assert ArtifactMetadata.from_dict(metadata).export_inputs == inputs
 
 
 def test_weight_naming_round_trip(tmp_path: Path) -> None:
@@ -288,10 +308,135 @@ def test_weight_naming_round_trip(tmp_path: Path) -> None:
     assert deserialize(dest).weight_loader == naming
 
 
+def _write_safetensors(
+    path: Path, tensors: Mapping[str, tuple[str, list[int]]]
+) -> None:
+    """Writes a safetensors file of zero-filled tensors (one byte each)."""
+    header: dict[str, Any] = {"__metadata__": {"format": "pt"}}
+    offset = 0
+    for name, (dtype, shape) in tensors.items():
+        size = 1
+        for dim in shape:
+            size *= dim
+        header[name] = {
+            "dtype": dtype,
+            "shape": shape,
+            "data_offsets": [offset, offset + size],
+        }
+        offset += size
+    raw = json.dumps(header).encode()
+    path.write_bytes(struct.pack("<Q", len(raw)) + raw + bytes(offset))
+
+
+def test_weight_census_reads_the_safetensors_headers(tmp_path: Path) -> None:
+    _write_safetensors(
+        tmp_path / "a.safetensors",
+        {
+            "model.norm.weight": ("BF16", [4]),
+            "lm_head.weight": ("F8_E4M3", [8, 4]),
+        },
+    )
+    _write_safetensors(tmp_path / "b.safetensors", {"scale": ("F32", [])})
+    census = CheckpointCensus.from_safetensors(
+        [tmp_path / "a.safetensors", tmp_path / "b.safetensors"]
+    )
+    assert census.tensors == {
+        "model.norm.weight": TensorRecord("BF16", (4,)),
+        "lm_head.weight": TensorRecord("F8_E4M3", (8, 4)),
+        "scale": TensorRecord("F32", ()),
+    }
+    # Byte-order name order, dims comma-joined, a scalar's empty.
+    rows = (
+        "lm_head.weight\tF8_E4M3\t8,4\n"
+        "model.norm.weight\tBF16\t4\n"
+        "scale\tF32\t\n"
+    )
+    assert census.rows() == rows
+    assert census.sha256() == hashlib.sha256(rows.encode()).hexdigest()
+    assert CheckpointCensus.from_rows(rows) == census
+
+
+def test_weight_census_refuses_one_name_held_two_ways(tmp_path: Path) -> None:
+    _write_safetensors(tmp_path / "a.safetensors", {"w": ("BF16", [4])})
+    _write_safetensors(tmp_path / "b.safetensors", {"w": ("BF16", [8])})
+    with pytest.raises(ArtifactError, match="another file"):
+        CheckpointCensus.from_safetensors(
+            [tmp_path / "a.safetensors", tmp_path / "b.safetensors"]
+        )
+
+
+@pytest.mark.parametrize(
+    "rows, error",
+    [
+        ("b\tBF16\t1\na\tBF16\t1\n", "out of order"),
+        ("a\tBF16\t1\na\tBF16\t1\n", "out of order"),
+        ("a\tBF16\n", "expected name, dtype and dims"),
+        ("a\tBF16\tx\n", "malformed dims"),
+        ("a\tBF16\t1", "no newline"),
+    ],
+)
+def test_malformed_weight_census_rejected(rows: str, error: str) -> None:
+    with pytest.raises(ArtifactError, match=error):
+        CheckpointCensus.from_rows(rows)
+
+
+def test_weight_census_round_trip(tmp_path: Path) -> None:
+    target = CheckpointCensus(
+        {
+            "model.norm.weight": TensorRecord("BF16", (4,)),
+            "lm_head.weight": TensorRecord("BF16", (8, 4)),
+        }
+    )
+    draft = CheckpointCensus({"fc.weight": TensorRecord("BF16", (4, 4))})
+    census = WeightCensus(
+        {CheckpointRole.TARGET: target, CheckpointRole.DRAFT: draft}
+    )
+    dest = serialize(ModelArtifact(weight_census=census), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert sections == {
+        "weight_census": {
+            "draft": {
+                "sha256": draft.sha256(),
+                "tensors": {"$file": "weight_census/draft.tsv"},
+            },
+            "target": {
+                "sha256": target.sha256(),
+                "tensors": {"$file": "weight_census/target.tsv"},
+            },
+        }
+    }
+    # The census file is the rows its digest covers, so the file's checksum
+    # in metadata.json is the census digest.
+    metadata = json.loads((dest / "metadata.json").read_text())
+    assert metadata["files"]["weight_census/target.tsv"] == target.sha256()
+    assert deserialize(dest).weight_census == census
+
+
 def test_existing_destination_rejected(tmp_path: Path) -> None:
     serialize(_artifact(), tmp_path / "a")
     with pytest.raises(ArtifactError, match="already exists"):
         serialize(_artifact(), tmp_path / "a")
+
+
+def test_overwrite_replaces_an_artifact(tmp_path: Path) -> None:
+    def scratch(text: str) -> FakeArtifact:
+        return _artifact(
+            scratch=FakeComponent({"f": ArtifactFile("x.txt", text)})
+        )
+
+    dest = serialize(scratch("old"), tmp_path / "a")
+    serialize(scratch("new"), tmp_path / "a", overwrite=True)
+    assert (dest / "x.txt").read_text() == "new"
+    assert [p.name for p in tmp_path.iterdir()] == ["a.m"]
+
+
+def test_overwrite_replaces_only_an_artifact(tmp_path: Path) -> None:
+    dest = tmp_path / "a.m"
+    dest.mkdir()
+    (dest / "keep.txt").write_text("mine")
+    with pytest.raises(ArtifactError, match="not a model artifact"):
+        serialize(_artifact(), dest, overwrite=True)
+    assert (dest / "keep.txt").read_text() == "mine"
 
 
 def test_failed_export_leaves_nothing(tmp_path: Path) -> None:
@@ -525,6 +670,7 @@ def test_component_types() -> None:
         "vision": VisionMetadata,
         "sampling_defaults": SamplingDefaults,
         "block_diffusion": BlockDiffusionMetadata,
+        "weight_census": WeightCensus,
     }
     assert FakeArtifact.component_types() == {
         **dict.fromkeys(ModelArtifact.component_slots()),
@@ -538,6 +684,7 @@ def test_component_types() -> None:
         "vision": VisionMetadata,
         "sampling_defaults": SamplingDefaults,
         "block_diffusion": BlockDiffusionMetadata,
+        "weight_census": WeightCensus,
         "scratch": FakeComponent,
         "extra": FakeComponent,
     }
@@ -619,6 +766,14 @@ _PCP_RECORD = {
     "max_batch_context": 262144,
 }
 
+
+class _LadderFields(TypedDict, total=False):
+    """The ladder keys the contract test's dataclasses.replace splat names."""
+
+    adaptive_verify_widths: tuple[int, ...]
+    adaptive_verify_min_batch_size: int
+
+
 SPECULATIVE = EngineSpeculativeConfig(
     speculative_method="mtp",
     num_speculative_tokens=3,
@@ -634,6 +789,7 @@ SPECULATIVE = EngineSpeculativeConfig(
     verify_commits_long_rows=False,
     successor_replay=True,
     per_row_verify=True,
+    drafter_checkpoint=True,
 )
 
 ENGINE_CONFIG = EngineConfig(
@@ -714,6 +870,7 @@ def test_engine_config_round_trip(tmp_path: Path) -> None:
                 "verify_commits_long_rows": False,
                 "successor_replay": True,
                 "per_row_verify": True,
+                "drafter_checkpoint": True,
             },
             "prefill_context_parallel": None,
             "prefix_caching": False,
@@ -812,6 +969,184 @@ def test_a_per_row_verify_of_false_serializes_with_no_key(
     assert not engine_config.speculative.per_row_verify
 
 
+def test_a_drafter_checkpoint_of_false_serializes_with_no_key(
+    tmp_path: Path,
+) -> None:
+    """Checks that flag-off artifacts omit the drafter key and read it as off."""
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=dataclasses.replace(SPECULATIVE, drafter_checkpoint=False),
+    )
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"][
+        "speculative"
+    ]
+    assert "drafter_checkpoint" not in section
+    engine_config = deserialize(dest).engine_config
+    assert engine_config is not None
+    assert engine_config.speculative is not None
+    assert not engine_config.speculative.drafter_checkpoint
+
+
+def test_adaptive_verify_widths_round_trip(tmp_path: Path) -> None:
+    """The ladder and its floor ship under the keys the Rust reader takes."""
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=dataclasses.replace(
+            SPECULATIVE,
+            adaptive_verify_widths=(1, 3),
+            adaptive_verify_min_batch_size=2,
+        ),
+    )
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"][
+        "speculative"
+    ]
+    # The ladder keys are export-time facts pinned against the fixture the Rust
+    # reader's test parses, so a one-sided rename fails a test, never boot.
+    fixture = json.loads(
+        (
+            Path(__file__).parent.parent
+            / "testdata"
+            / "adaptive_verify_sidecar.json"
+        ).read_text()
+    )
+    assert (
+        section["adaptive_verify_widths"] == fixture["adaptive_verify_widths"]
+    )
+    assert (
+        section["adaptive_verify_min_batch_size"]
+        == fixture["adaptive_verify_min_batch_size"]
+    )
+    assert deserialize(dest).engine_config == config
+
+
+def test_a_static_width_speculative_section_serializes_no_adaptive_keys(
+    tmp_path: Path,
+) -> None:
+    """Old engines must keep loading new default exports byte-identically."""
+    dest = serialize(ModelArtifact(engine_config=ENGINE_CONFIG), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"][
+        "speculative"
+    ]
+    assert "adaptive_verify_widths" not in section
+    assert "adaptive_verify_min_batch_size" not in section
+
+
+def test_an_artifact_without_adaptive_keys_reads_no_ladder(
+    tmp_path: Path,
+) -> None:
+    """Fail-closed: an artifact without the keys verifies K at every size."""
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=dataclasses.replace(
+            SPECULATIVE,
+            adaptive_verify_widths=(1, 3),
+            adaptive_verify_min_batch_size=2,
+        ),
+    )
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    del sections["engine_config"]["speculative"]["adaptive_verify_widths"]
+    del sections["engine_config"]["speculative"][
+        "adaptive_verify_min_batch_size"
+    ]
+    _rewrite_sections(dest, sections)
+    engine_config = deserialize(dest).engine_config
+    assert engine_config is not None
+    assert engine_config.speculative is not None
+    assert engine_config.speculative.adaptive_verify_widths is None
+    assert engine_config.speculative.adaptive_verify_min_batch_size is None
+
+
+@pytest.mark.parametrize(
+    "fields, match",
+    [
+        # A ladder names at least one width.
+        ({"adaptive_verify_widths": ()}, "at least one width"),
+        # A ladder ascends.
+        ({"adaptive_verify_widths": (2, 1, 3)}, "ascending"),
+        # A ladder ends at K, the width every step drafts.
+        ({"adaptive_verify_widths": (1, 2)}, "must end at 3"),
+        # A one-width [K] ladder never narrows; the Rust loader refuses
+        # the same value, so the writer refuses it first.
+        ({"adaptive_verify_widths": (3,)}, "never narrows"),
+        # A floor of 0 floors nothing.
+        (
+            {
+                "adaptive_verify_widths": (1, 3),
+                "adaptive_verify_min_batch_size": 0,
+            },
+            "floors nothing",
+        ),
+        # A floor rides a ladder.
+        (
+            {"adaptive_verify_min_batch_size": 2},
+            "needs adaptive_verify_widths",
+        ),
+        # Every ladder width is one the export captured.
+        ({"adaptive_verify_widths": (1, 2, 3)}, "does not capture"),
+    ],
+)
+def test_the_adaptive_ladder_contract_is_enforced(
+    fields: _LadderFields,
+    match: str,
+) -> None:
+    with pytest.raises(ArtifactError, match=match):
+        dataclasses.replace(SPECULATIVE, **fields)
+
+
+def test_a_whole_float_decodes_from_its_json_int() -> None:
+    assert decode_float(3) == 3.0
+    assert isinstance(decode_float(3), float)
+    assert decode_float(2.25) == 2.25
+    with pytest.raises(TypeError):
+        decode_float(True)
+    with pytest.raises(TypeError):
+        decode_float("3.0")
+
+
+@pytest.mark.parametrize("length", [None, 2.25])
+def test_a_synthetic_acceptance_length_round_trips_and_ships_only_when_set(
+    tmp_path: Path, length: float | None
+) -> None:
+    config = dataclasses.replace(
+        ENGINE_CONFIG,
+        speculative=dataclasses.replace(
+            SPECULATIVE, synthetic_acceptance_length=length
+        ),
+    )
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"][
+        "speculative"
+    ]
+    # Older strict readers reject an unknown key, so a real verdict omits it.
+    assert ("synthetic_acceptance_length" in section) == (length is not None)
+    assert section.get("synthetic_acceptance_length") == length
+    engine_config = deserialize(dest).engine_config
+    assert engine_config is not None
+    assert engine_config.speculative is not None
+    assert engine_config.speculative.synthetic_acceptance_length == length
+
+
+@pytest.mark.parametrize("length", [0.5, 4.5])
+def test_a_synthetic_acceptance_length_must_lie_in_one_to_k_plus_one(
+    length: float,
+) -> None:
+    with pytest.raises(ArtifactError, match="synthetic_acceptance_length"):
+        dataclasses.replace(SPECULATIVE, synthetic_acceptance_length=length)
+
+
+def test_a_synthetic_acceptance_length_cannot_ride_an_adaptive_ladder() -> None:
+    with pytest.raises(ArtifactError, match="adaptive_verify_widths"):
+        dataclasses.replace(
+            SPECULATIVE,
+            verify_widths=(1, 3),
+            adaptive_verify_widths=(1, 3),
+            synthetic_acceptance_length=2.0,
+        )
+
+
 def test_the_pcp_record_comes_only_with_pcp_ranks() -> None:
     with pytest.raises(ArtifactError, match="prefill_context_parallel"):
         dataclasses.replace(ENGINE_CONFIG, prefill_context_parallel=PCP)
@@ -826,6 +1161,30 @@ def test_inconsistent_parallel_layouts_are_refused_at_load(
     _rewrite_sections(dest, sections)
     with pytest.raises(ArtifactError, match="component 'engine_config'"):
         deserialize(dest)
+
+
+def test_pipeline_partition_round_trip(tmp_path: Path) -> None:
+    config = dataclasses.replace(ENGINE_CONFIG, pipeline_partition=(30, 30))
+    layout = KVCacheLayout(
+        KV_CACHE.page_size,
+        caches=(),
+        stage_caches=(KV_CACHE.caches[:2], KV_CACHE.caches[2:]),
+    )
+    dest = serialize(
+        ModelArtifact(engine_config=config, kv_cache=layout), tmp_path / "a"
+    )
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert sections["engine_config"]["pipeline_partition"] == [30, 30]
+    assert sections["kv_cache"].keys() == {"page_size", "stage_caches"}
+    loaded = deserialize(dest)
+    assert loaded.engine_config == config
+    assert loaded.kv_cache == layout
+    with pytest.raises(ArtifactError, match="two or more positive"):
+        dataclasses.replace(config, pipeline_partition=(60,))
+    with pytest.raises(ArtifactError, match="two or more positive"):
+        dataclasses.replace(config, pipeline_partition=(60, 0))
+    with pytest.raises(ArtifactError, match="two or more stages"):
+        dataclasses.replace(layout, stage_caches=layout.stage_caches[:1])
 
 
 def test_block_spec_facts_round_trip(tmp_path: Path) -> None:
@@ -972,6 +1331,34 @@ def test_prefill_capture_needs_decode_capture() -> None:
         EngineCaptureConfig(max_batch_size=0, prefill_max_tokens=128)
 
 
+def test_engine_config_records_step_limits(tmp_path: Path) -> None:
+    limits = EngineStepLimits(
+        one_row_tokens=128,
+        rows_by_row_tokens={1: 4},
+        max_batch_size=4,
+        max_batch_input_tokens=128,
+    )
+    config = replace(ENGINE_CONFIG, step_limits=limits)
+    dest = serialize(ModelArtifact(engine_config=config), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"]
+    assert section["step_limits"] == {
+        "one_row_tokens": 128,
+        "rows_by_row_tokens": {"1": 4},
+        "max_batch_size": 4,
+        "max_batch_input_tokens": 128,
+    }
+    assert deserialize(dest).engine_config == config
+
+
+def test_engine_config_without_step_limits_records_none(
+    tmp_path: Path,
+) -> None:
+    dest = serialize(ModelArtifact(engine_config=ENGINE_CONFIG), tmp_path / "a")
+    section = json.loads((dest / "artifact.json").read_text())["engine_config"]
+    assert "step_limits" not in section
+    assert deserialize(dest).engine_config == ENGINE_CONFIG
+
+
 @pytest.mark.parametrize(
     "edit",
     [
@@ -994,6 +1381,15 @@ def test_prefill_capture_needs_decode_capture() -> None:
             {"a.b": {"mode": "shape"}}
         ),
         lambda section: section["capture"].update(max_batch_size=True),
+        lambda section: section.update(
+            step_limits={
+                "one_row_tokens": 1,
+                "rows_by_row_tokens": {"one": 1},
+                "max_batch_size": 1,
+                "max_batch_input_tokens": 1,
+            }
+        ),
+        lambda section: section.update(step_limits={"one_row_tokens": 1}),
         lambda section: section["sampling"].update(enable_penalties=1),
         lambda section: section["devices"].append({"type": "tpu", "id": 0}),
         lambda section: section["speculative"].update(
@@ -1266,6 +1662,19 @@ def test_compressed_scratch_and_windowed_mla_caches_round_trip(
     assert caches[1]["slots_per_page"] == 64
     assert caches[2]["scratch"] is True
     assert deserialize(dest).kv_cache == layout
+
+
+def test_a_leaf_that_shares_its_pages_omits_request_private(
+    tmp_path: Path,
+) -> None:
+    dest = serialize(ModelArtifact(kv_cache=KV_CACHE), tmp_path / "a")
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert not any(
+        "request_private" in leaf
+        for cache in sections["kv_cache"]["caches"]
+        for leaf in cache["leaves"]
+    )
+    assert deserialize(dest).kv_cache == KV_CACHE
 
 
 def test_another_format_version_is_refused(tmp_path: Path) -> None:

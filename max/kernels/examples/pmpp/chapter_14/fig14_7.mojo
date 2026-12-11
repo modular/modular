@@ -17,7 +17,6 @@ from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.random import random_ui64
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 
 
 def grid_exclusive_scan(bits: MutPointer[UInt32, _], N: Int):
@@ -109,9 +108,8 @@ def cpu_radix_sort(data: MutPointer[UInt32, _], N: Int, num_bits: Int):
         N: Size of array.
         num_bits: Number of bits to sort.
     """
-    var tmp = unsafe_alloc[UInt32](N)
-    var count0 = unsafe_alloc[UInt32](N)
-    var count1 = unsafe_alloc[UInt32](N)
+    var count0 = List(length=N, fill=UInt32(0))
+    var count1 = List(length=N, fill=UInt32(0))
 
     for bit in range(num_bits):
         var zeros = 0
@@ -131,10 +129,6 @@ def cpu_radix_sort(data: MutPointer[UInt32, _], N: Int, num_bits: Int):
             data[i] = count0[i]
         for i in range(ones):
             data[zeros + i] = count1[i]
-
-    tmp.unsafe_free()
-    count0.unsafe_free()
-    count1.unsafe_free()
 
 
 def find_max(data: Pointer[UInt32, _], N: Int) -> UInt32:
@@ -175,9 +169,9 @@ def main() raises:
     var N = 10000
 
     # Allocate host memory
-    var h_data = unsafe_alloc[UInt32](N)
-    var h_ref = unsafe_alloc[UInt32](N)
-    var h_bits = unsafe_alloc[UInt32](N + 1)  # +1 for total count
+    var h_data = List(length=N, fill=UInt32(0))
+    var h_ref = List(length=N, fill=UInt32(0))
+    var h_bits = List(length=N + 1, fill=UInt32(0))  # +1 for total count
 
     # Initialize with random data
     print("Initializing array with", N, "random elements")
@@ -254,7 +248,7 @@ def main() raises:
         var total_ones = UInt32(0)
         for j in range(N):
             total_ones += h_bits[j]
-        grid_exclusive_scan(h_bits, N)
+        grid_exclusive_scan(h_bits.unsafe_ptr(), N)
         h_bits[N] = total_ones  # Store total count of 1s
 
         # Copy scan results back
@@ -317,7 +311,7 @@ def main() raises:
 
     # Run CPU reference for comparison
     print("\nRunning CPU radix sort reference...")
-    cpu_radix_sort(h_ref, N, num_bits)
+    cpu_radix_sort(h_ref.unsafe_ptr(), N, num_bits)
     print("CPU radix sort completed")
 
     # Verify CPU result matches GPU result
@@ -339,8 +333,3 @@ def main() raises:
         print("SUCCESS: GPU and CPU results match!")
     else:
         print("ERROR: Found", errors, "mismatches between GPU and CPU")
-
-    # Cleanup
-    h_data.unsafe_free()
-    h_ref.unsafe_free()
-    h_bits.unsafe_free()

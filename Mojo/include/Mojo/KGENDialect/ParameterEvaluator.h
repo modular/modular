@@ -61,6 +61,11 @@ MODULAR_CXX_EXPORT void collectParameterReferences(
 /// `!kgen.scalar<dt>` returns true, but `!kgen.scalar<f32>` returns false.
 bool isParameterizedType(Type type);
 
+/// Return true if the specified attribute contains parameter references or
+/// unevaluated expressions, e.g. `{type = !kgen.scalar<dt>}` returns true, but
+/// `{type = !kgen.scalar<f32>}` returns false.
+bool isParameterizedAttr(Attribute attr);
+
 /// How a materialization error affects the expression being materialized.
 enum class MaterializationErrorKind {
   /// The expression produced a value that is illegal. Reported immediately.

@@ -214,7 +214,7 @@ Choose a reference by its structural features:
 - [OLMo 3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/olmo3):
   Use when your model applies QK-norm across the full projection width and mixes
   sliding-window and full attention layers, with YaRN RoPE scaling.
-- [Gemma 3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma3_modulev3):
+- [Gemma 4](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma4_modulev3):
   Use when your model applies QK-norm per head, places RMSNorm both before and
   after each sublayer, and alternates local and global attention.
 - [Phi-3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/phi3_modulev3):
@@ -232,7 +232,7 @@ Choose a reference by its structural features:
   Use when your model interleaves Mamba state-space layers with attention
   layers.
 
-For vision-language models, start from `gemma3_modulev3`,
+For vision-language models, start from `gemma4_modulev3`,
 `idefics3_modulev3`, or `kimik2_5_modulev3`. Each reference organizes its
 files differently. For example, the `llama3_modulev3` module file is
 `llama3.py`.

@@ -51,7 +51,7 @@ from max.nn.legacy.norm import RMSNorm
 from max.nn.legacy.rotary_embedding import RotaryEmbedding
 from max.nn.legacy.transformer import TransformerBlock
 
-from ..speculators_common.d2t import map_draft_to_target_vocab
+from .d2t import map_draft_to_target_vocab
 
 
 def _select_mask_variant(causal: bool, sliding_window: bool) -> MHAMaskVariant:

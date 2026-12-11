@@ -15,13 +15,26 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from typing import TypeAlias
 
 import numpy as np
 import numpy.typing as npt
 from max.experimental.cascade.core import MaybeAsync, ResultIter, Worker
-from max.experimental.cascade.interfaces.gen_ai import TextGenOptions
+from max.experimental.cascade.interfaces.gen_ai import (
+    GenAIStreamMetadata,
+    TextGenOptions,
+)
+from pydantic import InstanceOf
+
+__all__ = ["Int32Array", "ModelWorker", "TokenStreamItem"]
 
 Int32Array = npt.NDArray[np.int32]
+
+# pydantic has no schema for a numpy array, so a batch validates by
+# isinstance. That lets a ResultIter rebuild the metadata packet from a dict.
+TokenStreamItem: TypeAlias = InstanceOf[Int32Array] | GenAIStreamMetadata
+"""One item of a model worker's stream: a batch of generated token ids, or
+the request's :class:`GenAIStreamMetadata`."""
 
 
 class ModelWorker(Worker, ABC):
@@ -37,6 +50,12 @@ class ModelWorker(Worker, ABC):
         options: MaybeAsync[TextGenOptions],
         tokens: MaybeAsync[Int32Array],
         /,
-    ) -> ResultIter[Int32Array]:
-        """Streams the token ids generated for a tokenized prompt, in order."""
+    ) -> ResultIter[TokenStreamItem]:
+        """Streams the token ids generated for a tokenized prompt, in order.
+
+        A worker that measures facts about the request, such as the prompt
+        tokens the prefix cache served, sends them in one
+        :class:`GenAIStreamMetadata` ahead of its tokens, so a consumer that
+        stops early still gets them.
+        """
         ...

@@ -247,7 +247,7 @@ trait Generator:
 # CHECK-LABEL: lit.struct.decl @Just
 struct Just(Generator, Movable where False):
     # CHECK: lit.fn @"apply[
-    # CHECK-SAME: <R: !AnyType_Deinitable_Movable, +, F: trait<@"##__mojo_closure__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!lit.ref<!RP, mut *[0,1]>>, #kgen.quote<!lit.ref<:!AnyType_Deinitable_Movable R, mut *[0,2]>>]
+    # CHECK-SAME: <R: !AnyType_Deinitable_Movable, +, F: trait<@"##__mojo_closure_mut__##"<:param_list<type> [], :param_list<type> [#kgen.quote<!lit.ref<!RP, mut *[0,1]>>, #kgen.quote<!lit.ref<:!AnyType_Deinitable_Movable R, mut *[0,2]>>]
     # CHECK: lit.call @default_trait_methods::@Generator::@"apply[
     comptime Output = RP
 

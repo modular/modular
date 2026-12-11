@@ -23,6 +23,7 @@
 #include "MLRT/Driver/CAPI/DriverCAPI.h"
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 
 #include "CAPITestHelpers.h"
 
@@ -237,15 +238,9 @@ TEST(DriverCApi, CpuDeviceReportsIdentity) {
       M_DRIVER_INVALID_ARGUMENT);
 
   void *context_handle = nullptr;
-#if MODULAR_HAL_DEVICE_CONTEXT
-  // The HAL context has no stable address to hand out.
-  EXPECT_EQ(M_DriverDeviceContextHandle(device.get(), &context_handle),
-            M_DRIVER_NOT_SUPPORTED);
-#else
   EXPECT_EQ(M_DriverDeviceContextHandle(device.get(), &context_handle),
             M_DRIVER_OK);
   EXPECT_NE(context_handle, nullptr);
-#endif
 }
 
 TEST(DriverCApi, PciBusIdIsEitherReportedOrExplained) {
@@ -722,11 +717,9 @@ TEST(DriverCApi, StreamsReportTheirDeviceAndContext) {
   ASSERT_GT(M_DriverDeviceApi(fromStream.get(), api, sizeof(api)), 1u);
   EXPECT_STREQ(api, "cpu");
 
-#if !MODULAR_HAL_DEVICE_CONTEXT
   // The device a stream reports names the process-wide context, the one the
   // device handle holds, and not the stream's own, so synchronizing it drains
-  // the device rather than the stream. The HAL build hands out no context
-  // address to compare.
+  // the device rather than the stream.
   void *deviceContext = nullptr;
   void *fromStreamContext = nullptr;
   ASSERT_EQ(M_DriverDeviceContextHandle(device.get(), &deviceContext),
@@ -734,7 +727,6 @@ TEST(DriverCApi, StreamsReportTheirDeviceAndContext) {
   ASSERT_EQ(M_DriverDeviceContextHandle(fromStream.get(), &fromStreamContext),
             M_DRIVER_OK);
   EXPECT_EQ(fromStreamContext, deviceContext);
-#endif
 
   // A fresh stream is ordered behind the device's own work, and a device
   // handle can be waited on directly.
@@ -1547,9 +1539,6 @@ TEST(DriverCApi, CompletionFlagGateStaysOpenWithoutReset) {
 //===----------------------------------------------------------------------===//
 
 TEST(DriverCApi, RegisteringCallerMemoryMakesItDeviceAddressable) {
-#if MODULAR_HAL_DEVICE_CONTEXT
-  GTEST_SKIP() << "the HAL shim registers no host memory";
-#endif
   if (M_DriverAcceleratorCount() == 0)
     GTEST_SKIP() << "memory registration needs an accelerator";
 
@@ -1876,9 +1865,6 @@ TEST(DriverCApi, FlagGraphHandleIsTheDriverFlag) {
 } // namespace M::Driver
 
 TEST(DriverCApi, BatchCopyThroughRegisteredMemoryLeavesTheRegistrationAlone) {
-#if MODULAR_HAL_DEVICE_CONTEXT
-  GTEST_SKIP() << "the HAL shim registers no host memory";
-#endif
   if (M_DriverAcceleratorCount() == 0)
     GTEST_SKIP() << "memory registration needs an accelerator";
 
@@ -1957,6 +1943,66 @@ TEST(DriverCApi, BatchCopyThroughRegisteredMemoryLeavesTheRegistrationAlone) {
   free(slab);
 }
 
+// On Metal the host pointer is not the mapping's device address.
+TEST(DriverCApi, UnregisterWaitsForACopyThroughTheHostPointer) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "memory registration needs an accelerator";
+
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK);
+  M_DriverCompletionFlag *gate = nullptr;
+  const M_DriverStatus created =
+      M_DriverCompletionFlagCreate(device.get(), &gate);
+  if (MODULAR_HAL_DEVICE_CONTEXT && created == M_DRIVER_NOT_SUPPORTED)
+    GTEST_SKIP() << "no HAL completion flags on this backend: " << lastError();
+  ASSERT_EQ(created, M_DRIVER_OK) << lastError();
+
+  constexpr size_t kBytes = 1 << 16;
+  void *slab = nullptr;
+  ASSERT_EQ(posix_memalign(&slab, 1 << 16, kBytes), 0);
+  M_DriverMapping *mapping = nullptr;
+  ASSERT_EQ(M_DriverMemoryRegister(device.get(), slab, kBytes, &mapping),
+            M_DRIVER_OK)
+      << lastError();
+
+  StreamHandle stream;
+  ASSERT_EQ(M_DriverStreamCreate(device.get(), stream.receive()), M_DRIVER_OK)
+      << lastError();
+  BufferHandle buffer;
+  ASSERT_EQ(M_DriverBufferAllocate(device.get(), kBytes, /*pinned_host=*/false,
+                                   buffer.receive()),
+            M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverStreamWaitFlag(stream.get(), gate, 1), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(
+      M_DriverCopyHostToBuffer(stream.get(), view(buffer, 0, kBytes), slab),
+      M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverMappingDestroy(mapping), M_DRIVER_OK);
+
+  // This thread opens the gate, so the blocking synchronize runs on another.
+  std::atomic<bool> synced = false;
+  M_DriverStatus syncStatus = M_DRIVER_OK;
+  std::thread syncer([&] {
+    syncStatus = M_DriverDeviceSynchronize(device.get());
+    synced = true;
+  });
+  std::this_thread::sleep_for(kHoldWindow);
+  EXPECT_FALSE(synced) << "the unregister ran ahead of the copy";
+  ASSERT_EQ(M_DriverCompletionFlagSignal(gate, 1), M_DRIVER_OK);
+  syncer.join();
+  EXPECT_EQ(syncStatus, M_DRIVER_OK);
+
+  ASSERT_EQ(M_DriverMemoryRegister(device.get(), slab, kBytes, &mapping),
+            M_DRIVER_OK)
+      << lastError();
+  EXPECT_EQ(M_DriverMappingDestroySync(mapping), M_DRIVER_OK) << lastError();
+  EXPECT_EQ(M_DriverStreamSynchronize(stream.get()), M_DRIVER_OK);
+  M_DriverCompletionFlagDestroy(gate);
+  free(slab);
+}
+
 //===----------------------------------------------------------------------===//
 // The device's own stream
 //===----------------------------------------------------------------------===//
@@ -2012,7 +2058,7 @@ TEST(DriverCApi, DeviceStreamIsMaxsSharedQueue) {
   EXPECT_EQ(id, 0u);
 
 #if MODULAR_HAL_DEVICE_CONTEXT
-  // The HAL build hands out no context address, so the classic adoption this
+  // The HAL build cannot adopt a context handle, so the classic adoption this
   // compares against does not exist there; the ordering test covers it.
   GTEST_SKIP() << "the HAL build cannot adopt a context by address";
 #else
@@ -3009,6 +3055,49 @@ TEST(DriverCApi, ReservedBufferCommitsAndDecommitsInPlace) {
   EXPECT_EQ(back, source);
 
   ASSERT_EQ(M_DriverBufferDecommit(reserved.get(), gran, gran), M_DRIVER_OK)
+      << lastError();
+  ASSERT_EQ(M_DriverBufferCommittedSize(reserved.get(), &value), M_DRIVER_OK);
+  EXPECT_EQ(value, gran);
+}
+
+// Reserved buffers commit in the memory manager's arena page, not the
+// device's minimum mapping granularity, so a large pool stays within the
+// process's mapping limit.
+TEST(DriverCApi, ReservedBuffersCommitInArenaPages) {
+  if (M_DriverAcceleratorCount() == 0)
+    GTEST_SKIP() << "no accelerator on this host";
+  DeviceHandle device;
+  ASSERT_EQ(M_DriverAcceleratorDeviceCreate(0, device.receive()), M_DRIVER_OK);
+  uint64_t gran = 0, headroom = 0;
+  if (M_DriverDeviceAllocatorHeadroom(device.get(), &headroom) ==
+      M_DRIVER_NOT_SUPPORTED)
+    GTEST_SKIP() << "the memory manager cannot hand memory back: "
+                 << lastError();
+  ASSERT_EQ(M_DriverDeviceCommitGranularity(device.get(), &gran), M_DRIVER_OK);
+
+  ErrorOr<DeviceContextRef> ctx =
+      DeviceContext::getOrCreate(M::Driver::Device::gpuAPI, 0);
+  ASSERT_FALSE(ctx.isError()) << ctx.getError();
+  ErrorOr<size_t> minGran = (*ctx)->device().vmmGranularity();
+  ASSERT_FALSE(minGran.isError()) << minGran.getError();
+  const size_t page = (*ctx)->device().memoryManager().vmmPageSize();
+  if (page <= *minGran)
+    GTEST_SKIP() << "the arena page is no larger than the mapping granularity";
+  EXPECT_EQ(gran, (page + *minGran - 1) / *minGran * *minGran);
+
+  // A reservation rounds up to a whole arena page, and a commit smaller than
+  // one is refused.
+  BufferHandle reserved;
+  ASSERT_EQ(
+      M_DriverBufferCreateReserved(device.get(), *minGran, reserved.receive()),
+      M_DRIVER_OK)
+      << lastError();
+  uint64_t value = 0;
+  ASSERT_EQ(M_DriverBufferByteSize(reserved.get(), &value), M_DRIVER_OK);
+  EXPECT_EQ(value, gran);
+  EXPECT_EQ(M_DriverBufferCommit(reserved.get(), 0, *minGran),
+            M_DRIVER_INVALID_ARGUMENT);
+  ASSERT_EQ(M_DriverBufferCommit(reserved.get(), 0, gran), M_DRIVER_OK)
       << lastError();
   ASSERT_EQ(M_DriverBufferCommittedSize(reserved.get(), &value), M_DRIVER_OK);
   EXPECT_EQ(value, gran);

@@ -38,7 +38,7 @@ In a typical pattern, Mojo code today gets these alignments from
 
 ```mojo
 var q_tail_smem = unsafe_stack_allocation[
-    64 * 32, dtype, alignment=128, address_space=.SHARED
+    64 * 32, dtype, alignment=128, address_space=.shared
 ]()
 ```
 

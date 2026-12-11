@@ -94,7 +94,7 @@ std::optional<CoercionInfo> AAPCSABIInfo::classifyHomogeneousAggregate(
 
 CoercionInfo AAPCSABIInfo::classifyArgumentType(mlir::Type type,
                                                 mlir::Location loc,
-                                                bool isVariadicArg) const {
+                                                bool /*isVariadicArg*/) const {
   if (isZeroSize(type))
     return CoercionInfo::ignore();
 
@@ -113,22 +113,20 @@ CoercionInfo AAPCSABIInfo::classifyArgumentType(mlir::Type type,
                     : CoercionInfo{};
   }
 
-  // A homogeneous aggregate goes in SIMD registers (V0-V3). For a variadic
-  // argument, this depends on the OS ABI:
-  //   Darwin (macOS/iOS): va_list has only a GP area, so the aggregate is
-  //     classified as a struct of integers and goes in GP registers, where
-  //     va_arg reads it.
-  //   Linux AAPCS64: va_list has separate GP and VR save areas (AAPCS64 spec
-  //     IHI0055 B.4), so the aggregate goes in SIMD registers, where va_arg
-  //     reads it.
+  // A homogeneous aggregate is an array of its base type, also when it is a
+  // variadic argument:
+  //   Linux AAPCS64: the array goes in SIMD registers (V0-V7). va_arg reads it
+  //     from the SIMD save area of va_list (AAPCS64 spec IHI0055 B.4).
+  //   Darwin (macOS/iOS): every variadic argument goes on the stack. The array
+  //     keeps all of the aggregate in the stack slots, where va_arg reads it.
+  //     A 16-byte-aligned aggregate needs a different form (see
+  //     classifySignature).
   //
   // Reference implementation: clang/lib/CodeGen/Targets/AArch64.cpp,
-  //   EmitDarwinVAArg() vs EmitAAPCSVAArg().
+  //   AArch64ABIInfo::classifyArgumentType().
   if (std::optional<CoercionInfo> info =
-          classifyHomogeneousAggregate(type, structType);
-      info && (!isVariadicArg || !isDarwin)) {
+          classifyHomogeneousAggregate(type, structType))
     return *info;
-  }
 
   // Get struct size in bytes
   int64_t size = CabiUtils::getStructSize(structType, dataLayout);
@@ -258,6 +256,10 @@ unsigned AAPCSABIInfo::argGPRUsage(const CoercionInfo &info,
     return 0; // V registers
   if (isa<mlir::LLVM::LLVMStructType>(llvmType))
     return 0; // Identity struct (HFA): V registers or the stack
+  // Every target extension type passes through without coercion, outside the
+  // GPRs.
+  if (isa<mlir::LLVM::LLVMTargetExtType>(llvmType))
+    return 0;
   assert(false && "unhandled identity argument type in register accounting");
   return 0;
 }
@@ -297,6 +299,26 @@ AAPCSABIInfo::classifySignature(mlir::TypeRange argTypes, mlir::Type retType,
     return info;
   };
 
+  // On Darwin, the backend puts a variadic array at an 8-byte stack slot, but
+  // va_arg reads a 16-byte-aligned aggregate at a 16-byte boundary. An i128
+  // starts at a 16-byte boundary, so use one i128 for each 16 bytes. Clang
+  // passes the array, which is incorrect.
+  // TODO(fcormack): va_arg aligns the stack address to the alignment of the
+  // aggregate. The stack has only 16-byte alignment, so an alignment above 16
+  // is incorrect, as in clang.
+  auto alignedVariadicAggregate = [&](const CoercionInfo &aggregate) {
+    int64_t size = dataLayout.getTypeAllocSize(aggregate.coercedType);
+    auto i128 = mlir::IntegerType::get(ctx, 128);
+    llvm::SmallVector<mlir::Type, 4> pieces((size + 15) / 16, i128);
+    CoercionInfo info;
+    info.argClass = ABIArgClass::Integer;
+    info.coercedType =
+        pieces.size() == 1
+            ? mlir::Type(i128)
+            : mlir::LLVM::LLVMStructType::getLiteral(ctx, pieces);
+    return info;
+  };
+
   result.args.reserve(argTypes.size());
   for (auto [idx, type] : llvm::enumerate(argTypes)) {
     bool isVariadicArg = idx >= numFixedArgs;
@@ -314,6 +336,8 @@ AAPCSABIInfo::classifySignature(mlir::TypeRange argTypes, mlir::Type retType,
     if (isDarwin && isVariadicArg) {
       if (info.isTwoRegister())
         info = singleIntegerArgument(type);
+      else if (info.argClass == ABIArgClass::SSE && compositeAlign(type) >= 16)
+        info = alignedVariadicAggregate(info);
       result.args.push_back(info);
       continue;
     }

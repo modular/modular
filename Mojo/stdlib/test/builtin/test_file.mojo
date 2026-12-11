@@ -11,7 +11,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.collections.string import UTF8Error
 from std.ffi import c_int
+from std.io import IOError, IOErrorKind
 from std.os import remove
 from std.pathlib import Path, _dir_of_current_file
 from std.subprocess import run
@@ -314,6 +316,50 @@ def test_file_write_over_int_max() raises:
         f._write(bytes.unsafe_ptr(), len(bytes))
 
 
+def test_read_then_decode_handles_each_error_type() raises:
+    var temp_file = Path(gettempdir().value()) / "test_read_then_decode"
+    with open(temp_file, "w") as f:
+        f.write_all([Byte(ord("a")), 0xFF])
+    try:
+        _ = String(from_utf8=open(temp_file, "r").read_bytes())
+    except IOError as error:
+        raise Error("unexpected IOError: ", error)
+    except UTF8Error as error:
+        assert_equal(error, UTF8Error(valid_up_to=1))
+    else:
+        raise Error("decoded invalid UTF-8 without an error")
+
+    remove(temp_file)
+    try:
+        _ = String(from_utf8=open(temp_file, "r").read_bytes())
+    except IOError as error:
+        assert_equal(error.kind(), IOErrorKind.not_found)
+    except UTF8Error as error:
+        raise Error("unexpected UTF8Error: ", error)
+    else:
+        raise Error("read a removed file without an error")
+
+
+def test_read_invalid_utf8_raises_invalid_data() raises:
+    var temp_file = Path(gettempdir().value()) / "test_read_invalid_utf8"
+    with open(temp_file, "w") as f:
+        f.write_all([Byte(ord("a")), 0xFF])
+
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .invalid_data
+        and String(e) == "read: invalid UTF-8 at byte index 1"
+    ):
+        _ = open(temp_file, "r").read()
+
+    var message = String("read ", temp_file, ": invalid UTF-8 at byte index 1")
+    with assert_raises(
+        check=lambda (e: IOError) {message} -> Bool: e.kind() == .invalid_data
+        and String(e) == message
+    ):
+        _ = temp_file.read_text()
+    remove(temp_file)
+
+
 def test_file_seek() raises:
     import std.os
 
@@ -344,10 +390,10 @@ def test_file_seek() raises:
         assert_equal(pos, 945)
         assert_equal(f.read(7), "rhoncus")
 
-        try:
+        with assert_raises(
+            check=lambda (e: IOError) -> Bool: e.kind() == .invalid_input
+        ):
             _ = f.seek(-12)
-        except e:
-            assert_equal(e.kind(), .invalid_input)
 
 
 def test_file_open_nodir() raises:
@@ -755,17 +801,20 @@ def test_file_invalid_mode() raises:
     """Test that invalid file mode strings raise proper error."""
     var temp_file = Path(gettempdir().value()) / "test_file_invalid_mode"
 
+    def is_invalid_input(e: IOError) -> Bool:
+        return e.kind() == .invalid_input
+
     # Test various invalid mode strings
-    with assert_raises(contains="invalid mode"):
+    with assert_raises(check=is_invalid_input):
         _ = open(temp_file, "x")
 
-    with assert_raises(contains="invalid mode"):
+    with assert_raises(check=is_invalid_input):
         _ = open(temp_file, "rb")
 
-    with assert_raises(contains="invalid mode"):
+    with assert_raises(check=is_invalid_input):
         _ = open(temp_file, "w+")
 
-    with assert_raises(contains="invalid mode"):
+    with assert_raises(check=is_invalid_input):
         _ = open(temp_file, "")
 
 
@@ -783,7 +832,9 @@ def test_file_read_nonexistent() raises:
         pass
 
     # Should raise error when file doesn't exist
-    with assert_raises(contains="No such file or directory"):
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .not_found
+    ):
         _ = open(nonexistent_file, "r")
 
 

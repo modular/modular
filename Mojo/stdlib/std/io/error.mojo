@@ -21,6 +21,7 @@ from std.io import IOError, IOErrorKind
 """
 
 import std.format._utils as fmt
+from std.collections.string import UTF8Error
 from std.ffi import ErrNo, get_errno
 from std.hash.hasher import Hasher
 from std.net.addr import SocketAddr
@@ -41,6 +42,9 @@ __enum IOErrorKind(Equatable, Hashable, ImplicitlyCopyable, Writable):
     """An entity, such as a file, already exists."""
     case invalid_input
     """An argument was invalid."""
+    case invalid_data
+    """The data the operation read was invalid, such as bytes that aren't
+    valid UTF-8."""
     case write_zero
     """A write that had to make progress wrote zero bytes."""
     case connection_refused
@@ -146,6 +150,9 @@ struct _Custom(ImplicitlyCopyable):
 __union _Cause(ImplicitlyCopyable):
     case os(ErrNo)
     case custom(_Custom)
+    # Holds the decode error itself, so its byte offset survives without
+    # formatting a message.
+    case utf8(UTF8Error)
 
 
 # Kept typed rather than preformatted, so attaching an address to a
@@ -205,6 +212,18 @@ struct IOError(ImplicitlyCopyable, Writable):
         self._subject = .none()
 
     @doc_hidden
+    def __init__(out self, *, utf8_error: UTF8Error, operation: StaticString):
+        """Constructs an `invalid_data` error for bytes that aren't UTF-8.
+
+        Args:
+            utf8_error: The decode error.
+            operation: The name of the operation that failed.
+        """
+        self._cause = .utf8(utf8_error)
+        self._operation = operation
+        self._subject = .none()
+
+    @doc_hidden
     def __init__(out self, *, errno: ErrNo, operation: StaticString):
         """Constructs an error from an operating system error code.
 
@@ -240,6 +259,8 @@ struct IOError(ImplicitlyCopyable, Writable):
                 return _kind_from_errno(errno)
             case .custom({kind = kind}):
                 return kind
+            case .utf8(_):
+                return .invalid_data
 
     def _with_subject(var self, var subject: _Subject) -> Self:
         """Returns the error with the path or address it concerns attached.
@@ -278,6 +299,8 @@ struct IOError(ImplicitlyCopyable, Writable):
                 t"{errno} (os error {errno.value})".write_to(writer)
             case .custom({message = message}):
                 message.write_to(writer)
+            case .utf8(utf8_error):
+                utf8_error.write_to(writer)
 
     def write_repr_to(self, mut writer: Some[Writer]):
         """Writes the error's debug representation to a writer.
@@ -307,6 +330,11 @@ struct IOError(ImplicitlyCopyable, Writable):
                 case .custom({kind = kind, message = message}):
                     (
                         t", kind={fmt.Repr(kind)}, message={fmt.Repr(message)}"
+                    ).write_to(w)
+                case .utf8(utf8_error):
+                    (
+                        t", kind={fmt.Repr(IOErrorKind.invalid_data)},"
+                        t" message='{utf8_error}'"
                     ).write_to(w)
 
         fmt.FormatStruct(writer, "IOError").fields(write_fields)

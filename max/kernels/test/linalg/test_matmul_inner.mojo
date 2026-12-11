@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import align_up
-from std.memory.alloc import unsafe_alloc
+from std.memory.alloc import Layout, alloc
 from std.sys import align_of
 
 from layout import TileTensor
@@ -148,39 +148,45 @@ def test_micro_kernel[
 
     comptime alignment = align_of[SIMD[c_type, config.simd_size]]()
 
-    var a_ptr = unsafe_alloc[Scalar[a_type],](m * k, alignment=alignment)
-    var b_packed_ptr = unsafe_alloc[Scalar[b_type]](
-        (np // config.kernel_cols)
-        * (kh // factor)
-        * (factor * config.kernel_cols),
-        alignment=alignment,
+    # SAFETY: The elements are scalars, which need no destructor, and the list
+    # is non-empty, so it hands over real storage.
+    var a_list = List(length=m * k, fill=Scalar[a_type](1))
+    var a_buf = a_list.unsafe_take_allocation().into_managed()
+    # Some inner kernels load packed B with SIMD alignment, which a `List`
+    # doesn't guarantee.
+    var b_packed_alloc = alloc(
+        Layout[Scalar[b_type], alignment=.of_bytes[alignment]()](
+            length=(np // config.kernel_cols)
+            * (kh // factor)
+            * (factor * config.kernel_cols)
+        )
     )
-    var c_ptr = unsafe_alloc[Scalar[c_type],](m * n, alignment=alignment)
-    var a = TileTensor(a_ptr, row_major(m, k))
+    # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
+    # leak.
+    _ = b_packed_alloc.storage().unsafe_init_with(lambda _i: 1)
+    var b_packed_buf = b_packed_alloc^.into_managed()
+    # SAFETY: The elements are scalars, which need no destructor, and the list
+    # is non-empty, so it hands over real storage.
+    var c_list = List(length=m * n, fill=Scalar[c_type](0))
+    var c_buf = c_list.unsafe_take_allocation().into_managed()
+    var a = TileTensor(a_buf.unsafe_ptr(), row_major(m, k))
     var b_packed = TileTensor(
-        b_packed_ptr,
+        b_packed_buf.unsafe_ptr(),
         row_major(
             np // config.kernel_cols,
             kh // factor,
             factor * config.kernel_cols,
         ),
     )
-    var c = TileTensor(c_ptr, row_major(m, n))
-
-    _ = a.fill(1)
-    _ = b_packed.fill(1)
-    _ = c.fill(0)
+    var c = TileTensor(c_buf.unsafe_ptr(), row_major(m, n))
 
     matmul_inner_loop[config](c, a, b_packed, m, n, k)
 
-    assert_equal(Int(c_ptr[0]), k)
-    a_ptr.unsafe_free()
-    b_packed_ptr.unsafe_free()
-    c_ptr.unsafe_free()
+    assert_equal(Int(c_buf.unsafe_span()[0]), k)
 
 
 @export
-def kernel_export_dynamic(m: Int, n: Int, k: Int) abi("Mojo") raises:
+def kernel_export_dynamic(m: Int, n: Int, k: Int) abi(.mojo) raises:
     test_micro_kernel[.float32, .float32, .float32](m, n, k)
 
 

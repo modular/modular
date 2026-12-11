@@ -23,9 +23,12 @@ drafts a whole block diffusion-style:
   the token one position past its own — TorchSpec supervises all
   ``block_size`` slots with the anchor seeding slot 0
   (``torchspec/models/dspark.py:134-136``), so a 7-row block drafts 7 tokens.
-- Attention is bidirectional inside the block (DFlash's mask runs with
-  ``is_causal=False``); the context taps are visible only strictly before
-  the anchor's position (``torchspec/models/draft/dflash.py:70``).
+- Attention inside the block is bidirectional when the checkpoint leaves the
+  block bidirectional (DFlash's mask runs with ``is_causal=False``) and
+  causal for the K3.1 checkpoint, whose ``dflash_config.causal`` makes row
+  *i* see rows ``0..i``; either way the context taps are visible only
+  strictly before the anchor's position
+  (``torchspec/models/draft/dflash.py:70``).
 - The Markov head adds a bigram bias conditioned on the previous token; at
   inference the chain threads each slot's greedy pick into the next slot's
   bias, exactly the loop ``deepseekV41/dspark_drafter.py::draft`` runs in
@@ -33,7 +36,7 @@ drafts a whole block diffusion-style:
 
 Loads validate every checkpoint tensor name and shape against
 :func:`expected_state_dict_shapes`, so a load doubles as a format audit. The
-confidence head (adaptive block length — out of scope for the fixed 7-token
+confidence head (adaptive block length — out of scope for the fixed-width
 blocks) is validated but never computed. Runs in float32 on CPU by default.
 """
 
@@ -88,6 +91,31 @@ def _bool_or(config: Mapping[str, object], key: str, default: bool) -> bool:
     return value
 
 
+def _block_causal(config: Mapping[str, object]) -> bool:
+    """Whether the block's rows attend causally, the reference's precedence.
+
+    A top-level ``is_causal`` first, then ``dflash_config.causal``, then the
+    layer's own type, a sliding layer being the causal one. K3 declares none
+    of the three and runs a bidirectional block; K3.1 declares
+    ``dflash_config.causal`` and runs a causal one.
+    """
+    if "is_causal" in config:
+        return _bool_or(config, "is_causal", False)
+    dflash = config.get("dflash_config") or {}
+    assert isinstance(dflash, Mapping), (
+        f"dflash_config: expected a mapping, got {dflash!r}"
+    )
+    if "causal" in dflash:
+        value = dflash["causal"]
+        assert isinstance(value, bool), f"dflash_config.causal: {value!r}"
+        return value
+    layer_types = config.get("layer_types") or ()
+    assert isinstance(layer_types, (list, tuple)), (
+        f"layer_types: expected a sequence, got {layer_types!r}"
+    )
+    return any(layer == "sliding_attention" for layer in layer_types)
+
+
 @dataclass(frozen=True)
 class RopeSpec:
     """The rotary tables' parameters, parsed from the rope config."""
@@ -132,6 +160,8 @@ class DSparkReferenceConfig:
     confidence_head_with_markov: bool
     block_size: int
     rope: RopeSpec
+    causal: bool = False
+    """Whether the block's rows attend causally, self included."""
 
     @classmethod
     def from_mapping(
@@ -175,6 +205,7 @@ class DSparkReferenceConfig:
             confidence_head_with_markov=with_markov,
             block_size=_int_or(config, "block_size", DEFAULT_BLOCK_SIZE),
             rope=_rope_spec(config, qk_rope),
+            causal=_block_causal(config),
         )
 
 
@@ -509,16 +540,21 @@ class K3DSparkReference:
     ) -> torch.Tensor:
         """Which KV rows each block row may attend to: ``[block, T+block]``.
 
-        The DFlash block-causal rules for one valid block
+        The DFlash block mask for one valid block
         (``torchspec/models/draft/dflash.py:70-86``): context rows strictly
-        before the anchor's position, plus the whole block bidirectionally
-        (``is_causal=False`` on the DFlash mask).
+        before the anchor's position, plus the block itself — every block
+        row when the checkpoint leaves the block bidirectional
+        (``is_causal=False``), and only rows ``0..i`` for row *i* when it
+        declares the block causal.
         """
         ctx_cols = ctx_positions < anchor_position
+        block_cols = torch.ones((block, block), dtype=torch.bool)
+        if self.cfg.causal:
+            block_cols = torch.tril(block_cols)
         return torch.cat(
             [
                 ctx_cols.tile((block, 1)),
-                torch.ones((block, block), dtype=torch.bool),
+                block_cols,
             ],
             dim=1,
         )

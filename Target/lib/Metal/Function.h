@@ -20,6 +20,10 @@
 
 struct M_driver_runtime_bundle {
   NS::SharedPtr<MTL::Library> library;
+  // False when no function in the library calls `os_log`, so launching one
+  // needs no log state. Defaults to true: a missed case costs captures, not
+  // print output.
+  bool mayPrint = true;
 
   [[nodiscard]] static DriverResult<M_driver_runtime_bundle_t>
   load(M_driver_context_t ctx, M_driver_static_bundle_t bundle,
@@ -38,4 +42,5 @@ struct M_driver_function {
   std::string name;
   NS::SharedPtr<MTL::ComputePipelineState> pipelineState;
   size_t argumentCount;
+  bool mayPrint = true;
 };

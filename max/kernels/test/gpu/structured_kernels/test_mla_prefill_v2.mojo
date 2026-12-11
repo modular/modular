@@ -44,9 +44,8 @@ compile.
 
 from std.math import ceildiv, exp, rsqrt
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, seed
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, dump_kernel
 from std.sys import get_defined_bool, get_defined_int, get_defined_string
 
 from layout import TileTensor
@@ -119,7 +118,7 @@ def _mla_naive_fp32_ref_chunked(
     K_nope segment (DeepSeek-V3 convention).
     """
     var heads_per_kv = num_heads // num_kv_heads
-    var score_buf = unsafe_alloc[Float32](chunk_size * num_keys)
+    var score_buf = List(length=chunk_size * num_keys, fill=Float32(0))
 
     for b in range(batch):
         for h in range(num_heads):
@@ -195,8 +194,6 @@ def _mla_naive_fp32_ref_chunked(
 
                 q_start = q_end
 
-    score_buf.unsafe_free()
-
 
 @inline(.always)
 def _mla_prefill_v2_launch[
@@ -254,10 +251,9 @@ def _mla_prefill_v2_launch[
     ]
 
     comptime _DUMP_ASM: StaticString = get_defined_string["dump_asm", ""]()
+    dump_kernel[kernel_run, compile_options=_PREFILL_IGLP_OPTS, asm=_DUMP_ASM]()
     var compiled = ctx.compile_function[
-        kernel_run,
-        compile_options=_PREFILL_IGLP_OPTS,
-        dump_asm=_DUMP_ASM,
+        kernel_run, compile_options=_PREFILL_IGLP_OPTS
     ]()
     # Persistent grid `(num_cu,)` when `-D persistent=true`; else the
     # static `(num_heads, ceildiv(seq, BM), batch)` grid. Both run the same
@@ -491,13 +487,13 @@ def test_mla_vs_fp32_ref[
 
     # ---- FP32 host reference (full sweep) -----------------------------
     var size_ref = BATCH * SEQ_LEN * NUM_HEADS * D_NOPE
-    var host_out_ref_fp32 = unsafe_alloc[Float32](size_ref)
+    var host_out_ref_fp32 = List(length=size_ref, fill=Float32(0))
     comptime CHUNK_SIZE = 64
     _mla_naive_fp32_ref_chunked(
         host_q_src.unsafe_ptr(),
         host_knope_src.unsafe_ptr(),
         host_krope_src.unsafe_ptr(),
-        host_out_ref_fp32,
+        host_out_ref_fp32.unsafe_ptr(),
         BATCH,
         SEQ_LEN,
         NUM_KEYS,
@@ -565,7 +561,6 @@ def test_mla_vs_fp32_ref[
             t" 0.99) max_diff= {max_diff}  nonfinite= {num_nonfinite}"
         )
 
-    host_out_ref_fp32.unsafe_free()
     _ = host_q_src
     _ = host_knope_src
     _ = host_krope_src

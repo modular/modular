@@ -62,7 +62,7 @@ def check_plugin_conforms(ptr: Pointer[Int, MutAnyOrigin]):
     comptime actual = GetTargetPlugin[
         _MLIR.KGENParamListType[AnyType],
         _current_target(),
-        TypeList.of[NotHooks]().values,
+        TypeList.Of[NotHooks]().values,
     ]
     var x: Int
     comptime if conforms_to(actual, Hooks):
@@ -82,7 +82,7 @@ def check_plugin[
         GetTargetPlugin[
             _MLIR.KGENParamListType[AnyType],
             _current_target(),
-            TypeList.of[Float32]().values,
+            TypeList.Of[Float32]().values,
         ]
     ]()
     comptime assert actual.length == Expected.length, "plugin length mismatch"
@@ -96,7 +96,7 @@ def check_plugin[
 
 def main():
     # size_of is 4, 8 and 1, so the packed witness is 0x040801.
-    comptime Ts = TypeList.of[Int32, UInt64, Bool]()
+    comptime Ts = TypeList.Of[Int32, UInt64, Bool]()
     # CHECK: target datalayout = "e-m:e-p270{{.*}}n32:64-S128-Fn32"
     # CHECK: target triple = "aarch64-unknown-linux-gnu"
     # CHECK: define {{.*}}check_plugin
@@ -112,7 +112,7 @@ def main():
     )
 
     # A different plugin on an otherwise identical target: 0x0208.
-    comptime Us = TypeList.of[Int16, Float64]()
+    comptime Us = TypeList.Of[Int16, Float64]()
     # CHECK: target datalayout = "e-m:e-p270{{.*}}n32:64-S128-Fn32"
     # CHECK: target triple = "aarch64-unknown-linux-gnu"
     # CHECK: define {{.*}}check_plugin
@@ -127,7 +127,7 @@ def main():
         ]().asm
     )
 
-    comptime Ps = TypeList.of[PluginOnly]()
+    comptime Ps = TypeList.Of[PluginOnly]()
     # CHECK: target triple = "aarch64-unknown-linux-gnu"
     # CHECK: define {{.*}}check_plugin_conforms
     # CHECK: store i64 1

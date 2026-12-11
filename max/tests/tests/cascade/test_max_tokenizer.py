@@ -27,6 +27,7 @@ from max.experimental.cascade import (
     GenAITextChunk,
     LocalRuntime,
 )
+from max.experimental.cascade.core import InvalidRequestError
 from max.experimental.cascade.core.pipeline_method import _pipeline_method_scope
 from max.experimental.cascade.workers.max_tokenizer import MAXTokenizer
 from max.pipelines.lib import generate_local_model_path
@@ -76,7 +77,7 @@ async def test_encode_chat_messages_matches_reference(model_path: str) -> None:
     reference = AutoTokenizer.from_pretrained(model_path)
     async with LocalRuntime() as rt, _pipeline_method_scope():
         tokenizer = await rt.deploy(MAXTokenizer(model_path))
-        tokens = await (await tokenizer.encode(MESSAGES))
+        tokens = await (await tokenizer.encode(MESSAGES, None))
     assert tokens.dtype == np.int32
     assert tokens.tolist() == _reference_ids(reference)
 
@@ -95,7 +96,7 @@ async def test_encode_joins_multipart_text(model_path: str) -> None:
     ]
     async with LocalRuntime() as rt, _pipeline_method_scope():
         tokenizer = await rt.deploy(MAXTokenizer(model_path))
-        tokens = await (await tokenizer.encode(split))
+        tokens = await (await tokenizer.encode(split, None))
     # Text parts concatenate, so a split message tokenizes as one whole.
     assert tokens.tolist() == _reference_ids(reference)
 
@@ -105,7 +106,7 @@ async def test_decode_roundtrip(model_path: str) -> None:
     reference = AutoTokenizer.from_pretrained(model_path)
     async with LocalRuntime() as rt, _pipeline_method_scope():
         tokenizer = await rt.deploy(MAXTokenizer(model_path))
-        tokens = await (await tokenizer.encode(MESSAGES))
+        tokens = await (await tokenizer.encode(MESSAGES, None))
         decoded = await (await tokenizer.decode(tokens, True))
     # The worker wraps the HF tokenizer, so its decode must match the reference
     # decode of the same ids.
@@ -124,11 +125,25 @@ async def test_encode_rejects_non_text_content(model_path: str) -> None:
     async with LocalRuntime() as rt, _pipeline_method_scope():
         tokenizer = await rt.deploy(MAXTokenizer(model_path))
         with pytest.raises(ValueError, match="text content only"):
-            await (await tokenizer.encode(images))
+            await (await tokenizer.encode(images, None))
+
+
+@pytest.mark.parametrize("key", ["tools", "tokenize", "conversation"])
+@pytest.mark.asyncio
+async def test_encode_refuses_kwargs_the_server_sets(
+    model_path: str, key: str
+) -> None:
+    async with LocalRuntime() as rt, _pipeline_method_scope():
+        tokenizer = await rt.deploy(MAXTokenizer(model_path))
+        with pytest.raises(
+            InvalidRequestError, match=f"cannot set '{key}'"
+        ) as info:
+            await (await tokenizer.encode(MESSAGES, {key: None}))
+    assert info.value.param == "chat_template_kwargs"
 
 
 @pytest.mark.asyncio
 async def test_encode_before_deploy_raises() -> None:
     tokenizer = MAXTokenizer(REPO_ID)
     with pytest.raises(AssertionError, match="must be deployed"):
-        await tokenizer.encode(MESSAGES)
+        await tokenizer.encode(MESSAGES, None)

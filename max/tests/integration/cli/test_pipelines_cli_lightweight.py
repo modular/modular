@@ -59,3 +59,35 @@ def test_commands_on_max_kv_cache_refuse_context_parallelism(
     )
     assert result.exit_code == 2, result.output
     assert "serve the artifact on Mach" in result.output
+
+
+@pytest.mark.parametrize("command", ["serve", "generate"])
+def test_commands_on_max_pipeline_refuse_hisparse_offload(command: str) -> None:
+    result = CliRunner().invoke(
+        pipelines.main,
+        [
+            command,
+            "--model-path",
+            "HuggingFaceTB/SmolLM2-135M",
+            "--hisparse-offload",
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "--hisparse-host-gb" in result.output
+
+
+def test_export_has_no_bespoke_hisparse_flag() -> None:
+    """HiSparse is the generated ``--hisparse-offload`` KV-cache flag."""
+    result = CliRunner().invoke(
+        pipelines.main,
+        [
+            "export",
+            "--output",
+            "unused",
+            "--model-path",
+            "HuggingFaceTB/SmolLM2-135M",
+            "--hisparse",
+        ],
+    )
+    assert result.exit_code == 2, result.output
+    assert "No such option" in result.output

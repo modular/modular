@@ -56,7 +56,6 @@ from shmem.ep_comm import (
 )
 from std.testing import assert_equal, assert_true
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 
 
 def legalize_topk_ids[
@@ -197,8 +196,19 @@ def test_combine[
     # Shared atomic counter buffer for dispatch and combine
     var atomic_counters_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
 
-    var host_topk_ids_list = Array[MutPointer[Int32, MutAnyOrigin], n_ranks](uninitialized=True)
-    var host_input_tokens_list = Array[MutPointer[Scalar[input_type], MutAnyOrigin], n_ranks](uninitialized=True)
+    var host_topk_ids_list = List[List[Int32]](
+        length=n_ranks,
+        fill_with=lambda _i: List(
+            length=n_slots * n_tokens_per_rank * top_k, fill=Int32(0)
+        ),
+    )
+    var host_input_tokens_list = List[List[Scalar[input_type]]](
+        length=n_ranks,
+        fill_with=lambda _i: List(
+            length=n_slots * n_tokens_per_rank * hidden_size,
+            fill=Scalar[input_type](0),
+        ),
+    )
 
     var device_topk_bufs_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
     var device_input_bufs_list = List[DeviceBuffer[input_type]](capacity=n_ranks)
@@ -230,9 +240,6 @@ def test_combine[
         ))
         ctx.enqueue_memset(atomic_counters_list[i], Int32(0))
 
-        host_topk_ids_list[i] = unsafe_alloc[Int32](n_slots * n_tokens_per_rank * top_k).as_unsafe_any_origin()
-        host_input_tokens_list[i] = unsafe_alloc[Scalar[input_type]](n_slots * n_tokens_per_rank * hidden_size).as_unsafe_any_origin()
-
         device_topk_bufs_list.append(ctx.enqueue_create_buffer[.int32](n_slots * n_tokens_per_rank * top_k))
         device_input_bufs_list.append(ctx.enqueue_create_buffer[input_type](n_slots * n_tokens_per_rank * hidden_size))
         device_output_bufs_list.append(ctx.enqueue_create_buffer[input_type](n_slots * max_recv_num_tokens * hidden_size))
@@ -260,19 +267,15 @@ def test_combine[
         var ctx = list_of_ctx[dev_idx]
         # Initialize the topk ids and input tokens using fixed seed,
         seed(dev_idx)
-        randint(
-            host_topk_ids_list[dev_idx],
-            n_slots * n_tokens_per_rank * top_k,
-            0,
-            n_experts - 1,
-        )
+        randint(host_topk_ids_list[dev_idx], 0, n_experts - 1)
 
         # The topk ids for a token is the expert id it needs to be sent to.
         # Since a token won't be sent to the same expert multiple times, we
         # need to legalize the topk ids to make sure they are unique for
         # each token.
         legalize_topk_ids[n_experts, top_k](
-            host_topk_ids_list[dev_idx], n_slots * n_tokens_per_rank
+            host_topk_ids_list[dev_idx].unsafe_ptr(),
+            n_slots * n_tokens_per_rank,
         )
 
         comptime if skewed:
@@ -297,10 +300,7 @@ def test_combine[
                         r * n_local + hot + 3 * (k // n_ranks)
                     )
 
-        randn(
-            host_input_tokens_list[dev_idx],
-            n_slots * n_tokens_per_rank * hidden_size,
-        )
+        randn(host_input_tokens_list[dev_idx])
 
         ctx.enqueue_copy(
             device_topk_bufs_list[dev_idx], host_topk_ids_list[dev_idx]
@@ -572,6 +572,8 @@ def test_combine[
     # a peer's signal and the wait kernel spins forever.
     for dev_i in range(n_ranks):
         list_of_ctx[dev_i].synchronize()
+    # Keep the topk ids alive until their host-to-device copies complete.
+    _ = host_topk_ids_list^
 
     # warm up by running once
     for dev_i in range(n_ranks):
@@ -692,8 +694,9 @@ def test_combine[
         var ctx = list_of_ctx[dev_idx]
 
         # Allocate host buffers for copying device outputs
-        var host_output_2 = unsafe_alloc[Scalar[input_type]](
-            n_slots * n_tokens_per_rank * top_k * hidden_size
+        var host_output_2 = List(
+            length=n_slots * n_tokens_per_rank * top_k * hidden_size,
+            fill=Scalar[input_type](0),
         )
 
         # Copy device outputs to host
@@ -703,12 +706,14 @@ def test_combine[
         # Check results for each slot
         for slot_idx in range(n_slots):
             # Get pointers to this slot's data
-            var slot_output_2 = host_output_2.unsafe_offset(
+            var slot_output_2 = host_output_2.unsafe_ptr().unsafe_offset(
                 slot_idx * n_tokens_per_rank * top_k * hidden_size
             )
-            var slot_input_tokens = host_input_tokens_list[
-                dev_idx
-            ].unsafe_offset(slot_idx * n_tokens_per_rank * hidden_size)
+            var slot_input_tokens = (
+                host_input_tokens_list[dev_idx]
+                .unsafe_ptr()
+                .unsafe_offset(slot_idx * n_tokens_per_rank * hidden_size)
+            )
 
             # The combine kernel should send tokens back to the original rank.
             # Check that the received tokens match the original input tokens.
@@ -759,9 +764,6 @@ def test_combine[
                             + " hidden "
                             + String(i),
                         )
-
-        # Free host buffers
-        host_output_2.unsafe_free()
 
     sync_parallelize(verify_results, n_ranks)
     print("All results verified successfully!")
@@ -920,7 +922,7 @@ def test_combine[
             list_of_ctx[dev_idx].synchronize()
         for dev_idx in range(n_ranks):
             var ctx = list_of_ctx[dev_idx]
-            var host_changed = unsafe_alloc[Scalar[DType.uint32]](1)
+            var host_changed = List(length=1, fill=UInt32(0))
             ctx.enqueue_copy(host_changed, changed_bufs[dev_idx])
             ctx.synchronize()
             assert_equal(
@@ -930,16 +932,28 @@ def test_combine[
                 " completed on dev "
                 + String(dev_idx),
             )
-            host_changed.unsafe_free()
         sync_parallelize(verify_results, n_ranks)
 
         print("PDL ordering verified successfully!")
         _ = ref_input_bufs^
         _ = ref_output_bufs^
 
-    for dev_idx in range(n_ranks):
-        host_topk_ids_list[dev_idx].unsafe_free()
-        host_input_tokens_list[dev_idx].unsafe_free()
+    # The pointer tables and tensor helpers above reach these buffers through
+    # untracked pointers.
+    _ = dispatch_send_bufs_list^
+    _ = dispatch_recv_bufs_list^
+    _ = dispatch_recv_count_bufs_list^
+    _ = combine_send_bufs_list^
+    _ = combine_recv_bufs_list^
+    _ = combine_recv_count_bufs_list^
+    _ = atomic_counters_list^
+    _ = device_topk_bufs_list^
+    _ = device_input_bufs_list^
+    _ = device_output_bufs_list^
+    _ = device_row_offsets_bufs_list^
+    _ = device_expert_ids_bufs_list^
+    _ = device_src_token_info_bufs_list^
+    _ = device_output_2_bufs_list^
 
 
 def main() raises:

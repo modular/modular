@@ -2,9 +2,9 @@
 
 # BEGIN_GENERATED
 # NOTE: Use 'update-llvm' to update these values
-LLVM_COMMIT = "b5fcb3287aeaab770cd82da153ab8f785101fc45"
+LLVM_COMMIT = "c009b1ee95790ee64fe322c581221de743c5389d"
 
-LLVM_SHA = "6b712e62773696a65e3bb0dfc5e6646b8a023bdd91c3540cdeaff3151ca27ccf"
+LLVM_SHA = "92c212bfa9b6589558f150eec7cec5a88251b1f5ecd5184f7a9029b290a6393c"
 # END_GENERATED
 
 PATCHES = [
@@ -58,6 +58,10 @@ PATCHES = [
     # v16f16 patterns: select v8bf16/v16bf16 broadcasts to VPBROADCASTW(Y)
     # under [HasAVX2, NoVLX_Or_NoBWI].
     "//bazel/public-patches:llvm-avx2-bf16-broadcast.patch",
+    # Export BranchProbability::dump() from a shared libLLVMSupport; the
+    # Hexagon global scheduler calls it under LLVM_DEBUG.
+    # TODO: Upstream
+    "//bazel/public-patches:llvm-branchprobability-dump-abi.patch",
     # Provides targets to enable use of `libLLVM.so` and related changes.
     # TODO: Upstream
     "//bazel/public-patches:llvm-shared.patch",

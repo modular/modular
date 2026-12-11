@@ -15,6 +15,7 @@
 These are Mojo built-ins, so you don't need to import them.
 """
 
+from std.builtin._enum import EnumLike
 from std.builtin.variadics import _MLIR
 from std.collections import Set
 from std.hash.hasher import Hasher
@@ -67,6 +68,7 @@ trait Boolable:
 
 @stable(since="1.0")
 @lldb_formatter_wrapping_type
+@__transparent_wrapper
 struct Bool(
     Boolable,
     Comparable,
@@ -112,10 +114,10 @@ struct Bool(
     # EnumLike
     # ===-------------------------------------------------------------------===#
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "False".value, "True".value
     ].values
-    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
+    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.Of[
         Trait=AnyType, Tuple[], Tuple[]
     ].values
 

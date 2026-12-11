@@ -1009,11 +1009,9 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
                         float2_register[j] = element * SIMD[Self.AccumType, 2](
                             scale_value
                         )
-                    var _o_st_corr = Array[_, per_warp_corr_elems](
-                        fill_with_unrolled=lambda [i: Int]() -> Scalar[
-                            Self.AccumType
-                        ]: o_row_subtile[i]
-                    )
+                    var _o_st_corr = Array[
+                        Scalar[Self.AccumType], per_warp_corr_elems
+                    ](fill_with_unrolled=lambda [i](): o_row_subtile[i])
                     tcgen05_st[
                         datapaths=32,
                         bits=32,
@@ -1491,8 +1489,8 @@ struct MLA_SM100_Decode_QKV_FP8_Layout_G[
                 )
             )
             comptime q_elems = (
-                type_of(q_tma).tile_shape.element_types[0].static_value
-                * type_of(q_tma).tile_shape.element_types[1].static_value
+                type_of(q_tma).tile_shape.Ts[0].static_value
+                * type_of(q_tma).tile_shape.Ts[1].static_value
             )
             comptime q_tt_layout = tt_row_major[q_elems]()
             var q_smem_tensor = TileTensor[

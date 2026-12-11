@@ -446,7 +446,7 @@ def _flat_row_view[
     var num_pages = ceildiv(cache.num_kv_rows(), _VIEW_PAGE)
     return {
         TileTensor(
-            cache.blocks.ptr,
+            cache.blocks.unsafe_ptr(),
             row_major(
                 Int64(num_pages),
                 Idx[1],
@@ -458,7 +458,7 @@ def _flat_row_view[
         ),
         TileTensor(row_lengths.as_imm(), row_major(Int64(num_rows))),
         TileTensor(
-            cache.lookup_table.ptr,
+            cache.lookup_table.unsafe_ptr(),
             row_major(
                 Int64(cache.lookup_table.dim[0]()),
                 Int64(cache.lookup_table.dim[1]()),
@@ -791,8 +791,8 @@ def latent_sparse_attention_ragged_paged_sm100[
         var aligned = (
             Int(q_ptr) % 16 == 0
             and Int(out_ptr) % 16 == 0
-            and Int(swa_cache.blocks.ptr) % 16 == 0
-            and Int(comp_cache.blocks.ptr) % 16 == 0
+            and Int(swa_cache.blocks.unsafe_ptr()) % 16 == 0
+            and Int(comp_cache.blocks.unsafe_ptr()) % 16 == 0
         )
         if dense and aligned and num_rows * max_splits <= 65535:
             _latent_sparse_attention_sm100[

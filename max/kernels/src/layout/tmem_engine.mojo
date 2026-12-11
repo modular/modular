@@ -53,6 +53,7 @@ column this thread's element occupies.
 The design is written up in `Mojo/docs/stdlib/internal/gpua/tmem_engine.md`.
 """
 
+from std.builtin._enum import EnumLike
 from std.math import ceildiv
 from std.sys import align_of, bit_width_of, size_of
 from std.sys.info import is_gpu
@@ -185,11 +186,11 @@ struct TMemAccessShape(EnumLike, Equatable, TrivialRegisterPassable):
     comptime BLOCK_16X256B = Self(1)
     """Selects the 16x256b block access shape."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "ROW_32X32B".value,
         "BLOCK_16X256B".value,
     ].values
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

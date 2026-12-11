@@ -26,7 +26,6 @@ from std.sys import size_of
 from max.gpu.host import DeviceContext
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from internal_utils import assert_almost_equal
 from std.random import rand, seed
 from layout import TileTensor, Coord, CoordLike, row_major, Idx
@@ -81,11 +80,11 @@ def test_partial_n_tile_compute_epilogue[
     var b_size = N * K if transpose_b else K * N
     var c_size = M * N
 
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
-    var b_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
-    var c_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var c_host_ref_ptr = unsafe_alloc[Scalar[c_type]](c_size)
-    var c_host_copy_ptr = unsafe_alloc[Scalar[c_type]](c_size)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
+    var b_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
+    var c_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var c_host_ref_ptr = List(length=c_size, fill=Scalar[c_type](0))
+    var c_host_copy_ptr = List(length=c_size, fill=Scalar[c_type](0))
 
     var a_host = TileTensor(a_host_ptr, a_shape)
     var b_host = TileTensor(b_host_ptr, b_shape)
@@ -115,11 +114,6 @@ def test_partial_n_tile_compute_epilogue[
     seed(1234)
     rand(a_host.as_span())
     rand(b_host.as_span())
-    for i in range(M):
-        for j in range(N):
-            comptime assert c_host.flat_rank == 2
-            c_host[i, j] = Scalar[c_type](0)
-            c_host_copy[i, j] = c_host[i, j]
 
     ctx.enqueue_copy(a_device, a_host_ptr)
     ctx.enqueue_copy(b_device, b_host_ptr)
@@ -182,11 +176,8 @@ def test_partial_n_tile_compute_epilogue[
 
     print("=== MXF-338 regression: TEST PASSED ===")
 
-    a_host_ptr.unsafe_free()
-    b_host_ptr.unsafe_free()
-    c_host_ptr.unsafe_free()
-    c_host_ref_ptr.unsafe_free()
-    c_host_copy_ptr.unsafe_free()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
 
 
 def main() raises:

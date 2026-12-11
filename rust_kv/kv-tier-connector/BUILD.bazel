@@ -1,13 +1,16 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("//rust_kv:test_compat.bzl", "GPU_PLATFORM")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel/rust:defs.bzl", "modular_rust_test")
+load("//rust_kv:test_compat.bzl", "TEST_COMPATIBLE_WITH")
 
 package(default_visibility = ["//rust_kv:consumers"])
 
+# The rlib is pure logic: the GPU paths dlopen the vendor runtime lazily
+# (Linux CUDA/HIP), so the crate itself builds on any Unix. The pyo3
+# extension and the tests stay Linux-only.
 rust_library(
     name = "kv-tier-connector",
     srcs = glob(["src/**/*.rs"]),
     edition = "2024",
-    target_compatible_with = GPU_PLATFORM,
     deps = [
         "//rust_kv/kv-core",
         "//rust_kv/max-profiler",
@@ -20,9 +23,9 @@ rust_library(
     ],
 )
 
-rust_test(
+modular_rust_test(
     name = "kv-tier-connector-test",
     crate = ":kv-tier-connector",
     edition = "2024",
-    target_compatible_with = GPU_PLATFORM,
+    target_compatible_with = TEST_COMPATIBLE_WITH,
 )

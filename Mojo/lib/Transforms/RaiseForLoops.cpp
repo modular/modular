@@ -437,9 +437,11 @@ inferLoopCount(LoopOp loop, ContinueOp continueOp, BreakOp breakOp,
     }
   }
   Value stride;
+  // When `hlcf.continue` passes another loop-carried value, as in
+  // `a, b = b, a + b`, `nextIter` is a block argument and has no defining op.
   Operation *nextIterOp = nextIter.getDefiningOp();
-  if (isa<mlir::index::AddOp, mlir::index::SubOp, POP::AddOp, POP::SubOp>(
-          nextIterOp)) {
+  if (isa_and_present<mlir::index::AddOp, mlir::index::SubOp, POP::AddOp,
+                      POP::SubOp>(nextIterOp)) {
     Value input0 = nextIterOp->getOperand(0);
     Value input1 = nextIterOp->getOperand(1);
     if (auto blockArg = dyn_cast<BlockArgument>(stripIndexCasts(input0))) {

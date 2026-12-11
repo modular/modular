@@ -17,6 +17,8 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "Target/max_license/NVPTX/NVPTXBackend.h"
+
 #include "Target/Host/HostBackend.h"
 #include "Target/max_license/NVPTX/NVPTXTraits.h"
 
@@ -228,4 +230,10 @@ RegisterTargetBackend<NVPTXBackend> registerNVPTXBackend;
 #pragma GCC diagnostic pop
 
 } // namespace
+
+const TargetBackend &getNVPTXBackend() {
+  static const NVPTXBackend backend;
+  return backend;
+}
+
 } // namespace M::KGEN

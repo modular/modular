@@ -13,6 +13,7 @@
 
 # DOC: develop/custom-kernels-pytorch.mdx
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -32,36 +33,30 @@ def grayscale(pic: torch.Tensor):  # noqa: ANN201
     return output
 
 
-def create_test_image():  # noqa: ANN201
-    # Create a synthetic RGB test image (64x64 pixels)
-    # Create a simple gradient pattern
+def create_test_image() -> Image.Image:
+    # A 64x64 RGB gradient, used when no image path is given
     test_array = np.zeros((64, 64, 3), dtype=np.uint8)
     for i in range(64):
         for j in range(64):
             test_array[i, j] = [i * 4, j * 4, (i + j) * 2]
-
-    return Image.fromarray(test_array, mode="RGB")
+    return Image.fromarray(test_array)
 
 
 def main() -> None:
-    # Create test image
-    image = create_test_image()
-    # Convert to numpy array and then to PyTorch tensor
-    image_array = np.array(image)
+    if len(sys.argv) > 1:
+        image = Image.open(sys.argv[1]).convert("RGB")
+    else:
+        image = create_test_image()
 
-    # Convert to PyTorch tensor (CPU only for compatibility)
-    image_tensor = torch.from_numpy(image_array)
+    # Run on the GPU when PyTorch sees one, otherwise on the CPU
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    image_tensor = torch.from_numpy(np.array(image)).to(device)
 
-    # Apply our custom grayscale operation
     gray_image_tensor = grayscale(image_tensor)
 
-    # Convert back to PIL Image for potential saving/display
-    gray_array = gray_image_tensor.numpy()
-    result_image = Image.fromarray(gray_array, mode="L")
-
-    # Save the result
+    result_image = Image.fromarray(gray_image_tensor.cpu().numpy())
     result_image.save("grayscale_output.png")
-    print("Grayscale image saved as 'grayscale_output.png'")
+    print(f"Ran on {device}; saved the result as 'grayscale_output.png'")
 
 
 if __name__ == "__main__":

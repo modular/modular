@@ -40,7 +40,6 @@ at `ON`.
 """
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.sys import size_of
 from std.testing import assert_equal, assert_true
 from std.time import global_perf_counter_ns, sleep
@@ -174,12 +173,10 @@ def run_case[
     var sc_elems = num_groups * rows
     var live_rows = rows // 2 + 1 if bounded else rows
 
-    var in_host = unsafe_alloc[Scalar[in_dtype]](in_elems)
+    var in_host = List(length=in_elems, fill=Scalar[in_dtype](0))
     random(TileTensor(in_host, row_major(rows, Idx[K])), -1.0, 1.0)
-    var limit_host = unsafe_alloc[UInt32](1)
-    limit_host[0] = UInt32(live_rows)
-    var zero_limit_host = unsafe_alloc[UInt32](1)
-    zero_limit_host[0] = 0
+    var limit_host: List[UInt32] = [UInt32(live_rows)]
+    var zero_limit_host: List[UInt32] = [0]
 
     var src_in = ctx.enqueue_create_buffer[in_dtype](in_elems)
     var dst_in = ctx.enqueue_create_buffer[in_dtype](in_elems)
@@ -248,10 +245,10 @@ def run_case[
         )
     ctx.synchronize()
 
-    var want_out = unsafe_alloc[Scalar[out_dtype]](out_elems)
-    var want_sc = unsafe_alloc[Scalar[scales_dtype]](sc_elems)
-    var got_out = unsafe_alloc[Scalar[out_dtype]](out_elems)
-    var got_sc = unsafe_alloc[Scalar[scales_dtype]](sc_elems)
+    var want_out = List(length=out_elems, fill=Scalar[out_dtype](0))
+    var want_sc = List(length=sc_elems, fill=Scalar[scales_dtype](0))
+    var got_out = List(length=out_elems, fill=Scalar[out_dtype](0))
+    var got_sc = List(length=sc_elems, fill=Scalar[scales_dtype](0))
     ctx.enqueue_copy(want_out, ref_out)
     ctx.enqueue_copy(want_sc, ref_sc)
     ctx.synchronize()
@@ -326,17 +323,20 @@ def run_case[
         ctx.synchronize()
 
         if it % 2 == 0:
-            check_equal(got_out, want_out, out_elems, "quantized values")
+            check_equal(
+                got_out.unsafe_ptr(),
+                want_out.unsafe_ptr(),
+                out_elems,
+                "quantized values",
+            )
         else:
-            check_equal(got_sc, want_sc, sc_elems, "scales")
+            check_equal(
+                got_sc.unsafe_ptr(), want_sc.unsafe_ptr(), sc_elems, "scales"
+            )
 
-    in_host.unsafe_free()
-    limit_host.unsafe_free()
-    zero_limit_host.unsafe_free()
-    want_out.unsafe_free()
-    want_sc.unsafe_free()
-    got_out.unsafe_free()
-    got_sc.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = in_host^
+    _ = limit_host^
 
 
 def run_batched[
@@ -361,7 +361,7 @@ def run_batched[
     var in_elems = batch * rows * K
     var sc_elems = batch * num_groups * rows
 
-    var in_host = unsafe_alloc[Scalar[in_dtype]](in_elems)
+    var in_host = List(length=in_elems, fill=Scalar[in_dtype](0))
     random(TileTensor(in_host, row_major(batch, rows, Idx[K])), -1.0, 1.0)
     var dummy_limit = ctx.enqueue_create_buffer[.uint32](1)
     ctx.enqueue_memset[.uint32](dummy_limit, 0)
@@ -406,10 +406,10 @@ def run_batched[
     ](src_fn, ref_out_t, ref_sc_t, 1200.0, ctx, rows, batch)
     ctx.synchronize()
 
-    var want_out = unsafe_alloc[Scalar[out_dtype]](in_elems)
-    var want_sc = unsafe_alloc[Scalar[scales_dtype]](sc_elems)
-    var got_out = unsafe_alloc[Scalar[out_dtype]](in_elems)
-    var got_sc = unsafe_alloc[Scalar[scales_dtype]](sc_elems)
+    var want_out = List(length=in_elems, fill=Scalar[out_dtype](0))
+    var want_sc = List(length=sc_elems, fill=Scalar[scales_dtype](0))
+    var got_out = List(length=in_elems, fill=Scalar[out_dtype](0))
+    var got_sc = List(length=sc_elems, fill=Scalar[scales_dtype](0))
     ctx.enqueue_copy(want_out, ref_out)
     ctx.enqueue_copy(want_sc, ref_sc)
     ctx.synchronize()
@@ -459,15 +459,18 @@ def run_batched[
         ctx.synchronize()
 
         if it % 2 == 0:
-            check_equal(got_out, want_out, in_elems, "quantized values")
+            check_equal(
+                got_out.unsafe_ptr(),
+                want_out.unsafe_ptr(),
+                in_elems,
+                "quantized values",
+            )
         else:
-            check_equal(got_sc, want_sc, sc_elems, "scales")
+            check_equal(
+                got_sc.unsafe_ptr(), want_sc.unsafe_ptr(), sc_elems, "scales"
+            )
 
-    in_host.unsafe_free()
-    want_out.unsafe_free()
-    want_sc.unsafe_free()
-    got_out.unsafe_free()
-    got_sc.unsafe_free()
+    _ = in_host^
 
 
 def longest_residency_ns[
@@ -491,9 +494,8 @@ def longest_residency_ns[
     var sc = ctx.enqueue_create_buffer[scales_dtype](num_groups * rows)
     var limit = ctx.enqueue_create_buffer[.uint32](1)
     var waited = ctx.enqueue_create_buffer[.uint64](1)
-    var limit_host = unsafe_alloc[UInt32](1)
-    limit_host[0] = UInt32(rows)
-    var waited_host = unsafe_alloc[UInt64](1)
+    var limit_host: List[UInt32] = [UInt32(rows)]
+    var waited_host = List(length=1, fill=UInt64(0))
     ctx.enqueue_memset[in_dtype](src_in, 0)
     ctx.enqueue_copy(limit, limit_host)
 
@@ -541,8 +543,7 @@ def longest_residency_ns[
         ctx.synchronize()
         longest = max(longest, waited_host[0])
 
-    limit_host.unsafe_free()
-    waited_host.unsafe_free()
+    _ = limit_host^
     return longest
 
 

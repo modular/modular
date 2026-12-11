@@ -72,8 +72,7 @@ def MAP_CapturingFusionClosure : OpInterface<"CapturingFusionClosure"> {
     >,
     InterfaceMethod<
       "Appends `capture` to the capture operands WITHOUT adding a shadowing "
-      "block argument, segment-aware (e.g. the epilogue's trailing "
-      "`$intermediateTensor`). Use when the block argument is added "
+      "block argument, segment-aware. Use when the block argument is added "
       "separately; `addCapture` adds both.",
       "void", "appendCaptureOperand", (ins "::mlir::Value":$capture),
       [{
@@ -220,6 +219,20 @@ def MAP_StructuredIterOpInterface : OpInterface<"StructuredIterOpInterface"> {
            "::mlir::ValueRange":$captures)
     >,
   ];
+
+  let extraClassDeclaration = [{
+    /// Rebuilds the kernel with the outputs in `kept`, in order, then one new
+    /// output per `extraTypes`. A dropped output must have no uses, inside or
+    /// outside the body.
+    StructuredIterOpInterface rebuildWithOutputs(
+        ::llvm::ArrayRef<unsigned> kept, ::mlir::TypeRange extraTypes,
+        ::mlir::RewriterBase &rewriter);
+
+    /// Drops each output nothing outside the kernel reads, with the stores
+    /// that write it. An output the kernel reads back stays. Returns the
+    /// rebuilt kernel, or this one when every output is read.
+    StructuredIterOpInterface dropUnreadOutputs(::mlir::RewriterBase &rewriter);
+  }];
 }
 
 def MAP_RowwiseOpInterface : OpInterface<"RowwiseOpInterface"> {

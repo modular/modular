@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, ClassVar
@@ -178,8 +179,9 @@ def build_kv_params(
     page_size = kv_cache_config.kv_cache_page_size
     children: dict[str, KVCacheParams] = {}
     for spec in specs:
+        dtype = DType.float32 if spec.float32 else cache_dtype
         children[spec.key] = kv_cache_config.to_params(
-            dtype=DType.float32 if spec.float32 else cache_dtype,
+            dtype=dtype,
             n_kv_heads=1,
             head_dim=spec.head_dim,
             num_layers=spec.num_layers,
@@ -194,6 +196,9 @@ def build_kv_params(
             num_draft_tokens=num_draft_tokens,
             slots_per_page=spec.slots_per_page(page_size),
             window_size=spec.window_size,
+            # Every paged kernel addresses the leaf through its page stride,
+            # so the pool may pad it to a whole row and a 16-byte copy start.
+            stride_alignment=math.lcm(spec.head_dim * dtype.size_in_bytes, 16),
         )
     return MultiKVCacheParams.from_params(children)
 
@@ -299,6 +304,8 @@ class DeepseekV4Config(ArchConfigWithKVCache):
     gate_dtype: DType | None = None
     correction_bias_dtype: DType | None = None
     max_batch_context_length: int = 131072
+    raw_checkpoint_weights: bool = False
+    """Declare stored checkpoint tensors; weight-only transforms run in init."""
     quant_config: QuantConfig | None = None
 
     graph_mode: str = "auto"  # "auto" | "prefill" | "decode"

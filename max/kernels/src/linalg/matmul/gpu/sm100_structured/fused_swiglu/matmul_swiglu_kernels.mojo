@@ -76,7 +76,6 @@ from layout import (
 from layout.tma_async import SharedMemBarrier, TMATensorTile, _idx_product
 from structured_kernels.tile_types import (
     SMemTileArray2D,
-    swizzle_mode_to_bytes,
     static_row_major,
     tma_desc_layout_3d,
 )
@@ -94,7 +93,6 @@ from .config import FusedSwiGLUMatmulConfig
 from ..structured_kernels.tile_scheduler import TileScheduler
 from linalg.matmul.gpu.tile_scheduler import RasterOrder
 from ..structured_kernels.epilogue_components import (
-    AccumBarrier,
     EpilogueApplier,
     EpilogueConfig,
     FragmentCoords,
@@ -291,8 +289,8 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var stage = stage_in
     comptime if claim_stage:
@@ -575,9 +573,7 @@ def _swiglu_epilogue_gmem[
             lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
         comptime if stage == num_stages - 1:
-            AccumBarrier[cta_group].arrive(
-                mma_output_pipeline, output_stage_index
-            )
+            mma_output_pipeline.arrive_consumer[cta_group](output_stage_index)
 
         comptime for r1 in range(rep):
             comptime if AB_swapped:
@@ -996,9 +992,7 @@ def _swiglu_epilogue_smem_tma[
             lower_frag_partial = rebind[PartialType](frags.lower).copy()
 
         comptime if stage == num_stages - 1:
-            AccumBarrier[cta_group].arrive(
-                mma_output_pipeline, output_stage_index
-            )
+            mma_output_pipeline.arrive_consumer[cta_group](output_stage_index)
 
         var buf_base = c_out_smem.unsafe_offset(
             Int(store_idx & 1) * c_out_tile_elems
@@ -1688,14 +1682,14 @@ def blackwell_swiglu_warp_specialized_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ](smem.a_smem.unsafe_ptr())
     var b_smem_tt = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ](smem.b_smem.unsafe_ptr())
 
     # ===== Pipelines =====
@@ -2029,7 +2023,8 @@ def blackwell_swiglu_warp_specialized_kernel[
                     )
                     var src_ptr = (
                         bias_1d_tile.value()
-                        .ptr.unsafe_offset(gmem_offset)
+                        .unsafe_ptr()
+                        .unsafe_offset(gmem_offset)
                         .unsafe_offset(lane_start)
                     ).unsafe_address_space_cast[.global]()
                     var bias_smem_base: MutPointer[

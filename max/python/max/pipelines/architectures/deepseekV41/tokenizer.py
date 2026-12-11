@@ -210,8 +210,8 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextTokenizer):
 
     A custom ``--chat-template``, when given, replaces the encoder for
     text-only requests. Each image placeholder the encoder inserts grows into
-    the image's span; a placeholder from caller text stays text. A
-    ``--tokenizer-impl`` chat encoder encodes the text-only chats.
+    the image's span; a placeholder from caller text stays text. A fast chat
+    encoder, when one matches the checkpoint, encodes the text-only chats.
     """
 
     def __init__(
@@ -482,7 +482,6 @@ class DeepseekV41Tokenizer(ReasoningDelimitersMixin, TextTokenizer):
             ),
             sampling_params=request.sampling_params,
             model_name=request.model_name,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             cache_salt=request.cache_salt,
             images=image_metadata,

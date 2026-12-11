@@ -119,7 +119,6 @@ Run via:
 
 from std.math import ceildiv, isfinite
 from std.memory import alloc, bitcast
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, seed
 from std.sys import size_of
 
@@ -626,8 +625,8 @@ def fill_random_fp8[dtype: DType](span: MutSpan[Scalar[dtype], _]):
     """Generates random FP8 values via float32 RNG -> cast (matches the
     model smoke test)."""
     var n = len(span)
-    var f32_buf = unsafe_alloc[Float32](n)
-    randn[.float32](f32_buf, n)
+    var f32_buf = List(length=n, fill=Float32(0))
+    randn(f32_buf)
     for i in range(n):
         var v = f32_buf[i] * 0.5
         if v > 2.0:
@@ -635,7 +634,6 @@ def fill_random_fp8[dtype: DType](span: MutSpan[Scalar[dtype], _]):
         if v < -2.0:
             v = -2.0
         span[i] = Scalar[dtype](v)
-    f32_buf.unsafe_free()
 
 
 def dequant_fp8_to_bf16[
@@ -813,13 +811,13 @@ def test_ss_partial(ctx: DeviceContext) raises:
     # BF16 dequantized copies for the naive reference (full K=576).
     var a_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_M * QK_K)
     var b_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_N * QK_K)
-    var a_ref_host = unsafe_alloc[Scalar[REF_TYPE]](QK_M * QK_K)
-    var b_ref_host = unsafe_alloc[Scalar[REF_TYPE]](QK_N * QK_K)
+    var a_ref_host = List(length=QK_M * QK_K, fill=Scalar[REF_TYPE](0))
+    var b_ref_host = List(length=QK_N * QK_K, fill=Scalar[REF_TYPE](0))
     dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](
-        a_host.as_span(), a_ref_host, QK_M * QK_K
+        a_host.as_span(), a_ref_host.unsafe_ptr(), QK_M * QK_K
     )
     dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](
-        b_host.as_span(), b_ref_host, QK_N * QK_K
+        b_host.as_span(), b_ref_host.unsafe_ptr(), QK_N * QK_K
     )
     ctx.enqueue_copy(a_ref_dev, a_ref_host)
     ctx.enqueue_copy(b_ref_dev, b_ref_host)
@@ -833,7 +831,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
 
     # Reference for K=576 (variants 1, 2, 4).
     var c_ref_full_dev = _ss_naive_ref[QK_K](ctx, a_ref_dev, b_ref_dev)
-    var c_ref_full = unsafe_alloc[Float32](QK_M * QK_N)
+    var c_ref_full = List(length=QK_M * QK_N, fill=Float32(0))
     ctx.enqueue_copy(c_ref_full, c_ref_full_dev)
     ctx.synchronize()
 
@@ -861,7 +859,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
     _ss_compare(
         "v1 full[18]",
         c_full_buf.host_tensor(),
-        c_ref_full,
+        c_ref_full.unsafe_ptr(),
         require_finite=False,
     )
 
@@ -889,7 +887,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
     _ss_compare(
         "v2 partial[18,valid=18]",
         c_deg_buf.host_tensor(),
-        c_ref_full,
+        c_ref_full.unsafe_ptr(),
         require_finite=False,
     )
 
@@ -916,7 +914,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
     _ss_compare(
         "v4 multistage(9+9,valid=18)",
         c_ms_buf.host_tensor(),
-        c_ref_full,
+        c_ref_full.unsafe_ptr(),
         require_finite=False,
     )
 
@@ -947,7 +945,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
     _ss_compare(
         "v5 struct.mma",
         c_st_buf.host_tensor(),
-        c_ref_full,
+        c_ref_full.unsafe_ptr(),
         require_finite=False,
     )
 
@@ -982,7 +980,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
     _ss_compare(
         "v6 struct.mma num_stages=3",
         c_st_ms_buf.host_tensor(),
-        c_ref_full,
+        c_ref_full.unsafe_ptr(),
         require_finite=False,
     )
 
@@ -1014,13 +1012,12 @@ def test_ss_partial(ctx: DeviceContext) raises:
     _ss_compare(
         "v7 struct.partial[valid=18]",
         c_st_pd_buf.host_tensor(),
-        c_ref_full,
+        c_ref_full.unsafe_ptr(),
         require_finite=False,
     )
 
-    a_ref_host.unsafe_free()
-    b_ref_host.unsafe_free()
-    c_ref_full.unsafe_free()
+    _ = a_ref_host^
+    _ = b_ref_host^
     _ = a_ref_dev
     _ = b_ref_dev
     _ = c_ref_full_dev
@@ -1065,8 +1062,8 @@ def test_ss_partial(ctx: DeviceContext) raises:
     # (We still allocate full-width buffers to keep the row stride = QK_K.)
     var a_nan_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_M * QK_K)
     var b_nan_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_N * QK_K)
-    var a_nan_ref_host = unsafe_alloc[Scalar[REF_TYPE]](QK_M * QK_K)
-    var b_nan_ref_host = unsafe_alloc[Scalar[REF_TYPE]](QK_N * QK_K)
+    var a_nan_ref_host = List(length=QK_M * QK_K, fill=Scalar[REF_TYPE](0))
+    var b_nan_ref_host = List(length=QK_N * QK_K, fill=Scalar[REF_TYPE](0))
     # Dequant the full buffer is unsafe (tail is NaN); zero the tail in the
     # reference instead so a stray read can't poison the host ref either.
     for r in range(QK_M):
@@ -1094,7 +1091,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
     var c_ref_v_dev = _ss_naive_ref[QK_VALID_K](
         ctx, a_nan_ref_dev, b_nan_ref_dev
     )
-    var c_ref_v = unsafe_alloc[Float32](QK_M * QK_N)
+    var c_ref_v = List(length=QK_M * QK_N, fill=Float32(0))
     ctx.enqueue_copy(c_ref_v, c_ref_v_dev)
     ctx.synchronize()
 
@@ -1121,7 +1118,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
     _ss_compare(
         "v3 partial[18,valid=10]+NaN",
         c_nan_buf.host_tensor(),
-        c_ref_v,
+        c_ref_v.unsafe_ptr(),
         require_finite=True,  # any leaked 0*NaN -> non-finite -> fail.
     )
 
@@ -1152,7 +1149,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
     _ss_compare(
         "v8 struct.partial[valid=10]+NaN",
         c_st_nan_buf.host_tensor(),
-        c_ref_v,
+        c_ref_v.unsafe_ptr(),
         require_finite=True,
     )
 
@@ -1185,7 +1182,7 @@ def test_ss_partial(ctx: DeviceContext) raises:
     _ss_compare(
         "v9 struct.partial 3-stage[valid=10]+NaN",
         c_st_nan_ms_buf.host_tensor(),
-        c_ref_v,
+        c_ref_v.unsafe_ptr(),
         require_finite=True,
     )
 
@@ -1196,9 +1193,8 @@ def test_ss_partial(ctx: DeviceContext) raises:
         " / v8 struct-partial-NaN / v9 struct-partial-3stage-NaN)"
     )
 
-    a_nan_ref_host.unsafe_free()
-    b_nan_ref_host.unsafe_free()
-    c_ref_v.unsafe_free()
+    _ = a_nan_ref_host^
+    _ = b_nan_ref_host^
     _ = a_nan_ref_dev
     _ = b_nan_ref_dev
     _ = c_ref_v_dev
@@ -1456,13 +1452,13 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
 
     var a_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](NW_M * QK_K)
     var b_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_N * QK_K)
-    var a_ref_host = unsafe_alloc[Scalar[REF_TYPE]](NW_M * QK_K)
-    var b_ref_host = unsafe_alloc[Scalar[REF_TYPE]](QK_N * QK_K)
+    var a_ref_host = List(length=NW_M * QK_K, fill=Scalar[REF_TYPE](0))
+    var b_ref_host = List(length=QK_N * QK_K, fill=Scalar[REF_TYPE](0))
     dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](
-        a_host.as_span(), a_ref_host, NW_M * QK_K
+        a_host.as_span(), a_ref_host.unsafe_ptr(), NW_M * QK_K
     )
     dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](
-        b_host.as_span(), b_ref_host, QK_N * QK_K
+        b_host.as_span(), b_ref_host.unsafe_ptr(), QK_N * QK_K
     )
     ctx.enqueue_copy(a_ref_dev, a_ref_host)
     ctx.enqueue_copy(b_ref_dev, b_ref_host)
@@ -1475,7 +1471,7 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
     ](ctx, b_inp.device_tensor())
 
     var c_ref_full_dev = _ss_naive_ref[QK_K, M=NW_M](ctx, a_ref_dev, b_ref_dev)
-    var c_ref_full = unsafe_alloc[Float32](NW_M * QK_N)
+    var c_ref_full = List(length=NW_M * QK_N, fill=Float32(0))
     ctx.enqueue_copy(c_ref_full, c_ref_full_dev)
     ctx.synchronize()
 
@@ -1503,7 +1499,7 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
     _ss_compare[M=NW_M](
         "v1 full[18]",
         c_full_buf.host_tensor(),
-        c_ref_full,
+        c_ref_full.unsafe_ptr(),
         require_finite=False,
     )
 
@@ -1531,7 +1527,7 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
     _ss_compare[M=NW_M](
         "v2 partial[18,valid=18]",
         c_deg_buf.host_tensor(),
-        c_ref_full,
+        c_ref_full.unsafe_ptr(),
         require_finite=False,
     )
 
@@ -1560,13 +1556,12 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
     _ss_compare[M=NW_M](
         "v3 struct.partial[valid=18]",
         c_st_deg_buf.host_tensor(),
-        c_ref_full,
+        c_ref_full.unsafe_ptr(),
         require_finite=False,
     )
 
-    a_ref_host.unsafe_free()
-    b_ref_host.unsafe_free()
-    c_ref_full.unsafe_free()
+    _ = a_ref_host^
+    _ = b_ref_host^
     _ = a_ref_dev
     _ = b_ref_dev
     _ = c_ref_full_dev
@@ -1602,8 +1597,8 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
 
     var a_nan_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](NW_M * QK_K)
     var b_nan_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_N * QK_K)
-    var a_nan_ref_host = unsafe_alloc[Scalar[REF_TYPE]](NW_M * QK_K)
-    var b_nan_ref_host = unsafe_alloc[Scalar[REF_TYPE]](QK_N * QK_K)
+    var a_nan_ref_host = List(length=NW_M * QK_K, fill=Scalar[REF_TYPE](0))
+    var b_nan_ref_host = List(length=QK_N * QK_K, fill=Scalar[REF_TYPE](0))
     for r in range(NW_M):
         for c in range(QK_K):
             var v = a_nan_host[r, c].cast[
@@ -1629,7 +1624,7 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
     var c_ref_v_dev = _ss_naive_ref[QK_VALID_K, M=NW_M](
         ctx, a_nan_ref_dev, b_nan_ref_dev
     )
-    var c_ref_v = unsafe_alloc[Float32](NW_M * QK_N)
+    var c_ref_v = List(length=NW_M * QK_N, fill=Float32(0))
     ctx.enqueue_copy(c_ref_v, c_ref_v_dev)
     ctx.synchronize()
 
@@ -1657,7 +1652,7 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
     _ss_compare[M=NW_M](
         "v4 partial[18,valid=10]+NaN",
         c_nan_buf.host_tensor(),
-        c_ref_v,
+        c_ref_v.unsafe_ptr(),
         require_finite=True,
     )
 
@@ -1686,7 +1681,7 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
     _ss_compare[M=NW_M](
         "v5 struct.partial[valid=10]+NaN",
         c_st_nan_buf.host_tensor(),
-        c_ref_v,
+        c_ref_v.unsafe_ptr(),
         require_finite=True,
     )
 
@@ -1719,7 +1714,7 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
     _ss_compare[M=NW_M](
         "v6 struct.partial 3-stage[valid=10]+NaN",
         c_st_nan_ms_buf.host_tensor(),
-        c_ref_v,
+        c_ref_v.unsafe_ptr(),
         require_finite=True,
     )
 
@@ -1729,9 +1724,8 @@ def test_ss_nonws_partial(ctx: DeviceContext) raises:
         " / v5 struct-NaN / v6 struct-3stage-NaN)"
     )
 
-    a_nan_ref_host.unsafe_free()
-    b_nan_ref_host.unsafe_free()
-    c_ref_v.unsafe_free()
+    _ = a_nan_ref_host^
+    _ = b_nan_ref_host^
     _ = a_nan_ref_dev
     _ = b_nan_ref_dev
     _ = c_ref_v_dev

@@ -46,7 +46,7 @@ def MOComposite_ReduceRMSNormOp : MO_CompositeOp<"reduce.rms_norm", [
 
     A composite: MO patterns fuse it with its neighbors (a residual add,
     RoPE, an allreduce, a quantize). A target that registers a kernel for it
-    runs that kernel; elsewhere `mo-tmp-decompose-composites` replaces it with
+    runs that kernel; elsewhere `mo-decompose-composites` replaces it with
     the ops it is made of.
 
     `epsilon` and `weight_offset` are compile-time constants: targets that
@@ -103,7 +103,7 @@ def MOComposite_ReduceLayerNormOp : MO_CompositeOp<"reduce.layer_norm", [
 
     A composite: MO patterns fuse it with its neighbors (RoPE). A target that
     registers a kernel for it runs that kernel; elsewhere
-    `mo-tmp-decompose-composites` replaces it with the ops it is made of.
+    `mo-decompose-composites` replaces it with the ops it is made of.
 
     Example:
 
@@ -143,7 +143,7 @@ def MOComposite_ReduceSoftmaxOp : MO_CompositeOp<"reduce.softmax", [
     Returns `exp(x) / sum(exp(x))`, summing along `axis`.
 
     A composite: a target that registers a kernel for it runs that kernel;
-    elsewhere `mo-tmp-decompose-composites` replaces it with the ops it is
+    elsewhere `mo-decompose-composites` replaces it with the ops it is
     made of.
 
     Example:
@@ -466,8 +466,9 @@ def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"com
     `scale` holds one element, broadcast over `intermediate`. Returns `output`
     and, as `outResidual`, `intermediate`.
 
-    Both norms take `epsilon`, `weight_offset` and `multiply_before_cast` as
-    `mo.composite.reduce.rms_norm` defines them.
+    The first norm takes `epsilon1` and the second `epsilon2`.
+    Both take `weight_offset` and `multiply_before_cast`.
+    All four are as `mo.composite.reduce.rms_norm` defines them.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -476,7 +477,8 @@ def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"com
     Variadic<MO_Tensor>:$gamma1,
     Variadic<MO_Tensor>:$gamma2,
     Variadic<MO_Tensor>:$scale,
-    F32Attr:$epsilon,
+    F32Attr:$epsilon1,
+    F32Attr:$epsilon2,
     F32Attr:$weight_offset,
     BoolAttr:$multiply_before_cast,
     MO_Chain:$inChain
@@ -488,7 +490,8 @@ def MOComposite_AllReduceRMSNormFusedScaledResidualAddOp : MO_DistributedOp<"com
   );
   let assemblyFormat = [{
     `(` operands `)`
-    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
+    `{` `epsilon1` `=` $epsilon1 `,` `epsilon2` `=` $epsilon2 `,`
+    `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
     functional-type(operands, results)
   }];
@@ -512,8 +515,9 @@ def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite
 
     Returns `output` and, as `outResidual`, `intermediate`.
 
-    Both norms take `epsilon`, `weight_offset` and `multiply_before_cast` as
-    `mo.composite.reduce.rms_norm` defines them.
+    The first norm takes `epsilon1` and the second `epsilon2`.
+    Both take `weight_offset` and `multiply_before_cast`.
+    All four are as `mo.composite.reduce.rms_norm` defines them.
   }];
   let arguments = (ins
     Variadic<MO_Tensor>:$inputs,
@@ -521,7 +525,8 @@ def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite
     Variadic<MO_Tensor>:$residual,
     Variadic<MO_Tensor>:$gamma1,
     Variadic<MO_Tensor>:$gamma2,
-    F32Attr:$epsilon,
+    F32Attr:$epsilon1,
+    F32Attr:$epsilon2,
     F32Attr:$weight_offset,
     BoolAttr:$multiply_before_cast,
     MO_Chain:$inChain
@@ -533,7 +538,8 @@ def MOComposite_AllReduceRMSNormFusedResidualAddOp : MO_DistributedOp<"composite
   );
   let assemblyFormat = [{
     `(` operands `)`
-    `{` `epsilon` `=` $epsilon `,` `weight_offset` `=` $weight_offset `,`
+    `{` `epsilon1` `=` $epsilon1 `,` `epsilon2` `=` $epsilon2 `,`
+    `weight_offset` `=` $weight_offset `,`
     `multiply_before_cast` `=` $multiply_before_cast `}` attr-dict `:`
     functional-type(operands, results)
   }];
@@ -636,7 +642,7 @@ def MOComposite_RMSNormFusedQuantizeDynamicScaledFP8Op
       output, scale = quantize_dynamic_scaled_float8(normed, scale_ub)
 
     `scale` is per-token. GPU only. A target that registers a kernel for it
-    runs that kernel; elsewhere `mo-tmp-decompose-composites` replaces it
+    runs that kernel; elsewhere `mo-decompose-composites` replaces it
     with the ops it is made of.
   }];
 

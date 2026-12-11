@@ -20,15 +20,23 @@ device.
 from typing import TYPE_CHECKING, Any
 
 from max import functional as F
+from max.nn._graph_ops import cp_merge_partials as _cp_merge_partials
 from max.nn._graph_ops import cp_merge_topk as _cp_merge_topk
+from max.nn._graph_ops import cp_pack_partials as _cp_pack_partials
 from max.nn._graph_ops import flare_mla_prefill_plan as _flare_mla_prefill_plan
 from max.nn._graph_ops import hisparse_gather_group as _hisparse_gather_group
 from max.nn._graph_ops import hisparse_resolve as _hisparse_resolve
+from max.nn._graph_ops import (
+    indexer_k_norm_quant_store as _indexer_k_norm_quant_store,
+)
 from max.nn._graph_ops import (
     indexer_k_quantize_store as _indexer_k_quantize_store,
 )
 from max.nn._graph_ops import (
     indexer_q_rope_quantize as _indexer_q_rope_quantize,
+)
+from max.nn._graph_ops import (
+    indexer_q_rope_weights_quantize as _indexer_q_rope_weights_quantize,
 )
 from max.nn._graph_ops import (
     indexer_q_ssmax_rope_quantize as _indexer_q_ssmax_rope_quantize,
@@ -55,6 +63,9 @@ from max.nn._graph_ops import mla_kpool_append as _mla_kpool_append
 from max.nn._graph_ops import mla_kpool_compress as _mla_kpool_compress
 from max.nn._graph_ops import (
     mla_kpool_expand_topk as _mla_kpool_expand_topk,
+)
+from max.nn._graph_ops import (
+    mla_kpool_pool_store as _mla_kpool_pool_store,
 )
 from max.nn._graph_ops import mla_kpool_ring_close as _mla_kpool_ring_close
 from max.nn._graph_ops import mla_kpool_seed_tail as _mla_kpool_seed_tail
@@ -91,11 +102,16 @@ mla_fp8_index_top_k_physical_cp = F.functional(_mla_fp8_index_top_k_physical_cp)
 mla_kpool_append = F.functional(_mla_kpool_append)
 mla_kpool_compress = F.functional(_mla_kpool_compress)
 mla_kpool_expand_topk = F.functional(_mla_kpool_expand_topk)
+mla_kpool_pool_store = F.functional(_mla_kpool_pool_store)
 mla_kpool_ring_close = F.functional(_mla_kpool_ring_close)
 mla_kpool_seed_tail = F.functional(_mla_kpool_seed_tail)
 cp_merge_topk = F.functional(_cp_merge_topk)
+cp_pack_partials = F.functional(_cp_pack_partials)
+cp_merge_partials = F.functional(_cp_merge_partials)
+indexer_k_norm_quant_store = F.functional(_indexer_k_norm_quant_store)
 indexer_k_quantize_store = F.functional(_indexer_k_quantize_store)
 indexer_q_rope_quantize = F.functional(_indexer_q_rope_quantize)
+indexer_q_rope_weights_quantize = F.functional(_indexer_q_rope_weights_quantize)
 indexer_q_ssmax_rope_quantize = F.functional(_indexer_q_ssmax_rope_quantize)
 _mla_decode_graph_cp_per_device = F.functional(_mla_decode_graph_cp)
 
@@ -198,9 +214,9 @@ def mla_decode_graph_cp(q: Tensor, **kwargs: Any) -> tuple[Tensor, Tensor]:
         dtype of ``q``, ``[total_seq_len, num_heads, v_head_dim]``, or
         ``[total_seq_len, num_heads, kv_lora_rank]`` with ``latent_output``.
         The LSE is float32, ``[total_seq_len, num_heads]``. Both have an
-        ``Unknown()`` placement on the decode context-parallel mesh axis,
-        because each rank holds a different partial result. On the other
-        axes they keep the placements of ``q``.
+        :class:`~max.tensor.sharding.Unknown` placement on the decode
+        context-parallel mesh axis, because each rank holds a different
+        partial result. On the other axes they keep the placements of ``q``.
 
     Raises:
         ValueError: If the cache's key and value head dims differ.
@@ -269,7 +285,9 @@ def kv_cache_row_bytes(kv_collection: "PagedCacheValues") -> int:
 
 
 __all__ = [
+    "cp_merge_partials",
     "cp_merge_topk",
+    "cp_pack_partials",
     "flare_mla_prefill_plan",
     "hisparse_gather_group",
     "hisparse_resolve",
@@ -285,6 +303,7 @@ __all__ = [
     "mla_kpool_append",
     "mla_kpool_compress",
     "mla_kpool_expand_topk",
+    "mla_kpool_pool_store",
     "mla_kpool_ring_close",
     "mla_kpool_seed_tail",
     "mla_prefill_decode_graph",

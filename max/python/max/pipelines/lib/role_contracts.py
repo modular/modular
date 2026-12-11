@@ -24,6 +24,7 @@ module :class:`~max.graph.TensorValue` fields.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Generic
 
 from max import tree
@@ -38,6 +39,7 @@ __all__ = [
     "BlockDiffusionOutputs",
     "DecoderInputs",
     "DecoderOutputs",
+    "StageOutputs",
     "VisionInputs",
 ]
 
@@ -174,7 +176,8 @@ class DecoderInputs(Generic[TensorT, _SignalT]):
     returned it, on a stage after the first (see
     :attr:`~max.pipelines.lib.pipeline_stage.PipelineStage.boundary_types`).
     A stage before the last returns such a tree in place of
-    :class:`DecoderOutputs`."""
+    :class:`DecoderOutputs`. A stage that also returns captures returns this
+    tree in a :class:`StageOutputs`."""
 
 
 DecoderOutputs = ModuleV3Outputs
@@ -182,6 +185,22 @@ DecoderOutputs = ModuleV3Outputs
 
 Generic over the same tensor type as :class:`DecoderInputs`.
 """
+
+
+@dataclass(frozen=True, kw_only=True)
+class StageOutputs(Generic[TensorT]):
+    """The outputs of a ``DECODER`` on a pipeline stage before the last.
+
+    A decoder returns them when it also returns the captures of its
+    ``SELECTED_LAYERS``. The captures are never a graph output.
+    """
+
+    handoff: tree.Tree[TensorT]
+    """What the stage gives the next stage, as its
+    :attr:`DecoderInputs.stage_boundary`."""
+
+    captures: TensorT
+    """The captures of the selected layers that the stage holds."""
 
 
 @tree.dataclass(frozen=True, kw_only=True)

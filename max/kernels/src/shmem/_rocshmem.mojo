@@ -569,19 +569,6 @@ def rocshmem_p[
         ]()(dest, value, pe)
 
 
-def rocshmem_get[
-    dtype: DType,
-    //,
-](
-    dest: MutPointer[Scalar[dtype], MutAnyOrigin],
-    source: ImmPointer[Scalar[dtype], ImmAnyOrigin],
-    nelems: c_size_t,
-    pe: c_int,
-):
-    comptime symbol = _dtype_to_rocshmem_type["rocshmem_", dtype, "_get"]()
-    external_call[symbol, NoneType](dest, source, nelems, pe)
-
-
 def rocshmem_get_nbi[
     dtype: DType,
     //,
@@ -698,5 +685,5 @@ def rocshmem_signal_wait_until[
 
 
 @extern("rocshmem_fence")
-def rocshmem_fence() abi("C"):
+def rocshmem_fence() abi(.c):
     ...

@@ -11,12 +11,77 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # test_compound_statements.mojo
-# Tests for compound-statements.mdx code examples.
+# Tests for compound-statements.mdx, in page order. Each `# --- X ---` banner
+# matches a page heading.
 #
-# Not tested: a `match` in which no case matches, and the exhaustiveness
-# warning itself. Bazel builds this file with `-Werror`, so a `match` without
-# a `case _` catch-all doesn't build. The tests below end each runtime
-# `match` with `case _` and check that `case _: pass` runs nothing.
+# Page claims, and where each is verified:
+#  1. if/elif/else picks the first true branch -> test_if_elif_else_chain
+#  2. while repeats; break exits, continue skips -> test_while_*
+#  3. for iterates; destructuring in the target -> test_for_range,
+#     test_for_destructuring
+#  3a. A type's __iter__() returns an iterator whose __next__() raises
+#      StopIteration to end the loop -> test_for_custom_iterator
+#  4. `for var` copies, `for ref` writes through -> test_for_conventions
+#  5. Loop `else` runs without `break`, not with it -> test_*_else_*
+#  5a. `guard` on a false condition exits the scope (return, continue);
+#      a guard binding stays bound afterward -> test_guard_bool_exits_on_false,
+#      test_guard_in_loop
+#  6. try/except/else/finally run order -> test_try_full_structure_*
+#  7. `except name` binds; bare `except` catches -> test_except_*
+#  8. `raises T` infers the bound error's type -> test_typed_raises
+#  8a. Mixed error types reach an untyped handler as their common type, or
+#      as `Error` -> test_mixed_error_types
+#  8b. Typed handlers: first accepting handler runs; a final untyped
+#      handler (`except as name:` or `except:`) catches the rest ->
+#      test_typed_handlers
+#  9. `if case` on a `__union` case binds its payload -> test_union_if_case
+#  9a. A match takes the true branch even when it binds nothing ->
+#      test_pattern_test_without_bindings
+# 10. Each pattern type in the table matches as described ->
+#     test_value_pattern, test_tuple_patterns,
+#     test_struct_and_initializer_list_patterns, test_nested_patterns,
+#     test_list_patterns
+# 11. A bare name binds a new name; `==` compares -> test_bare_name_*
+# 12. `ref` writes through, `var` copies; `as` binds -> test_ref_and_var_*,
+#     test_as_binding
+# 13. match: subject evaluated once, first case wins, no fall-through,
+#     cases may align with `match` -> test_match_*
+# 14. A false case condition continues; it runs only after its pattern
+#     matches -> test_case_conditions
+# 15. if case: value evaluated once, elif/else on a miss -> test_if_case,
+#     test_if_case_evaluates_once
+# 16. while case: value evaluated each iteration, `else` runs on exit ->
+#     test_while_case
+# 17. guard case: bindings stay in scope; `else` exits with return or
+#     continue -> test_guard_case
+# 18. `case _: pass` runs nothing -> test_match_catch_all_pass_runs_nothing
+# 19. __enter__ result binds to `as`; __exit__ runs on exit and on error;
+#     __exit__ is optional; several managers nest -> test_*context_manager*
+# 20. comptime if/for/match -> test_comptime_*
+# 21. Capture lists write through -> test_closure_with_capture_list
+#
+# Not tested here, because each is a compile-time error or warning and
+# Bazel builds this file with `-Werror`. Checked by hand on Mojo
+# 1.3.0.dev2026120317, 2026-12-03:
+# - Excess body indentation is an error.
+# - `x > 0 and print(...)` and `... if x > 0 else pass` are errors.
+# - Assigning to a default (`imm`) loop variable is an error.
+# - A `guard` `else` block that falls through is an error.
+# - Names bound by `if case`, a body's `var`, and a `with ... as` target
+#   are not visible after the statement.
+# - A list pattern on a non-`Sized` subject, and a `*name` pattern on a
+#   subject without slice subscripts, are errors.
+# - The coverage warnings: a missing case names it (`Bool`, `Optional`, a
+#   `__union`); an `Int` match with only case conditions asks for `case _`;
+#   repeated and post-catch-all cases are unreachable. `if case` and
+#   `guard case` produce no coverage warning.
+# - A `try` block with an error type no handler accepts is an error, and
+#   a handler after a catch-all is unreachable (warning).
+# - `if case .some(x) = o and x > 0:` is an error: the value absorbs
+#   `and x > 0`, so `x` is unknown. A pattern test isn't a Bool expression.
+# - `comptime if` on a runtime value is an error; `var` and `ref` bindings
+#   in `comptime match` are errors.
+from std.reflection import reflect
 from std.sys import size_of
 from std.testing import assert_equal, assert_false, assert_true
 
@@ -64,96 +129,397 @@ def test_single_line_if() raises:
     assert_equal(result, "positive")
 
 
-# --- Match statements ---
+# --- While loops ---
 
 
-def _status_text(status_code: Int) -> String:
-    match status_code:
-        case 200:
-            return "ok"
-        case 301 | 302:
-            return "redirect"
-        case code if code >= 500:
-            return String("server error ", code)
-        case _:
-            return "other"
+def test_while_basic() raises:
+    var count = 0
+    var total = 0
+    while count < 10:
+        total += count
+        count += 1
+    assert_equal(count, 10)
+    assert_equal(total, 45)  # 0+1+...+9
 
 
-def test_match_basic() raises:
-    assert_equal(_status_text(200), "ok")
-    assert_equal(_status_text(302), "redirect")
-    assert_equal(_status_text(503), "server error 503")
-    # A false guard continues to the next case.
-    assert_equal(_status_text(418), "other")
+def test_while_break_continue() raises:
+    # break exits the loop, continue skips to the next iteration.
+    var processed = 0
+    var i = 0
+    while True:
+        if i >= 10:
+            break
+        if i % 2 == 1:
+            i += 1
+            continue
+        processed += 1
+        i += 1
+    assert_equal(processed, 5)  # 0, 2, 4, 6, 8
 
 
-def _next_code(mut calls: Int) -> Int:
-    calls += 1
-    return 7
+# --- For loops ---
 
 
-def test_match_subject_evaluated_once() raises:
-    var calls = 0
-    var result: String
-    match _next_code(calls):
-        case 1:
-            result = "one"
-        case 2:
-            result = "two"
-        case _:
-            result = "other"
-    assert_equal(result, "other")
-    assert_equal(calls, 1)
+def test_for_range() raises:
+    var total = 0
+    for i in range(10):
+        total += i
+    assert_equal(total, 45)
 
 
-def _first_wins_hits(code: Int) -> Int:
-    var hits = 0
-    match code:
-        case 2:
-            hits += 1
-        case value if value > 0:
-            hits += 10
-        case _:
-            pass
-    return hits
+def test_for_destructuring() raises:
+    # Tuple unpacking in the loop target.
+    var pairs = [("a", 1), ("b", 2), ("c", 3)]
+    var total = 0
+    for _key, value in pairs:
+        total += value
+    assert_equal(total, 6)
 
 
-def test_match_first_case_wins() raises:
-    # 2 also satisfies the guard; only the first matching body runs.
-    assert_equal(_first_wins_hits(2), 1)
+struct Countdown(Iterable):
+    var start: Int
+
+    comptime IteratorType[
+        iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
+    ]: Iterator = CountdownIter
+
+    def __init__(out self, start: Int):
+        self.start = start
+
+    def __iter__(ref self) -> CountdownIter:
+        return CountdownIter(self.start)
 
 
-def _single_case_hits(code: Int) -> Int:
-    var hits = 0
-    match code:
-        case 1:
-            hits += 1
-        case _:
-            pass
-    return hits
+struct CountdownIter(Iterator, Movable):
+    comptime Element = Int
+    var n: Int
+
+    def __init__(out self, n: Int):
+        self.n = n
+
+    def __next__(mut self) raises StopIteration -> Int:
+        if self.n == 0:
+            raise StopIteration()
+        self.n -= 1
+        return self.n + 1
 
 
-def test_match_catch_all_pass_runs_nothing() raises:
-    # `case _: pass` catches 9 and does nothing, as Exhaustiveness advises.
-    assert_equal(_single_case_hits(9), 0)
-    assert_equal(_single_case_hits(1), 1)
+def test_for_custom_iterator() raises:
+    var seen: List[Int] = []
+    for i in Countdown(3):
+        seen.append(i)
+    assert_true(seen == [3, 2, 1])
 
 
-# fmt: off
-def _aligned_cases(code: Int) -> String:
-    match code:
-    case 2:
-        return "two"
-    case _:
-        return "other"
-# fmt: on
+# --- Loop variable bindings ---
 
 
-def test_match_case_alignment() raises:
-    assert_equal(_aligned_cases(2), "two")
+def test_for_conventions() raises:
+    var list: List[String] = ["a", "b", "c", "d"]
+
+    for var item in list:
+        item = item + "x"  # works. item is mutable copy of list element
+        # print(item) # prints "ax", then "bx", "cx", and "dx"
+        assert_true(item.endswith("x"))
+    assert_true(list == ["a", "b", "c", "d"])  # list is unchanged
+    # print(list) # unchanged
+
+    for ref item in list:
+        item = item + "x"
+        # mutability picked up in reference to list element
+        # print(item) # prints "ax", then "bx", "cx", and "dx"
+        assert_true(item.endswith("x"))
+    assert_true(list == ["ax", "bx", "cx", "dx"])  # list is changed
+    # print(list) # changed to ["ax", "bx", "cx", "dx"]
 
 
-# --- Patterns ---
+# --- Loops and else clauses ---
+
+
+def test_for_else_no_break() raises:
+    # else runs when the loop completes without break.
+    var items = [1, 2, 3]
+    var target = 99
+    var found = False
+    var ran_else = False
+    for item in items:
+        if item == target:
+            found = True
+            break
+    else:
+        ran_else = True
+    assert_false(found)
+    assert_true(ran_else)
+
+
+def test_for_else_with_break() raises:
+    # else does NOT run when break exits the loop.
+    var items = [1, 2, 3]
+    var target = 2
+    var found = False
+    var ran_else = False
+    for item in items:
+        if item == target:
+            found = True
+            break
+    else:
+        ran_else = True
+    assert_true(found)
+    assert_false(ran_else)
+
+
+def test_while_else_no_break() raises:
+    var i = 0
+    var ran_else = False
+    assert_false(ran_else)  # sentinel: must transition to True via else
+    while i < 5:
+        i += 1
+    else:
+        ran_else = True
+    assert_equal(i, 5)
+    assert_true(ran_else)
+
+
+# --- Guard statement ---
+
+
+# Mirrors the page's `roll()`, with the coin toss passed in so the result
+# is deterministic.
+def _roll(toss: Bool, die: Int64) -> Optional[Int64]:
+    guard toss else:
+        return None
+    return die
+
+
+def test_guard_bool_exits_on_false() raises:
+    assert_true(_roll(True, 4))
+    assert_equal(_roll(True, 4).value(), 4)
+    assert_false(_roll(False, 4))
+
+
+def test_guard_in_loop() raises:
+    var rolls: List[Optional[Int]] = [3, None, 5, None, 6]
+    var score = 0
+    var turns = 0
+    for roll in rolls:
+        guard case .some(value) = roll else:
+            continue
+        score += value  # value remains bound after the guard
+        turns += 1
+    assert_equal(score, 14)
+    assert_equal(turns, 3)
+
+
+# --- Error handling ---
+
+
+def _risky() raises:
+    raise Error("oops")
+
+
+def test_try_except_basic() raises:
+    var caught = False
+    try:
+        _risky()
+    except:
+        caught = True
+    assert_true(caught)
+
+
+# --- Structure ---
+
+
+def test_try_full_structure_no_error() raises:
+    # try -> else -> finally when no error fires.
+    var sequence = String("")
+    try:
+        sequence += "T"
+    except _:
+        sequence += "E"
+    else:
+        sequence += "L"
+    finally:
+        sequence += "F"
+    assert_equal(sequence, "TLF")
+
+
+def test_try_full_structure_with_error() raises:
+    # try -> except -> finally when an error fires.
+    var sequence = String("")
+    try:
+        sequence += "T"
+        _risky()
+    except e:
+        sequence += "E"
+    else:
+        sequence += "L"
+    finally:
+        sequence += "F"
+    assert_equal(sequence, "TEF")
+
+
+# --- Error binding ---
+
+
+def test_except_with_binding() raises:
+    var msg = String("")
+    try:
+        _risky()
+    except e:
+        msg = String(e)
+    assert_true("oops" in msg)
+
+
+def test_except_without_binding() raises:
+    var caught = False
+    try:
+        _risky()
+    except:
+        caught = True
+    assert_true(caught)
+
+
+# --- Typed errors ---
+
+
+@fieldwise_init
+struct NetworkError(ImplicitlyCopyable, Movable, Writable):
+    var message: String
+    var code: Int
+
+    def write_to[W: Writer](self, mut writer: W):
+        writer.write("NetworkError(code=", self.code, "): ", self.message)
+
+
+def _fetch() raises NetworkError -> String:
+    raise NetworkError("HTCPCP", 418)
+
+
+def test_typed_raises() raises:
+    # raises Type infers the bound error's type and allows field access.
+    var code = 0
+    var msg = String("placeholder")
+    try:
+        _ = _fetch()
+    except e:
+        code = e.code
+        msg = e.message
+    assert_equal(code, 418)
+    assert_equal(msg, "HTCPCP")
+
+
+def same_type[A: AnyType, B: AnyType]() -> Bool:
+    return reflect[A].name() == reflect[B].name()
+
+
+def _other_fetch() raises NetworkError -> String:
+    raise NetworkError("teapot", 418)
+
+
+def test_mixed_error_types() raises:
+    # Two raising types with no common type: the handler receives `Error`.
+    var is_error = False
+    var msg = String("")
+    try:
+        _risky()
+        _ = _fetch()
+    except e:
+        is_error = same_type[type_of(e), Error]()
+        msg = String(e)
+    assert_true(is_error)
+    assert_true("oops" in msg)
+
+    # Two calls that raise the same type: the handler keeps that type.
+    var code = 0
+    try:
+        _ = _fetch()
+        _ = _other_fetch()
+    except e:
+        code = e.code
+    assert_equal(code, 418)
+
+
+# --- Typed handlers ---
+
+
+def _save(page: String) raises:
+    raise Error("disk full")
+
+
+def _fetch_and_save(fail_fetch: Bool) -> String:
+    try:
+        var page = String("page")
+        if fail_fetch:
+            page = _fetch()
+        _save(page)
+    except NetworkError as error:
+        return String(t"network error {error.code}")
+    except as error:
+        return String(t"other error: {error}")
+    return "saved"
+
+
+def _fetch_and_save_bare(fail_fetch: Bool) -> String:
+    try:
+        var page = String("page")
+        if fail_fetch:
+            page = _fetch()
+        _save(page)
+    except NetworkError as error:
+        return String(t"network error {error.code}")
+    except:
+        return "other error"
+    return "saved"
+
+
+def test_typed_handlers() raises:
+    # The first handler whose type accepts the error runs.
+    assert_equal(_fetch_and_save(True), "network error 418")
+    # The final untyped handler catches the remaining Error.
+    assert_equal(_fetch_and_save(False), "other error: disk full")
+    assert_equal(_fetch_and_save_bare(True), "network error 418")
+    assert_equal(_fetch_and_save_bare(False), "other error")
+
+
+# --- Cases and pattern tests ---
+
+
+__union SampleUnion:
+    case first()  # No data
+    case second(String)  # One value
+    case third(Int, String)  # Two values
+
+
+def _union_payload(value: SampleUnion) -> String:
+    if case .third(i, s) = value:
+        return String(t"third case with {i} {s}")
+    return "not third"
+
+
+def test_union_if_case() raises:
+    assert_equal(
+        _union_payload(SampleUnion.third(42, "world")),
+        "third case with 42 world",
+    )
+    assert_equal(_union_payload(SampleUnion.second("x")), "not third")
+    assert_equal(_union_payload(SampleUnion.first()), "not third")
+
+
+def test_pattern_test_without_bindings() raises:
+    var missing: Optional[Int] = None
+    var took_none_branch = False
+    if case .none = missing:
+        took_none_branch = True
+    assert_true(took_none_branch)
+
+    var code = 200
+    var took_literal_branch = False
+    if case 200 = code:
+        took_literal_branch = True
+    assert_true(took_literal_branch)
+
+
+# --- Pattern types ---
 
 
 @fieldwise_init
@@ -308,6 +674,82 @@ def test_as_binding() raises:
     assert_equal(_as_binding(200), 0)
 
 
+# --- Pattern matching ---
+
+
+# --- match ---
+
+
+def _status_text(status_code: Int) -> String:
+    match status_code:
+        case 200:
+            return "ok"
+        case 301 | 302:
+            return "redirect"
+        case code if code >= 500:
+            return String("server error ", code)
+        case _:
+            return "other"
+
+
+def test_match_basic() raises:
+    assert_equal(_status_text(200), "ok")
+    assert_equal(_status_text(302), "redirect")
+    assert_equal(_status_text(503), "server error 503")
+    # A false guard continues to the next case.
+    assert_equal(_status_text(418), "other")
+
+
+def _next_code(mut calls: Int) -> Int:
+    calls += 1
+    return 7
+
+
+def test_match_subject_evaluated_once() raises:
+    var calls = 0
+    var result: String
+    match _next_code(calls):
+        case 1:
+            result = "one"
+        case 2:
+            result = "two"
+        case _:
+            result = "other"
+    assert_equal(result, "other")
+    assert_equal(calls, 1)
+
+
+def _first_wins_hits(code: Int) -> Int:
+    var hits = 0
+    match code:
+        case 2:
+            hits += 1
+        case value if value > 0:
+            hits += 10
+        case _:
+            pass
+    return hits
+
+
+def test_match_first_case_wins() raises:
+    # 2 also satisfies the guard; only the first matching body runs.
+    assert_equal(_first_wins_hits(2), 1)
+
+
+# fmt: off
+def _aligned_cases(code: Int) -> String:
+    match code:
+    case 2:
+        return "two"
+    case _:
+        return "other"
+# fmt: on
+
+
+def test_match_case_alignment() raises:
+    assert_equal(_aligned_cases(2), "two")
+
+
 # --- Case conditions ---
 
 
@@ -349,7 +791,7 @@ def test_case_conditions() raises:
     assert_equal(_checks_run(None), 0)
 
 
-# --- Conditional patterns ---
+# --- if case ---
 
 
 def _pick(primary: Optional[Int], backup: Optional[Int]) -> String:
@@ -367,13 +809,28 @@ def test_if_case() raises:
     assert_equal(_pick(None, None), "no reading")
 
 
+def test_if_case_evaluates_once() raises:
+    var calls = 0
+    var hit = False
+    if case 7 = _next_code(calls):
+        hit = True
+    assert_true(hit)
+    assert_equal(calls, 1)
+
+
+# --- while case ---
+
+
 struct JobQueue:
     var jobs: List[Int]
+    var calls: Int
 
     def __init__(out self, var jobs: List[Int]):
         self.jobs = jobs^
+        self.calls = 0
 
     def next_job(mut self) -> Optional[Int]:
+        self.calls += 1
         if self.jobs:
             return self.jobs.pop()
         return None
@@ -389,214 +846,58 @@ def test_while_case() raises:
         else_runs += 1
     assert_equal(total, 6)
     assert_equal(else_runs, 1)
+    # Three matching calls, then one that returns None and ends the loop.
+    assert_equal(queue.calls, 4)
 
 
-# --- While loops ---
+# --- guard case ---
 
 
-def test_while_basic() raises:
-    var count = 0
+def _show(maybe_reading: Optional[Int]) -> String:
+    guard case .some(reading) = maybe_reading else:
+        return "no reading"
+    return String(t"reading: {reading}")  # `reading` is in scope here
+
+
+def _sum_present(items: List[Optional[Int]]) -> Int:
     var total = 0
-    while count < 10:
-        total += count
-        count += 1
-    assert_equal(count, 10)
-    assert_equal(total, 45)  # 0+1+...+9
-
-
-def test_while_break_continue() raises:
-    # break exits the loop, continue skips to the next iteration.
-    var processed = 0
-    var i = 0
-    while True:
-        if i >= 10:
-            break
-        if i % 2 == 1:
-            i += 1
+    for item in items:
+        guard case .some(value) = item else:
             continue
-        processed += 1
-        i += 1
-    assert_equal(processed, 5)  # 0, 2, 4, 6, 8
-
-
-# --- For loops ---
-
-
-def test_for_conventions() raises:
-    var list: List[String] = ["a", "b", "c", "d"]
-
-    for var item in list:
-        item = item + "x"  # works. item is mutable copy of list element
-        # print(item) # prints "ax", then "bx", "cx", and "dx"
-        assert_true(item.endswith("x"))
-    assert_true(list == ["a", "b", "c", "d"])  # list is unchanged
-    # print(list) # unchanged
-
-    for ref item in list:
-        item = item + "x"
-        # mutability picked up in reference to list element
-        # print(item) # prints "ax", then "bx", "cx", and "dx"
-        assert_true(item.endswith("x"))
-    assert_true(list == ["ax", "bx", "cx", "dx"])  # list is changed
-    # print(list) # changed to ["ax", "bx", "cx", "dx"]
-
-
-def test_for_range() raises:
-    var total = 0
-    for i in range(10):
-        total += i
-    assert_equal(total, 45)
-
-
-def test_for_destructuring() raises:
-    # Tuple unpacking in the loop target.
-    var pairs = [("a", 1), ("b", 2), ("c", 3)]
-    var total = 0
-    for _key, value in pairs:
         total += value
-    assert_equal(total, 6)
+    return total
 
 
-# --- For/while else clauses ---
+def test_guard_case() raises:
+    assert_equal(_show(5), "reading: 5")
+    assert_equal(_show(None), "no reading")
+    var items: List[Optional[Int]] = [1, None, 3]
+    assert_equal(_sum_present(items), 4)
 
 
-def test_for_else_no_break() raises:
-    # else runs when the loop completes without break.
-    var items = [1, 2, 3]
-    var target = 99
-    var found = False
-    var ran_else = False
-    for item in items:
-        if item == target:
-            found = True
-            break
-    else:
-        ran_else = True
-    assert_false(found)
-    assert_true(ran_else)
+# --- Coverage ---
 
 
-def test_for_else_with_break() raises:
-    # else does NOT run when break exits the loop.
-    var items = [1, 2, 3]
-    var target = 2
-    var found = False
-    var ran_else = False
-    for item in items:
-        if item == target:
-            found = True
-            break
-    else:
-        ran_else = True
-    assert_true(found)
-    assert_false(ran_else)
+def _single_case_hits(code: Int) -> Int:
+    var hits = 0
+    match code:
+        case 1:
+            hits += 1
+        case _:
+            pass
+    return hits
 
 
-def test_while_else_no_break() raises:
-    var i = 0
-    var ran_else = False
-    assert_false(ran_else)  # sentinel: must transition to True via else
-    while i < 5:
-        i += 1
-    else:
-        ran_else = True
-    assert_equal(i, 5)
-    assert_true(ran_else)
-
-
-# --- Error handling ---
-
-
-def _risky() raises:
-    raise Error("oops")
-
-
-def test_try_except_basic() raises:
-    var caught = False
-    try:
-        _risky()
-    except:
-        caught = True
-    assert_true(caught)
-
-
-def test_try_full_structure_no_error() raises:
-    # try -> else -> finally when no error fires.
-    var sequence = String("")
-    try:
-        sequence += "T"
-    except _:
-        sequence += "E"
-    else:
-        sequence += "L"
-    finally:
-        sequence += "F"
-    assert_equal(sequence, "TLF")
-
-
-def test_try_full_structure_with_error() raises:
-    # try -> except -> finally when an error fires.
-    var sequence = String("")
-    try:
-        sequence += "T"
-        _risky()
-    except e:
-        sequence += "E"
-    else:
-        sequence += "L"
-    finally:
-        sequence += "F"
-    assert_equal(sequence, "TEF")
-
-
-def test_except_with_binding() raises:
-    var msg = String("")
-    try:
-        _risky()
-    except e:
-        msg = String(e)
-    assert_true("oops" in msg)
-
-
-def test_except_without_binding() raises:
-    var caught = False
-    try:
-        _risky()
-    except:
-        caught = True
-    assert_true(caught)
-
-
-# --- Typed errors ---
-
-
-@fieldwise_init
-struct NetworkError(ImplicitlyCopyable, Movable, Writable):
-    var message: String
-    var code: Int
-
-    def write_to[W: Writer](self, mut writer: W):
-        writer.write("NetworkError(code=", self.code, "): ", self.message)
-
-
-def _fetch() raises NetworkError -> String:
-    raise NetworkError("HTCPCP", 418)
-
-
-def test_typed_raises() raises:
-    # raises Type infers the bound error's type and allows field access.
-    var code = 0
-    var msg = String("placeholder")
-    try:
-        _ = _fetch()
-    except e:
-        code = e.code
-        msg = e.message
-    assert_equal(code, 418)
-    assert_equal(msg, "HTCPCP")
+def test_match_catch_all_pass_runs_nothing() raises:
+    # `case _: pass` catches 9 and does nothing, as Exhaustiveness advises.
+    assert_equal(_single_case_hits(9), 0)
+    assert_equal(_single_case_hits(1), 1)
 
 
 # --- Context managers ---
+
+
+# --- How context managers work ---
 
 
 struct Scope(ImplicitlyCopyable):
@@ -607,18 +908,76 @@ struct Scope(ImplicitlyCopyable):
 
     def __enter__(self) -> Self:
         # perform setup tasks
-        # print("entering", self.label) Not needed for testing
+        # print(t"entering {self.label}") Not needed for testing
         return self
 
     def __exit__(self):
         # perform cleanup tasks
-        # print("exiting", self.label) Not needed for testing
+        # print(t"exiting {self.label}") Not needed for testing
         pass
 
 
 def test_custom_context_manager() raises:
     with Scope("setup") as s:
         assert_equal(s.label, "setup")
+
+
+struct Logged[origin: MutOrigin](ImplicitlyCopyable):
+    var label: String
+    var log: Pointer[List[String], Self.origin]
+
+    def __init__(
+        out self, label: String, log: Pointer[List[String], Self.origin]
+    ):
+        self.label = label
+        self.log = log
+
+    def __enter__(self) -> Self:
+        self.log[].append(String(t"enter {self.label}"))
+        return self
+
+    def __exit__(self):
+        self.log[].append(String(t"exit {self.label}"))
+
+
+struct EnterOnly:
+    def __init__(out self):
+        pass
+
+    def __enter__(self) -> Int:
+        return 7
+
+
+def _boom() raises:
+    raise Error("boom")
+
+
+def test_context_manager_enter_only() raises:
+    # A manager without __exit__ is valid.
+    with EnterOnly() as n:
+        assert_equal(n, 7)
+
+
+def test_multiple_context_managers_nest() raises:
+    var log = List[String]()
+    var ptr = Pointer(to=log)
+    with Logged("a", ptr) as a, Logged("b", ptr) as b:
+        ptr[].append(String(t"inside {a.label} {b.label}"))
+    assert_true(log == ["enter a", "enter b", "inside a b", "exit b", "exit a"])
+
+
+def test_context_manager_exit_runs_on_error() raises:
+    var log = List[String]()
+    var ptr = Pointer(to=log)
+    try:
+        with Logged("err", ptr):
+            _boom()
+    except _:
+        ptr[].append("caught")
+    assert_true(log == ["enter err", "exit err", "caught"])
+
+
+# --- Compile-time control flow ---
 
 
 # --- comptime if ---
@@ -664,7 +1023,7 @@ def test_comptime_match() raises:
     assert_equal(_element_kind[Float64](), "other")
 
 
-# --- Closures with capture lists ---
+# --- Scopes ---
 
 
 def test_closure_with_capture_list() raises:
@@ -683,11 +1042,27 @@ def test_closure_with_capture_list() raises:
 def main() raises:
     test_if_elif_else_chain()
     test_single_line_if()
-    test_match_basic()
-    test_match_subject_evaluated_once()
-    test_match_first_case_wins()
-    test_match_catch_all_pass_runs_nothing()
-    test_match_case_alignment()
+    test_while_basic()
+    test_while_break_continue()
+    test_for_range()
+    test_for_destructuring()
+    test_for_custom_iterator()
+    test_for_conventions()
+    test_for_else_no_break()
+    test_for_else_with_break()
+    test_while_else_no_break()
+    test_guard_bool_exits_on_false()
+    test_guard_in_loop()
+    test_try_except_basic()
+    test_try_full_structure_no_error()
+    test_try_full_structure_with_error()
+    test_except_with_binding()
+    test_except_without_binding()
+    test_typed_raises()
+    test_mixed_error_types()
+    test_typed_handlers()
+    test_union_if_case()
+    test_pattern_test_without_bindings()
     test_value_pattern()
     test_tuple_patterns()
     test_struct_and_initializer_list_patterns()
@@ -696,24 +1071,20 @@ def main() raises:
     test_bare_name_binds_new_name()
     test_ref_and_var_bindings()
     test_as_binding()
+    test_match_basic()
+    test_match_subject_evaluated_once()
+    test_match_first_case_wins()
+    test_match_case_alignment()
     test_case_conditions()
     test_if_case()
+    test_if_case_evaluates_once()
     test_while_case()
-    test_while_basic()
-    test_while_break_continue()
-    test_for_conventions()
-    test_for_range()
-    test_for_destructuring()
-    test_for_else_no_break()
-    test_for_else_with_break()
-    test_while_else_no_break()
-    test_try_except_basic()
-    test_try_full_structure_no_error()
-    test_try_full_structure_with_error()
-    test_except_with_binding()
-    test_except_without_binding()
-    test_typed_raises()
+    test_guard_case()
+    test_match_catch_all_pass_runs_nothing()
     test_custom_context_manager()
+    test_context_manager_enter_only()
+    test_multiple_context_managers_nest()
+    test_context_manager_exit_runs_on_error()
     test_comptime_if()
     test_comptime_for()
     test_comptime_match()

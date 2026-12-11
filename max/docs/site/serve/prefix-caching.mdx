@@ -55,7 +55,14 @@ The following flags control prefix caching behavior:
   you only need it to re-enable caching after disabling it. Use
   `--no-enable-prefix-caching` to disable it.
 - `--kv-cache-page-size`: sets the number of tokens per page in the paged KV
-  cache. The page size must be a multiple of 128.
+  cache. The default is `128`. The page size must be `128` or a larger
+  multiple of 128.
+- `--kv-cache-hash-algo`: sets the hash function that identifies cached
+  blocks. The default, `ahash64`, is fast and non-cryptographic. `sha256` is a
+  cryptographic hash.
+- `--kv-cache-hash-seed`: sets a seed for the block hashes, as a 64-character
+  hexadecimal string. If you omit it, `sha256` uses a random seed each time the
+  server starts, and `ahash64` uses no seed.
 - `--enable-dp-cross-replica-prefix-copy`: when serving with data parallelism
   (`--data-parallel-degree` greater than 1), lets MAX serve a prefix-cache hit
   that lives on another replica's GPU by copying it device-to-device onto the
@@ -67,27 +74,36 @@ with prefix caching using the `max` CLI, you can use the flag `--devices cpu`
 for CPU or `--devices gpu` for GPU workloads. If you omit `--devices`, MAX uses
 the model or config default.
 
-MAX doesn't support prefix caching for multimodal models or [LoRA
-adapters](/serve/lora-adapters). Because of this, MAX automatically disables
-prefix caching for multimodal models. When serving with LoRA adapters, disable
-prefix caching explicitly with the `--no-enable-prefix-caching` flag.
+Some model architectures don't support prefix caching. MAX turns off prefix
+caching for those models automatically. When MAX turns prefix caching off, the
+server log shows a warning like the following:
+
+```output
+Architecture 'InternVLChatModel' requires KVCacheConfig.enable_prefix_caching=False, overriding current value True
+```
+
+MAX also doesn't support prefix caching with
+[LoRA adapters](/serve/lora-adapters). When you serve with LoRA adapters,
+disable prefix caching with the `--no-enable-prefix-caching` flag. Otherwise,
+the server doesn't start.
 
 ## Quickstart
 
 Prefix caching is enabled by default when serving a model with MAX. To install
 the `max` CLI, see the [installation guide](/install/).
 
-The following command serves Gemma 3 with prefix caching enabled by default:
+The following command serves Qwen3.8 27B with prefix caching enabled by
+default:
 
 ```bash
-max serve --model google/gemma-3-27b-it
+max serve --model Qwen/Qwen3.8-27B
 ```
 
 Explicitly enable prefix caching when serving your model with the
 `--enable-prefix-caching` flag:
 
 ```bash
-max serve --model google/gemma-3-27b-it --enable-prefix-caching
+max serve --model Qwen/Qwen3.8-27B --enable-prefix-caching
 ```
 
 ### Disable prefix caching
@@ -95,8 +111,57 @@ max serve --model google/gemma-3-27b-it --enable-prefix-caching
 To disable prefix caching when serving a model, use the following command:
 
 ```bash
-max serve --model google/gemma-3-27b-it --no-enable-prefix-caching
+max serve --model Qwen/Qwen3.8-27B --no-enable-prefix-caching
 ```
+
+## Reset the prefix cache
+
+To clear the cached prefixes on a running server, send a POST request to the
+`/reset_prefix_cache` endpoint:
+
+```bash
+curl -X POST http://localhost:8000/reset_prefix_cache
+```
+
+The endpoint returns `Success`. If prefix caching is off, it returns a 400
+error.
+
+## Isolate cached prefixes
+
+By default, MAX allows requests to reuse cached prefixes from other requests.
+To isolate cached prefixes between users or tenants, configure a cache salt for
+each request. Requests can reuse a cached prefix only if they use the same
+cache salt.
+
+To enable cache salts, set the `MAX_SERVE_USE_CLIENT_CACHE_SALT` environment
+variable to true when you start the server:
+
+```bash
+MAX_SERVE_USE_CLIENT_CACHE_SALT=true max serve --model Qwen/Qwen3.8-27B
+```
+
+Set the cache salt in either the `X-Cache-Salt` HTTP header or the `cache_salt`
+field in a chat or text completion request. The following example sets the
+cache salt in the HTTP header:
+
+```bash
+curl http://localhost:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "X-Cache-Salt: tenant-a" \
+  -d '{
+    "model": "Qwen/Qwen3.8-27B",
+    "messages": [{"role": "user", "content": "Hello!"}]
+  }'
+```
+
+If `MAX_SERVE_USE_CLIENT_CACHE_SALT` isn't set to true, MAX ignores cache salts.
+
+:::note
+
+MAX doesn't authenticate cache salts. Configure a trusted gateway to set the
+salt based on each user's session identity.
+
+:::
 
 ## Next steps
 
@@ -107,7 +172,5 @@ models on MAX:
   decoding to accelerate LLM inference.
 - [Benchmark MAX on NVIDIA or AMD GPUs](/serve/benchmark): Learn how to
   use our benchmarking script to measure the performance of MAX.
-- [Deploy MAX on GPU with self-hosted endpoints](/serve/local-to-cloud):
-  Learn how to deploy MAX pipelines to cloud.
 - [Read the LLM Inference Handbook](https://handbook.modular.com/inference-optimization/prefix-caching/):
   Learn more about prefix caching.

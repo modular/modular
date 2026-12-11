@@ -660,16 +660,12 @@ struct Matmul2dFp4[
         )
 
         # A frag: base map. B frag: transpose_right map (n, k) w/ k contiguous.
-        var a_rc = Array[_, 8](
-            fill_with_unrolled=lambda [i: Int]() -> Tuple[
-                Int, Int
-            ]: a_frag_coord(lane, i)
+        var a_rc = Array[Tuple[Int, Int], 8](
+            fill_with_unrolled=lambda [i](): a_frag_coord(lane, i)
         )
         # C store: UNCHANGED base bc map (transpose_right permutes only B).
-        var c_rc = Array[_, 16](
-            fill_with_unrolled=lambda [i: Int]() -> Tuple[
-                Int, Int
-            ]: bc_frag_coord(lane, i)
+        var c_rc = Array[Tuple[Int, Int], 16](
+            fill_with_unrolled=lambda [i](): bc_frag_coord(lane, i)
         )
 
         # This lane's fragment (n, k) base for the transpose_right B map. The 16
@@ -699,19 +695,15 @@ struct Matmul2dFp4[
             # zero-fill them (the ragged-M A over-read fix) rather than reading
             # OOB. (The reg `run` is the test-only path; the deep-K production
             # path is `run_smem_decode` below.)
-            var a_frag = Array[_, Self.tm](
-                fill_with_unrolled=lambda [im: Int]() -> SIMD[
-                    .bfloat16, 8
-                ]: loader.load_a_frag[bounded=True](
-                    sg_row0 + im * Self.MMA_M, k0, a_rc
-                )
+            var a_frag = Array[SIMD[.bfloat16, 8], Self.tm](
+                fill_with_unrolled=lambda [im](): loader.load_a_frag[
+                    bounded=True
+                ](sg_row0 + im * Self.MMA_M, k0, a_rc)
             )
 
             # B fragments: decode packed FP4 -> bf16, K-contiguous (coalesced).
-            var b_frag = Array[_, Self.tn](
-                fill_with_unrolled=lambda [jn: Int]() -> SIMD[
-                    .bfloat16, 16
-                ]: loader.decode_b_frag_regc(
+            var b_frag = Array[SIMD[.bfloat16, 16], Self.tn](
+                fill_with_unrolled=lambda [jn](): loader.decode_b_frag_regc(
                     sg_col0 + jn * Self.MMA_N, k0, rb, cb
                 )
             )
@@ -839,21 +831,15 @@ struct Matmul2dFp4[
         var b_sm = b_sm_storage.unsafe_ptr()
         var b_view = TileTensor(b_sm, Layout(Coord(BN, BK), Coord(BK, Idx[1])))
 
-        var a_rc = Array[_, 8](
-            fill_with_unrolled=lambda [i: Int]() -> Tuple[
-                Int, Int
-            ]: a_frag_coord(lane, i)
+        var a_rc = Array[Tuple[Int, Int], 8](
+            fill_with_unrolled=lambda [i](): a_frag_coord(lane, i)
         )
         # B fragment (n, k) local coords under transpose_right; k contiguous.
-        var b_nk = Array[_, 16](
-            fill_with_unrolled=lambda [i: Int]() -> Tuple[
-                Int, Int
-            ]: bt_frag_coord(lane, i)
+        var b_nk = Array[Tuple[Int, Int], 16](
+            fill_with_unrolled=lambda [i](): bt_frag_coord(lane, i)
         )
-        var c_rc = Array[_, 16](
-            fill_with_unrolled=lambda [i: Int]() -> Tuple[
-                Int, Int
-            ]: bc_frag_coord(lane, i)
+        var c_rc = Array[Tuple[Int, Int], 16](
+            fill_with_unrolled=lambda [i](): bc_frag_coord(lane, i)
         )
 
         # The FP4 decode / A-gather owner: all packed/scale/A/SMEM addressing
@@ -897,12 +883,10 @@ struct Matmul2dFp4[
                 # ---- per-SG: read tn register B frags from SMEM, matmul2d ----
                 var ks = 0
                 while ks < BK:
-                    var a_frag = Array[_, Self.tm](
-                        fill_with_unrolled=lambda [im: Int]() -> SIMD[
-                            Self.in_type, 8
-                        ]: loader.load_a_frag[bounded=bounded](
-                            sg_row0 + im * Self.MMA_M, k0 + ks, a_rc
-                        )
+                    var a_frag = Array[SIMD[Self.in_type, 8], Self.tm](
+                        fill_with_unrolled=lambda [im](): loader.load_a_frag[
+                            bounded=bounded
+                        ](sg_row0 + im * Self.MMA_M, k0 + ks, a_rc)
                     )
 
                     def b_frag_at[jn: Int]() {imm} -> SIMD[Self.in_type, 16]:

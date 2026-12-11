@@ -46,7 +46,7 @@ def _row_start[N: Int, K: Int](m: Int) -> Int:
     or -1: `_sm100_outlier_configs` takes the first match."""
     comptime rows = Table(
         _get_tuning_list_sm100_bf16(), "bf16_heuristic_outliers"
-    ).find(rule=lambda (x: TuningConfigSM100) -> Bool: x.K == K and x.N == N)
+    ).find(rule=lambda x: x.K == K and x.N == N)
     comptime for config in rows:
         if m >= config.M and m < config.M_end:
             return config.M

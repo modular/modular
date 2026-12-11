@@ -347,14 +347,14 @@ def test_ratio() -> None:
     ctx = make_ctx(num_tokens=3)
 
     bm.claim(ctx)
-    # 1 of the 10 huge blocks is reserved for the null block.
+    # 1 of the 10 huge blocks is pinned by the leaf's null block.
     assert bm.huge_block_count().free == 9
     bm.alloc(ctx)
-    # 1 huge block is used for the new request.
+    # The rest of the pinned huge block goes first, then 1 more huge block.
     assert bm.huge_block_count().free == 8
 
-    # With ratio 3, the first non-null block is the 3rd one.
-    assert bm.get_req_blocks_per_leaf(ctx)[FULL] == [3, 4, 5]
+    # With ratio 3, the null block is 0 and its huge block holds 1 and 2.
+    assert bm.get_req_blocks_per_leaf(ctx)[FULL] == [1, 2, 3]
 
 
 def test_block_size() -> None:
@@ -379,20 +379,20 @@ def test_block_size() -> None:
 
 def test_huge_block_shared_by_different_req() -> None:
     bm = make_manager({FULL: full(ratio=3)}, block_size=1, num_huge_blocks=4)
-    ctxA = make_ctx(num_tokens=5)
-    ctxB = make_ctx(num_tokens=4)
+    ctxA = make_ctx(num_tokens=4)
+    ctxB = make_ctx(num_tokens=5)
 
     bm.claim(ctxA)
     bm.claim(ctxB)
 
-    # Notice that huge_page=2 corresponds to little_pages=6,7,8 and they are
+    # Notice that huge_page=1 corresponds to little_pages=3,4,5 and they are
     # split between the two requests.
     assert bm.huge_block_count().free == 3
     bm.alloc(ctxA)
-    assert bm.get_req_blocks_per_leaf(ctxA)[FULL] == [3, 4, 5, 6, 7]
-    assert bm.huge_block_count().free == 1
+    assert bm.get_req_blocks_per_leaf(ctxA)[FULL] == [1, 2, 3, 4]
+    assert bm.huge_block_count().free == 2
     bm.alloc(ctxB)
-    assert bm.get_req_blocks_per_leaf(ctxB)[FULL] == [8, 9, 10, 11]
+    assert bm.get_req_blocks_per_leaf(ctxB)[FULL] == [5, 6, 7, 8, 9]
     assert bm.huge_block_count().free == 0
 
 
@@ -430,17 +430,17 @@ def test_little_block_cannot_be_shared_by_different_req() -> None:
 
 
 def test_oom() -> None:
-    # We can fit 2*5*(4-1) = 30 tokens
+    # We can fit 5*(2*4-1) = 35 tokens: the null block takes one page.
     bm = make_manager({FULL: full(ratio=2)}, block_size=5, num_huge_blocks=4)
 
-    # 30 tokens is ok
-    ctx = make_ctx(num_tokens=30)
+    # 35 tokens is ok
+    ctx = make_ctx(num_tokens=35)
     bm.claim(ctx)
     bm.alloc(ctx)
     bm.release(ctx)
 
-    # 31 tokens is unsatisfiable
-    ctx = make_ctx(num_tokens=31)
+    # 36 tokens is unsatisfiable
+    ctx = make_ctx(num_tokens=36)
     bm.claim(ctx)
     with pytest.raises(InsufficientBlocksError):
         bm.alloc(ctx)
@@ -507,37 +507,38 @@ def test_values_and_scales() -> None:
     )
 
     # We can fit two requests with 1 token
-    # huge_page=1 is values, huge_page=2 is scales, huge_page=3 is values
-    assert bm.huge_block_count().free == 3
-    # little_block_count's total is fixed by the 3 allocable huge blocks'
-    # ratio-converted capacity; free shrinks as requests claim blocks.
+    # huge_page=0 pins values' null block, huge_page=1 scales' (null 10), and
+    # huge_pages 2 and 3 go to values.
+    assert bm.huge_block_count().free == 2
+    # little_block_count's total is fixed by the 4 huge blocks' ratio-converted
+    # capacity; free shrinks as requests claim blocks.
     assert bm.little_block_count() == {
-        VALUES: BlockCount(free=3, total=3),
-        SCALES: BlockCount(free=30, total=30),
+        VALUES: BlockCount(free=2, total=4),
+        SCALES: BlockCount(free=29, total=40),
     }
 
     ctx = make_ctx(num_tokens=1)
     bm.claim(ctx)
     bm.alloc(ctx)
-    assert bm.get_req_blocks_per_leaf(ctx)[VALUES] == [1]
-    assert bm.get_req_blocks_per_leaf(ctx)[SCALES] == [20]
+    assert bm.get_req_blocks_per_leaf(ctx)[VALUES] == [2]
+    assert bm.get_req_blocks_per_leaf(ctx)[SCALES] == [11]
     assert bm.huge_block_count().free == 1
     assert bm.little_block_count() == {
-        VALUES: BlockCount(free=1, total=3),
-        SCALES: BlockCount(free=19, total=30),
+        VALUES: BlockCount(free=1, total=4),
+        SCALES: BlockCount(free=18, total=40),
     }
 
     # The second request takes the last huge block for its values, which leaves
-    # scales with the 8 little blocks it already holds and nothing to grow into.
+    # scales with the 7 little blocks it already holds and nothing to grow into.
     ctx = make_ctx(num_tokens=1)
     bm.claim(ctx)
     bm.alloc(ctx)
     assert bm.get_req_blocks_per_leaf(ctx)[VALUES] == [3]
-    assert bm.get_req_blocks_per_leaf(ctx)[SCALES] == [21]
+    assert bm.get_req_blocks_per_leaf(ctx)[SCALES] == [12]
     assert bm.huge_block_count().free == 0
     assert bm.little_block_count() == {
-        VALUES: BlockCount(free=0, total=3),
-        SCALES: BlockCount(free=8, total=30),
+        VALUES: BlockCount(free=0, total=4),
+        SCALES: BlockCount(free=7, total=40),
     }
 
     # OOM. There is no more room for values, but there is still room for scales.
@@ -562,15 +563,15 @@ def test_fp8_spec_dec() -> None:
     bm.claim(ctx)
     bm.alloc(ctx)
 
-    # A huge block serves one cache at a time, so four caches take four of
-    # them even though each wants a single page. Each cache numbers its pages
-    # in its own space, at its own ratio: huge block h holds ids
-    # [h * ratio, (h + 1) * ratio).
+    # A huge block serves one cache at a time, and each cache pins one for its
+    # null block, its first page. Each cache numbers its pages in its own
+    # space, at its own ratio: huge block h holds ids [h * ratio, (h + 1) *
+    # ratio). Only target/values has no other page in its pinned huge block.
     assert bm.get_req_blocks_per_leaf(ctx) == {
-        "target/values": [1],  # huge block 1, 1 page each
-        "target/scales": [20],  # huge block 2, 10 pages each
-        "draft/values": [6],  # huge block 3, 2 pages each
-        "draft/scales": [80],  # huge block 4, 20 pages each
+        "target/values": [4],  # huge block 4, 1 page each
+        "target/scales": [11],  # pinned huge block 1, 10 pages each
+        "draft/values": [5],  # pinned huge block 2, 2 pages each
+        "draft/scales": [61],  # pinned huge block 3, 20 pages each
     }
     assert bm.huge_block_count().free == 0
 
@@ -914,7 +915,8 @@ def test_lru_keeps_a_turn_beside_a_live_request() -> None:
         num_huge_blocks=3,
         enable_prefix_caching=True,
     )
-    old = make_ctx_with_tokens([10, 11, 12, 13])
+    # Fills the rest of the pinned huge block 0, and all of huge block 1.
+    old = make_ctx_with_tokens([10, 11, 12, 13, 14, 15, 16])
     bm.claim(old)
     decode(bm, old)
     bm.release(old)
@@ -1008,8 +1010,8 @@ def test_full_and_swa_share_one_block_index() -> None:
     bm.claim(ctx)
     bm.alloc(ctx)
     assert bm.get_req_blocks_per_leaf(ctx) == {
-        FULL: [1, 2, 3, 4, 5, 6],
-        SLIDING: [7, 8, 9, 10, 11, 12],
+        FULL: [2, 3, 4, 5, 6, 7],
+        SLIDING: [8, 9, 10, 11, 12, 13],
     }
 
     ctx.update(42)
@@ -1017,8 +1019,8 @@ def test_full_and_swa_share_one_block_index() -> None:
     # Both rows still span every block index, so index i means the same tokens
     # in both. The sliding cache just stops backing the ones it cannot read.
     assert bm.get_req_blocks_per_leaf(ctx) == {
-        FULL: [1, 2, 3, 4, 5, 6],
-        SLIDING: [0, 0, 0, 10, 11, 12],
+        FULL: [2, 3, 4, 5, 6, 7],
+        SLIDING: [1, 1, 1, 11, 12, 13],
     }
 
 
@@ -1044,8 +1046,8 @@ def test_full_and_swa_resume_from_the_same_block() -> None:
     # the sliding one only the part its attention reads.
     assert ctxB.tokens.processed_length == 5
     assert bm.get_req_blocks_per_leaf(ctxB) == {
-        FULL: [1, 2, 3, 4, 5, 13],
-        SLIDING: [0, 0, 9, 10, 11, 14],
+        FULL: [2, 3, 4, 5, 6, 14],
+        SLIDING: [1, 1, 10, 11, 12, 15],
     }
 
 
@@ -1085,8 +1087,8 @@ def test_a_dropped_sliding_window_blocks_all_reuse() -> None:
     # evicting them. Sliding's released blocks were uncommitted above, so it
     # reuses them directly instead of claiming anything new.
     assert bm.get_req_blocks_per_leaf(ctxB) == {
-        FULL: [13, 14, 15, 16, 17, 18],
-        SLIDING: [9, 8, 7, 12, 11, 10],
+        FULL: [14, 15, 16, 17, 18, 19],
+        SLIDING: [10, 9, 8, 13, 12, 11],
     }
 
 
@@ -1210,13 +1212,13 @@ def test_alphabet() -> None:
     bm.alloc(ctx)
     full_blocks = bm.get_req_blocks_per_leaf(ctx)[FULL]
     sliding_blocks = bm.get_req_blocks_per_leaf(ctx)[SLIDING]
-    assert full_blocks == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-    assert sliding_blocks == [11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+    assert full_blocks == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    assert sliding_blocks == [12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
 
     ctx.update(42)
     bm.step(ctx)
     sliding_blocks_after = bm.get_req_blocks_per_leaf(ctx)[SLIDING]
-    assert sliding_blocks_after == [0, 0, 0, 0, 0, 0, 0, 0, 19, 20]
+    assert sliding_blocks_after == [1, 1, 1, 1, 1, 1, 1, 1, 20, 21]
     bm.release(ctx)
 
     to_uncommit = {full_blocks[alphabet.index("J")]}
@@ -1234,8 +1236,8 @@ def test_alphabet() -> None:
     # J's blocks are uncommitted but were never evicted from circulation, so
     # both caches reuse them directly instead of a fresh claim.
     assert bm.get_req_blocks_per_leaf(ctx) == {
-        FULL: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-        SLIDING: [0, 0, 0, 0, 0, 0, 0, 18, 19, 17],
+        FULL: [2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+        SLIDING: [1, 1, 1, 1, 1, 1, 1, 19, 20, 18],
     }
     bm.release(ctx)
 
@@ -1261,12 +1263,12 @@ def test_alphabet() -> None:
     bm.claim(ctx)
     bm.alloc(ctx)
     assert ctx.tokens.processed_length == 4
-    # Blocks 10 (full's J) and 17 (sliding's G) are uncommitted but were never
+    # Blocks 11 (full's J) and 18 (sliding's G) are uncommitted but were never
     # evicted from circulation, so they are reused directly ahead of a fresh
     # claim for the rest.
     assert bm.get_req_blocks_per_leaf(ctx) == {
-        FULL: [1, 2, 3, 4, 10, 21, 22, 23, 24, 25],
-        SLIDING: [0, 0, 13, 14, 17, 26, 27, 28, 29, 16],
+        FULL: [2, 3, 4, 5, 11, 22, 23, 24, 25, 26],
+        SLIDING: [1, 1, 14, 15, 18, 27, 28, 29, 17, 16],
     }
 
 
@@ -1314,18 +1316,18 @@ def test_multi_window() -> None:
     bm.claim(ctx)
     bm.alloc(ctx)
     assert bm.get_req_blocks_per_leaf(ctx) == {
-        FULL: [1, 2, 3, 4, 5, 6, 7, 8],
-        NEAR: [9, 10, 11, 12, 13, 14, 15, 16],
-        FAR: [17, 18, 19, 20, 21, 22, 23, 24],
+        FULL: [3, 4, 5, 6, 7, 8, 9, 10],
+        NEAR: [11, 12, 13, 14, 15, 16, 17, 18],
+        FAR: [19, 20, 21, 22, 23, 24, 25, 26],
     }
     ctx.update(42)
     bm.step(ctx)
     assert bm.get_req_blocks_per_leaf(ctx) == {
-        FULL: [1, 2, 3, 4, 5, 6, 7, 8],
+        FULL: [3, 4, 5, 6, 7, 8, 9, 10],
         # NEAR evicted 6 blocks as they fall out of the window
-        NEAR: [0, 0, 0, 0, 0, 0, 15, 16],
+        NEAR: [1, 1, 1, 1, 1, 1, 17, 18],
         # FAR evicted 4 blocks as they fall out of the window
-        FAR: [0, 0, 0, 0, 21, 22, 23, 24],
+        FAR: [2, 2, 2, 2, 23, 24, 25, 26],
     }
 
     ctx = make_ctx(num_tokens=8)
@@ -1335,9 +1337,9 @@ def test_multi_window() -> None:
     # Prefix caching works as intended
     assert ctx.tokens.processed_length == 7
     assert bm.get_req_blocks_per_leaf(ctx) == {
-        FULL: [1, 2, 3, 4, 5, 6, 7, 25],
-        NEAR: [0, 0, 0, 0, 0, 14, 15, 26],
-        FAR: [0, 0, 0, 20, 21, 22, 23, 27],
+        FULL: [3, 4, 5, 6, 7, 8, 9, 27],
+        NEAR: [1, 1, 1, 1, 1, 16, 17, 28],
+        FAR: [2, 2, 2, 22, 23, 24, 25, 29],
     }
 
 
@@ -1382,13 +1384,13 @@ def test_two_windows_converge_on_prefix_cache_hit() -> None:
     bm.claim(ctx)
     bm.alloc(ctx)
     assert ctx.tokens.processed_length == 5
-    # Full's block 12 (L) and near's block 22 (J) are uncommitted but were
+    # Full's block 14 (L) and near's block 24 (J) are uncommitted but were
     # never evicted from circulation, so each cache reuses its own directly
     # ahead of a fresh claim for the rest.
     assert bm.get_req_blocks_per_leaf(ctx) == {
-        FULL: [1, 2, 3, 4, 5, 12, 37, 38, 39, 40, 41, 42],
-        NEAR: [0, 0, 0, 16, 17, 22, 43, 44, 45, 46, 47, 48],
-        FAR: [0, 0, 27, 28, 29, 49, 50, 51, 52, 53, 54, 55],
+        FULL: [3, 4, 5, 6, 7, 14, 39, 40, 41, 42, 43, 44],
+        NEAR: [1, 1, 1, 18, 19, 24, 45, 46, 47, 48, 49, 50],
+        FAR: [2, 2, 29, 30, 31, 51, 52, 53, 54, 55, 56, 57],
     }
 
 
@@ -1682,7 +1684,8 @@ def test_a_dummy_draws_no_pages() -> None:
     dummy = make_ctx(num_tokens=1)
     bm.alloc_dummy(dummy)
 
-    assert bm.get_req_blocks_per_leaf(dummy) == {FULL: [0], SLIDING: [0]}
+    # Each leaf's own null block: full's huge block 0, sliding's huge block 1.
+    assert bm.get_req_blocks_per_leaf(dummy) == {FULL: [0], SLIDING: [2]}
     assert bm.huge_block_count(0).free == free_before
 
 
@@ -1941,10 +1944,11 @@ def test_effective_max_seq_length_full_leaf_is_the_bottleneck_once_swa_caps() ->
     bm = make_manager(
         {FULL: full(ratio=1), SLIDING: sliding(ratio=1, window=2)},
         block_size=1,
-        num_huge_blocks=6,
+        num_huge_blocks=7,
     )
-    # 5 allocable huge blocks: full=1,sliding=0 -> full=1,sliding=1
-    # -> full=2,sliding=1 -> full=2,sliding capped (None) -> full=3.
+    # 5 huge blocks past the two the null blocks pin: full=1,sliding=0 ->
+    # full=1,sliding=1 -> full=2,sliding=1 -> full=2,sliding capped (None) ->
+    # full=3.
     assert bm.effective_max_seq_length == 3
 
 
@@ -2523,7 +2527,7 @@ def test_lookup_copies_nothing_when_the_window_cannot_be_made_local() -> None:
     commit_hashes(bm, [FULL, SLIDING], hashes[:1], replica_idx=0)
     pool = bm.pools[0]
     # Room for the two missing full pages, not for the window's two as well.
-    squeeze = [pool.alloc_block(FULL) for _ in range(3)]
+    squeeze = [pool.alloc_block(FULL) for _ in range(2)]
     assert pool.num_free_blocks(FULL) == 2
 
     _, num_hit_blocks = bm._lookup_device_prefix_cache_hit(hashes, 0)

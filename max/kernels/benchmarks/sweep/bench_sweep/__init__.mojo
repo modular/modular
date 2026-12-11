@@ -33,6 +33,7 @@ See `docs/plans/2026-10-12-benchmark-sweep-library.md`.
 
 from .backend import (
     SweepBackend,
+    TargetSweepBackend,
     auto_device_events,
     auto_evict_bytes,
     device_fill_supported,
@@ -82,6 +83,7 @@ from .harness import (
     MeasurePolicy,
     Rotation,
     SweepHarness,
+    TargetSweepHarness,
 )
 from .timing import (
     PhaseTimer,

@@ -86,8 +86,8 @@ def kernel_case_a[
     # Build src TileTensor matching shape expected by SubTileLoaderLDS.
     # Case A strides: row-major (DEPTH, 1).
     comptime src_layout_a = MixedLayout[
-        Coord[ComptimeInt[BN], ComptimeInt[DEPTH]].element_types,
-        Coord[ComptimeInt[DEPTH], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[BN], ComptimeInt[DEPTH]].Ts,
+        Coord[ComptimeInt[DEPTH], ComptimeInt[1]].Ts,
     ]
     var src = TileTensor[.bfloat16, src_layout_a, src_origin](
         src_ptr, src_layout_a()
@@ -123,8 +123,8 @@ def kernel_case_b[
     # Case B strides: (CACHE_DEPTH_B, 1) — strided row, reading a narrower
     # slice. src_ptr points to cache_base + head_dim_offset (512).
     comptime src_layout_b = MixedLayout[
-        Coord[ComptimeInt[BN], ComptimeInt[DEPTH]].element_types,
-        Coord[ComptimeInt[CACHE_DEPTH_B], ComptimeInt[1]].element_types,
+        Coord[ComptimeInt[BN], ComptimeInt[DEPTH]].Ts,
+        Coord[ComptimeInt[CACHE_DEPTH_B], ComptimeInt[1]].Ts,
     ]
     var src = TileTensor[.bfloat16, src_layout_b, src_origin](
         src_ptr, src_layout_b()

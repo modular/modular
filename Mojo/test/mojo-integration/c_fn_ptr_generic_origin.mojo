@@ -20,7 +20,7 @@
 from std.ffi import c_char
 
 
-comptime MyFnType = def(ImmPointer[c_char, _], Int) thin abi("C") -> Int32
+comptime MyFnType = def(ImmPointer[c_char, _], Int) thin abi(.c) -> Int32
 
 
 # CHECK-LABEL: lit.fn @"call_it

@@ -27,7 +27,7 @@ from dataclasses import fields
 
 import numpy as np
 import pytest
-from _dspark_test_data import DRAFT_CONFIG, REAL_HEADER
+from _dspark_test_data import DRAFT_CONFIG, REAL_HEADER, REAL_HEADER_K31
 from max import functional as F
 from max.driver import CPU, Buffer
 from max.dtype import DType
@@ -37,6 +37,7 @@ from max.nn.kv_cache import MLAKVCacheParams
 from max.pipelines.architectures.kimi_k3_modulev3.dspark.config import (
     parse_k3_dspark_config,
 )
+from max.pipelines.architectures.kimi_k3_modulev3.dspark.dspark import K3DSpark
 from max.pipelines.architectures.kimi_k3_modulev3.dspark.model_config import (
     K3DSparkDraft,
     K3DSparkModuleConfig,
@@ -46,6 +47,7 @@ from max.pipelines.architectures.kimi_k3_modulev3.dspark.weight_adapters import 
 )
 from max.pipelines.lib import WeightTransform
 from max.pipelines.lib.module_registration import construct_module, device_mesh
+from max.tensor import default_device, default_dtype
 
 CONFIG = parse_k3_dspark_config(DRAFT_CONFIG)
 CHECKPOINT = os.path.expanduser(
@@ -114,3 +116,71 @@ def test_real_header_matches_the_embedded_one() -> None:
         if name != "__metadata__"
     }
     assert real == REAL_HEADER
+
+
+# The K3.1 preview checkpoint's own contract. Its header is the K3 one at 96
+# query heads and `markov_rank` 512, minus `embed_tokens.weight`: the draft
+# embeds its block through the target's frozen table, so the module builds no
+# table for the checkpoint to supply.
+K31_CONFIG = parse_k3_dspark_config(
+    {
+        **DRAFT_CONFIG,
+        "num_attention_heads": 96,
+        "num_key_value_heads": 96,
+        "markov_rank": 512,
+    }
+)
+
+
+def _k31_checkpoint(with_embed_tokens: bool = False) -> dict[str, WeightData]:
+    names = dict(REAL_HEADER_K31)
+    if with_embed_tokens:
+        names["embed_tokens.weight"] = ("BF16", (163840, 7168))
+    return {name: _weight(name) for name in names}
+
+
+def _rules_convert(state: dict[str, WeightData]) -> dict[str, WeightData]:
+    return WeightTransform(k3_dspark_weight_rules(None)).apply_data(state)
+
+
+def test_a_table_less_checkpoint_loads_and_keeps_every_other_name() -> None:
+    weights = _rules_convert(_k31_checkpoint())
+    assert set(weights) == {
+        name
+        for name in REAL_HEADER_K31
+        if not name.startswith("confidence_head.")
+    }
+    assert "embed_tokens.weight" not in weights
+
+
+def test_a_checkpoint_with_the_embedding_still_loads_it() -> None:
+    """K3's own checkpoint keeps its table: presence decides, not the pair."""
+    weights = _rules_convert(_k31_checkpoint(with_embed_tokens=True))
+    assert "embed_tokens.weight" in weights
+
+
+def test_the_table_less_module_holds_no_embedding() -> None:
+    with F.lazy(), default_dtype(DType.bfloat16), default_device(CPU()):
+        draft = K3DSpark(
+            K31_CONFIG,
+            MLAKVCacheParams(
+                dtype=DType.bfloat16,
+                head_dim=K31_CONFIG.kv_lora_rank + K31_CONFIG.qk_rope_head_dim,
+                num_layers=K31_CONFIG.num_hidden_layers,
+                devices=[DeviceRef.CPU()],
+                page_size=128,
+                num_q_heads=K31_CONFIG.num_attention_heads,
+            ),
+            max_seq_len=64,
+            mla_buffer_size=128,
+            owns_embed_tokens=False,
+        )
+        state = dict(draft.parameters)
+    assert not draft.owns_embed_tokens
+    assert set(state) == set(_rules_convert(_k31_checkpoint()))
+    assert "embed_tokens.weight" not in state
+    for name, (_, shape) in REAL_HEADER_K31.items():
+        if name.startswith("confidence_head."):
+            continue
+        got = tuple(int(dim) for dim in state[name].shape)
+        assert got == shape, f"{name}: module {got} vs checkpoint {shape}"

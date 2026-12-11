@@ -43,7 +43,7 @@ PREFILL_ROW_PAIRS = {
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "mtp"),
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "dflash2"),
     ("DeepseekV41ForCausalLM", "dspark"),
-    ("GlmMoeDsaForCausalLM_ModuleV3", "mtp"),
+    ("GlmMoeDsaForCausalLM", "mtp"),
     ("NemotronHForCausalLM_ModuleV3", "dspark"),
     ("MiMoV2ForCausalLM", "dflash"),
     ("LagunaForCausalLM_ModuleV3", "dflash"),
@@ -53,7 +53,7 @@ PREFILL_ROW_PAIRS = {
 # The pairings whose engine replays a cached prompt row's boundary token,
 # as the engine registry's fused-NextN drafter list holds them.
 SUCCESSOR_REPLAY_PAIRS = {
-    ("GlmMoeDsaForCausalLM_ModuleV3", "mtp"),
+    ("GlmMoeDsaForCausalLM", "mtp"),
 }
 
 
@@ -165,5 +165,5 @@ def test_a_glm_dcp_target_takes_prefill_rows(dcp: int, dp: int) -> None:
         decode_context_parallel_degree=dcp, data_parallel_degree=dp
     )
     assert spec_adapters.verify_takes_prefill_rows(
-        "GlmMoeDsaForCausalLM_ModuleV3", "mtp", config
+        "GlmMoeDsaForCausalLM", "mtp", config
     )

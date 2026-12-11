@@ -37,16 +37,17 @@ from .info import size_of
 @inline(.nodebug)
 def llvm_intrinsic[
     intrin: StaticString,
-    type: TrivialRegisterPassable,
-    *types: AnyType,
+    ReturnType: TrivialRegisterPassable,
+    *Ts: AnyType,
     has_side_effect: Bool = True,
-](*args: *types) -> type:
-    """Calls an LLVM intrinsic with the name `intrin` and return type `type`.
+](*args: *Ts) -> ReturnType:
+    """Calls an LLVM intrinsic with the name `intrin` and return type
+    `ReturnType`.
 
     Parameters:
         intrin: The name of the llvm intrinsic.
-        type: The return type of the intrinsic.
-        types: The argument types for the function.
+        ReturnType: The return type of the intrinsic.
+        Ts: The argument types for the function.
         has_side_effect: If `True` the intrinsic will have side effects,
             otherwise its pure.
 
@@ -61,19 +62,19 @@ def llvm_intrinsic[
 
     comptime intrin_kgen_string = _get_kgen_string[intrin]()
 
-    comptime if type == NoneType:
+    comptime if ReturnType == NoneType:
         __mlir_op.`pop.call_llvm_intrinsic`[
             intrin=intrin_kgen_string,
             _type=None,
             hasSideEffects=has_side_effect.__mlir_i1__(),
             expandPackOperandIdx=__mlir_attr.`0 : index`,
         ](loaded_pack)
-        return rebind[type](None)
+        return rebind[ReturnType](None)
 
     else:
         return __mlir_op.`pop.call_llvm_intrinsic`[
             intrin=intrin_kgen_string,
-            _type=type,
+            _type=ReturnType,
             hasSideEffects=has_side_effect.__mlir_i1__(),
             expandPackOperandIdx=__mlir_attr.`0 : index`,
         ](loaded_pack)
@@ -547,9 +548,9 @@ def prefetch[
     else:
         llvm_intrinsic["llvm.prefetch", NoneType](
             addr.unsafe_bitcast[NoneType](),
-            params.rw,
-            params.locality,
-            params.cache,
+            params.rw.value,
+            params.locality.value,
+            params.cache.value,
         )
 
 
@@ -793,6 +794,7 @@ def strided_store[
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct _RegisterPackType[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
     comptime _mlir_type = __mlir_type[`!kgen.struct<`, ~Self.Ts.values, `>`]
 
@@ -808,9 +810,9 @@ struct _RegisterPackType[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
         Returns:
             The tuple element at the requested index.
         """
-        return __mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](
-            self._mlir_value
-        )
+        return __mlir_op.`kgen.struct.extract`[
+            indices=__mlir_attr[`[`, i.__mlir_index__(), `]`]
+        ](self._mlir_value)
 
 
 # ===----------------------------------------------------------------------=== #

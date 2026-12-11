@@ -36,7 +36,9 @@ from std.sys._metal_print import _metal_print_write
 from std.sys.intrinsics import PrefetchOptions, _PrefetchPluginHookFnType
 
 
-def _print_emit[O: Origin](cstr: CStringSpan[O], file: RawFileDescriptor):
+def _print_emit[
+    origin: Origin
+](cstr: CStringSpan[origin], file: RawFileDescriptor):
     """Writes `print()` output from a Metal kernel to the os_log stream.
 
     Metal kernels have a single os_log stream, so `file` is ignored.
@@ -130,7 +132,7 @@ def _air_unary_math_fn[op: _UnaryMathOp, dtype: DType]() -> _MathFn:
             return comptime (_MathFn(_air_unary_math[name="sin"]))
         case .cos:
             return comptime (_MathFn(_air_unary_math[name="cos"]))
-        case .exp | .log | .log2 | .recip | .tanh:
+        case .exp | .log | .log2 | .recip | .tanh | .round:
             return None
 
 

@@ -27,6 +27,8 @@ from max.nn.kv_cache import (
     KVCacheInputs,
     KVCacheInputsPerDevice,
     KVCacheParamInterface,
+    KVLeafRegion,
+    PagedKVLeafRegion,
 )
 from max.nn.kv_cache.cache_params import (
     KVCacheAssignments,
@@ -72,6 +74,40 @@ from .kv_group_coordinator import KVGroupCoordinatorInterface
 logger = logging.getLogger("max.pipelines")
 
 
+def _static_huge_blocks(
+    leaves: Mapping[str, KVLeafRegion], ratios: Mapping[str, int]
+) -> int | None:
+    """Returns the huge blocks the leaves' static pages fill.
+
+    Returns:
+        The count, or ``None`` when no leaf has static pages.
+
+    Raises:
+        ValueError: If only some leaves have static pages, or the static
+            pages do not fill one count of huge blocks.
+    """
+    static: dict[str, int] = {}
+    for leaf_id, leaf in leaves.items():
+        if leaf.num_pages is not None:
+            static[leaf_id] = leaf.num_pages
+    if not static:
+        return None
+    if static.keys() != leaves.keys():
+        raise ValueError(
+            "Give every leaf of the pool static pages or none, but"
+            f" {sorted(leaves.keys() - static.keys())} have none."
+        )
+    blocks = {pages // ratios[leaf_id] for leaf_id, pages in static.items()}
+    if len(blocks) != 1 or any(
+        pages % ratios[leaf_id] for leaf_id, pages in static.items()
+    ):
+        raise ValueError(
+            f"The static pages {static} do not fill one count of huge blocks,"
+            f" which hold {dict(ratios)} pages of each leaf."
+        )
+    return blocks.pop()
+
+
 class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
     """Paged KV cache manager backed by a single fungible memory slab.
 
@@ -92,7 +128,8 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
         No more huge blocks than every leaf's kernels can address: a leaf
         with :attr:`~max.nn.kv_cache.cache_params.KVLeafRegion.max_pages`
         caps the slab at the blocks holding that many of its pages, and the
-        budget past it goes unused.
+        budget past it goes unused. Leaves with static pages fix the count,
+        which the budget and the caps must hold.
         """
         leaves = params.leaves()
         # A leaf reports one device's page, which is what a slab tiles in.
@@ -113,6 +150,16 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
             for leaf_id, leaf in leaves.items()
             if leaf.max_pages is not None
         }
+        static = _static_huge_blocks(leaves, geometry.ratios)
+        if static is not None:
+            room = min([geometry.num_huge_blocks, *caps.values()])
+            if static > room:
+                raise ValueError(
+                    f"The static pool needs {static} huge blocks of"
+                    f" {to_human_readable_bytes(geometry.huge_page_bytes)},"
+                    f" but the budget and the leaves' kernels hold {room}."
+                )
+            return dataclasses.replace(geometry, num_huge_blocks=static)
         if not caps or min(caps.values()) >= geometry.num_huge_blocks:
             return geometry
         leaf_id = min(caps, key=caps.__getitem__)
@@ -144,10 +191,20 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
         longest = _max_seq_len_fitting_in_geometry(
             params.leaves(),
             params.page_size,
-            geometry.num_huge_blocks - 1,  # Huge block 0 is the null block.
+            geometry.num_huge_blocks,
             geometry.ratios,
             enable_prefix_caching=params.enable_prefix_caching,
         )
+        # A static lookup table holds no deeper request than its width.
+        widths = [
+            leaf.lookup_table_pages
+            for leaf in params.leaves().values()
+            if isinstance(leaf, PagedKVLeafRegion)
+            and leaf.lookup_table_pages is not None
+        ]
+        if widths:
+            table = min(widths) * params.page_size
+            longest = table if longest is None else min(longest, table)
         if longest is None:
             return None
         return max(1, longest - spec_decode_cache_slack(params))
@@ -208,8 +265,13 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
             return geometry
 
         geometry = geometry_for(available_bytes)
-        needed = 1 + sum(  # Huge block 0 is the null block.
-            ceildiv(blocks, geometry.ratios[leaf_id])
+        if any(leaf.num_pages is not None for leaf in params.leaves().values()):
+            # A static pool is the size its graphs declare, whatever the batch.
+            return (
+                geometry.num_huge_blocks * geometry.huge_page_bytes * n_devices
+            )
+        needed = sum(  # Each leaf's null block takes one of its pages.
+            ceildiv(blocks + 1, geometry.ratios[leaf_id])
             for leaf_id, blocks in demand.items()
         )
         size = min(
@@ -218,7 +280,7 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
         while size < available_bytes:
             planned = geometry_for(size)
             if _pristine_pool_can_satisfy(
-                planned.num_huge_blocks - 1, planned.ratios, demand
+                planned.num_huge_blocks, planned.ratios, demand
             ):
                 return size
             size = min(
@@ -405,6 +467,10 @@ class JengaKVCacheManager(JengaBlockManager, PagedKVCacheManagerInterface):
             kv_buffers=kv_buffers,
             max_batch_size=max_batch_size,
             max_seq_len=max_seq_len,
+            null_bids={
+                leaf_id: block.bid
+                for leaf_id, block in pools[0].null_little_blocks.items()
+            },
         )
         self._bound = self._inputs.bound
 

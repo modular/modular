@@ -23,13 +23,16 @@ the contracts the sampler relies on -- zero mass never wins, row scaling
 does not matter, and equal seeds draw with equal noise.
 """
 
+from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
+    launch_dependent_grids,
     pdl_launch_attributes,
 )
 from layout import TileTensor, row_major
 from std.math import sqrt
+from std.time import sleep
 from std.testing import assert_equal, assert_true
 
 from nn.topk import _gumbel_argmax_fused_kernel, gumbel_sampling_fused_gpu
@@ -185,6 +188,80 @@ def test_equal_seeds_share_noise(ctx: DeviceContext) raises:
     )
 
 
+def _publish_seeds_late(
+    seeds: MutPointer[UInt64, MutUntrackedOrigin], rows: Int32, delay_us: Int32
+):
+    """Releases the dependent grid, sleeps, then writes `seeds[row] = row`."""
+    launch_dependent_grids()
+    sleep(Float64(delay_us) * 1e-6)
+    var row = Int(thread_idx.x)
+    if row < Int(rows):
+        seeds.unsafe_offset(row).unsafe_store(UInt64(row))
+
+
+def test_seeds_from_pdl_predecessor(ctx: DeviceContext) raises:
+    """Seeds that the kernel launched just before writes reach the draw.
+
+    The rejection sampler's seeds come from the kernel launched right before
+    it, and the sampler launches with PDL, so it can start before that kernel
+    ends. The producer here releases its dependent at once and writes the seeds
+    only after a delay. A sampler that reads its seeds before the PDL wait draws
+    with the stale all-ones seeds. Uniform rows make each draw depend only on
+    its seed, so a stale seed moves the token. The driver may not overlap every
+    launch, so the check runs over several.
+    """
+    comptime d = 1024
+    comptime rows = 64
+    comptime launches = 8
+    var probs = List[Float64]()
+    var seeds = List[UInt64]()
+    for row in range(rows):
+        for _ in range(d):
+            probs.append(1.0)
+        seeds.append(UInt64(row))
+    var want = _draw(ctx, rows, d, probs, seeds)
+
+    var probs_host = ctx.enqueue_create_host_buffer[.float32](rows * d)
+    for i in range(rows * d):
+        probs_host[i] = 1.0
+    var probs_dev = ctx.enqueue_create_buffer[.float32](rows * d)
+    var seeds_dev = ctx.enqueue_create_buffer[.uint64](rows)
+    var out_dev = ctx.enqueue_create_buffer[.int64](rows)
+    var out_host = ctx.enqueue_create_host_buffer[.int64](rows)
+    ctx.enqueue_copy(probs_dev, probs_host)
+
+    for launch in range(launches):
+        ctx.enqueue_memset[.uint64](seeds_dev, UInt64.max)
+        ctx.enqueue_function[_publish_seeds_late](
+            seeds_dev,
+            Int32(rows),
+            Int32(2000),
+            grid_dim=1,
+            block_dim=rows,
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        )
+        gumbel_sampling_fused_gpu[from_probs=True](
+            ctx,
+            TileTensor(probs_dev, row_major(rows, d)),
+            TileTensor(out_dev, row_major(rows)),
+            seed=TileTensor(seeds_dev, row_major(rows))
+            .as_unsafe_any_origin()
+            .as_imm(),
+        )
+        ctx.enqueue_copy(out_host, out_dev)
+        ctx.synchronize()
+        for row in range(rows):
+            assert_equal(
+                Int(out_host[row]),
+                want[row],
+                String(t"launch {launch}, row {row}: drew with a stale seed"),
+            )
+
+    _ = probs_dev^
+    _ = seeds_dev^
+    _ = out_dev^
+
+
 def test_empty_batch(ctx: DeviceContext) raises:
     """Zero rows must be a no-op, not a zero-sized grid launch.
 
@@ -281,7 +358,7 @@ def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
         probs,
         single_out,
         no_temperature,
-        Optional(seeds.ptr),
+        Optional(seeds.unsafe_ptr()),
         Int32(1),
         no_partials,
         no_counters,
@@ -295,7 +372,7 @@ def test_amd_split_matches_single(ctx: DeviceContext, rows: Int, d: Int) raises:
         probs,
         split_out,
         no_temperature,
-        Optional(seeds.ptr),
+        Optional(seeds.unsafe_ptr()),
         blocks_per_row,
         partials,
         counters,
@@ -601,6 +678,8 @@ def main() raises:
         # Real Llama-3.1-8B vocabulary width.
         test_zero_mass_never_wins(ctx, d=128256)
         test_equal_seeds_share_noise(ctx)
+        comptime if ctx.target.is_nvidia_gpu():
+            test_seeds_from_pdl_predecessor(ctx)
         comptime if ctx.target.is_amd_gpu():
             test_amd_split_matches_single(ctx, rows=32, d=200064)
             test_amd_split_matches_single(ctx, rows=32, d=200065)

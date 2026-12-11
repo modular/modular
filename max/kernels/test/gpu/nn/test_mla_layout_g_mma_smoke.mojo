@@ -17,10 +17,8 @@ Purpose
 =======
 Phase A9.1 of the MLA decode Layout G design (BM=32, BN=64) requires the
 custom raw-PTX `bulk_mma_ws` wrapper (attention_utils.mojo) to accept
-M=32 even though the Mojo stdlib `_get_f8f6f4_mma_shape`
-(mma_nvidia_sm100.mojo:345) only allows M in {64, 128}.  The custom wrapper
-in MLA decode bypasses the stdlib shape table by feeding the descriptor M
-field directly via `output_shape[0] >> 4`, so M=32 is encoded as `0x2`.
+M=32. The custom wrapper in MLA decode feeds the descriptor M field
+directly via `output_shape[0] >> 4`, so M=32 is encoded as `0x2`.
 
 This test issues exactly two `tcgen05.mma.ws.cta_group::1.kind::f8f6f4`
 instructions on B200 hardware to prove the encoding produces correct
@@ -60,7 +58,6 @@ for the design context.
 
 from std.math import ceildiv
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, seed
 from std.sys import size_of
 
@@ -275,8 +272,7 @@ def qk_smoke_kernel[
     # ---- Instruction descriptor: M=32, N=64, transpose_b=True ----
     # NOTE: We use UMMAKind.KIND_F8F6F4. The .create method directly encodes
     # output_shape[0] (=32) into the M field via `M >> 4`. There is NO
-    # comptime check that gates M=32; the existing _get_f8f6f4_mma_shape
-    # check is bypassed by calling .create directly (matching the production
+    # comptime check that gates M=32 (matching the production
     # mla_decode_utils.mojo pattern).
     comptime mma_idesc = UMMAInsDescriptor[UMMAKind.KIND_F8F6F4].create[
         ACC_TYPE,  # d_type
@@ -521,8 +517,8 @@ def fill_random_fp8[dtype: DType](t: TileTensor[mut=True, dtype, ...]):
     """
     var n = t.num_elements()
     var data = t.as_span()
-    var f32_buf = unsafe_alloc[Float32](n)
-    randn[.float32](f32_buf, n)
+    var f32_buf = List(length=n, fill=Float32(0))
+    randn(f32_buf)
     for i in range(n):
         # Scale to ~[-2, 2] to keep values well inside FP8 e4m3 range
         # (max representable ~448, but we want non-saturated values).
@@ -532,7 +528,6 @@ def fill_random_fp8[dtype: DType](t: TileTensor[mut=True, dtype, ...]):
         if v < -2.0:
             v = -2.0
         data[i] = Scalar[dtype](v)
-    f32_buf.unsafe_free()
 
 
 def dequant_fp8_to_bf16[
@@ -572,11 +567,11 @@ def test_qk_smoke(ctx: DeviceContext) raises:
     var a_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_M * QK_K)
     var b_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_N * QK_K)
 
-    var a_ref_host = unsafe_alloc[Scalar[REF_TYPE]](QK_M * QK_K)
-    var b_ref_host = unsafe_alloc[Scalar[REF_TYPE]](QK_N * QK_K)
+    var a_ref_host = List(length=QK_M * QK_K, fill=Scalar[REF_TYPE](0))
+    var b_ref_host = List(length=QK_N * QK_K, fill=Scalar[REF_TYPE](0))
 
-    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](a_host, a_ref_host)
-    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](b_host, b_ref_host)
+    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](a_host, a_ref_host.unsafe_ptr())
+    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](b_host, b_ref_host.unsafe_ptr())
 
     ctx.enqueue_copy(a_ref_dev, a_ref_host)
     ctx.enqueue_copy(b_ref_dev, b_ref_host)
@@ -661,7 +656,7 @@ def test_qk_smoke(ctx: DeviceContext) raises:
         block_dim=(NAIVE_BLOCK_DIM, NAIVE_BLOCK_DIM, 1),
     )
 
-    var c_ref_host = unsafe_alloc[Float32](QK_M * QK_N)
+    var c_ref_host = List(length=QK_M * QK_N, fill=Float32(0))
     ctx.enqueue_copy(c_ref_host, c_ref_dev)
     ctx.synchronize()
 
@@ -726,9 +721,9 @@ def test_qk_smoke(ctx: DeviceContext) raises:
     )
     print("  QK SMOKE PASSED (M=32 N=64 K=576 .ws cta_group::1 kind::f8f6f4)")
 
-    a_ref_host.unsafe_free()
-    b_ref_host.unsafe_free()
-    c_ref_host.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_ref_host^
+    _ = b_ref_host^
     _ = a_ref_dev
     _ = b_ref_dev
     _ = c_ref_dev
@@ -759,11 +754,11 @@ def test_pv_smoke(ctx: DeviceContext) raises:
     var a_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](PV_M * PV_K)
     var b_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](PV_N * PV_K)
 
-    var a_ref_host = unsafe_alloc[Scalar[REF_TYPE]](PV_M * PV_K)
-    var b_ref_host = unsafe_alloc[Scalar[REF_TYPE]](PV_N * PV_K)
+    var a_ref_host = List(length=PV_M * PV_K, fill=Scalar[REF_TYPE](0))
+    var b_ref_host = List(length=PV_N * PV_K, fill=Scalar[REF_TYPE](0))
 
-    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](a_host, a_ref_host)
-    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](b_host, b_ref_host)
+    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](a_host, a_ref_host.unsafe_ptr())
+    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](b_host, b_ref_host.unsafe_ptr())
 
     ctx.enqueue_copy(a_ref_dev, a_ref_host)
     ctx.enqueue_copy(b_ref_dev, b_ref_host)
@@ -850,7 +845,7 @@ def test_pv_smoke(ctx: DeviceContext) raises:
         block_dim=(NAIVE_BLOCK_DIM, NAIVE_BLOCK_DIM, 1),
     )
 
-    var c_ref_host = unsafe_alloc[Float32](PV_M * PV_N)
+    var c_ref_host = List(length=PV_M * PV_N, fill=Float32(0))
     ctx.enqueue_copy(c_ref_host, c_ref_dev)
     ctx.synchronize()
 
@@ -922,9 +917,8 @@ def test_pv_smoke(ctx: DeviceContext) raises:
         + " K=64 .ws cta_group::1 kind::f8f6f4)"
     )
 
-    a_ref_host.unsafe_free()
-    b_ref_host.unsafe_free()
-    c_ref_host.unsafe_free()
+    _ = a_ref_host^
+    _ = b_ref_host^
     _ = a_ref_dev
     _ = b_ref_dev
     _ = c_ref_dev

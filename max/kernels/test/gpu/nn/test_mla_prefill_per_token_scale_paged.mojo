@@ -63,7 +63,6 @@ from max.gpu.host import DeviceContext
 from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import Idx, TileTensor, row_major
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from nn.attention.gpu.mha import mha_gpu_naive
 from nn.attention.mha_mask import CausalMask
 from nn.attention.mha_operand import TileTensorMHAOperand
@@ -163,29 +162,20 @@ def run_test_paged_prefill_per_token_scale[
     var cache_size_per_batch = num_keys * KV_NUM_HEADS * CACHE_DEPTH
     var cache_size = batch_size * cache_size_per_batch
 
-    var q_nope_ptr = unsafe_alloc[Scalar[qkv_type]](q_nope_size)
-    var q_rope_ptr = unsafe_alloc[Scalar[rope_type]](q_rope_size)
-    var q_scale_ptr = unsafe_alloc[Scalar[scale_type]](q_scale_size)
-    var k_ptr = unsafe_alloc[Scalar[qkv_type]](k_size)
-    var k_scale_ptr = unsafe_alloc[Scalar[scale_type]](k_scale_size)
-    var v_ptr = unsafe_alloc[Scalar[qkv_type]](v_size)
-    var output_ptr = unsafe_alloc[Scalar[output_type]](o_size)
-
     # Zero-init the padded buffers so trailing rows past the logical
     # `seq_len` / `num_keys` per batch contribute nothing to attention.
     # (Real data overwrites the first `seq_len` / `num_keys` rows below.)
-    for i in range(q_nope_size):
-        q_nope_ptr[i] = Scalar[qkv_type](0)
-    for i in range(q_rope_size):
-        q_rope_ptr[i] = Scalar[rope_type](0)
-    for i in range(q_scale_size):
-        q_scale_ptr[i] = Float32(1.0).cast[scale_type]()
-    for i in range(k_size):
-        k_ptr[i] = Scalar[qkv_type](0)
-    for i in range(k_scale_size):
-        k_scale_ptr[i] = Float32(1.0).cast[scale_type]()
-    for i in range(v_size):
-        v_ptr[i] = Scalar[qkv_type](0)
+    var q_nope_ptr = List(length=q_nope_size, fill=Scalar[qkv_type](0))
+    var q_rope_ptr = List(length=q_rope_size, fill=Scalar[rope_type](0))
+    var q_scale_ptr = List(
+        length=q_scale_size, fill=Float32(1.0).cast[scale_type]()
+    )
+    var k_ptr = List(length=k_size, fill=Scalar[qkv_type](0))
+    var k_scale_ptr = List(
+        length=k_scale_size, fill=Float32(1.0).cast[scale_type]()
+    )
+    var v_ptr = List(length=v_size, fill=Scalar[qkv_type](0))
+    var output_ptr = List(length=o_size, fill=Scalar[output_type](0))
 
     # BF16 source data, scaled down by 0.125 to keep the FP8 quant range
     # well-conditioned. Source buffers are sized for the LOGICAL
@@ -194,15 +184,15 @@ def run_test_paged_prefill_per_token_scale[
     var q_bf16_size = batch_size * seq_len * num_heads * depth
     var k_bf16_size = batch_size * num_keys * num_heads * kv_depth
     var v_bf16_size = k_bf16_size
-    var q_bf16_ptr = unsafe_alloc[BFloat16](q_bf16_size)
-    var k_bf16_ptr = unsafe_alloc[BFloat16](k_bf16_size)
-    var v_bf16_ptr = unsafe_alloc[BFloat16](v_bf16_size)
-    var cache_bf16_ptr = unsafe_alloc[BFloat16](cache_size)
+    var q_bf16_ptr = List(length=q_bf16_size, fill=BFloat16(0))
+    var k_bf16_ptr = List(length=k_bf16_size, fill=BFloat16(0))
+    var v_bf16_ptr = List(length=v_bf16_size, fill=BFloat16(0))
+    var cache_bf16_ptr = List(length=cache_size, fill=BFloat16(0))
 
-    randn[.bfloat16](q_bf16_ptr, q_bf16_size)
-    randn[.bfloat16](k_bf16_ptr, k_bf16_size)
-    randn[.bfloat16](v_bf16_ptr, v_bf16_size)
-    randn[.bfloat16](cache_bf16_ptr, cache_size)
+    randn(q_bf16_ptr)
+    randn(k_bf16_ptr)
+    randn(v_bf16_ptr)
+    randn(cache_bf16_ptr)
     for i in range(q_bf16_size):
         q_bf16_ptr[i] *= scale_factor
     for i in range(k_bf16_size):
@@ -303,13 +293,14 @@ def run_test_paged_prefill_per_token_scale[
     # values so per-batch col_offsets are 4-aligned for the q_scale and
     # k_scale FP32 TMA loads.
     # ------------------------------------------------------------------
-    var input_row_offsets_host = unsafe_alloc[UInt32](batch_size + 1)
-    var cache_row_offsets_host = unsafe_alloc[UInt32](batch_size + 1)
-    for i in range(batch_size):
-        input_row_offsets_host[i] = UInt32(i * seq_len_padded)
-        cache_row_offsets_host[i] = UInt32(i * num_keys_padded)
-    input_row_offsets_host[batch_size] = UInt32(batch_size * seq_len_padded)
-    cache_row_offsets_host[batch_size] = UInt32(batch_size * num_keys_padded)
+    var input_row_offsets_host = List[UInt32](
+        length=batch_size + 1,
+        fill_with=lambda i: UInt32(i * seq_len_padded),
+    )
+    var cache_row_offsets_host = List[UInt32](
+        length=batch_size + 1,
+        fill_with=lambda i: UInt32(i * num_keys_padded),
+    )
 
     # ------------------------------------------------------------------
     # Step 4: Allocate paged K_rope blocks (BF16) + LUT + per-batch
@@ -335,25 +326,19 @@ def run_test_paged_prefill_per_token_scale[
     var lut_size = batch_size * max_pages_per_batch
     var block_elems = paged_block_elems(total_pages, page_size, CACHE_DEPTH)
 
-    var blocks_host = unsafe_alloc[Scalar[rope_type]](block_elems)
-    var cache_lengths_host = unsafe_alloc[UInt32](batch_size)
-    var lookup_table_host = unsafe_alloc[UInt32](lut_size)
-
     # Zero-init paged blocks. Tail slots past num_keys per batch stay
     # zero — the kernel may issue OOB sub-tile TMAs on partial-page
     # configs but those reads land in masked-out columns.
-    for i in range(block_elems):
-        blocks_host[i] = 0
-
+    var blocks_host = List(length=block_elems, fill=Scalar[rope_type](0))
     # For the SM100 paged path, ``cache_length(b)`` is interpreted as
     # the PRE-EXISTING cache length (start_pos in the kernel). Fresh
     # prefill ⇒ 0; the kernel attends to keys ``[0, seq_len)`` which
     # is where this test places its K_rope data.
-    for i in range(batch_size):
-        cache_lengths_host[i] = UInt32(0)
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(0))
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
 
     fill_uniform_lookup_table(
-        lookup_table_host,
+        lookup_table_host.unsafe_ptr(),
         batch_size,
         num_keys_padded,
         page_size,
@@ -570,7 +555,7 @@ def run_test_paged_prefill_per_token_scale[
     # ------------------------------------------------------------------
     # Reference tensor sizes use PADDED extents to match the kernel's
     # `pos.num_keys = num_keys_padded` view. Padded rows are zero-
-    # filled (already from unsafe_alloc[BFloat16] then explicit zero below);
+    # filled (by the zero `fill` below);
     # they contribute nothing to attention and produce zero output —
     # same as the kernel side.
     var q_ref_size = batch_size * seq_len_padded * num_heads * depth
@@ -578,19 +563,14 @@ def run_test_paged_prefill_per_token_scale[
     var v_ref_size = k_ref_size
     var output_ref_size = batch_size * seq_len_padded * num_heads * depth
 
-    var q_ref_host = unsafe_alloc[BFloat16](q_ref_size)
-    var k_ref_host = unsafe_alloc[BFloat16](k_ref_size)
-    var v_ref_host = unsafe_alloc[BFloat16](v_ref_size)
-    var output_ref_host = unsafe_alloc[Scalar[output_type]](output_ref_size)
-
     # Zero-init padded reference tensors so the un-filled rows past
     # the logical extents don't contain uninitialised data.
-    for i in range(q_ref_size):
-        q_ref_host[i] = BFloat16(0)
-    for i in range(k_ref_size):
-        k_ref_host[i] = BFloat16(0)
-    for i in range(v_ref_size):
-        v_ref_host[i] = BFloat16(0)
+    var q_ref_host = List(length=q_ref_size, fill=BFloat16(0))
+    var k_ref_host = List(length=k_ref_size, fill=BFloat16(0))
+    var v_ref_host = List(length=v_ref_size, fill=BFloat16(0))
+    var output_ref_host = List(
+        length=output_ref_size, fill=Scalar[output_type](0)
+    )
 
     # Q_ref = [q_nope_fp8 * q_scale | q_rope_bf16 * q_scale]
     # Source from PADDED-stride q_nope/q_rope/q_scale buffers; write to
@@ -769,14 +749,14 @@ def run_test_paged_prefill_per_token_scale[
         for s in range(seq_len):
             for h in range(num_heads):
                 for d in range(kv_depth):
-                    var actual = output_ptr.unsafe_load(
+                    var actual = output_ptr[
                         (b * seq_len_padded + s) * num_heads * kv_depth
                         + h * kv_depth
                         + d
-                    ).cast[.float64]()
-                    var expect = output_ref_host.unsafe_load(
+                    ].cast[.float64]()
+                    var expect = output_ref_host[
                         ((b * seq_len_padded + s) * num_heads + h) * depth + d
-                    ).cast[.float64]()
+                    ].cast[.float64]()
                     var abs_err = abs(actual - expect)
                     if abs_err > max_abs_err:
                         max_abs_err = abs_err
@@ -792,26 +772,15 @@ def run_test_paged_prefill_per_token_scale[
     # ------------------------------------------------------------------
     # Cleanup
     # ------------------------------------------------------------------
-    q_nope_ptr.unsafe_free()
-    q_rope_ptr.unsafe_free()
-    q_scale_ptr.unsafe_free()
-    k_ptr.unsafe_free()
-    k_scale_ptr.unsafe_free()
-    v_ptr.unsafe_free()
-    output_ptr.unsafe_free()
-    q_bf16_ptr.unsafe_free()
-    k_bf16_ptr.unsafe_free()
-    v_bf16_ptr.unsafe_free()
-    cache_bf16_ptr.unsafe_free()
-    blocks_host.unsafe_free()
-    cache_lengths_host.unsafe_free()
-    lookup_table_host.unsafe_free()
-    input_row_offsets_host.unsafe_free()
-    cache_row_offsets_host.unsafe_free()
-    q_ref_host.unsafe_free()
-    k_ref_host.unsafe_free()
-    v_ref_host.unsafe_free()
-    output_ref_host.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = blocks_host^
+    _ = cache_lengths_host^
+    _ = lookup_table_host^
+    _ = input_row_offsets_host^
+    _ = cache_row_offsets_host^
+    _ = q_ref_host^
+    _ = k_ref_host^
+    _ = v_ref_host^
 
     _ = q_nope_device_buf
     _ = q_rope_device_buf

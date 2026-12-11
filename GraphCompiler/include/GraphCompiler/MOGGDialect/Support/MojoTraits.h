@@ -73,6 +73,7 @@ static constexpr llvm::StringLiteral kInputLoadFusionDefinitions = R"mojo(
 from layout import Coord, TensorLayout, TileTensor
 from extensibility import Fused, Input, LoadAccess, Loadable, Tensor, UnsafeFusedView
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 
 trait InputLoadFusion(TrivialRegisterPassable):
@@ -202,6 +203,7 @@ static constexpr llvm::StringLiteral kOutputStoreFusionDefinitions = R"mojo(
 from layout import Coord, TensorLayout, TileTensor
 from extensibility import Fused, Output, StoreAccess, Storable, Tensor, UnsafeFusedView, _LegacyComputeOutput
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 
 trait OutputStoreFusion(TrivialRegisterPassable):
@@ -335,6 +337,7 @@ static constexpr llvm::StringLiteral kLegacyComputeFusionDefinitions = R"mojo(
 from layout import Coord, TensorLayout, TileTensor
 from extensibility import Fused, Output, TileTensorable, UnsafeFusedView, _LegacyComputable, _LegacyComputeOutput
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 
 trait LegacyComputeFusion(TrivialRegisterPassable):
@@ -513,10 +516,11 @@ from extensibility import (
     TileTensorable,
 )
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.memory import AddressSpace
+from std.memory import AddressSpace, MutOpaquePointer
 
 
 @fieldwise_init("implicit")
+@__transparent_wrapper
 struct _MoggTensorIO(Equatable, ImplicitlyCopyable, TrivialRegisterPassable):
     var value: Int
 
@@ -674,7 +678,7 @@ static constexpr llvm::StringLiteral kWorkspaceDefinitions = R"mojo(
 from layout import DefaultEngine, TensorLayout, TileTensor
 from extensibility import Workspace
 from std.builtin.device_passable import DeviceTypeEncoder
-from std.memory import AddressSpace
+from std.memory import AddressSpace, MutOpaquePointer
 
 
 struct _MoggWorkspace[_LayoutType: TensorLayout](Copyable, Movable, Workspace):
@@ -686,7 +690,7 @@ struct _MoggWorkspace[_LayoutType: TensorLayout](Copyable, Movable, Workspace):
         Engine = Self.Engine,
     ]
     var _storage: Self.Engine.StorageType[
-        DType.uint8, MutUntrackedOrigin, AddressSpace.GENERIC
+        DType.uint8, MutUntrackedOrigin, AddressSpace.generic
     ]
     var _layout: Self._LayoutType
 

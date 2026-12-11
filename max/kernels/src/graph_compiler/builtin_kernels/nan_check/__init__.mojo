@@ -188,8 +188,8 @@ def nan_check_raise[
     Reads two single-element int32 tensors on the host and raises a
     diagnostic error if either is > 0.
     """
-    var nans = Int(nan_count.ptr[])
-    var infs = Int(inf_count.ptr[])
+    var nans = Int(nan_count.unsafe_ptr()[])
+    var infs = Int(inf_count.unsafe_ptr()[])
     if nans > 0 or infs > 0:
         raise Error(
             String(

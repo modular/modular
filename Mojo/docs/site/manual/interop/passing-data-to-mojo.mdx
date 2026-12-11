@@ -20,7 +20,7 @@ description: >
     on macOS ARM64, Linux x86-64, and Linux ARM64). */}
 {/* Last updated: 2026-11-17 (removes initialize_runtime()) */}
 
-A Mojo library exports functions with `@export` and `abi("C")`, and foreign
+A Mojo library exports functions with `@export` and `abi(.c)`, and foreign
 code calls them like any other C function. These examples show the Mojo
 side in full, with a short C, C++, or Rust caller. [C-compatible data
 types](/docs/manual/interop/data-types) explains the types and ownership
@@ -36,6 +36,7 @@ this example, `Stats` is an ordinary Mojo struct that keeps a running count
 and mean:
 
 ```mojo
+from std.memory import MutOpaquePointer
 from std.memory.alloc import alloc, dealloc, Allocation, Layout
 
 @fieldwise_init
@@ -43,16 +44,16 @@ struct Stats:
     var count: Int
     var mean: Float64
 
-comptime Handle = MutOpaquePointer[MutUntrackedOrigin]
+comptime Handle = MutOpaquePointer[MutUnsafeUntrackedOrigin]
 
 @export("stats_new")
-def stats_new() abi("C") -> Handle:
+def stats_new() abi(.c) -> Handle:
     var stats = alloc(Layout[Stats].single()).unsafe_leak()
     stats.write(Stats(count=0, mean=0.0))
     return stats.unsafe_bitcast[NoneType]()
 
 @export("stats_free")
-def stats_free(handle: Handle) abi("C"):
+def stats_free(handle: Handle) abi(.c):
     dealloc(Allocation(
         unsafe_owned_ptr=handle.unsafe_bitcast[Stats](),
         layout=Layout[Stats].single(),
@@ -100,7 +101,7 @@ struct Point:
     var y: Float64
 
 @export("distance")
-def distance(a: Point, b: Point) abi("C") -> Float64:
+def distance(a: Point, b: Point) abi(.c) -> Float64:
     return sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2)
 ```
 
@@ -129,8 +130,8 @@ from std.math import sqrt
 
 @export("rms")
 def rms(
-    samples: Pointer[Float32, ImmUntrackedOrigin], count: c_size_t
-) abi("C") -> Float64:
+    samples: Pointer[Float32, ImmUnsafeUntrackedOrigin], count: c_size_t
+) abi(.c) -> Float64:
     var total: Float64 = 0
     for sample in Span(unsafe_ptr=samples, length=Int(count)):
         total += Float64(sample) ** 2
@@ -173,14 +174,15 @@ progress after each one:
 ```mojo
 from std.ffi import c_double, c_int
 from std.math import pi, sin
+from std.memory import MutOpaquePointer
 
-comptime Context = MutOpaquePointer[MutUntrackedOrigin]
-comptime Progress = def(c_double, Context) thin abi("C")
+comptime Context = MutOpaquePointer[MutUnsafeUntrackedOrigin]
+comptime Progress = def(c_double, Context) thin abi(.c)
 
 @export("integrate_sin")
 def integrate_sin(
     steps: c_int, progress: Progress, context: Context
-) abi("C") -> c_double:
+) abi(.c) -> c_double:
     var width = pi / Float64(steps)
     var area: Float64 = 0
     for i in range(Int(steps)):
@@ -209,6 +211,6 @@ behavior, not an error.
 
 ## Errors
 
-An exported function marked `abi("C")` can't raise. Handle errors inside
+An exported function marked `abi(.c)` can't raise. Handle errors inside
 the function, and report them the C way: return a status code, return a
 null pointer, or send the details through a C-style out argument.

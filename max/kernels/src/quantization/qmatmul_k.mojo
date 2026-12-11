@@ -544,9 +544,10 @@ def _pack_block_Q6_K[
         == size_of[_block_Q6_K_packed[block_n]]()
     ), "packed block size should be multiple of the unpacked block size"
 
-    var q_bits_block_buf = unsafe_stack_allocation[
-        _block_QK_K.quantized_k * block_n, DType.uint8
-    ]()
+    var q_bits_block_storage = Array[UInt8, _block_QK_K.quantized_k * block_n](
+        uninitialized=True
+    )
+    var q_bits_block_buf = q_bits_block_storage.unsafe_ptr()
 
     for n in range(block_n):
         dst_ptr[].base_scales[n] = src_ptr[].base_scale
@@ -554,9 +555,10 @@ def _pack_block_Q6_K[
         for g in range(group_count):
             dst_ptr[].q_scales[g * block_n + n] = src_ptr[].q_scales[g]
 
-        var q_bits_column_buf = unsafe_stack_allocation[
-            _block_QK_K.quantized_k, DType.uint8
-        ]()
+        var q_bits_column_storage = Array[UInt8, _block_QK_K.quantized_k](
+            uninitialized=True
+        )
+        var q_bits_column_buf = q_bits_column_storage.unsafe_ptr()
 
         _expand_q_bits_lo[width=64](
             src_ptr[].q_bits_lo.unsafe_ptr(), q_bits_column_buf
@@ -592,8 +594,10 @@ def matmul_Q4_K_pack_b(
     comptime simd_width = simd_width_of[DType.float32]()
     comptime block_n = simd_width * 2
 
-    var src_ptr = b_tt.ptr.unsafe_bitcast[_block_Q4_K]()
-    var dst_ptr = b_packed_tt.ptr.unsafe_bitcast[_block_Q4_K_packed[block_n]]()
+    var src_ptr = b_tt.unsafe_ptr().unsafe_bitcast[_block_Q4_K]()
+    var dst_ptr = b_packed_tt.unsafe_ptr().unsafe_bitcast[
+        _block_Q4_K_packed[block_n]
+    ]()
 
     for _kb in range(k_blocks):
         var src_n_ptr = src_ptr
@@ -626,8 +630,10 @@ def matmul_Q6_K_pack_b(
     comptime simd_width = simd_width_of[DType.float32]()
     comptime block_n = simd_width * 2
 
-    var src_ptr = b_tt.ptr.unsafe_bitcast[_block_Q6_K]()
-    var dst_ptr = b_packed_tt.ptr.unsafe_bitcast[_block_Q6_K_packed[block_n]]()
+    var src_ptr = b_tt.unsafe_ptr().unsafe_bitcast[_block_Q6_K]()
+    var dst_ptr = b_packed_tt.unsafe_ptr().unsafe_bitcast[
+        _block_Q6_K_packed[block_n]
+    ]()
 
     for _kb in range(k_blocks):
         var src_n_ptr = src_ptr
@@ -710,8 +716,8 @@ def _matmul_group_stream_neon_dotprod[
     var b_vals = Array[SIMD[.uint8, b_width], b_count](fill=0)
 
     comptime for k in range(0, group_size, 16):
-        var a_tile = Array[_, tile_m](
-            fill_with=lambda (row: Int) {imm a_q_bits_ptr} -> SIMD[.int8, 16]: (
+        var a_tile = Array[SIMD[.int8, 16], tile_m](
+            fill_with=lambda row {imm a_q_bits_ptr}: (
                 a_q_bits_ptr.unsafe_offset(row * group_size).unsafe_offset(k)
             ).unsafe_load[width=16]()
         )
@@ -1537,11 +1543,11 @@ def _matmul_Qb_K[
         var task_n_count = block_range[1] * grain_size
 
         var a_packed_ptr = a_packed_base_ptr
-        var b_packed_ptr = b.ptr.unsafe_bitcast[b_type]()
+        var b_packed_ptr = b.unsafe_ptr().unsafe_bitcast[b_type]()
 
         for k_block in range(k_blocks):
             var bn_packed_ptr = b_packed_ptr.unsafe_offset(task_n_start)
-            var cn_ptr = c.ptr.unsafe_offset(task_n_start)
+            var cn_ptr = c.unsafe_ptr().unsafe_offset(task_n_start)
             var accumulate = k_block > 0
 
             # only run epilogue for the last iter of K loop

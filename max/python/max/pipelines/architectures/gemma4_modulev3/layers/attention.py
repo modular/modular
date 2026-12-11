@@ -249,8 +249,11 @@ class Gemma4Attention(Module[..., Tensor]):
             n_heads=per_device_n_heads,
             interleaved=rope.interleaved,
             # flash_attention_ragged reads Q in the cache dtype (FP8 under
-            # an FP8 KV cache).
-            q_out_dtype=self.kv_params.dtype,
+            # an FP8 KV cache), but in the activation dtype under a scaled
+            # one, which dequantizes K and V.
+            q_out_dtype=None
+            if self.kv_params.quantized_kv_cache
+            else self.kv_params.dtype,
             q_norm_weight=self.q_norm.weight,
             k_norm_weight=self.k_norm.weight,
             rms_norm_eps=self.q_norm.eps,

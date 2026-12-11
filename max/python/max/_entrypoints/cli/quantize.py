@@ -17,7 +17,7 @@ import json
 import logging
 import re
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +38,7 @@ from max.pipelines import PIPELINE_REGISTRY
 from max.pipelines.lib import (
     PipelineArgs,
     PipelineConfig,
+    SupportedEncoding,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
@@ -65,6 +66,7 @@ from max.pipelines.weights.fp4_quantization import (
     nvfp4_quantization_config,
 )
 from max.tensor import Tensor, compilation
+from max.tensor.support import _session
 
 from .quant_error_report import JSON_NAME, write_report
 
@@ -84,6 +86,7 @@ __all__ = [
     "quant_formats",
     "quantize_pipeline",
     "quantizing_factory",
+    "warn_if_unservable",
 ]
 
 
@@ -133,6 +136,44 @@ def checkpoint_quantization_config(
         f"unknown quantization format {fmt!r}; this command can "
         f"produce {', '.join(quant_formats())}"
     )
+
+
+#: The encoding serving detects for a checkpoint written in each format.
+#: NVFP4 and MXFP4 both store packed FP4, which detection reports as
+#: ``float4_e2m1fnx2``; MXFP8 is ``float8_e4m3fn``.
+_SERVING_ENCODING: dict[str, SupportedEncoding] = {
+    "nvfp4": "float4_e2m1fnx2",
+    "mxfp4": "float4_e2m1fnx2",
+    "mxfp8": "float8_e4m3fn",
+}
+
+
+def warn_if_unservable(
+    arch_name: str,
+    supported_encodings: Collection[SupportedEncoding],
+    quantization_format: str,
+) -> bool:
+    """Warns when an architecture cannot serve a checkpoint in this format.
+
+    Quantizing runs in the bf16 graph, so it succeeds for any architecture.
+    Serving the exported checkpoint instead needs the architecture to list
+    the checkpoint's encoding.
+
+    Returns:
+        ``True`` if a warning was logged.
+    """
+    encoding = _SERVING_ENCODING.get(quantization_format)
+    if encoding is None or encoding in supported_encodings:
+        return False
+    logger.warning(
+        "A %s checkpoint exported for %s will not be servable: serving it "
+        "needs the %r encoding, but the architecture supports only: %s.",
+        quantization_format,
+        arch_name,
+        encoding,
+        ", ".join(sorted(supported_encodings)),
+    )
+    return True
 
 
 def _ignore_pattern(name: str, quantized_stems: Iterable[str]) -> str | None:
@@ -258,7 +299,10 @@ def _materialize_quantizers(
 
 
 def export_quantized_checkpoint(
-    model: Any, dest: Path, quantization_format: str
+    model: Any,
+    dest: Path,
+    quantization_format: str,
+    error_report_dir: Path | None = None,
 ) -> None:
     """Writes a new sharded checkpoint from the quantizers on ``model``.
 
@@ -267,7 +311,12 @@ def export_quantized_checkpoint(
     cache before the next file is read. Tensors left unquantized are copied
     under their original names. Anything not on the decoder is copied from
     the source shard unchanged.
+
+    With ``error_report_dir``, each quantizer's error dump is written there.
     """
+    # Set once, before the first file compiles: clearing dumps per file would
+    # delete the earlier files' dumps.
+    _enable_error_prints(_session(), error_report_dir)
     module = model.nn_module
     if not isinstance(module, Module):
         raise TypeError(
@@ -354,19 +403,28 @@ def export_quantized_checkpoint(
 def quantize_pipeline(
     pipeline_args: PipelineArgs,
     *,
-    export_path: Path,
+    output: Path,
 ) -> None:
     """Quantizes the targeted layers and writes a quantized checkpoint.
 
-    On-the-fly settings come from ``pipeline_args.quantization_format`` and
-    related fields, assembled into ``PipelineConfig.quant_config``. The
-    pipeline is built with ``export_only`` so no generate graph is compiled.
+    On-the-fly settings come from ``pipeline_args.quantization_format``
+    (``nvfp4``, ``mxfp4``, or ``mxfp8``) and related fields, assembled into
+    ``PipelineConfig.quant_config``. The pipeline is built with
+    ``export_only`` so no generate graph is compiled. A warning is logged
+    up front if the architecture could not serve the checkpoint.
     """
     if pipeline_args.quantization_format is None:
         raise ValueError("quantize needs quantization_format")
     pipeline_config = PipelineConfig.from_args(pipeline_args)
     if pipeline_config.quant_config is None:
         raise ValueError("quantize needs a QuantConfig on the pipeline config")
+    arch = PIPELINE_REGISTRY.architecture_for_config(pipeline_config)
+    if arch is not None:
+        warn_if_unservable(
+            arch.name,
+            arch.supported_encodings,
+            pipeline_args.quantization_format,
+        )
     pipeline_config = pipeline_config.model_copy(update={"export_only": True})
     retrieved = PIPELINE_REGISTRY.retrieve_factory(
         pipeline_config, plan_memory=False
@@ -380,12 +438,13 @@ def quantize_pipeline(
         )
     logger.info(
         "Exporting quantized weights to %s",
-        export_path,
+        output,
     )
     export_quantized_checkpoint(
         pipeline._pipeline_model,
-        export_path,
+        output,
         pipeline_args.quantization_format,
+        error_report_dir=pipeline_args.error_report_dir,
     )
     if pipeline_args.error_report_dir is not None:
         write_report(pipeline_args.error_report_dir)

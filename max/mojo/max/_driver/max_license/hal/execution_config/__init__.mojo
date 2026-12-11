@@ -11,35 +11,83 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.builtin.rebind import downcast
 from std.collections import BitSet
 from max.gpu.host import ConstantMemoryMapping, Dim
 from max.gpu.host import _DumpPath
 from max.gpu.host import ExecutionConfig
+from max.gpu.host._dump import _KernelDumps
 from .gpu_execution_config import GPUExecutionConfiguration
 
 
 trait AsmDumpableExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to dump kernel ASM to a path.
-    """
+    """An `ExecutionConfig` that can dump the kernel's assembly."""
 
     comptime asm_dump_path: _DumpPath = False
-    """The output path used for ASM dumps."""
+    """Where to write the assembly when a launch compiles the kernel. The value
+    can be `True` for a console print. In the case of a path, all `%` are
+    replaced by the module name."""
 
 
 trait LlvmDumpableExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to dump LLVM IR to a path."""
+    """An `ExecutionConfig` that can dump the kernel's optimized LLVM IR."""
 
     comptime llvm_dump_path: _DumpPath = False
-    """The output path used for LLVM IR dumps."""
+    """Where to dump the LLVM IR, as for `asm_dump_path`."""
 
 
-# NOTE: This is where PTX goes, SASS is ASM for NVIDIA.
 trait VendorIRDumpableExecutionConfig(ExecutionConfig):
-    """An `ExecutionConfig` which has the ability to dump vendor-specific IR to a path.
-    """
+    """An `ExecutionConfig` that can dump the kernel's vendor IR."""
 
     comptime vendor_ir_dump_path: _DumpPath = False
-    """The output path used for vendor-specific IR dumps."""
+    """Where to dump the vendor IR, as for `asm_dump_path`."""
+
+
+trait PtxasInfoExecutionConfig(ExecutionConfig):
+    """An `ExecutionConfig` that can print `ptxas -v` resource usage for the
+    kernel, such as its register and shared memory counts.
+
+    Only NVIDIA GPUs have it, and it needs the CUDA toolkit.
+    """
+
+    comptime ptxas_info_verbose: Bool = False
+    """Whether to print the `ptxas -v` output when the kernel compiles."""
+
+
+def _ptxas_info_verbose[ConfigType: ExecutionConfig]() -> Bool:
+    comptime if conforms_to(ConfigType, PtxasInfoExecutionConfig):
+        return downcast[ConfigType, PtxasInfoExecutionConfig].ptxas_info_verbose
+    return False
+
+
+def _asm_dump_path[ConfigType: ExecutionConfig]() -> _DumpPath:
+    comptime if conforms_to(ConfigType, AsmDumpableExecutionConfig):
+        return downcast[ConfigType, AsmDumpableExecutionConfig].asm_dump_path
+    return False
+
+
+def _llvm_dump_path[ConfigType: ExecutionConfig]() -> _DumpPath:
+    comptime if conforms_to(ConfigType, LlvmDumpableExecutionConfig):
+        return downcast[ConfigType, LlvmDumpableExecutionConfig].llvm_dump_path
+    return False
+
+
+def _vendor_ir_dump_path[ConfigType: ExecutionConfig]() -> _DumpPath:
+    comptime if conforms_to(ConfigType, VendorIRDumpableExecutionConfig):
+        return downcast[
+            ConfigType, VendorIRDumpableExecutionConfig
+        ].vendor_ir_dump_path
+    return False
+
+
+def _config_dumps[ConfigType: ExecutionConfig]() -> _KernelDumps:
+    """Returns the dumps that the dump traits of `ConfigType` ask for."""
+    return _KernelDumps(
+        asm=_asm_dump_path[ConfigType](),
+        vendor_ir=_vendor_ir_dump_path[ConfigType](),
+        llvm=_llvm_dump_path[ConfigType](),
+        ptxas_info_verbose=_ptxas_info_verbose[ConfigType](),
+    )
 
 
 trait ConstantMemoryMappingExecutionConfig(ExecutionConfig):
@@ -324,21 +372,3 @@ trait OptionalMatrixUnitExecutionConfig(ExecutionConfig):
             usage: Whether to use matrix units.
         """
         ...
-
-
-def check_config_fields_launchable[
-    ExecutionConfigType: ExecutionConfig, api_name: StringLiteral
-]():
-    """Fails to compile if `ExecutionConfigType` can hold constant memory
-    mappings.
-
-    No HAL launch plumbs them yet, so a launch refuses a config that can hold
-    them rather than drop what it holds.
-
-    Parameters:
-        ExecutionConfigType: The config a launch was given.
-        api_name: The launch API, for the error message.
-    """
-    comptime assert not conforms_to(
-        ExecutionConfigType, ConstantMemoryMappingExecutionConfig
-    ), String(api_name, " does not support `constant_memory` mappings.")

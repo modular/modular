@@ -112,7 +112,7 @@ LlamaConfig {
 - `dtype` (`torch_dtype` in older configs): Defines the precision dtype of the
   serialized weights, establishing the default encoding declared in the
   pipeline.
-- `model_type`: Identifies the model family (such as `llama` or `gemma3_text`),
+- `model_type`: Identifies the model family (such as `llama` or `gemma4_text`),
   pointing to the closest baseline MAX architecture and indicating the expected
   weight serialization layout.
 - `rope_parameters`: Holds the RoPE settings, including `rope_theta`.
@@ -141,34 +141,38 @@ The configuration files for other architectures supported by MAX show how far
 a config can depart from that baseline:
 
 <Tabs>
-  <TabItem value="gemma3" label="Gemma 3">
+  <TabItem value="gemma4" label="Gemma 4">
 
-Gemma 3's configuration file adds a few fields to the Llama set, such as
-`sliding_window`, `sliding_window_pattern`, and `query_pre_attn_scalar`. Its
-QK-norm appears nowhere in the file. Gemma 3 applies an RMSNorm to each query
-and key head before attention, and only the model's execution code defines
-that operation.
+Gemma 4's configuration file nests the language model's fields under
+`text_config` and adds a few fields to the Llama set, such as
+`sliding_window`, `layer_types`, `global_head_dim`, and
+`final_logit_softcapping`. Its QK-norm appears nowhere in the file. Gemma 4
+applies an RMSNorm to each query and key head before attention, and only the
+model's execution code defines that operation.
 
 ```json title="config.json (condensed)"
 {
-  "architectures": ["Gemma3ForCausalLM"],
-  "model_type": "gemma3_text",
-  "hidden_size": 1152,
-  "num_hidden_layers": 26,
-  "num_attention_heads": 4,
-  "num_key_value_heads": 1,
-  "head_dim": 256,
-  "hidden_activation": "gelu_pytorch_tanh",
-  "query_pre_attn_scalar": 256,
-  "sliding_window": 512,
-  "sliding_window_pattern": 6,
-  "rope_theta": 1000000,
-  "torch_dtype": "bfloat16"
+  "architectures": ["Gemma4ForConditionalGeneration"],
+  "model_type": "gemma4",
+  "text_config": {
+    "model_type": "gemma4_text",
+    "hidden_size": 5376,
+    "num_hidden_layers": 60,
+    "num_attention_heads": 32,
+    "num_key_value_heads": 16,
+    "num_global_key_value_heads": 4,
+    "head_dim": 256,
+    "global_head_dim": 512,
+    "hidden_activation": "gelu_pytorch_tanh",
+    "sliding_window": 1024,
+    "final_logit_softcapping": 30.0,
+    "dtype": "bfloat16"
+  }
 }
 ```
 
 This config alone points toward the Llama 3 architecture plus sliding-window
-attention. The `gemma3_modulev3` architecture
+attention. The `gemma4_modulev3` architecture
 also implements the per-head QK-norm. Config files leave out details like
 this, so cross-reference each config with the source modeling scripts.
 
@@ -288,7 +292,7 @@ the pipeline resolves, which defaults to the class's `DEFAULT_ENCODING`.
 Even simple dimensions require validation: `hidden_act` is a single string,
 but `gelu` names the exact GELU and `gelu_pytorch_tanh` names its tanh
 approximation. Binding the wrong activation function produces small numerical
-errors in the MLP outputs. The OLMo 3 and Gemma 3 configs, for example, map the
+errors in the MLP outputs. The OLMo 3 and Gemma 4 configs, for example, map the
 Hugging Face name `gelu_pytorch_tanh` to the MAX name `gelu_tanh`.
 
 Depending on the similarity of your model's architecture to existing MAX
@@ -555,36 +559,47 @@ rope = Llama3RotaryEmbedding(
 ```
 
   </TabItem>
-  <TabItem value="gemma3" label="Gemma 3">
+  <TabItem value="gemma4" label="Gemma 4">
 
-Gemma 3 applies an RMSNorm to each query and key head before the RoPE
+Gemma 4 applies an RMSNorm to each query and key head before the RoPE
 calculation. To implement this in the compute graph,
-[`Gemma3Attention`](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/gemma3_modulev3/layers/attention.py) declares two normalization layers sized
+[`Gemma4Attention`](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/gemma4_modulev3/layers/attention.py) declares two normalization layers sized
 to one head:
 
 <!-- skip: next "excerpt of an in-tree source file" -->
 
 ```python title="attention.py"
-self.q_norm = Gemma3RMSNorm(kv_params.head_dim, eps=qk_norm_eps)
-self.k_norm = Gemma3RMSNorm(kv_params.head_dim, eps=qk_norm_eps)
+self.q_norm = Gemma4RMSNorm(self.head_dim, eps=qk_norm_eps)
+self.k_norm = Gemma4RMSNorm(self.head_dim, eps=qk_norm_eps)
 ```
 
-The `forward()` method reshapes the query and key projections into heads,
-normalizes each head, and flattens them again:
+The `forward()` method doesn't call these layers. It passes their weights to
+the fused kernel that applies RoPE and stores the KV cache, which normalizes
+each query and key head first:
 
 <!-- skip: next "excerpt of an in-tree source file" -->
 
 ```python title="attention.py"
-x_q, x_k, x_v = qkv.split([q_dim, kv_dim, kv_dim], axis=-1)
-x_q = self.q_norm(x_q.reshape((-1, self.n_heads, head_dim))).reshape(
-    (-1, q_dim)
+xq = rope_split_store_ragged(
+    kv_params=self.kv_params,
+    qkv=qkv,
+    input_row_offsets=input_row_offsets,
+    freqs_cis=rope.freqs_cis,
+    kv_collection=kv_collection,
+    layer_idx=layer_idx,
+    n_heads=per_device_n_heads,
+    interleaved=rope.interleaved,
+    # flash_attention_ragged reads Q in the cache dtype (FP8 under
+    # an FP8 KV cache), but in the activation dtype under a scaled
+    # one, which dequantizes K and V.
+    q_out_dtype=None
+    if self.kv_params.quantized_kv_cache
+    else self.kv_params.dtype,
+    q_norm_weight=self.q_norm.weight,
+    k_norm_weight=self.k_norm.weight,
+    rms_norm_eps=self.q_norm.eps,
+    k_eq_v=not self._has_v_proj,
 )
-x_k = self.k_norm(x_k.reshape((-1, num_kv_heads, head_dim))).reshape(
-    (-1, kv_dim)
-)
-
-# Re-concat and apply RoPE + KV cache store.
-qkv = F.concat([x_q, x_k, x_v], axis=-1)
 ```
 
 OLMo 3 applies its QK-norm across the full projection width.

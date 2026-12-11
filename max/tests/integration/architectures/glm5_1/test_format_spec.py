@@ -18,8 +18,8 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from max.pipelines.architectures.glm5_1 import arch
-from max.pipelines.architectures.glm5_1.arch import glm_format_spec
+from max.pipelines.architectures.glm5_1_modulev3 import arch
+from max.pipelines.architectures.glm5_1_modulev3.arch import glm_format_spec
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
 
 GLM5_3 = Path(arch.__file__).parent / "formatspec.json"

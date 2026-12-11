@@ -17,7 +17,6 @@ from max.gpu.primitives.id import lane_id
 from max.gpu.primitives.warp import shuffle_up
 
 from std.math import abs
-from std.memory.alloc import unsafe_alloc
 
 
 # ========================== KERNEL CODE ==========================
@@ -86,13 +85,9 @@ def main() raises:
     comptime dtype = DType.float32
 
     # Allocate host memory
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](N)
-    var h_ref = unsafe_alloc[Float32](N)
-
-    # Initialize input
-    for i in range(N):
-        h_input[i] = 1.0
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
+    var h_ref = List(length=N, fill=Float32(0))
 
     print(
         "Launching warp-level scan (Fig 11.8) with 1 block and",
@@ -122,7 +117,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_scan(h_input, h_ref, UInt32(N))
+    cpu_scan(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), UInt32(N))
 
     # Verify results
     var errors = 0
@@ -138,11 +133,6 @@ def main() raises:
                     h_output[i],
                 )
             errors += 1
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

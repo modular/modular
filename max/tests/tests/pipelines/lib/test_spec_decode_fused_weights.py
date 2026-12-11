@@ -91,6 +91,7 @@ def test_fused_weights_compile_in_their_parameters_dtypes(
         lambda *configs: None,
     )
     monkeypatch.setattr(spec_adapters, "signal_buffer_index", lambda arch: None)
+    monkeypatch.setattr(spec_adapters, "graph_trace", lambda *args: None)
     monkeypatch.setattr(cls, "arch_config_as", lambda self, kind: MagicMock())
     monkeypatch.setattr(cls, "_build_modules", lambda self, session: modules)
     monkeypatch.setattr(
@@ -100,6 +101,7 @@ def test_fused_weights_compile_in_their_parameters_dtypes(
     model = object.__new__(cls)
     model.pipeline_config = MagicMock()
     model.device_refs = []
+    model.max_batch_size = 1
     model.__dict__["pairing"] = MagicMock()
     model.__dict__["takes_signal_buffers"] = False
 

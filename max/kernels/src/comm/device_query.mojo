@@ -194,7 +194,7 @@ def dispatch_select_comm_config[
     # get all static num_bytes values in table within the search space
     comptime all_num_bytes_values = tuning_table.query_values[
         Int, domain=search_domain
-    ](rule=lambda (x: tuning_table.type) -> Int: x.get_num_bytes())
+    ](rule=lambda x: x.get_num_bytes())
 
     comptime for nb in all_num_bytes_values:
 

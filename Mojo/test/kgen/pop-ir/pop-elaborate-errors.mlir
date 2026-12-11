@@ -172,8 +172,8 @@ kgen.generator @invalid_simd<dtype: dtype, size>() -> index {
   // expected-note @below {{failed to interpret operation pop.cast}}
   // expected-note @below {{simd type cannot be DType.invalid}}
   %2 = pop.cast %1 : !kgen.scalar<index> to !kgen.scalar<dtype>
-  // expected-note @below {{failed to interpret operation pop.simd.splat}}
-  // expected-note @below {{simd width must be a power of 2}}
+  // expected-note @below @times(2) {{failed to interpret operation pop.simd.splat}}
+  // expected-note @below @times(2) {{simd width must be a power of 2}}
   %3 = pop.simd.splat %2 : !kgen.simd<size, dtype>
 
   hlcf.return %0 : index

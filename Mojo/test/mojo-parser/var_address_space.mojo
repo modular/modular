@@ -25,21 +25,21 @@ struct MemType(Movable):
 # CHECK: %x = lit.var.decl "x" var : !lit.ref<{{.*}}Int, mut *"x`", sugar_preserved(#lit.struct.extract<{{.*}}#kgen.type<!AddressSpace>, "_value">, "_mlir_value">, 2)>
 # CHECK: lit.ref.store %{{.*}}, %x
 def explicit_type():
-    @__address_space(AddressSpace.SHARED)
+    @__address_space(AddressSpace.shared)
     var x: Int = 0
 
 
 # CHECK-LABEL: lit.fn @"inferred_type
 # CHECK: %x = lit.var.decl "x" var : !lit.ref<{{.*}}Int, mut *"x`", sugar_preserved({{.*}}, 2)>
 def inferred_type():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var x = 1
 
 
 # CHECK-LABEL: lit.fn @"no_initializer
 # CHECK: %x = lit.var.decl "x" var : !lit.ref<{{.*}}Int, mut *"x`", sugar_preserved({{.*}}, 4)>
 def no_initializer():
-    @__address_space(.LOCAL)
+    @__address_space(.local)
     var x: Int
 
 
@@ -56,7 +56,7 @@ def parametric[addr_space: AddressSpace]():
 # CHECK-NEXT: lit.call {{.*}}MemType::@"__init__
 # CHECK-SAME: <:!AddressSpace {{.*}}, 2)}}, :origin<true> *"m`">(%m)
 def infer_out_address_space():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var m = MemType()
 
 
@@ -76,7 +76,7 @@ struct Storage(Movable):
 # CHECK: %[[REF:.*]] = lit.call {{.*}}Pointer::@"__getitem__{{.*}} -> !lit.ref<!Storage, mut *"x`", sugar_preserved({{.*}}, 2)>
 # CHECK: lit.ref.struct.ger %[[REF]][value] : <!Storage, mut *"x`", sugar_preserved({{.*}}, 2)>
 def pointer_to_var():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var x = Storage(uninitialized=True)
     var p = Pointer(to=x)
     p[].value = 1
@@ -114,7 +114,7 @@ def match_default_value(var m: MemType):
 # CHECK: %y = lit.var.decl "y" ref : !lit.ref<!lit.ref<!MemType, mut *"s`", sugar_preserved({{.*}}, 2)>
 # CHECK: lit.ref.store %s, %y
 def match_ref_binding():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = MemType()
     match s:
         case ref y:
@@ -129,7 +129,7 @@ def match_ref_binding():
 # CHECK-NOT: lit.var.decl
 # CHECK: lit.ref.struct.ger %s[value]
 def match_transferred_var_binding():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = MemType()
     match s^:
         case var y:
@@ -148,7 +148,7 @@ struct Trivial(TrivialRegisterPassable):
 # CHECK-NEXT: %[[VALUE:.*]] = lit.ref.load %s
 # CHECK-NEXT: lit.ref.store %[[VALUE]], %y
 def match_copies_trivial_value():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = Trivial(1)
     match s:
         case var y:
@@ -194,7 +194,7 @@ struct Overloaded(ImplicitlyCopyable):
 # CHECK-NOT: lit.memcpy
 # CHECK: lit.return
 def overload_on_address_space():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var o = Overloaded()
     _ = o.get()
     o.bump()
@@ -243,7 +243,7 @@ struct RegOverloaded(TrivialRegisterPassable):
 # CHECK-NEXT: lit.call {{.*}}RegOverloaded::@"bump[::AddressSpace,{{.*}}([[R]])
 # CHECK: lit.return
 def register_passable_overload_on_address_space():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var r = RegOverloaded(1)
     _ = r.get()
     r.bump()
@@ -277,7 +277,7 @@ def take_trivial(var t: Trivial) -> Int:
 # CHECK: lit.call {{.*}}@"take_trivial(var_address_space::Trivial)"
 # CHECK: lit.return
 def imm_and_var_overloads_in_shared():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = Trivial(1)
     _ = take_trivial(s)
 
@@ -313,7 +313,7 @@ def marker(): pass
 # CHECK: lit.call @{{.*}}CrossAddressSpaceCopy::@"__init__[::AddressSpace,::AddressSpace,{{.*}}copy{{.*}}([[S]], [[Z]])
 # CHECK: lit.return
 def implicit_copy_from_shared():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var s = CrossAddressSpaceCopy()
     marker()
     match s:
@@ -346,7 +346,7 @@ struct GlobalOnly(TrivialRegisterPassable):
 
     def get[
         AS: AddressSpace
-    ](ref[_, AS] self) -> Int where AS == AddressSpace.GLOBAL:
+    ](ref[_, AS] self) -> Int where AS == AddressSpace.global:
         return 1
 
 
@@ -356,7 +356,7 @@ struct GlobalOnly(TrivialRegisterPassable):
 # CHECK: lit.call {{.*}}GlobalOnly::@"get(
 # CHECK: lit.return
 def where_clause_excludes_ref_overload():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var g = GlobalOnly()
     _ = g.get()
 
@@ -365,7 +365,7 @@ def where_clause_excludes_ref_overload():
 # CHECK: lit.call @{{.*}}GlobalOnly::@"get[::AddressSpace,
 # CHECK: lit.return
 def where_clause_allows_ref_overload():
-    @__address_space(.GLOBAL)
+    @__address_space(.global)
     var g = GlobalOnly()
     _ = g.get()
 
@@ -375,7 +375,7 @@ def where_clause_allows_ref_overload():
 # CHECK: lit.return
 def where_clause_with_evidence[
     addr_space: AddressSpace
-]() where addr_space == AddressSpace.GLOBAL:
+]() where addr_space == AddressSpace.global:
     @__address_space(addr_space)
     var g = GlobalOnly()
     _ = g.get()

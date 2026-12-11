@@ -217,9 +217,7 @@ struct Ipv6Addr(Equatable, Hashable, ImplicitlyCopyable, Writable):
             writer: The writer to write to.
         """
         var segments = Array[UInt16, 8](
-            fill_with=lambda (i: Int) -> UInt16: (
-                self._octets[2 * i].cast[.uint16]() << 8
-            )
+            fill_with=lambda i: (self._octets[2 * i].cast[.uint16]() << 8)
             | (self._octets[2 * i + 1].cast[.uint16]())
         )
 

@@ -124,7 +124,7 @@ def create_ref_b[
         row_major[N // 64, K * 64 // pack_factor]()
     )
 
-    var b_scales_ptr = b_packed.ptr.unsafe_offset(N * K // 2)
+    var b_scales_ptr = b_packed.unsafe_ptr().unsafe_offset(N * K // 2)
     var scales = TileTensor(
         b_scales_ptr.unsafe_bitcast[Scalar[scales_type]](),
         row_major[K // group_size, N](),
@@ -673,8 +673,6 @@ def test_quantized[
         b_ref_tensor,
         grid_dim=(ceildiv(N, 128), ceildiv(K, 32), 1),
         block_dim=(128, 1, 1),
-        # dump_llvm=Path("./pipeline-gemm.ir"),
-        # dump_asm=Path("./pipeline-gemm-2.ptx"),
     )
 
     comptime kernels_ref = MatmulKernels[a_type, a_type, a_type, True]()

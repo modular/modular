@@ -335,7 +335,7 @@ def gemv_partial_norm_kernel[
         # redundant prefetches (L2 coalesces but the issues are wasted).
         if block_idx.y == 0 and tid == 0:
             cp_async_bulk_prefetch(
-                gamma.ptr, Int32(_n_normed * size_of[a_type]())
+                gamma.unsafe_ptr(), Int32(_n_normed * size_of[a_type]())
             )
 
     if tid == 0:

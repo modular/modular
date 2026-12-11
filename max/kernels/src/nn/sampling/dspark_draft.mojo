@@ -444,8 +444,8 @@ def dspark_draft_sample_gpu[
             ctx.enqueue_function[kernel](
                 logits.as_imm(),
                 bias.as_imm(),
-                temperature.ptr,
-                seed.ptr,
+                temperature.unsafe_ptr(),
+                seed.unsafe_ptr(),
                 out_tokens,
                 dist,
                 Int32(d),

@@ -9,44 +9,42 @@ is_tutorial: true
 
 import InstallMAX from '../_includes/install-modular.mdx';
 
+:::experiment Experimental
+
+PyTorch integration through `max.experimental.torch` is experimental. Its API
+might change between releases.
+
+:::
+
 When working with PyTorch models, you might encounter performance bottlenecks in
 specific operations that could benefit from custom optimization. You might also
-want to experiment with novel GPU algorithms or implement cutting-edge research
+want to experiment with novel GPU algorithms or implement recent research
 ideas that aren't yet available in standard frameworks. Rather than
 rewriting your entire model or switching frameworks, you can write
-high-performance kernels in Mojo and integrate them into your existing PyTorch
-workflows, enabling both optimization and experimentation in your familiar
-development environment.
-
-This tutorial demonstrates how to enhance a PyTorch model by implementing a
-custom grayscale image conversion operation in Mojo. You'll discover how to keep
-your familiar PyTorch development experience while unlocking the performance
-benefits that Mojo provides for compute-intensive operations.
+high-performance kernels in Mojo and call them from your existing PyTorch
+code.
 
 In this tutorial, you'll learn to convert an RGB image into a grayscale image by
 integrating a custom op in Mojo and running it in PyTorch.
 
 ## Set up
 
-Let's start by creating a Python project and installing the necessary tools.
+Create a Python project and install the necessary tools.
 
 <InstallMAX folder="pytorch_custom_ops" extraLibraries={["torch", "pillow", "numpy"]} />
 
-This will install the `max` package along with PyTorch (`torch`), PIL for
+This installs the `max` package along with PyTorch (`torch`), PIL for
 image processing (`pillow`), and NumPy for array operations. When you install
 the `max` package, you'll get access to the MAX Python APIs and the Mojo
-compiler—everything needed to build high-performance custom operations.
+compiler: everything you need to build custom operations.
 
 ## Build the PyTorch interface
 
-Let's start by creating the PyTorch side of our integration. We'll build a
-simple function that uses our custom operation, but first we need to establish
-the interface.
+Start with the PyTorch side: a function that calls the custom operation.
 
 Create a new file called `grayscale.py` and add the following code:
 
 ```python title="grayscale.py"
-from pathlib import Path
 import torch
 
 @torch.compile
@@ -56,11 +54,11 @@ def grayscale(pic: torch.Tensor):
     return output
 ```
 
-The `grayscale` function transforms a color image (with red, green, and blue
+The `grayscale()` function transforms a color image (with red, green, and blue
 channels) into a single-channel grayscale image. While PyTorch has built-in
 operations for this, implementing it as a Mojo custom op demonstrates the
 integration pattern you can apply to any performance-critical computation. Now
-we need to bridge to our Mojo implementation.
+you need to connect it to your Mojo implementation.
 
 ## Integrate the custom operation
 
@@ -75,7 +73,7 @@ from pathlib import Path
 import torch
 from max.experimental.torch import CustomOpLibrary
 
-# Load the compiled Mojo package containing our custom operations
+# Load the Mojo custom operations from the `operations` directory
 mojo_kernels = Path(__file__).parent / "operations"
 ops = CustomOpLibrary(mojo_kernels)
 
@@ -86,19 +84,16 @@ def grayscale(pic: torch.Tensor):
     return output
 ```
 
-The `CustomOpLibrary` loads operations from a precompiled Mojo package file
-(`.mojoc`). Once loaded, you can call these operations just like any other
-PyTorch function. The operations automatically handle data movement between
-PyTorch and MAX, and integrate with PyTorch when needed.
-
-The compilation of your Mojo code into a `.mojoc` file is handled when you run
-your Python script. You don't need to manually invoke the Mojo compiler or
-manage build steps.
+`CustomOpLibrary` takes the path to a directory of Mojo source files and
+compiles it into a Mojo package when your script runs, so you don't run the
+Mojo compiler or manage build steps yourself. It also accepts a precompiled
+Mojo package (a `.mojoc` file). Each operation the package registers becomes
+an attribute of the library, which you call like any other PyTorch function.
 
 ## Implement the Mojo kernel
 
-Now for the core implementation—our high-performance Mojo kernel. We'll create a
-Mojo package that defines our grayscale conversion operation.
+Next, write the Mojo kernel: a Mojo package that defines the grayscale
+conversion operation.
 
 First, create an `operations` folder with an empty file called `__init__.mojo`
 inside it. This file marks the folder as a Mojo package, which
@@ -121,7 +116,7 @@ from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
 from extensibility import Input, Output, Tensor, TileTensorable
 
-from std.utils.coord import Coord, coord_to_index_list
+from std.utils.coord import Coord
 
 
 @extensibility.register("grayscale")
@@ -168,9 +163,8 @@ struct Grayscale:
                     Coord(row, col, channel)
                 ).cast[.float32]()
 
-            var idx_l = coord_to_index_list(idx)
-            var row = idx_l[0]
-            var col = idx_l[1]
+            var row = Int(idx[0])
+            var col = Int(idx[1])
 
             # Load RGB values from input tensor
             var r = load(row, col, 0)
@@ -193,21 +187,24 @@ struct Grayscale:
         elementwise[simd_width=1](color_to_grayscale, img_out.shape(), ctx)
 ```
 
-First, the `@extensibility.register("grayscale")` decorator makes this operation
-available to PyTorch under the name `grayscale`. This is the
-`ops.grayscale(output, pic)` function called in the PyTorch model.
+First, the
+[`@extensibility.register("grayscale")`](/api/mojo/extensibility/decorators/register/)
+decorator makes this operation available to PyTorch under the name `grayscale`.
+This is the `ops.grayscale(output, pic)` function that the PyTorch model calls.
 
 Each `execute()` argument's type is a generic parameter bounded by tensor
 traits: `Output & Tensor` for a tensor the op writes and `Input & Tensor` for
 one it reads. `Some[...]` is shorthand for declaring that parameter inline. The
 `comptime assert` lines pin the dtype and rank each argument must have, and
-`to_tile_tensor()` gives a `TileTensor` view of each one that the kernel can
-index. `as_imm()` makes the input view read-only.
+`to_tile_tensor()` gives a
+[`TileTensor`](/api/mojo/layout/tile_tensor/TileTensor/) view of each one that
+the kernel can index. `as_imm()` makes the input view read-only.
 
-The `color_to_grayscale` closure takes a coordinate into the output tensor,
+The `color_to_grayscale()` closure takes a coordinate into the output tensor,
 computes that pixel's grayscale value, and stores it in the output. The
-`elementwise()` primitive calls it for every coordinate in the output shape and
-parallelizes the work across available compute units.
+[`elementwise()`](/api/mojo/max/algorithm/functional/elementwise/) primitive
+calls it for every coordinate in the output shape and parallelizes the work
+across available compute units.
 
 Finally, `elementwise()` takes the device from `ctx`, so the same code runs on
 both CPU and GPU.
@@ -217,53 +214,122 @@ layout, vectorization, and parallelization, while you focus on the algorithm.
 
 ## Run the example
 
-Now that we have a PyTorch model and a Mojo kernel, we can test it with a real
+Now that you have a PyTorch function and a Mojo kernel, you can run them on an
 image.
 
-Create a new file called `main.py` to the root of your project and add the
-following code:
+Add a `main()` function to `grayscale.py` that opens the image you name on the
+command line, or creates a small gradient image if you don't name one. The
+complete file looks like this:
 
-```python title="main.py"
-import io
+```python title="grayscale.py"
+import sys
+from pathlib import Path
+
 import numpy as np
-from PIL import Image
 import torch
-from grayscale import grayscale
+from max.experimental.torch import CustomOpLibrary
+from PIL import Image
 
-# Specify a test image
-image = Image.open("test_image.jpg")
-# Convert to PyTorch tensor and move to GPU for processing
-image_tensor = torch.from_dlpack(np.array(image)).cuda()
+# Load the Mojo custom operations from the `operations` directory.
+mojo_kernels = Path(__file__).parent / "operations"
+ops = CustomOpLibrary(mojo_kernels)
 
-# Apply our custom grayscale operation
-gray_image = grayscale(image_tensor)
 
-# Convert back to PIL Image for display or further processing
-result = Image.fromarray(gray_image.cpu().numpy())
+@torch.compile
+def grayscale(pic: torch.Tensor):
+    output = pic.new_empty(pic.shape[:-1])  # Remove color channel dimension
+    ops.grayscale(output, pic)  # Call our custom Mojo operation
+    return output
+
+
+def create_test_image() -> Image.Image:
+    # A 64x64 RGB gradient, used when no image path is given
+    test_array = np.zeros((64, 64, 3), dtype=np.uint8)
+    for i in range(64):
+        for j in range(64):
+            test_array[i, j] = [i * 4, j * 4, (i + j) * 2]
+    return Image.fromarray(test_array)
+
+
+def main() -> None:
+    if len(sys.argv) > 1:
+        image = Image.open(sys.argv[1]).convert("RGB")
+    else:
+        image = create_test_image()
+
+    # Run on the GPU when PyTorch sees one, otherwise on the CPU
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    image_tensor = torch.from_numpy(np.array(image)).to(device)
+
+    gray_image_tensor = grayscale(image_tensor)
+
+    result_image = Image.fromarray(gray_image_tensor.cpu().numpy())
+    result_image.save("grayscale_output.png")
+    print(f"Ran on {device}; saved the result as 'grayscale_output.png'")
+
+
+if __name__ == "__main__":
+    main()
 ```
 
-You can run the example with the following command:
+`main()` converts the image to a PyTorch tensor, moves it to the GPU when
+PyTorch can use one, and calls `grayscale()`. It then copies the result back to
+the CPU and saves it as `grayscale_output.png`.
+
+Run the script with the path to an image of your own:
 
 ```bash
-python main.py
+python grayscale.py my_image.jpg
 ```
-
-The following image shows the result of the grayscale operation.
 
 <figure>
   <img src={require('./images/custom-kernels-pytorch/grayscale_output.png').default}
-    alt="" width="420" />
+    alt="A sample image after grayscale conversion" width="420" />
+  <figcaption><b>Figure 1.</b> A sample image after the Mojo
+  <code>grayscale</code> operation converts it.</figcaption>
 </figure>
 
-This example demonstrates the complete pipeline: downloading an image,
-converting it to a PyTorch tensor, processing it with our Mojo custom op, and
-converting back to a standard Python image format. The operation automatically
-leverages GPU acceleration when available, providing significant performance
-improvements over CPU-only implementations.
+The same Mojo kernel runs whether the tensor is on the CPU or the GPU: MAX
+runs the operation on the device that holds the tensor.
+
+## Use MAX graph operations instead of a kernel
+
+You don't need to write a Mojo kernel to run MAX code from PyTorch. The
+[`@graph_op`](/api/python/generated/max.experimental.torch.graph_op/) decorator
+turns a function built from [`max.graph.ops`](/api/python/graph.ops/) into a
+PyTorch custom operation. The following example computes the same grayscale
+conversion with a multiply, a sum, and a squeeze:
+
+```python title="torch-grayscale.py"
+import max.experimental.torch
+import numpy as np
+import torch
+from max.dtype import DType
+from max.graph import ops
+
+
+@max.experimental.torch.graph_op
+def max_grayscale(pic: max.graph.TensorValue):
+    scaled = pic.cast(DType.float32) * np.array([0.21, 0.71, 0.07])
+    grayscaled = ops.sum(scaled, axis=-1).cast(pic.dtype)
+    # max reductions don't remove the dimension, need to squeeze
+    return ops.squeeze(grayscaled, axis=-1)
+
+
+@torch.compile
+def grayscale(pic: torch.Tensor):
+    output = pic.new_empty(pic.shape[:-1])  # Remove color channel dimension
+    max_grayscale(output, pic)  # Call as destination-passing style
+    return output
+```
+
+Like the Mojo operation, a `@graph_op` function uses destination-passing style:
+you pass the output tensor first, and the operation writes into it. MAX
+compiles the graph the first time you call it with a given set of input shapes.
 
 ## Next steps
 
-Now that you wrote a Mojo kernel with your PyTorch model, check out these
+Now that you've written a Mojo kernel for your PyTorch model, check out these
 other tutorials:
 
 - [Build custom ops for GPUs](/develop/build-custom-ops/): Write custom GPU

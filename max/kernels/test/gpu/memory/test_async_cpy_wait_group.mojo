@@ -21,7 +21,6 @@ from max.gpu.memory import (
     async_copy_wait_all,
     async_copy_wait_group,
 )
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal
 
 
@@ -49,14 +48,10 @@ def copy_via_shared[
 
 def run_copy_via_shared(ctx: DeviceContext) raises:
     print("== run_copy_via_shared")
-    var in_data = unsafe_alloc[Float32](16)
-    var out_data = unsafe_alloc[Float32](16)
+    var in_data = List[Float32](length=16, fill_with=lambda i: Float32(i + 1))
+    var out_data = List(length=16, fill=Float32(0))
     var in_data_device = ctx.enqueue_create_buffer[.float32](16)
     var out_data_device = ctx.enqueue_create_buffer[.float32](16)
-
-    for i in range(16):
-        in_data[i] = Float32(i + 1)
-        out_data[i] = 0
 
     ctx.enqueue_copy(in_data_device, in_data)
     ctx.enqueue_copy(out_data_device, out_data)
@@ -81,8 +76,8 @@ def run_copy_via_shared(ctx: DeviceContext) raises:
 
     _ = in_data_device
     _ = out_data_device
-    in_data.unsafe_free()
-    out_data.unsafe_free()
+    # Keep `in_data` alive until its async copy completes.
+    _ = in_data^
 
 
 def copy_with_src_size[
@@ -154,14 +149,11 @@ def test_copy_with_src_size(ctx: DeviceContext) raises:
     comptime size = 4
 
     # Allocate arrays of different sizes to trigger an OOB address in test.
-    var a_host = unsafe_alloc[Float32](size)
-    var b_host = unsafe_alloc[Float32](2 * size)
+    def init_val(i: Int) -> Float32:
+        return Float32(i + 1)
 
-    for i in range(size):
-        a_host[i] = Float32(i + 1)
-
-    for i in range(2 * size):
-        b_host[i] = Float32(i + 1)
+    var a_host = List(length=size, fill_with=init_val)
+    var b_host = List(length=2 * size, fill_with=init_val)
 
     var a_device = ctx.enqueue_create_buffer[.float32](size)
     var b_device = ctx.enqueue_create_buffer[.float32](2 * size)
@@ -196,22 +188,17 @@ def test_copy_with_src_size(ctx: DeviceContext) raises:
 
     _ = a_device
     _ = b_device
-    a_host.unsafe_free()
-    b_host.unsafe_free()
+    _ = a_host^
 
 
 def test_copy_with_non_zero_fill(ctx: DeviceContext) raises:
     comptime size = 8
 
     # Allocate arrays of different sizes to trigger an OOB address in test.
-    var a_host = unsafe_alloc[BFloat16](size)
-    var b_host = unsafe_alloc[BFloat16](2 * size)
-
-    for i in range(size):
-        a_host[i] = BFloat16(i + 1)
-
-    for i in range(2 * size):
-        b_host[i] = 0
+    var a_host = List[BFloat16](
+        length=size, fill_with=lambda i: BFloat16(i + 1)
+    )
+    var b_host = List(length=2 * size, fill=BFloat16(0))
 
     var a_device = ctx.enqueue_create_buffer[.bfloat16](size)
     var b_device = ctx.enqueue_create_buffer[.bfloat16](2 * size)
@@ -254,8 +241,7 @@ def test_copy_with_non_zero_fill(ctx: DeviceContext) raises:
 
     _ = a_device
     _ = b_device
-    a_host.unsafe_free()
-    b_host.unsafe_free()
+    _ = a_host^
 
 
 def main() raises:

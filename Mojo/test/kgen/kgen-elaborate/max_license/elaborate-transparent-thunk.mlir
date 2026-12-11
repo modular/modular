@@ -48,6 +48,9 @@ kgen.generator @callable_thunk<W: type>() {
     struct<(index)>
   > : !kgen.type
 
+// CHECK: #interp.memory_handle<{{.*}}define {{.*}}void @user_kernel_impl_n_128
+// CHECK-NOT: callable_thunk
+// CHECK-SAME: nvvm.maxntid{{.*}}128,1,1
 // CHECK-LABEL: kgen.func export @entry
 kgen.generator export @entry() {
   kgen.param.declare nvptx: target =
@@ -64,16 +67,8 @@ kgen.generator export @entry() {
   // resolved `@user_kernel_impl,n=128` instead. The emitted LLVM module
   // names that wrapped function (NOT the thunk) and carries its
   // `nvvm.maxntid` metadata as a function attribute.
-  //
-  // The compiled module is embedded as a single-line MLIR string so all checks
-  // run on the same `kgen.param.constant` line via `CHECK-SAME`.
-  //
-  // CHECK: kgen.param.constant: string = <"
-  // CHECK-SAME: define {{.*}}void @user_kernel_impl_n_128
-  // CHECK-NOT:  callable_thunk
-  // CHECK-SAME: nvvm.maxntid{{.*}}128,1,1
   %0 = kgen.compile_offload<nvptx, 2, "", "",
                             :() -> () @callable_thunk<:type #wrapper128>>
-                            : !kgen.struct<(string, index)>
+                            : !kgen.struct<(pointer<none>, scalar<index>, pointer<none>, scalar<index>)>
   hlcf.return
 }

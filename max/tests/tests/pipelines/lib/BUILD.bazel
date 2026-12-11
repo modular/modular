@@ -28,6 +28,7 @@ modular_py_test(
             "test_bounded_cache.py",
             "test_chat_encoder.py",
             "test_reasoning.py",
+            "test_serve_engine.py",
             "test_graph_specs.py",
             "test_sampler_specs.py",
             "test_hf_dynamic_modules.py",
@@ -36,6 +37,7 @@ modular_py_test(
             "test_registration_graph_api.py",
             "test_registration_encoder.py",
             "test_request_state.py",
+            "test_shape_dispatch.py",
             "test_structured_output_backend.py",
         ],
     ),
@@ -60,7 +62,6 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
-        "//max/python/max/experimental/cascade/deployment:context_config",
         "//max/python/max/graph",
         "//max/python/max/nn",
         "//max/python/max/nn:core",
@@ -71,7 +72,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/deepseekV3",
         "//max/python/max/pipelines/architectures/deepseekV4",
         "//max/python/max/pipelines/architectures/gemma4",
-        "//max/python/max/pipelines/architectures/glm5_1",
+        "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/inkling",
         "//max/python/max/pipelines/architectures/kimik2_5",
         "//max/python/max/pipelines/architectures/llama3",
@@ -89,7 +90,6 @@ modular_py_test(
         "//max/python/max/pipelines/weights",
         "//max/python/max/serve/parser",
         requirement("click"),
-        requirement("cyclopts"),
         requirement("numpy"),
         requirement("pillow"),
         requirement("pydantic"),
@@ -139,6 +139,19 @@ modular_py_test(
 )
 
 modular_py_test(
+    name = "test_shape_dispatch",
+    srcs = ["test_shape_dispatch.py"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/lib",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
     name = "test_input_binding",
     srcs = ["test_input_binding.py"],
     deps = [
@@ -153,9 +166,17 @@ modular_py_test(
     deps = [requirement("transformers")],
 )
 
+# The adaptive sidecar fixture the writer tests pin ladder keys against, shared
+# with the Rust reader test; a filegroup, so the lint sees one owner.
+filegroup(
+    name = "adaptive_sidecar_fixture",
+    srcs = ["//max/tests/tests/pipelines:testdata/adaptive_verify_sidecar.json"],
+)
+
 modular_py_test(
     name = "test_artifact",
     srcs = ["test_artifact.py"],
+    data = [":adaptive_sidecar_fixture"],
     deps = [
         "//max/python/max:_core",
         "//max/python/max/_artifact",
@@ -306,12 +327,13 @@ modular_py_test(
 modular_py_test(
     name = "test_export",
     srcs = ["test_export.py"],
+    data = [":adaptive_sidecar_fixture"],
     # The architectures ship the FormatSpec documents the test finds.
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/beam_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV41",
         "//max/python/max/pipelines/architectures/gemma4",
-        "//max/python/max/pipelines/architectures/glm5_1",
+        "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/inkling",
         "//max/python/max/pipelines/architectures/laguna",
         "//max/python/max/pipelines/architectures/lfm3",
@@ -326,11 +348,13 @@ modular_py_test(
         "//max/python/max/_artifact",
         "//max/python/max/_artifact:export",
         "//max/python/max/_artifact:model_artifact",
+        "//max/python/max/_artifact:overlap_helpers",
         "//max/python/max/_entrypoints:_pipelines",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
@@ -338,7 +362,7 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/beam_modulev3",
         "//max/python/max/pipelines/architectures/deepseekV41",
         "//max/python/max/pipelines/architectures/gemma4",
-        "//max/python/max/pipelines/architectures/glm5_1",
+        "//max/python/max/pipelines/architectures/glm5_1_modulev3",
         "//max/python/max/pipelines/architectures/inkling",
         "//max/python/max/pipelines/architectures/laguna",
         "//max/python/max/pipelines/architectures/lfm3",
@@ -349,10 +373,12 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/qwen3_5",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
         "//max/python/max/pipelines/sampling",
         "//max/python/max/pipelines/speculative",
         requirement("huggingface-hub"),
         requirement("click"),
+        requirement("typing-extensions"),
     ],
 )
 
@@ -378,6 +404,16 @@ modular_py_test(
     srcs = ["test_bounded_cache.py"],
     deps = [
         "//max/python/max/pipelines/lib",
+    ],
+)
+
+modular_py_test(
+    name = "test_serve_engine",
+    srcs = ["test_serve_engine.py"],
+    deps = [
+        "//max/python/max/_artifact",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
     ],
 )
 

@@ -13,10 +13,11 @@
 
 from std.builtin.device_passable import DevicePassable
 from std.collections import OptionalReg
+from std.collections.optional import EmptyOptionalError
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.sys import size_of
 from std.utils._nicheable import UnsafeNicheable
@@ -234,14 +235,14 @@ struct _NonTrivial(Copyable):
 
 def test_optional_triviality() raises:
     comptime trivial = Optional[Int]
-    assert_true(IsTriviallyCopyable[trivial])
-    assert_true(IsTriviallyMovable[trivial])
-    assert_true(IsTriviallyDeinitable[trivial])
+    assert_true(is_trivially_copyable[trivial])
+    assert_true(is_trivially_movable[trivial])
+    assert_true(is_trivially_deinitable[trivial])
 
     comptime not_trivial = Optional[_NonTrivial]
-    assert_false(IsTriviallyCopyable[not_trivial])
-    assert_false(IsTriviallyMovable[not_trivial])
-    assert_false(IsTriviallyDeinitable[not_trivial])
+    assert_false(is_trivially_copyable[not_trivial])
+    assert_false(is_trivially_movable[not_trivial])
+    assert_false(is_trivially_deinitable[not_trivial])
 
 
 def test_optional_write_to() raises:
@@ -311,7 +312,7 @@ def test_optional_unwrap() raises:
     assert_true(a)
     assert_equal(123, a[])
     a = Optional[Int](None)
-    with assert_raises(contains="EmptyOptionalError"):
+    with assert_raises[EmptyOptionalError[Int]]():
         _ = a[]
 
 
@@ -328,8 +329,8 @@ def test_optional_iter() raises:
     assert_equal(it.bounds()[0], 1)
     assert_equal(it.bounds()[1].value(), 1)
     assert_equal(it.__next__(), 10)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var called = False
     var o2 = Optional(20)
@@ -343,8 +344,8 @@ def test_optional_iter_empty() raises:
     var it = o.__iter__()
     assert_equal(it.bounds()[0], 0)
     assert_equal(it.bounds()[1].value(), 0)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
     var called = False
     var o2 = Optional[Int](None)
@@ -634,9 +635,7 @@ def test_optional_non_movable_element_type() raises:
 
 def test_optional_non_movable_construct_in_place() raises:
     # `init_with=` populates an `Optional` with a non-`Movable` value in place.
-    var opt = Optional[_NotMovable](
-        init_with=lambda () -> _NotMovable: _NotMovable(7)
-    )
+    var opt = Optional[_NotMovable](init_with=lambda (): _NotMovable(7))
     assert_true(opt)
     assert_equal(opt.bounds()[0], 1)
     assert_equal(opt.value().x, 7)
@@ -782,6 +781,47 @@ def test_large_nested_optional_moves() raises:
     assert_equal(moved.b.value().head, 9)
     for i in range(128):
         assert_equal(moved.b.value().words[i], 9 + i)
+
+
+def test_payload_references_alias() raises:
+    # Every payload accessor and pattern binding references the same storage,
+    # and obtaining one does not invalidate an earlier one.
+    var opt = Optional(10)
+    ref a = opt.value()
+    ref b = opt.unsafe_value()
+    ref c = opt[]
+    a += 1
+    b += 1
+    c += 1
+    match opt:
+        case .some(ref payload):
+            payload += 1
+        case _:
+            pass
+    if case .some(ref payload) = opt:
+        payload += 1
+    assert_equal(a, 15)
+    assert_equal(b, 15)
+    assert_equal(c, 15)
+    assert_equal(opt.value(), 15)
+
+
+def test_guard_case_binding() raises:
+    var opt = Optional(5)
+    guard case .some(payload) = opt else:
+        raise Error("expected a payload")
+    assert_equal(payload, 5)
+    # Reassigning the subject after the binding's last use is allowed.
+    opt = Optional(9)
+    assert_true(opt)
+    assert_equal(opt.value(), 9)
+
+
+def test_optional_reg_guard_case_binding() raises:
+    var opt = OptionalReg[Int](90)
+    guard case .some(payload) = opt else:
+        raise Error("expected a payload")
+    assert_equal(payload, 90)
 
 
 def main() raises:

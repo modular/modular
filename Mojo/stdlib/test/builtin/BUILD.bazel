@@ -44,6 +44,7 @@ _LIT_TESTS = [
     "test_format_float_lut_optimization.mojo",
     "test_global_constant_compile_fail.mojo",
     "test_input_multiline.mojo",
+    "test_input_no_trailing_newline.mojo",
     "test_issue_3908.mojo",
     "test_print_long_string.mojo",
     "test_print_stderr.mojo",
@@ -53,6 +54,8 @@ _LIT_TESTS = [
     "test_simd_try_cast_compile_fail.mojo",
     "test_simd_try_cast_sub_byte_compile_fail.mojo",
     "test_stdin.mojo",
+    "test_stdin_non_ascii_delimiter.mojo",
+    "test_type_generator_deprecated_aliases.mojo",
 ]
 
 _MOJO_COMPILE_OPTS = {

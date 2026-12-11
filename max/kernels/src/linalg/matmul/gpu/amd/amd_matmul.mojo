@@ -201,6 +201,34 @@ struct AMDMatmul[
         """
         Self.run_at_tile(c, a, b, block_idx.y, block_idx.x)
 
+    @staticmethod
+    def _refuse_one_warp_wide_k():
+        """Refuses a one-warp CTA whose K tile spans `BK >= 256` elements.
+
+        That tile miscomputes the partial-M tail. Measured on the K3.1 decode
+        shapes: block (16, 16) with block_k = 256, one warp and one warp-k
+        partition gave 27436 of 43008 wrong elements (max_abs 77.25,
+        max_rel 52.35) at M=6 for N=7168, K=1536, against errors = 0 for the
+        same block with block_k = 128. Every dispatch-built config is safe:
+        bf16 block_k is 64, so `BK` only reaches 256 by doubling through
+        `num_warp_k_partitions`, which makes the tile multi-warp. This refuses
+        the hand-built shape so a new config table or a tuning arm cannot
+        reintroduce it. fp8 is exempt: the failure was measured for bf16 only,
+        and fp8 starts from block_k = 128, so a one-warp fp8 tile at
+        `BK = 256` is a supported shape.
+        """
+        comptime assert not (
+            Self.config.num_warp_k_partitions == 1
+            and Self.num_warps_m * Self.num_warps_n * Self.num_warps_k == 1
+            and Self.BK >= 256
+            and not Self.a_type.is_float8()
+        ), (
+            "AMDMatmul: a one-warp tile with BK >= 256 miscomputes the"
+            " partial-M tail (measured max_abs 77 at M=6). Use"
+            " block_tile_shape[2] <= 128, or raise num_warp_k_partitions so"
+            " the K tile is split across warps."
+        )
+
     @__llvm_metadata(
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
             Int32(Self.config.num_threads())
@@ -339,6 +367,7 @@ struct AMDMatmul[
         compute_fn: ComputeFnType,
     ):
         comptime assert Self.transpose_b, "transpose_b must be True"
+        Self._refuse_one_warp_wide_k()
         var block_m = tile_m
         var block_n = tile_n
         comptime assert Self.a_type == Self.b_type, "a/b must match"
@@ -503,15 +532,15 @@ struct AMDMatmul[
                     # Offset is in blocked-product element order, not row-major.
                     comptime k = entry.op.subtile
                     var a_blk = TileTensor(
-                        a_smem.ptr.unsafe_offset(a_warp_k_off).unsafe_offset(
-                            k * BM * k_tile_size
-                        ),
+                        a_smem.unsafe_ptr()
+                        .unsafe_offset(a_warp_k_off)
+                        .unsafe_offset(k * BM * k_tile_size),
                         row_major[BM, k_tile_size](),
                     )
                     var b_blk = TileTensor(
-                        b_smem.ptr.unsafe_offset(b_warp_k_off).unsafe_offset(
-                            k * BN * k_tile_size
-                        ),
+                        b_smem.unsafe_ptr()
+                        .unsafe_offset(b_warp_k_off)
+                        .unsafe_offset(k * BN * k_tile_size),
                         row_major[BN, k_tile_size](),
                     )
                     mma_op.load_frag[k](
@@ -585,7 +614,7 @@ struct AMDMatmul[
             ](row_major[1, BM * BN * (Self.num_warps_k // 2)]())
             warp_split_k_reduction[
                 BM, BN, num_threads // Self.num_warps_k, Self.num_warps_k
-            ](warp_k, c_reg, reduction_smem.ptr)
+            ](warp_k, c_reg, reduction_smem.unsafe_ptr())
 
             if warp_k != 0:
                 return

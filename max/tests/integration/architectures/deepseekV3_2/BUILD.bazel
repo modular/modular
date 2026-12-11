@@ -445,7 +445,9 @@ modular_py_test(
 
 # GPU consumer for the indexer ops' mixed-batch split: one decode row and one
 # prefill row through both remap arms, each row compared with the same row run
-# alone. The graphs compile in a CPU record action, so the GPU only runs them.
+# alone, and the own-group graph (indexer plus k-pool expand), which uses a
+# target-specific registration. The graphs compile in a CPU record action, so
+# the GPU only runs them.
 modular_py_test(
     name = "test_mla_indexer_mixed_split_gpu",
     size = "large",

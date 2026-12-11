@@ -61,11 +61,11 @@ from std.builtin.anytype import (
 from std.builtin.bool import Bool, Boolable, all, any
 from std.builtin.breakpoint import breakpoint
 from std.builtin.builtin_slice import Slice, slice
+from std.builtin.calling_convention import CallingConvention
 from std.builtin.comparable import Comparable, Equatable
 from std.builtin.debug_assert import debug_assert
 from std.builtin.dtype import DType
 from std.builtin.inline_level import InlineLevel
-from std.builtin.enum_like import EnumLike
 from std.builtin.error import Error
 from std.builtin.float_literal import FloatLiteral
 from std.builtin.floatable import Floatable, FloatableRaising
@@ -154,11 +154,11 @@ from std.iter import (
     zip,
 )
 from std.memory import (
-    alloc,
+    alloc as _alloc,
     AddressSpace,
-    ImmOpaquePointer,
-    MutOpaquePointer,
-    OpaquePointer,
+    ImmOpaquePointer as _ImmOpaquePointer,
+    MutOpaquePointer as _MutOpaquePointer,
+    OpaquePointer as _OpaquePointer,
     OptionalImmPointer,
     OptionalMutPointer,
     OptionalPointer,
@@ -179,6 +179,9 @@ from std.origin import (
     UntrackedOrigin,
     ImmUntrackedOrigin,
     MutUntrackedOrigin,
+    UnsafeUntrackedOrigin,
+    ImmUnsafeUntrackedOrigin,
+    MutUnsafeUntrackedOrigin,
     UnsafeAnyOrigin,
     MutUnsafeAnyOrigin,
     ImmUnsafeAnyOrigin,
@@ -192,3 +195,35 @@ from std.traits import (
     Movable,
 )
 from std.traits.deinitable import deinit
+
+# These names left the prelude. The aliases keep code that relied on the
+# prelude compiling, with a warning that says where to import from.
+# TODO: Remove these aliases after the next stable release.
+
+
+@deprecated(
+    "`OpaquePointer` is no longer in the prelude; import it from `std.memory`."
+)
+comptime OpaquePointer = _OpaquePointer
+"""Deprecated: import `OpaquePointer` from `std.memory`."""
+
+
+@deprecated(
+    "`MutOpaquePointer` is no longer in the prelude; import it from"
+    " `std.memory`."
+)
+comptime MutOpaquePointer = _MutOpaquePointer
+"""Deprecated: import `MutOpaquePointer` from `std.memory`."""
+
+
+@deprecated(
+    "`ImmOpaquePointer` is no longer in the prelude; import it from"
+    " `std.memory`."
+)
+comptime ImmOpaquePointer = _ImmOpaquePointer
+"""Deprecated: import `ImmOpaquePointer` from `std.memory`."""
+
+
+@deprecated("`alloc` is no longer in the prelude; import it from `std.memory`.")
+comptime alloc = _alloc
+"""Deprecated: import `alloc` from `std.memory`."""

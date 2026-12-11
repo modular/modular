@@ -23,6 +23,7 @@ from __future__ import annotations
 import os
 import sys
 import types
+from collections.abc import Callable
 
 import pytest
 from max.experimental.cascade import (
@@ -60,6 +61,10 @@ from max.experimental.cascade.pipelines.dummy_textgen import (
     build_dummy_textgen_pipeline,
 )
 
+_RUST_RUNTIME_MODULE = (
+    "max.experimental.cascade.rust_runtime.local_rust_runtime"
+)
+
 
 class _PidWorker(Worker):
     """Worker that reports the OS PID of the process it runs in."""
@@ -74,21 +79,58 @@ class _PidWorker(Worker):
 
 
 def test_default_config() -> None:
-    """Defaults match the prototype: 2 local CPU workers over HTTP."""
+    """The default deployment runs every worker in the server process."""
     config = ContextConfig()
-    assert config.transport == "http"
-    assert config.local_cpu_workers == 2
-    assert config.local_gpu_workers is None
+    assert config.transport is None
+    assert config.local_cpu_workers == 0
+    assert config.local_gpu_workers == 0
     assert config.remote_cpu_workers == ()
     assert config.remote_gpu_workers == ()
 
 
 def test_default_context_pools() -> None:
-    """The default context has only a subprocess-backed ``cpu`` pool."""
+    """The default context runs cpu and gpu workers in this process."""
     runtime = ContextConfig().build_context()
     assert isinstance(runtime, HybridRuntime)
-    assert set(runtime._runtimes) == {"cpu"}
-    assert isinstance(runtime._runtimes["cpu"], RoundRobinPool)
+    assert set(runtime._runtimes) == {"cpu", "gpu"}
+    assert runtime._runtimes["cpu"] is runtime._runtimes["gpu"]
+    assert isinstance(runtime._runtimes["cpu"], LocalRuntime)
+
+
+@pytest.mark.parametrize(
+    ("make_config", "transport"),
+    [
+        (
+            lambda: ContextConfig(remote_cpu_workers=("http://host-a:9001",)),
+            "http",
+        ),
+        (
+            lambda: ContextConfig(remote_cpu_workers=("unix:///tmp/w.sock",)),
+            "http",
+        ),
+        (lambda: ContextConfig(remote_cpu_workers=("host-a:9001",)), "grpc"),
+        (
+            lambda: ContextConfig(remote_gpu_workers=("grpc://host-b:9001",)),
+            "grpc",
+        ),
+        (ContextConfig, "http"),
+    ],
+)
+def test_remote_transport_follows_the_addresses(
+    make_config: Callable[[], ContextConfig], transport: Transport
+) -> None:
+    """Cascade picks the transport instead of exposing a flag."""
+    assert make_config().resolved_transport() == transport
+
+
+def test_mixed_remote_address_families_are_rejected() -> None:
+    """One pool cannot speak both transports."""
+    config = ContextConfig(
+        remote_cpu_workers=("http://host-a:9001",),
+        remote_gpu_workers=("host-b:9001",),
+    )
+    with pytest.raises(ValueError, match="mix HTTP and gRPC"):
+        config.resolved_transport()
 
 
 def test_transport_factories_registered() -> None:
@@ -163,9 +205,9 @@ async def test_rust_pool_runs_rust_workers_in_process(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``rust_pool`` adds a ``rust`` pool built from ``local_rust_runtime``."""
-    stub = types.ModuleType("local_rust_runtime")
+    stub = types.ModuleType(_RUST_RUNTIME_MODULE)
     monkeypatch.setattr(stub, "RustRuntime", LocalRuntime, raising=False)
-    monkeypatch.setitem(sys.modules, "local_rust_runtime", stub)
+    monkeypatch.setitem(sys.modules, _RUST_RUNTIME_MODULE, stub)
     config = ContextConfig(local_cpu_workers=0)
     async with (
         config.open_context(rust_pool=True) as runtime,
@@ -187,12 +229,14 @@ async def test_rust_pool_runs_rust_workers_in_process(
 @pytest.mark.parametrize(
     "config",
     [
-        ContextConfig(),
+        ContextConfig(local_cpu_workers=1),
         ContextConfig(local_cpu_workers=0, remote_cpu_workers=("a:1",)),
     ],
 )
 def test_rust_pool_requires_zero_cpu_workers(config: ContextConfig) -> None:
-    with pytest.raises(ValueError, match="--cascade-local-cpu-workers 0"):
+    with pytest.raises(
+        ValueError, match="run no local CPU worker subprocesses"
+    ):
         config.build_context(rust_pool=True)
 
 
@@ -232,7 +276,11 @@ async def test_open_context_runs_pipeline(transport: Transport) -> None:
         )
         tokens = [token async for token in pipeline.generate(req)]
 
-    assert tokens == [GenAITextChunk(text="A", num_tokens=1)] * 5
+    assert [
+        (chunk.text, chunk.num_tokens)
+        for chunk in tokens
+        if isinstance(chunk, GenAITextChunk)
+    ] == [("A", 1)] * 5
 
 
 @pytest.mark.asyncio
@@ -276,4 +324,8 @@ async def test_open_context_runs_pipeline_multi_cpu_worker() -> None:
         )
         for _ in range(2 * 3):
             tokens = [token async for token in pipeline.generate(req)]
-            assert tokens == [GenAITextChunk(text="A", num_tokens=1)] * 5
+            assert [
+                (chunk.text, chunk.num_tokens)
+                for chunk in tokens
+                if isinstance(chunk, GenAITextChunk)
+            ] == [("A", 1)] * 5

@@ -17,7 +17,7 @@ from std.sys import has_accelerator
 
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
-from layout import TileTensor, row_major
+from layout import ImmTileTensor, MutTileTensor, TileTensor, row_major
 
 comptime float_dtype = DType.float32
 
@@ -77,8 +77,8 @@ def main() raises:
     # first, followed by all function arguments. The last two named parameters
     # are the dimensions of the grid in blocks, and the block dimensions.
     ctx.enqueue_function[naive_matrix_multiplication](
-        m_tensor,
-        n_tensor,
+        m_tensor.as_imm(),
+        n_tensor.as_imm(),
         p_tensor,
         grid_dim=(num_col_blocks, num_row_blocks),
         block_dim=(BLOCK_SIZE, BLOCK_SIZE),
@@ -89,11 +89,16 @@ def main() raises:
         var host_tensor = TileTensor(host_buffer, p_layout)
         print("Resulting matrix:", host_tensor)
 
+    # Mojo destroys a value after its last use. Using the input buffers
+    # here keeps them alive until the queued work no longer needs them.
+    _ = m_buffer^
+    _ = n_buffer^
+
 
 def naive_matrix_multiplication(
-    m: TileTensor[float_dtype, type_of(m_layout), ImmAnyOrigin],
-    n: TileTensor[float_dtype, type_of(n_layout), ImmAnyOrigin],
-    p: TileTensor[float_dtype, type_of(p_layout), MutAnyOrigin],
+    m: ImmTileTensor[float_dtype, type_of(m_layout), ImmUntrackedOrigin],
+    n: ImmTileTensor[float_dtype, type_of(n_layout), ImmUntrackedOrigin],
+    p: MutTileTensor[float_dtype, type_of(p_layout), MutUntrackedOrigin],
 ):
     """Naive matrix multiplication of M_ij x N_jk = P_ik."""
     var row = global_idx.y

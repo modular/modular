@@ -1,0 +1,885 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+
+"""Picks the engine and server ``max serve`` runs a model on.
+
+:func:`select_engine` runs once at startup, before the server starts, from
+declarations only: the architecture's
+:attr:`~max.pipelines.lib.arch_lookup.SupportedArchitecture.engine`, the
+Mach worker's limits in :func:`mach_worker_gap`, and whether this build has
+the Mach runtime. A Mach pick exports the config's pipeline artifact, or
+reuses its cached one; a failed export fails startup.
+
+With no flag, every model cascade can build serves on cascade: on Mach when
+the pick is Mach, and otherwise on the MAX model worker behind the standard
+server's request handling. A model cascade cannot build, or a flag only the
+legacy server implements, keeps the legacy server.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import importlib.util
+import json
+import logging
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import tempfile
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, Protocol
+
+from max._artifact.metadata import ARTIFACT_VERSION, ArtifactMetadata
+from max._artifact.value_types import (
+    ARTIFACT_SUFFIX,
+    METADATA_FILE_NAME,
+    ArtifactError,
+)
+from max.pipelines.modeling.types import InputModality, PipelineTask
+
+from .arch_lookup import ServeEngine, SupportedArchitecture
+from .config import PipelineConfig
+from .graph_specs import GraphRole
+from .module_registration import (
+    supports_data_parallel,
+    supports_multi_device_replicas,
+)
+from .pipeline_args import PipelineArgs, is_cascade_local_model_path
+from .registration_runtime import (
+    DeploymentConfig,
+    ExpertParallelDeploymentConfig,
+)
+from .registry import PIPELINE_REGISTRY
+
+_logger = logging.getLogger("max.pipelines")
+
+ARTIFACT_CACHE_ENV = "MAX_SERVE_ARTIFACT_CACHE_DIR"
+"""The environment variable that sets where exported artifacts are cached."""
+
+ENGINE_ENV = "MAX_SERVE_ENGINE"
+"""The environment variable that overrides an architecture's engine.
+
+``mach`` serves any architecture on Mach, or fails saying why it can't, as a
+``MACH_ONLY`` architecture does. ``python`` keeps every model on the Python
+engine. For tests and bring-up, not production.
+"""
+
+
+def _default_cache_root() -> Path:
+    """Returns the ``artifacts`` directory under the Modular cache root.
+
+    The Modular cache root follows MAX's documented precedence:
+    ``MODULAR_CACHE_DIR``, then ``$MODULAR_HOME/cache``, then ``~/.modular``
+    when it exists, then ``$XDG_CACHE_HOME/modular``, then
+    ``~/.cache/modular``.
+
+    ``HOME`` is read from the environment, as the MAX runtime reads it, so
+    a container that runs as a UID with no passwd entry and no ``HOME``
+    still reaches ``XDG_CACHE_HOME``.
+    """
+    home = os.environ.get("HOME")
+    if cache_dir := os.environ.get("MODULAR_CACHE_DIR"):
+        root = Path(cache_dir)
+    elif modular_home := os.environ.get("MODULAR_HOME"):
+        root = Path(modular_home) / "cache"
+    elif home and _is_dir(legacy := Path(home) / ".modular"):
+        root = legacy
+    elif xdg_cache_home := os.environ.get("XDG_CACHE_HOME"):
+        root = Path(xdg_cache_home) / "modular"
+    else:
+        root = (Path(home) if home else Path.home()) / ".cache" / "modular"
+    return root.expanduser() / "artifacts"
+
+
+def _is_dir(path: Path) -> bool:
+    """Returns whether *path* is a directory, treating any error as no.
+
+    ``Path.is_dir`` raises on EACCES, which a ``HOME`` built for another UID
+    gives.
+    """
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
+Engine = Literal["mach", "python"]
+Server = Literal["cascade", "legacy"]
+
+
+@dataclass(frozen=True)
+class EngineChoice:
+    """Where ``max serve`` runs a model, and why."""
+
+    engine: Engine
+    """``mach`` for the Rust engine, ``python`` for the Python engine."""
+
+    server: Server
+    """``cascade`` or the ``legacy`` API server and model worker."""
+
+    reason: str
+    """Why, in a phrase that completes the startup line."""
+
+    artifact: Path | None = None
+    """The cached pipeline artifact the Mach worker boots, for ``mach``."""
+
+    def describe(self, model: str) -> str:
+        """Returns the startup line for *model*."""
+        if self.engine == "mach":
+            return f"Engine: {model} → Mach on cascade ({self.reason})"
+        if self.server == "cascade":
+            return f"Engine: {model} → Python engine on cascade: {self.reason}"
+        return (
+            f"Engine: {model} → Python engine on the legacy server: "
+            f"{self.reason}"
+        )
+
+
+class Exporter(Protocol):
+    """Exports a pipeline artifact for ``max serve``'s cache."""
+
+    format_version: str
+    """The artifact format version, part of the cache key."""
+
+    def __call__(self, args: PipelineArgs, destination: Path) -> None:
+        """Exports *args*'s pipeline artifact to *destination*.
+
+        Raises:
+            RuntimeError: If the export fails.
+        """
+        ...
+
+
+_AVAILABILITY_MODULE = "max.experimental.cascade.mach.availability"
+"""Reports whether the build can serve on Mach; only builds with Mach ship it."""
+
+
+def _mach_unavailable_reason() -> str | None:
+    """Returns why this build cannot serve on Mach, or ``None`` if it can."""
+    try:
+        spec = importlib.util.find_spec(_AVAILABILITY_MODULE)
+    except ModuleNotFoundError:
+        spec = None
+    if spec is None:
+        return "Mach is not part of this build"
+    reason = importlib.import_module(
+        _AVAILABILITY_MODULE
+    ).mach_unavailable_reason()
+    assert reason is None or isinstance(reason, str)
+    return reason
+
+
+_BUILD_FILE_PATTERNS = ("*.py", "*.so", "*.dylib", "*.mojopkg")
+"""The files under the ``max`` package whose stats identify a dev build."""
+
+
+def _build_identity() -> str:
+    """Identifies the MAX build, for the cache key.
+
+    Dev builds share one version string, so the stat of every Python source,
+    native module and kernel package in the ``max`` package stands in for a
+    build hash: editing a model's graph code or rebuilding a kernel exports a
+    new artifact.
+    """
+    digest = hashlib.sha256()
+    for root in importlib.import_module("max").__path__:
+        for pattern in _BUILD_FILE_PATTERNS:
+            for file in sorted(Path(root).rglob(pattern)):
+                stat = file.stat()
+                digest.update(
+                    f"{file}:{stat.st_size}:{stat.st_mtime_ns}".encode()
+                )
+    return digest.hexdigest()
+
+
+_KFD_NODES = Path("/sys/class/kfd/kfd/topology/nodes")
+
+
+def _get_command_stdout(command: list[str]) -> str | None:
+    """Returns *command*'s stdout, or ``None`` if it is absent or fails."""
+    if shutil.which(command[0]) is None:
+        return None
+    # amd-smi is a Python program: under a bazel-launched server it would
+    # import from MAX's interpreter and runfiles and exit nonzero.
+    env = {
+        key: value
+        for key, value in os.environ.items()
+        if not key.startswith("PYTHON") and "RUNFILES" not in key
+    }
+    try:
+        return subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=True,
+            env=env,
+        ).stdout
+    except (OSError, subprocess.SubprocessError) as error:
+        stderr = getattr(error, "stderr", None) or ""
+        _logger.warning("%s failed: %s %s", command[0], error, stderr.strip())
+        return None
+
+
+def _amd_smi_target(listed: str) -> str | None:
+    """Names the GPUs in ``amd-smi static --json`` output."""
+    try:
+        data = json.loads(listed)
+        gpus = data["gpu_data"] if isinstance(data, dict) else data
+        names = {
+            f"{gpu['asic']['market_name']},"
+            f"{gpu['asic']['target_graphics_version']}"
+            for gpu in gpus
+        }
+    except (ValueError, KeyError, TypeError) as error:
+        _logger.warning("Can't read amd-smi's GPU listing: %s", error)
+        return None
+    return ";".join(sorted(names)) or None
+
+
+def _kfd_target(nodes: Path) -> str | None:
+    """Names the AMD GPUs from the kernel driver's topology in sysfs.
+
+    The fallback when ``amd-smi`` fails. CPU nodes report version 0.
+    """
+    versions: set[str] = set()
+    for properties in nodes.glob("*/properties"):
+        try:
+            lines = properties.read_text().splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            name, _, value = line.partition(" ")
+            if name == "gfx_target_version" and value.strip() not in ("", "0"):
+                versions.add(f"gfx_target_version {value.strip()}")
+    return ";".join(sorted(versions)) or None
+
+
+def _gpu_target() -> str:
+    """Names the visible GPUs' architecture, for the cache key.
+
+    Reads ``nvidia-smi``, ``amd-smi`` or the AMD driver's sysfs topology, so
+    this process never opens a device context: the legacy model worker plans
+    its KV cache from free memory. A failed listing falls through to the next
+    source instead of failing startup.
+    """
+    listed = _get_command_stdout(
+        ["nvidia-smi", "--query-gpu=name,compute_cap", "--format=csv,noheader"]
+    )
+    if listed is not None:
+        return ";".join(sorted(set(listed.split("\n")) - {""}))
+    listed = _get_command_stdout(["amd-smi", "static", "--json"])
+    if listed is not None and (target := _amd_smi_target(listed)):
+        return target
+    return _kfd_target(_KFD_NODES) or "no-gpu-listing"
+
+
+def _stable(value: object) -> object:
+    """A stand-in for a value JSON can't encode, with no memory address."""
+    if isinstance(value, type):
+        return f"{value.__module__}.{value.__qualname__}"
+    return f"<{type(value).__module__}.{type(value).__qualname__}>"
+
+
+class ArtifactCache:
+    """Pipeline artifacts exported for ``max serve``, keyed by their config.
+
+    The key covers every resolved config field except the boot-only overlap
+    switch, the weights revision, the GPU target, the MAX build and the
+    artifact format version. A changed input therefore exports a new
+    artifact instead of booting a stale one.
+    """
+
+    def __init__(self, root: Path | None = None) -> None:
+        """Builds the cache in *root*.
+
+        ``None`` reads ``MAX_SERVE_ARTIFACT_CACHE_DIR``, then defaults to
+        ``artifacts`` under the Modular cache directory (``~/.cache/modular``
+        unless ``MODULAR_CACHE_DIR``, ``MODULAR_HOME`` or ``XDG_CACHE_HOME``
+        say otherwise). The environment is read here, not at import.
+        """
+        if root is None:
+            env_root = os.environ.get(ARTIFACT_CACHE_ENV)
+            root = Path(env_root) if env_root else _default_cache_root()
+        self.root = root.expanduser()
+
+    @staticmethod
+    def _model_dumps(dumped: dict[str, Any]) -> list[dict[str, Any]]:
+        """Returns the dumped config's per-role model configs."""
+        models = dumped.get("models")
+        if not isinstance(models, dict):
+            return []
+        return [model for model in models.values() if isinstance(model, dict)]
+
+    def key(self, config: PipelineConfig, format_version: str) -> str:
+        """Returns the cache key for *config*'s artifact."""
+        dumped = config.model_dump(mode="json", fallback=_stable)
+        # Overlap is chosen at boot: every accelerator export ships the
+        # overlap helper graphs.
+        dumped.get("runtime", {}).pop("disable_overlap", None)
+        # The KV tier is built at boot from engine flags; the graphs don't
+        # depend on it.
+        for model in self._model_dumps(dumped):
+            model.get("kv_cache", {}).pop("kv_connector_config", None)
+        weights = config.model.huggingface_weight_repo
+        keyed = {
+            "config": dumped,
+            "weights": [weights.repo_id, weights.revision],
+            "gpu": _gpu_target(),
+            "build": _build_identity(),
+            "format": format_version,
+        }
+        encoded = json.dumps(keyed, sort_keys=True)
+        return hashlib.sha256(encoded.encode()).hexdigest()[:32]
+
+    def artifact(self, key: str) -> Path:
+        """Returns where the artifact for *key* lives."""
+        return self.root / key / "model.m"
+
+    def lookup(self, key: str) -> Path | None:
+        """Returns the cached artifact for *key*, or ``None``."""
+        path = self.artifact(key)
+        return path if path.exists() else None
+
+    def fill(
+        self, key: str, export: Callable[[Path], None]
+    ) -> tuple[Path, bool]:
+        """Exports the artifact for *key* unless it is cached.
+
+        Exports into a private directory, then renames it into place, so a
+        concurrent start never sees a partial artifact.
+
+        Returns:
+            The artifact path, and whether it was already cached.
+        """
+        if (cached := self.lookup(key)) is not None:
+            return cached, True
+        self.root.mkdir(parents=True, exist_ok=True)
+        # Unique even across PID namespaces sharing one cache volume.
+        scratch = Path(tempfile.mkdtemp(prefix=f"{key}.tmp-", dir=self.root))
+        try:
+            export(scratch / "model.m")
+            # A concurrent start may have filled the key while this exported.
+            if self.lookup(key) is None:
+                scratch.rename(self.root / key)
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+        return self.artifact(key), False
+
+
+def mach_worker_gap(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> str | None:
+    """Returns the first part of *config* cascade's Mach worker can't serve.
+
+    This is the declaration of what Mach serves: a config it passes serves on
+    Mach, and the worker is assumed to serve it. These are the worker's
+    limits in ``max/mach/docs/cascade-worker.md``. A config the export or the
+    engine boot would refuse must fail here instead, so ``max serve`` falls
+    back to the Python engine rather than failing to start.
+
+    Returns:
+        A phrase naming the feature, or ``None`` when the worker can serve it.
+    """
+    if arch.task is not PipelineTask.TEXT_GENERATION:
+        return f"the Mach worker serves text generation, not {arch.task.value}"
+    if config.model.default_device_spec.device_type == "cpu":
+        return "the Mach worker needs a GPU"
+    if config.lora is not None and config.lora.enable_lora:
+        return "LoRA is not supported by the Mach worker"
+    return (
+        _image_gap(arch)
+        or _spec_decode_gap(config)
+        or _data_parallel_gap(config, arch)
+        or _expert_parallel_gap(config, arch)
+        or _kv_connector_gap(config, arch)
+    )
+
+
+def _image_gap(arch: SupportedArchitecture) -> str | None:
+    """Returns why the Mach worker can't serve *arch*'s images.
+
+    The worker runs images through the artifact's vision encoder, and the
+    export records the graphs an architecture registers by role. An
+    architecture that registers none is built by its pipeline model, so its
+    graphs are not known here.
+    """
+    if (
+        InputModality.IMAGE in arch.input_modalities
+        and arch.modules
+        and GraphRole.VISION.value not in arch.modules
+    ):
+        return (
+            f"{arch.name} takes images but registers no vision encoder for"
+            " the Mach worker"
+        )
+    return None
+
+
+def _spec_decode_gap(config: PipelineConfig) -> str | None:
+    """Returns the speculative decoding setting the Mach engine can't boot."""
+    speculative = config.speculative
+    if speculative is None or speculative.speculative_method is None:
+        return None
+    if speculative.synthetic_acceptance_rate is not None:
+        return (
+            "synthetic acceptance is a benchmark mode the Mach worker does not"
+            " serve"
+        )
+    if speculative.use_relaxed_acceptance_for_thinking:
+        return "the Mach engine has no relaxed acceptance for thinking"
+    if speculative.use_greedy_acceptance:
+        # A greedy-acceptance artifact refuses sampled requests, and its boot
+        # refuses a checkpoint that samples by default.
+        return "the Mach worker does not serve greedy-acceptance spec decode"
+    return None
+
+
+def _decoder(arch: SupportedArchitecture) -> type | None:
+    """Returns *arch*'s registered decoder module, if it registers modules."""
+    return arch.modules.get(GraphRole.DECODER.value)
+
+
+def _data_parallel_gap(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> str | None:
+    """Returns why *arch* can't export *config*'s data-parallel replicas.
+
+    The export records the replicas and the engine places requests on them,
+    so the worker needs no flag; this mirrors the export's own check.
+    """
+    dp = config.model.data_parallel_degree
+    if dp <= 1:
+        return None
+    decoder = _decoder(arch)
+    if decoder is None or not supports_data_parallel(decoder):
+        return f"{arch.name} does not support data parallelism (dp={dp})"
+    devices = len(config.model.device_specs)
+    if dp != devices and not (
+        supports_multi_device_replicas(decoder) and devices % dp == 0
+    ):
+        return (
+            f"data parallelism needs one replica per device, got {dp} replicas"
+            f" over {devices} devices"
+        )
+    return None
+
+
+def _expert_parallel_gap(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> str | None:
+    """Returns why the worker can't serve *config*'s expert parallelism.
+
+    The export records the expert-parallel group and its init graph, so the
+    worker needs no flag on one node.
+    """
+    ep = config.runtime.ep_size
+    if ep <= 1:
+        return None
+    devices = len(config.model.device_specs)
+    if ep > devices:
+        return (
+            f"expert parallelism across nodes (ep={ep} over {devices} devices)"
+            " is not configured by the Mach worker"
+        )
+    model_config = arch.config
+    if not (
+        isinstance(model_config, type)
+        and issubclass(model_config, DeploymentConfig)
+        and (
+            issubclass(model_config, ExpertParallelDeploymentConfig)
+            or not model_config.expert_parallel_communication
+        )
+    ):
+        return f"{arch.name} does not support expert parallelism (ep={ep})"
+    return None
+
+
+def _kv_connector_gap(
+    config: PipelineConfig, arch: SupportedArchitecture
+) -> str | None:
+    """Returns why the Mach engine can't boot *config*'s KV connector."""
+    connector = config.model.kv_cache.kv_connector_config
+    kind = connector.type.value
+    if kind == "null":
+        return None
+    if kind not in ("rust_tiered", "tiered", "dkv"):
+        return f"the {kind} KV connector is not supported by the Mach worker"
+    # The engine serves the prefix cache the artifact records, which follows
+    # the architecture (max._artifact.export.serves_prefix_caching).
+    if (
+        not arch.prefix_caching_in_artifacts
+        and arch.required_arguments.get("enable_prefix_caching") is False
+    ):
+        return f"the {kind} KV connector needs prefix caching"
+    if kind == "dkv":
+        if not connector.block_store_endpoint:
+            return "the dkv KV connector needs a block_store_endpoint"
+        if (sys.platform, platform.machine()) != ("linux", "x86_64"):
+            return "the Mach engine builds the dkv KV connector only for x86_64"
+    elif connector.host_offload_max_gb is None:
+        # The engine has no default host-tier size.
+        return (
+            f"the {kind} KV connector needs host_offload_max_gb on the Mach"
+            " worker"
+        )
+    return None
+
+
+ARTIFACT_SERVE_ARGS = frozenset(
+    {"cascade", "force_download", "served_model_name", "verbose"}
+)
+"""The ``PipelineArgs`` fields ``max serve`` takes beside an artifact.
+
+``max export`` records every other field, and the artifact's graphs are
+compiled for those values.
+"""
+
+_EXPORT_ONLY_ARGS = ("quantization_format", "targets", "error_report_dir")
+"""Export-time settings an artifact's graphs already hold.
+
+The quantizers are ops in the exported graphs, so serving the artifact
+builds no quantization config.
+"""
+
+
+def is_artifact_path(model_path: str) -> bool:
+    """Returns whether *model_path* names a ``max export`` artifact.
+
+    The rule is the engine's: a directory whose name ends in ``.m``.
+    """
+    path = Path(model_path)
+    return path.suffix == ARTIFACT_SUFFIX and path.is_dir()
+
+
+def artifact_pipeline_args(
+    artifact: Path, overrides: Mapping[str, object] | None = None
+) -> PipelineArgs:
+    """Rebuilds the arguments *artifact* was exported with, to serve it.
+
+    The model and weight revisions are pinned to the commit the export
+    read, so the tokenizer, chat template and weights match the graphs.
+
+    Args:
+        artifact: A ``max export`` artifact directory.
+        overrides: Values for fields in :data:`ARTIFACT_SERVE_ARGS`.
+
+    Returns:
+        The arguments, with the export-only quantization settings cleared.
+
+    Raises:
+        ArtifactError: If *artifact* has no readable metadata, is of another
+            format version, records no export settings, or holds pipeline
+            stages.
+        ValueError: If *overrides* names a field the artifact fixes.
+    """
+    metadata_file = artifact / METADATA_FILE_NAME
+    if not metadata_file.is_file():
+        raise ArtifactError(
+            f"{artifact} is not a max export artifact: it has no "
+            f"{METADATA_FILE_NAME}"
+        )
+    metadata = ArtifactMetadata.from_dict(json.loads(metadata_file.read_text()))
+    if metadata.artifact_version != ARTIFACT_VERSION:
+        raise ArtifactError(
+            f"{artifact} is artifact format version "
+            f"{metadata.artifact_version}, but this max serve reads version "
+            f"{ARTIFACT_VERSION}; export it again with this MAX build"
+        )
+    inputs = metadata.export_inputs or {}
+    recorded = inputs.get("pipeline")
+    if not isinstance(recorded, dict):
+        raise ArtifactError(
+            f"{artifact} records no export settings to serve it with; "
+            "export it again with this MAX build"
+        )
+    if inputs.get("pipeline_parallel_partition") is not None:
+        raise ArtifactError(
+            f"{artifact} holds pipeline stages, which max serve does not "
+            "serve; export it without --pipeline-parallel-partition"
+        )
+    fixed = sorted(set(overrides or {}) - ARTIFACT_SERVE_ARGS)
+    if fixed:
+        raise ValueError(
+            f"{artifact} fixes {', '.join(fixed)}; pass them to max export"
+        )
+    values: dict[str, object] = {
+        k: v for k, v in recorded.items() if k not in _EXPORT_ONLY_ARGS
+    }
+    values.update(overrides or {})
+    model_path = values.get("model_path")
+    if not values.get("weight_path"):
+        for ref in metadata.model_sources:
+            if ref.repo_id == model_path:
+                values["huggingface_model_revision"] = ref.revision
+                values["huggingface_weight_revision"] = ref.revision
+                break
+    return PipelineArgs.model_validate(values)
+
+
+def _resolve_architecture(args: PipelineArgs) -> SupportedArchitecture | None:
+    """Resolves *args*'s main architecture as the serve paths do."""
+    PIPELINE_REGISTRY._import_custom_architectures(
+        args.runtime.custom_architectures
+    )
+    name = args.main_architecture_name
+    task = args.task
+    if task == PipelineTask.UNDEFINED:
+        task = PIPELINE_REGISTRY.retrieve_pipeline_task(name)
+    return PIPELINE_REGISTRY.retrieve_architecture(
+        architecture_name=name,
+        prefer_module_v3=args.runtime.prefer_module_v3,
+        task=task,
+    )
+
+
+def select_engine(
+    args: PipelineArgs,
+    *,
+    force_cascade: bool | None,
+    exporter: Exporter,
+    cache: ArtifactCache | None = None,
+    artifact: Path | None = None,
+) -> EngineChoice:
+    """Picks the engine and server for *args*, once, at startup.
+
+    Args:
+        args: The resolved ``max serve`` arguments.
+        force_cascade: ``True`` for ``--cascade``, ``False`` for
+            ``--no-cascade``, ``None`` to pick automatically.
+        exporter: Exports an artifact on a cache miss.
+        cache: Where exported artifacts live. ``None`` uses the default.
+        artifact: The ``max export`` artifact ``--model`` names, which
+            *args* were rebuilt from. Only Mach serves it, and it is booted
+            as it is, with no export.
+
+    Returns:
+        The pick. A Mach pick carries the artifact to boot.
+
+    Raises:
+        ValueError: If the architecture runs only on Mach and Mach doesn't
+            serve this config, or declares Mach with no cascade pipeline,
+            or Mach can't serve *artifact*.
+        RuntimeError: If the export fails.
+    """
+    if artifact is not None:
+        return _artifact_choice(args, artifact, force_cascade)
+    if force_cascade is False:
+        return EngineChoice("python", "legacy", "--no-cascade")
+    if is_cascade_local_model_path(args.model_path):
+        return EngineChoice("python", "cascade", "a cascade test fixture")
+
+    def python(reason: str, *, buildable: bool = True) -> EngineChoice:
+        # Cascade serves a MAX-engine model with the standard server's
+        # request handling and model worker. Only a model it cannot build
+        # stays on the legacy server, unless --cascade asks for cascade.
+        server: Server = "cascade" if force_cascade or buildable else "legacy"
+        return EngineChoice("python", server, reason)
+
+    if os.environ.get("MAX_SERVE_DUMMY_MODEL"):
+        return python("MAX_SERVE_DUMMY_MODEL serves a dummy model")
+
+    override = os.environ.get(ENGINE_ENV)
+    if override == "python":
+        return python(f"{ENGINE_ENV}=python")
+    if override not in (None, "", "mach"):
+        raise ValueError(
+            f"{ENGINE_ENV} must be mach or python, not {override!r}."
+        )
+
+    arch = _resolve_architecture(args)
+    if arch is None:
+        return python("no MAX architecture for this model", buildable=False)
+    # --cascade picks the server, not the engine: the architecture's
+    # declaration and the Mach worker's gaps pick the engine either way.
+    engine = ServeEngine.MACH_ONLY if override == "mach" else arch.engine
+    support = cascade_support(arch, engine)
+    if support.engine == "python":
+        return python(support.reason)
+    # The cascade pipeline builds these Python workers in place of Mach's, so
+    # a model that would serve on Mach keeps cascade with them.
+    if args.model_worker_impl is not None:
+        return EngineChoice(
+            "python", "cascade", "--model-worker-impl names the model worker"
+        )
+    if args.tokenizer_impl is not None and engine is not ServeEngine.MACH_ONLY:
+        return EngineChoice(
+            "python", "cascade", "--tokenizer-impl keeps the MAX model worker"
+        )
+
+    def unserved(reason: str) -> EngineChoice:
+        if engine is not ServeEngine.MACH_ONLY:
+            return python(reason)
+        why = (
+            f"{ENGINE_ENV}=mach asks for Mach"
+            if override == "mach"
+            else f"{arch.name} runs only on Mach"
+        )
+        raise ValueError(f"{why}, and {reason}.")
+
+    if (unavailable := _mach_unavailable_reason()) is not None:
+        return unserved(unavailable)
+    config = PipelineConfig.from_args(args)
+    if (gap := mach_worker_gap(config, arch)) is not None:
+        return unserved(gap)
+
+    artifact, cached = mach_artifact(args, config, exporter, cache)
+    how = "artifact cached" if cached else "artifact exported"
+    return EngineChoice("mach", "cascade", f"{how}: {artifact}", artifact)
+
+
+def _artifact_choice(
+    args: PipelineArgs,
+    artifact: Path,
+    force_cascade: bool | None,
+) -> EngineChoice:
+    """Picks Mach for a ``max export`` artifact, or says why it can't.
+
+    The Python engine can't read an artifact, so there is no fallback.
+    """
+
+    def refuse(reason: str) -> ValueError:
+        return ValueError(
+            f"{artifact} is a max export artifact, which only the Rust engine "
+            f"(Mach) serves, and {reason}."
+        )
+
+    if force_cascade is False:
+        raise refuse("--no-cascade serves on the standard server")
+    if (unavailable := _mach_unavailable_reason()) is not None:
+        raise refuse(unavailable)
+    arch = _resolve_architecture(args)
+    if arch is None:
+        raise refuse(f"MAX has no architecture for {args.model_path}")
+    gap = mach_worker_gap(PipelineConfig.from_args(args), arch)
+    if gap is not None:
+        raise refuse(gap)
+    return EngineChoice(
+        "mach", "cascade", f"max export artifact {artifact}", artifact
+    )
+
+
+@dataclass(frozen=True)
+class CascadeSupport:
+    """How cascade serves an architecture, from its declarations alone."""
+
+    engine: Engine
+    """The engine before the Mach worker's per-config gaps are checked."""
+
+    handling: str
+    """What answers the request on cascade: the pipeline Mach serves
+    through, or the standard server's request handling."""
+
+    reason: str
+    """Why, for the coverage report and the startup log."""
+
+
+STANDARD_HANDLING = "standard server handling"
+
+
+def cascade_support(
+    arch: SupportedArchitecture, engine: ServeEngine | None = None
+) -> CascadeSupport:
+    """Reports how ``max serve --cascade`` serves *arch*.
+
+    :func:`select_engine` picks from this, and the coverage report renders
+    it, so the two cannot disagree.
+
+    Args:
+        arch: The architecture.
+        engine: The engine to report for, when ``MAX_SERVE_ENGINE`` overrides
+            the declaration. ``None`` uses ``arch.engine``.
+
+    Returns:
+        The engine and handling. A Mach engine may still fall back to the MAX
+        model worker for a config the Mach worker does not serve.
+
+    Raises:
+        ValueError: If *arch* has no cascade pipeline but declares Mach, or
+            *engine* asks for Mach.
+    """
+    # Only MAX_SERVE_ENGINE=mach passes an engine that the declaration does
+    # not imply.
+    overridden = engine is not None and arch.engine is ServeEngine.PYTHON
+    engine = engine or arch.engine
+    if engine is ServeEngine.PYTHON:
+        return CascadeSupport(
+            "python", STANDARD_HANDLING, "not migrated to Mach"
+        )
+    factory = arch.cascade_pipeline_factory
+    if factory is None:
+        if overridden:
+            raise ValueError(
+                f"{ENGINE_ENV}=mach asks for Mach, and {arch.name} has no "
+                "cascade pipeline."
+            )
+        raise ValueError(
+            f"{arch.name} declares Mach but no cascade pipeline factory."
+        )
+    return CascadeSupport(
+        "mach",
+        getattr(factory, "__name__", repr(factory)),
+        "runs only on Mach"
+        if engine is ServeEngine.MACH_ONLY
+        else "migrated to Mach",
+    )
+
+
+def mach_artifact(
+    args: PipelineArgs,
+    config: PipelineConfig,
+    exporter: Exporter,
+    cache: ArtifactCache | None = None,
+) -> tuple[Path, bool]:
+    """Returns the cached pipeline artifact for *config*, exporting on a miss.
+
+    Args:
+        args: The arguments *config* was built from, which the exporter reads.
+        config: The resolved config, which keys the cache.
+        exporter: Exports the artifact on a cache miss.
+        cache: Where exported artifacts live. ``None`` uses the default.
+
+    Returns:
+        The artifact path, and whether it was already cached.
+
+    Raises:
+        RuntimeError: If the export fails.
+    """
+    cache = cache or ArtifactCache()
+    return cache.fill(
+        cache.key(config, exporter.format_version),
+        lambda destination: exporter(args, destination),
+    )
+
+
+__all__ = [
+    "ARTIFACT_CACHE_ENV",
+    "ARTIFACT_SERVE_ARGS",
+    "ENGINE_ENV",
+    "STANDARD_HANDLING",
+    "ArtifactCache",
+    "CascadeSupport",
+    "EngineChoice",
+    "Exporter",
+    "artifact_pipeline_args",
+    "cascade_support",
+    "is_artifact_path",
+    "mach_artifact",
+    "mach_worker_gap",
+    "select_engine",
+]

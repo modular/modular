@@ -48,7 +48,7 @@ comptime ROW_M_END = 131072
 
 def _rows() -> List[TuningConfigSM100]:
     return Table(_get_tuning_list_sm100_bf16(), "bf16_heuristic_outliers").find(
-        rule=lambda (x: TuningConfigSM100) -> Bool: x.K == K and x.N == N
+        rule=lambda x: x.K == K and x.N == N
     )
 
 

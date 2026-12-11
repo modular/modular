@@ -36,22 +36,22 @@ __union Uneven(ImplicitlyCopyable):
 
 
 @export
-def flag_address() abi("Mojo") -> Pointer[Flag, ImmStaticOrigin]:
+def flag_address() abi(.mojo) -> Pointer[Flag, ImmStaticOrigin]:
     return Pointer(to=global_constant[Flag.value(True)]())
 
 
 @export
-def word_address() abi("Mojo") -> Pointer[Word, ImmStaticOrigin]:
+def word_address() abi(.mojo) -> Pointer[Word, ImmStaticOrigin]:
     return Pointer(to=global_constant[Word.value(17)]())
 
 
 @export
-def wide_address() abi("Mojo") -> Pointer[Uneven, ImmStaticOrigin]:
+def wide_address() abi(.mojo) -> Pointer[Uneven, ImmStaticOrigin]:
     return Pointer(to=global_constant[Uneven.wide(1, 2, 3, 4, 5)]())
 
 
 @export
-def aligned_address() abi("Mojo") -> Pointer[Uneven, ImmStaticOrigin]:
+def aligned_address() abi(.mojo) -> Pointer[Uneven, ImmStaticOrigin]:
     return Pointer(
         to=global_constant[
             Uneven.aligned(SIMD[DType.int64, 4](11, 22, 33, 44))
@@ -60,7 +60,7 @@ def aligned_address() abi("Mojo") -> Pointer[Uneven, ImmStaticOrigin]:
 
 
 @export
-def empty_address() abi("Mojo") -> Pointer[Word, ImmStaticOrigin]:
+def empty_address() abi(.mojo) -> Pointer[Word, ImmStaticOrigin]:
     return Pointer(to=global_constant[Word.none()]())
 
 
@@ -106,7 +106,7 @@ struct Outer(ImplicitlyCopyable):
 
 
 @export
-def address() abi("Mojo") -> Pointer[Outer, ImmStaticOrigin]:
+def address() abi(.mojo) -> Pointer[Outer, ImmStaticOrigin]:
     return Pointer(to=global_constant[Outer(NamedEvent.named("hello"), 91)]())
 
 
@@ -135,20 +135,20 @@ def add(value: Int) -> Int:
 
 # LLVM-DAG: @global_constant{{(_[0-9]+)?}} = internal constant <{{.*}}ptr @{{.*}}::add{{.*}}i8 1, [7 x i8] zeroinitializer{{.*}}align 16
 @export
-def read_event() abi("Mojo") -> Pointer[Event, ImmStaticOrigin]:
+def read_event() abi(.mojo) -> Pointer[Event, ImmStaticOrigin]:
     return Pointer(to=global_constant[Event.callback(Callback(add, 11, 23))]())
 
 
 # LLVM-DAG: @global_constant{{(_[0-9]+)?}} = internal constant <{{.*}}i8 5{{.*}}ptr @static_string_{{.*}}align 8
 @export
-def read_named() abi("Mojo") -> Pointer[Action, ImmStaticOrigin]:
+def read_named() abi(.mojo) -> Pointer[Action, ImmStaticOrigin]:
     return Pointer(to=global_constant[Action.named(5, "hello")]())
 
 
 # LLVM-DAG: @global_constant{{(_[0-9]+)?}} = internal constant <{{.*}}i8 5{{.*}}ptr @{{.*}}::add{{.*}}align 8
-# TYPE-DAG: getelementptr { { i64, [24 x i8] }, i8 }
+# TYPE-DAG: getelementptr { { i64, ptr, i64, i64 }, i8 }
 @export
-def read_action() abi("Mojo") -> Pointer[Action, ImmStaticOrigin]:
+def read_action() abi(.mojo) -> Pointer[Action, ImmStaticOrigin]:
     return Pointer(to=global_constant[Action.call(5, Callback(add, 11, 23))]())
 
 

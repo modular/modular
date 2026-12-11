@@ -139,10 +139,10 @@ def test_field_types() raises:
 
 
 def test_field_by_name() raises:
-    """Check `field["host"]` gives a handle whose .T is usable."""
-    # `field[name]` returns a `Reflected` handle itself (here `Reflected[String]`),
+    """Check `Field["host"]` gives a handle whose .T is usable."""
+    # `Field[name]` returns a `Reflected` handle itself (here `Reflected[String]`),
     # not the bare field type, so you can keep chaining reflection methods on it.
-    comptime host_handle = reflect[Config].field["host"]
+    comptime host_handle = reflect[Config].Field["host"]
     var default_host: host_handle.T = "localhost"
     assert_equal(default_host, "localhost")
 

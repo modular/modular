@@ -48,6 +48,7 @@ from max.nn._graph_ops import (
     _is_sm10x_gpu,
     block_diagonal_block_scaled_matmul,
     block_scales_interleave,
+    ceildiv,
     dynamic_block_scaled_matmul,
     dynamic_block_scaled_matmul_amd,
     quantize_dynamic_block_scaled,
@@ -420,6 +421,85 @@ def _swiglu_dense_rule(
 
 
 swiglu_dense_op = F.functional(_swiglu_dense, rule=_swiglu_dense_rule)
+
+
+def _shared_ffn(
+    codes: TensorValue,
+    a_scales: TensorValue,
+    w13: TensorValue,
+    w13_scale: TensorValue,
+    w2: TensorValue,
+    w2_scale: TensorValue,
+    limit: float,
+) -> TensorValue:
+    """``down(swiglu(gate_up(x)))`` of MXFP8 tokens as one op, bf16 out.
+
+    ``dsv41.shared_ffn.mxfp8`` fuses the clamped SwiGLU and its quantize
+    into the gate_up GEMM at decode M and runs the unfused ops past it; its
+    bits are those of :meth:`MXFP8Linear.forward_quantized` followed by
+    :meth:`MXFP8Linear.forward_swiglu`. SM100 only.
+    """
+    _check_compact(w13, w13_scale)
+    _check_compact(w2, w2_scale)
+    rows = codes.shape[0]
+    n13 = int(w13.shape[0])
+    hidden = int(w2.shape[0])
+    inter = n13 // 2
+    if n13 % 256 or hidden % 32 or int(w2.shape[1]) != inter:
+        raise ValueError(
+            f"shared FFN weights {w13.shape} and {w2.shape} do not chain"
+        )
+
+    def interleaved(scale: TensorValue) -> TensorValue:
+        return block_scales_interleave(
+            ops.repeat_interleave(scale, 32, axis=0), sf_vector_size=32
+        )
+
+    device = codes.device
+    results = ops.custom(
+        "dsv41.shared_ffn.mxfp8",
+        device=device,
+        values=[
+            codes,
+            a_scales,
+            w13,
+            interleaved(w13_scale),
+            w2,
+            interleaved(w2_scale),
+        ],
+        out_types=[
+            TensorType(DType.bfloat16, [rows, hidden], device),
+            TensorType(DType.bfloat16, [rows, n13], device),
+            TensorType(DType.float8_e4m3fn, [rows, inter], device),
+            TensorType(
+                DType.float8_e8m0fnu,
+                [ceildiv(rows, Dim(128)), inter // 128, 32, 4, 4],
+                device,
+            ),
+        ],
+        parameters={"swiglu_limit": limit},
+    )
+    return results[0].tensor
+
+
+def _shared_ffn_rule(
+    codes: TensorLayout,
+    a_scales: TensorLayout,
+    w13: TensorLayout,
+    w13_scale: TensorLayout,
+    w2: TensorLayout,
+    w2_scale: TensorLayout,
+    limit: float,
+) -> list[AxisAssignment]:
+    """Whole weights: the token rows replicate or split, never K or N."""
+    return [
+        AxisAssignment((R, R, R, R, R, R), (R,)),
+        AxisAssignment((Sharded(0), Sharded(0), R, R, R, R), (Sharded(0),)),
+    ]
+
+
+shared_ffn_op = F.functional(_shared_ffn, rule=_shared_ffn_rule)
+"""The data-parallel shared expert as one op; see :func:`_shared_ffn`."""
 
 
 def _dense_rope_tail(

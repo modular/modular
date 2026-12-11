@@ -7,7 +7,7 @@
 // CHECK-NOT: lit.struct.decl
 lit.struct.decl @SmallVector<N, T: type> register_passable {
   lit.struct.field data: !pop.array<N, T>
-}
+} <transparentWrapper>
 
 !size2 = !lit.struct<@SmallVector<2, :type !kgen.simd<4, f32>>>
 !size4 = !lit.struct<@SmallVector<4, :type !kgen.simd<1, f64>>>
@@ -16,7 +16,7 @@ lit.struct.decl @SmallVector<N, T: type> register_passable {
 // CHECK-NOT: lit.struct.decl
 lit.struct.decl @Box<T: type> register_passable {
   lit.struct.field value: !kgen.param<T>
-}
+} <transparentWrapper>
 
 // CHECK-NOT: lit.struct.decl
 lit.struct.decl @Pair<T1: type, T2: type> {
@@ -43,15 +43,39 @@ kgen.func @struct_extract(%pair: !i8Pair) -> i8 {
   hlcf.return %0 : i8
 }
 
+!nestedPair = !lit.struct<@Pair<:type !i8Pair, :type i8>>
+
+// A nested field read extends the parent's chain instead of starting a new
+// extract.
+// CHECK-LABEL: @struct_extract_nested
+kgen.func @struct_extract_nested(%pair: !nestedPair) -> i8 {
+  // CHECK: kgen.struct.extract %{{.*}}[0][1]
+  %0 = lit.struct.extract %pair[first] : !i8Pair from !nestedPair
+  %1 = lit.struct.extract %0[second] : i8 from !i8Pair
+  hlcf.return %1 : i8
+}
+
+// Unlike the canonicalizer, the merge does not require the parent to have a
+// single use: a parent another op reads still computes its own extraction.
+// CHECK-LABEL: @struct_extract_shared_parent
+kgen.func @struct_extract_shared_parent(%pair: !nestedPair) -> (!i8Pair, i8) {
+  // CHECK: %[[PARENT:.*]] = kgen.struct.extract %{{.*}}[0] :
+  // CHECK: kgen.struct.extract %{{.*}}[0][1]
+  // CHECK: hlcf.return %[[PARENT]],
+  %0 = lit.struct.extract %pair[first] : !i8Pair from !nestedPair
+  %1 = lit.struct.extract %0[second] : i8 from !i8Pair
+  hlcf.return %0, %1 : !i8Pair, i8
+}
+
 lit.struct.decl @NestedA<T: type> register_passable {
   lit.struct.field v: !kgen.param<T>
-}
+} <transparentWrapper>
 lit.struct.decl @NestedB<t: dtype> register_passable {
   lit.struct.field a: !lit.struct<@NestedA<:type !kgen.simd<1, t>>>
-}
+} <transparentWrapper>
 lit.struct.decl @NestedC register_passable {
   lit.struct.field b: !lit.struct<@NestedB<:dtype f32>>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: @use_nested(%arg0: !kgen.scalar<f32>)
 kgen.func @use_nested(%a: !lit.struct<@NestedC>) {
@@ -66,11 +90,11 @@ kgen.func @struct_element(%a: !kgen.pointer<!lit.struct<@NestedA<:type !kgen.sim
 
 lit.struct.decl @IndexStruct register_passable {
   lit.struct.field value : index
-}
+} <transparentWrapper>
 
 lit.struct.decl @StructInsideStruct register_passable {
   lit.struct.field x : !lit.struct<@IndexStruct>
-}
+} <transparentWrapper>
 
 lit.struct.decl @IndexField {
   lit.struct.field first: index
@@ -94,7 +118,7 @@ lit.struct.decl @Struct register_passable {}
 
 lit.struct.decl @StructParam<param: @Struct> register_passable {
   lit.struct.field value : !pop.array<apply(:(!lit.struct<@Struct>) -> index @return_one, param), index>
-}
+} <transparentWrapper>
 
 lit.fn @return_one(%arg0: !lit.struct<@Struct>) -> index {
   %0 = index.constant 0
@@ -171,16 +195,6 @@ lit.fn @raw_pointer_from_ref_type<q: !lit.origin<false>>(%a: !lit.ref<@Struct, i
   hlcf.return %ptr: !kgen.pointer<@Struct>
 }
 
-// CHECK-LABEL: kgen.generator @ref_to_kgen_ptr
-// CHECK-SAME: (%arg0: !kgen.pointer<struct<()>>) -> !kgen.pointer<struct<()>>
-lit.fn @ref_to_kgen_ptr<q: !lit.origin<false>>(%a: !lit.ref<@Struct, imm q>)
-  -> !kgen.pointer<!kgen.struct<()>> {
-  // CHECK-NEXT: hlcf.return %arg0
-  %ptr = lit.ref.to_kgen_ptr %a : !lit.ref<@Struct, imm q>
-                                -> !kgen.pointer<!kgen.struct<()>>
-  hlcf.return %ptr: !kgen.pointer<!kgen.struct<()>>
-}
-
 // CHECK-LABEL: kgen.generator @ref_from_kgen_ptr
 // CHECK-SAME: (%arg0: !kgen.pointer<struct<()>>) -> !kgen.pointer<struct<()>>
 lit.fn @ref_from_kgen_ptr<q: !lit.origin<false>>(%a: !kgen.pointer<!kgen.struct<()>>)
@@ -189,21 +203,6 @@ lit.fn @ref_from_kgen_ptr<q: !lit.origin<false>>(%a: !kgen.pointer<!kgen.struct<
   %ref = lit.ref.from_kgen_ptr %a : !kgen.pointer<!kgen.struct<()>>
                                   -> !lit.ref<@Struct, imm q>
   hlcf.return %ref: !lit.ref<@Struct, imm q>
-}
-
-// CHECK-LABEL: kgen.generator @ref_kgen_ptr_roundtrip
-// CHECK-SAME: (%arg0: !kgen.pointer<struct<(si32, ui32) memoryOnly>>)
-lit.fn @ref_kgen_ptr_roundtrip<q: !lit.origin<false>>
-  (%a: !lit.ref<!lit.struct<@PairStruct>, imm q>)
-  -> !lit.ref<!lit.struct<@PairStruct>, imm q> {
-  // Convert to kgen pointer - uses memoryOnly to match @PairStruct
-  // CHECK-NEXT: hlcf.return %arg0
-  %ptr = lit.ref.to_kgen_ptr %a : !lit.ref<!lit.struct<@PairStruct>, imm q>
-                                -> !kgen.pointer<!kgen.struct<(si32, ui32) memoryOnly>>
-  // Convert back to ref
-  %ref = lit.ref.from_kgen_ptr %ptr : !kgen.pointer<!kgen.struct<(si32, ui32) memoryOnly>>
-                                    -> !lit.ref<!lit.struct<@PairStruct>, imm q>
-  hlcf.return %ref: !lit.ref<!lit.struct<@PairStruct>, imm q>
 }
 
 lit.struct.decl @PairStruct {
@@ -376,13 +375,13 @@ lit.fn @parameterized_declref_type() {
 
 lit.struct.decl @SIMD<size: @Int, type: dtype> register_passable {
   lit.struct.field value : !kgen.simd<apply(:(!lit.struct<@Int>) -> index @unbox, size), type>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Int register_passable {}
 
 lit.struct.decl @StaticTuple<size, ty: type> register_passable {
   lit.struct.field array : !pop.array<size, ty>
-}
+} <transparentWrapper>
 
 // -----
 
@@ -399,11 +398,11 @@ lit.fn @pass(%arg0: index) -> index {
 
 lit.struct.decl @SIMD<size> register_passable {
   lit.struct.field value : !kgen.simd<apply(:(index) -> index @pass, size), si32>
-}
+} <transparentWrapper>
 
 lit.struct.decl @UnaryClosure<input_type: type> register_passable {
   lit.struct.field value : !kgen.generator<(!kgen.param<input_type>) -> ()>
-}
+} <transparentWrapper>
 
 //===----------------------------------------------------------------------===//
 // Recursive Structs
@@ -423,7 +422,7 @@ lit.struct.decl @Foo {
 
 lit.struct.decl @Pointer<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 !bar_ref = !lit.struct<@Bar>
 !foo_ref = !lit.struct<@Foo>
@@ -481,7 +480,7 @@ kgen.func @structExtractBarFromFoo(%arg0: !foo_ref) -> !bar_ref {
 
 lit.struct.decl @Recursive register_passable {
   lit.struct.field x : !kgen.pointer<@Recursive>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: @thing
 // CHECK: -> !kgen.pointer<none>
@@ -518,7 +517,7 @@ lit.fn @trait_fn<T: trait<@Trait>>() {
 
 lit.struct.decl @Ptr register_passable {
   lit.struct.field ptr: !kgen.pointer<index>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL:  kgen.func @f(%arg0: !kgen.pointer<index>)
 kgen.func @f(%x: !kgen.pointer<index>) {
@@ -546,11 +545,11 @@ kgen.func @pass_it(%y: !ptr) {
 
 lit.struct.decl @Bar register_passable {
   lit.struct.field foo: !foo
-}
+} <transparentWrapper>
 
 lit.struct.decl @Foo register_passable {
   lit.struct.field bar_ptr: !kgen.pointer<@Bar>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL:  kgen.func @f(%arg0: !kgen.pointer<none>)
 kgen.func @f(%bar: !bar) {
@@ -572,7 +571,7 @@ kgen.func @g(%arg0: !kgen.pointer<@Bar>) {
 
 lit.struct.decl @Pointer<T: type, as> register_passable_trivial {
   lit.struct.field value: !kgen.pointer<T, as>
-}
+} <transparentWrapper>
 
 lit.fn @make_ptr<T: type>() -> !kgen.pointer<T> {
   hlcf.unreachable
@@ -610,11 +609,11 @@ lit.fn @example<T: trait<@Bar>>() -> !lit.struct<@Thing<:trait<@Foo> [!kgen.para
 
 lit.struct.decl @Int register_passable {
   lit.struct.field value : index
-}
+} <transparentWrapper>
 
 lit.struct.decl @StaticTuple<size, ty: type> register_passable {
   lit.struct.field array : !pop.array<size, ty>
-}
+} <transparentWrapper>
 
 kgen.generator @type_values() {
   // CHECK: kgen.param.declare func_type: type = <[

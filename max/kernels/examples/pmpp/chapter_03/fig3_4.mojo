@@ -19,7 +19,6 @@ from std.math import ceildiv
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 # ========================== KERNEL CODE ==========================
 
@@ -64,8 +63,8 @@ def color_to_grayscale_kernel(
 
 
 def color_to_grayscale(
-    h_input: MutPointer[UInt8, MutUntrackedOrigin],
-    h_output: MutPointer[UInt8, MutUntrackedOrigin],
+    h_input: ImmPointer[UInt8, _],
+    h_output: MutPointer[UInt8, _],
     width: Int,
     height: Int,
     ctx: DeviceContext,
@@ -117,7 +116,7 @@ def color_to_grayscale(
 
 def color_to_grayscale_cpu(
     input: ImmPointer[UInt8, _],
-    output: MutPointer[UInt8, MutUntrackedOrigin],
+    output: MutPointer[UInt8, _],
     width: Int,
     height: Int,
 ):
@@ -140,9 +139,7 @@ def color_to_grayscale_cpu(
         output[gray_offset] = UInt8(0.21 * r + 0.71 * g + 0.07 * b)
 
 
-def initialize_image(
-    image: MutPointer[UInt8, MutUntrackedOrigin], width: Int, height: Int
-):
+def initialize_image(image: MutPointer[UInt8, _], width: Int, height: Int):
     """Initialize a test image with gradient pattern.
 
     Args:
@@ -217,35 +214,41 @@ def main() raises:
     print("Grayscale output size:", gray_size, "bytes")
 
     # Allocate host memory
-    var h_rgb_input = unsafe_alloc[UInt8](rgb_size)
-    var h_gray_output_gpu = unsafe_alloc[UInt8](gray_size)
-    var h_gray_output_cpu = unsafe_alloc[UInt8](gray_size)
+    var h_rgb_input = List(length=rgb_size, fill=UInt8(0))
+    var h_gray_output_gpu = List(length=gray_size, fill=UInt8(0))
+    var h_gray_output_cpu = List(length=gray_size, fill=UInt8(0))
 
     # Initialize test image
-    initialize_image(h_rgb_input, width, height)
+    initialize_image(h_rgb_input.unsafe_ptr(), width, height)
 
     # Run CPU version
-    color_to_grayscale_cpu(h_rgb_input, h_gray_output_cpu, width, height)
+    color_to_grayscale_cpu(
+        h_rgb_input.unsafe_ptr(), h_gray_output_cpu.unsafe_ptr(), width, height
+    )
 
     # Run GPU version
     with DeviceContext() as ctx:
-        color_to_grayscale(h_rgb_input, h_gray_output_gpu, width, height, ctx)
+        color_to_grayscale(
+            h_rgb_input.unsafe_ptr(),
+            h_gray_output_gpu.unsafe_ptr(),
+            width,
+            height,
+            ctx,
+        )
 
     # Verify results
     print("Verifying results...")
     var success = verify_results(
-        h_gray_output_cpu, h_gray_output_gpu, width, height
+        h_gray_output_cpu.unsafe_ptr(),
+        h_gray_output_gpu.unsafe_ptr(),
+        width,
+        height,
     )
 
     if success:
         print("✓ PASSED: GPU results match CPU results!")
     else:
         print("✗ FAILED: GPU results do not match CPU results!")
-
-    # Cleanup
-    h_rgb_input.unsafe_free()
-    h_gray_output_gpu.unsafe_free()
-    h_gray_output_cpu.unsafe_free()
 
     print("\n===========================================")
     if success:

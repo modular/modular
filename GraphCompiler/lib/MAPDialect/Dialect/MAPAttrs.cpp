@@ -407,8 +407,7 @@ LogicalResult SliceSpecAttr::verify(
   ArrayRef<int64_t> stepVals = steps.asArrayRef();
   for (int64_t i = 0; i < rank; ++i) {
     // A dimension with any unknown bound is left to MO's own shape function,
-    // which raises at run time -- see E2E/raising-shape-funcs.mlir, which
-    // compiles a zero step on purpose and expects the runtime diagnostic.
+    // which raises at run time.
     if (ShapedType::isDynamic(inDims[i]) ||
         ShapedType::isDynamic(startVals[i]) ||
         ShapedType::isDynamic(stopVals[i]))

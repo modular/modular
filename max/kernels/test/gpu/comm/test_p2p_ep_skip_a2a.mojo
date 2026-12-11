@@ -19,7 +19,6 @@ and that the combine kernel produces the expected weighted reduction:
   output[i] = input[i] * (1 + sum(w_k for local k))  [fused_shared_expert]
 """
 
-from std.memory.alloc import unsafe_alloc
 from std.random import randint, randn, seed
 from std.sys import size_of
 
@@ -114,16 +113,16 @@ def test_skip_a2a[
     var device_src_info_buf = ctx.enqueue_create_buffer[.int32](max_recv_num_tokens * 2)
 
     # --- Host buffers ---
-    var host_topk_ids = unsafe_alloc[Int32](n_tokens * top_k)
-    var host_input_tokens = unsafe_alloc[Scalar[input_type]](n_tokens * hidden_size)
-    var host_router_weights = unsafe_alloc[Float32](n_tokens * top_k)
+    var host_topk_ids = List(length=n_tokens * top_k, fill=Int32(0))
+    var host_input_tokens = List(length=n_tokens * hidden_size, fill=Scalar[input_type](0))
+    var host_router_weights = List(length=n_tokens * top_k, fill=Float32(0))
 
     # Initialize random data
     seed(42)
-    randint(host_topk_ids, n_tokens * top_k, 0, n_total_experts - 1)
-    legalize_topk_ids[n_total_experts, top_k](host_topk_ids, n_tokens)
-    randn(host_input_tokens, n_tokens * hidden_size)
-    randn(host_router_weights, n_tokens * top_k)
+    randint(host_topk_ids, 0, n_total_experts - 1)
+    legalize_topk_ids[n_total_experts, top_k](host_topk_ids.unsafe_ptr(), n_tokens)
+    randn(host_input_tokens)
+    randn(host_router_weights)
 
     ctx.enqueue_copy(device_topk_buf, host_topk_ids)
     ctx.enqueue_copy(device_input_buf, host_input_tokens)
@@ -134,18 +133,18 @@ def test_skip_a2a[
     comptime N_DEVICES = 2
     var ptrs_layout = row_major[N_DEVICES]()
 
-    var dispatch_send_ptrs = unsafe_alloc[UInt64](N_DEVICES)
+    var dispatch_send_ptrs = List(length=N_DEVICES, fill=UInt64(0))
     dispatch_send_ptrs[my_rank] = UInt64(Int(dispatch_send_buf.unsafe_ptr()))
-    var dispatch_recv_ptrs = unsafe_alloc[UInt64](N_DEVICES)
+    var dispatch_recv_ptrs = List(length=N_DEVICES, fill=UInt64(0))
     dispatch_recv_ptrs[my_rank] = UInt64(Int(dispatch_recv_buf.unsafe_ptr()))
-    var dispatch_recv_count_ptrs = unsafe_alloc[UInt64](N_DEVICES)
+    var dispatch_recv_count_ptrs = List(length=N_DEVICES, fill=UInt64(0))
     dispatch_recv_count_ptrs[my_rank] = UInt64(Int(dispatch_recv_count_buf.unsafe_ptr()))
 
-    var combine_send_ptrs = unsafe_alloc[UInt64](N_DEVICES)
+    var combine_send_ptrs = List(length=N_DEVICES, fill=UInt64(0))
     combine_send_ptrs[my_rank] = UInt64(Int(combine_send_buf.unsafe_ptr()))
-    var combine_recv_ptrs = unsafe_alloc[UInt64](N_DEVICES)
+    var combine_recv_ptrs = List(length=N_DEVICES, fill=UInt64(0))
     combine_recv_ptrs[my_rank] = UInt64(Int(combine_recv_buf.unsafe_ptr()))
-    var combine_recv_count_ptrs = unsafe_alloc[UInt64](N_DEVICES)
+    var combine_recv_count_ptrs = List(length=N_DEVICES, fill=UInt64(0))
     combine_recv_count_ptrs[my_rank] = UInt64(Int(combine_recv_count_buf.unsafe_ptr()))
     # fmt: on
 
@@ -268,7 +267,9 @@ def test_skip_a2a[
 
     # --- Verify results ---
     print("Verifying results...")
-    var host_output = unsafe_alloc[Scalar[input_type]](n_tokens * hidden_size)
+    var host_output = List(
+        length=n_tokens * hidden_size, fill=Scalar[input_type](0)
+    )
     ctx.enqueue_copy(host_output, device_combine_output_buf)
     ctx.synchronize()
 
@@ -317,18 +318,6 @@ def test_skip_a2a[
             )
 
     print("All results verified successfully!")
-
-    # --- Cleanup ---
-    host_topk_ids.unsafe_free()
-    host_input_tokens.unsafe_free()
-    host_router_weights.unsafe_free()
-    host_output.unsafe_free()
-    dispatch_send_ptrs.unsafe_free()
-    dispatch_recv_ptrs.unsafe_free()
-    dispatch_recv_count_ptrs.unsafe_free()
-    combine_send_ptrs.unsafe_free()
-    combine_recv_ptrs.unsafe_free()
-    combine_recv_count_ptrs.unsafe_free()
 
     # Extend the lifetime of the device buffers, as we directly use the pointers
     _ = dispatch_send_buf^

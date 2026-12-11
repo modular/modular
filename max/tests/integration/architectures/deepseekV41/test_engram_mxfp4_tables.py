@@ -327,7 +327,7 @@ def test_static_initializer_graph_compiles_for_fp8_tables(
 
     ``test_engram_static_init_gpu`` runs the same graph and checks its bytes.
     """
-    monkeypatch.setattr(engram_init, "_CHUNK_ROWS", 5)
+    monkeypatch.setattr(engram_init, "_MIN_SLICE_ROWS", 5)
     dtype, width = (
         (DType.float8_e4m3fn, DIM)
         if part == "weight"
@@ -347,6 +347,32 @@ def test_static_initializer_graph_compiles_for_fp8_tables(
         destination, table = graph.inputs
         engram_init._initialize_table(
             destination.buffer, table.tensor, packed=packed
+        )
+        graph.output()
+    InferenceSession(devices=[CPU(), Accelerator()]).load(graph)
+
+
+def test_static_initializer_compiles_the_checkpoints_two_packed_tables(
+    virtual_sm100: None,
+) -> None:
+    """Both of the checkpoint's 384M-row MXFP4 tables widen in one graph.
+
+    Written one table after the other, at 1M rows a slice, their 734 stores
+    exceeded the compiler's chain canonicalization limit.
+    """
+    rows = (384006168, 384016682)
+    cpu = DeviceRef.CPU()
+    input_types: list[BufferType | TensorType] = []
+    for count in rows:
+        input_types += [
+            BufferType(DType.float8_e4m3fn, [count, DIM], cpu),
+            TensorType(DType.uint8, [count, DIM // 2], cpu),
+        ]
+    with Graph("engram_static_init", input_types=input_types) as graph:
+        engram_init._initialize_tables(
+            [graph.inputs[2 * t].buffer for t in range(len(rows))],
+            [graph.inputs[2 * t + 1].tensor for t in range(len(rows))],
+            [True] * len(rows),
         )
         graph.output()
     InferenceSession(devices=[CPU(), Accelerator()]).load(graph)

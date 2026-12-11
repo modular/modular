@@ -15,7 +15,7 @@
 
 import enum
 from collections.abc import Iterator, Sequence
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, overload
 
 import max._mlir.ir
 from max.mlir import Context, Location
@@ -59,6 +59,9 @@ from . import (
 )
 from . import (
     safetensors as safetensors,
+)
+from . import (
+    telemetry as telemetry,
 )
 from . import (
     xgrammar as xgrammar,
@@ -187,6 +190,10 @@ class Operation:
     ) -> str: ...
     @property
     def bytecode(self) -> bytes: ...
+    @overload
+    @staticmethod
+    def from_bytecode(data: bytes) -> dialects.builtin.ModuleOp: ...
+    @overload
     @staticmethod
     def from_bytecode(
         data: bytes, context: Context

@@ -28,7 +28,7 @@ from layout.tensor_engine import DefaultEngine, TensorEngine
 struct NotAnEngine(LoadAtom):
     # CHECK: comptime member 'AsyncEngine' type 'AnyStruct[Int]' does not conform to trait's required type 'AsyncEngine'
     comptime AsyncEngine = Int
-    comptime shape_values = ParameterList.of[1]().values
+    comptime shape_values = ParameterList.Of[1]().values
     comptime dtype = DType.float32
     comptime Engine = DefaultEngine[element_width=1]
     comptime mem_map = vector_map(1, size_of[DType.float32]())

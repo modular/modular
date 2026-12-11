@@ -186,9 +186,7 @@ def _above(
     """
     var lo = bisect_left(
         len(sorted_e),
-        lambda (i: Int) {sorted_e, threshold} -> Bool: (
-            sorted_e[i] > threshold
-        ),
+        lambda i {sorted_e, threshold}: (sorted_e[i] > threshold),
     )
     return Tuple[Int, Float64](lo, prefix[lo - 1] if lo > 0 else 0.0)
 

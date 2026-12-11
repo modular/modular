@@ -49,7 +49,6 @@ mimo_v2_modulev3_arch = SupportedArchitecture(
     batching=None,
     multi_gpu_supported=True,
     supports_overlap_scheduler=False,
-    supports_device_graph_capture=False,
     # MiMo-V2's DFlash drafter declares the Llama 3 draft's name, but it is
     # sharded like its target and stored in a format of its own.
     draft_architectures={

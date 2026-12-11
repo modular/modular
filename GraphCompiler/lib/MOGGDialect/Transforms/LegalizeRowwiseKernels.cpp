@@ -404,10 +404,11 @@ LogicalResult setLaunchParams(CallRowwiseOp op,
     addCost(fold.getBody());
 
   // The Row API's launch parameters, set as the hand-written kernels set
-  // them (rowwise_reductions.mojo and rowwise_normalization.mojo):
+  // them (rowwise_normalization.mojo):
   //
   //   body writes     num_phases      dtype_size      expensive
-  //   one per row     1               0               cost >= threshold
+  //   one per row     1               0               cost >= threshold,
+  //                                                   or a multi-field fold
   //   every element   tile folds + 1  row bytes or 0  true
   //
   // A fold of a cache isn't a phase of its own: the Row reads the cache
@@ -417,7 +418,8 @@ LogicalResult setLaunchParams(CallRowwiseOp op,
   // body with a multi-field fold, nor one with a cache or per-row stores,
   // which can't split.
   // Every hand-written body that writes every element is expensive: it
-  // reads the row once per fold and writes it once.
+  // reads the row once per fold and writes it once. A fold with several
+  // fields (argmax's value and index) updates each of them per element.
   bool writesEveryElement = !body.getOps<RowwiseMapOp>().empty();
   bool oneFieldFolds = llvm::all_of(
       rowFolds, [](RowwiseReduceOp fold) { return fold.getNumResults() == 1; });
@@ -433,7 +435,7 @@ LogicalResult setLaunchParams(CallRowwiseOp op,
         (op.getTile().getType().getElementType().getIntOrFloatBitWidth() + 7) /
         8);
   }
-  op.setComputationallyExpensive(writesEveryElement ||
+  op.setComputationallyExpensive(writesEveryElement || !oneFieldFolds ||
                                  elementCost >= expensiveCostThreshold);
   op.setSimdMonoidAttr(widest.getMonoidAttr());
   if (auto shape = op.getShape().getDefiningOp<ShapeCreateOp>())

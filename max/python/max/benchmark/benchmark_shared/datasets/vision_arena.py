@@ -11,58 +11,51 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""VisionArena dataset."""
+"""VisionArena image-conversation dataset."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 
-from datasets import load_dataset
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
-from .local import LocalBenchmarkDataset
-from .types import RequestSamples, SampledRequest, encode_image
+from .sampling import SampleInputs
+from .source import HuggingFaceCachedSource
+from .types import RequestSamples, SampledRequest, Samples, encode_image
 
 
-class VisionArenaBenchmarkDataset(LocalBenchmarkDataset):
-    """VisionArena image-conversation dataset."""
-
-    def fetch(self) -> None:
-        """Fetch VisionArena dataset based on the current dataset_mode.
-
-        VisionArena datasets are loaded directly in sample_requests, not as a separate fetch step.
-        """
-
-    def sample_requests(
-        self,
-        num_requests: int,
-        tokenizer: PreTrainedTokenizerBase,
-        output_lengths: Sequence[int] | None = None,
-        shuffle: bool = True,
-        **kwargs,
-    ) -> RequestSamples:
-        """Samples vision requests from the VisionArena dataset."""
-        dataset = load_dataset(
-            "lmarena-ai/vision-arena-bench-v0.1", split="train"
-        )
-        sampled_requests: list[SampledRequest] = []
-        for i in range(num_requests):
-            # TODO: Figure out what type to 'assert isinstance' on dataset s.t.
-            # MyPy is OK with this (ignored error: Value of type
-            # "Union[DatasetDict, Dataset, IterableDatasetDict, IterableDataset]"
-            # is not indexable)
-            item = dataset[len(sampled_requests)]  # type: ignore[index]
-            prompt = item["turns"][0][0]["content"]
-            encoded_images = [encode_image(img) for img in item["images"]]
-            prompt_len = len(tokenizer.encode(prompt))
-            output_len = None if output_lengths is None else output_lengths[i]
-            sampled_requests.append(
-                SampledRequest(
-                    prompt_formatted=prompt,
-                    prompt_len=prompt_len,
-                    output_len=output_len,
-                    encoded_images=encoded_images,
-                    ignore_eos=(output_len is not None),
-                )
+def sample_requests(
+    source: HuggingFaceCachedSource,
+    num_requests: int,
+    tokenizer: PreTrainedTokenizerBase,
+    output_lengths: Sequence[int] | None = None,
+) -> RequestSamples:
+    """Samples vision requests from the VisionArena dataset."""
+    dataset = source.load_parquet()
+    sampled_requests: list[SampledRequest] = []
+    for i in range(num_requests):
+        item = dataset[len(sampled_requests)]
+        prompt = item["turns"][0][0]["content"]
+        encoded_images = [encode_image(img) for img in item["images"]]
+        prompt_len = len(tokenizer.encode(prompt))
+        output_len = None if output_lengths is None else output_lengths[i]
+        sampled_requests.append(
+            SampledRequest(
+                prompt_formatted=prompt,
+                prompt_len=prompt_len,
+                output_len=output_len,
+                encoded_images=encoded_images,
+                ignore_eos=(output_len is not None),
             )
-        return RequestSamples(requests=sampled_requests)
+        )
+    return RequestSamples(requests=sampled_requests)
+
+
+def sample(inputs: SampleInputs) -> Samples:
+    """Samples VisionArena requests."""
+    return sample_requests(
+        inputs.cached_source,
+        num_requests=inputs.num_prompts,
+        tokenizer=inputs.text_tokenizer,
+        output_lengths=inputs.output_lengths,
+    )

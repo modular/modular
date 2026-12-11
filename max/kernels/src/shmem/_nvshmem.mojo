@@ -557,7 +557,7 @@ def nvshmemx_signal_op(
     signal: UInt64,
     sig_op: c_int,
     pe: c_int,
-) abi("C"):
+) abi(.c):
     ...
 
 
@@ -619,7 +619,7 @@ def nvshmemx_barrier_all_on_stream(stream: CUstream):
 @extern("nvshmem_signal_wait_until")
 def nvshmem_signal_wait_until(
     sig_addr: MutPointer[UInt64, MutAnyOrigin], cmp: c_int, cmp_value: UInt64
-) abi("C"):
+) abi(.c):
     ...
 
 
@@ -630,5 +630,5 @@ def nvshmem_signal_wait_until(
 
 
 @extern("nvshmem_fence")
-def nvshmem_fence() abi("C"):
+def nvshmem_fence() abi(.c):
     ...

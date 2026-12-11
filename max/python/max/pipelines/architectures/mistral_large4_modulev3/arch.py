@@ -20,26 +20,27 @@ that architecture, as it is for GLM-5.3 and DeepSeek-V3.2.
 from pathlib import Path
 from typing import Any
 
+from max.experimental.cascade.pipelines.common_textgen import (
+    CommonTextGenPipeline,
+)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context.context_validators import (
     validate_requires_vision_context,
 )
-from max.pipelines.lib import SupportedArchitecture
+from max.pipelines.lib import GraphRole, ServeEngine, SupportedArchitecture
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
-from ..deepseekV3_modulev3.batch_processor import (
-    DeepseekV3ModuleV3BatchProcessor,
-)
-from . import weight_adapters
+from .batch_processor import MistralLarge4BatchProcessor
 from .config import MistralLarge4Config
 from .context import MistralLarge4VisionContext
-from .model import MistralLarge4Model
 from .model_config import (
     ML4_DSPARK_BLOCK_WIDTH,
     TOKENIZER_ARTIFACT_REVISION,
     TOKENIZER_REPO_ID,
 )
+from .modules import MistralLarge4Decoder, MistralLarge4VisionTower
 from .tokenizer import MistralLarge4VisionTokenizer
+from .weight_adapters import mistral_large4_weight_rules
 
 
 def ml4_dspark_draft_width(
@@ -107,8 +108,11 @@ mistral_large4_modulev3_arch = SupportedArchitecture(
     # TP8 attention with EP8 routed experts on one 8x B200 node, the GLM-5.3
     # layout; the attention heads are split 8 per rank.
     multi_gpu_supported=True,
-    pipeline_model=MistralLarge4Model,
-    batching=DeepseekV3ModuleV3BatchProcessor,
+    modules={
+        GraphRole.DECODER: MistralLarge4Decoder,
+        GraphRole.VISION: MistralLarge4VisionTower,
+    },
+    batching=MistralLarge4BatchProcessor,
     # Images ride the chat template's ``[IMG]`` placeholder, which the
     # tokenizer's processor grows into rows of image tokens closed by
     # break tokens and one end token -- the span the vision scatter fills.
@@ -120,9 +124,8 @@ mistral_large4_modulev3_arch = SupportedArchitecture(
     context_type=MistralLarge4VisionContext,
     context_validators=[validate_requires_vision_context],
     default_weights_format=WeightsFormat.safetensors,
-    weight_adapters={
-        WeightsFormat.safetensors: weight_adapters.convert_safetensor_state_dict,
-    },
+    weight_rules=mistral_large4_weight_rules,
+    use_weight_rules=True,
     supports_empty_batches=True,
     requires_max_batch_context_length=True,
     config=MistralLarge4Config,
@@ -133,7 +136,8 @@ mistral_large4_modulev3_arch = SupportedArchitecture(
     # The block's width is the checkpoint's, so the target's leaf and the
     # drafter's reserve the same number of draft slots per step.
     checkpoint_draft_width=ml4_dspark_draft_width,
-    # Mach's block-spec executor binds the fused graph by this constant
-    # (``block_spec_step_executor.rs``), so it cannot drift from MAX's.
+    # The name Mach finds the fused DSpark graph by.
     spec_decode_graph_names={"dspark": "UnifiedDSparkMistralLarge4Module"},
+    cascade_pipeline_factory=CommonTextGenPipeline,
+    engine=ServeEngine.MACH_ONLY,
 )

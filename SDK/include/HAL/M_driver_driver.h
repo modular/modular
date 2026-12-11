@@ -79,6 +79,17 @@ typedef M_driver_status_t (*M_driver_destroy_func_ptr_t)(
 #define M_DRIVER_PROPERTY_VERSION "version"
 
 /**
+ * Optional. Fully qualified name of a Mojo function that takes no arguments
+ * and returns this plugin's default accelerator `CompilationTarget`, for
+ * example "my_plugin.target.default_target". The graph compiler emits a call
+ * to it to type the plugin's `DeviceContext`. A plugin that does not
+ * implement it returns M_DRIVER_STATUS_UNKNOWN_PROPERTY_NAME, and the graph
+ * compiler falls back to `default_accelerator()`. The value is a
+ * null-terminated `const char *`.
+ */
+#define M_DRIVER_PROPERTY_MOJO_TARGET "mojo_target"
+
+/**
  * Retrieve an integer-valued property.
  *
  * @param[in] property_name The name of the property as a null-terminated

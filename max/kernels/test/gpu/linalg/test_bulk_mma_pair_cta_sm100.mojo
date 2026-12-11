@@ -245,18 +245,16 @@ def bulk_mma_pair_cta_kernel[
         rank_n,
     )
 
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[
         0
-    ].static_value if transpose_b else b_desc_shape.element_types[
-        1
-    ].static_value
-    comptime a_tma_load_size = a_desc_shape.element_types[
+    ].static_value if transpose_b else b_desc_shape.Ts[1].static_value
+    comptime a_tma_load_size = a_desc_shape.Ts[
         0
-    ].static_value * a_desc_shape.element_types[1].static_value
-    comptime b_tma_load_size = b_desc_shape.element_types[
+    ].static_value * a_desc_shape.Ts[1].static_value
+    comptime b_tma_load_size = b_desc_shape.Ts[
         0
-    ].static_value * b_desc_shape.element_types[1].static_value
+    ].static_value * b_desc_shape.Ts[1].static_value
 
     var a_multicast_mask: UInt16 = 0x0
     var b_multicast_mask: UInt16 = 0x0
@@ -294,15 +292,15 @@ def bulk_mma_pair_cta_kernel[
             var a_smem_slice = TileTensor(
                 a_smem.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
                 row_major[
-                    a_tile_shape.element_types[0].static_value,
-                    a_tile_shape.element_types[1].static_value,
+                    a_tile_shape.Ts[0].static_value,
+                    a_tile_shape.Ts[1].static_value,
                 ](),
             )
             var b_smem_slice = TileTensor(
                 b_smem.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
                 row_major[
-                    b_tile_shape.element_types[0].static_value,
-                    b_tile_shape.element_types[1].static_value,
+                    b_tile_shape.Ts[0].static_value,
+                    b_tile_shape.Ts[1].static_value,
                 ](),
             )
 
@@ -555,18 +553,16 @@ def bulk_mma_pair_cta_ts_kernel[
         rank_n,
     )
 
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[
         0
-    ].static_value if transpose_b else b_desc_shape.element_types[
-        1
-    ].static_value
-    comptime a_tma_load_size = a_desc_shape.element_types[
+    ].static_value if transpose_b else b_desc_shape.Ts[1].static_value
+    comptime a_tma_load_size = a_desc_shape.Ts[
         0
-    ].static_value * a_desc_shape.element_types[1].static_value
-    comptime b_tma_load_size = b_desc_shape.element_types[
+    ].static_value * a_desc_shape.Ts[1].static_value
+    comptime b_tma_load_size = b_desc_shape.Ts[
         0
-    ].static_value * b_desc_shape.element_types[1].static_value
+    ].static_value * b_desc_shape.Ts[1].static_value
 
     var a_multicast_mask: UInt16 = 0x0
     var b_multicast_mask: UInt16 = 0x0
@@ -604,15 +600,15 @@ def bulk_mma_pair_cta_ts_kernel[
             var a_smem_slice = TileTensor(
                 a_smem.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
                 row_major[
-                    a_tile_shape.element_types[0].static_value,
-                    a_tile_shape.element_types[1].static_value,
+                    a_tile_shape.Ts[0].static_value,
+                    a_tile_shape.Ts[1].static_value,
                 ](),
             )
             var b_smem_slice = TileTensor(
                 b_smem.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
                 row_major[
-                    b_tile_shape.element_types[0].static_value,
-                    b_tile_shape.element_types[1].static_value,
+                    b_tile_shape.Ts[0].static_value,
+                    b_tile_shape.Ts[1].static_value,
                 ](),
             )
 

@@ -56,6 +56,7 @@
 #include "mlir/Bytecode/BytecodeWriter.h"
 #include "mlir/Dialect/Index/IR/IndexOps.h"
 #include "mlir/IR/Location.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/ScopeExit.h"
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/StringMap.h"
@@ -68,6 +69,8 @@
 #include "llvm/Support/Process.h"
 #include "llvm/Support/SaveAndRestore.h"
 #include "llvm/Support/SourceMgr.h"
+#include <array>
+#include <iterator>
 #include <string>
 
 #define DEBUG_TYPE "mojo-parser"
@@ -340,8 +343,10 @@ struct SharedState::Impl {
   /// The parser configuration used when loading bytecode.
   mlir::ParserConfig bytecodeParserContext;
 
-  /// The decl corresponding to the universal parametric closure trait.
-  ASTDecl *parametricClosureTrait = nullptr;
+  /// The decls corresponding to the universal parametric closure traits, in the
+  /// same order as `closureSelfConventions`. Populated lazily.
+  std::array<ASTDecl *, std::size(LIT::closureSelfConventions)>
+      parametricClosureTraits{};
 
   /// The capture values and decls associated with their enclosing nested
   /// function. This data structure is populated during the parsing of the FnOp
@@ -993,13 +998,13 @@ static SmallString<64> makeBuiltinCacheKey(const SharedState::ImportPath &path,
 
 /// Lookup a builtin trait like `AnyType`, `Deinitable`, `Copyable`,
 /// `Movable` etc.  On error this returns null but does not print an error.
-TraitASTDecl *SharedState::lookupBuiltinTrait(StringRef traitName, SMLoc loc) {
+TraitASTDecl *SharedState::lookupBuiltinTrait(StringRef traitName, SMLoc loc,
+                                              const ImportPath &path) {
   if (LLVM_UNLIKELY(!hasBuiltinModule())) {
     // I don't even know why we are allowing this
     return {};
   }
 
-  const auto path = ImportPath({"std", "prelude"});
   const SmallString<64> cacheKey = makeBuiltinCacheKey(path, traitName);
   if (auto it = impl->builtinTraitCache.find(cacheKey);
       it != impl->builtinTraitCache.end())
@@ -1017,6 +1022,10 @@ TraitASTDecl *SharedState::lookupBuiltinTrait(StringRef traitName, SMLoc loc) {
     }
   }
   return nullptr;
+}
+
+TraitASTDecl *SharedState::lookupEnumLikeTrait(SMLoc loc) {
+  return lookupBuiltinTrait("EnumLike", loc, {"std", "builtin", "_enum"});
 }
 
 TraitType SharedState::lookupBuiltinTraitType(StringRef traitName, SMLoc loc) {
@@ -1867,18 +1876,43 @@ static void adjustTokenEndPoint(SharedState &shared, SMLoc &loc) {
   loc = SMLoc::getFromPointer(loc.getPointer() + tokenSize);
 }
 
-TraitASTDecl *SharedState::getUniversalParametricClosureTrait() {
-  if (!impl->parametricClosureTrait) {
-    auto *closureTrait = IREmitter::createParametricClosureTrait(*this);
+/// Returns the slot `convention` occupies in `parametricClosureTraits`.
+static size_t closureTraitSlot(ArgConvention convention) {
+  auto it = llvm::find(closureSelfConventions, convention);
+  assert(it != std::end(closureSelfConventions) &&
+         "not a convention a closure's `self` may take");
+  return it - std::begin(closureSelfConventions);
+}
+
+TraitASTDecl *SharedState::getClosureTrait(ArgConvention convention) {
+  auto &slot = impl->parametricClosureTraits[closureTraitSlot(convention)];
+  if (!slot) {
+    auto *closureTrait =
+        IREmitter::createParametricClosureTrait(*this, convention);
     assert(closureTrait && "internal error: failed to create closure trait");
-    impl->parametricClosureTrait = closureTrait;
+    slot = closureTrait;
   }
 
-  return cast<TraitASTDecl>(impl->parametricClosureTrait);
+  return cast<TraitASTDecl>(slot);
+}
+
+/// Returns the convention of the existing closure trait decl that `symbol`
+/// names, or `nullopt` if it names something else.
+std::optional<ArgConvention>
+SharedState::getClosureTraitConvention(TraitSymbolAttr symbol) {
+  for (auto [slot, convention] : llvm::enumerate(closureSelfConventions)) {
+    if (ASTDecl *trait = impl->parametricClosureTraits[slot];
+        trait && trait->getSymbolRef() == symbol.getSymbol())
+      return convention;
+  }
+  return std::nullopt;
 }
 
 FnTypeGeneratorType SharedState::getClosureFnSig(TraitSymbolAttr closureInst) {
-  TraitASTDecl *traitDecl = getUniversalParametricClosureTrait();
+  std::optional<ArgConvention> convention =
+      getClosureTraitConvention(closureInst);
+  assert(convention && "internal error: unknown closure trait instance");
+  TraitASTDecl *traitDecl = getClosureTrait(*convention);
   ParameterEvaluator evaluator =
       *populateTraitBindingEvaluator(closureInst, traitDecl->getOp());
 
@@ -1894,12 +1928,13 @@ SharedState::getClosureFnSigWithoutSelf(TraitSymbolAttr closureInst) {
 }
 
 bool SharedState::isUniversalParametricClosureTrait(TraitSymbolAttr symbol) {
-  return getUniversalParametricClosureTrait()->getSymbolRef() ==
-         symbol.getSymbol();
+  return getClosureTraitConvention(symbol).has_value();
 }
 
 bool SharedState::isUniversalParametricClosureTrait(ASTDecl *trait) {
-  return trait == getUniversalParametricClosureTrait();
+  if (!trait)
+    return false;
+  return llvm::is_contained(impl->parametricClosureTraits, trait);
 }
 
 FnOp SharedState::getOrCreateFunctionThunk(Attribute key, CreateThunkFn create,
@@ -2734,13 +2769,6 @@ FailureOr<TypedAttr> BuiltinFunctionFolder::fold(Operation &op) {
     if (auto src = findValue(bitcast.getInput()))
       return ParamOperatorAttr::get(
           POC::PtrBitcast, src, evaluator.getReboundType(bitcast.getType()));
-  }
-
-  // FIXME(StringLiteral): Remove this operation.
-  if (auto strSize = dyn_cast<POP::StringSizeOp>(op)) {
-    if (auto str = findValue(strSize.getStr()))
-      return KGEN::CastFromBuiltinAttr::get(
-          POP::StringSizeAttr::get(str.getContext(), str));
   }
 
   if (auto call = dyn_cast<LIT::CallOp>(op)) {

@@ -18,6 +18,7 @@ runs `mla_indexer_ragged_float8_paged_cp`, every rank merges the concatenated
 scores with `cp_merge_topk`, and the union of the ranks' rows, mapped back to
 global positions, must be a top-k of the full cache's scores: the same
 multiset of scores as the true top-k, so membership may differ only by ties.
+Each rank's own rows must likewise be a top-k of the slots that rank stores.
 
 Each group also runs over an NVFP4 MLA cache (`halves = 2`), whose scales
 are paged apart from its values: the indexer then writes each selection's
@@ -53,6 +54,7 @@ from nn.attention.gpu.sparse_index_fp8_sm100 import (
 )
 from nn.attention.mha_mask import MaskName
 from nn.attention.mha_operand import KVCacheMHAOperand, KVCacheScalesMHAOperand
+from nn.index_fp8 import _has_gfx950_accelerator, fp8_index_score_amd
 from layout import Idx, TensorLayout, TileTensor, row_major
 from layout.tile_tensor import ImmTileTensor, MutTileTensor
 from std.collections import Dict
@@ -176,6 +178,60 @@ def _score_reference[
         True,
         ctx,
     )
+
+
+def _score_reference_amd[
+    q_layout: TensorLayout,
+    qs_layout: TensorLayout,
+    iro_layout: TensorLayout,
+    //,
+](
+    ref_scores: HostBuffer[DType.bfloat16],
+    q: ImmTileTensor[DType.float8_e4m3fn, q_layout, _],
+    q_s: ImmTileTensor[DType.float32, qs_layout, _],
+    input_row_offsets: ImmTileTensor[DType.uint32, iro_layout, _],
+    k_collection: Collection,
+    batch_size: Int,
+    max_seq_len: Int,
+    ref_stride: Int,
+    total_seq_len: Int,
+    ctx: DeviceContext,
+) raises:
+    """`_score_reference` through the gfx950 MFMA scorer, cast to bfloat16.
+
+    That scorer writes float32 and leaves the columns past a row's causal
+    bound untouched, which the checks below never read.
+    """
+    var k_cache = k_collection.get_key_cache(0)
+    var k_op = KVCacheMHAOperand(k_cache)
+    var ks_op = KVCacheScalesMHAOperand(k_cache)
+    var scores_n = total_seq_len * ref_stride
+    var f32_dev = ctx.enqueue_create_buffer[DType.float32](scores_n)
+    fp8_index_score_amd[
+        DType.float8_e4m3fn,
+        type_of(k_op),
+        type_of(ks_op),
+        NUM_HEADS,
+        DEPTH,
+        _is_cache_length_accurate=False,
+        causal=True,
+    ](
+        TileTensor(f32_dev, row_major(total_seq_len, ref_stride)),
+        q,
+        q_s,
+        k_op,
+        ks_op,
+        input_row_offsets,
+        batch_size,
+        max_seq_len,
+        ref_stride,
+        ctx,
+    )
+    var f32_host = ctx.enqueue_create_host_buffer[DType.float32](scores_n)
+    ctx.enqueue_copy(f32_host, f32_dev)
+    ctx.synchronize()
+    for i in range(scores_n):
+        ref_scores[i] = f32_host[i].cast[DType.bfloat16]()
 
 
 def _run_rank_indexer[
@@ -400,6 +456,10 @@ def _check_cp[
 ) raises:
     """Runs every rank of one group and checks the merged selection.
 
+    Each local row must be an owned, visible slot with the score the full cache
+    gives it, and a row's scores must be the top of that rank's eligible slots;
+    the merged rows must be the top of the whole cache.
+
     With `halves = 2` the rows also carry each selection's scale-pool row,
     which must be the scales lookup table's row for the same local slot,
     before and after the merge.
@@ -419,6 +479,10 @@ def _check_cp[
         t" halves={halves} tokens={total_seq_len} budget={budget}"
     )
     comptime n_cand = cp_size * top_k
+
+    def _desc(lhs: Float32, rhs: Float32) -> Bool:
+        return lhs > rhs
+
     var n_rows = num_blocks * PAGE
 
     # Each token's batch entry and global key bound (causal).
@@ -523,6 +587,7 @@ def _check_cp[
             var b = tok_batch[t]
             var n_local = cp.local_len(tok_bound[t])
             var n_live = 0
+            var sel_scores = List[Float32](capacity=top_k)
             for j in range(top_k):
                 var i = t * top_k + j
                 var row = Int(phys_host[t * W + j])
@@ -540,6 +605,7 @@ def _check_cp[
                         )
                     continue
                 n_live += 1
+                sel_scores.append(sc_host[i].cast[DType.float32]())
                 var page = page_of_block[b][row // PAGE]
                 var slot = page * PAGE + row % PAGE
                 comptime if halves == 2:
@@ -562,6 +628,32 @@ def _check_cp[
                     ),
                 )
             assert_equal(n_live, min(top_k, n_local))
+
+            # The selection is the rank's own top-k, not just any visible
+            # slots: its scores are the top `n_live` scores of the rank's
+            # eligible local slots. Comparing scores (not slots) lets a tie
+            # at the threshold keep either tied slot, but no lower score.
+            var eligible = List[Float32](capacity=n_local)
+            for s in range(n_local):
+                var pos = cp.global_pos(s)
+                assert_true(
+                    pos < tok_bound[t],
+                    "a local slot below the length must be visible",
+                )
+                eligible.append(
+                    ref_scores[t * ref_stride + pos].cast[DType.float32]()
+                )
+            sort(sel_scores, _desc)
+            sort(eligible, _desc)
+            for i in range(n_live):
+                assert_true(
+                    sel_scores[i] == eligible[i],
+                    String(
+                        t"rank {r} token {t}: local score {i} is",
+                        t" {sel_scores[i]}, the rank's top-{n_live} has",
+                        t" {eligible[i]}",
+                    ),
+                )
         local_rows.append(rows^)
         _ = k_rank
         _ = ks_rank
@@ -583,12 +675,11 @@ def _check_cp[
         with rows_dev.map_to_host() as h:
             for i in range(total_seq_len * W):
                 h[i] = local_rows[r][i]
-        var out_dev = ctx.enqueue_create_buffer[DType.int32](total_seq_len * W)
-        out_dev.enqueue_fill(Int32(-2))
-        var len_dev = ctx.enqueue_create_buffer[DType.int32](total_seq_len)
+        comptime PW = W + 1
+        var sel_dev = ctx.enqueue_create_buffer[.int32](total_seq_len * PW)
+        sel_dev.enqueue_fill(Int32(-2))
         cp_merge_topk[cp_size, top_k, halves](
-            TileTensor(out_dev, row_major(total_seq_len, W)),
-            TileTensor(len_dev, row_major(total_seq_len)),
+            TileTensor(sel_dev, row_major(total_seq_len, PW)),
             TileTensor(rows_dev, row_major(total_seq_len, W)).as_imm(),
             TileTensor(
                 all_scores_dev, row_major(total_seq_len, n_cand)
@@ -596,28 +687,24 @@ def _check_cp[
             rank_dev.unsafe_ptr().as_imm(),
             ctx,
         )
-        var out_host = ctx.enqueue_create_host_buffer[DType.int32](
-            total_seq_len * W
+        var sel_host = ctx.enqueue_create_host_buffer[.int32](
+            total_seq_len * PW
         )
-        var len_host = ctx.enqueue_create_host_buffer[DType.int32](
-            total_seq_len
-        )
-        ctx.enqueue_copy(out_host, out_dev)
-        ctx.enqueue_copy(len_host, len_dev)
+        ctx.enqueue_copy(sel_host, sel_dev)
         ctx.synchronize()
         for t in range(total_seq_len):
             var b = tok_batch[t]
-            var n = Int(len_host[t])
+            var n = Int(sel_host[t * PW + W])
             assert_true(0 <= n and n <= top_k, "length out of range")
             if cp.local_len(tok_bound[t]) == 0:
                 assert_equal(n, 0, "a rank with no visible keys keeps none")
             for j in range(top_k):
-                var row = Int(out_host[t * W + j])
+                var row = Int(sel_host[t * PW + j])
                 if j >= n:
                     assert_equal(row, -1, "slots past the length must be -1")
                     comptime if halves == 2:
                         assert_equal(
-                            Int(out_host[t * W + top_k + j]),
+                            Int(sel_host[t * PW + top_k + j]),
                             -1,
                             "scale slots past the length must be -1",
                         )
@@ -627,7 +714,7 @@ def _check_cp[
                 comptime if halves == 2:
                     # The kept value row's scale row moved with it.
                     assert_equal(
-                        Int(out_host[t * W + top_k + j]),
+                        Int(sel_host[t * PW + top_k + j]),
                         _scale_row(
                             scales_lut_host,
                             pages_per_seq,
@@ -642,9 +729,6 @@ def _check_cp[
 
     # The union is a top-k of the full cache: distinct, `min(k, visible)` of
     # them, with the true top-k's multiset of scores.
-    def _desc(lhs: Float32, rhs: Float32) -> Bool:
-        return lhs > rhs
-
     var n_tied = 0
     for t in range(total_seq_len):
         var want = min(top_k, tok_bound[t])
@@ -798,28 +882,47 @@ def _build_indexer_fixture[
 
     # Reference scores of every visible key, from the op's own scorer.
     var ref_stride = align_up(max_total, 8)
-    var ref_dev = ctx.enqueue_create_buffer[DType.bfloat16](
-        total_seq_len * ref_stride
-    )
-    _score_reference(
-        TileTensor(ref_dev, row_major(total_seq_len, ref_stride)),
-        TileTensor(q_dev, row_major(total_seq_len, NUM_HEADS, DEPTH)).as_imm(),
-        TileTensor(qs_dev, row_major(total_seq_len, NUM_HEADS)).as_imm(),
-        TileTensor(iro_dev, row_major(batch_size + 1)).as_imm(),
-        full,
-        batch_size,
-        max_seq_len,
-        ref_stride,
-        ctx,
-    )
     var ref_scores = ctx.enqueue_create_host_buffer[DType.bfloat16](
         total_seq_len * ref_stride
     )
-    ctx.enqueue_copy(ref_scores, ref_dev)
-    ctx.synchronize()
+    var q_tt = TileTensor(
+        q_dev, row_major(total_seq_len, NUM_HEADS, DEPTH)
+    ).as_imm()
+    var qs_tt = TileTensor(qs_dev, row_major(total_seq_len, NUM_HEADS)).as_imm()
+    var iro_tt = TileTensor(iro_dev, row_major(batch_size + 1)).as_imm()
+    comptime if _has_gfx950_accelerator():
+        _score_reference_amd(
+            ref_scores,
+            q_tt,
+            qs_tt,
+            iro_tt,
+            full,
+            batch_size,
+            max_seq_len,
+            ref_stride,
+            total_seq_len,
+            ctx,
+        )
+    else:
+        var ref_dev = ctx.enqueue_create_buffer[DType.bfloat16](
+            total_seq_len * ref_stride
+        )
+        _score_reference(
+            TileTensor(ref_dev, row_major(total_seq_len, ref_stride)),
+            q_tt,
+            qs_tt,
+            iro_tt,
+            full,
+            batch_size,
+            max_seq_len,
+            ref_stride,
+            ctx,
+        )
+        ctx.enqueue_copy(ref_scores, ref_dev)
+        ctx.synchronize()
+        _ = ref_dev
     _ = k_dev
     _ = ks_dev
-    _ = ref_dev
     return _IndexerFixture(
         batch_size=batch_size,
         total_seq_len=total_seq_len,
@@ -1387,6 +1490,12 @@ def main() raises:
         var edge_seq: List[Int] = [1, 1, 1, 1, 1, 4, 129]
         var edge_cache: List[Int] = [0, 126, 127, 128, 999, 2047, 0]
         test_cp_indexer[256](edge_seq, edge_cache, ctx)
+        # An 8-token verify step over a cached prefix, whose eight rows have
+        # eight distinct bounds, and a fresh 8-token prefill whose first rows
+        # see fewer keys than the group has ranks.
+        var mtp_seq: List[Int] = [8, 8]
+        var mtp_cache: List[Int] = [1234, 0]
+        test_cp_indexer[256](mtp_seq, mtp_cache, ctx)
         # The ragged mix under a split record: the body runs one launch per
         # view, and every rank's outputs must equal the whole-batch run's.
         test_cp_indexer_mixed_split[256](ctx)

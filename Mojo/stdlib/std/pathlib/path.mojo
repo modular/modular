@@ -35,11 +35,18 @@ from std.os import PathLike, listdir, stat_result
 from std.ffi import c_char, external_call
 from std.io import IOError
 from std.sys import CompilationTarget
+from std.utils._nicheable import _FieldNicheable
 
 from std.reflection import call_location
 
-comptime DIR_SEPARATOR = "/"
+comptime dir_separator = "/"
 """The directory separator character for path operations."""
+
+
+@doc_hidden
+@deprecated(use=dir_separator)
+comptime DIR_SEPARATOR = dir_separator
+"""Alias for `dir_separator`."""
 
 
 def cwd() raises -> Path:
@@ -87,10 +94,10 @@ def _dir_of_current_file() raises -> Path:
 
 @inline(.never)
 def _dir_of_current_file_impl(file_name: StaticString) raises -> Path:
-    guard case .some(i) = file_name.rfind(DIR_SEPARATOR) else:
+    guard case .some(i) = file_name.rfind(dir_separator) else:
         return Path(".")
     if i == 0:
-        return Path(DIR_SEPARATOR)
+        return Path(dir_separator)
     return Path(file_name[byte=0:i])
 
 
@@ -102,11 +109,14 @@ struct Path(
     KeyElement,
     PathLike,
     Writable,
+    _FieldNicheable,
 ):
     """The Path object."""
 
     var path: String
     """The underlying path string representation."""
+
+    comptime _kgen_niched_field_name = "path".value
 
     def __init__(out self) raises:
         """Initializes a path with the current directory.
@@ -173,10 +183,10 @@ struct Path(
         Args:
           suffix: The suffix to append to the path.
         """
-        if self.path.endswith(DIR_SEPARATOR):
+        if self.path.endswith(dir_separator):
             self.path += suffix
         else:
-            self.path += DIR_SEPARATOR
+            self.path += dir_separator
             self.path += suffix
 
     @inline(.always)
@@ -254,14 +264,14 @@ struct Path(
         """
         return self.path < other.path
 
-    def stat(self) raises -> stat_result:
+    def stat(self) raises IOError -> stat_result:
         """Returns the stat information on the path.
 
         Returns:
           A stat_result object containing information about the path.
 
         Raises:
-            If the operation fails.
+            An `IOError` carrying the OS error code, with the path attached.
 
         Example:
 
@@ -273,7 +283,7 @@ struct Path(
         """
         return std.os.stat(self)
 
-    def lstat(self) raises -> stat_result:
+    def lstat(self) raises IOError -> stat_result:
         """Returns the lstat information on the path. This is similar to stat,
         but if the file is a symlink then it gives you information about the
         symlink rather than the target.
@@ -282,7 +292,7 @@ struct Path(
           A stat_result object containing information about the path.
 
         Raises:
-            If the operation fails.
+            An `IOError` carrying the OS error code, with the path attached.
         """
         return std.os.lstat(self)
 
@@ -418,14 +428,15 @@ struct Path(
         """
         return std.os.path.isfile(self)
 
-    def read_text(self) raises -> String:
+    def read_text(self) raises IOError -> String:
         """Returns content of the file.
 
         Returns:
           Contents of file as string.
 
         Raises:
-            If the operation fails.
+            `IOError` if the operation fails, or with kind `invalid_data` if
+            the file isn't valid UTF-8.
 
         Example:
 
@@ -440,7 +451,10 @@ struct Path(
         ```
         """
         with open(self, "r") as f:
-            return f.read()
+            try:
+                return f.read()
+            except e:
+                raise e._with_subject(.path(self.path))
 
     def read_bytes(self) raises IOError -> List[Byte]:
         """Returns content of the file as bytes.
@@ -548,8 +562,8 @@ struct Path(
         # count. For example /a/.foo's suffix is "" but /a/b.foo's suffix is
         # .foo.
         var start = 1
-        if case .some(last_sep) = self.path.rfind(DIR_SEPARATOR):
-            # +2 to skip both `DIR_SEPARATOR` and the first character.
+        if case .some(last_sep) = self.path.rfind(dir_separator):
+            # +2 to skip both `dir_separator` and the first character.
             start = last_sep + 2
         if case .some(i) = self.path.rfind(".", start):
             if 0 < i < (self.path.byte_length() - 1):
@@ -620,7 +634,7 @@ struct Path(
         """
 
         var ls = listdir(self)
-        return List(length=len(ls), fill_with=lambda (i: Int) -> Path: ls[i])
+        return List[Path](length=len(ls), fill_with=lambda i: ls[i])
 
     def name(self) -> String:
         """Returns the name of the path.
@@ -641,10 +655,10 @@ struct Path(
     def parts(
         self,
     ) -> List[StringSpan[String._InteriorOrigin[origin_of(self.path)]]]:
-        """Returns the parts of the path separated by `DIR_SEPARATOR`.
+        """Returns the parts of the path separated by `dir_separator`.
 
         Returns:
-            The parts of the path separated by `DIR_SEPARATOR`.
+            The parts of the path separated by `dir_separator`.
 
         Example:
 
@@ -656,4 +670,4 @@ struct Path(
             assert_true(p == q)
         ```
         """
-        return self.path.split(DIR_SEPARATOR)
+        return self.path.split(dir_separator)

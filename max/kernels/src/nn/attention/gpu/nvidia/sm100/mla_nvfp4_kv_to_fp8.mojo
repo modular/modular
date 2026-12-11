@@ -398,9 +398,11 @@ def mla_prefill_sparse_nvfp4_via_fp8[
     var dense_indices = buffers.indices.as_unsafe_any_origin()
     var fp8_bytes = fp8_ptr.unsafe_bitcast[Scalar[DType.uint8]]()
     var page_slots = buffers.page_slots.as_unsafe_any_origin()
-    var row_offsets = input_row_offsets.ptr.unsafe_mut_cast[
-        True
-    ]().as_unsafe_any_origin()
+    var row_offsets = (
+        input_row_offsets.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .as_unsafe_any_origin()
+    )
     ctx.enqueue_function[_convert_pages_kernel[cache_t]](
         kv_cache,
         row_offsets,
@@ -444,7 +446,7 @@ def mla_prefill_sparse_nvfp4_via_fp8[
             Idx[_FP8_ROW_BYTES],
         ),
     )
-    var lengths_ptr = kv_cache.cache_lengths_nd().ptr
+    var lengths_ptr = kv_cache.cache_lengths_nd().unsafe_ptr()
     comptime ScratchCollection = PagedKVCacheCollection[
         DType.float8_e4m3fn,
         KVCacheStaticParams(num_heads=1, head_size=_FP8_ROW_BYTES, is_mla=True),

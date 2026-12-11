@@ -52,7 +52,6 @@ PINS = {
     "docutils": "docutils@0.20.1",
     "einops": "einops@0.8.0",
     "exceptiongroup": "exceptiongroup@1.2.2",
-    "expandvars": "expandvars@1.1.2",
     "fastapi": "fastapi@multiple",
     "filelock": "filelock@multiple",
     "fire": "fire@0.7.0",
@@ -149,6 +148,7 @@ PINS = {
     "slack-sdk": "slack-sdk@3.40.1",
     "sphinx": "sphinx@8.1.3",
     "sqlalchemy": "sqlalchemy@2.0.44",
+    "sqlglot": "sqlglot@30.34.0",
     "sse-starlette": "sse-starlette@multiple",
     "starlette": "starlette@1.3.1",
     "sybil": "sybil@10.0.1",
@@ -4328,17 +4328,6 @@ def targets():
         name = "executing@2.1.0",
         wheel = ":_wheel_executing@2.1.0",
         testonly = "executing" in _TESTONLY_DEPS,
-    )
-
-    native.alias(
-        name = "_wheel_expandvars@1.1.2",
-        actual = "@pycross_lock_file_wheel_expandvars_1.1.2_py3_none_any//file",
-    )
-
-    pycross_wheel_library(
-        name = "expandvars@1.1.2",
-        wheel = ":_wheel_expandvars@1.1.2",
-        testonly = "expandvars" in _TESTONLY_DEPS,
     )
 
     _fastapi_0_136_3_deps = [
@@ -16945,6 +16934,17 @@ def targets():
         testonly = "sqlalchemy" in _TESTONLY_DEPS,
     )
 
+    native.alias(
+        name = "_wheel_sqlglot@30.34.0",
+        actual = "@pycross_lock_file_wheel_sqlglot_30.34.0_py3_none_any//file",
+    )
+
+    pycross_wheel_library(
+        name = "sqlglot@30.34.0",
+        wheel = ":_wheel_sqlglot@30.34.0",
+        testonly = "sqlglot" in _TESTONLY_DEPS,
+    )
+
     _sqlitedict_2_1_0_build_deps = [
         ":setuptools",
         ":wheel",
@@ -25024,16 +25024,6 @@ def repositories():
         ],
         sha256 = "8d63781349375b5ebccc3142f4b30350c0cd9c79f921cde38be2be4637e98eaf",
         downloaded_file_path = "executing-2.1.0-py2.py3-none-any.whl",
-    )
-
-    maybe(
-        http_file,
-        name = "pycross_lock_file_wheel_expandvars_1.1.2_py3_none_any",
-        urls = [
-            "https://files.pythonhosted.org/packages/7f/e6/79c43f7a55264e479a9fbf21ddba6a73530b3ea8439a8bb7fa5a281721af/expandvars-1.1.2-py3-none-any.whl",
-        ],
-        sha256 = "d1652fe4e61914f5b88ada93aaedb396446f55ae4621de45c8cb9f66e5712526",
-        downloaded_file_path = "expandvars-1.1.2-py3-none-any.whl",
     )
 
     maybe(
@@ -38114,6 +38104,16 @@ def repositories():
         ],
         sha256 = "19de7ca1246fbef9f9d1bff8f1ab25641569df226364a0e40457dc5457c54b05",
         downloaded_file_path = "sqlalchemy-2.0.44-py3-none-any.whl",
+    )
+
+    maybe(
+        http_file,
+        name = "pycross_lock_file_wheel_sqlglot_30.34.0_py3_none_any",
+        urls = [
+            "https://files.pythonhosted.org/packages/c1/6b/c3750c331888e1ad3a84f59280e41660239a5b9a8268679dcbe9dda2b813/sqlglot-30.34.0-py3-none-any.whl",
+        ],
+        sha256 = "5ce4763ac98c6b24422a3c062b6e63f30ec4e6be9a81333c8dfa74adc9fb07bf",
+        downloaded_file_path = "sqlglot-30.34.0-py3-none-any.whl",
     )
 
     maybe(

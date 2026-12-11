@@ -615,7 +615,7 @@ struct PRegisterBuffer[
                 lane_bytes == 16
             ), "FP8 MLA lane MMA-tile size must be 16B for ds_read_b128."
             var lid = lane_id()
-            var block_base = smem_block.ptr
+            var block_base = smem_block.unsafe_ptr()
             var result_vec = result.vectorize[1, Self.input_frag_size]()
             comptime for m_mma in range(Self.num_m_mmas):
                 var m_off = m_mma * m_mma_stride
@@ -650,7 +650,7 @@ struct PRegisterBuffer[
             comptime warp_n = WARP_SIZE // warp_m
 
             var result_vec = result.vectorize[1, Self.input_frag_size]()
-            var smem_base = smem_block.ptr
+            var smem_base = smem_block.unsafe_ptr()
 
             comptime for m in range(Self.num_m_mmas):
                 var lo_tile = warp_tile.tile[mma_M, mma_N](m, 2 * k_idx)
@@ -1018,14 +1018,16 @@ struct PRegisterBuffer[
             )
             var block_base = self.smem_tile.tile[Self.BM, Self.BK](
                 block_idx, 0
-            ).ptr
+            ).unsafe_ptr()
             var lid = lane_id()
 
             comptime for m_mma in range(Self.num_m_mmas):
                 comptime for n_mma in range(Self.num_n_mmas):
                     # Reg layout is m_mma INNER (matches `mma`'s c_idx).
                     comptime reg_idx = n_mma * Self.num_m_mmas + m_mma
-                    var p_reg_ptr = p_reg_vec.tile[1, 1](reg_idx, 0).ptr
+                    var p_reg_ptr = p_reg_vec.tile[1, 1](
+                        reg_idx, 0
+                    ).unsafe_ptr()
                     var loaded = p_reg_ptr.unsafe_load[
                         width=Self.output_frag_size
                     ]()
@@ -1075,7 +1077,7 @@ struct PRegisterBuffer[
                 var c = ufloordiv(lane_id(), warp_m)
                 var block_base = self.smem_tile.tile[Self.BM, Self.BK](
                     block_idx, 0
-                ).ptr
+                ).unsafe_ptr()
 
                 var group_idx = r * (Self.BK // simd_w) + n_mma_in_block
                 var swizzled_group = swizzle(group_idx)
@@ -1103,7 +1105,7 @@ struct PRegisterBuffer[
                     comptime for n_mma in range(Self.num_n_mmas):
                         comptime reg_idx = n_mma * Self.num_m_mmas + m_mma
                         self._store_mma_tile[reg_idx](
-                            self.smem_tile.ptr,
+                            self.smem_tile.unsafe_ptr(),
                             warp_offset,
                             m_mma,
                             n_mma + n_mma_in_block * Self.num_n_mmas,
@@ -1125,7 +1127,7 @@ struct PRegisterBuffer[
                     var block_idx_ = Int(i) + warp_col * (Self.WN // Self.BK)
                     var block_base = self.smem_tile.tile[Self.BM, Self.BK](
                         block_idx_, 0
-                    ).ptr
+                    ).unsafe_ptr()
 
                     comptime for m_mma in range(Self.num_m_mmas):
                         comptime lo_idx = (
@@ -1166,7 +1168,7 @@ struct PRegisterBuffer[
                             n_mma + i * num_n_mmas_per_bk
                         ) * Self.num_m_mmas + m_mma
                         self._store_mma_tile[reg_idx](
-                            self.smem_tile.ptr,
+                            self.smem_tile.unsafe_ptr(),
                             warp_offset,
                             m_mma,
                             n_mma,

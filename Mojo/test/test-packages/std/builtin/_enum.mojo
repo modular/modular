@@ -92,5 +92,7 @@ trait __Union(EnumLike):
 
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Self._enum_case_types]()[id]:
+    ](ref self) -> ref[
+        origin_of(self)._get_owned_interior["untagged_union"]
+    ] TypeList[Self._enum_case_types]()[id]:
         abort()

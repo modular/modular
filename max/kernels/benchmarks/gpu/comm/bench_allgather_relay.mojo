@@ -154,15 +154,11 @@ def main() raises:
         )
         ctx.enqueue_memset[.uint8](relay_signal_bufs[gpu_idx], 0)
 
-    var rank_sigs = Array[_, WORLD](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_bufs[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], WORLD](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_bufs[i])
     )
-    var relay_rank_sigs = Array[_, WORLD](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(relay_signal_bufs[i])
+    var relay_rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], WORLD](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(relay_signal_bufs[i])
     )
 
     for gpu_idx in range(WORLD):
@@ -211,22 +207,18 @@ def main() raises:
         # group, leaves the relay gate shut, and runs the plain path this is
         # the baseline for.
         var group_base = ualign_down(rank, GROUP)
-        var group_in = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> InTileType: in_tile(
-                group_base + i, length
-            )
+        var group_in = Array[InTileType, GROUP](
+            fill_with=lambda i: in_tile(group_base + i, length)
         )
         # Flattened as [dst * GROUP + src], matching `allgather`'s output
         # layout.
-        var group_out = Array[_, GROUP * GROUP](
-            fill_with=lambda (i: Int) -> OutTileType: out_tile(
+        var group_out = Array[OutTileType, GROUP * GROUP](
+            fill_with=lambda i: out_tile(
                 group_base + i // GROUP, i % GROUP, length
             )
         )
-        var group_sigs = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> MutPointer[
-                Signal, MutAnyOrigin
-            ]: rank_sigs[group_base + i]
+        var group_sigs = Array[MutPointer[Signal, MutAnyOrigin], GROUP](
+            fill_with=lambda i: rank_sigs[group_base + i]
         )
 
         allgather[group_size=GROUP](
@@ -266,36 +258,30 @@ def main() raises:
             peer_base = pair_base
 
         comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-        var my_in = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> InTileType: in_tile(
-                group_base + i, length
-            )
+        var my_in = Array[InTileType, GROUP](
+            fill_with=lambda i: in_tile(group_base + i, length)
         )
-        var my_out_ptrs = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> OutPtrType: rebind[OutPtrType](
-                out_tile(rank, i, length).ptr
+        var my_out_ptrs = Array[OutPtrType, GROUP](
+            fill_with=lambda i: rebind[OutPtrType](
+                out_tile(rank, i, length).unsafe_ptr()
             )
         )
         var my_lengths = Array[_, GROUP](fill=Int32(length))
 
-        var peer_in = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> InTileType: in_tile(
-                peer_base + i, length
-            )
+        var peer_in = Array[InTileType, GROUP](
+            fill_with=lambda i: in_tile(peer_base + i, length)
         )
         var peer_lengths = Array[_, GROUP](fill=Int32(length))
         # Flattened as [dst * GROUP + src], matching `allgather`'s output
         # layout.
-        var peer_out_ptrs = Array[_, GROUP * GROUP](
-            fill_with=lambda (i: Int) -> OutPtrType: rebind[OutPtrType](
-                out_tile(peer_base + i // GROUP, i % GROUP, length).ptr
+        var peer_out_ptrs = Array[OutPtrType, GROUP * GROUP](
+            fill_with=lambda i: rebind[OutPtrType](
+                out_tile(peer_base + i // GROUP, i % GROUP, length).unsafe_ptr()
             )
         )
 
-        var pair_sigs = Array[_, PAIR](
-            fill_with=lambda (i: Int) -> MutPointer[
-                Signal, MutAnyOrigin
-            ]: relay_rank_sigs[pair_base + i]
+        var pair_sigs = Array[MutPointer[Signal, MutAnyOrigin], PAIR](
+            fill_with=lambda i: relay_rank_sigs[pair_base + i]
         )
 
         var recipe = override.or_else(table_recipe(length))

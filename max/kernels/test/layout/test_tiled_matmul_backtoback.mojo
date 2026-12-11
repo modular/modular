@@ -30,7 +30,7 @@ from layout import (
 from layout.layout import Layout as NativeLayout
 from layout.tensor_engine import DefaultEngine
 from std.memory import unsafe_stack_allocation
-from std.memory.alloc import unsafe_alloc
+from std.memory.alloc import Layout as AllocLayout, ManagedAllocation, alloc
 from std.testing import assert_false
 
 from std.utils import StaticTuple
@@ -259,15 +259,15 @@ def matmul[
     comptime WNr = W * Nr
     comptime Stride = stride[elt](WNr)
 
-    var pc = C.ptr
-    var pa = A.ptr
+    var pc = C.unsafe_ptr()
+    var pa = A.unsafe_ptr()
     # TODO: nontemporal prefetches on the microkernel slices of `B`
     #       as the slice does not get reused at the L2 or L3 level.
     # TODO: prefetches on `A`, to hide latency, as we stream it through
     #       the L1, suffering L2->register latency for each load.
     # NOTE: Read comments within the loop from the inside out.
     for _ in range(M // Mc):
-        var pb = B.ptr
+        var pb = B.unsafe_ptr()
         var pak = pa
         for _ in range(N // Nc):
             var pck = pc
@@ -289,13 +289,20 @@ def matmul[
         pa = pak
 
 
-def alloc_tensor[
+def alloc_storage[
     elt: DType, layout: TensorLayout
-](rtlayout: layout) -> TileTensor[mut=True, elt, layout, MutUntrackedOrigin]:
-    return TileTensor[mut=True, elt, layout, MutUntrackedOrigin](
-        unsafe_alloc[Scalar[elt]](Int(rtlayout.product()), alignment=64),
-        rtlayout,
+](rtlayout: layout) -> ManagedAllocation[
+    Scalar[elt], alignment=.of_bytes[64]()
+]:
+    var allocation = alloc(
+        AllocLayout[Scalar[elt], alignment=.of_bytes[64]()](
+            length=Int(rtlayout.product())
+        )
     )
+    # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
+    # leak.
+    _ = allocation.storage().unsafe_init_with(lambda _i: 0)
+    return allocation^.into_managed()
 
 
 def max_min_idx_positive(x: List[Int], y: List[Int]) -> Int:
@@ -571,7 +578,7 @@ def vectorize_tile_tensor[
         expanded.shape,
         expanded.stride_a,
         expanded.stride_b,
-    ](a.ptr, b.ptr, f)
+    ](a.unsafe_ptr(), b.unsafe_ptr(), f)
 
 
 def copy_to[
@@ -725,8 +732,8 @@ def matmulb2b[
     comptime Stride = stride[elt](WNr)
     comptime Kc = Nc
 
-    var pa = A.ptr
-    var pd = D.ptr
+    var pa = A.unsafe_ptr()
+    var pd = D.unsafe_ptr()
     # Should we support heap-allocating and passing it in?
     var AB = unsafe_stack_allocation[Mc * Nc, elt, alignment=64]()
     # TODO: prefetches, as described in nest
@@ -734,8 +741,8 @@ def matmulb2b[
     #       I.e., read following a post-order depth first traversal of the
     #       loop tree.
     for _ in range(M // Mc):  # mc
-        var pb = B.ptr
-        var pc = C.ptr
+        var pb = B.unsafe_ptr()
+        var pc = C.unsafe_ptr()
         var pak = pa
         var pdk = pd
         for lc in range(L // Nc):  # lc, reduction for (AB)*C
@@ -1111,24 +1118,40 @@ def bench_b2b[
     comptime assert Int(layout_CL_b2b.stride_coord()[1][1]) == WNr * Kc
     comptime assert Int(layout_CL_b2b.stride_coord()[1][2]) == Nc * Kc
 
-    var Dtile = alloc_tensor[elt](layout_D)
-    var Atile = alloc_tensor[elt](layout_A)
-    var Btile = alloc_tensor[elt](layout_B)
-    var Ctileb2b = alloc_tensor[elt](layout_CL_b2b)
-    var Ctile = alloc_tensor[elt](layout_C)
-    var ABtile = alloc_tensor[elt](layout_AB)
+    var Dtile_storage = alloc_storage[elt](layout_D)
+    var Dtile = TileTensor(Dtile_storage.unsafe_ptr(), layout_D)
+    var Atile_storage = alloc_storage[elt](layout_A)
+    var Atile = TileTensor(Atile_storage.unsafe_ptr(), layout_A)
+    var Btile_storage = alloc_storage[elt](layout_B)
+    var Btile = TileTensor(Btile_storage.unsafe_ptr(), layout_B)
+    var Ctileb2b_storage = alloc_storage[elt](layout_CL_b2b)
+    var Ctileb2b = TileTensor(Ctileb2b_storage.unsafe_ptr(), layout_CL_b2b)
+    var Ctile_storage = alloc_storage[elt](layout_C)
+    var Ctile = TileTensor(Ctile_storage.unsafe_ptr(), layout_C)
+    var ABtile_storage = alloc_storage[elt](layout_AB)
+    var ABtile = TileTensor(ABtile_storage.unsafe_ptr(), layout_AB)
 
-    var Drm64 = alloc_tensor[.float64](row_major[M, N]())
-    var Arm64 = alloc_tensor[.float64](row_major[M, K]())
-    var Brm64 = alloc_tensor[.float64](row_major[K, L]())
-    var Crm64 = alloc_tensor[.float64](row_major[L, N]())
-    var ABrm64 = alloc_tensor[.float64](row_major[M, L]())
+    var Drm64_layout = row_major[M, N]()
+    var Drm64_storage = alloc_storage[.float64](Drm64_layout)
+    var Drm64 = TileTensor(Drm64_storage.unsafe_ptr(), Drm64_layout)
+    var Arm64_layout = row_major[M, K]()
+    var Arm64_storage = alloc_storage[.float64](Arm64_layout)
+    var Arm64 = TileTensor(Arm64_storage.unsafe_ptr(), Arm64_layout)
+    var Brm64_layout = row_major[K, L]()
+    var Brm64_storage = alloc_storage[.float64](Brm64_layout)
+    var Brm64 = TileTensor(Brm64_storage.unsafe_ptr(), Brm64_layout)
+    var Crm64_layout = row_major[L, N]()
+    var Crm64_storage = alloc_storage[.float64](Crm64_layout)
+    var Crm64 = TileTensor(Crm64_storage.unsafe_ptr(), Crm64_layout)
+    var ABrm64_layout = row_major[M, L]()
+    var ABrm64_storage = alloc_storage[.float64](ABrm64_layout)
+    var ABrm64 = TileTensor(ABrm64_storage.unsafe_ptr(), ABrm64_layout)
     comptime layout_A_size: Int = layout_A.size()
     comptime layout_B_size: Int = layout_B.size()
     comptime layout_C_size: Int = layout_C.size()
-    rand(Atile.ptr, layout_A_size)
-    rand(Btile.ptr, layout_B_size)
-    rand(Ctile.ptr, layout_C_size)
+    rand(Atile.unsafe_ptr(), layout_A_size)
+    rand(Btile.unsafe_ptr(), layout_B_size)
+    rand(Ctile.unsafe_ptr(), layout_C_size)
     copy_to(Ctileb2b, Ctile)
     copy_to(Arm64, Atile)
     copy_to(Brm64, Btile)
@@ -1167,18 +1190,6 @@ def bench_b2b[
         test_tile_b2b_fn()
 
     check_approx_equal[.float32](Dtile, Drm64)
-
-    Atile.ptr.unsafe_free()
-    Btile.ptr.unsafe_free()
-    Ctile.ptr.unsafe_free()
-    Ctileb2b.ptr.unsafe_free()
-    Dtile.ptr.unsafe_free()
-    ABtile.ptr.unsafe_free()
-    Arm64.ptr.unsafe_free()
-    Brm64.ptr.unsafe_free()
-    Crm64.ptr.unsafe_free()
-    Drm64.ptr.unsafe_free()
-    ABrm64.ptr.unsafe_free()
 
 
 def getMr() -> Int:

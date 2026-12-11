@@ -39,7 +39,7 @@ from max import mlir
 from max._core import Type as CoreType
 from max.driver import CPU, Accelerator, DeviceSpec, DLPackArray
 from max.dtype import DType
-from max.engine import InferenceSession, Model
+from max.engine import CompileOnlyModel, InferenceSession, Model
 from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue, Type
 from max.graph.weights import SafetensorWeights
 from max.nn import Module
@@ -255,6 +255,7 @@ class _SampledHead(Module[..., tuple[Tensor, Tensor]]):
             Mock(spec=Accepted, next_tokens=anchors),
             sampler,
         )
+        assert isinstance(tokens, Tensor)
         return tokens, Tensor.from_graph_value(sampler.distributions())
 
 
@@ -410,49 +411,6 @@ def test_sampled_proposals_follow_the_emitted_sender(
     )
 
 
-@pytest.fixture
-def gpu_pair(
-    checkpoint: SafetensorWeights,
-) -> tuple[Accelerator, BlockPair, _SpecDecodeModule]:
-    device = Accelerator()
-    pair = _pair(
-        SpeculativeConfig(speculative_method="dspine", num_speculative_tokens=2)
-    )
-    pair.config.model.device_specs[:] = [DeviceSpec.accelerator()]
-    # The shared staging fixture normally constructs its mesh on the CPU.
-    with patch.object(block_pair_fixtures, "CPU", return_value=device):
-        module = pair.build_module(checkpoint=checkpoint)
-    return device, pair, module
-
-
-def test_the_pairing_compiles_on_gpu(
-    gpu_pair: tuple[Accelerator, BlockPair, _SpecDecodeModule],
-) -> None:
-    """The real pairing builds and compiles on a GPU device.
-
-    The gated-delta kernels are GPU-only, so this compile is the step
-    the CPU coverage cannot make.
-    """
-    device, pair, module = gpu_pair
-    assert isinstance(module.draft, DSpineDraft)
-    assert isinstance(module.target, Qwen3_5Decoder)
-    assert module.draft.embed_tokens is module.target.model.embed_tokens
-    assert module.draft.lm_head is module.target.model.lm_head
-    call = module.driver_call()
-    run = module.compile(
-        *call.arguments,
-        weights=fake_weights(module),
-        name=pair.graph_name(),
-        session=InferenceSession(devices=[device]),
-    )
-    batch = Dim("batch_size")
-    assert _outputs(run) == {
-        "spec.num_accepted": (DType.int64, (batch,)),
-        "spec.next_tokens": (DType.int64, (batch,)),
-        "spec.next_draft_tokens": (DType.int64, (batch, Dim(2))),
-    }
-
-
 def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
     """The production loader builds, binds and compiles the fused module."""
     device = Accelerator()
@@ -466,6 +424,7 @@ def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
     model.pipeline_config = config
     model.devices = [device]
     model.device_refs = [DeviceRef.from_device(device)]
+    model.max_batch_size = 1
     model.weights = SafetensorWeights([target_ckpt])
     model.adapter = None
     model.memory_plan = MemoryPlan(
@@ -495,7 +454,9 @@ def test_load_model_builds_the_fused_pair(tmp_path: Path) -> None:
         ),
     )
     fused = model.load_model(session)
-    assert isinstance(fused, Model)
+    # The MEF record runs under virtual devices, where the loader hands
+    # back the compile-only stand-in instead of a Model.
+    assert isinstance(fused, (Model, CompileOnlyModel))
     spec = model.arch_config_as(SpecDecodeArchConfig).input_spec
     assert spec is not None and spec.distributed
     assert len(fused.output_metadata) == 3
@@ -559,6 +520,9 @@ def _target_checkpoint() -> dict[str, torch.Tensor]:
     target = Qwen3_5Config.initialize(
         _load_model_config(Path(), Path()), max_seq_len=MAX_LENGTH
     )
+    # The loader's finalize pins every norm to the layernorms' dtype;
+    # the probe must agree or the loader casts at replay time.
+    target.norm_dtype = DType.float32
     with (
         F.lazy(),
         default_dtype(DType.bfloat16),

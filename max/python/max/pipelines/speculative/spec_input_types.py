@@ -40,6 +40,7 @@ from max.nn.legacy.graph_groups import (
     BatchContext,
     DecoderGraphInputs,
     DecoderGraphScratch,
+    HiSparseTables,
     SpecDecode,
     SpecDecodeOutputs,
     TokenBitmask,
@@ -112,6 +113,17 @@ class SpecDecodeInputTypeSpec:
     architecture. Requires ``num_draft_positions``."""
     num_draft_positions: int | None = None
     """Static draft count ``K``, required by ``include_per_row_verify``."""
+    include_merged_rows_marker: bool = False
+    """Declare the ``merged_rows`` host-marker input, a zeroed ``uint8``
+    tensor of shape ``["merged_seq_len"]`` whose extent pins the merged
+    extent the block driver's per-row width read host-reads. Without a pin
+    the read closes a dependency cycle: the prefix merge consumes the packed
+    count a shape read computes from the merge's own output extent. The
+    DSV4.1 ``image_token_mask`` pattern, which that route already carries;
+    set by the driver from the target adapter's opt-in under
+    ``per_row_verify``, never by an architecture. The marker's bytes are
+    never read: its extent carries the step's chosen verify width, so the
+    adaptive width schedule flows through it."""
     trace_owns_signal_buffers: bool = False
     """Declare no signal-buffer inputs, whatever the flags above say.
 
@@ -257,6 +269,10 @@ class SpecDecodeGraphInputs(Generic[_T, _B, _V]):
     draft_score_coeffs: _T | None = None
     """The host-fitted calibrator coefficients over the draft positions.
     ``None`` unless the spec set ``include_per_row_verify``."""
+    merged_rows: _V | None = None
+    """The host-marker leaf whose extent pins ``merged_seq_len`` for the
+    block driver's per-row width read. ``None`` unless the spec set
+    ``include_merged_rows_marker``. Its bytes are never read."""
     pinned_bitmask: _T | None = None
     wait_payload: _B | None = None
     device_bitmask_scratch: _B | None = None
@@ -500,6 +516,11 @@ def declared_spec_decode_inputs(
         ),
         draft_scores=draft_scores,
         draft_score_coeffs=draft_score_coeffs,
+        merged_rows=(
+            TensorType(DType.uint8, shape=["merged_seq_len"], device=device)
+            if spec.include_merged_rows_marker
+            else None
+        ),
         pinned_bitmask=(
             TensorType(DType.int32, shape=bitmask, device=cpu)
             if structured
@@ -674,8 +695,9 @@ def spec_decode_input_tree(
     inputs by its structure, and a pipeline packs a step's buffers as its
     leaves. The groups are [scratch], tokens, [vision], input_row_offsets,
     [host_input_row_offsets], return_n_logits, [data_parallel_splits],
-    [signals], kv, [batch_context_lengths, ep], spec, [bitmask], [ep] and
-    [trailing], a bracketed group gated by ``spec`` or, for ``scratch``,
+    [signals], kv, [batch_context_lengths, ep], spec, [bitmask],
+    [batch_context_merged_rows], [ep] and [trailing], a bracketed group
+    gated by ``spec`` or, for ``scratch``,
     by a model that declares workspace buffers. The expert-parallel inputs
     sit beside the distributed group, beside the KV tree when the spec sets
     ``ep_tail``, or after the tail for a target whose attention isn't
@@ -731,7 +753,7 @@ def spec_decode_input_tree(
         # rather than after the tail.
         named["ep"] = _laid_out(ep, inputs.ep_inputs)
     if inputs.hisparse:
-        named["hisparse"] = tuple(inputs.hisparse)
+        named["hisparse"] = HiSparseTables.of(inputs.hisparse)
     tail, *bitmask = spec_decode_tail_groups(
         inputs,
         thinking=spec.include_in_thinking_phase,
@@ -740,6 +762,11 @@ def spec_decode_input_tree(
     named["spec"] = tail
     if bitmask:
         named["bitmask"] = bitmask[0]
+    if spec.include_merged_rows_marker:
+        # The graph reads only the marker's extent, not its bytes.
+        named["batch_context_merged_rows"] = BatchContext(
+            merged_rows=inputs.merged_rows
+        )
     if not spec.distributed and inputs.ep_inputs and not spec.ep_tail:
         named["ep"] = _laid_out(ep, inputs.ep_inputs)
     if inputs.trailing:
@@ -865,6 +892,11 @@ def decode_spec_decode_input_values(
         draft_block_offsets=_tensor(tail.get("draft_block_offsets")),
         draft_scores=_tensor(tail.get("draft_scores")),
         draft_score_coeffs=_tensor(tail.get("draft_score_coeffs")),
+        merged_rows=(
+            named["batch_context_merged_rows"]["merged_rows"]
+            if "batch_context_merged_rows" in named
+            else None
+        ),
         pinned_bitmask=(bitmask["pinned_bitmask"].tensor if bitmask else None),
         wait_payload=bitmask["wait_payload"].buffer if bitmask else None,
         device_bitmask_scratch=(
@@ -1138,12 +1170,10 @@ class SpecDecodeGraphSignature:
         Returns:
             The named inputs, or ``None`` for a signature with inputs no
             group names: trailing or expert-parallel ones without their
-            tree, and HiSparse ones.
+            tree.
         """
-        if (
-            (self.has_trailing_inputs and trailing is None)
-            or (self.ep_input_types() and ep is None)
-            or self.hisparse_input_types()
+        if (self.has_trailing_inputs and trailing is None) or (
+            self.ep_input_types() and ep is None
         ):
             return None
         declared = declared_spec_decode_inputs(

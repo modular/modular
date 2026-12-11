@@ -90,6 +90,7 @@ struct Shared {
     pool: Mutex<JengaBlockPool<Key>>,
     handles: Mutex<Handles>,
     cache_ids: Vec<Py<PyString>>,
+    null_bids: Vec<usize>,
 }
 
 /// See [`Shared::lock`] for why poisoning is ignored.
@@ -125,6 +126,7 @@ impl Shared {
                 cache,
                 bid,
                 cache_id: self.cache_ids[cache].clone_ref(py),
+                is_null: self.null_bids[cache] == bid,
             },
         )?;
         // A finalizer run by `Py::new` may have made this handle first.
@@ -136,8 +138,8 @@ impl Shared {
 /// A pool of huge blocks, each subdividable into one cache's little blocks.
 ///
 /// See `kv_core::pool::block_pool::JengaBlockPool` for the huge/little block
-/// model, the null block, and the parked/claimed states. This pool always
-/// reserves the null block in huge block 0.
+/// model, the null blocks, and the parked/claimed states. This pool always
+/// pins a null block per cache.
 #[pyclass(frozen, name = "JengaBlockPool", module = "max._kv_core")]
 struct PyJengaBlockPool {
     shared: Arc<Shared>,
@@ -228,7 +230,9 @@ impl PyJengaBlockPool {
             .iter()
             .map(|blocks| (0..blocks.len()).map(|_| None).collect())
             .collect();
-        let null_bid = pool.null_bid().expect("the pool reserves one");
+        let null_bids: Vec<usize> = (0..ratio_values.len())
+            .map(|cache| pool.null_bid(cache).expect("the pool reserves one"))
+            .collect();
         let shared = Arc::new(Shared {
             pool: Mutex::new(pool),
             handles: Mutex::new(handles),
@@ -236,6 +240,7 @@ impl PyJengaBlockPool {
                 .iter()
                 .map(|(cache_id, _)| PyString::new(py, cache_id).unbind())
                 .collect(),
+            null_bids,
         });
 
         let prefix_caches = PyDict::new(py);
@@ -248,7 +253,8 @@ impl PyJengaBlockPool {
                     cache,
                 },
             )?;
-            null_little_blocks.set_item(cache_id, shared.handle(py, cache, null_bid)?)?;
+            null_little_blocks
+                .set_item(cache_id, shared.handle(py, cache, shared.null_bids[cache])?)?;
         }
 
         Ok(Self {
@@ -377,9 +383,7 @@ impl PyJengaBlockPool {
 
     fn block(&self, py: Python<'_>, cache_id: &str, bid: usize) -> PyResult<Py<PyLittleBlock>> {
         let cache = self.cache(cache_id)?;
-        let ratio = self.ratios[cache];
-        // Only the null block exists in huge block 0.
-        if bid >= ratio * self.num_huge_blocks || (bid != 0 && bid < ratio) {
+        if bid >= self.ratios[cache] * self.num_huge_blocks {
             return Err(PyIndexError::new_err(format!(
                 "{cache_id} has no block {bid}"
             )));
@@ -465,6 +469,7 @@ struct PyLittleBlock {
     cache: usize,
     bid: usize,
     cache_id: Py<PyString>,
+    is_null: bool,
 }
 
 impl PyLittleBlock {
@@ -489,7 +494,7 @@ impl PyLittleBlock {
 
     #[getter]
     fn is_null(&self) -> bool {
-        self.bid == 0
+        self.is_null
     }
 
     #[getter]

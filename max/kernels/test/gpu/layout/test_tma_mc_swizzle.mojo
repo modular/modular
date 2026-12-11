@@ -191,12 +191,8 @@ def test_tma_multicast_swizzle[
 
     ctx.synchronize()
     # Descriptor tile is the copy per tma instruction. One load could have multiple tma copies.
-    comptime descM = Int(
-        type_of(tma_tensor).desc_shape.element_types[0].static_value
-    )
-    comptime descN = Int(
-        type_of(tma_tensor).desc_shape.element_types[1].static_value
-    )
+    comptime descM = Int(type_of(tma_tensor).desc_shape.Ts[0].static_value)
+    comptime descN = Int(type_of(tma_tensor).desc_shape.Ts[1].static_value)
     comptime desc_tile_size = descM * descN
 
     var desc_tile = stack_allocation[dtype](row_major[descM, descN]())

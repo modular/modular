@@ -28,6 +28,7 @@ from std.io import IOError, RawFileDescriptor
 from std.ffi import c_char, c_int, external_call
 from std.reflection import SourceLocation, call_location
 from std._gpu import thread_idx, block_idx
+from std.memory import OpaquePointer
 from std.sys import CompilationTarget, is_gpu, is_apple_gpu
 
 from .path import isdir, split, exists
@@ -56,7 +57,7 @@ comptime SEEK_END: UInt8 = 2
 # ===----------------------------------------------------------------------=== #
 
 
-struct _dirent_linux(Copyable):
+struct _DirentLinux(Copyable):
     comptime max_name_size = 256
     var d_ino: Int64
     """File serial number."""
@@ -70,7 +71,7 @@ struct _dirent_linux(Copyable):
     """Name of entry."""
 
 
-struct _dirent_macos(Copyable):
+struct _DirentMacOS(Copyable):
     comptime max_name_size = 1024
     var d_ino: Int64
     """File serial number."""
@@ -128,7 +129,7 @@ struct _DirHandle:
         var res = List[String]()
 
         while case .some(ep) = external_call[
-            "readdir", Optional[Pointer[_dirent_linux, MutUntrackedOrigin]]
+            "readdir", Optional[Pointer[_DirentLinux, MutUntrackedOrigin]]
         ](self._handle):
             ref name = ep.unsafe_take_pointee().name
             var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
@@ -136,7 +137,7 @@ struct _DirHandle:
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,
                     length=Int(
-                        _unsafe_strlen(name_ptr, _dirent_linux.max_name_size)
+                        _unsafe_strlen(name_ptr, _DirentLinux.max_name_size)
                     ),
                 )
             )
@@ -155,7 +156,7 @@ struct _DirHandle:
         var res = List[String]()
 
         while case .some(ep) = external_call[
-            "readdir", Optional[Pointer[_dirent_macos, MutUntrackedOrigin]]
+            "readdir", Optional[Pointer[_DirentMacOS, MutUntrackedOrigin]]
         ](self._handle):
             ref name = ep.unsafe_take_pointee().name
             var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
@@ -163,7 +164,7 @@ struct _DirHandle:
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,
                     length=Int(
-                        _unsafe_strlen(name_ptr, _dirent_macos.max_name_size)
+                        _unsafe_strlen(name_ptr, _DirentMacOS.max_name_size)
                     ),
                 )
             )

@@ -14,7 +14,6 @@
 from max.gpu import thread_idx, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
 from max.gpu.primitives.id import lane_id, warp_id
 from max.gpu.primitives.warp import shuffle_up
 
@@ -254,13 +253,9 @@ def main() raises:
     comptime dtype = DType.float32
 
     # Allocate host memory
-    var h_input = unsafe_alloc[Float32](N)
-    var h_output = unsafe_alloc[Float32](N)
-    var h_ref = unsafe_alloc[Float32](N)
-
-    # Initialize input
-    for i in range(N):
-        h_input[i] = 1.0
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
+    var h_ref = List(length=N, fill=Float32(0))
 
     print(
         "Launching full scan kernel (Fig 11.18) with",
@@ -284,15 +279,10 @@ def main() raises:
         ctx.enqueue_copy(d_input, h_input)
 
         # Initialize block counter and flags to 0
-        var h_counter = unsafe_alloc[UInt32](1)
-        var h_flags = unsafe_alloc[UInt32](num_blocks)
-        h_counter[0] = 0
-        for i in range(num_blocks):
-            h_flags[i] = 0
+        var h_counter = List(length=1, fill=UInt32(0))
+        var h_flags = List(length=num_blocks, fill=UInt32(0))
         ctx.enqueue_copy(d_block_counter, h_counter)
         ctx.enqueue_copy(d_flags, h_flags)
-        h_counter.unsafe_free()
-        h_flags.unsafe_free()
 
         # Launch kernel
         ctx.enqueue_function[scan_kernel](
@@ -309,9 +299,12 @@ def main() raises:
         # Copy result back to host
         ctx.enqueue_copy(h_output, d_output)
         ctx.synchronize()
+        # Keep these host lists alive until their async copies complete.
+        _ = h_counter^
+        _ = h_flags^
 
     # Run CPU reference
-    cpu_scan(h_input, h_ref, N)
+    cpu_scan(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var errors = 0
@@ -327,11 +320,6 @@ def main() raises:
                     h_output[i],
                 )
             errors += 1
-
-    # Cleanup
-    h_input.unsafe_free()
-    h_output.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

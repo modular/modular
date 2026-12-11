@@ -17,7 +17,7 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.collections.optional import Optional
-from std.memory import unsafe_stack_allocation
+from std.memory import ImmOpaquePointer, MutOpaquePointer, OpaquePointer
 from std.reflection import SourceLocation
 from std.sys import size_of, CompilationTarget
 
@@ -164,9 +164,10 @@ def call_with_pack_metal[
         Int32(0),
     )
 
-    var metal_args_addrs = unsafe_stack_allocation[
-        1, ImmOpaquePointer[origin_of(metal_args)]
-    ]()
+    var metal_args_addrs_storage = Array[
+        ImmOpaquePointer[origin_of(metal_args)], 1
+    ](uninitialized=True)
+    var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
     metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](
@@ -329,9 +330,10 @@ def call_with_pack_checked_metal[
         Int32(len(device_type_encoder._buffers)),
     )
 
-    var metal_args_addrs = unsafe_stack_allocation[
-        1, ImmOpaquePointer[origin_of(metal_args)]
-    ]()
+    var metal_args_addrs_storage = Array[
+        ImmOpaquePointer[origin_of(metal_args)], 1
+    ](uninitialized=True)
+    var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
     metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](

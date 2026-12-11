@@ -94,13 +94,13 @@ def _oracle_max_err[
             var q_base = (b * NUM_HEADS + h) * K_CACHE_DIM
             var m = Float64(-1e300)
             for j in range(n):
-                var r = Int(idx_host.ptr[b * TOPK + j])
+                var r = Int(idx_host.unsafe_ptr()[b * TOPK + j])
                 var dot = Float64(0)
                 for d in range(K_CACHE_DIM):
                     dot += Float64(
-                        q_host.ptr[q_base + d].cast[DType.float64]()
+                        q_host.unsafe_ptr()[q_base + d].cast[DType.float64]()
                     ) * Float64(
-                        blocks_host.ptr[r * K_CACHE_DIM + d].cast[
+                        blocks_host.unsafe_ptr()[r * K_CACHE_DIM + d].cast[
                             DType.float64
                         ]()
                     )
@@ -112,10 +112,10 @@ def _oracle_max_err[
             for j in range(n):
                 var p = exp(scores[j] - m)
                 l += p
-                var r = Int(idx_host.ptr[b * TOPK + j])
+                var r = Int(idx_host.unsafe_ptr()[b * TOPK + j])
                 for d in range(KV_LATENT_DIM):
                     acc[d] += p * Float64(
-                        blocks_host.ptr[r * K_CACHE_DIM + d].cast[
+                        blocks_host.unsafe_ptr()[r * K_CACHE_DIM + d].cast[
                             DType.float64
                         ]()
                     )
@@ -123,7 +123,9 @@ def _oracle_max_err[
             for d in range(KV_LATENT_DIM):
                 # An entry with no visible key attends nothing: zeros.
                 var expected = acc[d] / l if n > 0 else Float64(0)
-                var g = Float64(got.ptr[o_base + d].cast[DType.float64]())
+                var g = Float64(
+                    got.unsafe_ptr()[o_base + d].cast[DType.float64]()
+                )
                 var err = abs(g - expected)
                 # NaN must fail, and NaN compares false.
                 max_err = max(max_err, err) if err == err else Float64(1e300)

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory import OwnedPointer
+from std.memory import MutOpaquePointer, OpaquePointer, OwnedPointer
 from weights_registry import WeightsRegistry
 
 
@@ -36,7 +36,7 @@ def create_weights_registry(
     names: Pointer[Pointer[UInt8, ImmUntrackedOrigin], MutUntrackedOrigin],
     data: Pointer[OpaquePointer[ImmUntrackedOrigin], MutUntrackedOrigin],
     size: Int,
-) abi("C") -> Result:
+) abi(.c) -> Result:
     var weights_dict = Dict[String, OpaquePointer[ImmUntrackedOrigin]](
         capacity=size
     )
@@ -55,7 +55,7 @@ def create_weights_registry(
 @export
 def destroy_weights_registry(
     weights: MutOpaquePointer[MutUntrackedOrigin],
-) abi("C") -> None:
+) abi(.c) -> None:
     _ = OwnedPointer[WeightsRegistry](unsafe_from_opaque_pointer=weights)
 
 
@@ -66,7 +66,7 @@ def weights_registry_lookup(
     data: Pointer[OpaquePointer[ImmUntrackedOrigin], MutUntrackedOrigin],
     weights: OpaquePointer[MutUntrackedOrigin],
     name: Pointer[UInt8, ImmUntrackedOrigin],
-) abi("C") -> Result:
+) abi(.c) -> Result:
     var weights_ptr = weights.unsafe_bitcast[WeightsRegistry]()
     try:
         data[] = weights_ptr[][String(unsafe_from_utf8_ptr=name)]
@@ -83,7 +83,7 @@ def weights_registry_lookup_mojo_string(
     data: Pointer[OpaquePointer[ImmUntrackedOrigin], MutUntrackedOrigin],
     weights: OpaquePointer[MutUntrackedOrigin],
     name: Pointer[String, ImmUntrackedOrigin],
-) abi("C") -> Result:
+) abi(.c) -> Result:
     var weights_ptr = weights.unsafe_bitcast[WeightsRegistry]()
     try:
         data[] = weights_ptr[][name[]]

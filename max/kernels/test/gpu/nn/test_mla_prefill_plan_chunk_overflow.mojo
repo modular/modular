@@ -30,7 +30,6 @@ loudly (via ``debug_assert``) instead of returning silently wrong offsets.
 
 from std.math import ceildiv
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.utils.index import IndexList
 
 from max.gpu.host import DeviceContext
@@ -72,17 +71,19 @@ def test_chunk_overflow(ctx: DeviceContext) raises:
     var lut_size = batch_size * max_pages_per_batch
     var block_elems = paged_block_elems(total_pages, PAGE_SIZE, CACHE_DEPTH)
 
-    var blocks_host = unsafe_alloc[Scalar[.bfloat16]](block_elems)
-    var cache_lengths_host = unsafe_alloc[UInt32](batch_size)
-    var lookup_table_host = unsafe_alloc[UInt32](lut_size)
+    var blocks_host = List(length=block_elems, fill=Scalar[.bfloat16](0))
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(cache_length))
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
 
     fill_paged_blocks_uniform[.bfloat16](
-        blocks_host, batch_size, num_keys, PAGE_SIZE
+        blocks_host.unsafe_ptr(), batch_size, num_keys, PAGE_SIZE
     )
-    for b in range(batch_size):
-        cache_lengths_host[b] = UInt32(cache_length)
     fill_uniform_lookup_table(
-        lookup_table_host, batch_size, num_keys, PAGE_SIZE, max_pages_per_batch
+        lookup_table_host.unsafe_ptr(),
+        batch_size,
+        num_keys,
+        PAGE_SIZE,
+        max_pages_per_batch,
     )
 
     var blocks_device = ctx.enqueue_create_buffer[.bfloat16](block_elems)
@@ -139,9 +140,10 @@ def test_chunk_overflow(ctx: DeviceContext) raises:
         UInt32(num_keys),
     )
 
-    var input_row_offsets_host = unsafe_alloc[UInt32](batch_size + 1)
-    for b in range(batch_size + 1):
-        input_row_offsets_host[b] = UInt32(b * seq_len)
+    var input_row_offsets_host = List[UInt32](
+        length=batch_size + 1,
+        fill_with=lambda b: UInt32(b * seq_len),
+    )
     var input_row_offsets_device = ctx.enqueue_create_buffer[.uint32](
         batch_size + 1
     )
@@ -185,10 +187,11 @@ def test_chunk_overflow(ctx: DeviceContext) raises:
     # binary exits.
     ctx.synchronize()
 
-    blocks_host.unsafe_free()
-    cache_lengths_host.unsafe_free()
-    lookup_table_host.unsafe_free()
-    input_row_offsets_host.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = blocks_host^
+    _ = cache_lengths_host^
+    _ = lookup_table_host^
+    _ = input_row_offsets_host^
 
     _ = blocks_device
     _ = cache_lengths_device

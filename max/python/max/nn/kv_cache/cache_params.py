@@ -972,6 +972,37 @@ class KVCacheContextParallel:
 
 
 @dataclass(frozen=True)
+class StaticKVPages:
+    """Page extents a cache's graph inputs fix when the graph is built.
+
+    For a backend that compiles only static shapes. The graph inputs declare
+    these extents as static dims, the KV manager allocates exactly this pool,
+    and it stages every lookup table at exactly this width, unpadded. The
+    batch dim stays symbolic, and each graph fixes it by name.
+    """
+
+    lookup_table_pages: int
+    """The columns of every lookup table. A request addresses at most this
+    many pages."""
+
+    pool_pages: int
+    """The pages of this cache one device's view of the pool holds, the null
+    block's included."""
+
+    def __post_init__(self) -> None:
+        if self.lookup_table_pages < 1:
+            raise ValueError(
+                "A static lookup table needs at least one column, got"
+                f" {self.lookup_table_pages}."
+            )
+        if self.pool_pages < 2:
+            raise ValueError(
+                "A static pool needs a page past the null block, got"
+                f" {self.pool_pages} pages."
+            )
+
+
+@dataclass(frozen=True)
 class BatchCharacteristics:
     """Upper-bound batch shape used to prepare decode attention metadata.
 
@@ -1047,6 +1078,11 @@ class KVLeafRegion:
     addresses only so many rows, so the pool holds no more pages than that,
     whatever the budget."""
 
+    num_pages: int | None = field(default=None, kw_only=True)
+    """The pages one device's view of this leaf holds, fixed when the graph
+    is built, or ``None`` for the pool to size them from its budget. See
+    ``StaticKVPages``."""
+
     @property
     def cacheable(self) -> bool:
         """Whether this leaf's blocks are addressed by content.
@@ -1087,12 +1123,14 @@ class KVLeafRegion:
         self,
         plans: Sequence[Sequence[int]],
         into: Mapping[str, np.ndarray],
+        null_bid: int,
     ) -> None:
         """Writes one forward's blocks into the arrays declared for them.
 
         Args:
             plans: The blocks each row touches, in batch-row order.
             into: The array to fill, per staged key.
+            null_bid: The leaf's null block, which pads slots no row reaches.
         """
         raise NotImplementedError("Subclasses must implement this method.")
 
@@ -1128,6 +1166,11 @@ class PagedKVLeafRegion(KVLeafRegion):
     page_size: int
     """Number of tokens per page."""
 
+    lookup_table_pages: int | None = field(default=None, kw_only=True)
+    """The columns of every lookup table, fixed when the graph is built, or
+    ``None`` to size each forward's table to its deepest row. See
+    ``StaticKVPages``."""
+
     def blocks_to_reserve(
         self, num_blocks: int, *, enable_prefix_caching: bool
     ) -> int:
@@ -1146,7 +1189,19 @@ class PagedKVLeafRegion(KVLeafRegion):
     def staged_input_shapes(
         self, batch_size: int, num_blocks: int
     ) -> Mapping[str, tuple[tuple[int, ...], DType]]:
-        """Returns this leaf's lookup table."""
+        """Returns this leaf's lookup table.
+
+        Raises:
+            ValueError: If a static table is narrower than ``num_blocks``.
+        """
+        if (width := self.lookup_table_pages) is not None:
+            if num_blocks > width:
+                raise ValueError(
+                    f"A request reaches {num_blocks} pages of"
+                    f" {self.leaf_id!r}, but its lookup table is fixed at"
+                    f" {width}."
+                )
+            return {self.leaf_id: ((batch_size, width), DType.uint32)}
         # Padded so ``PagedKVCache``'s SIMD ``populate`` can load 16 uint32s
         # past any valid ``first_lut_idx`` without leaving the allocation.
         shape = (batch_size, padded_lut_cols(num_blocks))
@@ -1156,11 +1211,11 @@ class PagedKVLeafRegion(KVLeafRegion):
         self,
         plans: Sequence[Sequence[int]],
         into: Mapping[str, np.ndarray],
+        null_bid: int,
     ) -> None:
-        """Writes each row's block ids, zeroing the slots it does not reach."""
+        """Writes each row's block ids, padding the rest with the null block."""
         table = into[self.leaf_id]
-        # 0 is the pool's null block, so an unreached slot reads nothing.
-        table.fill(0)
+        table.fill(null_bid)
         for batch_idx, blocks in enumerate(plans):
             table[batch_idx, : len(blocks)] = blocks
 
@@ -1257,6 +1312,7 @@ class RecurrentKVLeafRegion(KVLeafRegion):
         self,
         plans: Sequence[Sequence[int]],
         into: Mapping[str, np.ndarray],
+        null_bid: int,
     ) -> None:
         """Folds each request's block into the rows its layers index."""
         live = into[self.region.leaf_id]
@@ -1692,9 +1748,36 @@ class KVCacheParams(KVCacheParamInterface):
     stride_alignment: int | None = None
     """The page stride alignment this cache's leaves declare, or ``None`` to
     keep them packed. See :attr:`KVLeafRegion.stride_alignment`."""
+
+    int32_value_row_ids: bool = True
+    """Whether a kernel reading this cache folds ``page * rows_per_page + row``
+    into an int32 row id, which caps the pages its value leaf may hold.
+
+    ``False`` lifts the cap for a cache whose every reader addresses the page
+    and the row within it apart, or at 64 bits, such as a pooled FP8 indexer
+    cache, whose scorers take ``PagedKVCache.kv_tma_coords``.
+
+    Nothing checks this at the kernels. A cache with ``False`` must not be read
+    through the folded paths of ``PagedKVCache`` in ``kv_cache/types.mojo``:
+    ``row_idx`` and ``populate`` (``UInt32``), ``get_tma_row`` and
+    ``sparse_tma_row`` (``Int32``), and the flat ``create_tma_tile`` and
+    ``create_gather4_tma_tile`` descriptors, whose row coordinate is ``Int32``.
+    ``test_mla_index_kpool_past_int32_rows.mojo`` runs the Hy4-flash indexer
+    past 2^31 rows."""
     scratch: bool = False
     """Whether the cache is one block a request, kept until release and never
     published. Excludes :attr:`window_size`."""
+
+    request_private: bool = False
+    """Whether a prefix hit rebuilds this window cache's pages instead of
+    sharing them: the engine replays up to :attr:`window_size` tokens below
+    the hit into fresh pages, bounding the graph's window reads and its
+    writes to shared caches with the request's ``window_start`` and
+    ``write_floor`` inputs. Needs :attr:`window_size`.
+
+    A pipeline artifact records it for the Mach engine. MAX's own KV manager
+    shares every window's pages, so a model that sets it serves with prefix
+    caching off there."""
 
     v_head_dim: int | None = None
     """Dimensionality of each value head.
@@ -1711,6 +1794,10 @@ class KVCacheParams(KVCacheParamInterface):
     context_parallel: KVCacheContextParallel | None = None
     """How the cache splits token positions across a DCP group, or ``None``
     when every rank of a replica holds them all."""
+
+    static_pages: StaticKVPages | None = None
+    """The page extents fixed when the graph is built, or ``None`` to leave
+    them symbolic and size the pool from the budget."""
 
     def __post_init__(self):
         """Validates configuration and computes derived fields after initialization.
@@ -1745,6 +1832,9 @@ class KVCacheParams(KVCacheParamInterface):
 
         if self.scratch and self.window_size is not None:
             raise ValueError("A scratch cache has no window size.")
+
+        if self.request_private and self.window_size is None:
+            raise ValueError("Only a window cache can be request-private.")
 
         if (cp := self.context_parallel) is not None:
             tp = self.n_devices // self.data_parallel_degree
@@ -1831,6 +1921,26 @@ class KVCacheParams(KVCacheParamInterface):
                 )
             if self.kvcache_quant_config is None:
                 raise ValueError("KVCache quantization config required.")
+
+        if self.static_pages is not None and self.quantized_kv_cache:
+            raise ValueError(
+                "Static pages do not cover a quantized cache's scale pages."
+            )
+
+    def _page_dims(
+        self, prefix: str, page_namespace: str
+    ) -> tuple[int | str, int | str]:
+        """Returns the pool's page dim and the lookup table's page dim.
+
+        Sibling cache groups may size their page pools independently, so
+        both are named under the group's namespace unless static.
+        """
+        if (pages := self.static_pages) is not None:
+            return pages.pool_pages, pages.lookup_table_pages
+        return (
+            page_namespace + "total_num_pages",
+            prefix + page_namespace + "max_num_pages",
+        )
 
     @cached_property
     def devices_per_replica(self) -> Sequence[Sequence[DeviceRef]]:
@@ -2398,6 +2508,7 @@ class KVCacheParams(KVCacheParamInterface):
         region_cls = (
             _ScratchPagedKVLeafRegion if self.scratch else PagedKVLeafRegion
         )
+        pages = self.static_pages
         leaves = {
             leaf_id: region_cls(
                 leaf_id=leaf_id,
@@ -2409,7 +2520,13 @@ class KVCacheParams(KVCacheParamInterface):
                 # The paged TMA and gather paths fold value rows into int32.
                 max_pages=_max_paged_pages(
                     math.prod(self.shape_per_block[:-1]), _MAX_INT32_ROW_ID
-                ),
+                )
+                if self.int32_value_row_ids
+                else None,
+                num_pages=None if pages is None else pages.pool_pages,
+                lookup_table_pages=None
+                if pages is None
+                else pages.lookup_table_pages,
             )
         }
 
@@ -2496,7 +2613,7 @@ class KVCacheParams(KVCacheParamInterface):
             self.shape_per_block, self.dtype, values_id
         )
         # The paged TMA and gather paths fold value rows into int32.
-        for pages in values:
+        for pages in values if self.int32_value_row_ids else ():
             _check_paged_row_ids(
                 values_id,
                 pages.shape[0],
@@ -2670,8 +2787,7 @@ class MHAKVCacheParams(KVCacheParams):
         self, replica_idx: int, prefix: str, page_namespace: str = ""
     ) -> list[KVCacheInputsPerDevice[TensorType, BufferType]]:
         devices = self.devices_per_replica[replica_idx]
-        # Sibling cache groups may size their page pools independently.
-        page_dim = page_namespace + "total_num_pages"
+        page_dim, max_pages_dim = self._page_dims(prefix, page_namespace)
         # A Jenga pool tiles one slab at every leaf's own page size, so a
         # quantized leaf holds more scale pages than value pages. A legacy pool
         # binds the two counts equal, which a separate symbol still accepts.
@@ -2680,10 +2796,7 @@ class MHAKVCacheParams(KVCacheParams):
         def _lookup_table(device: DeviceRef) -> TensorType:
             return TensorType(
                 DType.uint32,
-                shape=[
-                    prefix + "batch_size",
-                    prefix + page_namespace + "max_num_pages",
-                ],
+                shape=[prefix + "batch_size", max_pages_dim],
                 device=device,
             )
 
@@ -2837,8 +2950,25 @@ class MLAKVCacheParams(KVCacheParams):
     host cache bound names its indexer's kind here, so that a capture keys on
     the launch those kernels pick."""
 
+    sparse_offload: bool = False
+    """Whether a decoding request may give up this sparse latent cache's older
+    pages to a pinned host mirror (Hybrid HiSparse), reading back only the rows
+    its indexer selects through a hot buffer. Needs
+    :attr:`sparse_indices_stride` and no context parallelism.
+
+    A pipeline artifact records it on the cache's pool leaf for the Mach
+    engine. MAX's own KV manager does not read it."""
+
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.sparse_offload and (
+            self.sparse_indices_stride is None
+            or self.context_parallel is not None
+        ):
+            raise ValueError(
+                "Only a sparse MLA cache without context parallelism can"
+                " offload pages to a host mirror."
+            )
         if self.has_split_head_dims:
             raise ValueError(
                 "MLA caches one latent per token and has no separate value"
@@ -3053,8 +3183,7 @@ class MLAKVCacheParams(KVCacheParams):
         self, replica_idx: int, prefix: str, page_namespace: str = ""
     ) -> list[KVCacheInputsPerDevice[TensorType, BufferType]]:
         devices = self.devices_per_replica[replica_idx]
-        # Sibling cache groups may size their page pools independently.
-        page_dim = page_namespace + "total_num_pages"
+        page_dim, max_pages_dim = self._page_dims(prefix, page_namespace)
         # A Jenga pool tiles one slab at every leaf's own page size, so a
         # quantized leaf holds more scale pages than value pages. A legacy pool
         # binds the two counts equal, which a separate symbol still accepts.
@@ -3063,10 +3192,7 @@ class MLAKVCacheParams(KVCacheParams):
         def _lookup_table(device: DeviceRef) -> TensorType:
             return TensorType(
                 DType.uint32,
-                shape=[
-                    prefix + "batch_size",
-                    prefix + page_namespace + "max_num_pages",
-                ],
+                shape=[prefix + "batch_size", max_pages_dim],
                 device=device,
             )
 

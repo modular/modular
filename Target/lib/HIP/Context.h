@@ -51,6 +51,8 @@ public:
   M_driver_status_t enablePeerAccess(M_driver_context &peer);
   M_driver_status_t freePinned(M_driver_memory_t memory);
   M_driver_status_t freeSync(M_driver_memory_t memory);
+  DriverResult<M_driver_memory_t> hostRegister(void *hostPtr, uint64_t size);
+  M_driver_status_t hostUnregister(M_driver_memory_t memory);
 
   M_driver_status_t copyToDeviceSync(M_driver_memory_t dst, uint64_t dstOffset,
                                      const void *src, uint64_t size);

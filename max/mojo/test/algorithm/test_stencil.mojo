@@ -58,7 +58,7 @@ def test_stencil_avg_pool() raises:
 
     var input_stack = Array[
         Scalar[dtype], Int(input_shape_dims.flattened_length())
-    ](fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i) + 1)
+    ](fill_with=lambda i: Scalar[dtype](i) + 1)
     var input_shape = IndexList[rank](1, input_height, input_width, 1)
     var output_stack = Array[
         Scalar[dtype], Int(output_shape_dims.flattened_length())
@@ -177,7 +177,7 @@ def test_stencil_avg_pool_padded() raises:
     comptime output_shape_dims = IndexList[4](1, output_height, output_width, 1)
 
     var input_stack = Array[Scalar[dtype], input_shape_dims.flattened_length()](
-        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i) + 1
+        fill_with=lambda i: Scalar[dtype](i) + 1
     )
     var input_shape = IndexList[rank](1, input_height, input_width, 1)
     var output_stack = Array[
@@ -294,7 +294,7 @@ def test_stencil_avg_pool_stride_2() raises:
 
     var input_stack = Array[
         Scalar[dtype], Int(input_shape_dims.flattened_length())
-    ](fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i) + 1)
+    ](fill_with=lambda i: Scalar[dtype](i) + 1)
     var input_shape = IndexList[rank](1, input_height, input_width, 1)
     var output_stack = Array[
         Scalar[dtype], Int(output_shape_dims.flattened_length())
@@ -413,7 +413,7 @@ def test_stencil_max_pool_dilation_2() raises:
 
     var input_stack = Array[
         Scalar[dtype], Int(input_shape_dims.flattened_length())
-    ](fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i) + 1)
+    ](fill_with=lambda i: Scalar[dtype](i) + 1)
     var input_shape = IndexList[rank](1, input_height, input_width, 1)
     var output_stack = Array[
         Scalar[dtype], Int(output_shape_dims.flattened_length())

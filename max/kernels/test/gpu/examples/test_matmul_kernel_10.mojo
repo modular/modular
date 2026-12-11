@@ -22,7 +22,6 @@ from std.benchmark import (
     BenchMetric,
     ThroughputMeasure,
 )
-from std.memory.alloc import unsafe_alloc
 from layout import (
     Coord,
     TileTensor,
@@ -125,13 +124,15 @@ def sgemm_warp_tiling_kernel[
     )
 
     # Move blocktile to beginning of A's row and B's column.
-    var aa_ptr = mat_a.ptr.unsafe_offset(c_row * BM * K)
-    var bb_ptr = mat_b.ptr.unsafe_offset(c_col * BN)
+    var aa_ptr = mat_a.unsafe_ptr().unsafe_offset(c_row * BM * K)
+    var bb_ptr = mat_b.unsafe_ptr().unsafe_offset(c_col * BN)
     # Move C_ptr to warp's output tile
     var M_offset_warp = c_row * BM + warp_row * WM
     var N_offset_warp = c_col * BN + warp_col * WN
-    var cc_ptr = mat_c.ptr.unsafe_offset(M_offset_warp * N).unsafe_offset(
-        N_offset_warp
+    var cc_ptr = (
+        mat_c.unsafe_ptr()
+        .unsafe_offset(M_offset_warp * N)
+        .unsafe_offset(N_offset_warp)
     )
 
     # Calculate the indices that this thread will load into SMEM.
@@ -351,22 +352,10 @@ def bench_matmuls(mut m: Bench, ctx: DeviceContext[]) raises:
 
     comptime assert K10_TN % 4 == 0, "TN must be a multiple of 4"
 
-    var a_host = unsafe_alloc[Float32](M * K)
-    var b_host = unsafe_alloc[Float32](K * N)
-    var c_host = unsafe_alloc[Float32](M * N)
-    var c_host_naive = unsafe_alloc[Float32](M * N)
-
-    for i in range(M * K):
-        a_host[i] = Float32(i)
-
-    for i in range(K * N):
-        b_host[i] = Float32(i + 1)
-
-    for i in range(M * N):
-        c_host[i] = 0
-
-    for i in range(M * N):
-        c_host_naive[i] = 0
+    var a_host = List[Float32](length=M * K, fill_with=lambda i: Float32(i))
+    var b_host = List[Float32](length=K * N, fill_with=lambda i: Float32(i + 1))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var c_host_naive = List(length=M * N, fill=Float32(0))
 
     var a_device = ctx.enqueue_create_buffer[.float32](M * K)
     var b_device = ctx.enqueue_create_buffer[.float32](K * N)
@@ -474,6 +463,9 @@ def bench_matmuls(mut m: Bench, ctx: DeviceContext[]) raises:
 
     ctx.enqueue_copy(c_host_naive, c_device)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host^
+    _ = b_host^
 
     for i in range(M * N):
         if (

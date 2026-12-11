@@ -42,7 +42,7 @@ def get_batch_from_row_offsets(
         bisect_right(
             row_offsets_size - 1,
             tok_idx,
-            lambda (i: Int) {row_offsets} -> Int: Int(row_offsets[i]),
+            lambda i {row_offsets}: Int(row_offsets[i]),
         )
         - 1,
         0,
@@ -69,6 +69,7 @@ def merge_ragged_tensors[
     rank: Int,
     dtype: DType,
     //,
+    padded_b: Bool = False,
 ](
     c: TileTensor[mut=True, dtype, ...],
     c_row_offsets: TileTensor[mut=True, .uint32, ...],
@@ -78,6 +79,13 @@ def merge_ragged_tensors[
     b_row_offsets: TileTensor[mut=False, .uint32, ...],
     ctx: DeviceContext,
 ) raises:
+    """Merges two ragged tensors batch by batch.
+
+    Batch `i` of the output holds the `a` rows of batch `i`, then the
+    `b` rows of batch `i`. With `padded_b`, `b` may carry padding rows
+    past its live total: they copy after the last batch's rows and the
+    output offsets skip them.
+    """
     comptime assert c.flat_rank == rank, "c.flat_rank must equal rank"
     comptime assert a.flat_rank == rank, "a.flat_rank must equal rank"
     comptime assert b.flat_rank == rank, "b.flat_rank must equal rank"
@@ -104,7 +112,20 @@ def merge_ragged_tensors[
             batch_id = get_batch_from_row_offsets(a_row_offsets, src_row_idx)
         else:
             src_row_idx -= a_tensor_size
-            batch_id = get_batch_from_row_offsets(b_row_offsets, src_row_idx)
+            comptime if padded_b:
+                # The padding tail repeats the last batch.
+                if src_row_idx < Int(
+                    b_row_offsets[Int(b_row_offsets.dim[0]()) - 1]
+                ):
+                    batch_id = get_batch_from_row_offsets(
+                        b_row_offsets, src_row_idx
+                    )
+                else:
+                    batch_id = Int(b_row_offsets.dim[0]()) - 2
+            else:
+                batch_id = get_batch_from_row_offsets(
+                    b_row_offsets, src_row_idx
+                )
 
         var dst_row_idx: Int = src_row_idx
 
@@ -148,7 +169,14 @@ def merge_ragged_tensors[
 
             # If this is the last batch, also update the last row offset to the total size
             if batch_id == Int(c_row_offsets.dim[0]()) - 2:
-                var total_size = Int(a.dim[0]()) + Int(b.dim[0]())
+                var total_size: Int
+                comptime if padded_b:
+                    # Padding past the live ends stays outside every batch.
+                    total_size = Int(a_row_offsets[batch_id + 1]) + Int(
+                        b_row_offsets[batch_id + 1]
+                    )
+                else:
+                    total_size = Int(a.dim[0]()) + Int(b.dim[0]())
                 c_row_offsets[batch_id + 1] = UInt32(total_size)
 
     comptime target_simd_width = simd_width_of[dtype, target=ctx.target]()

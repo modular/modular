@@ -153,6 +153,16 @@ ErrorOrSuccess feedModuleBody(mlir::ModuleOp module, llvm::BLAKE3 &hasher,
   if (failed(stripDebugInfo.run(*moduleOpNoDebug)))
     return Error::getStaticString(
         "failed to strip location information from the module op");
+
+  // Entry names survive in the MEF, so a hit must not return another name.
+  // Subgraph names are internal and stay normalized.
+  BLAKE3Stream names(hasher);
+  for (auto graphOp : moduleOpNoDebug->getOps<MO::GraphOp>()) {
+    if (graphOp.getIsSubgraph())
+      continue;
+    llvm::StringRef name = graphOp.getSymName();
+    names << llvm::formatv("{0}:{1}", name.size(), name);
+  }
   MOGG::normalizeAllNames(*moduleOpNoDebug);
   // A graph's `counter` numbers the symbolic dimension names it mints, so it
   // advances as work is done to the graph (a compile mints more) rather than

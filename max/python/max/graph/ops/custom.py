@@ -33,7 +33,6 @@ from ..value import (
     TensorValue,
     Value,
     _is_strong_tensor_value_like,
-    _OpaqueValue,
 )
 from .rms_norm import _float32_attr
 
@@ -97,10 +96,10 @@ def custom(
     symbol_attr = StringAttr.get(name, context)
     device = DeviceRef.from_device(device)
 
-    if any(isinstance(val, BufferValue | _OpaqueValue) for val in values):
+    if any(isinstance(val, BufferValue) for val in values):
         raise TypeError(
-            "custom ops that take buffers or opaque values to do in-place "
-            "updates should use ops.inplace_custom instead"
+            "custom ops that take buffers to do in-place updates should use "
+            "ops.inplace_custom instead"
         )
 
     values = [
@@ -160,13 +159,9 @@ def inplace_custom(
     #
     # Until that switch is made check that at least one input to the custom op
     # is a BufferValue to provide some level of safety.
-    has_buffer_operand = any(isinstance(val, BufferValue) for val in values)
-    if not has_buffer_operand and not any(
-        isinstance(val, _OpaqueValue) for val in values
-    ):
+    if not any(isinstance(val, BufferValue) for val in values):
         raise TypeError(
-            "expected at least one BufferValue or _OpaqueValue as input to an "
-            "in-place custom op"
+            "expected at least one BufferValue as input to an in-place custom op"
         )
 
     # Pass empty out_types if unspecified.

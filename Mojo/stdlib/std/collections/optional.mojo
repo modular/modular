@@ -36,13 +36,13 @@ from std.os import abort
 
 from std.utils import Variant
 
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.builtin.enum_like import EnumLike
 from std.builtin.rebind import downcast, rebind, rebind_var
 from std.builtin.variadics import ParameterList, TypeList, _MLIR
 from std.format._utils import FormatStruct, TypeNames, write_to, write_repr_to
 from std.hash import Hasher
-from std.memory import MaybeUninit, forget_deinit
+from std.memory import MaybeUninit, MutOpaquePointer, forget_deinit
 from std.reflection import call_location, reflect
 from std.sys import align_of, size_of
 from std.utils._nicheable import (
@@ -50,6 +50,7 @@ from std.utils._nicheable import (
     UnsafeCustomNicheStorage,
     NicheIndex,
 )
+from std.utils.variant import _DefaultVariantStorage
 
 
 @fieldwise_init
@@ -693,10 +694,10 @@ struct Optional[T: AnyType](
     # EnumLike
     # ===-------------------------------------------------------------------===#
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "none".value, "some".value
     ].values
-    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
+    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.Of[
         Trait=AnyType, Tuple[], Tuple[Self.T]
     ].values
 
@@ -708,20 +709,18 @@ struct Optional[T: AnyType](
     @inline(.always)
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
+    ](ref self) -> ref[Self._InteriorOrigin[origin_of(self)]] TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]:
         """Return a reference to the `some` payload.
 
         Only valid when the discriminant is `1` (`some`).
         """
-        # TODO: Return `Self._InteriorOrigin[origin_of(self)]` like `value()`
-        # once `EnumLike` payload accessors can vend interior origins.
         comptime assert id != 0, "cannot get payload for the none case"
         return rebind[TypeList[Trait=AnyType, Self._enum_case_types]()[id]](
-            self._value._unsafe_ptr[Tuple[Self.T]]().unsafe_origin_cast[
-                origin_of(self)
-            ]()[]
+            self._value._unsafe_ptr[
+                Tuple[Self.T]
+            ]()._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
         )
 
     @inline(.always)
@@ -1152,6 +1151,7 @@ trait _OptionalRegStorageTraits(TrivialRegisterPassable):
         ...
 
 
+@__transparent_wrapper
 struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
     TrivialRegisterPassable, _OptionalRegStorageTraits
 ):
@@ -1161,29 +1161,29 @@ struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
     comptime _mlir_type = __mlir_type[
         `!kgen.variant<`, _NoneType, `, `, Tuple[Self.T], `>`
     ]
-    comptime _none_index = SIMDLength(0)._mlir_value
-    comptime _some_index = SIMDLength(1)._mlir_value
+    comptime _none_index: Int = 0
+    comptime _some_index: Int = 1
     var _value: Self._mlir_type
 
     @inline(.always)
     def __init__(out self):
         self._value = __mlir_op.`kgen.variant.create`[
-            _type=Self._mlir_type, index=Self._none_index
+            _type=Self._mlir_type, index=Self._none_index.__mlir_index__()
         ](_NoneType())
 
     @inline(.always)
     def __init__[U: TrivialRegisterPassable](out self, value: U):
         comptime assert U == Self.T
         self._value = __mlir_op.`kgen.variant.create`[
-            _type=Self._mlir_type, index=Self._some_index
+            _type=Self._mlir_type, index=Self._some_index.__mlir_index__()
         ](Tuple[Self.T](rebind[Self.T](value)))
 
     @inline(.always)
     def value[U: TrivialRegisterPassable](self) -> U:
         comptime assert U == Self.T
-        var payload = __mlir_op.`kgen.variant.get`[index=Self._some_index](
-            self._value
-        )
+        var payload = __mlir_op.`kgen.variant.get`[
+            index=Self._some_index.__mlir_index__()
+        ](self._value)
         return rebind[U](payload[0])
 
     @inline(.always)
@@ -1191,18 +1191,20 @@ struct _DefaultOptionalRegStorage[T: TrivialRegisterPassable](
         U: TrivialRegisterPassable
     ](ref self) -> Pointer[Tuple[U], origin_of(self)]:
         comptime assert U == Self.T
+        comptime Payload = Tuple[Self.T]
+        comptime Storage = _DefaultVariantStorage[_NoneType, Payload]
+        var storage = rebind[Pointer[Storage._mlir_type, origin_of(self)]](
+            Pointer(to=self._value).unsafe_origin_cast[origin_of(self)]()
+        )
         return rebind[Pointer[Tuple[U], origin_of(self)]](
-            Pointer[Tuple[Self.T], origin_of(self)](
-                _mlir_value=__mlir_op.`pop.variant.bitcast`[
-                    _type=Pointer[Tuple[Self.T], origin_of(self)]._mlir_type,
-                    index=Self._some_index,
-                ](Pointer(to=self._value)._get_kgen_pointer())
-            )
+            Storage._unsafe_payload_ptr[Payload, Self._some_index](storage)
         )
 
     @inline(.always)
     def __bool__(self) -> Bool:
-        return __mlir_op.`kgen.variant.is`[index=Self._some_index](self._value)
+        return __mlir_op.`kgen.variant.is`[
+            index=Self._some_index.__mlir_index__()
+        ](self._value)
 
 
 comptime _CustomNicheStorageOf[
@@ -1212,6 +1214,7 @@ comptime _CustomNicheStorageOf[
 of a conditional type."""
 
 
+@__transparent_wrapper
 struct _TupleBits[T: TrivialRegisterPassable](TrivialRegisterPassable):
     """The bits of a `Tuple[T]`, for a `TrivialRegisterPassable` struct, which
     cannot have a `Tuple` field."""
@@ -1465,10 +1468,10 @@ struct OptionalReg[T: TrivialRegisterPassable](
     # EnumLike
     # ===-------------------------------------------------------------------===#
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "none".value, "some".value
     ].values
-    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
+    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.Of[
         Trait=AnyType, Tuple[], Tuple[Self.T]
     ].values
 
@@ -1480,18 +1483,18 @@ struct OptionalReg[T: TrivialRegisterPassable](
     @inline(.always)
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
+    ](ref self) -> ref[origin_of(self)._get_owned_interior["value"]] TypeList[
+        Trait=AnyType, Self._enum_case_types
+    ]()[id]:
         """Return a reference to the `some` payload.
 
         Only valid when the discriminant is `1` (`some`).
         """
         comptime assert id != 0, "cannot get payload for the none case"
         return rebind[TypeList[Trait=AnyType, Self._enum_case_types]()[id]](
-            self._value._unsafe_payload_ptr[Self.T]().unsafe_origin_cast[
-                origin_of(self)
-            ]()[]
+            self._value._unsafe_payload_ptr[
+                Self.T
+            ]()._get_ref_with_unsafe_interior_origin["value", origin_of(self)]()
         )
 
     def or_else(var self, var default: Self.T) -> Self.T:

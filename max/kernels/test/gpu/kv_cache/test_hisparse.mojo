@@ -19,7 +19,6 @@ several steps every rewritten row must match the model's LRU exactly, and the
 bytes behind every selected row must be that token's.
 """
 
-from std.memory.alloc import unsafe_alloc
 from std.random import random_ui64, seed
 from std.testing import assert_equal, assert_true
 
@@ -158,9 +157,9 @@ def main() raises:
     seed(1695)
 
     # Request 0: pages 0-5 host only, 6 and 7 resident on 12 and 13.
-    var lut = unsafe_alloc[UInt32](BATCHES * LUT_COLS)
-    var host_table = unsafe_alloc[Int32](BATCHES * LUT_COLS)
-    var hot = unsafe_alloc[UInt32](BATCHES * HOT_COLS)
+    var lut = List(length=BATCHES * LUT_COLS, fill=UInt32(0))
+    var host_table = List(length=BATCHES * LUT_COLS, fill=Int32(0))
+    var hot = List(length=BATCHES * HOT_COLS, fill=UInt32(0))
     var host_only = List[Bool]()
     for p in range(LUT_COLS):
         var resident = p >= 6
@@ -174,26 +173,21 @@ def main() raises:
     hot[0] = 20
     hot[1] = 21
     hot[2] = 22
-    for c in range(HOT_COLS):
-        hot[HOT_COLS + c] = 0
-    var row_offsets = unsafe_alloc[UInt32](BATCHES + 1)
-    row_offsets[0] = 0
-    row_offsets[1] = 3
-    row_offsets[2] = 4
+    var row_offsets: List[UInt32] = [0, 3, 4]
 
-    var cache = unsafe_alloc[UInt8](NUM_PAGES * PAGE_STRIDE)
-    for i in range(NUM_PAGES * PAGE_STRIDE):
-        cache[i] = 0
+    var cache = List(length=NUM_PAGES * PAGE_STRIDE, fill=UInt8(0))
 
     for p in range(6, 8):
-        _fill_page(cache, PAGE_STRIDE, Int(lut[p]), 0, p)
+        _fill_page(cache.unsafe_ptr(), PAGE_STRIDE, Int(lut[p]), 0, p)
     for p in range(3):
-        _fill_page(cache, PAGE_STRIDE, Int(lut[LUT_COLS + p]), 1, p)
+        _fill_page(
+            cache.unsafe_ptr(), PAGE_STRIDE, Int(lut[LUT_COLS + p]), 1, p
+        )
 
-    var logical = unsafe_alloc[Int32](ROWS * TOP_K)
-    var physical = unsafe_alloc[Int32](ROWS * TOP_K)
-    var resolved = unsafe_alloc[Int32](ROWS * TOP_K)
-    var cache_back = unsafe_alloc[UInt8](NUM_PAGES * PAGE_STRIDE)
+    var logical = List(length=ROWS * TOP_K, fill=Int32(0))
+    var physical = List(length=ROWS * TOP_K, fill=Int32(0))
+    var resolved = List(length=ROWS * TOP_K, fill=Int32(0))
+    var cache_back = List(length=NUM_PAGES * PAGE_STRIDE, fill=UInt8(0))
 
     var models = List[Model]()
     for _ in range(GROUPS):
@@ -381,12 +375,8 @@ def main() raises:
         _ = d_physical^
         _ = host_mirror^
 
-    lut.unsafe_free()
-    host_table.unsafe_free()
-    hot.unsafe_free()
-    row_offsets.unsafe_free()
-    cache.unsafe_free()
-    logical.unsafe_free()
-    physical.unsafe_free()
-    resolved.unsafe_free()
-    cache_back.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = host_table^
+    _ = hot^
+    _ = row_offsets^
+    _ = cache^

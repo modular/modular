@@ -123,7 +123,9 @@ comptime num_elements = 20
 
 
 def scalar_add(
-    vector: Pointer[Float32, MutAnyOrigin], size: Int32, scalar: Float32
+    vector: MutPointer[Float32, MutUntrackedOrigin],
+    size: Int32,
+    scalar: Float32,
 ):
     """
     Kernel function to add a scalar to all elements of a vector.
@@ -164,9 +166,7 @@ def main() raises:
         var ctx = DeviceContext()
 
         # Create a buffer in host (CPU) memory to store our input data
-        var host_buffer = ctx.enqueue_create_host_buffer[.float32](
-            num_elements
-        )
+        var host_buffer = ctx.enqueue_create_host_buffer[.float32](num_elements)
 
         # Wait for buffer creation to complete.
         ctx.synchronize()
@@ -176,9 +176,7 @@ def main() raises:
         print("Original host buffer:", host_buffer)
 
         # Create a buffer in device (GPU) memory to store data for computation.
-        var device_buffer = ctx.enqueue_create_buffer[.float32](
-            num_elements
-        )
+        var device_buffer = ctx.enqueue_create_buffer[.float32](num_elements)
 
         # Copy data from host memory to device memory for GPU processing.
         ctx.enqueue_copy(src_buf=host_buffer, dst_buf=device_buffer)
@@ -307,11 +305,13 @@ as `(8, 1, 1)`). You can also provide just an `Int` value to specify only the
 
 <figure>
 
-![](../images/gpu/multidimensional-grid.png#light)
-![](../images/gpu/multidimensional-grid-dark.png#dark)
+![Diagram of a three-dimensional grid of thread blocks, with one thread block enlarged to show its three-dimensional arrangement of threads](../images/gpu/multidimensional-grid.svg#light)
+![Diagram of a three-dimensional grid of thread blocks, with one thread block enlarged to show its three-dimensional arrangement of threads](../images/gpu/multidimensional-grid-dark.svg#dark)
 
-<figcaption><b>Figure 1.</b> Organization of thread blocks and threads within a
-grid. </figcaption>
+<figcaption><b>Figure 1.</b> A three-dimensional grid whose <code>grid_dim</code> is
+(3, 3, 3), with thread block (2, 1, 2) enlarged to show its threads, arranged by
+a <code>block_dim</code> of (2, 2, 2). Each index is given as (x, y, z), and only
+the front layer, where z is 0, is labeled.</figcaption>
 
 </figure>
 
@@ -431,23 +431,22 @@ argument. The next two sections,
 [`DeviceBuffer` and `HostBuffer`](#devicebuffer-and-hostbuffer) go into more
 detail on how to pass values to a kernel function and get back results.
 
-As discussed in [GPU execution
-model](/gpu/architecture/#gpu-execution-model), when the GPU executes
-a kernel, it assigns the grid's thread blocks to various streaming
-multiprocessors (SMs) for execution. The SM then divides the thread block into
-subsets of threads called a *warp*. The size of a warp depends on the GPU
-architecture, but most modern GPUs currently use a warp size of 32 or 64
-threads.
+As discussed in [GPU execution model](/gpu/architecture/#gpu-execution-model),
+when the GPU executes a kernel, it assigns the grid's thread blocks to various
+streaming multiprocessors (SMs) for execution. The SM then divides the thread
+block into subsets of threads called a *warp*. The size of a warp depends on the
+GPU: 32 threads on NVIDIA, AMD RDNA, and Apple GPUs, and 64 threads on AMD CDNA2
+through CDNA4 GPUs.
 
 <figure>
 
-![](../images/gpu/grid-hierarchy.png#light)
-![](../images/gpu/grid-hierarchy-dark.png#dark)
+![Diagram of a grid of thread blocks, with one thread block divided into warps of threads](../images/gpu/grid-hierarchy.svg#light)
+![Diagram of a grid of thread blocks, with one thread block divided into warps of threads](../images/gpu/grid-hierarchy-dark.svg#dark)
 
-<figcaption><b>Figure 2.</b> Hierarchy of threads running on a GPU, showing the
-relationship of the grid, thread blocks, warps, and individual threads, based
-on <cite>HIP Programming Guide</cite> ©2023-2025 Advanced Micro Devices,
-Inc.</figcaption>
+<figcaption><b>Figure 2.</b> A grid of thread blocks, and one thread block
+divided into warps. A warp has 32 threads, or 64 on AMD CDNA2 through CDNA4
+GPUs. The dots stand for threads and warps not shown, and the blue square is
+one thread.</figcaption>
 
 </figure>
 
@@ -471,7 +470,9 @@ process out-of-bounds elements:
 ```mojo
 from max.gpu import global_idx
 
-def process_vector(vector: Pointer[Float32, MutAnyOrigin], size: Int32):
+def process_vector(
+    vector: MutPointer[Float32, MutUntrackedOrigin], size: Int32
+):
     if global_idx.x < Int(size):
         # Process vector[global_idx.x] in some way
 ```

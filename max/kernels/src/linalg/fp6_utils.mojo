@@ -23,6 +23,7 @@ elements along K share one E8M0 scale -- so `MXFP6_SF_VECTOR_SIZE` matches
 its MXFP4 counterpart exactly.
 """
 
+from std.builtin._enum import EnumLike
 from std.os import abort
 from std.utils.numerics import FPUtils
 from std.memory import bitcast
@@ -44,12 +45,12 @@ struct FP6Format(EnumLike, Equatable, TrivialRegisterPassable):
     comptime E2M3 = Self(0)
     comptime E3M2 = Self(1)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "E2M3".value,
         "E3M2".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

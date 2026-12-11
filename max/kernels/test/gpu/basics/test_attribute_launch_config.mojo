@@ -100,7 +100,8 @@ def apply_closure[
 
 def test_execution_config_type() raises:
     comptime assert (
-        DeviceContext[].ExecutionConfigType == ClusterAttributeLaunchConfig
+        DeviceContext[].ContextExecutionConfigType
+        == ClusterAttributeLaunchConfig
     ), "an sm_90+ target must resolve to ClusterAttributeLaunchConfig"
 
 

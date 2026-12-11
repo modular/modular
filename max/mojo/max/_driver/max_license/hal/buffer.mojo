@@ -66,7 +66,7 @@ struct BufferView(Copyable, DeviceMemoryHandle, Movable):
         Raises:
             If the viewed allocation belongs to another context.
         """
-        if self._context_handle != Int(context._handle):
+        if self._context_handle != Int(context._core[]._handle):
             raise HALError(
                 STATUS_INVALID_ARG,
                 message=(
@@ -75,6 +75,16 @@ struct BufferView(Copyable, DeviceMemoryHandle, Movable):
                 ),
             )
         return self._view.copy()
+
+
+@fieldwise_init
+struct _BufferCore(Movable):
+    """The state of a `Buffer` that does not depend on a static
+    `CompilationTarget`."""
+
+    var _handle: MemoryHandle
+    var byte_size: UInt64
+    var is_host_pinned: Bool
 
 
 @fieldwise_init
@@ -99,7 +109,10 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
 
     comptime MaxPlugin = MaxPluginForTarget[Self.target]
 
-    comptime HALExtensions = Self.MaxPlugin.HalHooks.extensions
+    comptime HALExtensions = Self.MaxPlugin.extensions
+
+    comptime Unknown = Buffer[CompilationTarget._unknown()]
+    """`Buffer` type whose static target is erased."""
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -109,19 +122,26 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
     # calls `Context.free_sync`; `_context` is carried for residency only, not
     # to drive an auto-freeing destructor. Either give Buffer a destructor or
     # document it as a non-owning view and remove `Movable`.
-    var _handle: MemoryHandle
-    var byte_size: UInt64
-    var is_host_pinned: Bool
-    var _context: ArcPointer[Context[Self.target]]
-    var _extensions: Pointer[Self.HALExtensions, ImmUntrackedOrigin]
+    var _core: _BufferCore
+    var _context: Context[Self.target]
 
     # ===-------------------------------------------------------------------===#
     # Methods
     # ===-------------------------------------------------------------------===#
 
-    def extensions(
-        imm self,
-    ) -> ref[origin_of(self)] Self.HALExtensions:
+    def into_unknown_target(deinit self) -> Self.Unknown:
+        """Returns this buffer with its static target erased.
+
+        Returns:
+            This buffer, with an unknown target.
+        """
+        return Self.Unknown(
+            _core=self._core^, _context=self._context^.into_unknown_target()
+        )
+
+    def extensions[
+        origin: ImmOrigin, //
+    ](ref[origin] self) -> ref[origin] Self.HALExtensions:
         """Returns a ref to the HAL extension carrier object that
         lives on the `Device` this is peripherally derived from.
 
@@ -129,37 +149,33 @@ struct Buffer[target: CompilationTarget](DeviceMemoryHandle, Movable):
             An immutable ref to the extension carrier.
         """
 
-        # SAFETY: this ref is valid up through destruction of `self`,
-        # as it must live on the `Device` that `self` was peripherally
-        # derived from and that `self` keeps alive
-        # through `self._context`.
-        return self._extensions.unsafe_origin_cast[origin_of(self)]()[]
+        return self._context[].extensions()
 
     def view(self) -> BufferView:
         """Returns a view over the whole allocation."""
         return BufferView(
-            self._handle,
+            self._core._handle,
             0,
-            self.byte_size,
-            context_handle=Int(self._context[]._handle),
+            self._core.byte_size,
+            context_handle=Int(self._context[]._core[]._handle),
         )
 
     def view(self, *, byte_offset: UInt64, byte_size: UInt64) -> BufferView:
         """Returns a view over a sub-range of the allocation."""
         debug_assert(
-            byte_offset + byte_size <= self.byte_size,
+            byte_offset + byte_size <= self._core.byte_size,
             "BufferView range exceeds Buffer bounds",
         )
         return BufferView(
-            self._handle,
+            self._core._handle,
             byte_offset,
             byte_size,
-            context_handle=Int(self._context[]._handle),
+            context_handle=Int(self._context[]._core[]._handle),
         )
 
     def _device_id(self) -> Int64:
         """Returns the runtime id of the device this buffer resides on."""
-        return self._context[]._device[].id
+        return self._context[]._core[]._device[].id
 
     def memory_view[
         context_target: CompilationTarget

@@ -44,13 +44,6 @@ PIPELINES: list[PipelineEntry] = [
         timeout=120,  # 2 hours
     ),
     PipelineEntry(
-        pipeline="RedHatAI/gemma-3-27b-it-FP8-dynamic",
-        runner="modrunner-b200",
-        gpu_flag="--devices gpu:0",
-        instance_type="bm.gpu.b200.1",
-        timeout=120,  # 2 hours
-    ),
-    PipelineEntry(
         pipeline="google/gemma-4-26B-A4B-it",
         runner="modrunner-b200",
         gpu_flag="--devices gpu:0",

@@ -20,6 +20,11 @@
     "status": 301
   },
   {
+    "source": "/docs/manual/structs/reference/",
+    "dest": "/docs/manual/pointers/reference/",
+    "status": 301
+  },
+  {
     "source": "/docs/manual/c-ffi/",
     "dest": "/docs/manual/interop/interoperability/",
     "status": 301
@@ -103,6 +108,16 @@
     "source": "/docs/(?:stdlib|lib)/(.*)",
     "dest": "/docs/std/{0}",
     "status": 302
+  },
+  {
+    "source": "/docs/(vision|roadmap|faq)/?",
+    "dest": "https://mojolang.org/project/{0}/",
+    "status": 301
+  },
+  {
+    "source": "/docs/(vision|roadmap|faq)\\.md",
+    "dest": "https://mojolang.org/project/{0}.md",
+    "status": 301
   },
   {
     "source": "/nightly/releases/(.*)",

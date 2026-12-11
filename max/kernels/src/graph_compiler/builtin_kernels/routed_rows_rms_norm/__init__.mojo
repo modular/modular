@@ -200,7 +200,8 @@ def _in[T: DType](t: Some[Input & Tensor]) -> In[T]:
     comptime assert conforms_to(type_of(t), TileTensorable)
     return (
         t.to_tile_tensor[T]()
-        .ptr.unsafe_mut_cast[False]()
+        .unsafe_ptr()
+        .unsafe_mut_cast[False]()
         .unsafe_origin_cast[ImmUntrackedOrigin]()
     )
 
@@ -267,9 +268,9 @@ struct RoutedRowsRMSNormFinalize:
                 _in[DType.uint32](expert_offsets),
                 _in[DType.uint32](restore_order),
                 _in[DType.float32](router_weight),
-                output.to_tile_tensor[out_dtype]().ptr.unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
+                output.to_tile_tensor[out_dtype]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
                 Int64(output.shape()[0].value()),
                 Int64(expert_offsets.shape()[0].value() - 1),
                 eps,

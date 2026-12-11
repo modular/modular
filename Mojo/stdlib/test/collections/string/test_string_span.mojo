@@ -1307,6 +1307,15 @@ def test_string_slice_intern() raises:
     # Test get_static_string with multiple string arguments.
     assert_equal(get_static_string["a", "b", "c"](), "abc")
 
+    var empty = get_static_string[""]()
+    assert_equal(empty.byte_length(), 0)
+    assert_equal(empty.unsafe_ptr()[], Byte(0))
+
+    var embedded_nul = get_static_string["a", "\x00", "é"]()
+    assert_equal(embedded_nul, "a\x00é")
+    assert_equal(embedded_nul.byte_length(), 4)
+    assert_equal(embedded_nul.unsafe_ptr().unsafe_offset(4)[], Byte(0))
+
 
 # This is just a compile test
 # it does not need to be run

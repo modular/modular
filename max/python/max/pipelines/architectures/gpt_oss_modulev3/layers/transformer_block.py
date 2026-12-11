@@ -48,7 +48,6 @@ class GptOssTransformerBlock(Module[..., Tensor]):
 
     def forward(
         self,
-        layer_idx: Tensor,
         x: Tensor,
         kv_collection: PagedCacheValues,
         input_row_offsets: Tensor,

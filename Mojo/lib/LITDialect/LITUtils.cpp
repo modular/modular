@@ -31,6 +31,7 @@
 #include "Support/MDialect/ParserUtils.h"
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -38,6 +39,39 @@
 using namespace M;
 using namespace KGEN;
 using namespace LIT;
+
+StringRef LIT::getClosureTraitName(ArgConvention convention) {
+  switch (convention) {
+  case ArgConvention::ImmMem:
+    return UNI_CLOSURE_TRAIT_IMM_NAME;
+  case ArgConvention::Mut:
+    return UNI_CLOSURE_TRAIT_MUT_NAME;
+  case ArgConvention::DeinitMem:
+    return UNI_CLOSURE_TRAIT_DEINIT_NAME;
+  default:
+    break;
+  }
+  llvm_unreachable("not a closure self convention");
+}
+
+bool LIT::isClosureSelfConvention(ArgConvention convention) {
+  return llvm::is_contained(closureSelfConventions, convention);
+}
+
+std::optional<ArgConvention>
+LIT::argConventionForName(llvm::StringRef spelling) {
+  for (ArgConvention convention : closureSelfConventions)
+    if (spelling == getUserSyntax(convention))
+      return convention;
+  return std::nullopt;
+}
+
+bool LIT::isClosureTraitName(StringRef name) {
+  for (ArgConvention convention : closureSelfConventions)
+    if (name.ends_with(getClosureTraitName(convention)))
+      return true;
+  return false;
+}
 
 bool LIT::isMetaType(Type type) {
   type = SugarAttr::strip(type);
@@ -180,6 +214,12 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
     }
   }
 
+  // StaticOriginAttr has no Mojo spelling so we print its IR #lit.static.origin
+  if (isa<StaticOriginAttr>(param)) {
+    param.print(os, /*elideType=*/true);
+    return;
+  }
+
   if (auto originUnion = dyn_cast<OriginUnionAttr>(param)) {
     if (originUnion.getNumOperands() == 0) {
       if (originUnion.getType().isMutableKnown(true))
@@ -246,10 +286,9 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
   if (auto sugar = dyn_cast<SugarAttr>(param))
     return print(os, prepareSugarParam(os, sugar), elideOriginOf);
 
-  if (auto poa = dyn_cast<ParamOperatorAttr>(param)) {
-    assert(poa.getOpcode() == POC::Rebind && "unexpected operator");
+  if (auto poa = dyn_cast<ParamOperatorAttr>(param);
+      poa && poa.getOpcode() == POC::Rebind)
     return print(os, poa.getOperand(0), elideOriginOf);
-  }
 
   if (auto originRef = dyn_cast<ImplicitOriginRefAttr>(param)) {
     if (auto argName = resolveImplicitOriginRef(os, originRef)) {
@@ -259,6 +298,12 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
     os << "*[" << originRef.getDepth() << ',' << originRef.getIndex() << "]";
     return;
   }
+
+  // Any other origin, for example a trait witness in a generic function, has
+  // no `origin_of` form and prints as a plain parameter.
+  if (!isa<OriginFieldAttr, OriginElementAttr, InteriorOriginAttr,
+           ParamDeclRefAttr, ParamIndexRefAttr, OriginSubtreeAttr>(param))
+    return printParam(os, param);
 
   // Otherwise, this is a reference to a declaration or parameter.
   if (isPrettyPrint() && !elideOriginOf)

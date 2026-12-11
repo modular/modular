@@ -41,6 +41,7 @@ dspine_modulev3_draft_arch = SupportedArchitecture(
     multi_gpu_supported=False,
     modules={GraphRole.DRAFT: DSpineDraft},
     draft=dspine_draft_registration,
+    per_row_sampling_acceptance=True,
     weight_adapters={
         WeightsFormat.safetensors: WeightTransform(DSPINE_WEIGHT_RULES)
     },

@@ -247,6 +247,8 @@ def _cache_params_of(fn: Callable[..., Any]) -> list[str]:
 # Ops that read a split cache correctly.
 _SPLIT_AWARE = frozenset(
     {
+        # Reads only the scale operands.
+        "_check_scale_operands",
         "_validate_kv_cache_store_common",
         "flash_attention_ragged",
         "fused_chunked_qkv_rope_store_ragged",

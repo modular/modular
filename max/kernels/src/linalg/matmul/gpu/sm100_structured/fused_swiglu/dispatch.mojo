@@ -152,7 +152,7 @@ def matmul_swiglu_dispatch_sm100[
     # accessed).
     var bias_ptr_c = rebind[
         ImmPointer[Scalar[config.c_type], ImmUntrackedOrigin]
-    ](c_out.ptr)
+    ](c_out.unsafe_ptr())
     comptime if config.use_bias:
         bias_ptr_c = rebind[
             ImmPointer[Scalar[config.c_type], ImmUntrackedOrigin]
@@ -223,15 +223,17 @@ def matmul_swiglu_dispatch_sm100_bf16[
     var out_row_stride = Int(c_out.dynamic_stride(0))
     var out_col_stride = Int(c_out.dynamic_stride(1))
     # When has_bias=False, c_out.ptr is a valid dummy (bias never accessed).
-    var bias_base = rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](c_out.ptr)
+    var bias_base = rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](
+        c_out.unsafe_ptr()
+    )
     comptime if has_bias:
         bias_base = bias_ptr.value().unsafe_origin_cast[ImmUntrackedOrigin]()
     # TMA needs aligned, dense tensors. The fallback avoids transient scratch
     # that could be reused while a captured device graph still references it.
     var requires_fallback = (
-        Int(a.ptr) % 16 != 0
-        or Int(b.ptr) % 16 != 0
-        or Int(c_out.ptr) % 16 != 0
+        Int(a.unsafe_ptr()) % 16 != 0
+        or Int(b.unsafe_ptr()) % 16 != 0
+        or Int(c_out.unsafe_ptr()) % 16 != 0
         or static_K % 8 != 0
         or h % 8 != 0
         or a_row_stride != static_K
@@ -249,13 +251,13 @@ def matmul_swiglu_dispatch_sm100_bf16[
         var work_count = ceildiv(m, _FALLBACK_ROWS_PER_WARP) * h
         ctx.enqueue_function[_matmul_swiglu_fallback[has_bias]](
             MutPointer[BFloat16, MutUntrackedOrigin](
-                unsafe_from_address=Int(c_out.ptr)
+                unsafe_from_address=Int(c_out.unsafe_ptr())
             ),
             ImmPointer[BFloat16, ImmUntrackedOrigin](
-                unsafe_from_address=Int(a.ptr)
+                unsafe_from_address=Int(a.unsafe_ptr())
             ),
             ImmPointer[BFloat16, ImmUntrackedOrigin](
-                unsafe_from_address=Int(b.ptr)
+                unsafe_from_address=Int(b.unsafe_ptr())
             ),
             bias_base,
             Int64(m),
@@ -285,8 +287,7 @@ def matmul_swiglu_dispatch_sm100_bf16[
     )
 
     comptime nk_configs = tuning_table.find(
-        rule=lambda (x: TuningConfigSwiGLU) -> Bool: x.N == static_N
-        and x.K == static_K
+        rule=lambda x: x.N == static_N and x.K == static_K
     )
 
     comptime for tc in nk_configs:

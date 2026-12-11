@@ -25,7 +25,7 @@ def fill(result: MutPointer[Float32, MutUntrackedOrigin], n: Int):
 def launch[target: CompilationTarget](queue: Queue[target]) raises:
     # `Int` is 8 bytes on the host but may be 4 on the device.
     # CHECK: argument #1 is an `Int` or `UInt`, whose width differs between host and device; use a fixed-width type such as `Int32` or `Int64`
-    queue.execute[fill](
+    queue.compile_and_execute[fill](
         MutPointer[Float32, MutUntrackedOrigin](unsafe_from_address=8),
         Int(4),
         execution_config=GridBlockLaunchConfig(grid_dim=1, block_dim=1),
@@ -37,4 +37,4 @@ def main() raises:
     var device = driver[].get_device[0]()
     var ctx = device[].get_context()
     var queue = ctx[].create_queue()
-    launch(queue[])
+    launch(queue)

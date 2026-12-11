@@ -310,27 +310,22 @@ struct KernelDeclWorkspaceAdaptor {
   bool operator==(const KernelDeclWorkspaceAdaptor &) const { return true; }
 };
 
+/// An argument or result no graph value can bind to. `typeName` is the
+/// dotted Mojo name of an unrecognized struct (e.g. "std.String"), kept for
+/// diagnostics, and null for any other type.
 struct KernelDeclUnsupportedAdaptor {
-  bool operator==(const KernelDeclUnsupportedAdaptor &) const { return false; }
-};
-
-/// Opaque argument type; its name is owned by the MLIR context via StringAttr.
-struct KernelDeclOpaqueAdaptor {
   mlir::StringAttr typeName;
-  bool operator==(const KernelDeclOpaqueAdaptor &o) const {
-    if (typeName == o.typeName)
-      return true;
-    llvm::StringRef a = typeName.strref(), b = o.typeName.strref();
-    return a.ends_with(b) || b.ends_with(a);
+  bool operator==(const KernelDeclUnsupportedAdaptor &o) const {
+    return typeName && typeName == o.typeName;
   }
 };
 
 using KernelDeclOperandVariant =
     std::variant<KernelDeclTensorAdaptor, KernelDeclVariadicTensorAdaptor,
                  KernelDeclScalarAdaptor, KernelDeclTileTensorAdaptor,
-                 KernelDeclOpaqueAdaptor, KernelDeclContextAdaptor,
-                 KernelDeclContextArrayAdaptor, KernelDeclGraphBuilderAdaptor,
-                 KernelDeclWorkspaceAdaptor, KernelDeclUnsupportedAdaptor>;
+                 KernelDeclContextAdaptor, KernelDeclContextArrayAdaptor,
+                 KernelDeclGraphBuilderAdaptor, KernelDeclWorkspaceAdaptor,
+                 KernelDeclUnsupportedAdaptor>;
 
 /// One argument decoded from a kernel's stored LIT signature.
 struct KernelDeclOperandAdaptor {
@@ -426,10 +421,6 @@ struct KernelDeclOperandAdaptor {
     return std::holds_alternative<KernelDeclTileTensorAdaptor>(underlyingType);
   }
 
-  bool isOpaqueType() const {
-    return std::holds_alternative<KernelDeclOpaqueAdaptor>(underlyingType);
-  }
-
   bool isContextType() const {
     return std::holds_alternative<KernelDeclContextAdaptor>(underlyingType) ||
            std::holds_alternative<KernelDeclContextArrayAdaptor>(
@@ -464,14 +455,18 @@ struct KernelDeclOperandAdaptor {
     return std::holds_alternative<KernelDeclUnsupportedAdaptor>(underlyingType);
   }
 
-  bool isOpaqueWithTypeName(llvm::StringRef name) const {
-    const auto *o = std::get_if<KernelDeclOpaqueAdaptor>(&underlyingType);
-    if (!o)
-      return false;
-    // Strict equality: `name` must use buildOpaqueSymbol's
-    // "root[.intermediate...]::leaf" form (e.g.
-    // kMojoInternalDpsCoordTypeQualifiedName).
-    return o->typeName.strref() == name;
+  /// The dotted name of an unrecognized struct type, or null.
+  mlir::StringAttr getUnsupportedTypeName() const {
+    const auto *u = std::get_if<KernelDeclUnsupportedAdaptor>(&underlyingType);
+    return u ? u->typeName : mlir::StringAttr();
+  }
+
+  /// Whether the type is the unrecognized struct `name`, spelled in the dotted
+  /// form `buildStructTypeName` produces (e.g.
+  /// kMojoInternalDpsCoordTypeQualifiedName).
+  bool isUnsupportedStructNamed(llvm::StringRef name) const {
+    mlir::StringAttr typeName = getUnsupportedTypeName();
+    return typeName && typeName.strref() == name;
   }
 
   bool operator==(const KernelDeclOperandAdaptor &other) const {
@@ -521,7 +516,7 @@ struct KernelDeclFunctionAdaptor {
   /// elementwise function takes when its result depends on the position.
   bool takesIndex() const {
     return !inputArguments.empty() &&
-           inputArguments.back().isOpaqueWithTypeName(
+           inputArguments.back().isUnsupportedStructNamed(
                kMojoInternalDpsCoordTypeQualifiedName);
   }
 
@@ -631,8 +626,6 @@ StreamType &operator<<(StreamType &os, const KernelDeclOperandVariant &var) {
              << (v.stable ? ", stable" : "") << "]";
         } else if constexpr (std::is_same_v<T, KernelDeclScalarAdaptor>) {
           os << "Scalar";
-        } else if constexpr (std::is_same_v<T, KernelDeclOpaqueAdaptor>) {
-          os << "<" << v.typeName.strref() << ">";
         } else if constexpr (std::is_same_v<T, KernelDeclContextAdaptor>) {
           os << "Context";
         } else if constexpr (std::is_same_v<T, KernelDeclContextArrayAdaptor>) {
@@ -643,6 +636,8 @@ StreamType &operator<<(StreamType &os, const KernelDeclOperandVariant &var) {
           os << "Workspace";
         } else if constexpr (std::is_same_v<T, KernelDeclUnsupportedAdaptor>) {
           os << "Unsupported";
+          if (v.typeName)
+            os << "<" << v.typeName.strref() << ">";
         }
       },
       var);

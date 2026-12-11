@@ -14,13 +14,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 from unittest.mock import MagicMock
 
 import pytest
 from max.benchmark import benchmark_serving
 from max.benchmark.benchmark_shared.datasets import (
-    BenchmarkDataset,
-    ShareGPTBenchmarkDataset,
+    DATASETS,
+    ResolvedDataset,
 )
 from max.benchmark.benchmark_shared.datasets.types import RequestSamples
 from tests.benchmark.benchmark_fakes import make_sampled_request
@@ -35,8 +36,7 @@ def offline_dryrun_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
     and builds the dataset before printing its summary; the bazel
     sandbox blocks network, so anything that exercises
     ``main_with_parsed_args`` needs this. Tests that exercise
-    ``BenchmarkDataset.from_flags`` directly should *not* use this
-    fixture.
+    ``resolve_dataset`` directly should *not* use this fixture.
     """
     mock_tokenizer = MagicMock(model_max_length=4096)
     monkeypatch.setattr(
@@ -46,15 +46,20 @@ def offline_dryrun_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
         benchmark_serving, "resolve_revision", lambda *a, **kw: None
     )
 
-    mock_dataset = MagicMock(spec=ShareGPTBenchmarkDataset)
-    mock_dataset.has_multiturn_chat_support = False
-    mock_dataset.sample_requests.return_value = RequestSamples(
+    samples = RequestSamples(
         requests=[
             make_sampled_request(
                 "hi", prompt_len=2, output_len=8, ignore_eos=False
             )
         ]
     )
+    dataset = ResolvedDataset(
+        name="sharegpt",
+        spec=dataclasses.replace(
+            DATASETS["sharegpt"], sample=lambda inputs: samples
+        ),
+        data_path=None,
+    )
     monkeypatch.setattr(
-        BenchmarkDataset, "from_flags", MagicMock(return_value=mock_dataset)
+        benchmark_serving, "resolve_dataset", MagicMock(return_value=dataset)
     )

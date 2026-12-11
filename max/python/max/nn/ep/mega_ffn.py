@@ -37,6 +37,7 @@ from max.graph import (
     TensorValue,
     ops,
 )
+from max.nn._graph_ops import MEGAFFN_DSV41_COUNTER_WORDS
 from max.nn._graph_ops import ep as kernels
 from max.nn.activation import GatedActivation
 from max.nn.ep_config import EPConfig
@@ -200,6 +201,222 @@ def _check_combine_send(config: EPConfig) -> None:
         )
     if _formats._key(config) != _COMBINE_SEND_FORMAT:
         raise ValueError("the fused MegaFFN combine send is NVFP4-only")
+
+
+def _dsv41_counters(words: int, device: DeviceRef) -> BufferValue:
+    """Creates one MoE layer's DSV4.1 W4A8 counter workspace.
+
+    ``init_value`` makes it persistent: the kernel resets its own state by the
+    launch generation, so it must not be zeroed per launch, and each call site
+    needs its own because two layers can hold the same generation parity.
+    """
+    return ops.buffer_create(
+        BufferType(DType.uint32, shape=[words], device=device), init_value=0
+    )
+
+
+_call_dsv41_counters = F.functional(_dsv41_counters)
+_call_device_w4a8_combine_send = F.functional(
+    kernels._call_mega_ffn_w4a8_combine_send
+)
+
+
+def mega_ffn_w4a8_combine_send_one_device(
+    config: EPConfig,
+    buffers: EPBuffers,
+    *,
+    rows: Tensor,
+    a_scales: Tensor,
+    a_scale_offsets: Tensor,
+    gate_up_weight: Tensor,
+    gate_up_b_scales: Tensor,
+    down_weight: Tensor,
+    down_b_scales: Tensor,
+    expert_start: Tensor,
+    expert_ids: Tensor,
+    src_info: Tensor,
+    counters: Tensor,
+    estimated_total_m: Tensor,
+    num_active_experts: Tensor,
+    activation: GatedActivation | None = None,
+    ep_signal_rank_level: bool = False,
+) -> None:
+    """Runs one device's W4A8 FFN and its combine send, one launch.
+
+    The per-device half of :func:`mega_ffn_w4a8_combine_send`, for a caller
+    already inside :func:`~max.functional.call_on_mesh`: ``rows`` and
+    ``counters`` are that device's own, and the pointer tables of ``buffers``
+    are the replicated host tables. The next call is
+    :func:`combine_wait_one_device`.
+
+    ``expert_start`` and ``expert_ids`` may describe the exchange's whole
+    local-expert grid while the weights hold fewer experts; the kernel reads
+    its own ``num_experts`` (the weights' expert dim) entries.
+
+    Args:
+        config: The expert-parallel configuration.
+        buffers: The exchange's buffers.
+        rows: The device's received E4M3 rows.
+        a_scales: Those rows' UE8M0 block scales.
+        a_scale_offsets: Each group's first scale tile in ``a_scales``.
+        gate_up_weight: The local experts' sigma-permuted gate/up weights.
+        gate_up_b_scales: The gate/up weight scales, interleaved alike.
+        down_weight: The local experts' down weights.
+        down_b_scales: The down weight scales.
+        expert_start: The ``[groups + 1]`` uint32 row offsets.
+        expert_ids: The ``[groups]`` int32 local expert of each group.
+        src_info: Per-row dispatch metadata the send resolves destinations
+            from.
+        counters: The device's own atomic counter buffer.
+        estimated_total_m: The host scalar estimate of the routed rows per
+            device, which selects the launch variant.
+        num_active_experts: The experts holding rows.
+        activation: The gated activation the kernel fuses. Defaults to SiLU.
+        ep_signal_rank_level: Whether the send publishes the rank-level
+            arrival the wait's ``has_rank_flag`` spins on.
+    """
+    # MX has no per-expert scale: the kernels read unit ones (as the grouped
+    # matmuls do for the same formats).
+    unit_scales = F.broadcast_to(
+        F.constant(1.0, DType.float32, device=rows.device),
+        expert_ids.shape,
+    )
+    _call_device_w4a8_combine_send(
+        _call_dsv41_counters(
+            MEGAFFN_DSV41_COUNTER_WORDS, DeviceRef.from_device(rows.device)
+        ),
+        counters,
+        rows,
+        gate_up_weight,
+        a_scales,
+        gate_up_b_scales,
+        down_weight,
+        down_b_scales,
+        expert_start,
+        expert_ids,
+        a_scale_offsets,
+        unit_scales,
+        unit_scales,
+        src_info,
+        buffers.combine.recv,
+        buffers.combine.count,
+        estimated_total_m,
+        num_active_experts,
+        config,
+        activation=activation,
+        ep_signal_rank_level=ep_signal_rank_level,
+    )
+
+
+def mega_ffn_w4a8_combine_send(
+    config: EPConfig,
+    buffers: EPBuffers,
+    *,
+    rows: Tensor,
+    a_scales: Tensor,
+    a_scale_offsets: Tensor,
+    gate_up_weight: Tensor,
+    gate_up_b_scales: Tensor,
+    down_weight: Tensor,
+    down_b_scales: Tensor,
+    expert_start: Tensor,
+    expert_ids: Tensor,
+    src_info: Tensor,
+    estimated_total_m: Tensor,
+    num_active_experts: Tensor,
+    activation: GatedActivation | None = None,
+    ep_signal_rank_level: bool = False,
+) -> None:
+    """Runs the routed experts' W4A8 FFN and sends its rows back, one launch.
+
+    The DeepSeek-V4.1 sibling of :func:`mega_ffn_combine_send`: one launch a
+    device, replacing both grouped matmuls and
+    :func:`~max.nn.ep.combine_start`. The down projection writes each finished
+    row into its source device's receive buffer and publishes the arrival the
+    wait spins on, so :func:`~max.nn.ep.combine_finish` follows it directly.
+
+    Every device must run it for every MoE layer, also with no rows, because
+    its peers wait for its arrival counts.
+
+    Args:
+        config: The expert-parallel configuration.
+        buffers: The exchange's buffers.
+        rows: Each device's received E4M3 rows.
+        a_scales: Those rows' UE8M0 block scales.
+        a_scale_offsets: Each group's first scale tile in ``a_scales``.
+        gate_up_weight: The local experts' sigma-permuted gate/up weights.
+        gate_up_b_scales: The gate/up weight scales, interleaved like the
+            weights.
+        down_weight: The local experts' down weights.
+        down_b_scales: The down weight scales.
+        expert_start: The ``[groups + 1]`` uint32 row offsets.
+        expert_ids: The ``[groups]`` int32 local expert of each group.
+        src_info: Per-row dispatch metadata the send resolves destinations
+            from.
+        estimated_total_m: The host scalar estimate of the routed rows per
+            device, which selects the launch variant.
+        num_active_experts: The active expert slots, as the dispatch published
+            them.
+        activation: The gated activation the kernel fuses. Defaults to SiLU.
+        ep_signal_rank_level: Whether the send publishes the rank-level
+            arrival the wait's ``has_rank_flag`` spins on.
+
+    Raises:
+        ValueError: If :func:`~max.nn.ep.check_exchange` rejects ``config``.
+    """
+    mesh = rows.mesh
+    check_exchange(config, mesh)
+
+    def on_device(
+        rows: Tensor,
+        a_scales: Tensor,
+        a_scale_offsets: Tensor,
+        gate_up_weight: Tensor,
+        gate_up_b_scales: Tensor,
+        down_weight: Tensor,
+        down_b_scales: Tensor,
+        expert_start: Tensor,
+        expert_ids: Tensor,
+        src_info: Tensor,
+        counters: Tensor,
+        estimated_total_m: Tensor,
+        num_active_experts: Tensor,
+    ) -> None:
+        mega_ffn_w4a8_combine_send_one_device(
+            config,
+            buffers,
+            rows=rows,
+            a_scales=a_scales,
+            a_scale_offsets=a_scale_offsets,
+            gate_up_weight=gate_up_weight,
+            gate_up_b_scales=gate_up_b_scales,
+            down_weight=down_weight,
+            down_b_scales=down_b_scales,
+            expert_start=expert_start,
+            expert_ids=expert_ids,
+            src_info=src_info,
+            counters=counters,
+            estimated_total_m=estimated_total_m,
+            num_active_experts=num_active_experts,
+            activation=activation,
+            ep_signal_rank_level=ep_signal_rank_level,
+        )
+
+    F.call_on_mesh(on_device, mesh)(
+        rows,
+        a_scales,
+        a_scale_offsets,
+        gate_up_weight,
+        gate_up_b_scales,
+        down_weight,
+        down_b_scales,
+        expert_start,
+        expert_ids,
+        src_info,
+        buffers.counters,
+        estimated_total_m,
+        num_active_experts,
+    )
 
 
 _call_device_fused = F.functional(_device_fused)

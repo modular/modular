@@ -69,7 +69,20 @@ ARCH_LABEL_OVERRIDES: dict[str, list[str]] = {
 # Registered architectures kept out of the public docs until they are ready
 # to announce, by module directory.
 UNLISTED_MODULES: frozenset[str] = frozenset(
-    {"hy_v4", "inkling2", "mtp_hy_v4", "muse_spark"}
+    {
+        "dfly_hy_v4_flash",
+        "hy_v4",
+        "hy_v4_flash",
+        "inkling2",
+        "mtp_hy_v4",
+        "muse_spark",
+    }
+)
+
+# ModuleV3 architectures that replaced their graph-API build under its name,
+# so they are the ones users serve and the table lists them.
+LISTED_MODULEV3_ARCHITECTURES: frozenset[str] = frozenset(
+    {"GlmMoeDsaForCausalLM"}
 )
 
 # Speculative-decoding variants that arch resolution rewrites a base
@@ -77,9 +90,7 @@ UNLISTED_MODULES: frozenset[str] = frozenset(
 # never selects them, so the table folds each variant into its base
 # architecture's row. merge_architectures() raises on an unmapped
 # ``Unified*`` name, so new variants must be added here.
-SPEC_DECODE_VARIANT_BASE_ARCH: dict[str, str] = {
-    "UnifiedMTPGlmMoeDsaForCausalLM": "GlmMoeDsaForCausalLM",
-}
+SPEC_DECODE_VARIANT_BASE_ARCH: dict[str, str] = {}
 
 
 def derive_modality_labels(
@@ -363,11 +374,16 @@ def _derived_arch_row(
     if isinstance(multi_gpu, ast.Constant):
         row["multi_gpu_supported"] = bool(multi_gpu.value)
 
-    mach_only = extract_keyword_value(call, "mach_only")
-    if isinstance(mach_only, ast.Constant):
-        row["mach_only"] = bool(mach_only.value)
+    engine = extract_keyword_value(call, "engine")
+    if engine is not None:
+        row["mach_only"] = _is_mach_only_engine(engine)
 
     return row
+
+
+def _is_mach_only_engine(node: ast.expr) -> bool:
+    """Whether an ``engine=`` value is ``ServeEngine.MACH_ONLY``."""
+    return isinstance(node, ast.Attribute) and node.attr == "MACH_ONLY"
 
 
 def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
@@ -493,9 +509,9 @@ def parse_arch_file(arch_path: Path) -> list[dict[str, Any]]:
         if isinstance(multi_gpu_node, ast.Constant):
             multi_gpu = bool(multi_gpu_node.value)
 
-        mach_only_node = extract_keyword_value(call, "mach_only")
-        mach_only = isinstance(mach_only_node, ast.Constant) and bool(
-            mach_only_node.value
+        engine_node = extract_keyword_value(call, "engine")
+        mach_only = engine_node is not None and _is_mach_only_engine(
+            engine_node
         )
 
         if name is None:
@@ -551,8 +567,8 @@ def filter_architectures(archs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if "Eagle" in name or "NextN" in name:
             continue
 
-        # MAX Serve refuses a Mach-only architecture: only Mach serves it,
-        # from its export.
+        # A Mach-only architecture serves only on Mach, from its export, so
+        # it is not in the Python-engine models table.
         if arch.get("mach_only"):
             continue
 
@@ -563,7 +579,10 @@ def filter_architectures(archs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # when no base counterpart exists.
         module_name = arch.get("module_name", "")
         package = module_name.split(".")[0]
-        if package.endswith("_modulev3"):
+        if (
+            package.endswith("_modulev3")
+            and name not in LISTED_MODULEV3_ARCHITECTURES
+        ):
             continue
 
         filtered.append(arch)

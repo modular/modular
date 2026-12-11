@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 #
-# A thin function pointer whose argument list is a `TypeList.splat[1, T]()`
+# A thin function pointer whose argument list is a `TypeList.Splat[1, T]()`
 # variadic pack is conceptually identical to one written with a single
 # non-variadic argument of type `T`. This checks that a plain, non-variadic
 # function is assignable to both forms, also when keyword-only arguments
@@ -49,9 +49,9 @@ def infers_pack[*Ts: AnyType](f: def(*args: *Ts, tag: Int) thin):
 
 def main():
     var f1: def(Memory) thin = takes_one
-    var f2: def(*args: *TypeList.splat[1, Memory]()) thin = takes_one
+    var f2: def(*args: *TypeList.Splat[1, Memory]()) thin = takes_one
     var f3: def(
-        *args: *TypeList.splat[1, Memory](), var **kwargs: Int
+        *args: *TypeList.Splat[1, Memory](), var **kwargs: Int
     ) thin = takes_one_with_kwargs
 
     # CHECK: yes
@@ -64,14 +64,14 @@ def main():
     # Keyword-only arguments can follow the pack. They match the arguments
     # of the plain function by name.
     var f4: def(
-        *args: *TypeList.splat[2, Int](), tag: Int
+        *args: *TypeList.Splat[2, Int](), tag: Int
     ) thin = takes_two_then_tag
     # CHECK: 1 2 3
     f4(1, 2, tag=3)
 
     var f5: def(
         name: String,
-        *args: *TypeList.splat[2, Int](),
+        *args: *TypeList.Splat[2, Int](),
         tag: Int,
         var **kwargs: Int,
     ) thin = takes_all

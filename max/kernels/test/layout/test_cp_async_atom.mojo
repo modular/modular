@@ -174,7 +174,8 @@ def test_cp_async_sealed_ptx() raises:
     var asm = _compile_code[
         cp_async_sealed_kernel, target=get_gpu_target["sm_100a"]()
     ]().asm
-    assert_true("cp.async.mbarrier.arrive" in asm)
+    # The seal is itself an arrival, so it must not add a pending one.
+    assert_true("cp.async.mbarrier.arrive.noinc" in asm)
     assert_true("mbarrier.try_wait.parity" in asm)
     assert_false("cp.async.commit_group" in asm)
 

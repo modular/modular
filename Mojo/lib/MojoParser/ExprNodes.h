@@ -806,15 +806,18 @@ struct FunctionTypeNode final : public ExprNode {
                    ArrayRef<ParsedArgument> parsedArgs,
                    const ParsedArgument &resultArg, FnEffects effects,
                    bool isThin, const ExprNode *thrownTypeExpr,
+                   const ExprNode *abiExpr,
                    NestedOriginAccess nestedOriginAccess,
                    ArrayRef<ParsedOriginAccess> refinedAccesses,
                    const ExprNode *originExpr,
+                   std::optional<ArgConvention> closureConvention,
                    ArrayRef<ParsedConstraint> parsedConstraints, SMLoc endLoc)
       : ExprNode(kFunctionType), baseLoc(baseLoc), parsedParams(parsedParams),
         parsedArgs(parsedArgs), resultArg(resultArg), effects(effects),
-        isThin(isThin), thrownTypeExpr(thrownTypeExpr),
+        isThin(isThin), thrownTypeExpr(thrownTypeExpr), abiExpr(abiExpr),
         nestedOriginAccess(nestedOriginAccess),
         refinedAccesses(refinedAccesses), originExpr(originExpr),
+        closureConvention(closureConvention),
         parsedConstraints(parsedConstraints), endLoc(endLoc) {}
 
   SMLoc baseLoc;
@@ -824,9 +827,11 @@ struct FunctionTypeNode final : public ExprNode {
   FnEffects effects;
   bool isThin;
   const ExprNode *thrownTypeExpr;
+  const ExprNode *abiExpr; // `abi(x)` operand, else null
   NestedOriginAccess nestedOriginAccess;
   ArrayRef<ParsedOriginAccess> refinedAccesses;
   const ExprNode *originExpr;
+  std::optional<ArgConvention> closureConvention;
   ArrayRef<ParsedConstraint> parsedConstraints; // Trailing body constraints
   SMLoc endLoc;
 
@@ -870,14 +875,14 @@ struct LambdaNode final : public ExprNode {
   LambdaNode(SMLoc baseLoc, ArrayRef<ParsedArgument> parsedParams,
              ArrayRef<ParsedArgument> parsedArgs,
              const ParsedArgument &resultArg, FnEffects effects,
-             const ExprNode *thrownTypeExpr,
+             const ExprNode *thrownTypeExpr, const ExprNode *abiExpr,
              ArrayRef<std::tuple<StringRef, CaptureConvention, SMLoc>> captures,
              bool hasExplicitCaptureList,
              std::optional<CaptureConvention> captureAllByConvention,
              const ExprNode *body, SMLoc endLoc)
       : ExprNode(kLambda), baseLoc(baseLoc), parsedParams(parsedParams),
         parsedArgs(parsedArgs), resultArg(resultArg), effects(effects),
-        thrownTypeExpr(thrownTypeExpr), captures(captures),
+        thrownTypeExpr(thrownTypeExpr), abiExpr(abiExpr), captures(captures),
         hasExplicitCaptureList(hasExplicitCaptureList),
         captureAllByConvention(captureAllByConvention), body(body),
         endLoc(endLoc) {}
@@ -888,6 +893,7 @@ struct LambdaNode final : public ExprNode {
   const ParsedArgument &resultArg;       // -> result_type (default if elided)
   FnEffects effects;                     // raises, async, etc.
   const ExprNode *thrownTypeExpr;        // explicit `raises T`, else null
+  const ExprNode *abiExpr;               // `abi(x)` operand, else null
   // The capture list `{...}` decomposes into two parts that are NOT mutually
   // exclusive and may both be set by a single list (e.g. `{mut, x}`):
   //

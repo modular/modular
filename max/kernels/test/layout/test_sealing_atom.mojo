@@ -21,7 +21,14 @@ pointers, and its token records whether the issue was sealed ordered.
 from std.sys import size_of
 from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
-from layout import ImmTileTensor, MutTileTensor, TileTensor, row_major
+from layout import (
+    Idx,
+    ImmTileTensor,
+    MutTileTensor,
+    TileTensor,
+    row_major,
+)
+from layout.coord import Coord
 from layout.atoms import (
     HandleValue,
     HandleWaitAtom,
@@ -35,9 +42,10 @@ from layout.atoms import (
     vector_map,
 )
 from layout.atoms.cp_async import CpAsync
-from layout.layout import TensorLayout
+from layout.layout import Layout, TensorLayout
 from layout.owned_tensor import OwnedGPUTensor
 from layout.tensor_engine import DefaultEngine, TensorEngine
+from layout.tileops import copy, copy_sealed
 
 
 struct _Ticket(not Deinitable, HandleValue):
@@ -75,7 +83,7 @@ struct _QueueCopy[dt: DType, width: Int](SealsOnLastIssue):
     comptime Sealing[ordered: Bool] = _QueueCopySealed[
         Self.dt, Self.width, ordered
     ]
-    comptime shape_values = ParameterList.of[Self.width]().values
+    comptime shape_values = ParameterList.Of[Self.width]().values
     comptime dtype = Self.dt
     comptime SrcEngine = DefaultEngine[element_width=1]
     comptime DstEngine = DefaultEngine[element_width=1]
@@ -179,6 +187,66 @@ def test_one_piece_copy_seals_unordered() raises:
     _wait[A.AsyncEngine](again^)
     for i in range(4):
         assert_equal(TileTensor(dst)[0, i][0], Float32(i + 1))
+
+
+# `copy` checks that each operand starts on a whole vector access, so the
+# tests that copy through it allocate 16-byte aligned storage.
+
+
+def test_copy_sealed_seals_its_last_piece() raises:
+    var src = OwnedGPUTensor[.float32, .generic, alignment=16](
+        row_major[2, 8]()
+    )
+    var dst = OwnedGPUTensor[.float32, .generic, alignment=16](
+        row_major[2, 8]()
+    )
+    for i in range(16):
+        TileTensor(src)[i // 8, i % 8] = Float32(i + 1)
+    comptime A = _QueueCopy[.float32, 4]
+    var token = copy_sealed(A(), TileTensor(dst), TileTensor(src))
+    assert_true(token^.close())
+    for i in range(16):
+        assert_equal(TileTensor(dst)[i // 8, i % 8][0], Float32(i + 1))
+
+    # A seal covers the thread's batch, so even a copy of one piece seals
+    # ordered unless the caller asks otherwise.
+    var one_src = OwnedGPUTensor[.float32, .generic, alignment=16](
+        row_major[4]()
+    )
+    var one_dst = OwnedGPUTensor[.float32, .generic, alignment=16](
+        row_major[4]()
+    )
+    copy(A(), TileTensor(dst), TileTensor(src))
+    var batch = copy_sealed(A(), TileTensor(one_dst), TileTensor(one_src))
+    assert_true(batch^.close())
+    var single = copy_sealed[ordered=False](
+        A(), TileTensor(one_dst), TileTensor(one_src)
+    )
+    assert_false(single^.close())
+
+
+def test_copy_sealed_reads_runtime_strides() raises:
+    var src = OwnedGPUTensor[.float32, .generic, alignment=16](
+        row_major[2, 8]()
+    )
+    var dst = OwnedGPUTensor[.float32, .generic, alignment=16](
+        row_major[2, 8]()
+    )
+    for i in range(16):
+        TileTensor(src)[i // 8, i % 8] = Float32(i + 1)
+    # Runtime strides leave the source's layout to the run-time check.
+    var runtime_src = TileTensor(
+        ptr=TileTensor(src).unsafe_ptr(),
+        layout=Layout(
+            shape=Coord(Idx[2], Idx[8]), stride=Coord(Int(8), Int(1))
+        ),
+    )
+    var token = copy_sealed(
+        _QueueCopy[.float32, 4](), TileTensor(dst), runtime_src
+    )
+    assert_true(token^.close())
+    for i in range(16):
+        assert_equal(TileTensor(dst)[i // 8, i % 8][0], Float32(i + 1))
 
 
 def main() raises:

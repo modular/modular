@@ -14,7 +14,7 @@
 
 NOTE: This module is maintained for backward compatibility with grouped_matmul
 implementations that depend on internal functions (WarpRole, consumer_main_loop,
-stsm_helper, accum_arrive).
+stsm_helper).
 The helper surface is TileTensor-native; legacy callers should adapt at their
 own boundary before entering this module.
 
@@ -30,10 +30,6 @@ from max.gpu.primitives.cluster import elect_one_sync
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.compute.mma import st_matrix
 from max.gpu.compute.arch.mma_nvidia_sm100 import *
-from max.gpu.sync import (
-    umma_arrive_leader_cta,
-    mbarrier_arrive,
-)
 from max.gpu.compute.arch.tcgen05 import *
 from layout import (
     Coord,
@@ -50,7 +46,7 @@ from std.utils.coord import Coord, DynamicCoord
 from std.utils.index import Index
 
 from ....arch.sm100 import MmaOpSM100_SS
-from .pipeline import ProducerConsumerPipeline, MbarPtr
+from .pipeline import ProducerConsumerPipeline
 
 
 @fieldwise_init
@@ -358,33 +354,6 @@ def stsm_helper[
             comptime for _j in range(cast_width):
                 v[k * cast_width + _j] = casted[_j]
         st_matrix[simd_width=stmtx_simd_width, transpose=transpose_c](
-            dst.ptr.unsafe_offset(offset),
+            dst.unsafe_ptr().unsafe_offset(offset),
             bitcast[.float32, stmtx_simd_width](v),
-        )
-
-
-@inline(.always)
-def accum_arrive[
-    cta_group: Int
-](mma_output_pipeline: ProducerConsumerPipeline, mma_output_stage: UInt32):
-    """Signals arrival at the MMA output pipeline barrier for a given stage.
-
-    Dispatches between a plain `mbarrier_arrive` for single-CTA groups and
-    `umma_arrive_leader_cta` for multi-CTA UMMA groups, where only the leader
-    CTA signals arrival.
-
-    Parameters:
-        cta_group: Number of CTAs in the UMMA group.
-
-    Args:
-        mma_output_pipeline: Producer-consumer pipeline tracking MMA completion.
-        mma_output_stage: Pipeline stage index to arrive at.
-    """
-    comptime if cta_group == 1:
-        _ = mbarrier_arrive(
-            rebind[MbarPtr](mma_output_pipeline.consumer_mbar(mma_output_stage))
-        )
-    else:
-        umma_arrive_leader_cta(
-            rebind[MbarPtr](mma_output_pipeline.consumer_mbar(mma_output_stage))
         )

@@ -23,13 +23,15 @@ __all__ = [
     "SCORE_LIMIT",
     "draft_survival",
     "floored_survival",
+    "merged_draft_counts",
+    "replica_row_bounds",
     "rows_without_proposals",
     "select_replica_verify_lengths",
     "select_verify_lengths",
     "unverified_draft_placeholders",
 ]
 
-# Must equal SCORE_LIMIT in mach/crates/engine-sched/src/spec_calibrator.rs;
+# Must equal SCORE_LIMIT in max/mach/crates/engine-sched/src/spec_calibrator.rs;
 # the host fit skips a NaN score where the graph bounds it.
 SCORE_LIMIT = 64.0
 
@@ -230,35 +232,24 @@ def select_verify_lengths(
     )
 
 
-def select_replica_verify_lengths(
-    survival: TensorValue,
-    width: TensorValue,
-    data_parallel_splits: TensorValue | None,
-) -> TensorValue:
-    """Splits each DP replica's verify budget over its own rows.
+def _replica_row_map(
+    batch: Dim,
+    data_parallel_splits: TensorValue,
+    device: DeviceRef,
+) -> tuple[TensorValue, TensorValue]:
+    """Maps each row to its replica and builds the split table.
 
     Args:
-        survival: Survival, ``[B, K]`` float32 with static ``K``; ``B``
-            may be symbolic. The whole batch, on one device.
-        width: The step's uniform verify width, a scalar int32 tensor on
-            the survival's device.
+        batch: The batch's row count.
         data_parallel_splits: The CPU int64 ``[dp + 1]`` row boundaries
-            input, or ``None`` without data parallelism.
+            input with at least three entries.
+        device: The device the row map is built on.
 
     Returns:
-        Per-row verify lengths, ``[B]`` int32 in batch order; each
-        replica's lengths sum to at most ``min(B_r * width, B_r * K)``,
-        and a no-proposal row keeps none.
+        A tuple of two tensors:
+            - ``[batch]`` int32 replica id of each row.
+            - ``[dp + 1]`` int32 first row of each replica, then the batch.
     """
-    batch = survival.shape[0]
-    device = survival.device
-    if data_parallel_splits is None or int(data_parallel_splits.shape[0]) == 2:
-        # One replica owns every row, so no mask is needed and the
-        # splits input stays unread on the device.
-        return select_verify_lengths(
-            survival,
-            _shape_to_scalar(batch, device, dtype=DType.int32) * width,
-        )
     replicas = int(data_parallel_splits.shape[0]) - 1
     # Host boundaries reach the device as one-element ranges, safe because
     # a captured step pads replicas uniformly, so splits follow the batch.
@@ -304,10 +295,145 @@ def select_replica_verify_lengths(
         ],
         axis=0,
     )
-    starts = ops.gather(splits_full, replica_ids, axis=0)
-    ends = ops.gather(splits_full, replica_ids + 1, axis=0)
-    budget = (ends - starts) * width
+    return replica_ids, splits_full
+
+
+def replica_row_bounds(
+    batch: Dim,
+    data_parallel_splits: TensorValue | None,
+    device: DeviceRef,
+) -> tuple[TensorValue, TensorValue]:
+    """Returns each row's replica bounds, for the anchored merge.
+
+    The anchored merge seats every replica's first row at its mirror slot
+    and spreads the replica's unspent budget over its rows, so it needs
+    each row's replica origin and end. One replica owns every row when
+    the splits input is absent or a single pair.
+
+    Args:
+        batch: The batch's row count.
+        data_parallel_splits: The CPU int64 ``[dp + 1]`` row boundaries
+            input, or ``None`` without data parallelism.
+        device: The device the bounds are built on.
+
+    Returns:
+        A tuple of two tensors:
+            - ``[batch]`` int64 first row of each row's replica.
+            - ``[batch]`` int64 one past the last row of each row's replica.
+    """
+    if data_parallel_splits is None or int(data_parallel_splits.shape[0]) == 2:
+        first = ops.constant(0, DType.int64, device).broadcast_to([batch])
+        end = _shape_to_scalar(batch, device, dtype=DType.int64).broadcast_to(
+            [batch]
+        )
+        return first, end
+    replica_ids, splits_full = _replica_row_map(
+        batch, data_parallel_splits, device
+    )
+    return (
+        ops.gather(splits_full, replica_ids, axis=0).cast(DType.int64),
+        ops.gather(splits_full, replica_ids + 1, axis=0).cast(DType.int64),
+    )
+
+
+def _live_rows(survival: TensorValue) -> TensorValue:
+    """Returns whether each row holds a proposal, ``[B]`` int32.
+
+    A no-proposal row's floored survival is negative at every position,
+    so its first entry marks it; a live row's first entry never is.
+    """
+    return ops.squeeze(
+        ops.cast(
+            survival[:, 0:1]
+            >= ops.constant(0.0, survival.dtype, survival.device),
+            DType.int32,
+        ),
+        axis=1,
+    )
+
+
+def select_replica_verify_lengths(
+    survival: TensorValue,
+    width: TensorValue,
+    data_parallel_splits: TensorValue | None,
+) -> TensorValue:
+    """Splits each DP replica's verify budget over its own live rows.
+
+    Args:
+        survival: Survival, ``[B, K]`` float32 with static ``K``; ``B``
+            may be symbolic. The whole batch, on one device.
+        width: The step's uniform verify width, a scalar int32 tensor on
+            the survival's device.
+        data_parallel_splits: The CPU int64 ``[dp + 1]`` row boundaries
+            input, or ``None`` without data parallelism.
+
+    Returns:
+        Per-row verify lengths, ``[B]`` int32 in batch order; each
+        replica's live rows' lengths sum to at most
+        ``min(live_r * width, live_r * K)``, and a no-proposal row
+        keeps none.
+    """
+    batch = survival.shape[0]
+    device = survival.device
+    # The budget counts only rows with proposals: a padding, placeholder
+    # or prefill row holds no share for the live rows to spend.
+    live = _live_rows(survival)
+    if data_parallel_splits is None or int(data_parallel_splits.shape[0]) == 2:
+        # One replica owns every row, so no mask is needed and the
+        # splits input stays unread on the device.
+        return select_verify_lengths(
+            survival,
+            ops.sum(live, axis=0).reshape([]) * width,
+        )
+    replica_ids, _splits_full = _replica_row_map(
+        batch, data_parallel_splits, device
+    )
+    # Each row's budget is its own replica's live rows x width, so a
+    # padding row in one replica adds no share to another.
+    same_replica = ops.cast(
+        ops.unsqueeze(replica_ids, axis=0)
+        == ops.unsqueeze(replica_ids, axis=1),
+        DType.int32,
+    )
+    live_per_replica = ops.sum(
+        same_replica * ops.unsqueeze(live, axis=0), axis=1
+    )
+    budget = live_per_replica * width
     return select_verify_lengths(survival, budget, replica_ids)
+
+
+def merged_draft_counts(
+    verify_lengths: TensorValue,
+    no_proposals: TensorValue,
+    width: TensorValue,
+    num_draft_positions: int,
+) -> TensorValue:
+    """Returns how many draft slots each row merges on a per-row step.
+
+    A row with proposals merges its verify length. A no-proposal row
+    merges all ``K`` slots on a full-width step, as the fixed-width merge
+    does, and none on a narrower step.
+
+    Args:
+        verify_lengths: Per-row verify lengths, ``[B]`` int32, from
+            :func:`select_replica_verify_lengths`.
+        no_proposals: ``[B]`` bool, from :func:`rows_without_proposals`.
+        width: The step's uniform verify width, a scalar int32 tensor on
+            the lengths' device.
+        num_draft_positions: The bound draft width ``K``.
+
+    Returns:
+        Per-row merged draft counts, ``[B]`` int32.
+    """
+    # A verify that commits long rows reads a row's last K tokens as its
+    # drafts, so a prompt row needs all K filler slots to commit its prompt.
+    device = verify_lengths.device
+    batch = verify_lengths.shape[0]
+    k = ops.constant(num_draft_positions, DType.int32, device)
+    full_width = (width == k).broadcast_to([batch])
+    return ops.where(
+        no_proposals & full_width, k.broadcast_to([batch]), verify_lengths
+    )
 
 
 def unverified_draft_placeholders(

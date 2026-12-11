@@ -24,6 +24,7 @@ from std.utils._ansi import Text
 from std.collections import Set
 import std.format._utils as fmt
 
+from std.builtin._enum import EnumLike
 from std.reflection import get_function_name, call_location, SourceLocation
 from std.sys import argv
 
@@ -108,13 +109,13 @@ struct TestResult(EnumLike, Equatable, ImplicitlyCopyable, Writable):
     comptime SKIP = Self.skip
     """Deprecated: The former name of `skip`."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "pass".value,
         "fail".value,
         "skip".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

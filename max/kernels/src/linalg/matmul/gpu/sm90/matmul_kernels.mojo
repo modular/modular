@@ -1519,7 +1519,7 @@ struct HopperMatmulSM90Kernel[
             comptime if has_compute_fn or has_epilogue_fn:
                 # `c_by_expert` indexes this group's rows from 0; the
                 # epilogues take rows of all of `c`.
-                var c_ptr = c.ptr
+                var c_ptr = c.unsafe_ptr()
 
                 @inline(.always)
                 @__allow_legacy_any_origin_fields

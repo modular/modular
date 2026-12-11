@@ -14,6 +14,7 @@
 # RUN: %mojo %s 2 1234 5678
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import alloc, Allocation, Layout, MutOpaquePointer, dealloc
 from max.gpu.host import DefaultDeviceTypeEncoder, default_accelerator
 from std.reflection import reflect
 from std.testing import assert_equal
@@ -92,16 +93,16 @@ def verify_foobar42_device_type_structure[DeviceClosureType: AnyType]() -> None:
     comptime assert r.field_count() == 2
     comptime assert r.field_index["capture2"]() == 0
     comptime assert r.field_index["anotherClosure"]() == 1
-    comptime assert r.field["capture2"].T == Int
+    comptime assert r.Field["capture2"].T == Int
 
-    comptime NestedDeviceType = r.field["anotherClosure"].T
+    comptime NestedDeviceType = r.Field["anotherClosure"].T
     comptime nested = reflect[NestedDeviceType]
     comptime assert nested.is_struct()
     comptime assert nested.field_count() == 2
     comptime assert nested.field_index["capture1"]() == 0
     comptime assert nested.field_index["capture3"]() == 1
-    comptime assert nested.field["capture1"].T == SIMD[.uint8, 4]
-    comptime assert nested.field["capture3"].T == SIMD[.uint8, 4]
+    comptime assert nested.Field["capture1"].T == SIMD[.uint8, 4]
+    comptime assert nested.Field["capture3"].T == SIMD[.uint8, 4]
 
 
 def verify_device_passable_interface[
@@ -129,14 +130,15 @@ def verify_device_passable_interface[
     # Exercise host __call__ separately; device invocation is not supported yet.
     assert_equal(closure(4), 108)
 
-    var encoded = alloc[DeviceClosureType]({length = 1}).unsafe_leak()
+    var encoded_layout = Layout[DeviceClosureType].single()
+    var encoded = alloc(encoded_layout).unsafe_leak()
     var encoder = DefaultDeviceTypeEncoder[_test_target]()
     closure._to_device_type(encoder, encoded.unsafe_bitcast[NoneType]())
 
     comptime device_type = reflect[DeviceClosureType]
     ref capture2 = device_type.field_ref[0](encoded[])
     ref nested_value = device_type.field_ref[1](encoded[])
-    comptime NestedDeviceType = device_type.field_at[1].T
+    comptime NestedDeviceType = device_type.FieldAt[1].T
     comptime nested_device_type = reflect[NestedDeviceType]
 
     assert_equal(rebind[Int](capture2), expected_capture2)
@@ -148,7 +150,7 @@ def verify_device_passable_interface[
         rebind[SIMD[.uint8, 4]](nested_device_type.field_ref[1](nested_value)),
         expected_nested_capture3,
     )
-    encoded.unsafe_free()
+    dealloc(Allocation(unsafe_owned_ptr=encoded, layout=encoded_layout))
 
 
 def createDevicePassableClosures(

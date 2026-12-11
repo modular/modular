@@ -146,18 +146,10 @@ LogicalResult RoutineOp::verify() {
     if (isa<MO::ChainType>(output.getType()) && i + 1 != outputs.size())
       return emitOpError() << "only the last output may be a chain";
 
-  // A by-value opaque result is allocated inside the kernel body and returned;
-  // `lower` maps a single one onto the region's results.
-  if (llvm::count_if(outputs, [](Value output) {
-        return isa<MO::OpaqueType>(output.getType());
-      }) > 1)
-    return emitOpError("returns more than one opaque result");
-
-  // The body block arguments are the codegen handles: one per input then
-  // destination-passing output, then the !mogg.dims, then one !mogg.context.
-  // A tensor-like entry gets a !mogg.pointer; an opaque input carries its own
-  // type across. Results that leave by value get none -- a shape function's
-  // `!mogg.shape_func_result`, or an `!mo.opaque`.
+  // The body block arguments are the codegen handles: one !mogg.pointer per
+  // input then destination-passing output, then the !mogg.dims, then one
+  // !mogg.context. A shape function's `!mogg.shape_func_result` leaves by
+  // value and gets none.
   SmallVector<Type> boundaryTypes(getInputs().getTypes());
   for (Value output : outputs)
     if (MO::dynCastFromTensorLike(output.getType()))
@@ -173,14 +165,6 @@ LogicalResult RoutineOp::verify() {
                          << args.size();
 
   for (size_t i = 0; i < numTensors; ++i) {
-    if (isa<MO::OpaqueType>(boundaryTypes[i])) {
-      if (args[i].getType() != boundaryTypes[i])
-        return emitOpError()
-               << "body block argument #" << i << " must be "
-               << boundaryTypes[i] << " to match its opaque input/output, got "
-               << args[i].getType();
-      continue;
-    }
     if (!isa<PointerType>(args[i].getType()))
       return emitOpError() << "body block argument #" << i
                            << " must be a !mogg.pointer (one per input then "

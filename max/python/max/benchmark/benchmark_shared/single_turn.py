@@ -28,12 +28,7 @@ try:
 except ImportError:
     from taskgroup import TaskGroup  # Python < 3.11 backport
 
-import numpy as np
-from max.benchmark.benchmark_shared.config import (
-    PIXEL_GENERATION_TASKS,
-    BenchmarkTask,
-    SamplingConfig,
-)
+from max.benchmark.benchmark_shared.config import SamplingConfig
 from max.benchmark.benchmark_shared.datasets import SampledRequest
 from max.benchmark.benchmark_shared.datasets.types import (
     ChatSamples,
@@ -56,6 +51,11 @@ from max.benchmark.benchmark_shared.request import (
     prompt_carries_image,
     tag_lora_route,
     tag_response_format_outcome,
+)
+from max.benchmark.benchmark_shared.seeds import Seeds
+from max.benchmark.benchmark_shared.tasks import (
+    PIXEL_GENERATION_TASKS,
+    BenchmarkTask,
 )
 from max.benchmark.benchmark_shared.utils import (
     deadline_passed,
@@ -176,6 +176,7 @@ async def get_request(
     input_requests: Sequence[SampledRequest],
     request_rate: float,
     timing_data: dict[str, list[float]],
+    seeds: Seeds,
     burstiness: float = 1.0,
     benchmark_should_end_time: int | None = None,
 ) -> AsyncGenerator[SampledRequest, None]:
@@ -199,6 +200,9 @@ async def get_request(
         timing_data:
             Dictionary where timing data will be collected with keys:
             - 'intervals': List of actual time intervals between requests
+        seeds:
+            Seeds of the benchmark's random draws; the gap before request k
+            comes from ``seeds.arrival(k)``.
         benchmark_should_end_time:
             A ``perf_counter_ns()`` deadline; generation stops once it passes.
     """
@@ -214,7 +218,7 @@ async def get_request(
     start_time = time.perf_counter()
     last_request_time = start_time
 
-    for request in input_requests:
+    for k, request in enumerate(input_requests):
         current_time = time.perf_counter()
 
         # Record timestamp when request is yielded
@@ -233,7 +237,9 @@ async def get_request(
 
         # Sample the request interval from the gamma distribution.
         # If burstiness is 1, it follows exponential distribution.
-        interval = np.random.gamma(shape=burstiness, scale=theta)
+        interval = (
+            seeds.arrival(k + 1).stream().gamma(shape=burstiness, scale=theta)
+        )
         if exceeds_deadline(interval, benchmark_should_end_time):
             return
         await asyncio.sleep(interval)
@@ -254,6 +260,7 @@ async def run_single_turn_benchmark(
     max_output_len: int | None,
     sampling: SamplingConfig,
     lora_manager: LoRABenchmarkManager | None,
+    seeds: Seeds,
     run_prefix: str | None = None,
     run_prefix_len: int = 0,
     disable_ignore_eos: bool = False,
@@ -295,6 +302,7 @@ async def run_single_turn_benchmark(
         input_requests,
         request_rate,
         timing_data,
+        seeds,
         burstiness,
         benchmark_should_end_time=benchmark_should_end_time,
     ):

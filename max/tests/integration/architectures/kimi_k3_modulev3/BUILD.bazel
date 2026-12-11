@@ -93,6 +93,112 @@ modular_py_test(
     ],
 )
 
+# Pins the composition a multi-row (prefill-shaped) K3.1 step takes at 12
+# heads/rank: the sparse decode op with physical selection rows, not a dense
+# op. A GPU run of the same shapes belongs to the kernel lane's target; this
+# one stages the graph on virtual gfx950 devices, which is why it is its own
+# target (a process that has opened a real device cannot switch to virtual).
+modular_py_test(
+    name = "fused_decode_moe_gate_tests_cpu",
+    srcs = ["test_fused_decode_moe_gate.py"],
+    # Builds layers and a predicate graph on virtual gfx950 devices; a
+    # process that has opened a real device cannot switch to virtual ones,
+    # so this is its own target.
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+    ],
+)
+
+modular_py_test(
+    name = "fused_moe_cond_staging_tests_cpu",
+    srcs = ["test_fused_moe_cond_staging.py"],
+    # Stages the fused MoE cond on virtual gfx950 devices; a process that
+    # has opened a real device cannot switch to virtual ones, so this is
+    # its own target.
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+    ],
+)
+
+modular_py_test(
+    name = "dsa_prefill_composition_tests_cpu",
+    srcs = ["test_dsa_prefill_composition.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+    ],
+)
+
+# A decode step under decode context parallelism: the CP decode op, the
+# indexer's CP top-k, the DCP-group head shard and the packed all-to-all
+# merge, plus every DCP configuration this architecture refuses at boot.
+# Staged on virtual gfx950 devices, which is why it is its own target (a
+# process that has opened a real device cannot switch to virtual).
+modular_py_test(
+    name = "dsa_dcp_tests_cpu",
+    srcs = ["test_dsa_dcp.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+    ],
+)
+
+modular_py_test(
+    name = "dsa_indexer_key_store_gate_tests_cpu",
+    srcs = ["test_dsa_indexer_key_store_gate.py"],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+    ],
+)
+
+# What the K3.1 speculative adapter records, from the adapter table alone: no
+# graph, device or checkpoint is opened.
+modular_py_test(
+    name = "k31_spec_adapters_tests_cpu",
+    size = "small",
+    srcs = ["test_k31_spec_adapters.py"],
+    # The two architecture deps register the K3.1 adapter's key on import; the
+    # test names no symbol from them.
+    ignore_extra_deps = [
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
+    ],
+    deps = [
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
+        "//max/python/max/pipelines/speculative",
+    ],
+)
+
 modular_py_test(
     name = "kda_prefill_routing_layer_tests_cpu",
     srcs = ["test_kda_prefill_routing_layer.py"],
@@ -149,6 +255,86 @@ modular_py_test(
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
+    ],
+)
+
+# Kimi K3.1's `KimiDSAConfig`: parsing over the two checkpoints' own
+# `config.json` (testdata/), every fail-fast case, and the two architecture
+# gates that keep a K3 build off a DSA checkpoint and the reverse.
+modular_py_test(
+    name = "kimi_k31_config_tests_cpu",
+    srcs = ["test_kimi_k31_config.py"],
+    data = ["//max/tests/integration/architectures/kimi_k3_modulev3/testdata"],
+    env = {
+        "KIMI_K31_TESTDATA": "max/tests/integration/architectures/kimi_k3_modulev3/testdata",
+    },
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/support",
+    ],
+)
+
+# The kv_cache records a K3.1 export writes: the MLA latent and its indexer K
+# leaf with the decode-context-parallel split.
+modular_py_test(
+    name = "kv_cache_records_tests_cpu",
+    srcs = ["test_kv_cache_records.py"],
+    deps = [
+        "//max/python/max/_artifact:export",
+        "//max/python/max/_artifact:model_artifact",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+    ],
+)
+
+# The K3.1 indexer weight map: over the checkpoint's real 120 indexer tensor
+# names (testdata/kimi_k31_pro_index_census.json) and over a small synthetic
+# checkpoint through the real adapter.
+modular_py_test(
+    name = "kimi_k31_weight_adapters_tests_cpu",
+    srcs = ["test_kimi_k31_weight_adapters.py"],
+    data = ["//max/tests/integration/architectures/kimi_k3_modulev3/testdata"],
+    env = {
+        "KIMI_K31_TESTDATA": "max/tests/integration/architectures/kimi_k3_modulev3/testdata",
+    },
+    deps = [
+        requirement("numpy"),
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/lib",
+    ],
+)
+
+# Guards pipelines/architectures/hf_config_shims.py's `kimi_k31` entry and the
+# registry entry the checkpoint's architecture name resolves through.
+modular_py_test(
+    name = "kimi_k31_hf_config_shim_tests_cpu",
+    srcs = ["test_kimi_k31_hf_config_shim.py"],
+    data = ["//max/tests/integration/architectures/kimi_k3_modulev3/testdata"],
+    env = {
+        "KIMI_K31_TESTDATA": "max/tests/integration/architectures/kimi_k3_modulev3/testdata",
+    },
+    deps = [
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/lib",
+        requirement("transformers"),
+    ],
+)
+
+modular_py_test(
+    name = "tokenizer_reasoning_effort_tests_cpu",
+    srcs = ["test_tokenizer_reasoning_effort.py"],
+    deps = [
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
     ],
 )
 
@@ -461,6 +647,60 @@ modular_py_test(
         "//max/python/max/pipelines/kv_cache",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
+        "//max/python/max/support",
+    ],
+)
+
+# Stages a K3.1 target's speculative verify graph (the spec adapter's cache
+# rebuild, then the tower's forward) at TP8 on virtual gfx950 devices: a
+# process that has opened a real device cannot switch to virtual ones, so this
+# is its own target.
+modular_py_test(
+    name = "dsa_spec_graph_staging_tests_cpu",
+    srcs = ["test_dsa_spec_graph_staging.py"],
+    # Stages the KDA layers' kda_decode, registered only by the closed-source
+    # kernels.
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        requirement("numpy"),
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3/dspark",
+        "//max/python/max/pipelines/architectures/qwen3_5",
+    ],
+)
+
+# The gated DSA layer under a 1+K-row speculative verify: one wide step must
+# equal the same rows decoded one at a time, and a rejected verify row must
+# never reach the next step. MI355-only: the layer's sparse call lands on the
+# AMD BF16 sparse arm.
+modular_eager_py_test(
+    name = "dsa_spec_verify_tests_gpu",
+    size = "enormous",
+    srcs = ["test_dsa_spec_verify.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:mi355_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
+    deps = [
+        requirement("numpy"),
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/support",
     ],
 )
@@ -1099,15 +1339,17 @@ modular_eager_py_test(
 # Presubmit keeps the ragged-batch pool oracle (the bit-exact verify +
 # fold + conv replay against the plain decode), the fold-past-the-count
 # RED that proves that oracle can fail, and the host-side contract
-# checks; the committed-window landing and the live/ring row-swap RED
-# run in the postsubmit sibling below.
+# checks; the committed-window landing, the live/ring row-swap RED and
+# the gfx950 mixed-verify rollback run in the postsubmit sibling below.
+# K3 does not serve mixed verify yet, and the mixed case nearly doubles
+# this target's MI355 time.
 modular_eager_py_test(
     name = "spec_kda_rollback_tests_gpu",
     size = "enormous",
     srcs = ["test_spec_kda_rollback.py"],
     args = [
         "-k",
-        "'not tp2 and not tp1_committed and not live_ring_row_swap'",
+        "'not tp2 and not tp1_committed and not live_ring_row_swap and not mixed_rollback'",
     ],
     exec_properties = {
         "test.resources:gpu-memory": "2",
@@ -1130,17 +1372,18 @@ modular_eager_py_test(
     ],
 )
 
-# The two one-GPU cases the presubmit target above leaves out: the
-# committed-window landing and the live/ring row-table swap RED that
-# proves it can fail. A postsubmit job runs this sibling alongside the
-# untagged presubmit target, so every one-GPU case runs exactly once.
+# The one-GPU cases the presubmit target above leaves out: the
+# committed-window landing, the live/ring row-table swap RED that proves
+# it can fail, and the gfx950 mixed-verify rollback. A postsubmit job
+# runs this sibling alongside the untagged presubmit target, so every
+# one-GPU case runs exactly once.
 modular_eager_py_test(
     name = "spec_kda_rollback_committed_postsubmit_tests_gpu",
     size = "enormous",
     srcs = ["test_spec_kda_rollback.py"],
     args = [
         "-k",
-        "'tp1_committed or live_ring_row_swap'",
+        "'tp1_committed or live_ring_row_swap or mixed_rollback'",
     ],
     exec_properties = {
         "test.resources:gpu-memory": "2",
@@ -1602,6 +1845,71 @@ modular_eager_py_test(
         "//max/python/max/pipelines/architectures/kimi_k3_modulev3",
         "//max/python/max/pipelines/kv_cache",
         "//max/python/max/support",
+    ],
+)
+
+# The indexer's selection past the dense regime: below `index_topk` every
+# position is selected, so only a case with more visible keys than that can
+# tell a wrong score, scale or causal bound from a right one. Runs the module
+# over a real paged FP8 cache and compares against the checkpoint's semantics.
+modular_eager_py_test(
+    name = "k31_indexer_selection_tests_gpu",
+    size = "large",
+    srcs = ["test_k31_indexer_selection_gpu.py"],
+    args = [
+        "-k",
+        "'not key_tail'",
+    ],
+    exec_properties = {
+        "test.resources:gpu-memory": "4",
+    },
+    gpu_constraints = ["//:mi355_gpu"],
+    tags = ["gpu"],
+    deps = [
+        requirement("numpy"),
+        requirement("torch"),
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+        "//max/tests/integration/test_common:simple_kv_cache",
+    ],
+)
+
+# K3.1's decode stores its indexer keys through one fused launch -- the biased
+# LayerNorm, the per-token E8M0 quantize, the FP8 key store and the float32
+# scale store. This runs the fused op and the four-op chain it replaces over the
+# same paged cache and compares both leaves byte for byte, at the row counts the
+# decode has to hold: one row, a batch, a page's width and a ragged prefill.
+modular_eager_py_test(
+    name = "k31_indexer_key_tail_tests_gpu",
+    size = "large",
+    srcs = ["test_k31_indexer_selection_gpu.py"],
+    args = [
+        "-k",
+        "'key_tail'",
+    ],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:mi355_gpu"],
+    tags = ["gpu"],
+    deps = [
+        requirement("numpy"),
+        requirement("torch"),
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
+        "//max/tests/integration/test_common:simple_kv_cache",
     ],
 )
 

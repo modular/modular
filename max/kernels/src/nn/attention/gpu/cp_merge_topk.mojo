@@ -14,26 +14,34 @@
 
 Under decode context parallelism (DCP) each rank of a group selects the top-k
 of its own key slots (`mla_indexer_ragged_float8_paged_cp`), and the group
-all-gathers the selections' scores, rank-major: rank `r`'s `k` scores are
-columns `[r * k, (r + 1) * k)` of a `[T, dcp * k]` matrix. The group's top-k
-is the top-k of those `dcp * k` candidates, exactly up to ties, because a
-token in the group's top-k is in its owner's local top-k. Every rank computes
+all-gathers the selections' scores, rank-major: rank ``r``'s ``k`` scores are
+columns ``[r * k, (r + 1) * k)`` of a ``[T, dcp * k]`` matrix. The group's
+top-k is the top-k of those ``dcp * k`` candidates, exactly up to ties, because
+a token in the group's top-k is in its owner's local top-k. Every rank computes
 the same global choice from the same matrix, then keeps the rows of its own
 candidates that made it.
 
 Per row, a two-pass radix select over the bf16 scores' order-preserving 16-bit
-keys finds the k-th largest score `t` and how many candidates scoring exactly
-`t` the top-k takes; those ties go to the lowest columns, so the choice is
+keys finds the k-th largest score ``t`` and how many candidates scoring exactly
+``t`` the top-k takes; those ties go to the lowest columns, so the choice is
 deterministic and agreed on by every rank without communication.
 
-Over an NVFP4 latent cache each selection carries a second row, its row in
-the cache's scale pool, which the indexer writes `top_k` columns after the
-value row (`PagedKVScaleRemap`). With `halves = 2` a row of `local_rows` and
-`out_rows` is `2 * top_k` wide, and the merge moves each kept selection's
-scale row with its value row, so both halves come out compacted the same way.
+The result is the packed selection the sparse attention layers consume: one
+``[T, halves * k + 1]`` int32 matrix whose first ``halves * k`` columns hold
+this rank's kept rows, compacted to the front of each half and padded with
+``-1``, and whose last column holds the count. Writing it directly from the
+kernel avoids the concat (and its copies) of packing the rows and the count
+separately.
+
+Over an NVFP4 latent cache each selection carries a second row, its row in the
+cache's scale pool, which the indexer writes ``top_k`` columns after the value
+row (`PagedKVScaleRemap`). With ``halves = 2`` a row of ``local_rows`` is
+``2 * top_k`` wide, and the merge moves each kept selection's scale row with
+its value row, so both halves come out compacted the same way.
 """
 
 from std.atomic import Atomic, Ordering
+from std.math import ceildiv
 from std.memory import bitcast
 from std.utils.static_tuple import StaticTuple
 
@@ -50,6 +58,7 @@ from max.gpu import (
 )
 import max.gpu.primitives.block as block
 import max.gpu.primitives.warp as warp
+from max.gpu.primitives.warp import shuffle_idx
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import (
     PDL,
@@ -59,7 +68,7 @@ from max.gpu.primitives.grid_controls import (
 from max.gpu.sync import barrier
 from shmem.ep_comm import BLOCK_SCOPE
 
-from nn.attention.gpu.sparse_index_fp8_sm100_prefill import CPRankPtr
+from kv_cache.context_parallel import CPRankPtr
 
 
 # One CTA per token row: a decode step's few rows each still get a full CTA's
@@ -100,13 +109,11 @@ def _select_digit[
 ](
     hist: MutPointer[UInt32, origin, address_space=.shared],
     need: UInt32,
-    ctl: MutPointer[UInt32, origin, address_space=.shared],
-):
-    """Finds the digit holding the `need`-th largest key; warp 0 only.
+) -> Tuple[UInt16, UInt32]:
+    """Finds the digit holding the `need`-th largest key; every warp computes it.
 
-    Writes the digit to `ctl[0]` and how many of the keys with that digit
-    the selection still needs to `ctl[1]`. Requires `need >= 1` and at least
-    `need` keys in `hist`.
+    Returns the digit and how many of the keys with that digit the selection
+    still needs. Requires `need >= 1` and at least `need` keys in `hist`.
     """
     comptime PER_LANE = _BINS // WARP_SIZE
     var lane = Int(lane_id())
@@ -119,13 +126,24 @@ def _select_digit[
         lane_sum += hist[top - i]
     var incl = warp.prefix_sum(lane_sum)
     var above = incl - lane_sum
+    var digit = UInt16(0)
+    var take = UInt32(0)
     if above < need and incl >= need:
         comptime for i in range(PER_LANE):
             var count = hist[top - i]
             if above < need and above + count >= need:
-                ctl[0] = UInt32(top - i)
-                ctl[1] = need - above
+                digit = UInt16(top - i)
+                take = need - above
             above += count
+    # Only the lane whose range the `need`-th key falls in computed the
+    # digit; the prefix is nondecreasing, so the lanes below it are exactly
+    # the ones whose prefix is short of `need`. Broadcast from that lane.
+    var below = warp.prefix_sum(UInt32(Int(incl < need)))
+    var owner = shuffle_idx(below, UInt32(WARP_SIZE - 1))
+    owner = min(owner, UInt32(WARP_SIZE - 1))
+    digit = shuffle_idx(digit, owner)
+    take = shuffle_idx(take, owner)
+    return (digit, take)
 
 
 @__name(t"cp_merge_topk_{dcp}x{top_k}x{halves}")
@@ -138,16 +156,20 @@ def _cp_merge_topk_kernel[
     local_rows: ImmPointer[Int32, ImmUntrackedOrigin],
     scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
     cp_rank: CPRankPtr,
-    out_rows: MutPointer[Int32, MutUntrackedOrigin],
-    out_lengths: MutPointer[Int32, MutUntrackedOrigin],
+    out_selection: MutPointer[Int32, MutUntrackedOrigin],
 ):
     """Merges one token row; see `cp_merge_topk`."""
     comptime N = dcp * top_k
     comptime NT = _MERGE_THREADS
     comptime MASK = UInt16(_BINS - 1)
-    # Row stride of `local_rows` and `out_rows`: the value rows, then (with
-    # `halves == 2`) the matching scale rows.
+    # Row stride of `local_rows`: the value rows, then (with `halves == 2`)
+    # the matching scale rows. `out_selection` adds the count column.
     comptime W = halves * top_k
+    comptime PW = W + 1
+    # Each thread's own columns are one contiguous run, so warp-level scans
+    # rank ties and compact in column order.
+    comptime PER = ceildiv(top_k, NT)
+    comptime NW = NT // WARP_SIZE
     var tid = thread_idx.x
     var row = block_idx.x
 
@@ -159,10 +181,12 @@ def _cp_merge_topk_kernel[
     var hist = hist_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
-    # [0] digit, [1] keys still needed at that digit.
+    # Per-warp totals of the walk's reductions: `[0, NW)` the threshold ties
+    # in lower ranks' columns, `[NW, 2 * NW)` this rank's own tie counts,
+    # then `[2 * NW, 3 * NW)` its selected counts.
     @__address_space(.shared)
-    var ctl_storage = Array[UInt32, 2](uninitialized=True)
-    var ctl = ctl_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var warp_tot_storage = Array[UInt32, 3 * NW](uninitialized=True)
+    var warp_tot = warp_tot_storage.unsafe_ptr()
 
     with PDL():
         var rank = Int(cp_rank[0])
@@ -198,11 +222,10 @@ def _cp_merge_topk_kernel[
         var ties_needed = UInt32(0)
         var ties_total = UInt32(0)
         if not take_all:
-            if warp_id() == 0:
-                _select_digit(hist, UInt32(top_k), ctl)
-            barrier()
-            var hi = UInt16(ctl[0])
-            var need = ctl[1]
+            # Every warp picks the digit from the finished histogram; the
+            # barrier still holds the re-zero below back until every warp
+            # has read it.
+            var (hi, need) = _select_digit(hist, UInt32(top_k))
             barrier()
             # Pass 2: the low digit among keys with high digit `hi`.
             for i in range(tid, _BINS, NT):
@@ -215,81 +238,121 @@ def _cp_merge_topk_kernel[
                         ordering=.relaxed
                     ](hist.unsafe_offset(Int(key & MASK)), UInt32(1))
             barrier()
-            if warp_id() == 0:
-                _select_digit(hist, need, ctl)
-            barrier()
-            threshold = (hi << _DIGIT_BITS) | UInt16(ctl[0])
-            ties_needed = ctl[1]
-            ties_total = hist[Int(ctl[0])]
-            barrier()
+            var (lo, take) = _select_digit(hist, need)
+            threshold = (hi << _DIGIT_BITS) | lo
+            ties_needed = take
+            ties_total = hist[unsafe_offset=Int(lo)]
 
-        # Ties in lower ranks' columns come first in the column order.
+        # Phase A: count the threshold ties in the lower ranks' columns and
+        # this rank's own, leaving every warp's totals in `warp_tot`.
         var own_begin = rank * top_k
-        var ties_before = UInt32(0)
+        var base = PER * tid
+        var tb_cnt = UInt32(0)
         if ties_needed < ties_total:
-            var mine = UInt32(0)
             for i in range(tid, own_begin, NT):
                 if keys[i] == threshold:
-                    mine += 1
-            ties_before = block.sum[block_size=NT](mine)
-            barrier()
+                    tb_cnt += 1
+        var tie_cnt = UInt32(0)
+        comptime for e in range(PER):
+            var j = base + e
+            if j < top_k:
+                var key = keys[unsafe_offset=own_begin + j]
+                if key == threshold and key != 0:
+                    tie_cnt += 1
+        var incl_tie = warp.prefix_sum(tie_cnt)
+        var lane_tie = incl_tie - tie_cnt
+        var incl_tb = warp.prefix_sum(tb_cnt)
+        var w = warp_id()
+        if lane_id() == WARP_SIZE - 1:
+            warp_tot[unsafe_offset=NW + w] = incl_tie
+            warp_tot[unsafe_offset=w] = incl_tb
+        barrier()
 
-        # Walk this rank's columns in order: rank each tie among all ties by
-        # column, and compact the selected rows to the front.
-        var n_sel = UInt32(0)
-        for base in range(0, top_k, NT):
-            var j = base + tid
+        # Phase B: rank each tie among all ties by column, and select.
+        var ties_before = UInt32(0)
+        var warp_tie = UInt32(0)
+        for i in range(0, NW):
+            ties_before += warp_tot[unsafe_offset=i]
+            if i < w:
+                warp_tie += warp_tot[unsafe_offset=NW + i]
+        var row_sel = local_rows.unsafe_offset(row * W)
+        var sel_cnt = UInt32(0)
+        var tie_run = UInt32(0)
+        comptime for e in range(PER):
+            var j = base + e
             var live = j < top_k
             var key = keys[own_begin + j] if live else UInt16(0)
             var tie = live and key == threshold and key != 0
-            var tie_rank = ties_before + block.prefix_sum[
-                block_size=NT, exclusive=True
-            ](UInt32(Int(tie)))
-            barrier()
-            var local_row = local_rows[row * W + j] if live else Int32(-1)
-            var sel = (
+            var local_row = row_sel[unsafe_offset=j] if live else Int32(-1)
+            var keep = (
                 key != 0
                 and local_row >= 0
-                and (
-                    take_all
-                    or key > threshold
-                    or (tie and tie_rank < ties_needed)
-                )
+                and (take_all or key > threshold or tie)
             )
-            var slot = n_sel + block.prefix_sum[block_size=NT, exclusive=True](
-                UInt32(Int(sel))
-            )
-            barrier()
-            if sel:
-                out_rows[row * W + Int(slot)] = local_row
-                comptime for h in range(1, halves):
-                    out_rows[row * W + h * top_k + Int(slot)] = local_rows[
-                        row * W + h * top_k + j
-                    ]
-            ties_before += block.sum[block_size=NT](UInt32(Int(tie)))
-            barrier()
-            n_sel += block.sum[block_size=NT](UInt32(Int(sel)))
-            barrier()
+            if tie:
+                if ties_needed < ties_total:
+                    var tie_rank = ties_before + warp_tie + lane_tie + tie_run
+                    keep = keep and tie_rank < ties_needed
+                tie_run += 1
+            sel_cnt += UInt32(Int(keep))
+        var incl_sel = warp.prefix_sum(sel_cnt)
+        var lane_sel = incl_sel - sel_cnt
+        if lane_id() == WARP_SIZE - 1:
+            warp_tot[unsafe_offset=2 * NW + w] = incl_sel
+        barrier()
 
+        # Phase C: compact the selected rows to the front, in column order.
+        var n_sel = UInt32(0)
+        var warp_sel = UInt32(0)
+        for i in range(0, NW):
+            var sel_w = warp_tot[unsafe_offset=2 * NW + i]
+            n_sel += sel_w
+            if i < w:
+                warp_sel += sel_w
+        var out_row = out_selection.unsafe_offset(row * PW)
+        var sel_run = UInt32(0)
+        tie_run = UInt32(0)
+        comptime for e in range(PER):
+            var j = base + e
+            var live = j < top_k
+            var key = keys[unsafe_offset=own_begin + j] if live else UInt16(0)
+            var tie = live and key == threshold and key != 0
+            var local_row = row_sel[unsafe_offset=j] if live else Int32(-1)
+            var keep = (
+                key != 0
+                and local_row >= 0
+                and (take_all or key > threshold or tie)
+            )
+            if tie:
+                if ties_needed < ties_total:
+                    var tie_rank = ties_before + warp_tie + lane_tie + tie_run
+                    keep = keep and tie_rank < ties_needed
+                tie_run += 1
+            if keep:
+                var slot = warp_sel + lane_sel + sel_run
+                out_row[unsafe_offset=Int(slot)] = local_row
+                comptime for h in range(1, halves):
+                    out_row[unsafe_offset=h * top_k + Int(slot)] = row_sel[
+                        unsafe_offset=h * top_k + j
+                    ]
+            sel_run += UInt32(Int(keep))
         for i in range(Int(n_sel) + tid, top_k, NT):
             comptime for h in range(halves):
-                out_rows[row * W + h * top_k + i] = -1
+                out_row[unsafe_offset=h * top_k + i] = -1
         if tid == 0:
-            out_lengths[row] = Int32(n_sel)
+            out_row[unsafe_offset=W] = Int32(n_sel)
 
 
 def cp_merge_topk[
     rows_layout: TensorLayout,
     scores_layout: TensorLayout,
     out_layout: TensorLayout,
-    lengths_layout: TensorLayout,
     //,
     dcp: Int,
     top_k: Int,
     halves: Int = 1,
 ](
-    out_rows: MutTileTensor[.int32, out_layout, _],
-    out_lengths: MutTileTensor[.int32, lengths_layout, _],
+    out_selection: MutTileTensor[.int32, out_layout, _],
     local_rows: ImmTileTensor[.int32, rows_layout, _],
     scores: ImmTileTensor[.bfloat16, scores_layout, _],
     cp_rank: ImmPointer[Int32, _],
@@ -305,26 +368,32 @@ def cp_merge_topk[
     of each row. Padding is a `-inf` score, which never selects; a selected
     candidate whose row is `-1` is dropped.
 
+    The result is the packed selection the sparse attention layers consume
+    (`split_selection`): one `[T, halves * top_k + 1]` matrix whose first
+    `halves * top_k` columns hold the kept rows, in column order, then `-1`,
+    and whose last column holds the count. Writing it directly from the
+    kernel avoids the concat (and its copies) of packing the rows and the
+    count separately.
+
     With `halves = 2` each row of `local_rows` is a selection's value rows
     then its scale-pool rows (an NVFP4 cache's indexer output), and each kept
-    selection's scale row moves with its value row: `out_rows`' second half is
-    compacted exactly as its first, and `out_lengths` counts either half.
+    selection's scale row moves with its value row: the selection's second
+    half is compacted exactly as its first, and the count covers either half.
 
     Parameters:
         rows_layout: Layout of `local_rows`.
         scores_layout: Layout of `scores`.
-        out_layout: Layout of `out_rows`.
-        lengths_layout: Layout of `out_lengths`.
+        out_layout: Layout of `out_selection`.
         dcp: Ranks in the group.
         top_k: Selections per token on each rank and in the merged result.
         halves: Rows per selection, 1, or 2 for a value row and its scale
             row `top_k` columns later (defaults to 1).
 
     Args:
-        out_rows: Dense `[T, halves * top_k]` this rank's selected rows, in
-            column order, then `-1`; with `halves = 2` their scale rows
-            follow at column `top_k`, compacted the same way.
-        out_lengths: Dense `[T]` how many of `out_rows`' slots are selected.
+        out_selection: Dense `[T, halves * top_k + 1]` this rank's packed
+            selection: the kept rows, in column order, then `-1`, with
+            `halves = 2` their scale rows following at column `top_k`, and
+            the count in the last column.
         local_rows: Dense `[T, halves * top_k]` this rank's local
             selections, the rows matching
             `scores[:, rank * top_k :][:, :top_k]`, then (with `halves = 2`)
@@ -342,21 +411,20 @@ def cp_merge_topk[
         "the candidates' keys are staged in shared memory, which holds at most"
         " 16384"
     )
-    comptime assert out_rows.flat_rank == 2 and local_rows.flat_rank == 2
-    comptime assert scores.flat_rank == 2 and out_lengths.flat_rank == 1
+    comptime assert out_selection.flat_rank == 2 and local_rows.flat_rank == 2
+    comptime assert scores.flat_rank == 2
     var rows = Int(local_rows.dim[0]())
     if (
         Int(local_rows.dim[1]()) != halves * top_k
-        or Int(out_rows.dim[0]()) != rows
-        or Int(out_rows.dim[1]()) != halves * top_k
+        or Int(out_selection.dim[0]()) != rows
+        or Int(out_selection.dim[1]()) != halves * top_k + 1
         or Int(scores.dim[0]()) != rows
         or Int(scores.dim[1]()) != dcp * top_k
-        or Int(out_lengths.dim[0]()) != rows
     ):
         raise Error(
-            "cp_merge_topk: expected local_rows and out_rows"
-            " [T, halves * top_k],"
-            " scores [T, dcp * top_k] and out_lengths [T]"
+            "cp_merge_topk: expected local_rows [T, halves * top_k],"
+            " scores [T, dcp * top_k] and out_selection"
+            " [T, halves * top_k + 1]"
         )
     if rows == 0:
         return
@@ -365,8 +433,7 @@ def cp_merge_topk[
         local_rows.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
         scores.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
         cp_rank.unsafe_origin_cast[ImmUntrackedOrigin](),
-        out_rows.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
-        out_lengths.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        out_selection.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
         grid_dim=rows,
         block_dim=_MERGE_THREADS,
         attributes=pdl_launch_attributes(PDLLevel.ON),

@@ -286,6 +286,41 @@ def launch_source_major(
     )
 
 
+def launch_wide_source_major(
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    wide: ImmTileTensor[.float32, address_space=.generic, ...],
+    restore: ImmTileTensor[.uint32, address_space=.generic, ...],
+    ctx: DeviceContext,
+) raises:
+    """The source-major kernel on the producer's own row: the merged entry
+    GEMM's float32 latent, no window."""
+    moe_source_scatter_quantize_mx_amd[num_cols=LATENT](
+        ctx, quantized, scales, wide, restore, TOPK
+    )
+
+
+def launch_wide_source_major_window(
+    quantized: MutTileTensor[.float8_e4m3fn, address_space=.generic, ...],
+    scales: MutTileTensor[.float8_e8m0fnu, address_space=.generic, ...],
+    wide: ImmTileTensor[.float32, address_space=.generic, ...],
+    restore: ImmTileTensor[.uint32, address_space=.generic, ...],
+    window: MutTileTensor[.bfloat16, address_space=.generic, ...],
+    ctx: DeviceContext,
+) raises:
+    """The same launch with the token row's trailing window narrowed in-CTA --
+    the `moe_cast_window_bf16` launch folded into the scatter."""
+    moe_source_scatter_quantize_mx_amd[num_cols=LATENT, cast_cols=WINDOW](
+        ctx,
+        quantized,
+        scales,
+        wide,
+        restore,
+        TOPK,
+        window.as_unsafe_any_origin().unsafe_ptr(),
+    )
+
+
 # ===----------------------------------------------------------------------=== #
 # The one-launch sort+gather+quantize, timed through its production launcher.
 # ===----------------------------------------------------------------------=== #
@@ -355,7 +390,7 @@ def launch_sort_fused_window(
         stats,
         topk,
         TOPK,
-        window=window.as_unsafe_any_origin().ptr,
+        window=window.as_unsafe_any_origin().unsafe_ptr(),
     )
 
 
@@ -556,6 +591,50 @@ def check_fused_vs_chain(
                 bitcast[.uint8](alt_s[p, c]),
                 bitcast[.uint8](chain_s[ref_row, c]),
                 "fusion candidate scale row differs from the chain's",
+            )
+
+
+def check_wide_window_bytes(
+    ref_quantized: HostBuffer[.float8_e4m3fn],
+    ref_scales: HostBuffer[.float8_e8m0fnu],
+    ref_window: HostBuffer[.bfloat16],
+    alt_quantized: HostBuffer[.float8_e4m3fn],
+    alt_scales: HostBuffer[.float8_e8m0fnu],
+    alt_window: HostBuffer[.bfloat16],
+    num_rows: Int,
+    num_windows: Int,
+) raises:
+    """Checks the window-folding arm against the unfolded chain's bytes.
+
+    Both arms read the same float32 producer row and the same
+    `moe_create_indices` order, so the payload, the scales and the narrowed
+    window must match byte for byte.
+    """
+    var alt_q = TileTensor(alt_quantized, row_major(num_rows, LATENT))
+    var ref_q = TileTensor(ref_quantized, row_major(num_rows, LATENT))
+    var alt_s = TileTensor(alt_scales, row_major(num_rows, SCALE_COLS))
+    var ref_s = TileTensor(ref_scales, row_major(num_rows, SCALE_COLS))
+    var alt_w = TileTensor(alt_window, row_major(num_windows, WINDOW))
+    var ref_w = TileTensor(ref_window, row_major(num_windows, WINDOW))
+    for p in range(num_rows):
+        for c in range(LATENT):
+            assert_equal(
+                bitcast[.uint8](alt_q[p, c]),
+                bitcast[.uint8](ref_q[p, c]),
+                "window-fold payload row differs from the chain's",
+            )
+        for c in range(SCALE_COLS):
+            assert_equal(
+                bitcast[.uint8](alt_s[p, c]),
+                bitcast[.uint8](ref_s[p, c]),
+                "window-fold scale row differs from the chain's",
+            )
+    for t in range(num_windows):
+        for c in range(WINDOW):
+            assert_equal(
+                bitcast[.uint16](alt_w[t, c]),
+                bitcast[.uint16](ref_w[t, c]),
+                "window-fold window row differs from the chain's",
             )
 
 
@@ -1023,7 +1102,8 @@ def main() raises:
         "kernels",
         (
             "idx,gather,quant,chain,fused,fusedchain,opta,optachain,"
-            "sortfusedchain,wincast,sortwin,ab,abk,srcmajor,srcmajorchain,abc"
+            "sortfusedchain,wincast,sortwin,ab,abk,srcmajor,srcmajorchain,"
+            "widewin,widechain,widewinchain,abc"
         ),
     )
 
@@ -1337,6 +1417,57 @@ def main() raises:
                 "CHECK srcmajor ok (rows=", num_check_rows, " of ", slots, ")"
             )
 
+            # The window-folding arm against the unfolded chain, on the
+            # producer's own float32 row. Both arms read the same restore, so
+            # the payload, the scales and the window must match byte for byte.
+            var wide_ref_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
+                num_check_rows * LATENT
+            )
+            var wide_ref_s_h = ctx.enqueue_create_host_buffer[.float8_e8m0fnu](
+                num_check_rows * SCALE_COLS
+            )
+            var wide_ref_w_h = ctx.enqueue_create_host_buffer[.bfloat16](
+                m_tokens * WINDOW
+            )
+            var wide_alt_q_h = ctx.enqueue_create_host_buffer[.float8_e4m3fn](
+                num_check_rows * LATENT
+            )
+            var wide_alt_s_h = ctx.enqueue_create_host_buffer[.float8_e8m0fnu](
+                num_check_rows * SCALE_COLS
+            )
+            var wide_alt_w_h = ctx.enqueue_create_host_buffer[.bfloat16](
+                m_tokens * WINDOW
+            )
+            # Reads the restore the source-major check left behind:
+            # `moe_create_indices` fills `order`/`restore` through a relaxed
+            # atomic cursor, so a re-run can permute intra-expert positions
+            # out from under the host copies the checks compare against.
+            launch_window_cast(window_tt, wide_tt, ctx)
+            launch_wide_source_major(
+                quantized_tt, scales_tt, wide_tt, restore_tt, ctx
+            )
+            ctx.enqueue_copy(wide_ref_q_h, quantized_d)
+            ctx.enqueue_copy(wide_ref_s_h, scales_d)
+            ctx.enqueue_copy(wide_ref_w_h, window_d)
+            launch_wide_source_major_window(
+                quantized_tt, scales_tt, wide_tt, restore_tt, window_tt, ctx
+            )
+            ctx.enqueue_copy(wide_alt_q_h, quantized_d)
+            ctx.enqueue_copy(wide_alt_s_h, scales_d)
+            ctx.enqueue_copy(wide_alt_w_h, window_d)
+            ctx.synchronize()
+            check_wide_window_bytes(
+                wide_ref_q_h,
+                wide_ref_s_h,
+                wide_ref_w_h,
+                wide_alt_q_h,
+                wide_alt_s_h,
+                wide_alt_w_h,
+                num_check_rows,
+                m_tokens,
+            )
+            print("CHECK widewin ok (rows=", num_check_rows, ")")
+
             if sort_probe_live:
                 # Refresh the fused bytes as the reference (the opta check
                 # reused the buffer), then run the sort-fused kernel.
@@ -1514,6 +1645,29 @@ def main() raises:
             launch_source_major(
                 quantized_tt, scales_tt, latent_tt, restore_tt, ctx
             )
+
+        @inline(.always)
+        def launch_wide_win_fn(ctx: DeviceContext[]) raises {imm}:
+            launch_wide_source_major_window(
+                quantized_tt, scales_tt, wide_tt, restore_tt, window_tt, ctx
+            )
+
+        @inline(.always)
+        def launch_wide_chain_fn(ctx: DeviceContext[]) raises {imm}:
+            launch_window_cast(window_tt, wide_tt, ctx)
+            launch_create_indices(
+                order_tt, start_tt, restore_tt, ids_tt, stats_tt, topk_tt, ctx
+            )
+            launch_wide_source_major(
+                quantized_tt, scales_tt, wide_tt, restore_tt, ctx
+            )
+
+        @inline(.always)
+        def launch_wide_win_chain_fn(ctx: DeviceContext[]) raises {imm}:
+            launch_create_indices(
+                order_tt, start_tt, restore_tt, ids_tt, stats_tt, topk_tt, ctx
+            )
+            launch_wide_win_fn(ctx)
 
         if selected(kernels, "idx"):
             bench_and_probe(
@@ -1838,6 +1992,57 @@ def main() raises:
                 bench,
                 launch_source_major_chain,
                 "srcmajorchain",
+                m_tokens,
+                spread,
+                reps,
+                iters,
+                tail_iters,
+                batch_tail,
+                batch_size,
+                warmup,
+                csv_prefix,
+                ctx,
+            )
+
+        if selected(kernels, "widewin"):
+            bench_and_probe(
+                bench,
+                launch_wide_win_fn,
+                "widewin",
+                m_tokens,
+                spread,
+                reps,
+                iters,
+                tail_iters,
+                batch_tail,
+                batch_size,
+                warmup,
+                csv_prefix,
+                ctx,
+            )
+
+        if selected(kernels, "widechain"):
+            bench_and_probe(
+                bench,
+                launch_wide_chain_fn,
+                "widechain",
+                m_tokens,
+                spread,
+                reps,
+                iters,
+                tail_iters,
+                batch_tail,
+                batch_size,
+                warmup,
+                csv_prefix,
+                ctx,
+            )
+
+        if selected(kernels, "widewinchain"):
+            bench_and_probe(
+                bench,
+                launch_wide_win_chain_fn,
+                "widewinchain",
                 m_tokens,
                 spread,
                 reps,

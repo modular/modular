@@ -3,20 +3,20 @@ title: Mojo compound statements reference
 sidebar_label: Compound statements
 description: >
   Complete reference for Mojo compound statements. Covers if statements,
-  match statements and patterns, if case and while case, loops, error
-  handling with try/except, context managers with with, and compile-time
-  control flow with comptime if/for/match.
+  loops, error handling with try/except, match statements and patterns,
+  if case, while case, and guard case, context managers with with, and
+  compile-time control flow with comptime if/for/match.
 ---
 
-<!-- VERIFIED: ParserStmts.cpp parseIfStmt(), parseWhileStmt(),
+{/* VERIFIED: ParserStmts.cpp parseIfStmt(), parseWhileStmt(),
      parseMatchStmt(), parseForStmt(), parseTryStmt(), parseWithStmt(),
      parseComptimeCompoundStmt(), parseComptimeIf(), parseComptimeFor(),
      parseSuite(); ExprPatterns.h; Signatures.cpp parseCaptureList()
-     Compiler verified: 2026-11-30, repo build at df77139af40 (bazel tests
-       on macOS ARM64; case conditions, match and comptime match
-       exhaustiveness, match evaluation order)
-     Last updated: 2026-11-30 (guards renamed to case conditions, example
-       added) -->
+     Compiler verified: 2026-12-03, repo build at 261a32dfa56 (bazel tests
+       on macOS ARM64) and Mojo 1.3.0.dev2026120317 (unions, guard case,
+       coverage warnings, typed except handlers, mixed error types)
+     Last updated: 2026-12-03 (pattern sections replace the old match
+       material; typed handlers added; coverage scoped to match) */}
 
 A *compound statement* has a header and a body. The header ends
 with `:` and is followed by an indented block with the body.
@@ -37,6 +37,21 @@ if condition:
     do_something()
       do_more()    # Error because statement has excess indentation
 ```
+
+:::note
+
+A compound statement consists of one or more *clauses*. Each clause
+has a header and a *suite*. The suite is the group of statements
+controlled by the clause, also called its body.
+
+All clause headers in a compound statement appear at the same indentation
+level. Each header begins with an identifying keyword (such as `if`,
+`elif`, or `else`) and ends with a colon.
+
+Adapted from the [Python compound statements
+reference](https://docs.python.org/3/reference/compound_stmts.html).
+
+:::
 
 ## If statements
 
@@ -71,181 +86,6 @@ x > 0 and print("positive")  # Error because 'None' isn't truthy
 
 print("positive") if x > 0 else pass
     # Error because 'pass' isn't an expression
-```
-
-## Match statements
-
-A `match` statement compares one value, the *subject*, against a series of
-`case` patterns:
-
-```mojo
-match status_code:
-    case 200:
-        print("ok")
-    case 301 | 302:
-        print("redirect")
-    case code if code >= 500:
-        print("server error", code)
-    case _:
-        print("other")
-```
-
-Mojo evaluates the subject once, then checks the cases from top to bottom and
-runs only the first case that matches. Execution doesn't fall through to the
-next case. If no case matches, no body runs, and execution continues after the
-`match`. The compiler warns about a `match` that can miss. See
-[Exhaustiveness](#exhaustiveness).
-
-Each `case` can be indented under `match` or aligned with it.
-
-### Patterns
-
-<!-- markdownlint-disable MD013 -->
-
-| Pattern          | Example                                 | Matches                                         |
-|------------------|-----------------------------------------|-------------------------------------------------|
-| Literal          | `case 200:`                             | A value equal to the literal                    |
-| Wildcard         | `case _:`                               | Any value, without binding it                   |
-| Name             | `case code:`                            | Any value, bound to `code`                      |
-| Or               | `case 301 \| 302:`                      | A value that matches any alternative            |
-| Value            | `case == threshold:`                    | A value equal to an existing expression         |
-| Tuple            | `case (0, 0):` or `case True, False:`   | Each element against its own pattern            |
-| Struct           | `case Point(x=0, y=0):`                 | Each named field against its own pattern        |
-| Initializer list | `case {x = 0, y = 0}:`                  | Each named subject field against its pattern    |
-| Enum case        | `case .some(reading):` or `case .none:` | One case of an `EnumLike` type, like `Optional` |
-| List             | `case [first, *middle, last]:`          | A collection by length and elements             |
-
-<!-- markdownlint-enable MD013 -->
-
-Patterns nest, so one case can reach several layers into the subject:
-
-```mojo
-match marker:   # Optional[Point]
-    case .some(Point(x=0, y=0)):
-        print("at origin")
-    case .some(Point(x=x, y=y)) if x == y:
-        print("on diagonal")
-    case .none:
-        print("no marker")
-    case _:
-        print("elsewhere")
-```
-
-A list pattern takes at most one `*name`, which captures the elements between
-the leading and trailing patterns. A list with a different length doesn't
-match. The subject must conform to `Sized` and support integer subscripts. A
-`*name` pattern also requires slice subscripts.
-
-A tuple subject doesn't need parentheses. `match x > 0, y > 0:` matches a
-tuple of two `Bool` values.
-
-### Bindings
-
-A bare name in a pattern binds that part of the subject for the case body. It
-always creates a new binding, even if a variable with the same name exists.
-To compare against an existing value, use `==`:
-
-```mojo
-var limit = 100
-match reading:
-    case == limit:
-        print("at limit")    # Compares reading with limit
-    case limit:
-        print(limit)         # Binds a new `limit`; matches any reading
-```
-
-Bound names are immutable. Use `var` for a mutable copy, or `ref` for a
-reference that writes through to the subject:
-
-```mojo
-match marker:   # A mutable Point
-    case Point(x=ref x, y=0):
-        x = 0       # Updates marker.x
-    case Point(x=var x, y=_):
-        x += 1      # Updates the copy only
-```
-
-Use `as` to bind the whole value a pattern matched:
-
-```mojo
-match status_code:
-    case 404 as code:
-        print("not found:", code)
-    case _:
-        pass
-```
-
-### Case conditions
-
-Use an `if` clause after a pattern to further restrict when a case
-matches: `case pattern if condition:`. The clause is evaluated only
-after the pattern matches and can use the names bound by the pattern.
-If the condition is false, matching continues with the next case.
-
-```mojo
-match maybe_reading:
-    case .some(reading) if reading > 0:
-        print("positive reading:", reading)
-    case .some(reading) if reading < 0:
-        print("negative reading:", reading)
-    case .some(reading) if reading == 0:
-        print("zero reading")
-    case _:
-        print("no reading")
-```
-
-### Exhaustiveness
-
-The compiler issues a warning, not an error, when a `match` might not cover
-every value of its subject:
-
-- For a subject with a fixed set of values, such as `Bool`, `Optional`, or
-  another `EnumLike` type, the warning names the missing case.
-- For an open-ended subject, such as `Int` or `String`, the compiler can't
-  list every value, so a `match` without a `case _` catch-all produces the
-  warning, even when its cases use case conditions.
-
-Use `case _: pass` when unmatched values should do nothing. A build that treats
-warnings as errors, such as one with `-Werror`, fails on a `match` that isn't
-exhaustive.
-
-The compiler also warns about unreachable cases, such as a repeated literal or
-a case that follows one that matches everything.
-
-## Conditional patterns
-
-`if case` and `while case` test a single pattern without a full `match`
-statement. Both use the patterns that `match` supports.
-
-### if case
-
-`if case pattern = value:` runs its body when the value matches the pattern.
-The value is evaluated once. Names the pattern binds are available only in
-that body:
-
-```mojo
-if case .some(reading) = primary:
-    print("primary:", reading)
-elif case .some(reading) = backup:
-    print("backup:", reading)
-else:
-    print("no reading")
-```
-
-If the pattern doesn't match, execution continues with the next `elif` or
-`else`.
-
-### while case
-
-`while case pattern = value:` evaluates the value before each iteration and
-runs the body while it matches the pattern. When the pattern fails, the loop
-exits normally, so an `else` clause runs:
-
-```mojo
-while case .some(job) = queue.next_job():
-    process(job)
-else:
-    print("queue drained")
 ```
 
 ## While loops
@@ -284,9 +124,10 @@ for i in range(10):   # [0, 10)
     print(i)
 ```
 
-To support iteration, a sequence must implement `__iter__()` and
-`__next__()`. A `for` loop desugars to a `while` loop that uses these
-methods.
+To support iteration, a type implements `__iter__()`, which returns an
+iterator. The iterator implements `__next__()`, which returns each item and
+raises `StopIteration` to end the loop. A `for` loop desugars to a `while`
+loop that calls these methods.
 
 Destructuring works directly in the loop target. This lets you unpack tuple
 elements as you iterate. In this example, each item in `pairs` is unpacked
@@ -318,7 +159,7 @@ for ref item in list:
 print(list) # changed to ["ax", "bx", "cx", "dx"]
 ```
 
-## Loops and else clauses
+### Loops and else clauses
 
 An optional `else` clause runs when the loop exits normally.
 It does not run if the loop exits with `break`:
@@ -334,6 +175,42 @@ else:
 ```
 
 Both `for` and `while` loops support `else`.
+
+## Guard statement
+
+A `guard` statement checks a condition and must exit the current scope if the
+condition is false. It is commonly used to handle early returns and
+maintain cleaner control flow.
+
+```mojo
+from std.random import seed, random_si64
+
+def roll() -> Optional[Int64]:
+    # toss a coin
+    guard random_si64(0, 1) else:
+        return None # fail the toss, return early
+
+    # roll the D6 die
+    return random_si64(1, 6)
+
+def main():
+    seed(); var score: Int64 = 0; var rolls = 8 # turns
+
+    for idx in range(rolls):
+        guard case .some(value) = roll() else:
+            # Failed coin toss
+            continue
+        score += value  # value remains bound
+        print(t"Turn {idx + 1}: rolled {value} (total: {score})")
+```
+
+The body of a guard statement comes after `else:` and must leave scope,
+typically with `return`, `break`, `continue`, or `raise`. If all statements
+made in the guard declaration are true, the else clause does not run and
+execution continues normally.
+
+Any name bound in a guard statement remains bound in the enclosing scope, unlike
+names bound in a loop or a `match` statement.
 
 ## Error handling
 
@@ -414,14 +291,291 @@ except e:              # e is inferred as `NetworkError`
                         # is a known to be `NetworkError`
 ```
 
-A `try` block handles one error type. The compiler raises an
-error if code in the `try` block can raise more than one
-error type.
+A `try` block can call functions that raise different error types. An
+untyped handler such as `except e:` receives their common type when one
+exists. Otherwise, it receives `Error` only if every raised type can
+implicitly convert to `Error`; if not, the compiler reports an error.
+
+The `Error` type supports implicit conversion from any type that conforms
+to `Writable`.
 
 :::note
 [RFC 2324](https://datatracker.ietf.org/doc/html/rfc2324) defines the
 Hyper Text Coffee Pot Control Protocol (HTCPCP) as an April Fools' joke.
 :::
+
+### Typed handlers
+
+Name a type after `except` to handle that error type in its own clause.
+Use `as` to bind the error:
+
+```mojo
+try:
+    var page = fetch()   # Raises NetworkError
+    save(page)           # Raises Error
+except NetworkError as error:
+    print(t"network error {error.code}")
+except as error:
+    print(t"other error: {error}")
+```
+
+Mojo runs the first handler whose type accepts the raised error. A final
+untyped handler, `except as name:` or `except:`, catches the remaining
+errors. The compiler reports an error when no handler accepts an error
+type the `try` block can raise, and warns about a handler that can't be
+reached.
+
+## Cases and pattern tests
+
+A *case* is one of the named options a type can hold. A *pattern* describes
+a case, or any other shape of value, and names its data. A *pattern test*
+checks a value against a pattern and, when it matches, binds those names.
+Types declare cases. Statements run pattern tests to find out which case a
+value holds.
+
+Pattern tests take several forms: `if case`, `guard case`, `while case`,
+and `match case`. The test acts like a condition: when the value matches
+the pattern, the statement takes its true branch, and any names the pattern
+binds hold the matched data:
+
+```mojo
+__union SampleUnion:
+    case first()             # No data
+    case second(String)      # One value
+    case third(Int, String)  # Two values
+
+def main():
+    var third = SampleUnion.third(42, "world")
+
+    if case .third(i, s) = third:
+        print(t"third case with {i} {s}")
+```
+
+A pattern test isn't a `Bool` expression, so you can't combine it with
+`and` or `or`.
+
+One case can show up three ways:
+
+{/* markdownlint-disable MD013 */}
+
+| Where        | Code                             | Holds                       |
+|--------------|----------------------------------|-----------------------------|
+| Declaration  | `case third(Int, String)`        | The **types** of the data   |
+| Construction | `SampleUnion.third(42, "world")` | The **values**              |
+| Pattern      | `.third(i, s) = some_third`      | **Names** bound to the data |
+
+{/* markdownlint-enable MD013 */}
+
+`i` and `s` are new variables that bind to a payload of matching cases.
+
+Patterns aren't limited to unions. They also match literals, tuples, structs,
+and lists.
+
+### Pattern types {#patterns}
+
+{/* markdownlint-disable MD013 */}
+
+| Pattern          | Example                                 | Matches                                         |
+|------------------|-----------------------------------------|-------------------------------------------------|
+| Literal          | `case 200:`                             | A value equal to the literal                    |
+| Wildcard         | `case _:`                               | Any value, without binding it                   |
+| Name             | `case code:`                            | Any value, bound to `code`                      |
+| Or               | `case 301 \| 302:`                      | A value that matches any alternative            |
+| Value            | `case == threshold:`                    | A value equal to an existing expression         |
+| Tuple            | `case (0, 0):` or `case True, False:`   | Each element against its own pattern            |
+| Struct           | `case Point(x=0, y=0):`                 | Each named field against its own pattern        |
+| Initializer list | `case {x = 0, y = 0}:`                  | Each named subject field against its pattern    |
+| Enum case        | `case .some(reading):` or `case .none:` | One case of an enum, a union or `Optional`      |
+| List             | `case [first, *middle, last]:`          | A collection by length and elements             |
+
+{/* markdownlint-enable MD013 */}
+
+Patterns nest, so one pattern can reach several layers into a value:
+
+```mojo
+match marker:   # Optional[Point]
+    case .some(Point(x=0, y=0)):
+        print("at origin")
+    case .some(Point(x=x, y=y)) if x == y:
+        print("on diagonal")
+    case .none:
+        print("no marker")
+    case _:
+        print("elsewhere")
+```
+
+A list pattern takes at most one `*name`, which captures the elements
+between the leading and trailing patterns. A list with a different length
+doesn't match. The subject must conform to `Sized` and support integer
+subscripts. A `*name` pattern also requires slice subscripts.
+
+A tuple subject doesn't need parentheses. `match x > 0, y > 0:` matches a
+tuple of two `Bool` values, such as `(True, False)`.
+
+### Bindings
+
+A bare name in a pattern binds that part of the subject for the case body.
+It always creates a new binding, even if a variable with the same name
+exists. To compare against an existing value, use `==`:
+
+```mojo
+var limit = 100
+match reading:
+    case == limit:
+        print("at limit")    # Compares reading with limit
+    case limit:
+        print(limit)         # Binds a new `limit`; matches any reading
+```
+
+Bound names are immutable. Use `var` for a mutable copy, or `ref` for a
+reference that writes through to the subject:
+
+```mojo
+match marker:   # A mutable Point
+    case Point(x=ref x, y=0):
+        x = 0       # Updates marker.x
+    case Point(x=var x, y=_):
+        x += 1      # Updates the copy only
+```
+
+Use `as` to bind the whole value a pattern matched:
+
+```mojo
+match status_code:
+    case 404 as code:
+        print("not found:", code)
+    case _:
+        pass
+```
+
+## Pattern matching
+
+Four statements run pattern tests: `match` tries many patterns against one
+value, `if case` and `while case` test a single pattern, and `guard case`
+exits early when a pattern doesn't match.
+
+### match {#match-statements}
+
+A `match` statement compares one value, the *subject*, against a series of
+`case` patterns:
+
+```mojo
+match status_code:
+    case 200:
+        print("ok")
+    case 301 | 302:
+        print("redirect")
+    case code if code >= 500:
+        print("server error", code)
+    case _:
+        print("other")
+```
+
+Mojo evaluates the subject once, then checks the cases from top to bottom
+and runs only the first case that matches. Execution doesn't fall through
+to the next case. If no case matches, no body runs, and execution continues
+after the `match`. The compiler warns about a `match` that can miss. See
+[Coverage](#coverage).
+
+Each `case` can be indented under `match` or aligned with it.
+
+### Case conditions
+
+Use an `if` clause after a pattern to further restrict when a case
+matches: `case pattern if condition:`. The clause is evaluated only
+after the pattern matches and can use the names bound by the pattern.
+If the condition is false, matching continues with the next case.
+
+```mojo
+match maybe_reading:
+    case .some(reading) if reading > 0:
+        print("positive reading:", reading)
+    case .some(reading) if reading < 0:
+        print("negative reading:", reading)
+    case .some(reading) if reading == 0:
+        print("zero reading")
+    case _:
+        print("no reading")
+```
+
+### if case
+
+Use `if case = pattern` to test whether a value matches a pattern. If the
+pattern matches, the body runs. Any names the pattern binds are available
+only within that body.
+
+Pattern matching can feel "backwards", as in the following sample. The
+pattern comes first, then the value it's matched against:
+
+```mojo
+if case .some(reading) = primary:
+    print("primary:", reading)
+elif case .some(reading) = backup:
+    print("backup:", reading)
+else:
+    print("no reading")
+```
+
+Each value is evaluated once, as its case is tested. If the pattern
+doesn't match, execution continues with the next `elif` or `else`.
+
+### while case
+
+`while case pattern = value:` evaluates the value before each iteration and
+runs the body while it matches the pattern. When the pattern fails, the
+loop exits normally, so an `else` clause runs:
+
+```mojo
+while case .some(job) = queue.next_job():
+    process(job)
+else:
+    print("queue drained")
+```
+
+### guard case
+
+`guard case pattern = value else:` tests a pattern and exits early when it
+doesn't match. When it does match, the names that the pattern binds are
+available for the rest of the enclosing block, not just inside one body.
+This is unlike `if`, `while`, and `match` statements. It prevents excessive
+code nesting (the "Pyramid of Doom") and sets conditions for the main
+path early in the execution:
+
+```mojo
+def show(maybe_reading: Optional[Int]):
+    guard case .some(reading) = maybe_reading else:
+        print("no reading")
+        return
+    print(t"reading: {reading}")  # `reading` is in scope here
+```
+
+The `else` block must leave the enclosing scope, for example with `return`,
+`raise`, `break`, or `continue`. Use `guard case` to handle the unwanted
+value first and keep the main path unindented.
+
+## Coverage
+
+The compiler issues a warning, not an error, when a `match` might not
+cover every value of its subject. `if case`, `while case`, and
+`guard case` don't warn, because a value that doesn't match is part of how
+they work.
+
+For a `match`:
+
+- For a subject with a fixed set of values, such as `Bool`, `Optional`, or
+  an enum or a union, the warning names the missing case.
+- For an open-ended subject, such as `Int` or `String`, the compiler can't
+  list every value, so a `match` without a `case _` catch-all produces the
+  warning, even when its cases use case conditions.
+
+Use `case _: pass` when unmatched values should do nothing. A build that
+treats warnings as errors, such as one with `-Werror`, fails on a `match`
+that isn't exhaustive.
+
+### Unreachable cases
+
+The compiler also warns about unreachable cases, such as a repeated literal
+or a case that follows one that matches everything.
 
 ## Context managers
 
@@ -452,6 +606,10 @@ context manager that defines only `__enter__()` is valid; `__exit__()` is
 optional. When the block exits, `__exit__()` is called if it exists, even
 if an error occurs.
 
+The `as` clause is optional. Use it to bind the value returned by
+`__enter__()` when the block needs that value. Omit it when the block only
+needs enter and exit behavior, such as to scope a timer or tracing operation.
+
 A minimal custom context manager:
 
 ```mojo
@@ -463,16 +621,16 @@ struct Scope(ImplicitlyCopyable):
 
     def __enter__(self) -> Self:
         # perform setup tasks
-        print("entering", self.label)
+        print(t"entering {self.label}")
         return self
 
     def __exit__(self):
         # perform cleanup tasks
-        print("exiting", self.label)
+        print(t"exiting {self.label}")
 
 def main():
     with Scope("setup") as s:
-        print("inside", s.label)
+        print(t"inside {s.label}")
     # entering setup
     # inside setup
     # exiting setup
@@ -534,7 +692,7 @@ compile-time sequences.
 `comptime match` selects a case at compile time. The subject must be a
 compile-time value, and only the selected case is compiled. Names a pattern
 binds are compile-time parameters, so `var` and `ref` bindings aren't allowed.
-The [exhaustiveness](#exhaustiveness) warning applies too, so end a
+The [coverage](#coverage) warning applies too, so end a
 `comptime match` with `case _` unless its cases cover every value.
 
 Comparing with `==` lets `comptime match` act as a type switch:

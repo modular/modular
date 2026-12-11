@@ -247,9 +247,9 @@ def test_load_and_mma_and_multiply_operands[
     _arange(a_host)
     _arange(b_host)
     _arange(c_host)
-    ctx.enqueue_copy(a_device, a_host.ptr)
-    ctx.enqueue_copy(b_device, b_host.ptr)
-    ctx.enqueue_copy(c_device, c_host.ptr)
+    ctx.enqueue_copy(a_device, a_host.unsafe_ptr())
+    ctx.enqueue_copy(b_device, b_host.unsafe_ptr())
+    ctx.enqueue_copy(c_device, c_host.unsafe_ptr())
 
     comptime kernel_load_a = test_load_a[
         dst_dtype,
@@ -333,10 +333,10 @@ def test_load_and_mma_and_multiply_operands[
         block_dim=(warp_size),
     )
 
-    ctx.enqueue_copy(a_lane_host.ptr, a_lane_device)
-    ctx.enqueue_copy(b_lane_host.ptr, b_lane_device)
-    ctx.enqueue_copy(c_lane_host.ptr, c_lane_device)
-    ctx.enqueue_copy(d_host.ptr, d_device)
+    ctx.enqueue_copy(a_lane_host.unsafe_ptr(), a_lane_device)
+    ctx.enqueue_copy(b_lane_host.unsafe_ptr(), b_lane_device)
+    ctx.enqueue_copy(c_lane_host.unsafe_ptr(), c_lane_device)
+    ctx.enqueue_copy(d_host.unsafe_ptr(), d_device)
     ctx.synchronize()
 
     print("== test_load_a")
@@ -351,7 +351,7 @@ def test_load_and_mma_and_multiply_operands[
     print("== test_load_d")
     _print_rows(d_host.as_imm())
 
-    ctx.enqueue_copy(d_host.ptr, d_device_mma)
+    ctx.enqueue_copy(d_host.unsafe_ptr(), d_device_mma)
     ctx.synchronize()
 
     print("== test_mma")

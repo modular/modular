@@ -45,14 +45,12 @@ from max.engine import InferenceSession
 from max.graph import DeviceRef
 from max.nn.common_layers.rotary_embedding import RotaryEmbedding
 from max.nn.kv_cache import KVCacheParams, MHAKVCacheParams
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
 from max.pipelines.architectures.gemma4_modulev3.layers.attention import (
     Gemma4Attention,
 )
 from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
     ProportionalRotaryEmbedding,
+    ProportionalScalingParams,
 )
 from max.pipelines.kv_cache import PagedKVCacheManager
 from max.tensor import default_dtype

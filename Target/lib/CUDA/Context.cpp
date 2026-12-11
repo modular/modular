@@ -93,6 +93,8 @@ M_driver_context::wrapSync(uint64_t address, uint64_t size, bool owning) {
 M_driver_status_t M_driver_context::freePinned(M_driver_memory_t memory) {
   if (memory == nullptr)
     return M_DRIVER_STATUS_SUCCESS;
+  if (memory->registeredHost != nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
   ScopedContext scope(primaryCtx, device.driver.rawCuda);
   QUICK_RETURN_IF_ERROR(scope.status);
   auto &driver = device.driver.rawCuda;
@@ -109,6 +111,8 @@ M_driver_status_t M_driver_context::freePinned(M_driver_memory_t memory) {
 M_driver_status_t M_driver_context::freeSync(M_driver_memory_t memory) {
   if (memory == nullptr)
     return M_DRIVER_STATUS_SUCCESS;
+  if (memory->registeredHost != nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
   ScopedContext scope(primaryCtx, device.driver.rawCuda);
   QUICK_RETURN_IF_ERROR(scope.status);
   auto &driver = device.driver.rawCuda;
@@ -119,6 +123,44 @@ M_driver_status_t M_driver_context::freeSync(M_driver_memory_t memory) {
     return M_DRIVER_STATUS_SUCCESS;
   if (CUresult r = driver.cuMemFree(devicePtr); r != CUDA_SUCCESS)
     return cudaErrorStatus(&device.driver, r, "cuMemFree");
+  return M_DRIVER_STATUS_SUCCESS;
+}
+
+DriverResult<M_driver_memory_t> M_driver_context::hostRegister(void *hostPtr,
+                                                               uint64_t size) {
+  if (hostPtr == nullptr || size == 0)
+    return tl::unexpected(M_DRIVER_STATUS_INVALID_ARG);
+  ScopedContext scope(primaryCtx, device.driver.rawCuda);
+  RETURN_IF_ERROR(scope.status, tl::unexpected(status));
+  auto &cuda = device.driver.rawCuda;
+  // PORTABLE lets every context in the process copy the range.
+  if (CUresult r =
+          cuda.cuMemHostRegister(hostPtr, size, CU_MEMHOSTREGISTER_PORTABLE);
+      r != CUDA_SUCCESS)
+    return tl::unexpected(
+        cudaErrorStatus(&device.driver, r, "cuMemHostRegister"));
+  // Unified addressing: the device uses the host address.
+  M_driver_memory_t memory =
+      new (std::nothrow) M_driver_memory{hostPtr, /*owning=*/false};
+  if (!memory) {
+    (void)cuda.cuMemHostUnregister(hostPtr);
+    return tl::unexpected(M_DRIVER_STATUS_OUT_OF_MEMORY);
+  }
+  memory->hostAccessible = true;
+  memory->registeredHost = hostPtr;
+  return memory;
+}
+
+M_driver_status_t M_driver_context::hostUnregister(M_driver_memory_t memory) {
+  if (memory == nullptr || memory->registeredHost == nullptr)
+    return M_DRIVER_STATUS_BAD_MEMORY;
+  ScopedContext scope(primaryCtx, device.driver.rawCuda);
+  QUICK_RETURN_IF_ERROR(scope.status);
+  if (CUresult r =
+          device.driver.rawCuda.cuMemHostUnregister(memory->registeredHost);
+      r != CUDA_SUCCESS)
+    return cudaErrorStatus(&device.driver, r, "cuMemHostUnregister");
+  delete memory;
   return M_DRIVER_STATUS_SUCCESS;
 }
 

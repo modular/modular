@@ -9,39 +9,66 @@ import RestApiHashRedirect from '@site/src/components/RestApiHashRedirect';
 
 <RestApiHashRedirect />
 
-The MAX REST API provides an OpenAI-compatible REST endpoint for deploying
-LLMs and other GenAI models locally or in the cloud.
+The MAX REST API is the HTTP interface for models that you serve with MAX.
+You can run the server on your own machine or in the cloud. To start a
+server and send your first request, see the [quickstart](/get-started).
 
-To create your first endpoint and start sending inference requests, see the
-[quickstart guide](/get-started).
+## OpenAI-compatible endpoints
 
-## Supported endpoints
+These endpoints follow the OpenAI API, so you can call them with any OpenAI
+client.
 
-The MAX API is compatible with a subset of the OpenAI API, so you can use any
-existing OpenAI client to send inference requests to your MAX endpoint.
-
-- [Create response](/rest-api/create-response) (`POST /v1/responses`)
 - [Create chat completion](/rest-api/create-chat-completion)
   (`POST /v1/chat/completions`)
 - [Create completion](/rest-api/create-completion) (`POST /v1/completions`)
 - [Create embeddings](/rest-api/create-embedding) (`POST /v1/embeddings`)
+- [Create speech](/rest-api/create-speech) (`POST /v1/audio/speech`)
+- [List models](/rest-api/list-models) (`GET /v1/models`)
+- [Retrieve a model](/rest-api/retrieve-model) (`GET /v1/models/{model_id}`)
+
+Although MAX aims for high compatibility, it doesn't implement every OpenAI
+body parameter. If a request includes a field that the server doesn't
+recognize, the server rejects it with a `400` error. To drop unknown top-level
+fields instead, start the server with `--allow-extra-request-fields`.
+
+The server accepts some fields only so that existing clients keep working,
+and it ignores their values. Each endpoint page labels these fields.
+
+## Open Responses endpoints
+
+This endpoint follows the
+[Open Responses](https://huggingface.co/blog/open-responses) specification and
+generates images, video, and audio.
+
+- [Create response](/rest-api/create-response) (`POST /v1/responses`)
+
+These endpoints download the generated files:
+
+- [Download a generated image](/rest-api/get-image-content)
+  (`GET /v1/images/{image_id}/content`)
+- [Download a generated video](/rest-api/get-video-content)
+  (`GET /v1/videos/{video_id}/content`)
+- [Download generated audio](/rest-api/get-audio-content)
+  (`GET /v1/audio/{audio_id}/content`)
+
+## Decision scoring endpoints
+
+These endpoints return a probability for each option that you specify.
+
 - [Create decisions](/rest-api/create-decisions) (`POST /v1/decisions`)
 - [Create System One answers](/rest-api/create-system-one)
   (`POST /v1/systemone`)
-- [Create speech](/rest-api/create-speech) (`POST /v1/audio/speech`)
-- [List models](/rest-api/list-models) (`GET /v1/models`)
+
+## Server management endpoints
+
+These endpoints manage and monitor a running server.
+
 - [Load a LoRA adapter](/rest-api/load-lora-adapter)
   (`POST /v1/load_lora_adapter`)
 - [Unload a LoRA adapter](/rest-api/unload-lora-adapter)
   (`POST /v1/unload_lora_adapter`)
+- [Reset prefix cache](/rest-api/reset-prefix-cache)
+  (`POST /reset_prefix_cache`)
 - [Health check](/rest-api/health) (`GET /health`)
-
-### Parameter handling
-
-Although MAX aims for high compatibility, not all OpenAI body parameters are
-implemented. Some may be accepted as no-ops (ignored without causing errors) to
-maintain client compatibility. Each endpoint page documents only the parameters
-that actively affect behavior in MAX.
-
-In addition to the OpenAI APIs, MAX provides a Prometheus-formatted [metrics
-endpoint](/serve/metrics) to help track your model's performance.
+- [Get version](/rest-api/get-version) (`GET /version`)
+- [Metrics](/serve/metrics) (`GET /metrics`)

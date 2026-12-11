@@ -336,7 +336,9 @@ struct _IndexedSubTileLayout[
         """
         comptime assert type_of(dst).static_stride[1] == 1
         comptime assert type_of(dst).static_stride[0] == Self.cols
-        var dst_ptr = dst.ptr.unsafe_offset(strip * Self.sub_rows * Self.cols)
+        var dst_ptr = dst.unsafe_ptr().unsafe_offset(
+            strip * Self.sub_rows * Self.cols
+        )
         _global_load_to_lds[width=Self.chunk_width](
             src.unsafe_address_space_cast[.global](),
             dst_ptr,
@@ -359,7 +361,7 @@ struct _IndexedSubTileLayout[
         """
         comptime assert type_of(dst).static_stride[1] == 1
         comptime assert type_of(dst).static_stride[0] == Self.cols
-        var dst_ptr = dst.ptr.unsafe_offset(
+        var dst_ptr = dst.unsafe_ptr().unsafe_offset(
             strip * Self.sub_rows * Self.cols
             + Int(lane_id()) * Self.chunk_width
         )
@@ -398,7 +400,7 @@ def ds_read_tr16_b64_row(
         thread_layout
     ](lane_in_row)
     var offset = dist_result[2]
-    var ptr = tile.ptr.unsafe_offset(offset)
+    var ptr = tile.unsafe_ptr().unsafe_offset(offset)
 
     var shared_ptr3 = __mlir_op.`builtin.unrealized_conversion_cast`[
         _type=__mlir_type.`!llvm.ptr<3>`
@@ -878,7 +880,7 @@ struct TiledMmaLoader[
 
         return _load_from_lds[
             width=simd_width, imm_offset_bytes=imm_offset_bytes
-        ](src.ptr.unsafe_offset(offset))
+        ](src.unsafe_ptr().unsafe_offset(offset))
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1216,8 +1218,8 @@ def load_lds_fragment[
         reg_stride if reg_stride > reg_cols else lds_frag_width
     )
 
-    var smem_ptr = smem_tile.ptr
-    var reg_ptr = reg_tile.ptr
+    var smem_ptr = smem_tile.unsafe_ptr()
+    var reg_ptr = reg_tile.unsafe_ptr()
     comptime FragElement = SIMD[dtype, lds_frag_width]
 
     comptime col_groups = WARP_SIZE // MMA_M
@@ -1299,7 +1301,7 @@ def smem_subtile[
     dtype,
     type_of(row_major[tile_rows, tile_cols]()),
     MutAnyOrigin,
-    Engine=Engine.OffsetResultType[TypeList.of[Int]()],
+    Engine=Engine.OffsetResultType[TypeList.Of[Int]()],
     address_space=.shared,
 ]:
     """Creates a flat TileTensor sub-view of a blocked SMEM layout.
@@ -1381,7 +1383,7 @@ def smem_mma_subtile[
     dtype,
     type_of(row_major[mma_rows, mma_cols]()),
     MutAnyOrigin,
-    Engine=Engine.OffsetResultType[TypeList.of[Int]()],
+    Engine=Engine.OffsetResultType[TypeList.Of[Int]()],
     address_space=.shared,
 ]:
     """Creates a flat TileTensor for an MMA-sized sub-tile in blocked SMEM.
@@ -1753,7 +1755,9 @@ struct TileLoaderLDS[
                 var warp_tile = dst.tile[Self.rows_per_warp, Self.tile_cols](
                     tile_idx, 0
                 )
-                var smem_ptr = readfirstlane(rebind[SmemPtr](warp_tile.ptr))
+                var smem_ptr = readfirstlane(
+                    rebind[SmemPtr](warp_tile.unsafe_ptr())
+                )
 
                 var full_byte = tile_idx * Self.warp_subtile_bytes + lane_byte
                 var swizzled_byte = Self.swizzle.value()(full_byte)
@@ -1794,7 +1798,9 @@ struct TileLoaderLDS[
                 var warp_tile = dst.tile[Self.rows_per_warp, Self.tile_cols](
                     tile_idx, 0
                 )
-                var smem_ptr = readfirstlane(rebind[SmemPtr](warp_tile.ptr))
+                var smem_ptr = readfirstlane(
+                    rebind[SmemPtr](warp_tile.unsafe_ptr())
+                )
 
                 var tile_row = m_eff + i * Self.rows_per_iteration
                 var uniform_offset = k_eff + tile_row * Self.stride
@@ -2052,7 +2058,7 @@ struct SubTileLoaderLDS[
             var src_dist = src_partitions.vectorize[1, load_width]().distribute[
                 thread_layout
             ](umod(swizzled_worker_idx, WARP_SIZE))
-            var dst_ptr = dst_partitions.ptr
+            var dst_ptr = dst_partitions.unsafe_ptr()
 
             var desc_ptr_llvm = _buffer_resource_ptr[desc_in_registers](self.bc)
             var shared_ptr3 = __mlir_op.`builtin.unrealized_conversion_cast`[
@@ -2069,8 +2075,8 @@ struct SubTileLoaderLDS[
                 (m_tile * BM + m_sub_tile * BM_SUB) * src_stride0_bytes
                 + n_tile * row_bytes
             )
-            var vector_offset_bytes = Int(src_dist.ptr) - Int(
-                src_partitions.ptr
+            var vector_offset_bytes = Int(src_dist.unsafe_ptr()) - Int(
+                src_partitions.unsafe_ptr()
             )
             # Branch by comptime `hoist_scalar_offset`. Both paths
             # produce the SAME numeric scalar_offset_bytes; they differ
@@ -2084,7 +2090,9 @@ struct SubTileLoaderLDS[
             comptime if hoist_scalar_offset:
                 scalar_offset_bytes = scalar_offset + partition_offset_bytes
             else:
-                scalar_offset_bytes = Int(src_partitions.ptr) - dram_base
+                scalar_offset_bytes = (
+                    Int(src_partitions.unsafe_ptr()) - dram_base
+                )
 
             __mlir_op.`rocdl.raw.ptr.buffer.load.lds`[
                 alias_scopes=_alias_scope_attr,
@@ -2257,7 +2265,7 @@ struct SubTileLoaderLDS_st_8x32[
             scalar_offset: Wave-uniform byte offset of `v_gmem_tile`
                 relative to the buffer-resource base.
         """
-        var v_smem_base = v_smem_slot.ptr
+        var v_smem_base = v_smem_slot.unsafe_ptr()
         comptime _bytes_per_thread = 16
         comptime _bytes_per_warp_iter = _bytes_per_thread * WARP_SIZE
         comptime _bytes_per_iter = _bytes_per_thread * Self.num_threads
@@ -2543,7 +2551,7 @@ struct RegTileLoader[
             gmem_tile: The DRAM tile as TileTensor.
         """
         self.bc = make_amd_buffer_resource(gmem_tile)
-        self.base_ptr_as_int = Int(gmem_tile.ptr)
+        self.base_ptr_as_int = Int(gmem_tile.unsafe_ptr())
 
     @inline(.always)
     def __init__(
@@ -2565,17 +2573,17 @@ struct RegTileLoader[
         """
         from layout._utils import _get_bounds
 
-        var off = (Int(gmem_tile.ptr) - Int(bounds_from.ptr)) // size_of[
-            Self.dtype
-        ]()
+        var off = (
+            Int(gmem_tile.unsafe_ptr()) - Int(bounds_from.unsafe_ptr())
+        ) // size_of[Self.dtype]()
         # A tile based entirely past `bounds_from` makes the remaining extent
         # negative, which `AMDBufferResource` narrows to a UInt32 byte count —
         # wrapping to ~4 GiB and clamping nothing. Saturate so it reads as zero.
         self.bc = AMDBufferResource(
-            readfirstlane(gmem_tile.ptr),
+            readfirstlane(gmem_tile.unsafe_ptr()),
             readfirstlane(max(0, _get_bounds(bounds_from) - off)),
         )
-        self.base_ptr_as_int = Int(gmem_tile.ptr)
+        self.base_ptr_as_int = Int(gmem_tile.unsafe_ptr())
 
     @inline(.always)
     def load(
@@ -2673,7 +2681,7 @@ struct RegTileWriter[
             dst_base: The full DRAM output tile as TileTensor.
         """
         self.bc = make_amd_buffer_resource(dst_base)
-        self.base_ptr_as_int = Int(dst_base.ptr)
+        self.base_ptr_as_int = Int(dst_base.unsafe_ptr())
 
     @inline(.always)
     def store[
@@ -2712,9 +2720,9 @@ struct RegTileWriter[
             Self.thread_layout
         ](lane_id())
         var dst_dist = dist_result[0]
-        var lane_offset = (Int(dst_dist.ptr) - self.base_ptr_as_int) // size_of[
-            Self.dtype
-        ]()
+        var lane_offset = (
+            Int(dst_dist.unsafe_ptr()) - self.base_ptr_as_int
+        ) // size_of[Self.dtype]()
         var base_offset = Int32(lane_offset)
 
         comptime dst_shape1 = type_of(dst_dist).static_shape[1]
@@ -2845,7 +2853,7 @@ struct RegTileEpilogue[
         Args:
             dst: Destination DRAM tile (must be mutable).
         """
-        self.c_ptr_as_int = Int(dst.ptr)
+        self.c_ptr_as_int = Int(dst.unsafe_ptr())
         self.row_stride = Int(dst.dynamic_stride(0))
         self.n_total = Int(dst.dim[1]())
 
@@ -3028,7 +3036,7 @@ def _buffer_load_impl[
 
     var dist = src.distribute_with_offset[thread_layout](worker_idx)[0]
     var base_offset = Int32(
-        (Int(dist.ptr) - base_ptr_as_int) // size_of[dst.dtype]()
+        (Int(dist.unsafe_ptr()) - base_ptr_as_int) // size_of[dst.dtype]()
     )
 
     comptime elem_size = type_of(src).element_size
@@ -3266,17 +3274,6 @@ struct RegTileWriterLDS[
 # ===----------------------------------------------------------------------=== #
 # Tile type aliases
 # ===----------------------------------------------------------------------=== #
-
-
-comptime GMemTile[
-    mut: Bool,
-    //,
-    dtype: DType,
-    LayoutType: TensorLayout,
-    origin: Origin[mut=mut],
-    Engine: TensorEngine,
-] = TileTensor[dtype, LayoutType, origin, Engine=Engine]
-"""Global memory tile. Alias for TileTensor in default (GENERIC) address space."""
 
 
 comptime SMemTile[

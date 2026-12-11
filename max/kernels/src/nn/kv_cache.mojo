@@ -14,7 +14,7 @@
 from std.builtin.device_passable import DevicePassable
 from std.math import ceildiv, max, min
 from std.math.uutils import udivmod
-from std.memory import bitcast, dealloc
+from std.memory import alloc, bitcast, dealloc
 from std.memory.alloc import Layout as AllocLayout
 from std.sys.info import align_of, simd_width_of
 from max.gpu import (
@@ -1066,8 +1066,8 @@ def _fused_qk_rms_norm_rope_ragged_paged_gpu[
         global_token_idx, head_idx = divmod(combined_row, _q_num_heads)
 
     # Release the dependent attention grid right after our wait instead of at
-    # exit: its pre-wait prologue overlaps this kernel, and its own wait still
-    # blocks until this grid has completed and its Q/K stores are visible.
+    # exit: it can be launched while this kernel runs, and its own wait blocks
+    # until this grid has completed and its Q/K stores are visible.
     with PDL[overlap_at_beginning=True]():
         _fused_qk_rms_norm_rope_process_row[
             simd_width,

@@ -234,8 +234,8 @@ def test_idx2crd_no_static_1() raises:
 
 def test_idx2crd_result_types_runtime_idx() raises:
     """No shape-1 dims with runtime idx: all Scalar."""
-    comptime shape = TypeList.of[ComptimeInt[3], ComptimeInt[4]]()
-    comptime stride = TypeList.of[ComptimeInt[4], ComptimeInt[1]]()
+    comptime shape = TypeList.Of[ComptimeInt[3], ComptimeInt[4]]()
+    comptime stride = TypeList.Of[ComptimeInt[4], ComptimeInt[1]]()
     comptime types = _Idx2CrdResultTypes[.int64, Int64, stride, shape]
     assert_true(types[0] == Int64)
     assert_true(types[1] == Int64)
@@ -243,8 +243,8 @@ def test_idx2crd_result_types_runtime_idx() raises:
 
 def test_idx2crd_result_types_shape_1() raises:
     """Shape dim of 1 produces ComptimeInt[0], others Scalar."""
-    comptime shape = TypeList.of[ComptimeInt[1], ComptimeInt[4]]()
-    comptime stride = TypeList.of[ComptimeInt[4], ComptimeInt[1]]()
+    comptime shape = TypeList.Of[ComptimeInt[1], ComptimeInt[4]]()
+    comptime stride = TypeList.Of[ComptimeInt[4], ComptimeInt[1]]()
     comptime types = _Idx2CrdResultTypes[.int64, Int64, stride, shape]
     assert_true(types[0] == ComptimeInt[0])
     assert_true(types[1] == Int64)
@@ -252,8 +252,8 @@ def test_idx2crd_result_types_shape_1() raises:
 
 def test_idx2crd_result_types_all_shape_1() raises:
     """All shape dims are 1: all ComptimeInt[0]."""
-    comptime shape = TypeList.of[ComptimeInt[1], ComptimeInt[1]]()
-    comptime stride = TypeList.of[ComptimeInt[1], ComptimeInt[1]]()
+    comptime shape = TypeList.Of[ComptimeInt[1], ComptimeInt[1]]()
+    comptime stride = TypeList.Of[ComptimeInt[1], ComptimeInt[1]]()
     comptime types = _Idx2CrdResultTypes[.int64, Int64, stride, shape]
     assert_true(types[0] == ComptimeInt[0])
     assert_true(types[1] == ComptimeInt[0])
@@ -261,8 +261,8 @@ def test_idx2crd_result_types_all_shape_1() raises:
 
 def test_idx2crd_result_types_runtime_shape() raises:
     """Scalar shape dims always produce Scalar result."""
-    comptime shape = TypeList.of[Int, Int]()
-    comptime stride = TypeList.of[Int, Int]()
+    comptime shape = TypeList.Of[Int, Int]()
+    comptime stride = TypeList.Of[Int, Int]()
     comptime types = _Idx2CrdResultTypes[.int64, Int64, stride, shape]
     assert_true(types[0] == Int64)
     assert_true(types[1] == Int64)
@@ -271,8 +271,8 @@ def test_idx2crd_result_types_runtime_shape() raises:
 def test_idx2crd_result_types_all_static() raises:
     """All three static (idx=5, shape=(3,4), stride=(4,1)): compile-time results.
     """
-    comptime shape = TypeList.of[ComptimeInt[3], ComptimeInt[4]]()
-    comptime stride = TypeList.of[ComptimeInt[4], ComptimeInt[1]]()
+    comptime shape = TypeList.Of[ComptimeInt[3], ComptimeInt[4]]()
+    comptime stride = TypeList.Of[ComptimeInt[4], ComptimeInt[1]]()
     comptime types = _Idx2CrdResultTypes[
         DType.int64, ComptimeInt[5], stride, shape
     ]
@@ -654,8 +654,8 @@ def test_replace_static_element_stays_comptime() raises:
     var idx = c.replace[2](Int64(64))
 
     # The untouched leading dims are still compile-time values.
-    comptime assert type_of(idx).element_types[0] == ComptimeInt[8]
-    comptime assert type_of(idx).element_types[1] == ComptimeInt[16]
+    comptime assert type_of(idx).Ts[0] == ComptimeInt[8]
+    comptime assert type_of(idx).Ts[1] == ComptimeInt[16]
     assert_equal(Int(idx[2]), 64)
 
 
@@ -783,7 +783,7 @@ def test_replace_dynamic_preserves_the_coord_type() raises:
     # Unlike `replace`, which yields a `Coord` of a different type, this
     # mutates in place and leaves the type -- and so the static dim -- alone.
     comptime assert type_of(c) == Before
-    comptime assert type_of(c).element_types[0] == ComptimeInt[3]
+    comptime assert type_of(c).Ts[0] == ComptimeInt[3]
     comptime assert size_of[type_of(c)]() == size_of[Int64]()
     assert_equal(Int(c[0]), 3)
     assert_equal(Int(c[1]), 7)
@@ -796,8 +796,8 @@ def test_replace_dynamic_takes_the_element_dtype() raises:
     c.replace_dynamic[0](Int32(5))
     c.replace_dynamic[1](Int64(6))
 
-    comptime assert type_of(c).element_types[0] == Int32
-    comptime assert type_of(c).element_types[1] == Int64
+    comptime assert type_of(c).Ts[0] == Int32
+    comptime assert type_of(c).Ts[1] == Int64
     assert_equal(Int(c[0]), 5)
     assert_equal(Int(c[1]), 6)
 
@@ -848,11 +848,11 @@ def test_replace_dynamic_across_integral_dtypes() raises:
     c.replace_dynamic[3](UInt64(8))
     c.replace_dynamic[4](Int64(9))
 
-    comptime assert type_of(c).element_types[0] == Int16
-    comptime assert type_of(c).element_types[1] == UInt32
-    comptime assert type_of(c).element_types[2] == UInt
-    comptime assert type_of(c).element_types[3] == UInt64
-    comptime assert type_of(c).element_types[4] == Int64
+    comptime assert type_of(c).Ts[0] == Int16
+    comptime assert type_of(c).Ts[1] == UInt32
+    comptime assert type_of(c).Ts[2] == UInt
+    comptime assert type_of(c).Ts[3] == UInt64
+    comptime assert type_of(c).Ts[4] == Int64
     assert_equal(Int(c[0]), 5)
     assert_equal(Int(c[1]), 6)
     assert_equal(Int(c[2]), 7)

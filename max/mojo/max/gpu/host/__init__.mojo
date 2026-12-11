@@ -14,6 +14,7 @@
 
 
 from .info import default_accelerator, get_gpu_target
+from ._dump import dump_kernel
 
 from ._legacy.constant_memory_mapping import ConstantMemoryMapping
 from ._legacy.device_attribute import DeviceAttribute

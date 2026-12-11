@@ -5,6 +5,11 @@
 // to give each one a name.
 // RUN: mo-opt %s --mo-pattern-fusion --mlir-print-debuginfo | FileCheck %s
 
+// The fusion needs a kernel for the composite on every GPU.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+mogg.kernel.decl @allreduce_add_rms_norm_quant_fp8 registration = "mo.composite.distributed.allreduce_add_rms_norm_quant_fp8" platform_predicate = #kgen.gen<identical(:string *(0,0), "gpu")> : !pred execute = #kf struct_params = [] is_user_defined = false
+
 mo.graph @all_reduce_rms_norm_quantize_dynamic_scaled_fp8_fused_location(
   %in0: !mo.tensor<[4, 8], bf16, gpu:0>, %in1: !mo.tensor<[4, 8], bf16, gpu:1>,
   %sig0: !mo.buffer<[64], ui8, gpu:0>, %sig1: !mo.buffer<[64], ui8, gpu:1>,

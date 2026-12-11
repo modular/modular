@@ -34,6 +34,7 @@ _BUILTIN_KERNEL_MODULES = [
     "ep",
     "gated_residual_rms_norm",
     "gather_scatter",
+    "indexer_k_norm_quant_store",
     "kernels",
     "kv_cache_ops",
     "linalg_ops",

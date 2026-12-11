@@ -43,7 +43,6 @@ from layout import (
     TileTensor,
     row_major,
 )
-from std.memory.alloc import unsafe_alloc
 from std.utils.numerics import isinf, isnan, max_finite
 from linalg.fp8_quantization import matmul_dynamic_scaled_fp8
 from std.testing import assert_equal
@@ -72,11 +71,7 @@ def run_pathological_bscale[
     var a_scales_size = M
     var b_scales_size = N
 
-    var a_host_ptr = unsafe_alloc[Scalar[in_dtype]](a_size)
-    var b_host_ptr = unsafe_alloc[Scalar[in_dtype]](b_size)
-    var c_host_ptr = unsafe_alloc[Scalar[out_dtype]](c_size)
-    var a_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](a_scales_size)
-    var b_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](b_scales_size)
+    var c_host_ptr = List(length=c_size, fill=Scalar[out_dtype](0))
 
     var a_layout = row_major(m, k)
     var b_layout = row_major(n, k)
@@ -87,17 +82,17 @@ def run_pathological_bscale[
     # Fill A and B with full-magnitude fp8 values (worst case for overflow):
     # every element = fp8 max (448). a_scale = 1.0 (benign activation scale).
     comptime fp8_max = max_finite[in_dtype]()
-    for i in range(a_size):
-        a_host_ptr[i] = fp8_max
-    for i in range(b_size):
-        b_host_ptr[i] = fp8_max
-    for i in range(a_scales_size):
-        a_scales_host_ptr[i] = Scalar[scales_dtype](1.0)
+    var a_host_ptr = List(length=a_size, fill=fp8_max)
+    var b_host_ptr = List(length=b_size, fill=fp8_max)
+    var a_scales_host_ptr = List(
+        length=a_scales_size, fill=Scalar[scales_dtype](1.0)
+    )
 
     # b_scales: most columns benign (1.0); inject pathologies.
     # column 0: near-zero f32 denormal; column 1 (if exists): large 1e30.
-    for j in range(b_scales_size):
-        b_scales_host_ptr[j] = Scalar[scales_dtype](1.0)
+    var b_scales_host_ptr = List(
+        length=b_scales_size, fill=Scalar[scales_dtype](1.0)
+    )
     var denormal_col = 0
     b_scales_host_ptr[denormal_col] = Scalar[scales_dtype](1e-40)
     var large_col = -1
@@ -183,11 +178,11 @@ def run_pathological_bscale[
         msg="Inf outside the deliberately-large b_scale column",
     )
 
-    a_host_ptr.unsafe_free()
-    b_host_ptr.unsafe_free()
-    c_host_ptr.unsafe_free()
-    a_scales_host_ptr.unsafe_free()
-    b_scales_host_ptr.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host_ptr^
+    _ = b_host_ptr^
+    _ = a_scales_host_ptr^
+    _ = b_scales_host_ptr^
     _ = a_device
     _ = b_device
     _ = c_device

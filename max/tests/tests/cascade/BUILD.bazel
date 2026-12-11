@@ -1,4 +1,5 @@
 load("//bazel:api.bzl", "modular_py_test", "requirement")
+load("//max/python/max/pipelines/architectures:all_arches.bzl", "ALL_ARCHITECTURES")
 
 package(default_visibility = [
     "//:__pkg__",
@@ -17,21 +18,6 @@ modular_py_test(
     ],
     deps = [
         requirement("aiohttp"),
-    ],
-)
-
-modular_py_test(
-    name = "test_metrics",
-    size = "small",
-    srcs = ["test_metrics.py"],
-    deps = [
-        "//max/python/max/experimental/cascade/serve",
-        "//max/python/max/experimental/cascade/telemetry",
-        requirement("fastapi"),
-        requirement("httpx"),
-        requirement("prometheus-client"),
-        requirement("pytest-asyncio"),
-        requirement("starlette"),
     ],
 )
 
@@ -91,11 +77,17 @@ modular_py_test(
     tags = ["skip-ci-macos"],
     deps = [
         "//max/python/max/experimental/cascade",
+        "//max/python/max/experimental/cascade/core",
         "//max/python/max/experimental/cascade/pipelines",
         "//max/python/max/experimental/cascade/serve",
+        "//max/python/max/serve:config",
+        "//max/python/max/serve/schemas",
+        "//max/python/max/serve/telemetry",
         requirement("fastapi"),
         requirement("httpx"),
+        requirement("pillow"),
         requirement("pytest-asyncio"),
+        requirement("starlette"),
     ],
 )
 
@@ -222,8 +214,16 @@ modular_py_test(
         "//max/python/max/experimental/cascade/deployment:context_config",
         "//max/python/max/experimental/cascade/deployment:routing",
         "//max/python/max/experimental/cascade/interfaces",
+        "//max/python/max/experimental/cascade/pipelines:all_pipelines",
+        "//max/python/max/experimental/cascade/serve",
         "//max/python/max/experimental/cascade/serve:main_lib",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        "//max/python/max/serve",
+        "//max/python/max/serve:config",
+        "//max/python/max/serve:process_control",
+        "//max/python/max/serve/telemetry",
+        requirement("httpx"),
         requirement("pytest-asyncio"),
     ],
 )
@@ -302,12 +302,35 @@ modular_py_test(
         "//max/python/max/experimental/cascade/interfaces",
         "//max/python/max/experimental/cascade/pipelines",
         "//max/python/max/experimental/cascade/pipelines:all_pipelines",
+        "//max/python/max/experimental/cascade/serve",
         "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/laguna",
+        "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
+        "//max/python/max/pipelines/sampling",
+        "//max/python/max/serve:config",
+        "//max/python/max/serve/schemas",
         requirement("numpy"),
         requirement("pytest-asyncio"),
+    ],
+)
+
+modular_py_test(
+    name = "test_cascade_coverage",
+    size = "medium",
+    srcs = ["test_cascade_coverage.py"],
+    data = ["testdata/cascade_coverage.md"],
+    # The open-source build registers fewer architectures than the golden
+    # lists.
+    # register_all_models imports each architecture lazily.
+    ignore_extra_deps = ALL_ARCHITECTURES,
+    tags = ["skip-external-ci"],
+    deps = ALL_ARCHITECTURES + [
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/lib",
     ],
 )
 
@@ -363,5 +386,26 @@ modular_py_test(
         "//max/python/max/experimental/cascade/pipelines",
         requirement("pillow"),
         requirement("pytest-asyncio"),
+    ],
+)
+
+modular_py_test(
+    name = "test_tool_template",
+    size = "small",
+    srcs = ["test_tool_template.py"],
+    deps = [
+        "//max/python/max/experimental/cascade/interfaces",
+        "//max/python/max/experimental/cascade/workers",
+        "//max/python/max/pipelines/sampling",
+    ],
+)
+
+modular_py_test(
+    name = "test_structured_output",
+    size = "small",
+    srcs = ["test_structured_output.py"],
+    deps = [
+        "//max/python/max/experimental/cascade/interfaces",
+        "//max/python/max/experimental/cascade/workers",
     ],
 )

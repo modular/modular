@@ -10,12 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+from std.builtin.rebind import downcast
 from std.collections import OptionalReg
 from std.collections.string.string_span import get_static_string
+from std.reflection import reflect
 
 from std.ffi import (
     __fn_type_is_cabi,
-    _DLHandle,
     OwnedDLHandle,
     RTLD,
     CStringSpan,
@@ -36,9 +37,12 @@ from std.memory import (
     MaybeUninit,
 )
 
+from max.gpu.host import LaunchAttribute
+
 from ..status import (
     STATUS_SUCCESS,
     STATUS_BAD_DRIVER,
+    STATUS_INCOMPATIBLE,
     STATUS_INCOMPATIBLE_VERSION,
     STATUS_UNKNOWN_ERROR,
     STATUS_UNKNOWN_PROPERTY_NAME,
@@ -46,8 +50,7 @@ from ..status import (
     HALError,
 )
 
-from .base import RawPluginBase
-from .dcc_graph_capture import RawPluginGraphCapture
+from .base import RawPluginBase, RawPluginCurrentContext, RawPluginHostFunc
 
 # ===-----------------------------------------------------------------------===#
 # Shared plugin structs across FFI
@@ -81,14 +84,39 @@ struct M_driver_dlpack_device(TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct M_driver_queue_execute_config_gpu[attr_origin: MutOrigin](
+struct M_driver_queue_execute_config_gpu[attr_origin: ImmOrigin](
     TrivialRegisterPassable
 ):
     var grid: M_driver_dim
     var block: M_driver_dim
     var shared_mem_bytes: UInt32
-    var attributes: OptionalReg[OpaquePointer[Self.attr_origin]]
+    var attributes: OptionalReg[Pointer[LaunchAttribute, Self.attr_origin]]
     var num_attributes: UInt32
+
+    def __init__(
+        out self,
+        *,
+        grid: Tuple[UInt32, UInt32, UInt32],
+        block: Tuple[UInt32, UInt32, UInt32],
+        shared_mem_bytes: UInt32,
+        attributes: Optional[ImmSpan[LaunchAttribute, Self.attr_origin]],
+    ):
+        """Creates a config from grid and block extents and a span of attributes.
+
+        Args:
+            grid: The grid extents.
+            block: The block extents.
+            shared_mem_bytes: The dynamic shared memory size, in bytes.
+            attributes: The launch attributes, which the config only borrows.
+        """
+        self.grid = M_driver_dim(x=grid[0], y=grid[1], z=grid[2])
+        self.block = M_driver_dim(x=block[0], y=block[1], z=block[2])
+        self.shared_mem_bytes = shared_mem_bytes
+        self.attributes = None
+        self.num_attributes = 0
+        if case .some(span) = attributes:
+            self.attributes = span.unsafe_ptr()
+            self.num_attributes = UInt32(len(span))
 
 
 @fieldwise_init
@@ -99,7 +127,7 @@ struct M_driver_queue_execute_mode(TrivialRegisterPassable):
 
 
 @fieldwise_init
-struct M_driver_queue_execute_config[attr_origin: MutOrigin]:
+struct M_driver_queue_execute_config[attr_origin: ImmOrigin]:
     var mode: M_driver_queue_execute_mode
     var config: UnsafeUnion[M_driver_queue_execute_config_gpu[Self.attr_origin]]
 
@@ -245,13 +273,13 @@ comptime PluginResultCode = Int64
 
 trait HALPluginConstructable(Deinitable, TrivialRegisterPassable):
     def __init__(
-        out self, var handle: _DLHandle, so_path: StringSpan
+        out self, handle: OwnedDLHandle, so_path: StringSpan
     ) raises HALError:
         self = Self(handle, so_path, use_reflection=())
 
     def __init__(
         out self,
-        var handle: _DLHandle,
+        handle: OwnedDLHandle,
         so_path: StringSpan,
         *,
         use_reflection: Tuple[],
@@ -275,15 +303,44 @@ trait HALPluginConstructable(Deinitable, TrivialRegisterPassable):
         # properly initialize the backing storage.
         comptime r = reflect[Self]
         comptime for i in range(r.field_count()):
-            comptime field = r.field_at[i]
-            comptime if conforms_to(field.T, HALPluginConstructable):
-                var uninit = Pointer(to=r.field_ref[i](self)).unsafe_bitcast[
-                    MaybeUninit[field.T]
-                ]()
-                uninit[].write(field.T(handle, so_path))
+            comptime field = r.FieldAt[i]
+            # A field that doesn't load itself would keep the undef bits.
+            comptime assert conforms_to(field.T, HALPluginConstructable), (
+                "every field of a reflection-constructed HAL plugin struct"
+                " must conform to HALPluginConstructable; give the struct its"
+                " own __init__ otherwise"
+            )
+            var uninit = Pointer(to=r.field_ref[i](self)).unsafe_bitcast[
+                MaybeUninit[field.T]
+            ]()
+            uninit[].write(field.T(handle, so_path))
 
-                # TODO: ideally something like this would work, and be less gross:
-                # r.field_ref[i](self) = field.T(handle, so_path)
+            # TODO: ideally something like this would work, and be less gross:
+            # r.field_ref[i](self) = field.T(handle, so_path)
+
+
+trait HALSymbol:
+    """A field that binds one `M_driver_*` symbol of a plugin."""
+
+    comptime symbol: StaticString
+    """The symbol name, with its `M_driver_` prefix."""
+
+
+trait HALSymbolGroup(RawPluginComponent):
+    """Binds one capability group of `SDK/include/HAL/M_driver_hal_symbols.inc`.
+
+    Each `HALSymbol` field of the struct is one symbol of the group, and the
+    group's manifest entry lists exactly those symbols. A test holds the two to
+    each other.
+    """
+
+    comptime manifest_group: StaticString
+    """The group's name in the manifest."""
+
+    comptime manifest_required: Bool
+    """Whether the manifest marks the group required. A plugin loads only
+    with every required group; an optional group loads through
+    `load_optional`."""
 
 
 # Every plugin entry point is a `HALFunction` field, and each module that loads
@@ -292,7 +349,7 @@ trait HALPluginConstructable(Deinitable, TrivialRegisterPassable):
 # per-module code small.
 @no_inline
 def _resolve_hal_symbol(
-    lib: _DLHandle, name: StaticString, so_path: StringSpan, required: Bool
+    lib: OwnedDLHandle, name: StaticString, so_path: StringSpan, required: Bool
 ) raises HALError -> Optional[Pointer[NoneType, MutUntrackedOrigin]]:
     """Looks up a plugin symbol, raising if a required one is missing.
 
@@ -308,7 +365,9 @@ def _resolve_hal_symbol(
     Raises:
         `STATUS_UNKNOWN_SYMBOL` if `required` is set and the symbol is missing.
     """
-    var symbol = lib.get_symbol[NoneType](cstr_name=name.as_c_string_span())
+    var symbol = lib.borrow().get_symbol[NoneType](
+        cstr_name=name.as_c_string_span()
+    )
     if not symbol and required:
         raise HALError(
             STATUS_UNKNOWN_SYMBOL,
@@ -326,6 +385,7 @@ struct HALFunction[
     Boolable,
     Copyable,
     HALPluginConstructable,
+    HALSymbol,
     Movable,
     TrivialRegisterPassable,
 ):
@@ -341,12 +401,16 @@ struct HALFunction[
                   than being part of the base capability set.
     """
 
+    comptime symbol = Self.name
+
     var _f: OptionalReg[Self.fn_type]
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
+    def __init__(
+        out self, lib: OwnedDLHandle, so_path: StringSpan
+    ) raises HALError:
         comptime assert __fn_type_is_cabi[Self.fn_type](), (
             "fn_type must conform to C ABI; declare the RawPlugin field"
-            ' as `def(...) thin abi("C") -> PluginResultCode`'
+            " as `def(...) thin abi(.c) -> PluginResultCode`"
         )
 
         var symbol = _resolve_hal_symbol(
@@ -387,25 +451,9 @@ struct RawPlugin(Movable):
     var name: String
     var so_path: String
 
-    var base: RawPluginBase[]
-    var graph_capture: Optional[RawPluginGraphCapture]
-
-    @staticmethod
-    def _try_init_optional_component[
-        Component: RawPluginComponent
-    ](
-        mut handle: _DLHandle,
-        ref so_path: String,
-        out field: Optional[Component],
-    ) raises HALError:
-        try:
-            var component = Component(handle, so_path)
-            field = Optional(component)
-        except e:
-            if e.status == STATUS_UNKNOWN_SYMBOL:
-                field = Optional[Component]()
-            else:
-                raise e^
+    var base: RawPluginBase
+    var current_context: OptionalReg[RawPluginCurrentContext]
+    var host_func: OptionalReg[RawPluginHostFunc]
 
     def __init__(
         out self, var lib: OwnedDLHandle, *, name: String, so_path: String
@@ -413,12 +461,15 @@ struct RawPlugin(Movable):
         self._lib = lib^
         self.name = name
         self.so_path = so_path
-        var handle = self._lib.borrow()
 
-        self.base = type_of(self.base)(handle, so_path)
-        self.graph_capture = Self._try_init_optional_component[
-            RawPluginGraphCapture
-        ](handle, so_path)
+        comptime assert type_of(
+            self.base
+        ).manifest_required, "the plugin's base group must be required"
+        self.base = type_of(self.base)(self._lib, so_path)
+        self.current_context = load_optional[RawPluginCurrentContext](
+            self._lib, so_path
+        )
+        self.host_func = load_optional[RawPluginHostFunc](self._lib, so_path)
 
     def _create_init_driver(mut self) raises HALError -> DriverHandle:
         """Creates the plugin's driver, following the `M_driver_create`
@@ -519,3 +570,76 @@ struct RawPlugin(Movable):
 
 trait RawPluginComponent(Deinitable, HALPluginConstructable, Movable):
     pass
+
+
+def load_optional[
+    T: RawPluginComponent
+](lib: OwnedDLHandle, so_path: StringSpan) raises HALError -> OptionalReg[T]:
+    """Resolves a capability group, or None when `lib` exports none of it.
+
+    Parameters:
+        T: The group.
+
+    Args:
+        lib: The plugin library.
+        so_path: The plugin's path, for error messages.
+
+    Returns:
+        The group, or None.
+
+    Raises:
+        If `lib` exports only part of the group, or loading fails for a
+        reason other than a missing symbol.
+    """
+    comptime if conforms_to(T, HALSymbolGroup):
+        comptime assert not downcast[T, HALSymbolGroup].manifest_required, (
+            "a required symbol group loads with the plugin, not through"
+            " load_optional"
+        )
+    try:
+        return T(lib, so_path)
+    except e:
+        if e.status != STATUS_UNKNOWN_SYMBOL:
+            raise e^
+    comptime if conforms_to(T, HALSymbolGroup):
+        _require_group_absent[downcast[T, HALSymbolGroup]](lib, so_path)
+    return None
+
+
+def _require_group_absent[
+    G: HALSymbolGroup
+](lib: OwnedDLHandle, so_path: StringSpan) raises HALError:
+    """Raises if `lib` exports some symbols of `G`, after the caller found
+    that it does not export all of them.
+
+    A plugin exports all of an optional group or none of it, so part of one is
+    a plugin bug. Treating it as absent would hide the bug as a missing
+    capability.
+    """
+    var exported = String()
+    var missing = String()
+    comptime r = reflect[G]
+    comptime for i in range(r.field_count()):
+        comptime T = r.FieldAt[i].T
+        comptime assert conforms_to(
+            T, HALSymbol
+        ), "every field of a symbol group binds one symbol"
+        comptime name = downcast[T, HALSymbol].symbol
+        var found = lib.get_symbol[NoneType](
+            cstr_name=get_static_string[name]().as_c_string_span()
+        )
+        if found:
+            exported += ", " if exported else ""
+            exported += name
+        else:
+            missing += ", " if missing else ""
+            missing += name
+    if exported:
+        raise HALError(
+            STATUS_INCOMPATIBLE,
+            message=String(
+                t"plugin .so {so_path} exports {exported} of the"
+                t" '{G.manifest_group}' group but not {missing}; a plugin"
+                t" exports all of an optional group or none of it"
+            ),
+        )

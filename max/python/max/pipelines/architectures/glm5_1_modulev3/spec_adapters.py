@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The ModuleV3 GLM-5.x decoder's call, and its NextN layer's proposer.
+"""The GLM-5.x decoder's call, and its NextN layer's proposer.
 
 Both run on ``Tensor`` values: the proposer is a
 :class:`~max.pipelines.speculative.driver.TensorAdapter`, and the verify
@@ -36,12 +36,18 @@ from max.nn.common_layers.multi_latent_attention import (
 from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.lib.data_parallel import replica_mapping
-from max.pipelines.lib.utils import split_replicated_batch
+from max.pipelines.lib.utils import (
+    _split_replicated_row_values,
+    split_replicated_batch,
+)
 from max.pipelines.speculative._tensor_compat import (
     as_graph_values,
     as_tensors,
 )
-from max.pipelines.speculative.block_driver import BlockBatch
+from max.pipelines.speculative.block_driver import (
+    BlockBatch,
+    batch_data_parallel_splits,
+)
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.driver import (
     CarryDimNames,
@@ -73,19 +79,19 @@ from max.tensor.sharding import (
     Sharded,
 )
 
-from ..deepseekV3_2.layers.sparse_mla import sparse_selection_width
-from ..deepseekV3_2_modulev3.deepseekV3_2 import (
-    hisparse_inputs_from_values,
-    project_to_logits,
-)
-from ..deepseekV3_2_modulev3.layers.prefill_context_parallel import (
+from .glm5_1 import Glm5_1Decoder
+from .layers.prefill_context_parallel import (
     PrefillContextParallelStep,
     prefill_predicate,
 )
-from ..deepseekV3_2_modulev3.layers.sparse_mla import Selection
-from ..deepseekV3_2_modulev3.nextn import DeepseekV3_2NextN
-from ..deepseekV3_modulev3.deepseekV3 import gather_last_tokens
-from .glm5_1 import Glm5_1Decoder
+from .layers.sparse_mla import Selection
+from .model_config import sparse_selection_width
+from .nextn import Glm5_1NextN
+from .text_model import (
+    gather_last_tokens,
+    hisparse_inputs_from_values,
+    project_to_logits,
+)
 
 if TYPE_CHECKING:
     from max.pipelines.speculative.driver import SequentialProposer
@@ -148,6 +154,18 @@ def _context_lengths(batch: _Batch) -> Tensor:
         [TensorValue(length) for length in batch.batch_context_lengths],
         DeviceMapping(cpu_mesh, (Replicated(),)),
     )
+
+
+def _replica_live_ends(batch: _Batch) -> Tensor | None:
+    """The merged live ends a per-row verify gathers back from, if any.
+
+    Only a data-parallel merge anchors replicas and parks filler behind a
+    row's live end; one replica's merge compacts, so its span ends serve.
+    """
+    if batch.verify_lengths is None or batch.data_parallel_degree == 1:
+        return None
+    assert batch.merged_live_ends is not None
+    return as_tensors(batch.merged_live_ends)
 
 
 class Glm5_1Target:
@@ -229,6 +247,7 @@ class Glm5_1Target:
                 if batch.verify_lengths is not None
                 else None
             ),
+            live_ends=_replica_live_ends(batch),
         )
         # Under data parallelism each device's shard is its replica's rows,
         # the layout the proposer's step 0 reads.
@@ -257,7 +276,7 @@ class Glm5_1MTPProposer(TensorAdapter):
     reads_verify_lengths = True
     takes_distributed_inputs = True
 
-    def __init__(self, draft: DeepseekV3_2NextN, target: Glm5_1Decoder) -> None:
+    def __init__(self, draft: Glm5_1NextN, target: Glm5_1Decoder) -> None:
         self.draft = draft
         self.language_model = target.language_model
         mesh = self.language_model.mesh
@@ -304,12 +323,11 @@ class Glm5_1MTPProposer(TensorAdapter):
                 h,
                 offsets,
                 as_tensors(batch.verify_lengths),
-                batch.distributed.data_parallel_splits
-                if batch.distributed is not None
-                else None,
+                batch_data_parallel_splits(batch),
                 batch.return_n_logits,
                 self.mesh,
                 batch.data_parallel_degree,
+                live_ends=self._local_live_ends(batch),
             )
         else:
             rows, _ = gather_variable_rows(
@@ -370,6 +388,24 @@ class Glm5_1MTPProposer(TensorAdapter):
         if batch.data_parallel_degree > 1:
             return _replica_rows(self.mesh)
         return DeviceMapping.replicated(self.mesh)
+
+    def _local_live_ends(self, batch: _Batch) -> Tensor | None:
+        """Each replica's merged live ends, rebased like its offsets."""
+        live_ends = _replica_live_ends(batch)
+        if live_ends is None:
+            return None
+        assert batch.distributed is not None
+        return _split_replicated_row_values(
+            F.distributed_broadcast(live_ends, self.mesh),
+            Tensor.from_shard_values(
+                batch.query_offsets_per_dev,
+                DeviceMapping.replicated(self.mesh),
+            ),
+            batch.distributed.data_parallel_splits,
+            self._rows(batch),
+            replica_size(self.mesh),
+            prefix="mtp_prefill_live_ends",
+        )
 
     def _project(self, h: Tensor) -> Tensor:
         config = self.draft.config
@@ -508,7 +544,7 @@ def verify(
     hidden_states: ReturnHiddenStates,
     draft_config: Any,
 ) -> VerifyFn:
-    """Returns the verify of a ModuleV3 GLM-5.x decoder.
+    """Returns the verify of a GLM-5.x decoder.
 
     Raises:
         ValueError: If the target wasn't built to return the normalized
@@ -518,14 +554,14 @@ def verify(
     del target_config, draft_config
     if hidden_states != ReturnHiddenStates.ALL_NORMALIZED:
         raise ValueError(
-            "A ModuleV3 GLM-5.x target verifies only for a draft that reads"
+            "A GLM-5.x target verifies only for a draft that reads"
             f" its normalized hidden states. Got {hidden_states.value}."
         )
     assert isinstance(target, Glm5_1Decoder)
     config = target.config
     if len(config.devices) > 1 and target.ep_config is None:
         raise ValueError(
-            "MTP with a ModuleV3 GLM-5.x target on several devices requires"
+            "MTP with a GLM-5.x target on several devices requires"
             " expert parallelism over all of them."
         )
     return Glm5_1Target(target)
@@ -557,7 +593,7 @@ def sequential_proposer(
     """Returns the NextN layer's proposer, which reads the verified target."""
     del draft_config, speculative
     assert isinstance(verify, Glm5_1Target)
-    assert isinstance(draft, DeepseekV3_2NextN)
+    assert isinstance(draft, Glm5_1NextN)
     return Glm5_1MTPProposer(draft, verify.target)
 
 
@@ -566,7 +602,7 @@ def check(speculative: SpeculativeConfig, structured_output: bool) -> None:
     del structured_output
     if not speculative.is_mtp():
         raise ValueError(
-            "A ModuleV3 GLM-5.x target speculates only with its NextN layer,"
+            "A GLM-5.x target speculates only with its NextN layer,"
             f" got --speculative-method {speculative.speculative_method!r}."
         )
 

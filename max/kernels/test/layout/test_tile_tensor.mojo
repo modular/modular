@@ -343,7 +343,7 @@ def test_slice() raises:
     """Test tensor slicing functionality."""
     # Test 2D slice (most common case)
     # Initialize with values 0-15 in row-major order
-    var data_2d = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data_2d = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     # Create 4x4 tensor:
     # [0  1  2  3]
@@ -396,7 +396,7 @@ def test_slice() raises:
 
 def test_slice_rank_reducing() raises:
     """Test slicing with `Int` arguments that fix and drop a dimension."""
-    var data_2d = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data_2d = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     # [0  1  2  3]
     # [4  5  6  7]
@@ -430,7 +430,7 @@ def test_slice_rank_reducing() raises:
 
 def test_slice_rank_reducing_3d() raises:
     """Test dropping a leading axis and an interior axis of a 3D tensor."""
-    var data_3d = Array[Int32, 64](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data_3d = Array[Int32, 64](fill_with=lambda i: Int32(i))
 
     var tensor_3d = TileTensor(data_3d, row_major[4, 4, 4]())
 
@@ -471,7 +471,7 @@ def test_slice_rank_reducing_3d() raises:
 def test_slice_3d() raises:
     """Test 3D tensor slicing."""
     # Create a 4x4x4 tensor
-    var data_3d = Array[Int32, 64](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data_3d = Array[Int32, 64](fill_with=lambda i: Int32(i))
 
     var tensor_3d = TileTensor(data_3d, row_major[4, 4, 4]())
 
@@ -535,7 +535,7 @@ def test_slice_3d() raises:
 
 def test_slice_dynamic() raises:
     """Test subscript slicing with runtime bounds."""
-    var data_2d = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data_2d = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     # 4x4 row-major:
     # [0  1  2  3]
@@ -578,7 +578,7 @@ def test_vectorize() raises:
     """Test tensor vectorization functionality."""
     # Create a 16x16 tensor with row-major layout
     # Initialize with sequential values
-    var data = Array[Int32, 256](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 256](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[16, 16]())
 
@@ -614,7 +614,7 @@ def test_vectorize() raises:
 
 def test_vectorize_non_square() raises:
     """Test vectorization with non-square vector shapes."""
-    var data = Array[Int32, 64](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 64](fill_with=lambda i: Int32(i))
 
     # Create 8x8 tensor
     var tensor = TileTensor(data, row_major[8, 8]())
@@ -639,7 +639,7 @@ def test_vectorize_non_square() raises:
 
 def test_vectorize_1d() raises:
     """Test vectorization of 1D tensor."""
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     # Create 16-element 1D tensor
     var tensor = TileTensor(data, row_major[16]())
@@ -662,7 +662,7 @@ def test_vectorize_1d() raises:
 
 def test_vectorize_runtime_dims() raises:
     """Test vectorize works when tensor has runtime dimensions."""
-    var data = Array[Int32, 64](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 64](fill_with=lambda i: Int32(i))
 
     # Create 8x8 tensor with runtime first dimension, static second.
     var tensor = TileTensor(data, row_major(Int(8), Idx[8]))
@@ -688,7 +688,7 @@ def test_vectorize_runtime_dims() raises:
 
 def test_vectorize_fully_runtime_dims() raises:
     """Test vectorize with all dimensions runtime."""
-    var data = Array[Int32, 256](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 256](fill_with=lambda i: Int32(i))
 
     # Both dims runtime.
     var tensor = TileTensor(data, row_major(Int(16), Int(16)))
@@ -786,7 +786,7 @@ def test_indexing() raises:
 def test_coalesce_2d() raises:
     """Test coalescing a 2D tensor to rank-1."""
     # Initialize with sequential values
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     # Create 4x4 tensor
     var tensor = TileTensor(data, row_major[4, 4]())
@@ -807,7 +807,7 @@ def test_coalesce_2d() raises:
 
 def test_coalesce_3d() raises:
     """Test coalescing a 3D tensor to rank-1."""
-    var data = Array[Int32, 24](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 24](fill_with=lambda i: Int32(i))
 
     # Create 2x3x4 tensor
     var tensor = TileTensor(data, row_major[2, 3, 4]())
@@ -828,7 +828,7 @@ def test_coalesce_3d() raises:
 
 def test_coalesce_1d() raises:
     """Test coalescing a 1D tensor (should be no-op effectively)."""
-    var data = Array[Int32, 8](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 8](fill_with=lambda i: Int32(i))
 
     # Create 8-element 1D tensor
     var tensor = TileTensor(data, row_major[8]())
@@ -847,7 +847,7 @@ def test_coalesce_1d() raises:
 
 def test_coalesce_element_size() raises:
     """Test that coalesce properly tracks element_size."""
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     # Create 4x4 tensor
     var tensor = TileTensor(data, row_major[4, 4]())
@@ -1010,7 +1010,7 @@ def test_linear_idx_type_recomputed_after_vectorize() raises:
 
 def test_transpose_2d() raises:
     """Test transpose on a 2D tensor swaps rows and columns."""
-    var data = Array[Int32, 12](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 12](fill_with=lambda i: Int32(i))
 
     # 3x4 row-major:
     # [0  1  2  3]
@@ -1055,7 +1055,7 @@ def test_transpose_is_view() raises:
 
 def test_transpose_square() raises:
     """Test transpose on a square tensor."""
-    var data = Array[Int32, 9](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 9](fill_with=lambda i: Int32(i))
 
     # 3x3 row-major:
     # [0 1 2]
@@ -1081,9 +1081,7 @@ def test_transpose_square() raises:
 
 def test_transpose_1d() raises:
     """Test transpose on a 1D tensor (identity operation)."""
-    var data = Array[Int32, 4](
-        fill_with=lambda (i: Int) -> Int32: Int32(i * 10)
-    )
+    var data = Array[Int32, 4](fill_with=lambda i: Int32(i * 10))
 
     var tensor = TileTensor(data, row_major[4]())
     var trans = tensor.transpose()
@@ -1154,7 +1152,7 @@ def _blocked_offset(row: Int, col: Int) -> Int:
 
 def test_tile_nested_layout() raises:
     """Test tile on nested modes, indexed first leaf first like crd2idx."""
-    var data = Array[Int32, 240](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 240](fill_with=lambda i: Int32(i))
     var static_blocks = TileTensor(
         data, blocked_product(row_major[4, 4](), row_major[3, 5]())
     )
@@ -1203,7 +1201,7 @@ def _row_pair_offset(row: Int, col: Int) -> Int:
 
 def test_tile_nested_row_pair_grid() raises:
     """Test tile keeps the leaves a tile spans."""
-    var data = Array[Int32, 6144](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 6144](fill_with=lambda i: Int32(i))
     var row_tiles = 3
     var row_pair_stride = 64
     var static_grid = TileTensor(
@@ -1257,7 +1255,7 @@ def test_tile_nested_row_pair_grid() raises:
 
 def test_slice_nested_layout() raises:
     """Test that slice indexes the flattened leaves of a nested layout."""
-    var data = Array[Int32, 1024](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 1024](fill_with=lambda i: Int32(i))
     var tensor = TileTensor(
         data,
         Layout(
@@ -1275,7 +1273,7 @@ def test_select_4d_to_2d() raises:
     """Test selecting from a 4D tensor to a 2D tensor (CuTE-style)."""
     # 4D tensor: (batch=2, N=3, heads=4, head_dim=2)
     comptime total = 2 * 3 * 4 * 2
-    var data = Array[Int32, total](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, total](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[2, 3, 4, 2]())
 
@@ -1325,7 +1323,7 @@ def test_subscript_slice_keeps_comptime_strides() raises:
     """Test that a subscript view keeps static strides, and the parent's
     extent on a `:` axis, while a runtime-bounded slice has a runtime extent.
     """
-    var data = Array[Int32, 24](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 24](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[2, 3, 4]())
 
@@ -1350,7 +1348,7 @@ def test_subscript_slice_keeps_comptime_strides() raises:
 
 def test_subscript_static_index() raises:
     """Test that a compile-time index folds its offset at compile time."""
-    var data = Array[Int32, 24](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 24](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[2, 3, 4]())
 
@@ -1371,14 +1369,14 @@ def test_subscript_static_index() raises:
     # The compile-time share of the offset is the product of the `Idx`
     # values with their static strides; runtime indices contribute nothing.
     comptime L = type_of(row_major[2, 3, 4]())
-    comptime StaticArgs = TypeList.of[
+    comptime StaticArgs = TypeList.Of[
         Trait=_IndexOrSliceLike,
         _IndexOrSlice[1],
         _IndexOrSlice[kept=True],
         _IndexOrSlice[3],
     ]()
     comptime assert _subscript_static_offset[StaticArgs, L]() == 15
-    comptime RuntimeArgs = TypeList.of[
+    comptime RuntimeArgs = TypeList.Of[
         Trait=_IndexOrSliceLike,
         _IndexOrSlice[],
         _IndexOrSlice[kept=True],
@@ -1398,7 +1396,7 @@ def _sum_plane_heads(t: TileTensor[mut=False, DType.int32, ...]) -> Int32:
 
 def test_subscript_generic_scalar_index() raises:
     """Test a subscript whose index dtype is generic."""
-    var data = Array[Int32, 24](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 24](fill_with=lambda i: Int32(i))
     assert_equal(
         _sum_plane_heads(TileTensor(data, row_major[2, 3, 4]())), Int32(12)
     )
@@ -1406,7 +1404,7 @@ def test_subscript_generic_scalar_index() raises:
 
 def test_subscript_static_slice() raises:
     """Test that a slice with `Idx` bounds keeps a static extent and offset."""
-    var data = Array[Int32, 24](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 24](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[2, 3, 4]())
 
@@ -1487,14 +1485,14 @@ def test_subscript_static_slice() raises:
     # A static slice start on a static stride folds into the offset's
     # compile-time share, like an `Idx` index.
     comptime L = type_of(row_major[2, 3, 4]())
-    comptime Args = TypeList.of[
+    comptime Args = TypeList.Of[
         Trait=_IndexOrSliceLike,
         _IndexOrSlice[1],
         _IndexOrSlice[kept=True, start_index=1, end_index=3],
         _IndexOrSlice[kept=True],
     ]()
     comptime assert _subscript_static_offset[Args, L]() == 16
-    comptime OpenEnd = TypeList.of[
+    comptime OpenEnd = TypeList.Of[
         Trait=_IndexOrSliceLike,
         _IndexOrSlice[1],
         _IndexOrSlice[kept=True, start_index=2],
@@ -1505,7 +1503,7 @@ def test_subscript_static_slice() raises:
 
 def test_select_3d_to_1d() raises:
     """Test selecting from a 3D tensor to a 1D tensor."""
-    var data = Array[Int32, 24](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 24](fill_with=lambda i: Int32(i))
 
     # (2, 3, 4) tensor
     var tensor = TileTensor(data, row_major[2, 3, 4]())
@@ -1524,7 +1522,7 @@ def test_select_3d_to_1d() raises:
 
 def test_select_keep_all() raises:
     """Test selecting with all dimensions kept (identity)."""
-    var data = Array[Int32, 12](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 12](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[3, 4]())
     var selected = tensor[:, :]
@@ -1577,9 +1575,7 @@ def test_write_to_3d() raises:
 def test_copy_from_roundtrip_scalar() raises:
     """Roundtrip `TileTensor.copy_from` with element_size == 1 restores original
     data."""
-    var src_data = Array[Int32, 16](
-        fill_with=lambda (i: Int) -> Int32: Int32(i + 1)
-    )
+    var src_data = Array[Int32, 16](fill_with=lambda i: Int32(i + 1))
 
     var mid_data = Array[Int32, 16](fill=0)
     var dst_data = Array[Int32, 16](fill=0)
@@ -1601,9 +1597,7 @@ def test_copy_from_roundtrip_vectorized() raises:
     Regression test for the element_size-vs-scalar-count bug: previously
     this would only touch 1/element_size of the underlying scalars.
     """
-    var src_data = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
-    )
+    var src_data = Array[Float32, 16](fill_with=lambda i: Float32(i + 1))
 
     var mid_data = Array[Float32, 16](fill=0)
     var dst_data = Array[Float32, 16](fill=0)
@@ -1627,9 +1621,7 @@ def test_copy_from_roundtrip_tile_by_tile() raises:
     equal the full-tensor strides) and verifies a full tile-by-tile
     round-trip restores every element of the original tensor.
     """
-    var src_data = Array[Int32, 16](
-        fill_with=lambda (i: Int) -> Int32: Int32(i + 1)
-    )
+    var src_data = Array[Int32, 16](fill_with=lambda i: Int32(i + 1))
 
     var mid_data = Array[Int32, 16](fill=0)
     var dst_data = Array[Int32, 16](fill=0)
@@ -1656,9 +1648,7 @@ def test_copy_from_roundtrip_tile_by_tile() raises:
 
 def test_copy_from_respects_non_contiguous_layout() raises:
     """Copy into a padded layout without touching padding slots."""
-    var src_data = Array[Int32, 6](
-        fill_with=lambda (i: Int) -> Int32: Int32(i + 1)
-    )
+    var src_data = Array[Int32, 6](fill_with=lambda i: Int32(i + 1))
 
     var dst_data = Array[Int32, 8](fill=-1)
 
@@ -1700,9 +1690,7 @@ def test_copy_from_converts_dtype() raises:
 
 def test_copy_from_contiguous_converts_dtype() raises:
     """Copy contiguous data between different dtypes."""
-    var src_data = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
-    )
+    var src_data = Array[Float32, 16](fill_with=lambda i: Float32(i + 1))
 
     var dst_data = Array[BFloat16, 16](fill=0)
 
@@ -1717,9 +1705,7 @@ def test_copy_from_contiguous_converts_dtype() raises:
 
 def test_copy_from_vectorized_converts_dtype() raises:
     """Copy vectorized elements between different dtypes."""
-    var src_data = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
-    )
+    var src_data = Array[Float32, 16](fill_with=lambda i: Float32(i + 1))
 
     var dst_data = Array[BFloat16, 16](fill=0)
 
@@ -1733,7 +1719,7 @@ def test_copy_from_vectorized_converts_dtype() raises:
 
 
 def test_split_static_axis0() raises:
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[4, 4]())
     var tiles = tensor.as_imm().split[2]()
@@ -1745,7 +1731,7 @@ def test_split_static_axis0() raises:
 
 
 def test_split_static_axis1() raises:
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[4, 4]())
     var tiles = tensor.as_imm().split[2, axis=1]()
@@ -1757,7 +1743,7 @@ def test_split_static_axis1() raises:
 
 
 def test_split_static_count_one() raises:
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[4, 4]())
     var tiles = tensor.as_imm().split[1]()
@@ -1768,7 +1754,7 @@ def test_split_static_count_one() raises:
 
 
 def test_split_static_vectorized() raises:
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[4, 4]()).vectorize[1, 2]()
     var tiles = tensor.as_imm().split[2]()
@@ -1780,7 +1766,7 @@ def test_split_static_vectorized() raises:
 
 
 def test_split_static_after_tile_non_contiguous() raises:
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[4, 4]())
     var tile = tensor.as_imm().tile[4, 2]((Idx[0], Idx[1]))
@@ -1793,7 +1779,7 @@ def test_split_static_after_tile_non_contiguous() raises:
 
 
 def test_tile_after_split_static_non_contiguous() raises:
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[4, 4]())
     var splits = tensor.as_imm().split[2, axis=1]()
@@ -1806,7 +1792,7 @@ def test_tile_after_split_static_non_contiguous() raises:
 
 
 def test_split_dynamic_axis0_without_alignment() raises:
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[8, 2]())
     var split0 = tensor.as_imm().split[axis=0](4, 0)
@@ -1826,7 +1812,7 @@ def test_split_dynamic_axis0_without_alignment() raises:
 
 
 def test_split_dynamic_non_divisible_without_alignment() raises:
-    var data = Array[Int32, 10](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 10](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[5, 2]())
     var split0 = tensor.as_imm().split[axis=0](2, 0)
@@ -1842,7 +1828,7 @@ def test_split_dynamic_non_divisible_without_alignment() raises:
 
 
 def test_split_dynamic_axis1_with_alignment() raises:
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[2, 8]())
     var split0 = tensor.as_imm().split[1, split_alignment=3](3, 0)
@@ -1862,7 +1848,7 @@ def test_split_dynamic_axis1_with_alignment() raises:
 
 
 def test_split_dynamic_alignment_trailing_zero_partition() raises:
-    var data = Array[Int32, 16](fill_with=lambda (i: Int) -> Int32: Int32(i))
+    var data = Array[Int32, 16](fill_with=lambda i: Int32(i))
 
     var tensor = TileTensor(data, row_major[2, 8]())
     var split0 = tensor.as_imm().split[1, split_alignment=4](3, 0)

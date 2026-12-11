@@ -447,11 +447,10 @@ void AssertOp::materializeAllAssertLogic(
 // CustomOp
 //===----------------------------------------------------------------------===//
 
-/// Checks if an op's operands contains any mutable types: opaque or buffer.
+/// Checks if an op's operands contains a buffer.
 static bool hasMutableOperand(OperandRange operands) {
-  return llvm::any_of(operands, [](Value val) {
-    return isa<MO::BufferType, MO::OpaqueType>(val.getType());
-  });
+  return llvm::any_of(
+      operands, [](Value val) { return isa<MO::BufferType>(val.getType()); });
 }
 
 bool CustomOp::isInPlace() {

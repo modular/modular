@@ -37,7 +37,15 @@ from max.gpu.sync import schedule_barrier as amd_schedule_barrier
 # Import AMD helper functions and structs from the kernels subdirectory
 
 from .amd_helpers import amd_scheduling_hints, compare_equal
-from layout import TensorLayout, TileTensor, coord, row_major, stack_allocation
+from layout import (
+    ImmTileTensor,
+    MutTileTensor,
+    TensorLayout,
+    TileTensor,
+    coord,
+    row_major,
+    stack_allocation,
+)
 from linalg.matmul.gpu.amd.matmul_mma import MmaOp
 from structured_kernels.amd_tile_io import (
     RegTileLoader,
@@ -81,25 +89,29 @@ struct TensorCoreMMA[algorithm: StaticString]:
         # At graph compilation time, we will know what device we are compiling
         # this operation for, so we can specialize it for the target hardware.
         comptime if ctx.target.is_gpu():
-            var a_tt = a.as_unsafe_any_origin()
-            var b_tt = b.as_unsafe_any_origin()
+            var a_tt = a.as_imm()
+            var b_tt = b.as_imm()
 
             var gpu_ctx = ctx
             comptime warp_size = gpu_ctx.default_device_info.warp_size
             comptime if gpu_ctx.target.is_nvidia_gpu() and Self.algorithm == "mma_tile_buffers":
                 raise Error("mma_tile_buffers is AMD-only")
 
-            var b_ptr_to_use: Pointer[Float16, MutAnyOrigin]
+            var b_ptr_to_use: ImmPointer[Float16, ImmUntrackedOrigin]
+
+            # Declared here so the transposed buffer outlives the kernel
+            # launches below.
+            var b_transposed_buffer = Optional[DeviceBuffer[DType.float16]]()
 
             # Only transpose the B matrix if we are validating the results,
             # otherwise we can pretend the matrix is already transposed
             if Self.algorithm == "mma_tile_buffers" and perform_validation:
                 # Create transposed layout tensor using the transposed dimensions NxK
                 # Allocate device memory for transposed matrix
-                var b_transposed_buffer = gpu_ctx.enqueue_create_buffer[
-                    DType.float16
-                ](N * K)
-                var b_transposed_ptr = b_transposed_buffer.unsafe_ptr()
+                var transposed = gpu_ctx.enqueue_create_buffer[DType.float16](
+                    N * K
+                )
+                var b_transposed_ptr = transposed.unsafe_ptr()
 
                 # Copy with transpose: element at (i,j) in original KxN goes to (j,i) in transposed NxK
                 for i in range(K):  # rows of original KxN matrix
@@ -108,9 +120,18 @@ struct TensorCoreMMA[algorithm: StaticString]:
                             unsafe_offset=j * K + i
                         ] = b_tt._storage[unsafe_offset=i * N + j]
 
-                b_ptr_to_use = b_transposed_ptr.as_unsafe_any_origin()
+                # SAFETY: `b_transposed_buffer` takes this allocation below
+                # and holds it until `run` synchronizes after validation.
+                b_ptr_to_use = b_transposed_ptr.as_imm().unsafe_origin_cast[
+                    ImmUntrackedOrigin
+                ]()
+                b_transposed_buffer = transposed^
             else:
-                b_ptr_to_use = b_tt.unsafe_ptr().unsafe_mut_cast[True]()
+                # SAFETY: The graph runtime owns `b` and keeps it alive until
+                # the work this op enqueues has finished.
+                b_ptr_to_use = b_tt.unsafe_ptr().unsafe_origin_cast[
+                    ImmUntrackedOrigin
+                ]()
 
             # `mma_tile_buffers` consumes the (transposed) B matrix as a
             # `TileTensor` (static `row_major[N, K]` so the kernel's
@@ -118,9 +139,9 @@ struct TensorCoreMMA[algorithm: StaticString]:
             # `TileTensor` views (`a_tt`/`b_tt`/`out_tt`) directly.
             var b_transposed_tt = TileTensor(
                 Span(unsafe_ptr=b_ptr_to_use, length=N * K), row_major[N, K]()
-            ).as_unsafe_any_origin()
+            )
 
-            var out_tt = output.as_unsafe_any_origin()
+            var out_tt = output
             comptime if gpu_ctx.target.is_nvidia_gpu():
                 comptime assert out_tt.rank == out_tt.flat_rank == 2
                 var output_strides = out_tt.layout.stride_coord()
@@ -407,9 +428,7 @@ struct TensorCoreMMA[algorithm: StaticString]:
                 var reference_buf = gpu_ctx.enqueue_create_buffer[output.dtype](
                     M * N
                 )
-                var reference = TileTensor(
-                    reference_buf, out_tt.layout
-                ).as_unsafe_any_origin()
+                var reference = TileTensor(reference_buf, out_tt.layout)
 
                 gpu_ctx.synchronize()
 
@@ -503,10 +522,20 @@ struct TensorCoreMMA[algorithm: StaticString]:
                     # computed views directly.
                     var print_results = True
                     compare_equal[output.dtype, type_of(reference).LayoutType](
-                        reference, out_tt, print_results
+                        reference.as_imm(), out_tt.as_imm(), print_results
                     )
 
                     gpu_ctx.synchronize()
+
+                # Mojo destroys a value after its last use. Using
+                # `reference_buf` here keeps it alive until the queued work no
+                # longer needs it.
+                _ = reference_buf^
+
+            # Mojo destroys a value after its last use. Using
+            # `b_transposed_buffer` here keeps it alive until the queued work
+            # no longer needs it.
+            _ = b_transposed_buffer^
 
 
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](256))
@@ -523,9 +552,9 @@ def naive_tensor[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: TileTensor[input_type, layout_a, MutAnyOrigin],
-    B: TileTensor[input_type, layout_b, MutAnyOrigin],
-    C: TileTensor[output_type, layout_c, MutAnyOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -637,9 +666,9 @@ def basic_shared_mem[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: TileTensor[input_type, layout_a, MutAnyOrigin],
-    B: TileTensor[input_type, layout_b, MutAnyOrigin],
-    C: TileTensor[output_type, layout_c, MutAnyOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -775,9 +804,9 @@ def multi_block_tiled[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: TileTensor[input_type, layout_a, MutAnyOrigin],
-    B: TileTensor[input_type, layout_b, MutAnyOrigin],
-    C: TileTensor[output_type, layout_c, MutAnyOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -943,9 +972,9 @@ def scheduler_hints[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: TileTensor[input_type, layout_a, MutAnyOrigin],
-    B: TileTensor[input_type, layout_b, MutAnyOrigin],
-    C: TileTensor[output_type, layout_c, MutAnyOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -1135,9 +1164,9 @@ def double_buffer[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: TileTensor[input_type, layout_a, MutAnyOrigin],
-    B: TileTensor[input_type, layout_b, MutAnyOrigin],
-    C: TileTensor[output_type, layout_c, MutAnyOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -1229,9 +1258,6 @@ def double_buffer[
 
     # Calculate total K iterations
     var k_iterations = ceildiv(K, BK)
-
-    # Track which buffer set is currently being used for computation
-    var compute_buffer_idx = 0
 
     # === PIPELINE STAGE 1: Initial Load ===
     # Load the first tile into buffer 0
@@ -1368,9 +1394,9 @@ def mma_tile_buffers[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: TileTensor[input_type, layout_a, MutAnyOrigin],
-    B: TileTensor[input_type, layout_b, MutAnyOrigin],
-    C: TileTensor[output_type, layout_c, MutAnyOrigin],
+    A: ImmTileTensor[input_type, layout_a, ImmUntrackedOrigin],
+    B: ImmTileTensor[input_type, layout_b, ImmUntrackedOrigin],
+    C: MutTileTensor[output_type, layout_c, MutUntrackedOrigin],
 ):
     """
     AMD-style tiled GEMM kernel with sophisticated scheduling hints.
@@ -1410,8 +1436,6 @@ def mma_tile_buffers[
     ), "This implementation does not split K across warps"
     comptime assert MMA_M == MMA_N, "The MFMA shape is square"
 
-    var M = Int(A.dim[0]())
-    var N = Int(B.dim[0]())
     var K = Int(B.dim[1]())
 
     comptime accum_type = DType.float32
@@ -1484,7 +1508,6 @@ def mma_tile_buffers[
     var k_counter = 0
 
     @inline(.always)
-    @__allow_legacy_any_origin_fields
     def load_tiles_from_dram() {mut k_counter, imm}:
         a_loader.load(
             a_load_reg,
@@ -1504,11 +1527,11 @@ def mma_tile_buffers[
     @inline(.always)
     def load_tiles_from_shared[k_tile_idx: Int]() {imm}:
         var a_block = TileTensor(
-            a_smem.ptr.unsafe_offset(k_tile_idx * BM * k_tile_size),
+            a_smem.unsafe_ptr().unsafe_offset(k_tile_idx * BM * k_tile_size),
             row_major[BM, k_tile_size](),
         )
         var b_block = TileTensor(
-            b_smem.ptr.unsafe_offset(k_tile_idx * BN * k_tile_size),
+            b_smem.unsafe_ptr().unsafe_offset(k_tile_idx * BN * k_tile_size),
             row_major[BN, k_tile_size](),
         )
         mma_op.load_frag[k_tile_idx](

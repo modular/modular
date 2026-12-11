@@ -17,8 +17,7 @@ import extensibility
 
 from extensibility import CPU, Input, Output, Tensor, TileTensorable
 
-from std.utils.coord import Coord, coord_to_index_list
-from std.utils.index import IndexList
+from std.utils.coord import Coord, DynamicCoord
 
 
 # The serial loop makes this a CPU-only kernel, so it registers for CPUs only.
@@ -45,11 +44,12 @@ struct KeepPositive:
 # The output length depends on the input's values, so no input dim can size
 # it. The shape function counts the positive values on the host.
 @extensibility.register_shape_function("keep_positive")
-def keep_positive_shape(x: Some[TileTensorable]) raises -> IndexList[1]:
+def keep_positive_shape(
+    x: Some[TileTensorable],
+) raises -> DynamicCoord[.int, 1]:
     var x_tile = x.to_tile_tensor()
-    var length = coord_to_index_list(x.shape())[0]
     var count = 0
-    for i in range(length):
+    for i in range(Int(x.shape()[0])):
         if x_tile[i] > 0:
             count += 1
-    return IndexList[1](count)
+    return DynamicCoord[.int, 1](count)

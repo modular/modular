@@ -224,8 +224,8 @@ def _flatten[
     # TODO(MOCO-4359): Use `out result: Tuple[T, *InnerTs]` once trailing
     # unpacking is supported.
     out result: Tuple[
-        *TypeList._concat[
-            TypeList.of[Trait=Movable, T]().values,
+        *TypeList._Concat[
+            TypeList.Of[Trait=Movable, T]().values,
             TypeList[Trait=Movable, InnerTs.values]().values,
         ]()
     ],

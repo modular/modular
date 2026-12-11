@@ -13,19 +13,22 @@
 
 from std.ffi import CStringSpan
 
-from ..plugin import RawDriver
+from ..plugin import RawDriver, raise_on_error
 from ..plugins import (
     ContextHandle,
     HALFunction,
+    HALSymbolGroup,
     PluginResultCode,
-    RawPluginComponent,
 )
 from ..status import STATUS_SUCCESS, HALError
 from .traits import TraceCaptureV1
 
 
-struct RawPluginTraceCapture(RawPluginComponent, TraceCaptureV1):
+struct RawPluginTraceCapture(HALSymbolGroup, TraceCaptureV1):
     """Trace-capture entry points of `M_driver_trace_capture.h`."""
+
+    comptime manifest_group = "trace_capture"
+    comptime manifest_required = False
 
     var trace_capture_start: HALFunction[
         "M_driver_trace_capture_start",
@@ -59,10 +62,6 @@ struct RawPluginTraceCapture(RawPluginComponent, TraceCaptureV1):
     def stop_capture(
         self, driver: RawDriver, context: ContextHandle
     ) raises HALError:
-        var status = self.trace_capture_stop.get()(context)
-        if status != STATUS_SUCCESS:
-            var err = driver.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(t"failed to stop trace capture: {err.message}"),
-            )
+        raise_on_error(
+            driver, self.trace_capture_stop.get()(context), "stop trace capture"
+        )

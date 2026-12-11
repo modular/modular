@@ -23,7 +23,7 @@ from std.collections.string._grapheme_break import (
     _is_grapheme_break,
     _is_safe_ascii_for_grapheme,
     _reset_grapheme_state_to_other,
-    GBP_PREPEND,
+    gbp_prepend,
 )
 from std.collections.span import _SpanIter
 
@@ -569,7 +569,7 @@ struct GraphemeSliceIter[
             The number of grapheme clusters remaining.
         """
         # The state machine reports a break at start-of-text (GB1) via its
-        # initial `prev_gbp = GBP_CONTROL`, so every grapheme cluster --
+        # initial `prev_gbp = gbp_control`, so every grapheme cluster --
         # including the first -- is signalled by a `True` return.
         var count = 0
         var state = _GraphemeBreakState()
@@ -579,17 +579,17 @@ struct GraphemeSliceIter[
         var total = remaining.byte_length()
 
         while pos < total:
-            # ASCII fast path. Safe-ASCII bytes all have GBP_OTHER. Two
+            # ASCII fast path. Safe-ASCII bytes all have gbp_other. Two
             # consecutive safe-ASCII bytes always have a break between them
             # (GB999), and the first in such a run is a break start provided
             # the previous codepoint's GBP is not Prepend (GB9b). Runs of
             # safe-ASCII bytes are therefore one-grapheme-per-byte.
-            if _is_safe_ascii_for_grapheme(ptr[unsafe_offset=pos]) and (
-                state.prev_gbp != GBP_PREPEND
+            if _is_safe_ascii_for_grapheme(ptr.unsafe_offset(pos)[]) and (
+                state.prev_gbp != gbp_prepend
             ):
                 var run_start = pos
                 while pos < total and _is_safe_ascii_for_grapheme(
-                    ptr[unsafe_offset=pos]
+                    ptr.unsafe_offset(pos)[]
                 ):
                     pos += 1
                 count += pos - run_start

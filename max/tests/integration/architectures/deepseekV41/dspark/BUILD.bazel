@@ -61,13 +61,10 @@ modular_py_test(
         "//max/python/max/_interpreter_ops",
     ],
     imports = ["."],
-    # Every case realizes its own eager graph (each test opens its own
-    # realization context, so no fixture can carry the cost), and the
-    # suite ran past the 900 s long timeout in CI -- 908 s wall with all
-    # 34 cases passing. Shard it, like the module_v3 suites, so each
-    # shard's cases stay well inside the budget.
+    # Every case realizes its own eager graph (about 1500 s for the 44
+    # cases plus about 150 s fixed per shard); 16 shards stay under 300 s.
     per_test_shard_count = {
-        "test_dspark_spec_adapters.py": 4,
+        "test_dspark_spec_adapters.py": 16,
     },
     deps = [
         ":dspark_test_support",

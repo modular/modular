@@ -26,16 +26,6 @@ from max.graph import DeviceRef, Graph, TensorType
 from max.graph.weights import Weights, WeightsAdapter
 from max.nn.kv_cache import MultiKVCacheParams
 from max.nn.outputs import ReturnLogits
-from max.pipelines.architectures.gemma4.batch_vision_inputs import (
-    VisionRawInputs,
-)
-from max.pipelines.architectures.gemma4.context import Gemma4Context
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-)
-from max.pipelines.architectures.gemma4.weight_adapters import (
-    gemma4_weight_entry,
-)
 from max.pipelines.context import ImageMetadata
 from max.pipelines.lib import (
     CheckpointRole,
@@ -59,9 +49,13 @@ from max.tensor.sharding import DeviceMesh
 from transformers import AutoConfig
 
 from .batch_processor import Gemma4ModuleV3BatchProcessor
+from .batch_vision_inputs import VisionRawInputs
+from .context import Gemma4Context
 from .gemma4 import Gemma4, Gemma4TextModel
 from .inputs import Gemma4Inputs
+from .model_config import Gemma4ForConditionalGenerationConfig
 from .vision_model.vision_model import Gemma4VisionModel
+from .weight_adapters import gemma4_weight_entry
 
 
 def _to_buffer(t: Tensor) -> Buffer:

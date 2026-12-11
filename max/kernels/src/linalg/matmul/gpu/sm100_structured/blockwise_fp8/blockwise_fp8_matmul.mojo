@@ -272,7 +272,8 @@ def blockwise_fp8_matmul[
     comptime if swap_ab:
         var c_out = SwapOutput[c_type](
             rebind[MutPointer[Scalar[c_type], MutUntrackedOrigin]](
-                c.ptr.unsafe_bitcast[Scalar[c_type]]()
+                c.unsafe_ptr()
+                .unsafe_bitcast[Scalar[c_type]]()
                 .unsafe_mut_cast[True]()
                 .unsafe_origin_cast[MutUntrackedOrigin]()
             )

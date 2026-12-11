@@ -144,7 +144,7 @@ def test_cast_init() raises:
         Float32(Float64(123456789.123456789)), Float32(123456789.123456789)
     )
 
-    # Float to int/uint floors
+    # Float to int/uint truncates toward zero
     assert_equal(Int64(Float64(42.2)), Int64(42))
 
     # Pass a scalar to initialize a SIMD vector with more elements
@@ -434,7 +434,7 @@ def test_issue_20421() raises:
     var allocation = alloc(a_layout).into_managed()
     var ptr = allocation.unsafe_ptr()
     for i in range(16 * 64):
-        ptr[unsafe_offset=i] = UInt8(i & 255)
+        ptr.unsafe_offset(i)[] = UInt8(i & 255)
     var av16 = (
         ptr.unsafe_offset(128 + 64 + 4)
         .unsafe_bitcast[Int32]()
@@ -950,6 +950,34 @@ def test_divmod() raises:
             SIMD[.int32, 4](3, 0, 0, 0),
         ),
     )
+
+
+def test_divmod_float_zero_divisor() raises:
+    # A float zero divisor gives the IEEE results of `//` and `%` (inf or
+    # nan), not 0. Integer zero divisors still give 0 (see `test_divmod`).
+    var x = black_box(SIMD[DType.float64, 4](1.0, -1.0, 0.0, 7.0))
+    var y = black_box(SIMD[DType.float64, 4](0.0, 0.0, 0.0, 2.0))
+    var q, r = divmod(x, y)
+    assert_true(isinf(q[0]) and q[0] > 0)
+    assert_true(isinf(q[1]) and q[1] < 0)
+    assert_true(isnan(q[2]))
+    assert_equal(q[3], 3.0)
+    assert_true(isnan(r[0]))
+    assert_true(isnan(r[1]))
+    assert_true(isnan(r[2]))
+    assert_equal(r[3], 1.0)
+
+    # Same as `//` and `%`, lane by lane (`nan != nan`, so compare the masks).
+    var fq = x // y
+    assert_equal(isnan(q), isnan(fq))
+    assert_equal(isinf(q), isinf(fq))
+    assert_equal(q.lt(0), fq.lt(0))
+    assert_equal(isnan(r), isnan(x % y))
+
+    # Float32, evaluated at compile time.
+    comptime ct = divmod(Float32(1.0), Float32(0.0))
+    assert_true(isinf(ct[0]) and ct[0] > 0)
+    assert_true(isnan(ct[1]))
 
 
 def test_rmod() raises:
@@ -2032,6 +2060,14 @@ def test_split() raises:
     var tup8 = SIMD[.uint, 8](1, 2, 3, 4, 5, 6, 7, 8).split()
     assert_equal(tup8[0], type_of(tup8[0])(1, 2, 3, 4))
     assert_equal(tup8[1], type_of(tup8[1])(5, 6, 7, 8))
+
+    # The halves have a concrete width, so they compare with a plain SIMD type.
+    var first, second = SIMD[.int32, 4](1, 2, 3, 4).split()
+    assert_equal(first, SIMD[.int32, 2](1, 2))
+    assert_equal(second, SIMD[.int32, 2](3, 4))
+    var lo, hi = SIMD[.uint8, 8](1, 2, 3, 4, 5, 6, 7, 8).split()
+    assert_equal(lo, SIMD[.uint8, 4](1, 2, 3, 4))
+    assert_equal(hi, SIMD[.uint8, 4](5, 6, 7, 8))
 
 
 def test_contains() raises:

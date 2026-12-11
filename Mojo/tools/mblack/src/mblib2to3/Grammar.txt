@@ -29,7 +29,7 @@ global_effect_keyword: 'raises' [raises_type] | 'escaping' | 'capturing'
 # and would steal the capture list from `raises {a, b}`. Subscripts use the
 # same `testlist_gexp` as inside `[...]` elsewhere in the grammar.
 raises_type: dotted_name ( '[' testlist_gexp ']' )* | '(' [testlist_gexp] ')'
-named_effect: NAME ['(' STRING ')']
+named_effect: NAME ['(' test ')']
 captures: '{' [capture_list] '}'
 capture_list: capture_item (',' capture_item)* [',']
 # Support both specific captures (e.g., "var x", "var x^", "mut y") and
@@ -176,7 +176,7 @@ old_test: or_test | old_lambdef
 # Only the header is mirrored: the body stays old_test, which cannot be a bare
 # conditional, so a trailing `if` stays the comprehension's filter instead of
 # becoming a ternary that would swallow it.
-old_lambdef: 'lambda' ([metaparams] [parameters [named_effect*] [global_effects]] [captures] ['->' result_type] | [varargslist]) ':' old_test
+old_lambdef: 'lambda' ([metaparams] [parameters [named_effect*] [global_effects]] [captures] ['->' result_type] | varargslist [captures] ['->' result_type]) ':' old_test
 
 namedexpr_test: asexpr_test [':=' asexpr_test]
 
@@ -227,9 +227,11 @@ testlist_gexp: (namedexpr_test|star_expr) ( old_comp_for | (',' (namedexpr_test|
 # branch overlap: both can start with `(` (Python via a tuple-arg `vfpdef`) and both
 # are nullable. pgen merges the shared transitions; the token after `(` (typed vs bare
 # name) picks the reading, and both format identically, so the merge is benign. Only
-# `[` / `{` / `->` are unique to the Mojo branch; a bare NAME / `*` / `**` stays
-# exclusively Python — making the whole production a superset of Python's form.
-lambdef: 'lambda' ([metaparams] [parameters [named_effect*] [global_effects]] [captures] ['->' result_type] (where_clause)* [accesses_clause] | [varargslist]) ':' test
+# `[` / `{` / `->` start the Mojo branch; a bare NAME / `*` / `**` starts the Python
+# branch. Mojo also lets an unparenthesized (untyped) arg list take a capture list
+# and return type (`lambda x {y} -> R: e`), so the `varargslist` branch accepts them
+# too — making the whole production a superset of Python's form.
+lambdef: 'lambda' ([metaparams] [parameters [named_effect*] [global_effects]] [captures] ['->' result_type] (where_clause)* [accesses_clause] | varargslist [captures] ['->' result_type]) ':' test
 trailer: '(' [arglist] ')' | '{' [dictsetmaker] '}' | '[' [subscriptlist] ']' | '.' NAME
 subscriptlist: (subscript|star_expr) (',' (subscript|star_expr))* [',']
 subscript: test [':=' test] | [test] ':' [test] [sliceop] | test ['=' [test] ':' [test] [sliceop]] | test ['=' test] | '**' test

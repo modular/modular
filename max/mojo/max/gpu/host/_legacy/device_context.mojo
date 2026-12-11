@@ -43,14 +43,11 @@ from std.ffi import (
 from std.sys import (
     bit_width_of,
     get_defined_bool,
-    get_defined_string,
-    is_defined,
     is_gpu,
     size_of,
 )
-from std.sys.compile import DebugLevel, OptimizationLevel
+from std.sys.compile import debug_level, optimization_level
 from std.sys.info import CompilationTarget
-from std.sys.defines import _is_bool_like
 
 from std.reflection import call_location, SourceLocation
 from std.builtin.rebind import downcast
@@ -62,7 +59,14 @@ from std.builtin.device_passable import (
 from std.atomic import Atomic
 from std.compile.compile import CompiledFunctionInfo
 from std.reflection import reflect, reflect_fn
-from std.memory import OwnedPointer, Pointer, unsafe_stack_allocation
+from std.memory import (
+    ImmOpaquePointer,
+    MutOpaquePointer,
+    OpaquePointer,
+    OwnedPointer,
+    Pointer,
+    unsafe_stack_allocation,
+)
 from std.memory import alloc, dealloc, ThinAllocation, Layout, MaybeUninit
 from std.memory.unsafe import bitcast
 
@@ -81,12 +85,8 @@ from max._plugin import MaxPluginForTarget
 
 from ..info import get_gpu_info, default_accelerator
 
-from ..compile import (
-    _compile_code,
-    _cross_compilation,
-    _ptxas_compile,
-    _to_sass,
-)
+from ..compile import _compile_code, _cross_compilation
+from .._dump import _dump_forms, _KernelDumps
 
 from ._device_context_metal import (
     MetalEnqueueFunctionArgs,
@@ -1044,8 +1044,10 @@ struct LegacyDeviceBuffer[dtype: DType](
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         """Device dtype mapping from DeviceBuffer to the device's `Pointer`."""
-        # An empty buffer has no device pointer, so nothing is encoded.
+        # An empty buffer has no storage to bind. Pass only its address, so
+        # that the argument slot is always written.
         if len(self) == 0:
+            self._device_ptr._to_device_type(encoder, target)
             return
         encoder.encode_device_ptr(
             _LegacyBufferArg[Self.dtype](
@@ -2329,10 +2331,6 @@ def _enqueue_packed_checked[
         )
 
 
-def _is_path_like(ss: StringSpan) -> Bool:
-    return ss.startswith("/") or ss.startswith("~") or ss.startswith("./")
-
-
 # const char *AsyncRT_DeviceContext_loadFunctionWithDebugName(
 #     const DeviceFunction **result, const DeviceContext *ctx,
 #     const char *moduleName, const char *functionName, const char *data,
@@ -2366,7 +2364,7 @@ def _load_function(
     Raises:
         If the runtime fails to load the kernel.
     """
-    comptime debug_level = DebugLevel.level
+    comptime debug_level_str = debug_level.level
     # An owned copy: a StaticString's C span is not guaranteed to be
     # NUL-terminated, and the shim reads the name up to the first NUL.
     var owned_debug_name = String(debug_name)
@@ -2391,8 +2389,8 @@ def _load_function(
             function_name.as_c_string_span(),
             asm.as_c_string_span(),
             c_size_t(asm.byte_length()),
-            debug_level.as_c_string_span(),
-            Int32(Int(OptimizationLevel)),
+            debug_level_str.as_c_string_span(),
+            Int32(Int(optimization_level)),
             owned_debug_name.as_c_string_span(),
         ),
     )
@@ -2409,7 +2407,6 @@ struct LegacyDeviceFunction[
     target: CompilationTarget = default_accelerator(),
     compile_options: StaticString = target.default_compile_options(),
     link_options: StaticString = "",
-    _ptxas_info_verbose: Bool = False,
 ](ImplicitlyCopyable):
     """Represents a compiled device function for GPU execution.
 
@@ -2426,7 +2423,6 @@ struct LegacyDeviceFunction[
         target: The target architecture for compilation. Defaults to the current GPU target.
         compile_options: The string of compilation options to pass to the compiler.
         link_options: The string of linker options to pass to the linker.
-        _ptxas_info_verbose: Whether to enable verbose PTX assembly output. Defaults to False.
 
     Example:
 
@@ -2575,188 +2571,24 @@ struct LegacyDeviceFunction[
             )
         )
 
-    @staticmethod
-    def _dump_q[name: String, val: _DumpPath]() -> Tuple[Bool, _DumpPath]:
-        comptime env_var = "DUMP_GPU_" + name.upper()
-
-        comptime if is_defined[env_var]():
-            comptime env_val = get_defined_string[env_var]()
-
-            comptime if _is_bool_like[env_val]():
-                comptime env_bool_val = get_defined_bool[env_var]()
-                return env_bool_val, _DumpPath(env_bool_val)
-            elif _is_path_like(env_val):
-                return True, _DumpPath(Path(env_val))
-            else:
-                comptime assert False, String(
-                    "the environment variable '",
-                    env_var,
-                    (
-                        "' is not a valid value. The value should either be"
-                        " a boolean value or a path like value, but got '"
-                    ),
-                    env_val,
-                    "'",
-                )
-
-        elif val.isa[Bool]():
-            return val.unsafe_get[Bool](), val
-
-        elif val.isa[Path]():
-            return val.unsafe_get[Path]() != Path(""), val
-
-        elif val.isa[StaticString]():
-            return val.unsafe_get[StaticString]() != "", val
-
-        else:
-            return val.isa[def() thin -> Path](), val
-
-    @staticmethod
-    def _cleanup_asm(s: StringSpan) -> String:
-        return (
-            String(s)
-            .replace("\t// begin inline asm\n", "")
-            .replace("\t// end inline asm\n", "")
-            .replace("\t;;#ASMSTART\n", "")
-            .replace("\t;;#ASMEND\n", "")
-        )
-
-    def _expand_path(imm self, path: Path) -> Path:
-        """If the path contains a `%` character, it is replaced with the module
-        name. This allows one to dump multiple kernels which are disambiguated
-        by the module name.
-        """
-        return String(path).replace("%", self._func_impl.module_name)
-
-    def _expand_path(imm self, path: StaticString) -> Path:
-        """If the path contains a `%` character, it is replaced with the module
-        name. This allows one to dump multiple kernels which are disambiguated
-        by the module name.
-        """
-        return String(path).replace("%", self._func_impl.module_name)
-
-    @inline(.never)
-    def dump_rep[
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-    ](imm self) raises:
-        """Dumps various representations of the compiled device function.
-
-        This method dumps the assembly, LLVM IR, and/or SASS code for the compiled
-        device function based on the provided parameters. The output can be directed
-        to stdout or written to files.
+    @doc_hidden
+    def _dump[dumps: _KernelDumps](imm self) raises:
+        """Dumps the forms of the compiled function that `dumps` and the
+        `DUMP_GPU_*` defines request.
 
         Parameters:
-            dump_asm: Controls dumping of assembly code. Can be a boolean, a file path,
-                or a function returning a file path.
-            dump_llvm: Controls dumping of LLVM IR. Can be a boolean, a file path,
-                or a function returning a file path.
-            _dump_sass: Controls dumping of SASS code (internal use). Can be a boolean,
-                a file path, or a function returning a file path. Runs
-                the `ptxas` and `nvdisasm` named by the `MODULAR_PTXAS_PATH`
-                and `MODULAR_NVDISASM_PATH` environment variables if set,
-                otherwise the ones in `/usr/local/cuda/bin`.
+            dumps: Where to dump each form.
 
         Raises:
-            If any file operations fail during the dumping process.
-
-        Notes:
-
-        When a path contains '%', it will be replaced with the module name to
-        help disambiguate multiple kernel dumps.
+            If a dump file can't be written, or a CUDA toolkit tool fails.
         """
-
-        # Get ASM - either from the pre-compiled func_impl or by compiling now
-        def get_asm() {imm} -> StaticString:
-            comptime if Self._emission_kind == "asm":
-                return self._func_impl.asm
-            return _compile_code[
-                Self.func,
-                emission_kind="asm",
-                target=Self.target,
-                compile_options=Self.compile_options,
-                link_options=Self.link_options,
-            ]().asm
-
-        comptime if Self._ptxas_info_verbose:
-            print(_ptxas_compile[Self.target](String(get_asm()), options="-v"))
-
-        comptime dump_asm_tup = Self._dump_q["asm", dump_asm]()
-        comptime do_dump_asm = dump_asm_tup[0]
-        comptime dump_asm_val = dump_asm_tup[1]
-
-        comptime if do_dump_asm:
-            var asm = self._cleanup_asm(get_asm())
-
-            comptime if dump_asm_val.isa[def() thin -> Path]():
-                comptime dump_asm_fn = dump_asm_val.unsafe_get[
-                    def() thin -> Path
-                ]()
-                dump_asm_fn().write_text(asm)
-            elif dump_asm_val.isa[Path]():
-                self._expand_path(dump_asm_val.unsafe_get[Path]()).write_text(
-                    asm
-                )
-            elif dump_asm_val.isa[StaticString]():
-                self._expand_path(
-                    dump_asm_val.unsafe_get[StaticString]()
-                ).write_text(asm)
-            else:
-                print(asm)
-
-        comptime dump_sass_tup = Self._dump_q["sass", _dump_sass]()
-        comptime do_dump_sass = dump_sass_tup[0]
-        comptime dump_sass_val = dump_sass_tup[1]
-
-        comptime if do_dump_sass:
-            var ptx = Self._cleanup_asm(get_asm())
-            var sass = _to_sass[Self.target](ptx)
-
-            comptime if dump_sass_val.isa[def() thin -> Path]():
-                comptime _dump_sass_fn = dump_sass_val.unsafe_get[
-                    def() thin -> Path
-                ]()
-                _dump_sass_fn().write_text(sass)
-            elif dump_sass_val.isa[Path]():
-                self._expand_path(dump_sass_val.unsafe_get[Path]()).write_text(
-                    sass
-                )
-            elif dump_sass_val.isa[StaticString]():
-                self._expand_path(
-                    dump_sass_val.unsafe_get[StaticString]()
-                ).write_text(sass)
-            else:
-                print(sass)
-
-        comptime dump_llvm_tup = Self._dump_q["llvm", dump_llvm]()
-        comptime do_dump_llvm = dump_llvm_tup[0]
-        comptime dump_llvm_val = dump_llvm_tup[1]
-
-        comptime if do_dump_llvm:
-            var llvm = _compile_code[
-                Self.func,
-                emission_kind="llvm-opt",
-                target=Self.target,
-                compile_options=Self.compile_options,
-                link_options=Self.link_options,
-            ]().asm
-
-            comptime if dump_llvm_val.isa[def() thin -> Path]():
-                comptime dump_llvm_fn = dump_llvm_val.unsafe_get[
-                    def() thin -> Path
-                ]()
-                dump_llvm_fn().write_text(llvm)
-            elif dump_llvm_val.isa[Path]():
-                self._expand_path(dump_llvm_val.unsafe_get[Path]()).write_text(
-                    llvm
-                )
-            elif dump_llvm_val.isa[StaticString]():
-                self._expand_path(
-                    dump_llvm_val.unsafe_get[StaticString]()
-                ).write_text(llvm)
-            else:
-                print(llvm)
+        _dump_forms[
+            Self.func,
+            target=Self.target,
+            compile_options=Self.compile_options,
+            link_options=Self.link_options,
+            dumps=dumps,
+        ]()
 
     @inline(.always)
     def _check_pdl_wait(imm self, attributes: List[LaunchAttribute]) raises:
@@ -2852,18 +2684,7 @@ struct LegacyDeviceFunction[
     ) raises:
         self._check_pdl_wait(attributes)
         comptime num_args = Ts.length
-        # A kernel may take no arguments; keep the buffers non-empty.
-        comptime num_slots = max(num_args, 1)
-
-        var dense_args = DenseArgs[args.origin, num_slots]()
-
-        comptime for i in range(num_args):
-            dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
-                NoneType
-            ]()
-
-        comptime for i in range(num_args):
-            dense_args.sizes.unsafe_get(i) = UInt64(size_of[Ts[i]]())
+        var dense_args = DenseArgs(*args)
 
         if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
@@ -2971,28 +2792,19 @@ struct LegacyDeviceFunction[
 
         var translated_arg_offsets = validated_args[1].copy()
 
-        # We need the total byte size of arguments as a compile time constant,
-        # so we break out the calculation into a function executed at compile
-        # time.
-        def calculate_args_size() -> Int:
-            var tmp_args_size = 8  # always reserve 8 extra bytes for alignment.
-
-            comptime for i in range(num_encoded):
-                comptime actual_arg_type = Ts[i]
-                tmp_args_size += align_up(
-                    size_of[actual_arg_type.device_type, target=Self.target](),
-                    8,
-                )
-            return tmp_args_size
-
-        comptime args_size = calculate_args_size()
+        comptime args_layout = _launch_args._encoded_args_layout[
+            Self.target, Ts
+        ]()
 
         # Space to store the arguments to the kernel that have been converted
         # from host dtype to device dtype. Shared by both the Metal and the
-        # default branch below.
-        var translated_args = Array[Byte, args_size](uninitialized=True)
+        # default branch below. The extra `args_layout.align` bytes let the
+        # arguments start at an aligned address.
+        var translated_args = Array[Byte, args_layout.size + args_layout.align](
+            uninitialized=True
+        )
         var start_addr = Int(translated_args.unsafe_ptr())
-        var extra_align = align_up(start_addr, 8) - start_addr
+        var extra_align = align_up(start_addr, args_layout.align) - start_addr
 
         # Launch attributes and constant-memory copies are independent of the
         # arg-encoding scheme, so apply them once before branching on backend.
@@ -3302,7 +3114,7 @@ struct LegacyDeviceExternalFunction[
         #     size_t dataLen, const char *debugLevel, int32_t optimizationLevel)
         var module_name = StaticString("")
         var result: _DeviceFunctionPtr[mut=True] = {}
-        var debug_level = String(DebugLevel)
+        var debug_level_str = String(debug_level)
         _checked(
             external_call[
                 "AsyncRT_DeviceContext_loadFunction",
@@ -3313,7 +3125,7 @@ struct LegacyDeviceExternalFunction[
                 type_of(function_name.as_c_string_span()),
                 type_of(asm.as_c_string_span()),
                 c_size_t,
-                type_of(debug_level.as_c_string_span()),
+                type_of(debug_level_str.as_c_string_span()),
                 Int32,
             ](
                 Pointer(to=result),
@@ -3322,8 +3134,8 @@ struct LegacyDeviceExternalFunction[
                 function_name.as_c_string_span(),
                 asm.as_c_string_span(),
                 c_size_t(asm.byte_length()),
-                debug_level.as_c_string_span(),
-                Int32(Int(OptimizationLevel)),
+                debug_level_str.as_c_string_span(),
+                Int32(Int(optimization_level)),
             )
         )
         self._handle = result

@@ -45,7 +45,7 @@ import max.gpu.primitives.block as block
 import max.gpu.primitives.warp as warp
 from max.gpu.host import DeviceContext, default_accelerator
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.memory import bitcast, unsafe_stack_allocation
+from std.memory import MutOpaquePointer, bitcast, unsafe_stack_allocation
 from std.math import align_up, ceildiv, sqrt
 from std.time import global_perf_counter_ns
 from std.utils.numerics import min_or_neg_inf
@@ -128,6 +128,7 @@ trait RowBound(DevicePassable, TrivialRegisterPassable):
         ...
 
 
+@__transparent_wrapper
 struct RowBoundsPtr(RowBound):
     """Row bounds read from a `[rows]` int32 device buffer."""
 

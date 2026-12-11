@@ -233,7 +233,7 @@ def _allgather_naive[
             DeviceBuffer(
                 rctx,
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-                    input_buffers[i].ptr
+                    input_buffers[i].unsafe_ptr()
                 ),
                 input_buffers[i].num_elements(),
                 owning=False,
@@ -244,7 +244,7 @@ def _allgather_naive[
         var output_device_buffer = DeviceBuffer(
             ctx,
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
-                output_buffers[input_idx].ptr
+                output_buffers[input_idx].unsafe_ptr()
             ),
             output_buffers[input_idx].num_elements(),
             owning=False,
@@ -295,20 +295,20 @@ def _allgather_p2p_kernel[
     var my_sig = rank_sigs[_my_rank]
 
     comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
-    var src_ptrs_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: rebind[SrcPtrType](
-            src_tensors[circular_add[ngpus](_my_rank, i)].ptr
+    var src_ptrs_rr = Array[SrcPtrType, ngpus](
+        fill_with_unrolled=lambda [i](): rebind[SrcPtrType](
+            src_tensors[circular_add[ngpus](_my_rank, i)].unsafe_ptr()
         )
     )
 
     comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var out_ptrs_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> OutPtrType: outputs[
+    var out_ptrs_rr = Array[OutPtrType, ngpus](
+        fill_with_unrolled=lambda [i](): outputs[
             circular_add[ngpus](_my_rank, i)
         ]
     )
-    var lengths_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> Int: Int(
+    var lengths_rr = Array[Int, ngpus](
+        fill_with_unrolled=lambda [i](): Int(
             lengths[circular_add[ngpus](_my_rank, i)]
         )
     )
@@ -430,7 +430,8 @@ def _allgather_tma_kernel[
 
     var src_g = (
         src_tensors[my_src_idx]
-        .ptr.unsafe_bitcast[UInt8]()
+        .unsafe_ptr()
+        .unsafe_bitcast[UInt8]()
         .unsafe_address_space_cast[.global]()
     )
     var dst_g = (
@@ -682,8 +683,8 @@ def _allgather_relay_kernel[
         # comptime-indexed Array of the `ngpus - 1` live destinations stays
         # in registers and drops the skip-self test from the inner loop.
         comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-        var dst_ptrs = Array[_, ngpus - 1](
-            fill_with_unrolled=lambda [k: Int]() -> OutPtrType: peer_out_ptrs[
+        var dst_ptrs = Array[OutPtrType, ngpus - 1](
+            fill_with_unrolled=lambda [k](): peer_out_ptrs[
                 circular_add[ngpus](src_idx, k + 1) * ngpus + src_idx
             ]
         )
@@ -915,36 +916,32 @@ def _allgather_p2p[
     comptime SrcType = TileTensor[
         dtype, in_layout, ImmOrigin(in_origin), Engine=in_engine
     ]
-    var group_srcs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> SrcType: input_buffers[
-            group_start + i
-        ].as_imm()
+    var group_srcs = Array[SrcType, group_size](
+        fill_with_unrolled=lambda [i](): input_buffers[group_start + i].as_imm()
     )
-    var lengths = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Int: input_buffers[
+    var lengths = Array[Int, group_size](
+        fill_with_unrolled=lambda [i](): input_buffers[
             group_start + i
         ].num_elements()
     )
 
     # Prepare output pointers: this device's own slice of the world outputs.
     comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var output_ptrs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> OutPtrType: rebind[OutPtrType](
-            output_buffers[my_rank * group_size + i].ptr
+    var output_ptrs = Array[OutPtrType, group_size](
+        fill_with_unrolled=lambda [i](): rebind[OutPtrType](
+            output_buffers[my_rank * group_size + i].unsafe_ptr()
         )
     )
 
     # This device's GROUP's signal pointers, re-indexed to [0, group_size).
     # Byte-identical to `rank_sigs` for a full-world collective.
-    var group_sigs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Pointer[
-            Signal, MutAnyOrigin
-        ]: rank_sigs[group_start + i]
+    var group_sigs = Array[Pointer[Signal, MutAnyOrigin], group_size](
+        fill_with_unrolled=lambda [i](): rank_sigs[group_start + i]
     )
 
     # Build Int32 versions for passing to GPU kernels.
-    var lengths_i32 = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Int32: Int32(lengths[i])
+    var lengths_i32 = Array[Int32, group_size](
+        fill_with_unrolled=lambda [i](): Int32(lengths[i])
     )
 
     # Relay path: with an even number of groups, adjacent groups pair up and
@@ -964,25 +961,23 @@ def _allgather_p2p[
             pair_base + group_size if group_start == pair_base else pair_base
         )
 
-        var peer_srcs = Array[_, group_size](
-            fill_with_unrolled=lambda [i: Int]() -> SrcType: input_buffers[
+        var peer_srcs = Array[SrcType, group_size](
+            fill_with_unrolled=lambda [i](): input_buffers[
                 peer_start + i
             ].as_imm()
         )
-        var peer_lengths = Array[_, group_size](
-            fill_with_unrolled=lambda [i: Int]() -> Int32: Int32(
+        var peer_lengths = Array[Int32, group_size](
+            fill_with_unrolled=lambda [i](): Int32(
                 input_buffers[peer_start + i].num_elements()
             )
         )
         # `[d * group_size + s]`: the buffer on the peer group's rank `d` that
         # receives its rank `s`.
-        var peer_output_ptrs = Array[_, group_size * group_size](
-            fill_with_unrolled=lambda [k: Int]() -> OutPtrType: rebind[
-                OutPtrType
-            ](
+        var peer_output_ptrs = Array[OutPtrType, group_size * group_size](
+            fill_with_unrolled=lambda [k](): rebind[OutPtrType](
                 output_buffers[
                     (peer_start + k // group_size) * group_size + k % group_size
-                ].ptr
+                ].unsafe_ptr()
             )
         )
 
@@ -1001,11 +996,9 @@ def _allgather_p2p[
         ](pair_max_length * size_of[dtype]())
 
         if pair_max_length > 0 and recipe.relay_percent > 0:
-            var relay_sigs = Array[_, 2 * group_size](
-                fill_with=lambda (i: Int) -> Pointer[
-                    Signal, MutAnyOrigin
-                ]: rank_sigs[pair_base + i]
-            )
+            var relay_sigs = Array[
+                Pointer[Signal, MutAnyOrigin], 2 * group_size
+            ](fill_with=lambda i: rank_sigs[pair_base + i])
 
             return _allgather_p2p_relay(
                 output_ptrs,
@@ -1226,8 +1219,8 @@ def allgather[
             )
         else:
             comptime OutputTensorType = type_of(output_buffers[0])
-            var my_outputs = Array[_, ngpus](
-                fill_with_unrolled=lambda [i: Int]() -> OutputTensorType: (
+            var my_outputs = Array[OutputTensorType, ngpus](
+                fill_with_unrolled=lambda [i](): (
                     output_buffers[my_rank * ngpus + i]
                 )
             )
@@ -1358,9 +1351,11 @@ def allgather_rows_slice[
     # peer. The windows keep the input type so `allgather` is reused as is.
     comptime InTileType = type_of(input_buffers[0])
     var windows = Array[InTileType, ngpus](
-        fill_with_unrolled=lambda [j: Int]() -> InTileType: rebind[InTileType](
+        fill_with_unrolled=lambda [j](): rebind[InTileType](
             TileTensor(
-                input_buffers[j].ptr.unsafe_offset(my_rank * slice_elems),
+                input_buffers[j]
+                .unsafe_ptr()
+                .unsafe_offset(my_rank * slice_elems),
                 row_major(slice_elems),
             )
         )

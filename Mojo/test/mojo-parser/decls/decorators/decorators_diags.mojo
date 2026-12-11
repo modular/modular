@@ -207,7 +207,7 @@ struct CheckImplicit(Movable where False):
     def __init__(out self, c: Bool): pass
 
 struct DeprecatedImplicitConversion(Movable where False):
-    # expected-note @+2 {{implicit constructor for 'DeprecatedImplicitConversion' declared here}}
+    # expected-note @+2 @times(2) {{implicit constructor for 'DeprecatedImplicitConversion' declared here}}
     @implicit(deprecated=True)
     def __init__(out self, value: Int):
         pass
@@ -243,7 +243,7 @@ def bad_extern_4(): ...
 
 # expected-error @+2 {{unexpected function body in extern function declaration, use `...`}}
 @extern("add_one")
-def my_extern_add_one(x: Int) abi("Mojo") -> Int:
+def my_extern_add_one(x: Int) abi(.mojo) -> Int:
     return x + 1
 
 struct HasExtern(Movable where False):

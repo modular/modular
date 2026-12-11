@@ -98,7 +98,7 @@ void prepareCompile(MOFContext &ctx, const MOFConfig *mofConfig,
 
   // Set iff Python `Analysis::seed_kernel_decls` already seeded kernel decls,
   // so mogg-import-packages can be skipped.
-  if (module->hasAttr(MOGG::kOpaqueTypeMappingAttrName))
+  if (module->hasAttr(MOGG::kKernelDeclsSeededAttrName))
     opts.kernelDeclsPrePopulated = true;
 
   // Before the key, so tile and non-tile compiles never collide.

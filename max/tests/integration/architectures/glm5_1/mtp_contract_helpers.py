@@ -23,24 +23,26 @@ import numpy as np
 import pytest
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import DeviceRef
+from max.graph import DeviceRef, TensorValue
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.kv_cache.cache_params import MLAKVCacheParams
-from max.pipelines.architectures.deepseekV3_2_modulev3.deepseekV3_2 import (
-    DeepseekV3_2TextModel,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.layers.sparse_mla import (
-    Selection,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.model_config import (
-    DeepseekV3_2Config,
-)
-from max.pipelines.architectures.deepseekV3_2_modulev3.nextn import (
-    DeepseekV3_2NextN,
-)
 from max.pipelines.architectures.glm5_1_modulev3 import spec_adapters
 from max.pipelines.architectures.glm5_1_modulev3.glm5_1 import Glm5_1Decoder
+from max.pipelines.architectures.glm5_1_modulev3.layers.sparse_mla import (
+    Selection,
+)
+from max.pipelines.architectures.glm5_1_modulev3.model_config import (
+    Glm5_1Config,
+)
+from max.pipelines.architectures.glm5_1_modulev3.nextn import (
+    Glm5_1NextN,
+)
+from max.pipelines.architectures.glm5_1_modulev3.text_model import (
+    Glm5_1TextModel,
+)
+from max.pipelines.lib.utils import _replica_live_ends
 from max.pipelines.speculative import driver as spec_driver
+from max.pipelines.speculative.draft_prefix import merged_live_ends
 from max.pipelines.speculative.driver import (
     DistributedInputs,
     SequentialBatch,
@@ -127,10 +129,10 @@ def _replicas(mesh: DeviceMesh) -> int:
     return mesh.num_devices
 
 
-def cpu_config(mesh: DeviceMesh) -> DeepseekV3_2Config:
+def cpu_config(mesh: DeviceMesh) -> Glm5_1Config:
     """Builds a decoder configuration with MLA caches on the given mesh."""
     devices = [DeviceRef.CPU()] * mesh.num_devices
-    return DeepseekV3_2Config(
+    return Glm5_1Config(
         dtype=DType.float32,
         # MLA params because the target's caches are MLA; the concrete type
         # also satisfies the abstract hooks the base class declares.
@@ -150,9 +152,9 @@ def cpu_config(mesh: DeviceMesh) -> DeepseekV3_2Config:
     )
 
 
-def text_model(mesh: DeviceMesh) -> DeepseekV3_2TextModel:
+def text_model(mesh: DeviceMesh) -> Glm5_1TextModel:
     """Builds the decoder state needed by the adapter and projection checks."""
-    model = object.__new__(DeepseekV3_2TextModel)
+    model = object.__new__(Glm5_1TextModel)
     model.mesh = mesh
     model.config = cpu_config(mesh)
     model.ep_config = None
@@ -281,6 +283,7 @@ def _spy_gather_prefix_rows() -> Callable[..., tuple[Tensor, Tensor]]:
         return_n_logits: Tensor,
         mesh: DeviceMesh,
         data_parallel_degree: int = 1,
+        live_ends: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         assert verify_lengths.mapping.mesh.devices == mesh.devices
         assert verify_lengths.is_distributed == (mesh.num_devices > 1)
@@ -291,6 +294,7 @@ def _spy_gather_prefix_rows() -> Callable[..., tuple[Tensor, Tensor]]:
             return_n_logits,
             mesh,
             data_parallel_degree,
+            live_ends,
         )
 
     return spy
@@ -327,10 +331,26 @@ def check_verified_prefix(
     """
     mesh = dp_tp_mesh(dp, tp) if tp > 1 else cpu_mesh(dp)
     h, query, verify_lengths, expected, counts = _prefix_fixture(mesh, k)
+    base_batch = make_batch(mesh, counts, width=1 + k)
+    # The anchored merge parks unspent budget behind each row's live end,
+    # built as the driver builds it so the dims match the real flow.
+    live_ends = (
+        Tensor.from_graph_value(
+            merged_live_ends(
+                TensorValue(base_batch.merged_offsets),
+                # One prompt row per request, the layout the merge anchors.
+                TensorValue(Tensor(list(range(dp + 1)), dtype=DType.uint32)),
+                TensorValue(verify_lengths),
+            )
+        )
+        if dp > 1
+        else None
+    )
     batch = replace(
-        make_batch(mesh, counts, width=1 + k),
+        base_batch,
         verify_lengths=verify_lengths,
         return_n_logits=Tensor([k + 1], dtype=DType.int64),
+        merged_live_ends=live_ends,
     )
     target_hidden = (
         batch_shards(target_hidden_rows, mesh)
@@ -352,6 +372,7 @@ def check_verified_prefix(
         hisparse: object,
         boundary: object = None,
         verify_lengths: Tensor | None = None,
+        live_ends: Tensor | None = None,
     ) -> tuple[Tensor, Tensor, Tensor]:
         assert hisparse is None
         assert boundary is None
@@ -362,8 +383,19 @@ def check_verified_prefix(
             return selected.local_shards[0]
 
         with patch.object(language_model, "_project", side_effect=project):
+            rebased = (
+                _replica_live_ends(
+                    live_ends,
+                    merged_offsets,
+                    boundaries,
+                    mesh,
+                    language_model.config.data_parallel_degree,
+                )
+                if live_ends is not None
+                else None
+            )
             logits, _ = language_model._variable_logits(
-                h, query, n, verify_lengths, boundaries
+                h, query, n, verify_lengths, boundaries, rebased
             )
         return logits, query, target_hidden
 
@@ -453,7 +485,7 @@ def check_decode_replica_rows(dp: int, tp: int) -> None:
     proposer = object.__new__(spec_adapters.Glm5_1MTPProposer)
     proposer.mesh = mesh
     proposer.language_model = text_model(mesh)
-    proposer.draft = object.__new__(DeepseekV3_2NextN)
+    proposer.draft = object.__new__(Glm5_1NextN)
     proposer.draft.config = cpu_config(mesh)
     proposer.draft.ep_config = None
     with (

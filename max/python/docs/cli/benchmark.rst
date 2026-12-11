@@ -45,9 +45,13 @@
 
     :::note
 
-    The `max benchmark` command is a convenient packaging for our open-source
-    [`benchmark_serving.py`](https://github.com/modular/modular/tree/main/max/python/max/benchmark#benchmark-max)
-    script and accepts all the same options, plus the `--profile` options
+    The `max benchmark` command runs the `main()` function of our open-source
+    [`sweep_benchmark_serving.py`](https://github.com/modular/modular/blob/main/max/python/max/benchmark/sweep_benchmark_serving.py)
+    script. That script runs
+    [`benchmark_serving.py`](https://github.com/modular/modular/blob/main/max/python/max/benchmark/benchmark_serving.py)
+    once for each `--max-concurrency` and `--request-rate` value, then saves
+    the results of each run to the log directory. `max benchmark` accepts the
+    same options as `benchmark_serving.py`, plus the `--profile` options
     described below.
 
     :::
@@ -81,18 +85,14 @@
 
     - `--model`: Hugging Face model ID or local path.
 
-    - `--endpoint`: API endpoint to send requests to. Choices:
-      `/v1/chat/completions`, `/v1/completions`, `/v1/responses`,
-      `/v1/images/generations`, `/v1/videos`, `/v1/videos/sync`,
-      `/v2/models/ensemble/generate_stream`. Default:
+    - `--endpoint`: API endpoint for text generation requests. Choices:
+      `/v1/chat/completions`, `/v1/completions`, and
+      `/v2/models/ensemble/generate_stream` (TensorRT-LLM). Default:
       `/v1/chat/completions`.
 
     - `--benchmark-task`: Type of workload to send. Choices:
       `text-generation`, `text-to-image`, `image-to-image`,
-      `text-to-video`, `image-to-video`. Default: `text-generation`. For
-      the image and video tasks, the endpoint is chosen from the backend
-      when you don't set `--endpoint`. See [Pixel
-      generation](#pixel-generation).
+      `text-to-video`, `image-to-video`. Default: `text-generation`.
 
     - `--num-gpus`: Number of GPUs the server uses. Set this to also report
       throughput per GPU.
@@ -298,6 +298,15 @@
       mix of a long-running server. Enabled by default. Formerly
       `--warmup-to-steady-state`, which still works.
 
+    - `--warmup-count`: For multiturn workloads, the number of chat
+      sessions that `--warmup-multiturn` starts at a later turn. This is a
+      number of sessions, not a concurrency limit. When unset, a finite
+      `--request-rate` sets it to the request rate times the mean session
+      lifetime, rounded up. Without a rate limit, it's
+      `--max-concurrent-conversations`, or `--max-concurrency` when that
+      option isn't set, and `0` when neither is set. Minimum: `1`. Ignored
+      with `--no-warmup-multiturn` and for single-turn workloads.
+
     - `--warmup-oversample-factor`: Number of candidate sessions per warmup
       slot. `0` disables length-biased warmup, `1` picks warmup turns
       uniformly at random, and `2` or more biases picks toward longer
@@ -317,9 +326,9 @@
 
     ### Dataset selection
 
-    - `--dataset-name`: Dataset to benchmark on. Determines the dataset class
-      and processing logic. Default: `sharegpt`. The supported datasets
-      are listed below.
+    - `--dataset-name`: Dataset to benchmark on. Determines where the requests
+      come from and how they are sampled. Default: `sharegpt`. The supported
+      datasets are listed below.
 
     - `--dataset-path`: Path to a local dataset file. Supported only for
       datasets that accept a local override, as listed below.
@@ -329,9 +338,13 @@
 
     Some datasets download from Hugging Face Hub or Hugging Face Datasets
     automatically. Others require `--dataset-path` or generate prompts in
-    memory. Only `axolotl`, `sonnet`, `chat-judge`, `obfuscated-conversations`,
-    `instruct-coder`, `batch-job`, and `local-image` read `--dataset-path`.
-    `nemotron-opencode` rejects it, and the other datasets ignore it.
+    memory. `--dataset-path` replaces the file a dataset reads when it reads a
+    single file: the Hugging Face download for `sharegpt`, `agentic-code`,
+    `code_debug`, `instruct-coder`, and `synthetic`, or the packaged file for
+    `axolotl` and `sonnet`. `chat-judge`, `obfuscated-conversations`,
+    `batch-job`, and `local-image` require it. Every other dataset reads
+    several files, streams its data, or generates it, and rejects
+    `--dataset-path` with an error.
 
     #### Text
 
@@ -546,6 +559,13 @@
       multiturn sessions, that include `--tools`. A selected session sends
       the tools on every turn. Default: `1.0`.
 
+    - `--tools-count`: Number of tools each selected request or multiturn
+      session sends, as a constant or a distribution string (such as
+      `Cat(8:0.2,24:0.6,40:0.2)`). A session draws once and sends the first
+      k tools of `--tools` on every turn. Must be a constant, `Cat`, `DU`,
+      or `U` distribution within 1 and the number of tools. Requires
+      `--tools`. Default: unset, which sends every tool.
+
     ### Multimodal input
 
     These options mix generated images into the prompts of any
@@ -578,7 +598,18 @@
 
     These options apply when `--benchmark-task` is an image or video task.
 
-    - `--image-width`, `--image-height`: Output image size in pixels.
+    The pixel generation tasks send requests to the endpoint that matches
+    `--backend`, as shown in the following table. Other backends don't
+    support these tasks.
+
+    | Backend                   | `text-to-image`, `image-to-image` | `text-to-video`, `image-to-video` |
+    |---------------------------|-----------------------------------|-----------------------------------|
+    | `modular`, `modular-chat` | `/v1/responses`                   | `/v1/responses`                   |
+    | `vllm`, `vllm-chat`       | `/v1/chat/completions`            | `/v1/videos/sync`                 |
+    | `sglang`, `sglang-chat`   | `/v1/images/generations`          | `/v1/videos`                      |
+
+    - `--image-width`, `--image-height`: Output image or video size in
+      pixels.
 
     - `--image-steps`: Number of denoising steps.
 
@@ -588,7 +619,7 @@
 
     - `--image-seed`: Seed for deterministic generation.
 
-    - `--num-frames`: Number of frames to generate. Required for
+    - `--num-frames`: Number of video frames to generate. Required for
       `text-to-video` and `image-to-video`.
 
     ### LoRA traffic
@@ -711,7 +742,8 @@
     ### Debugging
 
     - `--dry-run`: Build the dataset, print workload stats and a warmup
-      preview, then exit without contacting the server.
+      preview, then exit without sending any benchmark requests. A dry run
+      doesn't need a running server.
 
     - `--print-workload-stats`: Print the distribution of input lengths,
       output lengths, turns, and delays in the workload.
@@ -806,38 +838,53 @@
 
     For a walkthrough of setting up an endpoint and running a benchmark, see
     the [quickstart guide](/get-started).
-
     ## Output
 
-    Each run prints the following metrics on completion. Token throughput and
-    latency metrics are reported as a mean and percentiles.
+    Each run prints the result sections below. Sections and metrics appear
+    only when data is available or the relevant collection option is enabled.
 
-    - **Request throughput**: number of complete requests processed per second.
-    - **Input throughput**: number of input tokens processed per second.
-    - **Output throughput**: number of tokens generated per second.
-    - **TTFT** (time to first token): time from request start to first token
-      generation.
-    - **TPOT** (time per output token): time taken to generate each output
-      token after the first, computed per request as
+    ### Benchmark results
+
+    | Section                          | What it contains |
+    |----------------------------------|------------------|
+    | Serving Benchmark Result         | Request counts (successful and failed), benchmark duration, total input and generated tokens, input request rate, request throughput (completed requests per second), maximum concurrency, and total tokens per minute. |
+    | Request Mix                      | Percentage of requests that use structured output, tools, images, or LoRA adapters. Appears when the workload includes these features. |
+    | Latency Stats                    | Mean, standard deviation, and percentiles for request latency metrics. |
+    | Throughput Stats                 | Per-request input and output token throughput, and interactivity (output tokens per second as experienced by the user). Throughput percentiles are reversed because higher values are better. For example, P90 is the throughput that 90% of requests exceed. |
+    | Cache Stats                      | Percentage of prompt tokens served from the prefix cache, reported for the entire run and per turn when token statistics are available. Multiturn workloads also report per-turn KV cache retention: the percentage of the previous turn's block-aligned prefix that remains cached. |
+    | Token Stats                      | Maximum input, output, and total token counts across all requests. |
+    | GPU Statistics                   | Peak GPU memory usage, minimum available GPU memory, and GPU utilization (percentage of time that at least one GPU kernel is running). Requires `--collect-gpu-stats`. |
+    | CPU Statistics                   | CPU utilization of the server process. Requires `--collect-cpu-stats`. |
+    | Diagnostics                      | Steady-state detection results and client event-loop health. By default, metrics cover the detected steady-state window, so request counts may be lower than `--num-prompts`. See `--steady-state-filtering`. |
+    | Server Metrics (from Prometheus) | Server-reported metrics collected during the run. Requires `--collect-server-stats`. |
+
+    ### Latency metrics
+
+    Latency Stats reports the mean, standard deviation, and percentiles for the
+    following metrics:
+
+    - TTFT (time to first token): Time from request start until the first
+      token is generated.
+    - TPOT (time per output token): Average time to generate each output token
+      after the first. Calculated per request as
       `(latency - TTFT) / (output_tokens - 1)`.
-    - **ITL** (inter-token latency): time between consecutive token or
-      token-chunk generations.
-    - **Request latency**: time from request start to the end of the
-      response.
+    - Step TPOT: ITL divided by the number of tokens generated in each decode
+      step.
+    - ITL (inter-token latency): Time between consecutive tokens or token
+      chunks.
+    - Request latency: Total time from request start until the response
+      completes.
 
-    For multiturn workloads, the run also reports:
+    ### Additional notes
 
-    - **Per-turn cached token rate**: percentage of each turn's prompt tokens
-      served from prefix cache (when the server reports token statistics).
-    - **Per-turn KV cache retention**: for each turn after the first, the
-      percentage of the previous turn's block-aligned prefix that remains cached.
-      Surfaces when the server drops cached tokens across turns (distinct from
-      cached token rate, whose denominator includes new and uncacheable tokens).
-      Configure block alignment with `--kv-block-size`.
+    - Goodput: When `--goodput` is enabled, Serving Benchmark Result also
+      reports request goodput and goodput attainment.
+    - Per-GPU throughput: When `--num-gpus` is specified, Serving Benchmark
+      Result also reports total throughput per GPU.
+    - KV cache retention: Use `--kv-block-size` to configure the block size
+      used for per-turn KV cache retention.
 
-    When `--collect-gpu-stats` is enabled, the run also reports:
+    ### Result files
 
-    - **GPU utilization**: percentage of time during which at least one GPU
-      kernel is executing.
-    - **Peak GPU memory**: peak memory usage during the benchmark run.
-    - **Available GPU memory**: lowest free GPU memory during the run.
+    Each run also writes its results to the log directory. See `--log-dir` and
+    `--result-filename`.

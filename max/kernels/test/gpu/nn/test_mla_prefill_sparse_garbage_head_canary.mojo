@@ -87,7 +87,6 @@ post-fix, 0/24 seeds fail, every element bit-exact.
 
 from std.math import ceildiv, sqrt
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, randn_float64, seed
 from std.testing import assert_equal, assert_true
 
@@ -250,14 +249,14 @@ def _run_prefill_sparse_diff[
     # Generate random BF16 KV data: [batch_size * num_kv_tokens, qk_depth]
     # -----------------------------------------------------------------------
     var kv_total = batch_size * num_kv_tokens * QK_DEPTH
-    var kv_host = unsafe_alloc[Scalar[q_type]](kv_total)
-    randn[q_type](kv_host, kv_total, mean=0.0, standard_deviation=qkv_std)
+    var kv_host = List(length=kv_total, fill=Scalar[q_type](0))
+    randn(kv_host, mean=0.0, standard_deviation=qkv_std)
 
     # -----------------------------------------------------------------------
     # Build shuffled page mapping (coprime permutation).
     # -----------------------------------------------------------------------
     var lut_size = batch_size * max_pages_per_batch
-    var lookup_table_host = unsafe_alloc[UInt32](lut_size)
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
     var page_offset = 0
     for bi in range(batch_size):
         var np = ceildiv(num_kv_tokens, PAGE_SIZE)
@@ -272,18 +271,13 @@ def _run_prefill_sparse_diff[
     # -----------------------------------------------------------------------
     # Fill KV cache blocks from random data with paged layout.
     # -----------------------------------------------------------------------
-    var blocks_host = unsafe_alloc[Scalar[q_type]](block_elems)
+    var blocks_host = List(length=block_elems, fill=Scalar[q_type](0))
     # Multi-layer: seed every layer with distinct random data so a gather
     # into the wrong layer (the num_layers>1 addressing bug) reads garbage
     # and trips the cosine / tail gates. Layer `layer_idx` is overwritten
     # with the real KV below. Single-layer stays zero-initialized (NFC).
     if num_layers > 1:
-        randn[q_type](
-            blocks_host, block_elems, mean=0.0, standard_deviation=1.0
-        )
-    else:
-        for i in range(block_elems):
-            blocks_host[i] = Scalar[q_type](0)
+        randn(blocks_host, mean=0.0, standard_deviation=1.0)
 
     var page_stride_elems = (
         kv_dim2
@@ -321,8 +315,8 @@ def _run_prefill_sparse_diff[
     # SMALL (small kv_std => small V), so the scale-calibrated error gates
     # stay valid (bf16 ULP ~ output_magnitude * 2^-8).
     var q_std_eff = qkv_std if q_std < 0.0 else q_std
-    var q_host = unsafe_alloc[Scalar[q_type]](q_elems)
-    randn[q_type](q_host, q_elems, mean=0.0, standard_deviation=q_std_eff)
+    var q_host = List(length=q_elems, fill=Scalar[q_type](0))
+    randn(q_host, mean=0.0, standard_deviation=q_std_eff)
     if len(q_override) > 0:
         for i in range(q_elems):
             q_host[i] = Scalar[q_type](q_override[i])
@@ -333,7 +327,7 @@ def _run_prefill_sparse_diff[
     # selections (catches per-query stride bugs in the kernel).
     # selected_tokens[bs * topk + i] = which physical-row in batch `b` to use
     # -----------------------------------------------------------------------
-    var selected_tokens = unsafe_alloc[Int](total_q_tokens * topk)
+    var selected_tokens = List(length=total_q_tokens * topk, fill=Int(0))
     var sel_mult = _coprime_multiplier(num_kv_tokens)
     for bi in range(batch_size):
         for s in range(seq_len):
@@ -349,7 +343,7 @@ def _run_prefill_sparse_diff[
     # Gather selected rows from the full KV buffer per query.
     # -----------------------------------------------------------------------
     var kv_sparse_size = total_q_tokens * topk * QK_DEPTH
-    var kv_sparse = unsafe_alloc[Scalar[q_type]](kv_sparse_size)
+    var kv_sparse = List(length=kv_sparse_size, fill=Scalar[q_type](0))
 
     for bi in range(batch_size):
         for s in range(seq_len):
@@ -372,9 +366,7 @@ def _run_prefill_sparse_diff[
     var blocks_device = ctx.enqueue_create_buffer[q_type](block_elems)
     ctx.enqueue_copy(blocks_device, blocks_host)
 
-    var cache_lengths_host = unsafe_alloc[UInt32](batch_size)
-    for bi in range(batch_size):
-        cache_lengths_host[bi] = UInt32(num_kv_tokens)
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(num_kv_tokens))
 
     var cache_lengths_device = ctx.enqueue_create_buffer[.uint32](batch_size)
     ctx.enqueue_copy(cache_lengths_device, cache_lengths_host)
@@ -394,7 +386,7 @@ def _run_prefill_sparse_diff[
     # indices[bs * topk + i] = physical_block * PAGE_SIZE + tok_in_page.
     # -----------------------------------------------------------------------
     var total_indices = total_q_tokens * topk
-    var h_indices = unsafe_alloc[UInt32](total_indices)
+    var h_indices = List(length=total_indices, fill=UInt32(0))
     for bi in range(batch_size):
         for s in range(seq_len):
             var bs = bi * seq_len + s
@@ -426,9 +418,9 @@ def _run_prefill_sparse_diff[
     var reported_topk_length = (
         valid_topk if topk_lengths_override < 0 else topk_lengths_override
     )
-    var h_topk_lengths = unsafe_alloc[UInt32](total_q_tokens)
-    for i in range(total_q_tokens):
-        h_topk_lengths[i] = UInt32(reported_topk_length)
+    var h_topk_lengths = List(
+        length=total_q_tokens, fill=UInt32(reported_topk_length)
+    )
 
     var topk_lengths_device = ctx.enqueue_create_buffer[.uint32](total_q_tokens)
     ctx.enqueue_copy(topk_lengths_device, h_topk_lengths)
@@ -530,12 +522,11 @@ def _run_prefill_sparse_diff[
     var sink_len = len(sink_values) if len(sink_values) > 0 else 1
     var sink_device = ctx.enqueue_create_buffer[.float32](sink_len)
     if len(sink_values) > 0:
-        var sink_host = unsafe_alloc[Float32](len(sink_values))
-        for i in range(len(sink_values)):
-            sink_host[i] = sink_values[i]
+        var sink_host = sink_values.copy()
         ctx.enqueue_copy(sink_device, sink_host)
         ctx.synchronize()
-        sink_host.unsafe_free()
+        # Keep `sink_host` alive until its async copy completes.
+        _ = sink_host^
         attn_sink_ptr = Optional[ImmPointer[Float32, ImmAnyOrigin]](
             sink_device.unsafe_ptr()
             .unsafe_bitcast[Float32]()
@@ -563,7 +554,7 @@ def _run_prefill_sparse_diff[
     # -----------------------------------------------------------------------
     # Read output back to host
     # -----------------------------------------------------------------------
-    var out_host = unsafe_alloc[Scalar[q_type]](out_elems)
+    var out_host = List(length=out_elems, fill=Scalar[q_type](0))
     ctx.enqueue_copy(out_host, out_device)
     ctx.synchronize()
 
@@ -583,16 +574,11 @@ def _run_prefill_sparse_diff[
     _ = topk_lengths_device
     _ = sink_device
 
-    blocks_host.unsafe_free()
-    kv_host.unsafe_free()
-    lookup_table_host.unsafe_free()
-    cache_lengths_host.unsafe_free()
-    q_host.unsafe_free()
-    kv_sparse.unsafe_free()
-    selected_tokens.unsafe_free()
-    out_host.unsafe_free()
-    h_indices.unsafe_free()
-    h_topk_lengths.unsafe_free()
+    _ = blocks_host^
+    _ = cache_lengths_host^
+    _ = q_host^
+    _ = h_indices^
+    _ = h_topk_lengths^
     return result^
 
 

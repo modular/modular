@@ -57,7 +57,11 @@ from eval_runner import (
     write_github_output,
     write_results,
 )
-from inference_server_harness import RunningServer, start_server
+from inference_server_harness import (
+    RunningServer,
+    _inside_bazel,
+    start_server,
+)
 from pydantic import BaseModel, ConfigDict, Field
 from reasoning_parser_selection import get_reasoning_parser_arg
 from requests.structures import CaseInsensitiveDict
@@ -92,7 +96,7 @@ def _metrics_url(framework: str) -> str:
 # the same paths from the installed package in ``.venv-serve``.
 #
 # Values are fully spelled-out so they can be copy-pasted into a CLI invocation:
-#   max serve --config-file max/pipelines/architectures/glm5_1/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml
+#   max serve --config-file max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml
 # fmt: off
 MODEL_RECIPES = CaseInsensitiveDict({
     "RecursiveSI/flint": "max/pipelines/architectures/flint/recipes/flint_bf16_1x_b200.yaml",
@@ -101,22 +105,16 @@ MODEL_RECIPES = CaseInsensitiveDict({
     "google/gemma-4-12B-it__device_graph_synthesis": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_device_graph_synthesis.yaml",
     "google/gemma-4-12B-it__dspark": "max/pipelines/architectures/gemma4/recipes/gemma4_12b_dspark.yaml",
     "google/gemma-4-26B-A4B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b.yaml",
-    "google/gemma-4-26B-A4B-it__tuned": "max/pipelines/architectures/gemma4/recipes/gemma4_26b_a4b_tuned.yaml",
     "google/gemma-4-31B-it__cascade": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_cascade.yaml",
     "google/gemma-4-31B-it__device_graph_synthesis_tp2": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_device_graph_synthesis_tp2.yaml",
     "google/gemma-4-31B-it__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_31b.yaml",
-    "google/gemma-4-31B-it__rust_tiered_kvconnector": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_rust_tiered_kvconnector.yaml",
-    "google/gemma-4-31B-it__tuned": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_tuned.yaml",
     "nvidia/Gemma-4-26B-A4B-NVFP4__modulev3": "max/pipelines/architectures/gemma4_modulev3/recipes/gemma4_26b_a4b_nvfp4.yaml",
-    "nvidia/Gemma-4-26B-A4B-NVFP4__tuned": "max/pipelines/architectures/gemma4/recipes/gemma4_26b_a4b_nvfp4_tuned.yaml",
-    "nvidia/Gemma-4-31B-IT-NVFP4__tuned": "max/pipelines/architectures/gemma4/recipes/gemma4_31b_nvfp4_tuned.yaml",
-    "google/gemma-3-27b-it__modulev3": "max/pipelines/architectures/gemma3_modulev3/recipes/gemma3_27b.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__dflash": "max/pipelines/architectures/llama3/recipes/llama31_8b_dflash.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__eagle": "max/pipelines/architectures/llama3/recipes/llama31_8b_eagle.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__modulev3": "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b.yaml",
     "meta-llama/Llama-3.1-8B-Instruct__rust_tiered_kvconnector": "max/pipelines/architectures/llama3/recipes/llama31_8b_rust_tiered_kvconnector.yaml",
-    "nvidia/GLM-5.2-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml",
-    "RadixArk/GLM-5.3-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1/recipes/glm_5_3_nvfp4_tp_ep_8x_b200.yaml",
+    "nvidia/GLM-5.2-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml",
+    "RadixArk/GLM-5.3-NVFP4__mtp_tpep": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_3_nvfp4_tp_ep_8x_b200.yaml",
     "zai-org/GLM-5.3__fp8_tpep_mi355": "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_3_fp8_tp_ep_8x_mi355.yaml",
     "moonshotai/Kimi-K3": "max/pipelines/architectures/kimi_k3_modulev3/recipes/tp8_mxfp4_fp8kv_8x_mi355.yaml",
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16__modulev3": "max/pipelines/architectures/nemotron_h_modulev3/recipes/lightning_bf16.yaml",
@@ -190,12 +188,24 @@ class ServerCommand(NamedTuple):
 # Repos a model needs beside its base repo and recipe, such as the draft a
 # Mach speculative variant exports with.
 VARIANT_REPOS: Mapping[str, tuple[str, ...]] = {
+    "google/gemma-4-26B-A4B-it__tuned": (
+        "google/gemma-4-26B-A4B-it-assistant",
+    ),
     "google/gemma-4-31B-it__mtp": ("google/gemma-4-31B-it-assistant",),
     "google/gemma-4-31B-it__pp_mtp": ("google/gemma-4-31B-it-assistant",),
+    "google/gemma-4-31B-it__tuned": ("google/gemma-4-31B-it-assistant",),
     "meta-models/Muse-Spark-Open-816B-A42B-NVFP4__dspark": (
         "Inferact/Muse-Spark-Open-DSpark",
     ),
     "moonshotai/Kimi-K3__dspark": ("Inferact/Kimi-K3-DSpark",),
+    "moonshotai/Kimi-K3.1-Pro__dspark": (
+        "Inferact/Kimi-K3.1-Pro-DSpark-preview",
+    ),
+    "nvidia/Gemma-4-26B-A4B-NVFP4__tuned": (
+        "google/gemma-4-26B-A4B-it-assistant",
+    ),
+    "nvidia/Gemma-4-31B-IT-NVFP4__mtp": ("google/gemma-4-31B-it-assistant",),
+    "nvidia/Gemma-4-31B-IT-NVFP4__tuned": ("google/gemma-4-31B-it-assistant",),
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark_mixed": (
         "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4-DSpark",
     ),
@@ -225,10 +235,11 @@ def is_vision_model(model: str) -> bool:
     if model.split("__", 1)[0] == "moonshotai/kimi-k3":
         return not model.endswith("__dspark")
     # gemma-4-12B is served text-only in MAX (gemma4_unified arch), and Mach
-    # serves its pipeline-parallel variants (`__pp`, `__pp_mtp`) text-only.
+    # serves its pipeline-parallel variants (`__pp_artifact`, `__pp_mtp`)
+    # text-only.
     if any(
         kw in model for kw in ("gemma-3-1b", "gemma-4-12b")
-    ) or model.endswith(("__pp", "__pp_mtp")):
+    ) or model.endswith(("__pp_artifact", "__pp_mtp")):
         return False
     return any(
         kw in model
@@ -258,28 +269,20 @@ def cascade_gate(framework: str, cascade: bool) -> None:
         )
 
 
-def runs_vision(model: str, cascade: bool) -> bool:
-    """Whether the run sends images.
-
-    TODO(SERVSYS-1330): run the vision task with Cascade once it accepts
-    images.
-    """
-    return is_vision_model(model) and not cascade
+def serves_on_cascade(recipe_path: str | None, server: str | None) -> bool:
+    """Whether the run serves on Cascade: ``--server``, else the recipe."""
+    if server is not None:
+        return server == "cascade"
+    return recipe_path is not None and _load_recipe(recipe_path).cascade
 
 
-def tasks_for(
-    model: str, cascade: bool, override: tuple[str, ...]
-) -> list[str]:
+def tasks_for(model: str, override: tuple[str, ...]) -> list[str]:
     """The eval tasks this run uses."""
     if override:
         return list(override)
-    if runs_vision(model, cascade):
+    if is_vision_model(model):
         return [VISION_TASK, TEXT_TASK]
     return [TEXT_TASK]
-
-
-def _inside_bazel() -> bool:
-    return os.getenv("BUILD_WORKSPACE_DIRECTORY") is not None
 
 
 # Private entrypoints keep hw-keyed recipe tables next to their recipes (this
@@ -491,6 +494,7 @@ def get_server_cmd(
     recipe_path: str | None = None,
     autoscale_devices: bool = True,
     gpu_spec: tuple[str, int],
+    server: str | None = None,
 ) -> ServerCommand:
     if framework == "mach-ci":
         raise click.UsageError(
@@ -550,6 +554,14 @@ def get_server_cmd(
     # the flag is newer than the wheels the ``max`` framework installs.
     if framework == "max-ci":
         MAX += ["--eager-usage-validator", "enabled"]
+    # With no flag, max serve moves a migrated model to Mach on Cascade. Pin
+    # the standard server so a row keeps testing what it names; a Cascade row
+    # sets cascade in its recipe, and the engine follows the architecture.
+    # --server overrides the recipe either way.
+    if server == "cascade":
+        MAX += ["--cascade"]
+    elif server == "legacy" or recipe is None or not recipe.cascade:
+        MAX += ["--no-cascade"]
 
     if gpu_count > 1:
         if recipe is not None:
@@ -582,11 +594,6 @@ def get_server_cmd(
             else:
                 VLLM += [f"--tensor-parallel-size={gpu_count}"]
                 SGLANG += [f"--tp-size={gpu_count}"]
-
-            # Remove once vLLM >= 0.17 (which includes vllm-project/vllm#34673).
-            if "minimax-m2" in model.casefold():
-                env["VLLM_USE_FLASHINFER_MOE_FP8"] = "0"
-                VLLM += ["--attention-backend", "FLASH_ATTN"]
 
         else:  # gpu_count > 1 and recipe is None
             MAX += [
@@ -628,8 +635,8 @@ def get_server_cmd(
         else:
             if not serve_image:
                 raise ValueError(f"--serve-image is required for {framework}")
-            server = {"sglang": SGLANG, "vllm": VLLM}[framework]
-            cmd, env = [*container_argv(serve_image, env), *server], {}
+            server_argv = {"sglang": SGLANG, "vllm": VLLM}[framework]
+            cmd, env = [*container_argv(serve_image, env), *server_argv], {}
 
     cmd = cmd + ["--port", "8000"]
     if recipe_config is not None:
@@ -761,6 +768,16 @@ def valid_tasks() -> set[str]:
     ),
 )
 @click.option(
+    "--server",
+    type=click.Choice(["cascade", "legacy"]),
+    default=None,
+    help=(
+        "MAX only: serve on Cascade (--cascade) or the standard server "
+        "(--no-cascade) instead of the server the recipe names, so any row "
+        "can run both ways. The task list follows the server picked."
+    ),
+)
+@click.option(
     "--lm-eval-metadata",
     "lm_eval_metadata",
     type=str,
@@ -785,6 +802,7 @@ def smoke_test(
     recipe_path: str | None,
     autoscale_devices: bool,
     override_tasks: tuple[str, ...],
+    server: str | None,
     lm_eval_metadata: str | None,
 ) -> None:
     """
@@ -815,9 +833,12 @@ def smoke_test(
     if recipe_path and framework in SERVERS:
         raise ValueError(f"{framework} serves its own config, not a recipe")
     hf_model_path, recipe_path = resolve_model_path(model, recipe_path)
-    cascade = recipe_path is not None and _load_recipe(recipe_path).cascade
+    if server is not None and framework not in ("max", "max-ci"):
+        raise click.UsageError(f"--server applies to MAX, not {framework}")
+    # The server the run uses, which picks its tasks too.
+    cascade = serves_on_cascade(recipe_path, server)
     cascade_gate(framework, cascade)
-    vision = runs_vision(model, cascade)
+    vision = is_vision_model(model)
     # A recipe can serve its weights under another name; requests must use it.
     served = hf_model_path
     if recipe_path:
@@ -841,21 +862,23 @@ def smoke_test(
             recipe_path=recipe_path,
             autoscale_devices=autoscale_devices,
             gpu_spec=get_gpu_name_and_count(),
+            server=server,
         )
         logger.info(f"Starting server with command:\n {shlex.join(cmd)}")
         serving = start_server(cmd, timeout, env_overrides=server_env)
 
-    tasks = tasks_for(model, cascade, override_tasks)
+    tasks = tasks_for(model, override_tasks)
 
     results = []
     all_samples = []
 
-    # TODO(SERVSYS-1318): Cascade serves no /metrics, so Cascade runs report
-    # no generated-token count.
+    # TODO(SERVSYS-1318): Cascade serves no /metrics for a Mach-engine model, so
+    # those runs report no generated-token count. A MAX-engine model on cascade
+    # runs the standard server's telemetry and serves /metrics as usual.
     metrics_url = _metrics_url(framework)
-    with serving as server:
-        logger.info(f"Server started in {server.startup_time:.2f} seconds")
-        write_github_output("startup_time", f"{server.startup_time:.2f}")
+    with serving as started:
+        logger.info(f"Server started in {started.startup_time:.2f} seconds")
+        write_github_output("startup_time", f"{started.startup_time:.2f}")
 
         for task in tasks:
             test_single_request(
@@ -882,7 +905,7 @@ def smoke_test(
 
     if results:
         summary = build_eval_summary(
-            results, startup_time_seconds=server.startup_time
+            results, startup_time_seconds=started.startup_time
         )
 
         if result_dir is not None:

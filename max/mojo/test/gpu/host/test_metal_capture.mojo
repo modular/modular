@@ -11,6 +11,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from max._driver.max_license.device_context_dispatch.device_context import (
+    use_legacy_backend,
+)
 from max.gpu.host import DeviceContext
 from max.gpu.host import (
     _end_metal_trace_capture,
@@ -63,6 +66,20 @@ def test_print_lever_toggles(ctx: DeviceContext) raises:
         assert_true(enable_raised, "re-enabling print must raise off Metal")
 
 
+def launch_kernel_that_cannot_print(ctx: DeviceContext) raises:
+    # With print on, a kernel without `print` must leave the capture below
+    # possible. The legacy device context attaches Metal's log state to every
+    # kernel, which refuses later captures.
+    comptime if not use_legacy_backend():
+        _set_metal_gpu_print_enabled(ctx, True)
+
+        def quiet():
+            pass
+
+        ctx.enqueue_function[quiet](grid_dim=1, block_dim=1)
+        ctx.synchronize()
+
+
 def test_capture_roundtrip(ctx: DeviceContext) raises:
     # Metal refuses to overwrite a trace, so prefer bazel's per-run directory
     # over the shared temp directory, where an earlier run's trace remains.
@@ -91,4 +108,5 @@ def main() raises:
     test_end_without_start_raises(ctx)
     test_print_lever_toggles(ctx)
     if ctx.api() == "metal":
+        launch_kernel_that_cannot_print(ctx)
         test_capture_roundtrip(ctx)

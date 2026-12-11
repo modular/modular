@@ -972,12 +972,6 @@ KernelOperandKind BufferType::getKernelOperandKind() const {
 KernelOperandKind ScalarType::getKernelOperandKind() const {
   return KernelOperandKind::Scalar;
 }
-KernelOperandKind OpaqueType::getKernelOperandKind() const {
-  return KernelOperandKind::Opaque;
-}
-mlir::StringAttr OpaqueType::getKernelOperandOpaqueName() const {
-  return getSymbol();
-}
 
 //===----------------------------------------------------------------------===//
 // MODialect type support
@@ -1167,26 +1161,6 @@ size_t BufferType::getRank() const { return getShape().getRank(); }
 size_t BufferType::getRankNonZero() const {
   size_t rank = getRank();
   return rank == 0 ? rank + 1 : rank;
-}
-
-//===----------------------------------------------------------------------===//
-// OpaqueType
-//===----------------------------------------------------------------------===//
-
-OpaqueType OpaqueType::get(MLIRContext *ctx, StringAttr symbol,
-                           DictionaryAttr parameters) {
-  if (!parameters)
-    parameters = DictionaryAttr::get(ctx);
-  return Base::get(ctx, symbol, parameters);
-}
-
-OpaqueType OpaqueType::get(StringAttr symbol) {
-  auto ctx = symbol.getContext();
-  return get(ctx, symbol, DictionaryAttr::get(ctx));
-}
-
-OpaqueType OpaqueType::get(StringAttr symbol, DictionaryAttr parameters) {
-  return get(symbol.getContext(), symbol, parameters);
 }
 
 //===----------------------------------------------------------------------===//

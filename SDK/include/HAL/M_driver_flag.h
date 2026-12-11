@@ -167,8 +167,9 @@ typedef M_driver_status_t (*M_driver_flag_conditions_func_ptr_t)(
  *            2^63: HIP compares it as signed.
  * @param[in] condition A single `M_driver_flag_condition_t` value.
  * @return Standard Status Protocol, M_DRIVER_STATUS_BAD_QUEUE if `queue` is
- *         not valid, M_DRIVER_STATUS_INVALID_ARG if `flag` is null, or
- *         M_DRIVER_STATUS_UNIMPLEMENTED if `condition` is not in the mask
+ *         not valid, M_DRIVER_STATUS_INVALID_ARG if `flag` is null or
+ *         `condition` is not exactly one condition, or
+ *         M_DRIVER_STATUS_UNSUPPORTED if `condition` is not in the mask
  *         `M_driver_flag_conditions` reports for the queue's device.
  */
 M_DRIVER_API_EXPORT

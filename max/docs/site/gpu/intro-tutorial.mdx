@@ -318,11 +318,14 @@ on its architecture. For example, the NVIDIA H100 PCIe contains 114 SMs, with
 
 <figure>
 
-![](../images/gpu/sm-architecture.png#light)
-![](../images/gpu/sm-architecture-dark.png#dark)
+![Diagram of a streaming multiprocessor with warp schedulers, a register file, cores, matrix units, special function units, load and store units, and shared memory](../images/gpu/sm-architecture.svg#light)
+![Diagram of a streaming multiprocessor with warp schedulers, a register file, cores, matrix units, special function units, load and store units, and shared memory](../images/gpu/sm-architecture-dark.svg#dark)
 
-<figcaption><b>Figure 1.</b> High-level architecture of a streaming
-multiprocessor (SM). (Click to enlarge.)</figcaption>
+<figcaption><b>Figure 1.</b> A simplified streaming multiprocessor (SM),
+grouped by role. Warp schedulers (blue) issue instructions, execution units
+(gray) carry them out, and the register file and shared memory (orange) hold
+data on chip. All SMs share the L2 cache and GPU memory. Real SMs divide these
+units among several partitions, each with its own warp scheduler.</figcaption>
 
 </figure>
 
@@ -334,14 +337,13 @@ coordinates the execution of warps on the SM's cores.
 
 <figure>
 
-![](../images/gpu/grid-hierarchy.png#light)
-![](../images/gpu/grid-hierarchy-dark.png#dark)
+![Diagram of a grid of thread blocks, with one thread block divided into warps of threads](../images/gpu/grid-hierarchy.svg#light)
+![Diagram of a grid of thread blocks, with one thread block divided into warps of threads](../images/gpu/grid-hierarchy-dark.svg#dark)
 
-<figcaption><b>Figure 2.</b> Hierarchy of threads running on a GPU, showing the
-relationship of the grid, thread blocks, warps, and individual threads, based
-on <cite><a
-href="https://rocm.docs.amd.com/projects/HIP/en/latest/understand/programming_model.html">HIP
-Programming Guide</a></cite></figcaption>
+<figcaption><b>Figure 2.</b> A grid of thread blocks, and one thread block
+divided into warps. A warp has 32 threads, or 64 on AMD CDNA2 through CDNA4
+GPUs. The dots stand for threads and warps not shown, and the blue square is
+one thread.</figcaption>
 
 </figure>
 
@@ -375,11 +377,13 @@ video.
 
 <figure>
 
-![](../images/gpu/multidimensional-grid.png#light)
-![](../images/gpu/multidimensional-grid-dark.png#dark)
+![Diagram of a three-dimensional grid of thread blocks, with one thread block enlarged to show its three-dimensional arrangement of threads](../images/gpu/multidimensional-grid.svg#light)
+![Diagram of a three-dimensional grid of thread blocks, with one thread block enlarged to show its three-dimensional arrangement of threads](../images/gpu/multidimensional-grid-dark.svg#dark)
 
-<figcaption><b>Figure 3.</b> Organization of thread blocks and threads within a
-grid. </figcaption>
+<figcaption><b>Figure 3.</b> A three-dimensional grid whose <code>grid_dim</code> is
+(3, 3, 3), with thread block (2, 1, 2) enlarged to show its threads, arranged by
+a <code>block_dim</code> of (2, 2, 2). Each index is given as (x, y, z), and only
+the front layer, where z is 0, is labeled.</figcaption>
 
 </figure>
 
@@ -645,7 +649,7 @@ with it.
 First, add the following import to the top of the file:
 
 ```mojo title="vector_addition.mojo"
-from layout import TileTensor, row_major
+from layout import ImmTileTensor, MutTileTensor, TileTensor, row_major
 ```
 
 A [`Layout`](/api/mojo/layout/layout/Layout/) is a
@@ -689,9 +693,9 @@ comptime num_blocks = ceildiv(vector_size, block_size)
 
 
 def vector_addition(
-    lhs_tensor: TileTensor[float_dtype, type_of(layout), ImmAnyOrigin],
-    rhs_tensor: TileTensor[float_dtype, type_of(layout), ImmAnyOrigin],
-    out_tensor: TileTensor[float_dtype, type_of(layout), MutAnyOrigin],
+    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
 ):
     """Calculate the element-wise sum of two vectors on the GPU."""
 
@@ -704,12 +708,15 @@ def vector_addition(
 ```
 
 Our `vector_addition()` kernel function accepts the two input tensors and the
-output tensor as arguments. We also need to know the size of the vector (which
-we've defined with the `comptime` value `vector_size`) because it might not be a
-multiple of the block size. In fact, in this example, the size of the vector is
-1,000, which is not a multiple of our block size of 256. So as we assign our
-threads to read elements from the tensor, we need to make sure we don't overrun
-the bounds of the tensor.
+output tensor as arguments. The inputs are `ImmTileTensor` values, because the
+kernel only reads them, and the output is a `MutTileTensor`. Each argument also
+names its origin, `ImmUntrackedOrigin` or `MutUntrackedOrigin`, because
+`enqueue_function()` can't infer the origin of a kernel argument. We also need
+to know the size of the vector (which we've defined with the `comptime` value
+`vector_size`) because it might not be a multiple of the block size. In fact, in
+this example, the size of the vector is 1,000, which is not a multiple of our
+block size of 256. So as we assign our threads to read elements from the tensor,
+we need to make sure we don't overrun the bounds of the tensor.
 
 The body of the kernel function starts by calculating the linear index of the
 tensor element that a particular thread is responsible for. The `block_dim`
@@ -747,8 +754,8 @@ back to the CPU. Add the following code to the end of the `main()` function:
 ```mojo title="vector_addition.mojo"
         # Compile and enqueue the kernel
         ctx.enqueue_function[vector_addition](
-            lhs_tensor,
-            rhs_tensor,
+            lhs_tensor.as_imm(),
+            rhs_tensor.as_imm(),
             result_tensor,
             grid_dim=num_blocks,
             block_dim=block_size,
@@ -766,6 +773,11 @@ back to the CPU. Add the following code to the end of the `main()` function:
 
         # Finally, synchronize the DeviceContext to run all enqueued operations
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using the device buffers
+        # here keeps them alive until the queued work no longer needs them.
+        _ = lhs_device_buffer^
+        _ = rhs_device_buffer^
+        _ = result_device_buffer^
 
         print("Result vector:", result_host_buffer)
 ```
@@ -779,7 +791,7 @@ from std.sys import has_accelerator
 
 from max.gpu.host import DeviceContext
 from max.gpu import block_dim, block_idx, thread_idx
-from layout import TileTensor, row_major
+from layout import ImmTileTensor, MutTileTensor, TileTensor, row_major
 
 # Vector data type and size
 comptime float_dtype = DType.float32
@@ -793,9 +805,9 @@ comptime num_blocks = ceildiv(vector_size, block_size)
 
 
 def vector_addition(
-    lhs_tensor: TileTensor[float_dtype, type_of(layout), ImmAnyOrigin],
-    rhs_tensor: TileTensor[float_dtype, type_of(layout), ImmAnyOrigin],
-    out_tensor: TileTensor[float_dtype, type_of(layout), MutAnyOrigin],
+    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
 ):
     """Calculate the element-wise sum of two vectors on the GPU."""
 
@@ -855,8 +867,8 @@ def main() raises:
 
         # Compile and enqueue the kernel
         ctx.enqueue_function[vector_addition](
-            lhs_tensor,
-            rhs_tensor,
+            lhs_tensor.as_imm(),
+            rhs_tensor.as_imm(),
             result_tensor,
             grid_dim=num_blocks,
             block_dim=block_size,
@@ -874,16 +886,23 @@ def main() raises:
 
         # Finally, synchronize the DeviceContext to run all enqueued operations
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using the device buffers
+        # here keeps them alive until the queued work no longer needs them.
+        _ = lhs_device_buffer^
+        _ = rhs_device_buffer^
+        _ = result_device_buffer^
 
         print("Result vector:", result_host_buffer)
 ```
 
 </details>
 
-The `enqueue_function()` method enqueues the compilation and invocation
-of the `vector_addition()` kernel function, passing the input and output tensors
-as arguments. The `grid_dim` and `block_dim` arguments use the `num_blocks` and
-`block_size` `comptime` values we defined in the previous step.
+The `enqueue_function()` method enqueues the compilation and invocation of the
+`vector_addition()` kernel function, passing the input and output tensors as
+arguments. The `as_imm()` method gives an immutable view of each input tensor,
+to match the kernel's `ImmTileTensor` arguments. The `grid_dim` and `block_dim`
+arguments use the `num_blocks` and `block_size` `comptime` values we defined in
+the previous step.
 
 After the kernel function has been compiled and enqueued, we create a
 `HostBuffer` to hold the result vector. Then we copy the result vector from the
@@ -891,12 +910,15 @@ After the kernel function has been compiled and enqueued, we create a
 to run all enqueued operations. After synchronizing, we can print the result
 vector to the console.
 
-At this point, the Mojo compiler determines that the `DeviceContext`, the
-`DeviceBuffer`s, the `HostBuffer`s, and the `TileTensor`s are no longer used and
-so it automatically invokes their destructors to free their allocated memory.
-(For a detailed explanation of object lifetime and destruction in Mojo, see the
-[Death of a value](https://mojolang.org/docs/manual/lifecycle/death/) section of
-the Mojo Manual.)
+Mojo destroys each value right after its last use. The last use of each
+`DeviceBuffer` in our code is an `enqueue_` call, which returns before the GPU
+runs the work. So after synchronizing, we assign each `DeviceBuffer` to the
+discard pattern, `_`. That use keeps the buffers alive until the queued work
+finishes. For more information, see
+[Keep a buffer alive until the work finishes](/gpu/memory-management/#keep-a-buffer-alive-until-the-work-finishes),
+and for a detailed explanation of object lifetime and destruction in Mojo, see
+the [Death of a value](https://mojolang.org/docs/manual/lifecycle/death/)
+section of the Mojo Manual.
 
 Now it's time to run the program to see the results of our work.
 

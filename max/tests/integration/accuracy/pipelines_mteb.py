@@ -215,10 +215,15 @@ def main(
     if model_library == "mteb":
         model = mteb.get_model(pipeline_config.model_path)
     else:
+        # Config resolution selects the architecture by task, and a text
+        # generation architecture can share the embedding model's name.
+        pipeline_config = pipeline_config.model_copy(
+            update={"task": PipelineTask.EMBEDDINGS_GENERATION}
+        )
         pipeline_cfg = PipelineConfig.from_args(pipeline_config)
         tokenizer, pipeline = PIPELINE_REGISTRY.retrieve(
             pipeline_cfg,
-            task=PipelineTask.EMBEDDINGS_GENERATION,
+            task=pipeline_config.task,
         )
 
         # Cast pipeline to the expected type for embeddings generation

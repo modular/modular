@@ -44,7 +44,8 @@ def _raw[
         t.is_row_major
     ), "indexer_candidates tensors must be row-major"
     return (
-        t.ptr.unsafe_mut_cast[True]()
+        t.unsafe_ptr()
+        .unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
         .unsafe_address_space_cast[.generic]()
     )

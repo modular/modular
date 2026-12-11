@@ -39,7 +39,7 @@ def test_kl_div() raises:
 
     var a = Array[Scalar[dtype], len](fill=Scalar[dtype](1 / Float64(len)))
     var b = Array[Scalar[dtype], len](
-        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](
+        fill_with=lambda i: Scalar[dtype](
             2 * Float64(i + 1) / (len * (len + 1))
         )
     )

@@ -20,7 +20,7 @@ from std.sys.defines import get_defined_int
 
 from std.utils.variant import Variant
 
-from ..info import default_accelerator
+from ..info import default_accelerator, try_default_accelerator_succeeds
 
 # ===-----------------------------------------------------------------------===#
 # Library Load
@@ -49,7 +49,7 @@ comptime _TraceType_MAX = 4
 
 @inline(.always)
 def _setup_category(
-    name_category: def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType,
+    name_category: def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType,
     value: Int,
     name: StaticString,
 ):
@@ -57,7 +57,7 @@ def _setup_category(
 
 
 def _setup_categories(
-    name_category: def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType
+    name_category: def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType
 ):
     _setup_category(name_category, _TraceType_OTHER, "Other")
     _setup_category(name_category, _TraceType_ASYNCRT, "AsyncRT")
@@ -113,7 +113,7 @@ def _init_dylib() -> OwnedDLHandle:
         if dylib:
             _setup_categories(
                 dylib._handle.get_function[
-                    def(UInt32, CStringSpan[_]) thin abi("C") -> NoneType
+                    def(UInt32, CStringSpan[_]) thin abi(.c) -> NoneType
                 ]("nvtxNameCategoryA")
             )
 
@@ -393,10 +393,13 @@ def _has_annotation_library() -> Bool:
     # NVTX and roctx are the only backends here. Any other accelerator has no
     # range API to call, so annotation stays off rather than falling into the
     # roctx branch and failing its AMD-only assertions at compile time.
-    return (
-        default_accelerator().is_nvidia_gpu()
-        or default_accelerator().is_amd_gpu()
-    )
+    comptime if try_default_accelerator_succeeds():
+        return (
+            default_accelerator().is_nvidia_gpu()
+            or default_accelerator().is_amd_gpu()
+        )
+    else:
+        return False
 
 
 def _is_enabled_details() -> Bool:

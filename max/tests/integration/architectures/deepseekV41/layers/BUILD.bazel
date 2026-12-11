@@ -19,6 +19,7 @@ modular_eager_py_test(
         "test_compressor.py",
         "test_engram_hash.py",
         "test_engram_token_map.py",
+        "test_fused_ep_combine.py",
         "test_indexer.py",
         "test_mhc.py",
         "test_norm.py",
@@ -41,6 +42,8 @@ modular_eager_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
         "//max/python/max/pipelines/architectures/deepseekV41",
         "//max/python/max/pipelines/lib",
         "//max/tests/integration/architectures/deepseekV41/assembly:runtime_config",
@@ -162,4 +165,37 @@ modular_eager_py_test(
 filegroup(
     name = "py_srcs",
     srcs = glob(["**/*.py"]),
+)
+
+# The shared expert on a side stream: its graph shape, its bits against the
+# inline path, and a captured replay.
+modular_eager_py_test(
+    name = "test_shared_ffn_side_stream",
+    size = "large",
+    srcs = ["test_shared_ffn_side_stream.py"],
+    env = {
+        # The block runs the layers' real MXFP8 cluster split-K matmuls, which
+        # the interpreter refuses: compile them.
+        "MAX_EAGER_EXECUTOR": "fallback-internal",
+    },
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = ["//:b200_gpu"],
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        requirement("numpy"),
+    ],
 )

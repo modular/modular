@@ -144,10 +144,16 @@ def target_kv_inputs(target: KimiK3Model, batch: BlockBatch) -> list[Tensor]:
     the driver hands the batch, which the graph's decode built from the same
     input values. Wrapping never copies: each returned tensor's graph value
     is the leaf it wraps.
+
+    Whatever the tree holds beyond the primary leaf rides in the batch's
+    ``passthrough_kv``, keyed by its name in the tree -- the KDA state on
+    K3, and on a K3.1 target the indexer's K leaf beside it -- so the
+    driver's own keying is the whole mapping and the tree supplies the
+    order.
     """
     per_child: dict[str, Sequence[Any]] = {
         ATTN_CACHE_KEY: batch.kv_collections,
-        STATE_CACHE_KEY: batch.passthrough_kv[STATE_CACHE_KEY],
+        **batch.passthrough_kv,
     }
     assert isinstance(target.kv_params, MultiKVCacheParams), (
         "a speculatively served Kimi K3 holds a cache tree with a state child"

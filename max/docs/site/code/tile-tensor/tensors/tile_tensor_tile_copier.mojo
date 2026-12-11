@@ -12,21 +12,25 @@
 # ===----------------------------------------------------------------------=== #
 # DOC: tile-tensor/tensors.mdx
 
+from std.sys import has_accelerator
+
+# start-tile-copier-example
 from max.gpu import (
     thread_idx,
     block_idx,
     global_idx,
+    barrier,
     WARP_SIZE,
 )
-from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from max.gpu.memory import async_copy_commit_group, async_copy_wait_all
-from layout import TileTensor, stack_allocation, row_major
+from layout import MutTileTensor, TileTensor, stack_allocation
 from layout.tile_io import (
     GenericToSharedAsyncTileCopier,
     SharedToGenericTileCopier,
 )
-from std.sys import has_accelerator
+from layout.layout import row_major
+from std.sys import align_of
 
 
 def tile_copier_example() raises:
@@ -39,20 +43,28 @@ def tile_copier_example() raises:
     comptime input_layout = row_major[rows, cols]()
     comptime simd_width = 4
 
-    def kernel(tensor: TileTensor[dtype, type_of(input_layout), MutAnyOrigin]):
+    def kernel(
+        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+    ):
+        comptime assert tensor.flat_rank == 2
         var global_tile = tensor.tile[block_size, block_size](
-            block_idx.y, block_idx.x
+            Int(block_idx.y), Int(block_idx.x)
         )
         comptime tile_layout = row_major[block_size, block_size]()
-        var shared_tile = stack_allocation[dtype, address_space=.shared](
-            tile_layout
-        )
+        var shared_tile = stack_allocation[
+            dtype,
+            address_space=.shared,
+            alignment=align_of[SIMD[dtype, simd_width]](),
+        ](tile_layout)
+        comptime assert shared_tile.flat_rank == 2
 
         comptime thread_layout = row_major[
             WARP_SIZE // simd_width, simd_width
         ]()
 
-        GenericToSharedAsyncTileCopier[thread_layout]().copy(
+        GenericToSharedAsyncTileCopier[
+            thread_layout, num_threads=block_size * block_size
+        ]().copy(
             shared_tile.vectorize[1, simd_width](),
             global_tile.vectorize[1, simd_width](),
         )
@@ -66,7 +78,9 @@ def tile_copier_example() raises:
             )
         barrier()
 
-        SharedToGenericTileCopier[thread_layout]().copy(
+        SharedToGenericTileCopier[
+            thread_layout, num_threads=block_size * block_size
+        ]().copy(
             global_tile.vectorize[1, simd_width](),
             shared_tile.vectorize[1, simd_width](),
         )
@@ -80,16 +94,22 @@ def tile_copier_example() raises:
     ctx.enqueue_copy(dev_buf, host_buf)
     ctx.enqueue_function[kernel](
         tensor,
-        grid_dim=(num_row_blocks, num_col_blocks),
+        grid_dim=(num_col_blocks, num_row_blocks),
         block_dim=(block_size, block_size),
     )
     ctx.enqueue_copy(host_buf, dev_buf)
     ctx.synchronize()
+    # Mojo destroys a value after its last use. Using `dev_buf` here keeps
+    # it alive until the queued work no longer needs it.
+    _ = dev_buf^
     for i in range(rows * cols):
         if host_buf[i] != Float32(i + 1):
             raise Error(
                 String("Unexpected value ", host_buf[i], " at position ", i)
             )
+
+
+# end-tile-copier-example
 
 
 def main() raises:

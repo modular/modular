@@ -29,7 +29,6 @@ from max.gpu.sync import (
     cp_async_bulk_commit_group,
     cp_async_bulk_wait_group,
 )
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal
 
 from layout.tma_async import SharedMemBarrier
@@ -71,12 +70,10 @@ def kernel_bulk_g2s[
 
 
 def test_bulk_g2s[NUM_ELEMS: Int](ctx: DeviceContext) raises:
-    var in_host = unsafe_alloc[Float32](NUM_ELEMS)
-    var out_host = unsafe_alloc[Float32](NUM_ELEMS)
-
-    for i in range(NUM_ELEMS):
-        in_host[i] = Float32(i + 1)
-        out_host[i] = 0
+    var in_host = List[Float32](
+        length=NUM_ELEMS, fill_with=lambda i: Float32(i + 1)
+    )
+    var out_host = List(length=NUM_ELEMS, fill=Float32(0))
 
     var in_dev = ctx.enqueue_create_buffer[.float32](NUM_ELEMS)
     var out_dev = ctx.enqueue_create_buffer[.float32](NUM_ELEMS)
@@ -101,8 +98,8 @@ def test_bulk_g2s[NUM_ELEMS: Int](ctx: DeviceContext) raises:
     for i in range(NUM_ELEMS):
         assert_equal(out_host[i], Float32(i + 1))
 
-    in_host.unsafe_free()
-    out_host.unsafe_free()
+    # Keep `in_host` alive until its async copy completes.
+    _ = in_host^
 
 
 # ---------------------------------------------------------------------------
@@ -131,9 +128,7 @@ def kernel_bulk_s2g[
 
 
 def test_bulk_s2g[NUM_ELEMS: Int](ctx: DeviceContext) raises:
-    var out_host = unsafe_alloc[Float32](NUM_ELEMS)
-    for i in range(NUM_ELEMS):
-        out_host[i] = 0
+    var out_host = List(length=NUM_ELEMS, fill=Float32(0))
 
     var out_dev = ctx.enqueue_create_buffer[.float32](NUM_ELEMS)
     ctx.enqueue_copy(out_dev, out_host)
@@ -149,8 +144,6 @@ def test_bulk_s2g[NUM_ELEMS: Int](ctx: DeviceContext) raises:
 
     for i in range(NUM_ELEMS):
         assert_equal(out_host[i], Float32(i + 1))
-
-    out_host.unsafe_free()
 
 
 # ---------------------------------------------------------------------------
@@ -185,9 +178,7 @@ def test_bulk_reduce_s2g[NUM_ELEMS: Int](ctx: DeviceContext) raises:
     # reduce-add.
     comptime init = Float32(100.0)
 
-    var out_host = unsafe_alloc[Float32](NUM_ELEMS)
-    for i in range(NUM_ELEMS):
-        out_host[i] = init
+    var out_host = List(length=NUM_ELEMS, fill=init)
 
     var out_dev = ctx.enqueue_create_buffer[.float32](NUM_ELEMS)
     ctx.enqueue_copy(out_dev, out_host)
@@ -203,8 +194,6 @@ def test_bulk_reduce_s2g[NUM_ELEMS: Int](ctx: DeviceContext) raises:
 
     for i in range(NUM_ELEMS):
         assert_equal(out_host[i], init + Float32(i + 1))
-
-    out_host.unsafe_free()
 
 
 # ---------------------------------------------------------------------------

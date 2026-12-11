@@ -14,6 +14,7 @@
 #include "GraphCompiler/Interfaces/EmitMojoState.h"
 #include "GraphCompiler/MGPDialect/Dialect/MGPOps.h"
 #include "GraphCompiler/MGPDialect/Dialect/MGPTypes.h"
+#include "GraphCompiler/MGPDialect/Dialect/MGPUtils.h"
 #include "GraphCompiler/MOGGDialect/Analysis/MojoRegistry.h"
 #include "GraphCompiler/MOGGDialect/MOGGOps.h"
 #include "GraphCompiler/MOGGDialect/Support/MojoBuilder.h"
@@ -25,7 +26,6 @@
 #include "Support/ErrorOr.h"
 #include "Support/MDialect/MAttrs.h"
 #include "Support/MDialect/ParserUtils.h"
-#include "Support/ML/Permutation.h"
 #include "Support/ML/SizeUtils.h"
 #include "mlir/IR/BuiltinAttributeInterfaces.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -36,7 +36,11 @@
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SetVector.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/Support/Base64.h"
+#include "llvm/Support/MathExtras.h"
+
+#include <algorithm>
 
 using namespace M;
 using namespace MGP;
@@ -63,6 +67,15 @@ static uint64_t computeRawAlign(ElementsAttr value) {
 static llvm::StringRef primitiveMojoName(MOGG::PrimitiveDeclOp decl) {
   // ImportPackages sets sym_name to the fully-qualified Mojo name.
   return decl.getSymNameAttr().strref();
+}
+
+// Returns one '0' or '1' digit per bit, starting from bit 0.
+static std::string toDigits(const llvm::SmallBitVector &bits) {
+  std::string digits;
+  digits.reserve(bits.size());
+  for (size_t i : llvm::seq(bits.size()))
+    digits.push_back(bits.test(i) ? '1' : '0');
+  return digits;
 }
 
 // Emits a typed Array[Int, N] declaration and returns the variable name.
@@ -652,50 +665,25 @@ LogicalResult BufferPlanOp::emitMojo(MOGG::EmitMojoState &state) {
   auto primDecl = state.registry.lookupPrimitive(getOperationName());
   MojoValue function(primitiveMojoName(primDecl));
 
-  size_t numRuntimeSizes = getRuntimeSizes().size();
-
   MojoValue alignmentsParam = inlineArray(state, getAlignments());
 
   // One string literal of 0/1 digits instead of a list literal: the Mojo
   // parser resolves an overload and implicit conversion per element, and
   // elaboration unrolls the Array constructor once per element (GEX-4663).
-  std::string canShareDigits;
-  canShareDigits.reserve(getCanShare().size());
-  for (uint8_t value : getCanShare())
-    canShareDigits.push_back(static_cast<char>('0' + value));
-  MojoValue canShareParam = MojoValue(std::move(canShareDigits)).quote();
+  MojoValue canShareParam = MojoValue(toDigits(getCanShare())).quote();
 
-  MojoValue staticSizesParam;
-  if (auto staticSizes = getStaticSizes()) {
-    staticSizesParam = inlineArray(state, *staticSizes);
-  } else {
-    staticSizesParam = inlineArray(state, ArrayRef<int64_t>{});
-  }
+  auto sizeArgs = llvm::map_to_vector(
+      getSizes(), [&](Value size) { return state.getMojoValueFor(size); });
+  MojoValue sizesArray = state.file->arrayVar("Int", sizeArgs);
 
-  SmallVector<MojoValue> runtimeSizeArgs;
-  for (Value size : getRuntimeSizes())
-    runtimeSizeArgs.push_back(state.getMojoValueFor(size));
+  MojoValue staticOffsetsParam = inlineArray(state, getStaticOffsets());
+  MojoValue staticSizeParam(static_cast<int64_t>(getStaticSize()));
 
-  // var <name>: Array[Int, N] = [v0, v1, ...]
-  MojoValue runtimeSizesArray;
-  {
-    MojoValue name = state.file->newVar("var");
-    std::string str;
-    llvm::raw_string_ostream stream(str);
-    stream << "var " << name << ": " << kStructArray << "[Int, "
-           << numRuntimeSizes << "] = [";
-    llvm::interleaveComma(runtimeSizeArgs, stream,
-                          [&](const MojoValue &v) { stream << v; });
-    stream << "]";
-    state.file->verbatim(MojoValue(str));
-    runtimeSizesArray = name;
-  }
-
-  // [alignments, canShare, staticSizes](runtimeSizes) -> (highWatermark,
-  // offsets: StaticTuple)
+  // [alignments, canShare, staticOffsets, staticSize](sizes)
+  //   -> (highWatermark, offsets: Array)
   MojoValue result = state.file->var(
-      function[{alignmentsParam, canShareParam, staticSizesParam}](
-          {runtimeSizesArray}));
+      function[{alignmentsParam, canShareParam, staticOffsetsParam,
+                staticSizeParam}]({sizesArray}));
 
   state.setMojoValueFor(getHighWatermark(), result[0]);
 
@@ -707,83 +695,80 @@ LogicalResult BufferPlanOp::emitMojo(MOGG::EmitMojoState &state) {
 
 namespace {
 
-struct StaticizeAllocSizes final : public OpRewritePattern<BufferPlanOp> {
-  using OpRewritePattern::OpRewritePattern;
+// Plans the allocations with constant sizes and moves them into the op's
+// static offsets, placed after any allocations already planned there.
+struct PlanConstantAllocations final : public OpRewritePattern<BufferPlanOp> {
+  using Base::Base;
 
   LogicalResult matchAndRewrite(BufferPlanOp op,
                                 PatternRewriter &rewriter) const override {
-    int64_t numExistingStatic = static_cast<int64_t>(
-        op.getStaticSizes().value_or(ArrayRef<int64_t>()).size());
-
-    SmallVector<int64_t> staticValues;
-
-    llvm::SmallBitVector staticIndices(op.getRuntimeSizes().size());
-
-    for (auto [i, runtimeSize] : llvm::enumerate(op.getRuntimeSizes())) {
+    SmallVector<size_t> constantIndices;
+    SmallVector<size_t> dynamicIndices;
+    SmallVector<int64_t> constantSizes;
+    for (auto [i, size] : llvm::enumerate(op.getSizes())) {
       IntegerAttr constantAttr;
-      if (matchPattern(runtimeSize, m_Constant(&constantAttr))) {
-        staticIndices.set(i);
-        staticValues.push_back(constantAttr.getInt());
+      if (matchPattern(size, m_Constant(&constantAttr))) {
+        constantIndices.push_back(i);
+        constantSizes.push_back(constantAttr.getInt());
+      } else {
+        dynamicIndices.push_back(i);
       }
     }
 
-    if (staticIndices.none())
+    if (constantIndices.empty())
       return failure();
 
-    llvm::SmallBitVector dynamicIndices =
-        llvm::SmallBitVector(staticIndices).flip();
-
-    SmallVector<Value> newRuntimeSizes;
-    for (size_t idx : dynamicIndices.set_bits())
-      newRuntimeSizes.push_back(op.getRuntimeSizes()[idx]);
-
-    // New order: [existing static..., newly static..., dynamic...];
-    // permutation maps new index -> old index.
-    SmallVector<int64_t> permutation =
-        llvm::to_vector(llvm::seq(numExistingStatic));
-
-    for (int64_t idx : staticIndices.set_bits())
-      permutation.push_back(numExistingStatic + idx);
-
-    for (int64_t idx : dynamicIndices.set_bits())
-      permutation.push_back(numExistingStatic + idx);
-
-    auto permuteAttr = [&](ArrayRef<uint64_t> attr) {
-      return M::permute(attr, permutation);
+    size_t n = op.getSizes().size();
+    const llvm::SmallBitVector &canShare = op.getCanShare();
+    ArrayRef<int64_t> alignments = op.getAlignments();
+    auto subMatrix = [&](ArrayRef<size_t> indices) {
+      size_t m = indices.size();
+      llvm::SmallBitVector result(m * m);
+      for (auto [a, i] : llvm::enumerate(indices))
+        for (auto [b, j] : llvm::enumerate(indices))
+          if (canShare.test(i * n + j))
+            result.set(a * m + b);
+      return result;
+    };
+    auto subAlignments = [&](ArrayRef<size_t> indices) {
+      return llvm::map_to_vector(indices,
+                                 [&](size_t i) { return alignments[i]; });
     };
 
-    // canShare is NxN, so permute rows and columns:
-    // newMat[ni][nj] = oldMat[p[ni]][p[nj]].
-    size_t n = permutation.size();
-    ArrayRef<uint8_t> oldCanShare = op.getCanShare();
-    SmallVector<uint8_t> newCanShareVec(n * n);
-    for (size_t ni = 0; ni < n; ++ni)
-      for (size_t nj = 0; nj < n; ++nj)
-        newCanShareVec[ni * n + nj] =
-            oldCanShare[permutation[ni] * n + permutation[nj]];
+    SmallVector<int64_t> constantAlignments = subAlignments(constantIndices);
+    BufferPlan plan = planBuffers(constantSizes, constantAlignments,
+                                  subMatrix(constantIndices));
 
-    SmallVector<int64_t> newStaticSizes =
-        llvm::to_vector(op.getStaticSizes().value_or(ArrayRef<int64_t>{}));
+    int64_t constantAlignment = llvm::accumulate(
+        constantAlignments, int64_t{1}, [](int64_t acc, int64_t alignment) {
+          return std::max(acc, alignment);
+        });
 
-    newStaticSizes.append(staticValues.begin(), staticValues.end());
+    SmallVector<int64_t> staticOffsets = llvm::to_vector(op.getStaticOffsets());
+    size_t numOldStatic = staticOffsets.size();
+    auto start = static_cast<int64_t>(
+        llvm::alignTo(op.getStaticSize(), constantAlignment));
+    for (int64_t offset : plan.offsets)
+      staticOffsets.push_back(start + offset);
 
-    auto newStaticSizesAttr = rewriter.getAttr<IntArrayElementsAttr>(
-        ArrayRef<int64_t>(newStaticSizes), IntegerType::Signed);
+    auto dynamicSizes = llvm::map_to_vector(
+        dynamicIndices, [&](size_t i) { return op.getSizes()[i]; });
+    auto newOp = BufferPlanOp::create(
+        rewriter, op.getLoc(), dynamicSizes, subAlignments(dynamicIndices),
+        subMatrix(dynamicIndices), staticOffsets, start + plan.highWatermark);
 
-    auto newOp =
-        BufferPlanOp::create(rewriter, op.getLoc(),
-                             /*runtimeSizes=*/newRuntimeSizes,
-                             /*alignments=*/permuteAttr(op.getAlignments()),
-                             /*canShare=*/newCanShareVec, newStaticSizesAttr);
+    ValueRange newOffsets = newOp.getOffsets();
+    SmallVector<Value> results;
+    results.push_back(newOp.getHighWatermark());
+    results.append(newOffsets.begin(), newOffsets.begin() + numOldStatic);
+    results.resize(1 + numOldStatic + n);
+    for (auto [k, i] : llvm::enumerate(constantIndices))
+      results[1 + numOldStatic + i] = newOffsets[numOldStatic + k];
+    size_t numStatic = staticOffsets.size();
+    for (auto [k, i] : llvm::enumerate(dynamicIndices))
+      results[1 + numOldStatic + i] = newOffsets[numStatic + k];
 
-    SmallVector<Value> newOffsets =
-        llvm::to_vector(ValueRange(newOp.getOffsets()));
-
-    SmallVector<Value> newResults;
-    newResults.push_back(newOp.getHighWatermark());
-    newResults.append(M::permuteReverse(newOffsets, permutation));
-
-    rewriter.replaceOp(op, newResults);
+    rewriter.replaceOp(op, results);
     return success();
   }
 };
@@ -792,19 +777,27 @@ struct StaticizeAllocSizes final : public OpRewritePattern<BufferPlanOp> {
 
 void BufferPlanOp::getCanonicalizationPatterns(RewritePatternSet &patterns,
                                                MLIRContext *ctx) {
-  patterns.add<StaticizeAllocSizes>(ctx);
+  patterns.add<PlanConstantAllocations>(ctx);
 }
 
 LogicalResult BufferPlanOp::verify() {
-  size_t numStaticSizes = getStaticSizes() ? getStaticSizes()->size() : 0;
-  size_t numRuntimeSizes = getRuntimeSizes().size();
-  size_t totalAllocs = numStaticSizes + numRuntimeSizes;
+  size_t totalAllocs = getSizes().size();
+  ArrayRef<int64_t> staticOffsets = getStaticOffsets();
+  size_t numStatic = staticOffsets.size();
 
-  if (getOffsets().size() != totalAllocs) {
+  auto staticSize = static_cast<int64_t>(getStaticSize());
+  for (auto [i, offset] : llvm::enumerate(staticOffsets)) {
+    if (offset < 0 || offset > staticSize)
+      return emitOpError("expected static offset ")
+             << i << " (" << offset
+             << ") to be in [0, staticSize = " << staticSize << "]";
+  }
+
+  if (getOffsets().size() != numStatic + totalAllocs) {
     return emitOpError("expected number of offsets (")
-           << getOffsets().size() << ") to equal staticSizes size ("
-           << numStaticSizes << ") + runtimeSizes size (" << numRuntimeSizes
-           << ") = " << totalAllocs;
+           << getOffsets().size() << ") to equal staticOffsets size ("
+           << numStatic << ") + number of sizes (" << totalAllocs
+           << ") = " << numStatic + totalAllocs;
   }
 
   if (getAlignments().size() != totalAllocs) {
@@ -813,28 +806,30 @@ LogicalResult BufferPlanOp::verify() {
            << totalAllocs << ")";
   }
 
+  if (llvm::any_of(getAlignments(),
+                   [](int64_t alignment) { return alignment < 0; }))
+    return emitOpError("expected alignments to be non-negative");
+
   if (getCanShare().size() != totalAllocs * totalAllocs) {
     return emitOpError("expected canShare to have size N*N = ")
            << totalAllocs * totalAllocs << " for N=" << totalAllocs
            << " allocations, but got " << getCanShare().size();
   }
 
-  ArrayRef<uint8_t> mat = getCanShare();
+  const llvm::SmallBitVector &mat = getCanShare();
   for (size_t i : llvm::seq(totalAllocs)) {
-    if (mat[i * totalAllocs + i] != 0)
+    if (mat.test(i * totalAllocs + i))
       return emitOpError(
                  "expected canShare diagonal to be zero (allocation cannot "
                  "share with itself) at index ")
              << i;
     for (size_t j : llvm::seq(totalAllocs)) {
-      if (mat[i * totalAllocs + j] > 1)
-        return emitOpError("expected canShare values to be 0 or 1 at index ")
-               << i * totalAllocs + j;
-      if (mat[i * totalAllocs + j] != mat[j * totalAllocs + i])
+      bool ij = mat.test(i * totalAllocs + j);
+      bool ji = mat.test(j * totalAllocs + i);
+      if (ij != ji)
         return emitOpError("expected canShare to be symmetric: canShare[")
-               << i << "][" << j << "]=" << mat[i * totalAllocs + j]
-               << " != canShare[" << j << "][" << i
-               << "]=" << mat[j * totalAllocs + i];
+               << i << "][" << j << "]=" << ij << " != canShare[" << j << "]["
+               << i << "]=" << ji;
     }
   }
 
@@ -844,15 +839,12 @@ LogicalResult BufferPlanOp::verify() {
 LogicalResult BufferPlanOp::inferReturnTypes(
     MLIRContext *context, std::optional<Location> location, Adaptor adaptor,
     SmallVectorImpl<Type> &inferredReturnTypes) {
-  ValueRange operands = adaptor.getOperands();
-  size_t numStaticSizes =
-      adaptor.getStaticSizes() ? adaptor.getStaticSizes()->size() : 0;
-  size_t numRuntimeSizes = operands.size();
-  size_t totalAllocations = numStaticSizes + numRuntimeSizes;
+  size_t numStatic = adaptor.getStaticOffsets().size();
 
-  // 1 high watermark + N offsets.
+  // 1 high watermark + static offsets + one offset per size.
   inferredReturnTypes.clear();
-  inferredReturnTypes.resize(totalAllocations + 1, IndexType::get(context));
+  inferredReturnTypes.resize(1 + numStatic + adaptor.getSizes().size(),
+                             IndexType::get(context));
 
   return success();
 }

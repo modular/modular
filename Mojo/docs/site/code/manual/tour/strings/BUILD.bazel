@@ -1,0 +1,40 @@
+load("//bazel:api.bzl", "modular_run_binary_test", "mojo_binary", "mojo_filecheck_test")
+
+package(default_visibility = ["//visibility:private"])
+
+# The examples use only memory-safe code, so sanitizer builds add CI cost
+# without coverage.
+_NO_SANITIZERS = select({
+    "//:asan": ["@platforms//:incompatible"],
+    "//:ubsan": ["@platforms//:incompatible"],
+    "//conditions:default": [],
+})
+
+mojo_binary(
+    name = "tests",
+    srcs = ["tests.mojo"],
+    target_compatible_with = _NO_SANITIZERS,
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+modular_run_binary_test(
+    name = "tests_test",
+    size = "small",
+    binary = "tests",
+    target_compatible_with = _NO_SANITIZERS,
+)
+
+[
+    mojo_filecheck_test(
+        name = src.split(".")[0] + "_test",
+        size = "small",
+        srcs = [src],
+        target_compatible_with = _NO_SANITIZERS,
+        deps = [
+            "@mojo//:std",
+        ],
+    )
+    for src in glob(["step*.mojo"])
+]

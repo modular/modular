@@ -42,7 +42,7 @@ def _unmarshal_mha_decode_dispatch_metadata(
     comptime assert mha_decode_dispatch_metadata.rank == 1
     # The metadata is read through its flat pointer; a non-pointer storage
     # policy aborts here at run time.
-    var metadata_ptr = mha_decode_dispatch_metadata.ptr
+    var metadata_ptr = mha_decode_dispatch_metadata.unsafe_ptr()
     return MHADecodeDispatchMetadata(
         Int(metadata_ptr[0]),
         Int(metadata_ptr[1]),
@@ -60,7 +60,7 @@ def _execute_mha_ragged_paged_scalar_args[
     mask_str: StaticString,
     sink: Bool = False,
     local_window_size: Int = -1,
-    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].element_types],
+    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
     v_head_dim: Int = -1,

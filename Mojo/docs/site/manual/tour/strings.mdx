@@ -1,0 +1,538 @@
+---
+title: 'Tour of strings'
+sidebar_label: 'Strings'
+description: >
+  Manipulate text: string literals, template strings, byte and codepoint
+  indexing, searching, slicing, splitting, and number conversion.
+---
+
+<!--
+Compiler verified: 2026-11-18, repo compiler at fd65d7cfe7e.
+Last updated: 2026-11-18 (find() returns Optional[Int]).
+Code: /Mojo/docs/site/code/manual/tour/strings/
+Links: std and reference links and anchors checked against mojolang.org.
+-->
+
+Mojo's string types are standard-library structs, not compiler primitives.
+They're defined the same way you define your own types.
+
+Mojo stores text using UTF-8 encoding. You can measure and index text by
+byte or Unicode codepoint. These units aren't interchangeable because a
+codepoint can occupy multiple bytes.
+
+The `String` type owns its text, while `StringSpan` provides an immutable
+view of existing text without copying it. Mojo also supports template
+strings (`TString`), which let you embed expressions in text.
+
+## Write string literals and escape sequences
+
+A string literal is text enclosed in matching single or double quotes.
+Use escape sequences to insert characters such as tabs, newlines, and
+quotes. An escape sequence starts with a backslash (`\`) followed by a
+character that identifies what to insert:
+
+```mojo
+def main():
+    var name = "Ada"
+    print('hello:\t"' + name + '"')
+```
+
+This prints a tab and a quoted name:
+
+```output
+hello:	"Ada"
+```
+
+:::note Takeaways
+
+- A [string literal](/docs/reference/literals/#string-literals) uses
+  matching single or double quotes.
+- A backslash starts an [escape
+  sequence](/docs/reference/literals/#escape-sequences). `\t` is a tab,
+  `\"` is a double quote, `\n` is a newline, and `\\` is a backslash.
+- The compiler infers [`String`](/docs/std/collections/string/string/String/),
+  Mojo's primary text type, from `var name = "Ada"`.
+- The `+` operator joins two strings into a new string.
+
+:::
+
+:::tip Worth knowing
+
+Single, double, and triple quotes all produce the same type. Choose the
+quote style that minimizes escaping. For example, `'units: "rad"'` keeps
+its double quotes as written. Use triple quotes (`"""..."""`) for
+multiline text.
+
+Quoted text on adjacent lines at the same indentation forms a single
+string. Add escape sequences for newlines and spaces as needed.
+
+:::
+
+## Build text with template strings
+
+Template strings let you embed expressions in text. Prefix the opening
+quote with `t` and enclose each expression in braces (`{}`). Mojo
+evaluates the expressions and inserts their results into the text:
+
+```mojo
+def main():
+    var item = "Apples"
+    var cost = 1
+    print(t"{item} cost ${cost} each, or ${cost * 2} for three.")
+
+    var line = String(t"{item},{cost}")
+    print(line == "Apples,1")
+```
+
+The first template evaluates `cost * 2` as part of building the text.
+The second uses `String()` to convert the template to a string for
+comparison with `==`:
+
+```output
+Apples cost $1 each, or $2 for three.
+True
+```
+
+:::note Takeaways
+
+- A [template string](/docs/reference/literals/#t-string-literals) starts
+  with `t`. Each pair of braces can contain an expression, not just a
+  variable name.
+- Use `{{` and `}}` for literal braces.
+- A template string has type
+  [`TString`](/docs/std/format/tstring/TString/), which conforms to
+  [`Writable`](/docs/std/format/Writable/). You can pass it directly to
+  `print()` and other APIs that accept a `Writable`.
+- A `TString` isn't a `String`. Use the `String()` constructor when you
+  need a `String`, such as for string comparison (`==`).
+
+:::
+
+## Index text by byte or codepoint
+
+Mojo uses UTF-8 encoding, in which a Unicode codepoint occupies one to
+four bytes. A byte offset and a codepoint index aren't always the same.
+When you index or measure a string, you must specify the unit:
+
+```mojo
+def main():
+    var word = "hello"
+    print("bytes:", word.byte_length())
+    print("codepoints:", word.count_codepoints())
+    print(word[byte=0:2])
+
+    var label = "10°C"
+    print("bytes:", label.byte_length())
+    print("codepoints:", label.count_codepoints())
+    print(label[codepoint=3])  # Using byte=3 would crash the program
+```
+
+ASCII codepoints occupy one byte each. The `°` symbol occupies two bytes,
+so `label` contains five bytes but only four codepoints:
+
+```output
+bytes: 5
+codepoints: 5
+he
+bytes: 5
+codepoints: 4
+C
+```
+
+A byte offset must land on the first byte of a codepoint. `label[byte=3]`
+lands inside `°`, not at its start, and will crash the program.
+
+:::note Takeaways
+
+- Use `byte=` to index by byte. The
+  [slice](/docs/reference/expressions/#slices) `word[byte=0:2]` takes
+  bytes 0 through 1.
+- Use `codepoint=` to index by Unicode codepoint.
+- [`byte_length()`](/docs/std/collections/string/string/String/#byte_length)
+  counts bytes.
+  [`count_codepoints()`](/docs/std/collections/string/string/String/#count_codepoints)
+  counts codepoints.
+- In ASCII text, such as `"hello"`, byte offsets and codepoint indexes
+  agree. In other text, they can differ.
+- Byte offsets must fall on codepoint boundaries.
+
+:::
+
+For more information, read about [string
+types](/docs/reference/types/#string-types).
+
+## Search and slice text
+
+Use `find()` to locate text within a string. It returns an `Optional[Int]`
+containing the byte offset of the first match, or `None` if there's no
+match. You can use `if case` to extract the offset when a match exists,
+then use that offset to slice the string:
+
+```mojo
+def main():
+    var text = "hello, world"
+    if case .some(comma_offset) = text.find(","):
+        print(comma_offset)
+        print(text[byte=0:comma_offset])
+        print(text[byte=comma_offset + 1:])
+    print("hello" in text)
+    print(text.startswith("hi"))
+```
+
+Because `find()` returns a byte offset, use `byte=` when slicing:
+
+```output
+5
+hello
+ world
+True
+False
+```
+
+:::note Takeaways
+
+- [`find()`](/docs/std/collections/string/string/String/#find) returns an
+  `Optional[Int]` containing the byte offset of the first match, or `None`
+  if there's no match.
+- [`if case`](/docs/reference/compound-statements/#if-case) runs its block
+  only when the pattern matches. Here, it binds the offset to
+  `comma_offset`.
+- `case .some` refers to an `Optional` that contains a value. It won't
+  match if the `Optional` is `None`. It starts with a dot because it's
+  shorthand for `Optional.some`.
+- A slice excludes its end index. `text[byte=0:comma_offset]` takes the
+  text before the comma.
+- Omitting the end index slices to the end of the string.
+  `text[byte=comma_offset + 1:]` takes the text after the comma.
+- The `in` operator tests whether a string contains a substring.
+- [`startswith()`](/docs/std/collections/string/string/String/#startswith)
+  tests whether a string begins with the specified text and returns a
+  `Bool`.
+
+:::
+
+## Split, strip, and join fields
+
+Use `split()` to divide a string at a separator, `strip()` to remove
+leading and trailing whitespace from a view, and `join()` to combine
+the pieces using a separator:
+
+```mojo
+def main():
+    var line = "  one, two, three\n"
+    var words = line.strip().split(",")
+    print(len(words))
+    for word in words:
+        print(t"[{word}] [{word.strip()}]")
+    print(";".join(words))
+```
+
+The initial `strip()` trims whitespace from the ends of `line`, but
+`split()` preserves the spaces after each comma. Stripping individual
+fields doesn't modify them, so `join()` preserves those spaces:
+
+```output
+3
+[one] [one]
+[ two] [two]
+[ three] [three]
+one; two; three
+```
+
+:::note Takeaways
+
+- [`split(",")`](/docs/std/collections/string/string/String/#split) returns
+  a [`List`](/docs/std/collections/list/List/) of the pieces separated
+  by commas.
+- [`len()`](/docs/std/collections/list/List/#len) returns the number of
+  elements because `List` conforms to
+  [`Sized`](/docs/std/builtin/len/Sized/).
+- [`strip()`](/docs/std/collections/string/string/String/#strip) returns
+  a trimmed view without modifying the original text.
+- [`";".join(words)`](/docs/std/collections/string/string/String/#join)
+  combines the pieces with `;` between them. The separator is the
+  string you call `join()` on.
+- `split()` and `strip()` provide *views* of the original text instead
+  of copying it.
+
+:::
+
+## Copy a string span into a `String`
+
+A `StringSpan` is an immutable *view* of existing text, not an independent
+string. For example, each element returned by `split()` is a `StringSpan`.
+If the original string changes, its spans are invalidated. To retain the
+text independently of the original string, copy the span into a `String`:
+
+```mojo
+def main():
+    var line = "hello, world"
+    var span: StringSpan = line.split(",")[0]
+    var word = String(span)
+    line = "goodbye"  # the span `slice` is now invalidated
+    print(word)  # unaffected
+    print(line)  # updated
+```
+
+Because `word` owns its text, reassigning `line` doesn't affect it:
+
+```output
+hello
+goodbye
+```
+
+:::note Takeaways
+
+- A [`StringSpan`](/docs/std/collections/string/string_span/StringSpan/)
+  is a view of text owned by another string. Indexing, slicing, and
+  `strip()` return spans. `split()` returns a list of spans.
+- `String(span)` copies the text into a new `String` that owns it.
+- A span can't outlive the text it reads. Trying to use `span` after
+  reassigning `line` causes a compilation error.
+
+:::
+
+## Convert text to numbers
+
+To perform arithmetic on numbers stored as text, convert them to a numeric
+type such as `Float64` or `Int`. These conversions expect base-10 numbers
+and can raise an error if the text isn't valid. A function that lets the
+error propagate must declare `raises`:
+
+```mojo
+def half(field: StringSpan) raises -> Float64:
+    return Float64(field) / 2
+
+def main() raises:
+    var line = "  3.5, 8\n"
+    var fields = line.strip().split(",")
+    var x = Float64(fields[0])
+    var y = half(fields[1])
+    print(x)
+    print(y)
+```
+
+`Float64()` ignores the spaces around each field:
+
+```output
+3.5
+4.0
+```
+
+If the second field contains invalid numeric text such as `"3.5x"`,
+`half()` raises an error. Neither function handles the error, so the
+program prints an error message and exits with status `1`.
+
+:::note Takeaways
+
+- `Float64(text)` and `Int(text)` convert text to numbers, ignoring
+  leading and trailing whitespace. Both raise an error if the text
+  isn't a valid number for the target type.
+- `half()` accepts a `StringSpan`, so it reads the field without
+  copying its text.
+- [`raises`](/docs/reference/function-declarations/#raises) marks a
+  function that can raise an error. A caller must either handle the
+  error with `try`/`except` or declare `raises` to let the error
+  propagate. Here, `half()` calls `Float64()`, and `main()` calls
+  `half()`, so both declare `raises`.
+
+:::
+
+## What you learned
+
+- **Literals**: single-, double-, and triple-quoted string literals,
+  escape sequences, and template strings
+- **Expressions**: indexing by `byte=` and `codepoint=`, byte slices,
+  string concatenation (`+`), and substring tests (`in`)
+- **Statements**: `if case` to extract a value from an `Optional`
+- **Types**: owned text (`String`), text views (`StringSpan`), template
+  strings (`TString`), `Optional[Int]`, and the `Optional.some` pattern
+- **Functions**: error propagation with `raises`
+- **Standard library**: `byte_length()`, `count_codepoints()`, `find()`,
+  `startswith()`, `split()`, `strip()`, `join()`, copying text with
+  `String()`, and numeric conversions with `Float64()` and `Int()`
+
+## Test yourself
+
+Predict the output or solve the problem in each of these examples.
+
+### Slice a field
+
+What does this print?
+
+```mojo
+def main():
+    var line = "red,3.14,8"
+    if case .some(comma) = line.find(","):
+        print(line[byte=comma + 1:comma + 5])
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+3.14
+```
+
+The first comma is at byte 3, so the slice takes bytes 4 through 7.
+The end index is exclusive, so byte 8 (the next comma) isn't included.
+
+</details>
+
+### Fix the unhandled error
+
+Why doesn't this code compile, and how would you fix it?
+
+```mojo
+def half(field: StringSpan) raises -> Float64:
+    return Float64(field) / 2
+
+def main():
+    var line = "3.5,8"
+    var fields = line.split(",")
+    print(half(fields[1]))
+```
+
+<details>
+<summary>Answer</summary>
+
+`half()` can raise an error, but `main()` neither handles the error nor
+declares `raises`. Add `raises` to `main()`:
+
+```mojo
+def main() raises:
+```
+
+This prints `4.0`.
+
+</details>
+
+### Fix the string length check
+
+What's wrong with this code?
+
+```mojo
+def main():
+    var line = "hello"
+    if len(line) > 0:
+        print(line)
+```
+
+<details>
+<summary>Answer</summary>
+
+`len()` doesn't specify whether to count bytes or codepoints, so it
+doesn't accept a string. To test whether a string is nonempty, count
+its bytes:
+
+```mojo
+    if line.byte_length() > 0:
+```
+
+A nonzero integer evaluates to true in a condition, so you can also
+write:
+
+```mojo
+    if line.byte_length():
+```
+
+Integers are "truthy". You can also check for an empty line without comparing:
+
+```mojo
+    if line.byte_length:
+```
+
+</details>
+
+### Fix the field comparison
+
+What does this print? How would you fix the comparison?
+
+```mojo
+def main():
+    var line = "red, green, blue"
+    var colors = line.split(",")
+    if colors[1] == "green":
+        print("green is second")
+    else:
+        print("green is out of order")
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+green is out of order
+```
+
+`split(",")` doesn't remove the space after each comma, so `colors[1]`
+is `" green"`, which doesn't equal `"green"`. Strip the field before you
+compare it:
+
+```mojo
+    if colors[1].strip() == "green":
+```
+
+</details>
+
+### Find the indexing bug
+
+What does this print?
+
+```mojo
+def main():
+    var reading = "41.5°C"
+    if case .some(unit) = reading.find("C"):
+        print(reading[codepoint=0:unit])
+```
+
+<details>
+<summary>Answer</summary>
+
+This prints `41.5°C`.
+
+The offset that `find()` returns counts bytes, not codepoints. The `°`
+symbol occupies two bytes, so `C` is at byte offset 6 but codepoint
+index 5. Taking six codepoints includes the `C`.
+
+Use `byte=` to slice with an offset returned by `find()`:
+
+```mojo
+        print(reading[byte=0:unit])
+```
+
+This prints `41.5°`.
+
+```output
+41.5°
+```
+
+</details>
+
+### Keep a field after changing its source
+
+Why doesn't this code compile, and how would you fix it?
+
+```mojo
+def main():
+    var line = "red,green,blue"
+    var color = line.split(",")[0]
+    line = "yellow"
+    print(color)
+```
+
+<details>
+<summary>Answer</summary>
+
+`color` is a `StringSpan` that views text owned by `line`. Reassigning
+`line` invalidates the span.
+
+Copy the field into an independent `String` before reassigning `line`:
+
+```mojo
+    var color = String(line.split(",")[0])
+```
+
+This prints `red`.
+
+</details>

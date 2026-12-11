@@ -142,13 +142,18 @@ GetWitnessAttr::evaluateWithContext(ParameterEvaluationContext &context) const {
   }
 
   // Neither the anchor nor any extension provided the conformance. If the
-  // anchor was resolvable and we still could not evaluate this is an error.
+  // anchor was resolvable this is an error, unless a parent folds without
+  // the witness: `and(get_witness<T, Tr, ...>, conforms_to(T, Tr))` is false
+  // for a `T` that does not conform, whichever operand canonicalization
+  // puts first.
   if (succeeded(resolvedOr))
     context.emitMaterializationError(
         "struct '" +
-        SymbolTable::getSymbolName(resolvedOr->decl.getOperation()).getValue() +
-        "' does not have witness table for trait '" +
-        getTraitSymbol().getFlattenedName().getValue() + "'");
+            SymbolTable::getSymbolName(resolvedOr->decl.getOperation())
+                .getValue() +
+            "' does not have witness table for trait '" +
+            getTraitSymbol().getFlattenedName().getValue() + "'",
+        MaterializationErrorKind::Unfolded);
   return failure();
 }
 

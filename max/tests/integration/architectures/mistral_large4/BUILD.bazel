@@ -53,51 +53,26 @@ modular_py_test(
     ],
 )
 
-# Guards pipelines/architectures/mistral_large4_modulev3/weight_contract.py:
-# MAX's name/shape/dtype/scale table against the golden Mach's loader must
-# reproduce. The real-checkpoint and gate/up-global gates are manual and skip
-# without ML4_HEADERS / ML4_RUST_CONTRACT / ML4_CHECKPOINT_DIR.
-modular_py_test(
-    name = "test_weight_contract",
-    srcs = ["test_weight_contract.py"],
-    data = ["//max/tests/integration/architectures/mistral_large4/testdata"],
-    deps = [
-        "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
-    ],
-)
-
 # Guards pipelines/architectures/mistral_large4_modulev3/weight_adapters.py:
-# the MAX-side adapter produces exactly the table the contract test checks.
+# the rules bind each checkpoint tensor to the module name the retired
+# converter did, and the FP8 projections declare the stored 4-D scales.
+# CPU only, no compile.
 modular_py_test(
     name = "test_weight_adapters",
     srcs = ["test_weight_adapters.py"],
+    data = ["//max/tests/integration/architectures/mistral_large4/testdata"],
     # `max.graph`'s buffer utilities import `max.engine` at module scope, which
-    # this test reaches only through its `weight_adapters` import.
+    # this test reaches only through its `weights` import.
     ignore_extra_deps = ["//max/python/max/engine"],
     deps = [
-        "//max/python/max/driver",
+        "//max/python/max:tensor",
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
-        requirement("numpy"),
-        requirement("transformers"),
-    ],
-)
-
-# Guards the text load path's vision filter: the vision-free safetensors
-# view drops every vision name (the same predicate the loader uses), keeps
-# the checkpoint's own text names, preserves each kept name's shard and shares
-# the parent's file handles -- no shard is opened or mapped twice -- and the
-# DSpark checkpoint_weights never hands the adapter a vision tensor. Two
-# synthetic shards, CPU only.
-modular_py_test(
-    name = "test_text_load_filter",
-    size = "small",
-    srcs = ["test_text_load_filter.py"],
-    deps = [
-        "//max/python/max/graph",
-        "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
+        "//max/python/max/pipelines/lib",
         requirement("numpy"),
         requirement("transformers"),
     ],
@@ -185,7 +160,7 @@ modular_py_test(
     name = "test_parallelism_dense_ffn",
     srcs = ["test_parallelism_dense_ffn.py"],
     deps = [
-        "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
+        "//max/python/max/nn:core",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
     ],
 )
@@ -305,7 +280,6 @@ modular_py_test(
     }),
     deps = [
         "//max/python/max:tensor",
-        "//max/python/max:tree",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
@@ -402,12 +376,11 @@ modular_py_test(
     ],
 )
 
-# Guards the fused Mistral Large 4 DSpark graph's input layout against Mach's
-# positional slot map (`block_spec_step_executor.rs`): 419 slots at TP8/EP8/DP1,
-# the four KV record starts and widths (11/11/14/11 slots per device), the
-# indexer's folded-scales axes, the target's 22-slot EP tail between the KV
-# tree and the sampling run, and the trailing signal buffers. Signature only --
-# no module is traced, no device is touched -- so it runs anywhere bazel does.
+# Guards the fused Mistral Large 4 DSpark graph's named inputs and its
+# architecture: every input in a named group, the KV tree's leaves with the
+# drafter's last, the target's EP payload as an `ep_payload` group only under
+# EP, and a Mach-only pairing that takes no image rows. Signature only -- no
+# module is traced, no device is touched -- so it runs anywhere bazel does.
 modular_py_test(
     name = "test_spec_decode_layout",
     size = "small",
@@ -425,17 +398,13 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
-        "//max/python/max/nn",
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines",
-        "//max/python/max/pipelines/architectures/deepseekV3_2_modulev3",
         "//max/python/max/pipelines/architectures/dspark_mistral_large4_modulev3",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
-        "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
-        "//max/python/max/pipelines/modeling",
         "//max/python/max/pipelines/speculative",
     ],
 )
@@ -488,41 +457,27 @@ modular_py_test(
     ],
 )
 
-# Guards S3's vision pipeline wiring: the architecture registers the
-# vision tokenizer, the vision context and image input, the processor's
-# placeholder expansion and sizing match the S1 golden record through the
-# real tokenizer (those cases skip without M4_FIXTURE_ROOT), graph_specs
-# traces both graph roles on a virtual B200 with the vision-merge inputs at
-# the decoder ABI tail and the encodes_images flag as the text-only
-# boundary the fused DSpark graph traces against, and a text-only batch
-# never enters vision encoding. Retires the S2 gate that held the wiring
-# out until the tokenizer and context landed. CPU only.
+# Guards the vision pipeline wiring: the architecture registers its decoder
+# and tower by role, the vision tokenizer, the vision context and image input;
+# the processor's placeholder expansion and sizing match the S1 golden record
+# through the real tokenizer (those cases skip without M4_FIXTURE_ROOT); the
+# vision cache is reserved; the decoder takes image rows only when the tower
+# is built; and a tower-less checkpoint is refused. CPU only.
 modular_py_test(
     name = "test_vision_pipeline",
     srcs = ["test_vision_pipeline.py"],
     data = ["//max/tests/integration/architectures/mistral_large4/testdata"],
     ignore_extra_deps = [
-        # The graph_specs trace reaches the engine's buffer utilities
-        # through the graph module, without naming them.
-        "//max/python/max/engine",
         # transformers imports it lazily from the chat template the fixture
         # tokenizer renders.
         requirement("jinja2"),
     ],
-    target_compatible_with = select({
-        # No NVPTX target for the staged sm_100a virtual devices.
-        "@platforms//os:macos": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),
     deps = [
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",
-        "//max/python/max/engine",
         "//max/python/max/graph",
-        "//max/python/max/nn",
         "//max/python/max/nn/legacy",
-        "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/lib",
@@ -541,8 +496,7 @@ modular_py_test(
 # the layer still lands exactly one all-reduce, no dispatch/combine kernel is
 # staged, the row-invariant decode pins survive (they are attention-side, and
 # the DSpark verify's split-K count is staged on the combined graph), nothing
-# gathers the shared expert's gate/up intermediate, the export declares the
-# input count the Mach entry's slot table assumes, and the graph stages no
+# gathers the shared expert's gate/up intermediate, and the graph stages no
 # cross-device transfer, so decode capture still holds.
 # Staged on virtual B200s: no compile, no GPU.
 modular_py_test(
@@ -558,13 +512,11 @@ modular_py_test(
     }),
     deps = [
         "//max/python/max:tensor",
-        "//max/python/max:tree",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/graph",
         "//max/python/max/nn",
         "//max/python/max/nn:core",
-        "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures/mistral_large4_modulev3",
         "//max/python/max/pipelines/lib",

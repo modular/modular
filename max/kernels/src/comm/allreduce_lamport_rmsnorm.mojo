@@ -200,8 +200,8 @@ def _allreduce_lamport_rmsnorm_kernel[
     # This rank's own region (polled) + peer regions in round-robin order.
     var my_region = rank_sigs[my_rank][].lamport_region_ptr[dtype]()
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var peer_regions = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> PtrType: rank_sigs[
+    var peer_regions = Array[PtrType, ngpus](
+        fill_with_unrolled=lambda [i](): rank_sigs[
             circular_add[ngpus](my_rank, i)
         ][].lamport_region_ptr[dtype]()
     )

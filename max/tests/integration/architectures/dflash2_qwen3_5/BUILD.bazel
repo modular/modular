@@ -17,7 +17,7 @@ package(default_visibility = [
 exports_files(
     ["testdata/zlab_dflash2_config.json"],
     visibility = [
-        "//mach/tools/gen-mef:__pkg__",
+        "//max/mach/tools/gen-mef:__pkg__",
         "//max/tests/integration/architectures/dspine_modulev3:__pkg__",
     ],
 )
@@ -209,6 +209,7 @@ modular_py_test(
         "//max/python/max/_interpreter_ops",
         "//max/python/max/dtype",
         "//max/python/max/pipelines/architectures/dflash2_qwen3_5_modulev3",
+        "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/speculative",
         "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
         requirement("transformers"),

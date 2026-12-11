@@ -31,7 +31,6 @@ the producer and matmul are recorded and replayed together.
 
 from std.math import ceildiv
 from std.memory import bitcast
-from std.memory.alloc import unsafe_alloc
 from std.sys.intrinsics import llvm_intrinsic
 
 from internal_utils._utils import (
@@ -91,14 +90,13 @@ def publish_after_delay(
 def _bits(
     ctx: DeviceContext, buf: DeviceBuffer[bf16], n: Int
 ) raises -> List[UInt16]:
-    var host = unsafe_alloc[Scalar[bf16]](n)
+    var host = List(length=n, fill=Scalar[bf16](0))
     ctx.enqueue_copy(host, buf)
     ctx.synchronize()
-    var raw = host.unsafe_bitcast[UInt16]()
+    var raw = host.unsafe_ptr().unsafe_bitcast[UInt16]()
     var out = List[UInt16]()
     for i in range(n):
         out.append(raw[i])
-    host.unsafe_free()
     return out^
 
 
@@ -165,14 +163,16 @@ def _test_pdl_order[
     comptime n_groups = ceildiv(N, SF_MN_GROUP_SIZE)
     var nae = len(ids)
 
-    var offsets_host = unsafe_alloc[UInt32](nae + 1)
-    var scale_offsets_host = unsafe_alloc[UInt32](nae)
-    var ids_host = unsafe_alloc[Int32](nae)
-    var zeros_u32 = unsafe_alloc[UInt32](nae + 1)
-    var zeros_i32 = unsafe_alloc[Int32](nae)
-    var expert_scales_host = unsafe_alloc[Float32](num_experts)
+    var offsets_host = List(length=nae + 1, fill=UInt32(0))
+    var scale_offsets_host = List(length=nae, fill=UInt32(0))
+    var ids_host = List(length=nae, fill=Int32(0))
+    var zeros_u32 = List(length=nae + 1, fill=UInt32(0))
+    var zeros_i32 = List(length=nae, fill=Int32(0))
+    var expert_scales_host = List[Float32](
+        length=num_experts,
+        fill_with=lambda e: 0.5 + Float32(e) * 0.25,
+    )
     offsets_host[0] = 0
-    zeros_u32[nae] = 0
     var sf_tiles = 0
     for i in range(nae):
         offsets_host[i + 1] = offsets_host[i] + UInt32(tokens_by_expert[i])
@@ -181,10 +181,6 @@ def _test_pdl_order[
         )
         sf_tiles += ceildiv(tokens_by_expert[i], SF_MN_GROUP_SIZE)
         ids_host[i] = Int32(ids[i])
-        zeros_u32[i] = 0
-        zeros_i32[i] = 0
-    for e in range(num_experts):
-        expert_scales_host[e] = 0.5 + Float32(e) * 0.25
     var M = Int(offsets_host[nae])
     var out_n = M * N
 
@@ -312,12 +308,12 @@ def _test_pdl_order[
             ),
         )
 
-    offsets_host.unsafe_free()
-    scale_offsets_host.unsafe_free()
-    ids_host.unsafe_free()
-    zeros_u32.unsafe_free()
-    zeros_i32.unsafe_free()
-    expert_scales_host.unsafe_free()
+    _ = offsets_host^
+    _ = scale_offsets_host^
+    _ = ids_host^
+    _ = zeros_u32^
+    _ = zeros_i32^
+    _ = expert_scales_host^
 
 
 def main() raises:

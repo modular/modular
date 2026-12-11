@@ -130,7 +130,9 @@ def _imm_tile[
 ](operand: T) -> ImmTileTensor[dtype, T.LayoutType, ImmUntrackedOrigin]:
     var tile = operand.to_tile_tensor[dtype, mut=False]()
     return {
-        ptr = rebind[Pointer[Scalar[dtype], ImmUntrackedOrigin]](tile.ptr),
+        ptr = rebind[Pointer[Scalar[dtype], ImmUntrackedOrigin]](
+            tile.unsafe_ptr()
+        ),
         layout = tile.layout,
     }
 

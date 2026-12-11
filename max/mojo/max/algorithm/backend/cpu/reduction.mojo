@@ -344,7 +344,7 @@ def _reduce_along_outer_dimension[
         reduce_function: The lambda implementing the reduction.
     """
     comptime rank = type_of(shape).rank
-    comptime dtype = init.element_type
+    comptime dtype = init.T
 
     # Compute the number of workers to allocate based on ALL work, not just
     # the dimensions we split across.

@@ -19,6 +19,7 @@
 #include "ExprNodes.h"
 #include "IREmitter.h"
 #include "OverloadSet.h"
+#include "Signatures.h"
 
 #include "Mojo/Interpreter/InterpreterAttrs.h"
 #include "Mojo/KGENDialect/KGENTypes.h"
@@ -488,6 +489,7 @@ struct LambdaUValue::LambdaWrapper
 
   ArrayRef<ParsedArgument> args;
   ArrayRef<ParsedArgument> params;
+  const ParsedArgument *resultArg = nullptr;
 
   const ExprNode *bodyExpr = nullptr;
 
@@ -513,7 +515,8 @@ LambdaUValue &LambdaUValue::operator=(const LambdaUValue &existing) {
 LambdaUValue
 LambdaUValue::create(SMLoc loc, FnTypeGeneratorType partialSignature,
                      ArrayRef<ParsedArgument> params,
-                     ArrayRef<ParsedArgument> args, const ExprNode *bodyExpr,
+                     ArrayRef<ParsedArgument> args,
+                     const ParsedArgument *resultArg, const ExprNode *bodyExpr,
                      ArrayRef<Capture> captures, bool hasExplicitCaptureList,
                      std::optional<CaptureConvention> captureAllByConvention) {
   assert(params.size() <= partialSignature.getInputParamTypes().size() &&
@@ -523,6 +526,8 @@ LambdaUValue::create(SMLoc loc, FnTypeGeneratorType partialSignature,
   wrapper->loc = loc;
   wrapper->args = args;
   wrapper->params = params;
+  assert(resultArg);
+  wrapper->resultArg = resultArg;
   wrapper->bodyExpr = bodyExpr;
   wrapper->captures = captures;
   wrapper->hasExplicitCaptureList = hasExplicitCaptureList;
@@ -539,6 +544,9 @@ ArrayRef<ParsedArgument> LambdaUValue::getParams() const {
   return storage->params;
 }
 ArrayRef<ParsedArgument> LambdaUValue::getArgs() const { return storage->args; }
+const ParsedArgument &LambdaUValue::getResultArg() const {
+  return *storage->resultArg;
+}
 const ExprNode *LambdaUValue::getBodyExpr() const { return storage->bodyExpr; }
 ArrayRef<LambdaUValue::Capture> LambdaUValue::getCaptures() const {
   return storage->captures;
@@ -549,6 +557,108 @@ bool LambdaUValue::hasExplicitCaptureList() const {
 std::optional<CaptureConvention>
 LambdaUValue::getCaptureAllByConvention() const {
   return storage->captureAllByConvention;
+}
+
+FnTypeGeneratorType LambdaUValue::finalizeWithoutCtxSig(IREmitter &emitter,
+                                                        Type resultType) const {
+  if (!hasFullyTypedArgParamList())
+    return nullptr;
+
+  FnTypeGeneratorType partialSig = getPartialSignature();
+  // If there is no provided result type, then the signature should have
+  // specified it.
+  if (!resultType)
+    resultType = partialSig.getUserResultType();
+  if (isa<UnresolvedType>(resultType))
+    return nullptr;
+
+  SharedState &shared = emitter.shared;
+  MLIRContext *ctx = shared.getContext();
+
+  FuncType partialBody = partialSig.getBody();
+  ArrayRef<Type> argTypes = partialBody.getArguments();
+  ArrayRef<ArgConvention> argConventions = partialBody.getArgConventions();
+  PogListAttr argListAttrs = partialBody.getArgListAttrs();
+  ArrayRef<PogMetadataAttr> argPogs = argListAttrs.getPogs();
+  auto metadata = cast<FnOriginMetadataAttr>(partialBody.getMetadata());
+
+  FnEffects partialEffects = partialBody.getFnEffects();
+  bool mightThrow = partialEffects.isThrows() || partialEffects.isUnresolved();
+  bool hasResultSlot = partialBody.hasMemoryOnlyResult();
+  size_t numUserArgs = argTypes.size() - mightThrow - hasResultSlot;
+
+  // If error/result type are specified, adjust the number of implicit origin
+  // created for them: they will be added later when resolving the types.
+  // A signature with explicit effects, such as `abi("C")`, may have neither
+  // slot.
+  size_t numImplicitOrigins = metadata.getNumImplicitOriginDecls();
+  if (mightThrow && !isa<UnresolvedType>(partialBody.getUserThrownType()))
+    --numImplicitOrigins;
+  if (hasResultSlot && !isa<UnresolvedType>(partialBody.getUserResultType()))
+    --numImplicitOrigins;
+
+  // Finalize the arg types of the function types first.
+  SmallVector<Type> newArgTypes(argTypes.take_front(numUserArgs));
+  SmallVector<PogMetadataAttr> newPogs(argPogs.take_front(numUserArgs));
+  SmallVector<ArgConvention> newConventions(
+      argConventions.take_front(numUserArgs));
+  // A typed argument without a convention already defaults to `imm` during
+  // parsing.
+  assert(llvm::none_of(newConventions,
+                       [](ArgConvention convention) {
+                         return convention == ArgConvention::Unresolved;
+                       }) &&
+         "typed lambda argument has an unresolved convention");
+
+  // A util to add result/error slot to the fn sig.
+  auto addSlot = [&](ASTType type, ArgConvention convention,
+                     PogMetadataAttr pog) {
+    auto origin =
+        ImplicitOriginRefAttr::get(ctx, /*depth=*/0, numImplicitOrigins++,
+                                   OriginType::get(ctx, /*isMutable=*/true));
+    newArgTypes.push_back(RefType::get(type, origin));
+    newConventions.push_back(convention);
+    newPogs.push_back(pog);
+  };
+
+  // Default to no effect.
+  FnEffects effects =
+      partialEffects.isUnresolved() ? FnEffects() : partialEffects;
+
+  ASTType thrownType;
+  if (effects.isThrows()) {
+    // If the effect is set to be thrown, but the type is unspecified, default
+    // the error type to `std.Error`.
+    thrownType = partialBody.getUserThrownType();
+    if (isa<UnresolvedType>(thrownType))
+      thrownType =
+          shared.lookupBuiltinType("Error", emitter.getDeclScope(), getLoc());
+    // TODO: make this an error.
+    assert(thrownType && "failed to resolve std.Error type?");
+    addSlot(thrownType, ArgConvention::ByRefError, argPogs[numUserArgs]);
+  }
+
+  Type abiResultType = resultType;
+  if (effects.isThrows() || effects.isAsync() ||
+      ASTType(resultType).getRegisterPassability(storage->loc, shared) ==
+          TypeConvention::MemoryOnly) {
+    assert(hasResultSlot && "a partial signature always has a result slot");
+    addSlot(resultType, ArgConvention::ByRefResult, argPogs.back());
+    if (effects.isThrows())
+      abiResultType = SIMDType::getScalarBoolType(ctx);
+    else
+      abiResultType = shared.getNoneType();
+  }
+
+  auto newMetadata = FnOriginMetadataAttr::get(
+      ctx, numImplicitOrigins, metadata.getCaptureOrigins(),
+      metadata.getDefinesInteriorOrigins(), metadata.getNestedOriginAccess(),
+      metadata.getAccessSets());
+  auto newBody = FuncType::get(
+      FunctionType::get(ctx, newArgTypes, {abiResultType}), newConventions,
+      effects, newMetadata, argListAttrs.cloneWith(newPogs));
+  FnTypeGeneratorType signature = partialSig.getWithBody(newBody);
+  return signature;
 }
 
 //===----------------------------------------------------------------------===//
@@ -816,6 +926,23 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
   return {};
 }
 
+CValue LambdaUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
+  FnTypeGeneratorType ctxSig = nullptr;
+  bool requireThin = false;
+  if (auto expectType = dest.getExpectedTypeIfSpecified();
+      expectType && sugarIsa<FnTypeGeneratorType>(expectType)) {
+    // If the ctxSig is a fn pointer, just use it as the ctx signature, in that
+    // case, we must be emitting a thin lambda (since user can never spell out a
+    // anonymous closure type).
+    ctxSig = sugarCast<FnTypeGeneratorType>(expectType);
+    requireThin = true;
+  }
+  auto cVal = emitter.getDeclResolver()
+                  .resolveAnonymousClosure(*this, ctxSig, requireThin, emitter)
+                  .getIfCValue();
+  return emitter.emitResult(cVal, getBodyExpr(), dest).getIfCValue();
+}
+
 CValue LambdaUValue::emitAsCValue(IREmitter &emitter,
                                   FnTypeGeneratorType ctxSig,
                                   bool requireThin) {
@@ -823,6 +950,12 @@ CValue LambdaUValue::emitAsCValue(IREmitter &emitter,
       .resolveAnonymousClosure(*this, ctxSig, requireThin, emitter)
       .getIfCValue();
 }
+
+bool LambdaUValue::hasFullyTypedArgParamList() const {
+  auto typed = [](const ParsedArgument &a) -> bool { return a.typeExpr; };
+  return llvm::all_of(getParams(), typed) && llvm::all_of(getArgs(), typed);
+}
+
 //===----------------------------------------------------------------------===//
 // InferredBaseAttrRefUValue
 //===----------------------------------------------------------------------===//

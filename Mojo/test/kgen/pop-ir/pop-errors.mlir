@@ -187,7 +187,7 @@ kgen.func @array_repeat_crash(%arg0: index) {
 
 kgen.func @struct_gep_type(%a: !kgen.pointer<struct<(i32)>>) {
   // expected-error @below {{'kgen.struct.gep' op struct field index 1 is out of bounds for struct with 1 elements}}
-  %0 = "kgen.struct.gep"(%a) { index = 1 : index } : (!kgen.pointer<struct<(i32)>>) -> !kgen.pointer<i32>
+  %0 = "kgen.struct.gep"(%a) { indices = [1 : index] } : (!kgen.pointer<struct<(i32)>>) -> !kgen.pointer<i32>
   hlcf.return
 }
 
@@ -195,7 +195,143 @@ kgen.func @struct_gep_type(%a: !kgen.pointer<struct<(i32)>>) {
 
 kgen.func @struct_gep_type(%a: !kgen.pointer<struct<(i32)>>) {
   // expected-error @below {{'kgen.struct.gep' op result element type 'i64' does not match struct element type 'i32' at index 0}}
-  %0 = "kgen.struct.gep"(%a) { index = 0 : index } : (!kgen.pointer<struct<(i32)>>) -> !kgen.pointer<i64>
+  %0 = "kgen.struct.gep"(%a) { indices = [0 : index] } : (!kgen.pointer<struct<(i32)>>) -> !kgen.pointer<i64>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_gep_no_indices(%a: !kgen.pointer<struct<(i32)>>) {
+  // expected-error @below {{'kgen.struct.gep' op expected at least one index}}
+  %0 = "kgen.struct.gep"(%a) { indices = [] } : (!kgen.pointer<struct<(i32)>>) -> !kgen.pointer<i32>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_gep_bad_index_type(%a: !kgen.pointer<struct<(i32)>>) {
+  // expected-error @below {{'kgen.struct.gep' op expected an `index` attribute}}
+  %0 = "kgen.struct.gep"(%a) { indices = [0 : i32] } : (!kgen.pointer<struct<(i32)>>) -> !kgen.pointer<i32>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_gep_nested_out_of_bounds(%a: !kgen.pointer<struct<(struct<(i32)>)>>) {
+  // expected-error @below {{'kgen.struct.gep' op struct field index 1 is out of bounds for struct with 1 elements}}
+  %0 = "kgen.struct.gep"(%a) { indices = [0 : index, 1 : index] } : (!kgen.pointer<struct<(struct<(i32)>)>>) -> !kgen.pointer<i32>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_gep_nested_type(%a: !kgen.pointer<struct<(struct<(i32)>)>>) {
+  // expected-error @below {{'kgen.struct.gep' op result element type 'i64' does not match struct element type 'i32' at indices 0, 0}}
+  %0 = "kgen.struct.gep"(%a) { indices = [0 : index, 0 : index] } : (!kgen.pointer<struct<(struct<(i32)>)>>) -> !kgen.pointer<i64>
+  hlcf.return
+}
+
+// -----
+
+// A chain cannot take the identity escape a flattened single-element struct
+// gets, because only the first level could be the flattened one.
+kgen.func @struct_gep_nested_not_a_struct(%a: !kgen.pointer<i32>) {
+  // expected-error @below {{'kgen.struct.gep' op constant index requires pointer to concrete struct type, got 'i32'}}
+  %0 = "kgen.struct.gep"(%a) { indices = [0 : index, 0 : index] } : (!kgen.pointer<i32>) -> !kgen.pointer<i32>
+  hlcf.return
+}
+
+// -----
+
+// The result type must be spelled out when the indices do not resolve, and
+// the error names which reason applies.
+kgen.func @struct_gep_infer_out_of_bounds(%a: !kgen.pointer<struct<(i32)>>) {
+  // expected-error @below {{cannot infer the result type: index 1 is out of bounds for struct with 1 elements}}
+  %0 = kgen.struct.gep %a[1] : <struct<(i32)>>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_gep_infer_not_a_struct(%a: !kgen.pointer<i32>) {
+  // expected-error @below {{cannot infer the result type: 'i32' is not a struct type}}
+  %0 = kgen.struct.gep %a[0][0] : <i32>
+  hlcf.return
+}
+
+// -----
+
+kgen.generator @struct_gep_infer_parametric<I: index>(
+    %a: !kgen.pointer<struct<(i32)>>) {
+  // expected-error @below {{cannot infer the result type: a parametric index resolves only after elaboration}}
+  %0 = kgen.struct.gep %a[I] : <struct<(i32)>>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_extract_no_indices(%s: !kgen.struct<(i32)>) {
+  // expected-error @below {{'kgen.struct.extract' op expected at least one index}}
+  %0 = "kgen.struct.extract"(%s) { indices = [] } : (!kgen.struct<(i32)>) -> i32
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_extract_nested_out_of_bounds(%s: !kgen.struct<(struct<(i32)>)>) {
+  // expected-error @below {{'kgen.struct.extract' op element index 1 out of bounds (>=1)}}
+  %0 = "kgen.struct.extract"(%s) { indices = [0 : index, 1 : index] } : (!kgen.struct<(struct<(i32)>)>) -> i32
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_extract_nested_type(%s: !kgen.struct<(struct<(i32)>)>) {
+  // expected-error @below {{'kgen.struct.extract' op result type 'i64' does not match struct element type at indices 0, 0: 'i32'}}
+  %0 = "kgen.struct.extract"(%s) { indices = [0 : index, 0 : index] } : (!kgen.struct<(struct<(i32)>)>) -> i64
+  hlcf.return
+}
+
+// -----
+
+// An inner level must be a struct to be walked into.
+kgen.func @struct_extract_nested_not_a_struct(%s: !kgen.struct<(i32)>) {
+  // expected-error @below {{'kgen.struct.extract' op index walks into 'i32'}}
+  %0 = "kgen.struct.extract"(%s) { indices = [0 : index, 0 : index] } : (!kgen.struct<(i32)>) -> i32
+  hlcf.return
+}
+
+// -----
+
+// An insert is rebuilt level by level, which a parametric index gives no way
+// to do.
+kgen.generator @struct_replace_parametric<I: index>(%v: i32, %s: !kgen.struct<(i32)>) {
+  // expected-error @below {{'kgen.struct.replace' op expected a constant index}}
+  %0 = "kgen.struct.replace"(%v, %s) { indices = [#kgen.param.decl.ref<"I"> : index] } : (i32, !kgen.struct<(i32)>) -> !kgen.struct<(i32)>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_replace_nested_out_of_bounds(%v: i32, %s: !kgen.struct<(struct<(i32)>)>) {
+  // expected-error @below {{'kgen.struct.replace' op element index 1 out of bounds (>=1)}}
+  %0 = "kgen.struct.replace"(%v, %s) { indices = [0 : index, 1 : index] } : (i32, !kgen.struct<(struct<(i32)>)>) -> !kgen.struct<(struct<(i32)>)>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_replace_into_scalar(%v: i32, %s: !kgen.struct<(i32)>) {
+  // expected-error @below {{'kgen.struct.replace' op index walks into 'i32'}}
+  %0 = "kgen.struct.replace"(%v, %s) { indices = [0 : index, 0 : index] } : (i32, !kgen.struct<(i32)>) -> !kgen.struct<(i32)>
+  hlcf.return
+}
+
+// -----
+
+kgen.func @struct_replace_nested_type(%v: i64, %s: !kgen.struct<(struct<(i32)>)>) {
+  // expected-error @below {{'kgen.struct.replace' op operand type 'i64' does not match struct element type at indices 0, 0: 'i32'}}
+  %0 = "kgen.struct.replace"(%v, %s) { indices = [0 : index, 0 : index] } : (i64, !kgen.struct<(struct<(i32)>)>) -> !kgen.struct<(struct<(i32)>)>
   hlcf.return
 }
 

@@ -395,6 +395,9 @@ CValue IREmitter::emitCValue(ASTExprAnd<AnyValue> value, ExprDest &dest) {
   if (auto inferredAttr = value.ir.getIfInferredBaseAttrRef())
     return inferredAttr.emitAsCValue(*this, dest);
 
+  if (LambdaUValue lambda = value.ir.getIfLambda())
+    return lambda.emitAsCValue(*this, dest);
+
   llvm_unreachable("unknown UValue in emitCValue");
 }
 
@@ -603,11 +606,25 @@ SRValue IREmitter::emitPValueToSRValue(ASTExprAnd<PValue> value,
       << valueType << " to runtime because it is not 'ImplicitlyCopyable'"
       << expr->getRange();
 
-  // Attach the fix it by wrapping materialize[]() around the expression.
   diag.attachNote(expr->getLoc())
-      << "use 'materialize' to explicitly materialize the value"
+      << "use 'materialize' to materialize into a mutable stack object"
       << FixIt::insertBeforeToken(expr->getRangeStart(), "materialize[")
       << FixIt::insertAfterToken(expr->getRangeEnd(), "]()", shared.diags);
+
+  // 'global_constant' requires trivial copy and destroy, so offer it only for
+  // those types.
+  auto isTrivially = [&](SpecialFunctionKind kind) {
+    return valueType
+        .isSpecialFunctionTrivial(expr->getLoc(), kind, shared, declScope)
+        .isTrue();
+  };
+  if (isTrivially(SpecialFunctionKind::kCopyCtor) &&
+      isTrivially(SpecialFunctionKind::kDeinit))
+    diag.attachNote(expr->getLoc())
+        << "or use 'global_constant' to materialize into global constant "
+           "memory"
+        << FixIt::insertBeforeToken(expr->getRangeStart(), "global_constant[")
+        << FixIt::insertAfterToken(expr->getRangeEnd(), "]()", shared.diags);
   return {};
 }
 
@@ -2192,7 +2209,13 @@ void RaiseContext::recordRaiseSite(MLValue errorSlot, LIT::RaiseOp terminator,
   if (isEagerlyEmitted())
     return;
   assert(errorSlot && terminator && "raise site must be fully specified");
-  raiseSites.push_back({errorSlot, terminator, sourceOperation, sourceLoc});
+  // A call can rebind the slot to the callee's spelling of the error type.
+  // Record the storage, not that region-local view: handlers need a value
+  // that dominates the whole try, and equivalent views share one handler.
+  MLValue storage(RebindOp::strip(errorSlot));
+  assert(llvm::is_contained(errorSlots, storage) &&
+         "raise site must refer to storage owned by its context");
+  raiseSites.push_back({storage, terminator, sourceOperation, sourceLoc});
 }
 
 /// Stores `handlerIndex` on each raise site routed to that handler.
@@ -2454,6 +2477,28 @@ void RaiseContext::selectCatchAllHandler(size_t handlerIndex) {
   errorSlots.clear();
 }
 
+/// Routes each error to a handler that can forward it without changing type.
+SmallVector<MLValue>
+RaiseContext::selectForwardingHandlers(IREmitter &emitter) {
+  assert(!isEagerlyEmitted() && "expected a try body with deferred raises");
+  llvm::SmallDenseMap<Value, size_t, 4> handlers;
+  SmallVector<MLValue> slots;
+  for (const RaiseSite &site : raiseSites) {
+    auto [handler, inserted] =
+        handlers.try_emplace(site.errorSlot, slots.size());
+    if (inserted)
+      slots.push_back(site.errorSlot);
+    // The first handler is the default target for a raise.
+    if (handler->second != 0)
+      selectHandler(site, handler->second);
+  }
+  for (MLValue slot : slots)
+    verifyExceptTypeLifetimeValidity(emitter, slot);
+  raiseSites.clear();
+  errorSlots.clear();
+  return slots;
+}
+
 void RaiseContext::forgetRaiseSitesIn(Region &region) {
   SmallVector<MLValue> erasedSlots;
   llvm::erase_if(raiseSites, [&](const RaiseSite &site) {
@@ -2702,11 +2747,14 @@ PValue IREmitter::getStdlibOriginOf(TypedAttr litOrigin, SMLoc loc) {
 // Parametric closure trait helpers.
 //===--------------------------------------------------------------------===//
 
-ASTDecl *IREmitter::createParametricClosureTrait(SharedState &shared) {
+ASTDecl *IREmitter::createParametricClosureTrait(SharedState &shared,
+                                                 ArgConvention convention) {
+  assert(LIT::isClosureSelfConvention(convention) &&
+         "not a convention a closure's `self` may take");
   auto &topLevelDecl = shared.getTopLevelDecl();
   MLIRContext *ctx = shared.getContext();
-  // A illegal name to avoid collisions.
-  StringRef name = UNI_CLOSURE_TRAIT_NAME;
+  // An illegal name to avoid collisions.
+  StringRef name = LIT::getClosureTraitName(convention);
 
   SmallVector<TraitSymbolAttr> parents;
   DenseSet<TraitSymbolAttr> immediateParents;
@@ -2756,7 +2804,8 @@ ASTDecl *IREmitter::createParametricClosureTrait(SharedState &shared) {
                                               immediateParents, decls,
                                               passingKinds);
 
-  // This need to built a full signature with Self prepended properly.
+  // TODO(MOCO-4812): step 3 links `imm` to `mut` and `mut` to `deinit` as
+  // parametric parents so the conformance hierarchy is expressible.
 
   auto prependParamList = [](TypedAttr toPrepend,
                              TypedAttr paramList) -> TypedAttr {
@@ -2766,25 +2815,26 @@ ASTDecl *IREmitter::createParametricClosureTrait(SharedState &shared) {
          paramList});
   };
 
-  // An extra _Self parameter.
+  // An extra `_Self` parameter.
   ASTType declSelf = traitDecl.getSelfType();
   auto selfParam = QuoteAttr::get(
       TypeParamAttr::get(declSelf.extractMetaType(), TypeType::get(ctx)));
 
-  // An extra `mut self` argument: we don't have two trait for FnMut/FnImm, use
-  // mut self for better generality.
-  auto selfOriginType = OriginType::get(shared.getContext(), true);
-  auto mutSelfRef = LIT::RefType::get(
+  // An extra `self` argument whose convention is defined by the trait.
+  auto selfRef = LIT::RefType::get(
       ParamType::get(ParamIndexRefAttr::get(0, declSelf.extractMetaType())),
-      ImplicitOriginRefAttr::get(0, 0, selfOriginType));
-  auto mutSelf =
-      QuoteAttr::get(TypeParamAttr::get(mutSelfRef, TypeType::get(ctx)));
+      ImplicitOriginRefAttr::get(
+          0, 0,
+          OriginType::get(shared.getContext(),
+                          /*isMutable=*/convention != ArgConvention::ImmMem)));
+  auto quotedSelf =
+      QuoteAttr::get(TypeParamAttr::get(selfRef, TypeType::get(ctx)));
 
   ImplicitLocOpBuilder builder = ImplicitLocOpBuilder::atBlockEnd(
       closureTrait.getLoc(), &closureTrait.getFields().front());
 
   auto params = prependParamList(selfParam, ParamDeclRefAttr::get(decls[0]));
-  auto args = prependParamList(mutSelf, ParamDeclRefAttr::get(decls[1]));
+  auto args = prependParamList(quotedSelf, ParamDeclRefAttr::get(decls[1]));
   auto retTy = ParamDeclRefAttr::get(decls[2]);
   auto metadata = ParamDeclRefAttr::get(decls[3]);
   auto paramListPog = ParamDeclRefAttr::get(decls[4]);
@@ -2839,11 +2889,14 @@ private:
 } // namespace
 
 TraitSymbolAttr
-IREmitter::bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig) {
+IREmitter::bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig,
+                                           ArgConvention convention) {
   MLIRContext *ctx = shared.getContext();
-  TraitASTDecl *closureTraitDecl = shared.getUniversalParametricClosureTrait();
+  assert(LIT::isClosureSelfConvention(convention) &&
+         "not a convention a closure's `self` may take");
+  TraitASTDecl *closureTraitDecl = shared.getClosureTrait(convention);
 
-  // The universal closure trait prepends a `_Self` parameter and a `mut self`
+  // The universal closure trait prepends a `_Self` parameter and a `self`
   // argument/origin, so shift the closure's own parameter and implicit-origin
   // references up by one to make room. Each component is then "quoted": the
   // quote freezes the (now out-of-scope) references so they can be pulled into

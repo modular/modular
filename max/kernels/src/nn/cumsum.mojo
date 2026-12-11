@@ -14,7 +14,6 @@
 
 from std.algorithm import vectorize
 from std.math import align_up, ceildiv
-from std.memory import stack_allocation
 from std.sys import align_of, bit_width_of
 from std.sys.info import simd_width_of
 from std.utils.static_tuple import StaticTuple
@@ -35,7 +34,6 @@ from max.gpu import (
     thread_idx,
 )
 from max.gpu.host import DeviceContext
-from max.gpu.memory import AddressSpace
 from max.gpu.primitives import block
 from max.gpu.primitives.grid_controls import (
     PDL,
@@ -313,12 +311,12 @@ def _row_scan_body[
     var wide_ok = (
         (row * axis_len) % items == 0
         and begin % items == 0
-        and Int(input.ptr) % wide_align == 0
-        and Int(output.ptr) % wide_align == 0
+        and Int(input.unsafe_ptr()) % wide_align == 0
+        and Int(output.unsafe_ptr()) % wide_align == 0
     )
-    var tile_total = stack_allocation[
-        1, Scalar[accum_type], address_space=AddressSpace.shared
-    ]()
+    @__address_space(.shared)
+    var tile_total_storage = Array[Scalar[accum_type], 1](uninitialized=True)
+    var tile_total = tile_total_storage.unsafe_ptr()
 
     var carry_in: Scalar[accum_type] = 0
     comptime if has_carry:
@@ -520,12 +518,12 @@ def _row_chain_body[
     var wide_ok = (
         (row * axis_len) % items == 0
         and begin % items == 0
-        and Int(input.ptr) % wide_align == 0
-        and Int(output.ptr) % wide_align == 0
+        and Int(input.unsafe_ptr()) % wide_align == 0
+        and Int(output.unsafe_ptr()) % wide_align == 0
     )
-    var carry_box = stack_allocation[
-        1, Scalar[accum_type], address_space=AddressSpace.shared
-    ]()
+    @__address_space(.shared)
+    var carry_box_storage = Array[Scalar[accum_type], 1](uninitialized=True)
+    var carry_box = carry_box_storage.unsafe_ptr()
 
     var first = begin + tid * items
     var vector = wide_ok and first + items <= end
@@ -558,7 +556,7 @@ def _row_chain_body[
     # prefix of every other thread, plus its own fold. It adds its chunk's
     # byte to the row's mask, which is what a later chunk polls; `need` is the
     # mask of the chunks before this one, in scan order.
-    var mask_ptr = masks.ptr.unsafe_offset(row)
+    var mask_ptr = masks.unsafe_ptr().unsafe_offset(row)
     if tid == threads - 1:
         totals[row, chunk] = offset + thread_sum
         _ = Atomic[UInt64].fetch_add[ordering=.release](

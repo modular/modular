@@ -18,6 +18,7 @@ device.
 """
 
 from max import functional as F
+from max.nn._graph_ops import cross_attention_ragged as _cross_attention_ragged
 from max.nn._graph_ops import flash_attention as _flash_attention
 from max.nn._graph_ops import flash_attention_gpu as _flash_attention_gpu
 from max.nn._graph_ops import flash_attention_ragged as _flash_attention_ragged
@@ -45,6 +46,7 @@ from max.nn._graph_ops import (
 )
 from max.nn._graph_ops import store_v_cache_ragged as _store_v_cache_ragged
 
+cross_attention_ragged = F.functional(_cross_attention_ragged)
 flash_attention_gpu = F.functional(_flash_attention_gpu)
 flash_attention_ragged = F.functional(_flash_attention_ragged)
 flash_attention_ragged_gpu = F.functional(_flash_attention_ragged_gpu)
@@ -66,6 +68,7 @@ flash_attention = F.functional(_flash_attention)
 
 
 __all__ = [
+    "cross_attention_ragged",
     "flash_attention",
     "flash_attention_gpu",
     "flash_attention_ragged",

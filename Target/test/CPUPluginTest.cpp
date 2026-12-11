@@ -25,6 +25,18 @@
 
 // CPU-plugin-specific cases beyond the shared ones in PluginTest.cpp.
 
+// The host has no blocks to fit and no TMA engine.
+TEST_F(DriverPluginTest, OptionalGroups) {
+  EXPECT_TRUE(memory_async_group.present());
+  EXPECT_FALSE(occupancy_group.present());
+  EXPECT_FALSE(tensor_map_group.present());
+  EXPECT_TRUE(current_context_group.present());
+  EXPECT_FALSE(host_func_group.present());
+  EXPECT_FALSE(completion_flag_group.present());
+  EXPECT_FALSE(completion_flag_reset_group.present());
+  EXPECT_FALSE(completion_flag_address_group.present());
+}
+
 TEST_F(DriverPluginTest, CustomStatusMessage) {
   char errorMessage[1024];
   ASSERT_EQ(M_DRIVER_STATUS_SUCCESS,
@@ -33,7 +45,11 @@ TEST_F(DriverPluginTest, CustomStatusMessage) {
   ASSERT_STREQ(errorMessage, "Unimplemented");
 }
 
-TEST_F(DriverPluginTest, ApiIsCpu) { ASSERT_EQ(api, "cpu"); }
+TEST_F(DriverPluginTest, ApiIsCpu) {
+  const char *api = nullptr;
+  ASSERT_SUCCESS(property(driver, M_DRIVER_PROPERTY_API, &api));
+  EXPECT_STREQ(api, "cpu");
+}
 
 TEST_F(DriverPluginTest, DlpackDevice) {
   M_driver_device_t device = nullptr;
@@ -149,5 +165,26 @@ TEST_F(DriverPluginQueueTest, FillUnalignedOffset) {
             << " byte=" << b;
       }
     }
+  }
+}
+
+// Which allocations the host can reach, which the shared case leaves to the
+// plugin.
+TEST_F(DriverPluginContextTest, HostReachableAllocations) {
+  for (M_driver_context_t context : contexts) {
+    M_driver_memory_t pinned = nullptr, device = nullptr;
+    ASSERT_SUCCESS(memory_alloc_pinned(context, 64, &pinned));
+    auto freePinned =
+        llvm::scope_exit([&] { memory_free_pinned(context, pinned); });
+    ASSERT_SUCCESS(memory_alloc_sync(context, 64, &device));
+    auto freeDevice =
+        llvm::scope_exit([&] { memory_free_sync(context, device); });
+    bool reachable = false;
+    ASSERT_SUCCESS(memory_property(
+        pinned, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_TRUE(reachable);
+    ASSERT_SUCCESS(memory_property(
+        device, M_DRIVER_MEMORY_PROPERTY_HOST_REACHABLE, &reachable));
+    EXPECT_EQ(reachable, true);
   }
 }

@@ -411,6 +411,33 @@ void printIndexParamValue(AsmPrinter &p, Attribute value);
 /// Parse a parameter value that is known to have `index` type.
 ParseResult parseIndexParamValue(AsmParser &p, TypedAttr &value);
 
+/// A resolved `kgen.struct.gep` index chain.
+struct StructIndexChain {
+  /// The struct entered at each level.
+  SmallVector<StructType> levels;
+  /// The field index taken at each level.
+  SmallVector<int64_t> indices;
+  /// The type the chain reaches.
+  Type elementType;
+};
+
+/// Walk `indices` from `containerType`. Fails when a level is not a struct
+/// with resolved element types, or an index is not a concrete in-bounds
+/// integer -- both of which parametric IR reaches legitimately, so a failure
+/// is not a diagnosis. `reason`, when given, takes the one that applies.
+FailureOr<StructIndexChain> walkStructIndices(Type containerType,
+                                              ArrayRef<Attribute> indices,
+                                              std::string *reason = nullptr);
+
+/// Parse one or more `[index]`, each an index-typed parameter value.
+ParseResult parseStructIndices(AsmParser &p,
+                               SmallVectorImpl<Attribute> &indices);
+ParseResult parseStructIndices(OpAsmParser &p, ArrayAttr &indices);
+
+/// Print an index chain as `[i][j]`.
+void printStructIndices(AsmPrinter &p, ArrayRef<Attribute> indices);
+void printStructIndices(OpAsmPrinter &p, Operation *op, ArrayAttr indices);
+
 /// Parse/print an optional i1 flag in assembly format, e.g. `volatile<1>`.
 ParseResult parseI1Flag(AsmParser &p, TypedAttr &value,
                         llvm::StringRef keyword);

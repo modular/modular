@@ -55,15 +55,53 @@ std::optional<size_t> parseStatKey(llvm::StringRef stat, llvm::StringRef key) {
   return std::nullopt;
 }
 
-#ifdef __linux__
-// Controller file names and memory.stat keys differ between cgroup v1 and v2.
-struct Cgroup {
-  bool unifiedHierarchy;
-  std::string limitPath, usagePath, statPath;
-  llvm::StringRef cacheKey, shmemKey;
-};
+CgroupMemory unifiedCgroup(const std::string &directory) {
+  return CgroupMemory{true,
+                      directory + "/memory.max",
+                      directory + "/memory.current",
+                      directory + "/memory.stat",
+                      "file",
+                      "shmem",
+                      ""};
+}
 
-std::optional<size_t> headroomInCgroup(const Cgroup &cgroup) {
+CgroupMemory legacyCgroup(const std::string &directory, bool ancestor) {
+  return CgroupMemory{false,
+                      directory + "/memory.limit_in_bytes",
+                      directory + "/memory.usage_in_bytes",
+                      directory + "/memory.stat",
+                      "total_cache",
+                      "total_shmem",
+                      ancestor ? directory + "/memory.use_hierarchy" : ""};
+}
+
+// A limit on an ancestor binds the process just as its own cgroup's does:
+// Slurm caps the job cgroup while the task runs several levels below it, and
+// systemd's MemoryMax= sits on a slice above the unit's scope. Returns one
+// directory per level below `mountRoot`, which the caller has already added.
+std::vector<std::string> levelsBelow(const std::string &mountRoot,
+                                     llvm::StringRef relative) {
+  std::vector<std::string> levels;
+  std::string directory = mountRoot;
+  while (!relative.empty()) {
+    auto [segment, remaining] = relative.split('/');
+    relative = remaining;
+    if (segment.empty())
+      continue;
+    directory += "/" + segment.str();
+    levels.push_back(directory);
+  }
+  return levels;
+}
+
+#ifdef __linux__
+std::optional<size_t> headroomInCgroup(const CgroupMemory &cgroup) {
+  // A v1 cgroup with use_hierarchy=0 does not charge its children, so its
+  // limit does not bind a process below it.
+  if (!cgroup.hierarchyPath.empty())
+    if (auto hierarchy = readKernelFile(cgroup.hierarchyPath))
+      if (parseInt(*hierarchy) == size_t(0))
+        return std::nullopt;
   auto limit = readKernelFile(cgroup.limitPath);
   auto usage = readKernelFile(cgroup.usagePath);
   auto stat = readKernelFile(cgroup.statPath);
@@ -73,60 +111,10 @@ std::optional<size_t> headroomInCgroup(const Cgroup &cgroup) {
                              cgroup.shmemKey, cgroup.unifiedHierarchy);
 }
 
-// The mount roots miss unit-level limits such as systemd's MemoryMax=,
-// since outside a container the cgroup mount is not namespaced;
-// /proc/self/cgroup supplies this process's own path.
-std::vector<Cgroup> cgroupsBoundingProcess() {
-  auto unified = [](std::string dir) {
-    return Cgroup{true,
-                  dir + "/memory.max",
-                  dir + "/memory.current",
-                  dir + "/memory.stat",
-                  "file",
-                  "shmem"};
-  };
-  auto legacy = [](std::string dir) {
-    return Cgroup{false,
-                  dir + "/memory.limit_in_bytes",
-                  dir + "/memory.usage_in_bytes",
-                  dir + "/memory.stat",
-                  "total_cache",
-                  "total_shmem"};
-  };
-  std::vector<Cgroup> cgroups{unified("/sys/fs/cgroup"),
-                              legacy("/sys/fs/cgroup/memory")};
-
-  auto self = readKernelFile("/proc/self/cgroup");
-  if (!self)
-    return cgroups;
-  llvm::StringRef entries = *self;
-  while (!entries.empty()) {
-    auto [line, remaining] = entries.split('\n');
-    entries = remaining;
-    auto [hierarchy, rest] = line.split(':');
-    auto [controllers, path] = rest.split(':');
-    auto relative = path.trim();
-    if (relative.empty() || relative == "/")
-      continue;
-    if (hierarchy.trim() == "0") {
-      cgroups.push_back(unified("/sys/fs/cgroup" + relative.str()));
-      continue;
-    }
-    while (!controllers.empty()) {
-      auto [controller, tail] = controllers.split(',');
-      if (controller.trim() == "memory") {
-        cgroups.push_back(legacy("/sys/fs/cgroup/memory" + relative.str()));
-        break;
-      }
-      controllers = tail;
-    }
-  }
-  return cgroups;
-}
-
 std::optional<size_t> minCgroupHeadroom() {
+  auto self = readKernelFile("/proc/self/cgroup");
   std::optional<size_t> headroom;
-  for (const auto &cgroup : cgroupsBoundingProcess())
+  for (const auto &cgroup : parseCgroupsBoundingProcess(self.value_or("")))
     if (auto value = headroomInCgroup(cgroup))
       headroom = std::min(headroom.value_or(*value), *value);
   return headroom;
@@ -134,6 +122,40 @@ std::optional<size_t> minCgroupHeadroom() {
 #endif // __linux__
 
 } // namespace
+
+// The mount roots miss unit-level limits such as systemd's MemoryMax=, since
+// outside a container the cgroup mount is not namespaced; /proc/self/cgroup
+// supplies the process's own path within each hierarchy.
+std::vector<M::Target::CgroupMemory>
+M::Target::parseCgroupsBoundingProcess(llvm::StringRef procSelfCgroup) {
+  std::vector<CgroupMemory> cgroups{
+      unifiedCgroup("/sys/fs/cgroup"),
+      legacyCgroup("/sys/fs/cgroup/memory", /*ancestor=*/false)};
+  while (!procSelfCgroup.empty()) {
+    auto [line, remaining] = procSelfCgroup.split('\n');
+    procSelfCgroup = remaining;
+    auto [hierarchy, rest] = line.split(':');
+    auto [controllers, path] = rest.split(':');
+    auto relative = path.trim();
+    if (hierarchy.trim() == "0") {
+      for (const auto &directory : levelsBelow("/sys/fs/cgroup", relative))
+        cgroups.push_back(unifiedCgroup(directory));
+      continue;
+    }
+    while (!controllers.empty()) {
+      auto [controller, tail] = controllers.split(',');
+      if (controller.trim() == "memory") {
+        auto levels = levelsBelow("/sys/fs/cgroup/memory", relative);
+        for (size_t i = 0; i < levels.size(); ++i)
+          cgroups.push_back(
+              legacyCgroup(levels[i], /*ancestor=*/i + 1 < levels.size()));
+        break;
+      }
+      controllers = tail;
+    }
+  }
+  return cgroups;
+}
 
 std::optional<std::string> M::Target::readKernelFile(const llvm::Twine &path) {
   // procfs and cgroupfs report a size of 0, so reading by size returns

@@ -83,12 +83,8 @@ MAP::IterEpilogueOp buildStoreEpilogue(OpBuilder &builder, Location loc,
   auto outType = cast<MO::TensorType>(out.getType());
   auto indexType = MAP::IndexType::get(builder.getContext(), outType.getRank());
 
-  // Pass a null `$intermediateTensor` explicitly; omitting it picks the
-  // generic builder, which does not set `operandSegmentSizes`.
-  // `AllocateAccumulatingBuffers` fills it in after fusion.
   auto epilogue =
-      MAP::IterEpilogueOp::create(builder, loc, out.getType(), ValueRange{out},
-                                  /*intermediateTensor=*/Value());
+      MAP::IterEpilogueOp::create(builder, loc, out.getType(), ValueRange{out});
 
   OpBuilder::InsertionGuard guard(builder);
   Block *body = builder.createBlock(&epilogue.getBody());
@@ -192,7 +188,8 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   ErrorOr<MOGG::KernelDeclOperandMapping> mapping =
       MOGG::mapMOOpToKernelImplementation(op, *adaptor.executeFunction);
   if (mapping.isError()) {
-    op->emitOpError("MOToMAP: failed to map operands to kernel");
+    op->emitOpError("MOToMAP: failed to map operands to kernel: ")
+        << mapping.getError();
     return failure();
   }
 
@@ -228,15 +225,7 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   if (!device)
     device = MO::getDeviceOrDefaultAny(op);
 
-  // Parameters named only by opaque types (e.g.
-  // `MakeSimdPair.execute[P0, P1]() -> SIMDPair[P0, P1]`).
   DictionaryAttr params = inferParameters(op, builder);
-  if (adaptor.executeFunction && adaptor.executeFunction->attr) {
-    SmallVector<NamedAttribute> withOpaque(params.begin(), params.end());
-    MOGG::inferOpaqueParameters(withOpaque, op, *adaptor.executeFunction,
-                                adaptor.executeFunction->attr.getParams());
-    params = builder.getDictionaryAttr(withOpaque);
-  }
 
   FailureOr<Value> workspace =
       createWorkspaceBuffer(builder, op, adaptor, *mapping, device, params);
@@ -271,16 +260,9 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   if (*workspace)
     workspaceArg = body->addArgument(workspace->getType(), loc);
   SmallVector<BlockArgument> outs;
-  Type opaqueResultType;
   for (Type resultType : resultTypes) {
     if (isa<MO::ChainType>(resultType))
       continue;
-    // A `!mo.opaque` result is returned by value and carried out by
-    // `map.yield`, so it has no block argument.
-    if (isa<MO::OpaqueType>(resultType)) {
-      opaqueResultType = resultType;
-      continue;
-    }
     outs.push_back(body->addArgument(resultType, loc));
   }
 
@@ -318,7 +300,6 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   builder.setInsertionPointToEnd(body);
   auto callOp = MAP::CallOpaqueOp::create(
       builder, loc,
-      opaqueResultType ? TypeRange{opaqueResultType} : TypeRange{},
       FlatSymbolRefAttr::get(op->getContext(),
                              adaptor.fullyResolvedName.strref()),
       adaptor.registeredOpName, params,
@@ -328,10 +309,6 @@ FailureOr<Operation *> lowerToOpaque(Operation *op,
   // groups (e.g. a bundled collective's N peers and N signal buffers).
   callOp.setHasSameVariadicOperandSize(
       isa<MO::SameVariadicOperandSizeInterface>(op));
-
-  // Only a by-value opaque result needs a terminator.
-  if (opaqueResultType)
-    MAP::YieldOp::create(builder, loc, callOp.getOpaqueResult());
 
   op->replaceAllUsesWith(opaque.getResults());
   op->erase();
@@ -795,8 +772,18 @@ LogicalResult lowerTransposeToForeach(MO::TransposeOp op) {
   return success();
 }
 
+// The element types of the monoid fields `op` folds into; its results are the
+// last ones.
+SmallVector<Type> getFoldTypes(Operation *op) {
+  if (auto reduction = dyn_cast<MO::Reduction>(op))
+    return reduction.getFoldTypes();
+  return llvm::map_to_vector(op->getResultTypes(), [](Type type) -> Type {
+    return cast<MO::TensorType>(type).getElementType();
+  });
+}
+
 // Lowers a reduction monoid to a `map.iter.rowwise`: one fold over the input,
-// then a per-row store of each output field. Expects a verified reduction.
+// then a per-row store of each result field. Expects a verified reduction.
 LogicalResult lowerReductionToRowwise(Operation *op,
                                       const MOGG::KernelDeclAdaptor &adaptor) {
   ErrorOr<int64_t> axis =
@@ -828,13 +815,9 @@ LogicalResult lowerReductionToRowwise(Operation *op,
     outputArgs.push_back(body->addArgument(resultTy, loc));
   BlockArgument rowArg = body->addArgument(indexTy, loc);
 
-  SmallVector<Type> foldTypes;
-  for (Type resultTy : op->getResultTypes())
-    foldTypes.push_back(cast<MO::TensorType>(resultTy).getElementType());
-
   OpBuilder bodyBuilder = OpBuilder::atBlockEnd(body);
   auto reduceOp = MAP::IterReduceOp::create(
-      bodyBuilder, loc, foldTypes,
+      bodyBuilder, loc, getFoldTypes(op),
       FlatSymbolRefAttr::get(ctx, adaptor.fullyResolvedName.strref()));
   {
     OpBuilder::InsertionGuard guard(bodyBuilder);
@@ -846,8 +829,8 @@ LogicalResult lowerReductionToRowwise(Operation *op,
     MAP::YieldOp::create(bodyBuilder, loc, loaded);
   }
 
-  for (auto [outputArg, field] :
-       llvm::zip_equal(outputArgs, reduceOp.getResults()))
+  for (auto [outputArg, field] : llvm::zip_equal(
+           outputArgs, reduceOp.getResults().take_back(outputArgs.size())))
     MAP::StoreOp::create(bodyBuilder, loc, outputArg, rowArg, field);
 
   op->replaceAllUsesWith(rowwiseOp.getResults());

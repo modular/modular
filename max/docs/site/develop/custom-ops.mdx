@@ -11,12 +11,19 @@ Custom operations (custom ops) run a
 the library lacks an operation, or a fusion the compiler does not find, and the
 built-in layers cannot express it.
 
-In a ModuleV3 model, call the op from a layer's `forward()` with
-[`F.custom()`](/api/python/functional/#max.functional.custom)
-and compose that layer like any other; the
-[custom layer guide](/develop/layers/#wrap-a-custom-op) shows the wrapper. If
-you construct a graph directly with `max.graph`, call
-[`ops.custom()`](/api/python/graph.ops/#max.graph.ops.custom) instead.
+To use the op from Python, declare it once with
+[`custom_op.declare()`](/api/python/generated/max.functional.custom_op.declare/).
+The declaration names the registered kernel, gives the dtype and shape of each
+input and output, and points at the Mojo package that holds the kernel. You then
+call the declared op like a function: on eager tensors, in a graph, or from a
+layer's `forward()` in a model built from [`max.nn`](/api/python/nn/) modules.
+The [custom layer guide](/develop/layers/#wrap-a-custom-op) shows such a layer.
+
+Two other calls skip the declaration.
+[`F.custom()`](/api/python/functional/#max.functional.custom) takes the output
+types with each call, which suits a one-off call. If you construct a graph
+directly with `max.graph`,
+[`ops.custom()`](/api/python/graph.ops/#max.graph.ops.custom) adds the op to it.
 
 ## What a custom op is
 
@@ -40,14 +47,15 @@ The
 [custom ops examples](https://github.com/modular/modular/tree/main/max/examples/custom_ops)
 in the repository cover several kernels, and
 [GPU programming with Mojo](/gpu/architecture/) covers the Mojo side. The
-[custom ops API](/api/python/graph.ops/#max.graph.ops.custom) and
-[`F.custom()`](/api/python/functional/#max.functional.custom) document the
-Python calls.
+[`custom_op`](/api/python/functional.custom_op/),
+[`F.custom()`](/api/python/functional/#max.functional.custom), and
+[`ops.custom()`](/api/python/graph.ops/#max.graph.ops.custom) API references
+document the Python calls.
 
 ## Next steps
 
 - [Build custom ops for GPUs](/develop/build-custom-ops/): a complete Mojo
-  kernel and its Python wrapper.
+  kernel, its declaration, and calls from eager code and a graph.
 - [Optimize a matmul custom op](/develop/custom-ops-matmul/): a kernel taken
   from a naive implementation to a tuned one.
 - [Write a custom layer](/develop/layers/): wrapping an operation in a layer

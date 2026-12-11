@@ -48,7 +48,7 @@ from std.time import global_perf_counter_ns, sleep
 
 from layout import Idx, TileTensor, row_major
 from layout._fillers import random
-from linalg.grouped_matmul import grouped_matmul
+from linalg.grouped_matmul import _sm100_warp_scan, grouped_matmul
 from linalg.grouped_matmul_tile_scheduler import TileScheduler
 from linalg.matmul.gpu import _matmul_gpu
 from max.gpu import block_dim, block_idx, grid_dim, thread_idx
@@ -494,7 +494,7 @@ def test_after_multiwave_dense[
 
 
 def _offsets_after_wait[
-    invariant_offsets: Bool
+    invariant_offsets: Bool, warp_scan: Bool
 ](
     offsets: ImmPointer[UInt32, ImmUntrackedOrigin],
     num_active_experts: Int,
@@ -506,6 +506,7 @@ def _offsets_after_wait[
         static_MN=256,
         tile_shape=(128, 128, 64),
         invariant_offsets=invariant_offsets,
+        warp_scan=warp_scan,
     ](
         num_active_experts,
         TileTensor(offsets, row_major(num_active_experts + 1)),
@@ -513,9 +514,11 @@ def _offsets_after_wait[
     first_m[0] = scheduler.fetch_next_work().m
 
 
-def _offsets_ptx[invariant_offsets: Bool]() raises -> String:
+def _offsets_ptx[
+    invariant_offsets: Bool, warp_scan: Bool = False
+]() raises -> String:
     return _compile_code[
-        _offsets_after_wait[invariant_offsets],
+        _offsets_after_wait[invariant_offsets, warp_scan],
         emission_kind="asm",
         target=get_gpu_target["sm_100a"](),
     ]().asm
@@ -529,6 +532,11 @@ def test_offsets_loads_not_invariant() raises:
     var ptx = _offsets_ptx[False]()
     assert_true("griddepcontrol.wait" in ptx)
     assert_true("ld.global.nc" not in ptx)
+    # The out-of-line warp scan reads through generic pointers, which never
+    # compile to `ld.global.nc`, so this guards a scan that is inlined again.
+    var warp_ptx = _offsets_ptx[False, warp_scan=True]()
+    assert_true("griddepcontrol.wait" in warp_ptx)
+    assert_true("ld.global.nc" not in warp_ptx)
 
 
 def run_all[level: PDLLevel](ctx: DeviceContext) raises:
@@ -552,6 +560,21 @@ def main() raises:
     with DeviceContext() as ctx:
         run_all[PDLLevel.ON](ctx)
         run_all[PDLLevel.OVERLAP_AT_BEGINNING](ctx)
+
+        # Sparse routing selects the warp scan and crosses a warp boundary.
+        comptime warp_size = ctx.default_device_info.warp_size
+        comptime sparse_experts = 2 * warp_size
+        comptime assert _sm100_warp_scan[warp_size](3 + 7, sparse_experts)
+        var sparse_counts = List(length=sparse_experts, fill=0)
+        sparse_counts[3] = 3
+        sparse_counts[warp_size] = 7
+        var sparse_ids = List[Int]()
+        for expert in range(sparse_experts):
+            sparse_ids.append(expert)
+        test_late_operands[
+            PDLLevel.OVERLAP_AT_BEGINNING, 256, 64, sparse_experts
+        ](sparse_counts, sparse_ids, ctx)
+
         var big: List[Int] = [1500, 0, 2047, 1, 3000, 3]
         var ids: List[Int] = [4, 0, 2, 5, 1, 3]
         test_early_release[PDLLevel.OVERLAP_AT_BEGINNING, 2880, 4096, 6](

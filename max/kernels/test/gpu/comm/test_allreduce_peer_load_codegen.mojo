@@ -44,9 +44,9 @@ def rotated_peer_sum[
     dst: MutPointer[Float32, MutUntrackedOrigin],
 ):
     var peers = Array[PeerPtr, NGPUS](
-        fill_with_unrolled=lambda [i: Int]() -> PeerPtr: peer_bases[
-            i
-        ].unsafe_offset(i * PEER_STRIDE)
+        fill_with_unrolled=lambda [i](): peer_bases[i].unsafe_offset(
+            i * PEER_STRIDE
+        )
     )
     var offset = thread_idx.x * WIDTH
     # The allreduce kernels issue these loads after their start barrier. With

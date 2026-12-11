@@ -97,8 +97,8 @@ def repro_symbol_attr():
 # COM: straight from the trait instance's quoted signature, so it needs no
 # COM: trait alias to witness (no parametric wrapper / `impl` hop).
 # S2-LABEL: lit.struct.decl @"{{.*}}repro_rebind_nonref_operand{{.*}}::body::__storage"
-# S2-DAG: lit.struct.field func : !lit.ref<:trait<@"##__mojo_closure__##"{{.*}}<:!Int tag,
-# S2-DAG: kgen.conformance @"##__mojo_closure__##"
+# S2-DAG: lit.struct.field func : !lit.ref<:trait<@"##__mojo_closure_mut__##"{{.*}}<:!Int tag,
+# S2-DAG: kgen.conformance @"##__mojo_closure_mut__##"
 # S2-DAG: lit.fn @"body[{{.*}}(unified_closure_traits::Vec[tag,{{.*}})`"
 
 struct Width(TrivialRegisterPassable):
@@ -174,7 +174,7 @@ struct s4_Foo(Movable where False):
 # COM: Verify generic map where the actual closure returns in-register but the
 # COM: trait signature expects a memory-only ByRefResult slot.
 # S5-DAG: [[S5_INT:!Int.*]] = !lit.struct<#SIMD <{{.*}}>>
-# S5-DAG: kgen.conformance @"##__mojo_closure__##"<:param_list<type> [], :param_list<type> [#kgen.quote<[[S5_INT]]>], :type #kgen.quote<[[S5_INT]]>
+# S5-DAG: kgen.conformance @"##__mojo_closure_mut__##"<:param_list<type> [], :param_list<type> [#kgen.quote<[[S5_INT]]>], :type #kgen.quote<[[S5_INT]]>
 # S5-DAG:   kgen.witness "__call__" : !lit.generator
 # S5-DAG: lit.fn @"__call__$trait(unified_closure_traits::closure$s5_foo{{.*}}::double::__storage,{{.*}})"
 
@@ -278,7 +278,7 @@ def s8_call_inner[
 # COM: Verify lazy conformance fires for a parametric closure trait whose
 # COM: argument type is a (`param_list.get`).
 
-# S9: kgen.conformance @"##__mojo_closure__##"{{.*}}#kgen.param_list.get<:param_list<{{.*}}> [!String, !Int]
+# S9: kgen.conformance @"##__mojo_closure_mut__##"{{.*}}#kgen.param_list.get<:param_list<{{.*}}> [!String, !Int]
 # S9-NEXT: kgen.witness "__call__"
 # S9-SAME: -> !kgen.none>
 
@@ -297,15 +297,9 @@ struct s9_MiniTuple[*element_types: Movable & Deinitable](Movable):
     def __getitem_param__[
         idx: Int
     ](ref self) -> ref[self] Self.element_types[idx]:
-        var storage_kgen_ptr = Pointer(
-            to=self._mlir_value
-        )._get_kgen_pointer()
-        var elt_kgen_ptr = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[
-                Self.element_types[idx], origin_of(self)]._mlir_type,
-        ](storage_kgen_ptr)
-        return Pointer[_, origin_of(self)](elt_kgen_ptr)[]
+        return rebind[Self.element_types[idx]](
+            __struct_field_ref(idx, self._mlir_value)
+        )
 
     @always_inline("nodebug")
     def consume_elements[

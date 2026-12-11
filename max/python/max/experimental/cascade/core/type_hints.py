@@ -90,7 +90,7 @@ def arg_types(method: Callable[..., Any]) -> dict[str, TypeForm[Any] | None]:
     the i-th entry always corresponds to the i-th positional argument.
     ``*args`` / ``**kwargs`` catch-alls are excluded.
     """
-    hints = get_type_hints(method)
+    hints = get_type_hints(method, include_extras=True)
     return {
         name: hints.get(name)
         for name, param in inspect.signature(method).parameters.items()
@@ -100,9 +100,14 @@ def arg_types(method: Callable[..., Any]) -> dict[str, TypeForm[Any] | None]:
 
 
 def return_type(method: Callable[..., Any]) -> TypeForm[Any] | None:
-    """Returns the resolved return hint of a method, or None if unresolvable."""
+    """Returns the resolved return hint of a method, or None if unresolvable.
+
+    ``Annotated`` metadata stays, since it tells the ``TypeAdapter`` that
+    rebuilds a value how to validate it, such as ``InstanceOf`` for a type
+    pydantic has no schema for.
+    """
     try:
-        return get_type_hints(method).get("return")
+        return get_type_hints(method, include_extras=True).get("return")
     except Exception:
         return None
 

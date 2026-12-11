@@ -18,7 +18,14 @@ valid: a field past the caller's `struct_size` reads as unset.
 `AttnDispatch.cpp` pins the offsets used here with static assertions.
 """
 
+from std.memory import OpaquePointer
+from std.sys import CompilationTarget
+
 from max.gpu.host import DeviceContext
+from max.gpu.host.info import (
+    default_accelerator,
+    try_default_accelerator_succeeds,
+)
 from nn.attention.gpu.attn_dispatch import (
     ATTN_DISPATCH_MAX_SCALARS,
     ATTN_DISPATCH_UNSET,
@@ -27,6 +34,16 @@ from nn.attention.gpu.attn_dispatch import (
 )
 
 comptime _BytePtr = Pointer[UInt8, MutUntrackedOrigin]
+
+# The resolver reads only the context's runtime properties, so a plugin target
+# the built-in table has no entry for takes the unknown target.
+comptime _CONTEXT_TARGET = CompilationTarget[
+    _mlir_value=(
+        default_accelerator()
+        ._mlir_value if try_default_accelerator_succeeds() else CompilationTarget._unknown()
+        ._mlir_value
+    )
+]()
 
 # Offsets into `MAttnDispatchDesc`.
 comptime _DESC_STRUCT_SIZE = 0
@@ -136,7 +153,7 @@ def attn_dispatch_resolve_c(
     result: _BytePtr,
     error_buffer: _BytePtr,
     error_capacity: Int64,
-) abi("C") -> Int32:
+) abi(.c) -> Int32:
     """Resolves one decode dispatch for `M_attnDispatchResolve`.
 
     The caller passes non-null pointers. On failure the message is written to
@@ -147,7 +164,7 @@ def attn_dispatch_resolve_c(
     """
     try:
         var resolved = attn_dispatch_resolve(
-            DeviceContext(device_ctx),
+            DeviceContext[_CONTEXT_TARGET](device_ctx),
             _read_desc(desc),
             Int(batch_size),
             Int(q_max_seq_len),

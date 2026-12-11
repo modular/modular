@@ -39,7 +39,7 @@ from max.gpu.host import DeviceContext
 from max.gpu import thread_idx, block_idx
 
 # TileTensor support from open source layout package
-from layout import TileTensor, stack_allocation
+from layout import ImmTileTensor, MutTileTensor, TileTensor, stack_allocation
 from layout.layout import row_major
 
 # Data type selection: float32 provides good balance of precision and performance
@@ -76,9 +76,15 @@ comptime tile_b_layout = row_major[TILE_K, TILE_N]()
 
 
 def tiled_matmul_kernel(
-    matrix_a: TileTensor[float_dtype, type_of(matrix_a_layout), ImmAnyOrigin],
-    matrix_b: TileTensor[float_dtype, type_of(matrix_b_layout), ImmAnyOrigin],
-    matrix_c: TileTensor[float_dtype, type_of(matrix_c_layout), MutAnyOrigin],
+    matrix_a: ImmTileTensor[
+        float_dtype, type_of(matrix_a_layout), ImmUntrackedOrigin
+    ],
+    matrix_b: ImmTileTensor[
+        float_dtype, type_of(matrix_b_layout), ImmUntrackedOrigin
+    ],
+    matrix_c: MutTileTensor[
+        float_dtype, type_of(matrix_c_layout), MutUntrackedOrigin
+    ],
 ):
     # Thread and block indices
     var thread_x = thread_idx.x
@@ -242,8 +248,8 @@ def main() raises:
 
         # Launch the kernel
         ctx.enqueue_function[tiled_matmul_kernel](
-            device_matrix_a,
-            device_matrix_b,
+            device_matrix_a.as_imm(),
+            device_matrix_b.as_imm(),
             device_matrix_c,
             grid_dim=(num_blocks_x, num_blocks_y),
             block_dim=(block_dim_x, block_dim_y),
@@ -255,6 +261,11 @@ def main() raises:
         )
         ctx.enqueue_copy(src_buf=matrix_c_buffer, dst_buf=host_matrix_c_buffer)
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using the device buffers
+        # here keeps them alive until the queued work no longer needs them.
+        _ = matrix_a_buffer^
+        _ = matrix_b_buffer^
+        _ = matrix_c_buffer^
 
         var result_matrix = TileTensor(host_matrix_c_buffer, matrix_c_layout)
 

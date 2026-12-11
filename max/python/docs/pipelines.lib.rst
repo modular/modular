@@ -177,19 +177,7 @@ Expert load balancing
    :toctree: generated
    :template: autosummary/class.rst
 
-   ~max.pipelines.lib.eplb_stats.EplbStatsAccumulator
-   ~max.pipelines.lib.eplb_stats.EplbStatsMetadata
-   ~max.pipelines.lib.eplb_stats.EplbStatsSnapshot
-
-.. autosummary::
-   :nosignatures:
-   :toctree: generated
-   :template: autosummary/function.rst
-
-   ~max.pipelines.lib.eplb_rebalance.balanced_packing
-   ~max.pipelines.lib.eplb_rebalance.rebalance_experts
-   ~max.pipelines.lib.eplb_rebalance.rebalance_experts_hierarchical
-   ~max.pipelines.lib.eplb_rebalance.replicate_experts
+   ~max.pipelines.lib.eplb_runtime.EplbStatsMetadata
 
 Output parsers
 --------------

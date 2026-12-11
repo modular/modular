@@ -344,6 +344,16 @@ def build_store_tail(shapes: dict[str, tuple[int, ...]]) -> Graph:
             sel_dec1,
         ) = (v.tensor for v in g.inputs[:14])
         swa_blocks, c2_blocks, c1_blocks = (v.buffer for v in g.inputs[14:])
+        # A list hoisted over the window leaf's layers names its layer-0
+        # slots; layer ``LAYER`` reads its own page of them at this offset.
+        swa_page_bytes = (
+            int(swa_blocks.shape[3])
+            * int(swa_blocks.shape[4])
+            * int(swa_blocks.shape[5])
+        )
+        layer_window_offset = ops.constant(
+            [LAYER * swa_page_bytes], DType.int64, cpu
+        )
 
         # The window ring: this forward's page 2 is served from block 0,
         # retired and recycled, so its rows overwrite the retired page-0
@@ -395,7 +405,11 @@ def build_store_tail(shapes: dict[str, tuple[int, ...]]) -> Graph:
         )
 
         def index_list(
-            positions: Any, sel: Any, comp: PagedCacheValues, ratio: int
+            positions: Any,
+            sel: Any,
+            comp: PagedCacheValues,
+            ratio: int,
+            window_layer: int = LAYER,
         ) -> Any:
             t = int(positions.shape[0])
             # The V2 ``_index_list`` contract: ``window_entries`` takes
@@ -408,7 +422,7 @@ def build_store_tail(shapes: dict[str, tuple[int, ...]]) -> Graph:
                 swa,
                 request,
                 window_entries(positions, bid, valid_from),
-                LAYER,
+                window_layer,
             )
             if ratio == 1:
                 group = sel
@@ -428,6 +442,7 @@ def build_store_tail(shapes: dict[str, tuple[int, ...]]) -> Graph:
             comp_stride: Any,
             *,
             prefill: bool,
+            window_offset: Any = None,
         ) -> Any:
             return ops.cast(
                 csa2_attention(
@@ -440,6 +455,7 @@ def build_store_tail(shapes: dict[str, tuple[int, ...]]) -> Graph:
                     window_stride=swa.page_stride,
                     comp_stride=comp_stride,
                     prefill=prefill,
+                    window_offset=window_offset,
                 ),
                 DType.float32,
             )
@@ -468,6 +484,24 @@ def build_store_tail(shapes: dict[str, tuple[int, ...]]) -> Graph:
                 c1.page_stride,
                 prefill=False,
             ),
+            # The same decode and prefill over a list hoisted to the window
+            # leaf's layer 0 and read at this layer's page: bit-identical.
+            attend(
+                q_dec,
+                index_list(dec_pos, sel_dec2, c2, 2, window_layer=0),
+                c2_blocks,
+                c2.page_stride,
+                prefill=False,
+                window_offset=layer_window_offset,
+            ),
+            attend(
+                q_pre,
+                index_list(pre_pos, sel_pre2, c2, 2, window_layer=0),
+                c2_blocks,
+                c2.page_stride,
+                prefill=True,
+                window_offset=layer_window_offset,
+            ),
         )
     return g
 
@@ -479,6 +513,8 @@ class Run:
     dec2: np.ndarray
     pre2: np.ndarray
     dec1: np.ndarray
+    dec2_hoisted: np.ndarray
+    pre2_hoisted: np.ndarray
     inputs: dict[str, np.ndarray]
 
 
@@ -572,6 +608,8 @@ def run() -> Iterator[Run]:
         dec2=outs[0].to_numpy(),
         pre2=outs[1].to_numpy(),
         dec1=outs[2].to_numpy(),
+        dec2_hoisted=outs[3].to_numpy(),
+        pre2_hoisted=outs[4].to_numpy(),
         inputs={
             "w_latent": w_latent,
             "q_decode": q_decode,
@@ -787,6 +825,18 @@ def test_decode_matches_the_oracle(run: Run) -> None:
             1,
         ),
         "ratio-1 decode",
+    )
+
+
+def test_hoisted_index_list_matches_the_per_layer_list(run: Run) -> None:
+    """A list hoisted to the window leaf's layer 0, read at layer ``LAYER``'s
+    page offset, produces the per-layer list's attention bit for bit, in
+    decode and prefill."""
+    np.testing.assert_array_equal(
+        run.dec2_hoisted.view(np.uint32), run.dec2.view(np.uint32)
+    )
+    np.testing.assert_array_equal(
+        run.pre2_hoisted.view(np.uint32), run.pre2.view(np.uint32)
     )
 
 

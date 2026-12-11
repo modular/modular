@@ -759,6 +759,220 @@ def _amd_bm16_small_m_block_n[
     return 0
 
 
+def _amd_k31_warpk_tile_config[
+    a_type: DType,
+    b_type: DType,
+    c_type: DType,
+    transpose_b: Bool,
+    pdl_level: PDLLevel,
+]() -> MatmulConfig[a_type, b_type, c_type, transpose_b]:
+    """The unsplit `16x32x128` tile with four warp-K partitions that both the
+    K3.1 decode band and the merged MoE entry launch. One definition, so a
+    retune cannot leave one of them stale. `AMDMatmul` ignores
+    `num_pipeline_stages`; 2 is a placeholder."""
+    return MatmulConfig[a_type, b_type, c_type, transpose_b](
+        block_tile_shape=(16, 32, 128),
+        warp_tile_shape=(16, 32, 128),
+        mma_shape=_amdgpu_get_mma_shape[a_type, transpose_b](),
+        num_pipeline_stages=2,
+        num_warp_k_partitions=4,
+        pdl_level=pdl_level,
+    )
+
+
+def _amd_k31_merged_entry_f32_tile[
+    c_type: DType,
+    a_type: DType,
+    b_type: DType,
+    static_N: Int,
+    static_K: Int,
+](m: Int) -> Int:
+    """Returns 1 when K3.1's merged MoE entry takes the unsplit 16x32x128
+    four-partition multistage tile on gfx950, or 0 to keep the default arm.
+
+    The entry GEMM concatenates the routed latent, the shared gate/up and the
+    896-wide router gate into one (M, 6016) x (6016, 7168) product, and its
+    `C` is fp32 because the router logits must keep their fp32 accumulation.
+    That dtype is why no small-M band above covers it: the BM16 bands require
+    a bf16 output, and the static-K GEMV band, which does admit an fp32 output
+    for a bf16 input, caps N at 4608 on gfx950 (`_is_amd_small_m_gemv`), so
+    N = 6016 is outside it. The shape therefore falls through to the 4-wave
+    split-K(4) arm (BM = BN = 64) and its second `split_k_reduce` launch. A
+    single unsplit 16x32x128 launch with four warp-K partitions is one launch
+    instead of two, and covers N in 6016 // 32 = 188 CTAs once per M tile
+    against the split-K arm's 4 x 6016 // 64 = 376.
+
+    The band is 4 <= m <= 16. Every m in 1..16 launches the same single M
+    tile, so the grid is identical across the band, and it doubles at M = 17
+    (376 CTAs), where the split-K arm's shorter K per split is faster. The
+    lower edge sits below the lowest probed M.
+    """
+    comptime if _accelerator_arch() != "amdgpu:gfx950":
+        return 0
+    comptime if not (
+        a_type == .bfloat16 and b_type == .bfloat16 and c_type == .float32
+    ):
+        return 0
+
+    if static_N == 6016 and static_K == 7168 and 4 <= m <= 16:
+        return 1
+
+    return 0
+
+
+def _amd_k31_decode_warpk_tile[
+    c_type: DType,
+    a_type: DType,
+    b_type: DType,
+    static_N: Int,
+    static_K: Int,
+](m: Int) -> Bool:
+    """Returns whether this launch takes the K3.1 decode tile (`block
+    16x32x128`, warp tile == block tile, 4 warp-K partitions), or `False` to
+    keep the existing route.
+
+    A bf16 decode GEMM at small M is a weight stream: `B` is tens of MB and
+    `A` is under 700 KB, so the launch is bound by how many bytes each warp
+    has in flight. The `AMDMatmul` small-M arms stage `block K 64 x 4 warp-K
+    partitions` = 256 elements per iteration; this tile stages 512 (128 x 4).
+    `AMDMatmul` keeps one single-buffered shared tile per operand and ignores
+    `num_pipeline_stages`, so the wider chunk is the only difference; the
+    config sets the field only because `MatmulConfig` requires a value.
+
+    The route covers these (N, K) families, all bf16 on gfx950:
+
+    - N=6288 K=7168 (packed q|k|v|g|b) and N=7168 K=3584 (MoE exit), for
+      6 <= m <= 16.
+    - N=6400 K=1536 (DSA q_b) and N=7168 K=1536 (`o_proj`), for
+      6 <= m <= 24.
+
+    Every band starts at M = 6 because b1 with K = 5 speculation is 6 rows;
+    M = 2..5 keep their previous route. Each family is bounded to the largest
+    M at which this tile beats the arm it replaces, and above that bound it
+    falls through to that arm. The `o_proj` in particular keeps the BM16 x
+    BN32 band at M = 48 (`_amd_bm16_small_m_block_n`), which an unbounded
+    route would shadow. M = 1 never arrives here: the GEMV intercept above
+    takes it. N = 2112 K = 7168 (`mla_q_b`) is excluded because BN = 32
+    launches too few CTAs there.
+    """
+    comptime if _accelerator_arch() != "amdgpu:gfx950":
+        return False
+    comptime if not (
+        a_type == .bfloat16 and b_type == .bfloat16 and c_type == .bfloat16
+    ):
+        return False
+    # Bound each pinned family to the M range it was measured at (M >= 6),
+    # capped by the largest measured M at which it wins. Every pinned K (7168,
+    # 3584, 1536) is a multiple of the 4 x 128-wide K chunks the partitions
+    # stage, so no separate K guard is needed.
+    if m < 6 or m > 24:
+        return False
+    comptime if (
+        (static_N == 6288 and static_K == 7168)
+        or (static_N == 7168 and static_K == 3584)
+    ):
+        return m <= 16
+    comptime if (
+        (static_N == 6400 and static_K == 1536)
+        or (static_N == 7168 and static_K == 1536)
+    ):
+        return True
+    return False
+
+
+def _amd_k31_narrow_k[
+    c_type: DType,
+    a_type: DType,
+    b_type: DType,
+    static_N: Int,
+    static_K: Int,
+](m: Int) -> Bool:
+    """Whether the narrow-K bf16 decode arm owns this shape and row count.
+
+    The arm covers one shape: the MoE exit projection (N=7168, K=1216) for
+    2 <= m <= 64. It launches `AMDMatmul` with block (16, 16) and block_k 128.
+    Compared with the default block (16, 32) and block_k 64, that doubles the
+    CTA count and halves the K-loop trip count, which fills the GPU better at
+    decode M.
+
+    K is pinned to 1216 instead of a `<= 1280` band because the neighboring
+    o_proj (N=7168, K=1536) gains nothing from this tile. gfx950 and bf16
+    output only.
+    """
+    comptime if _accelerator_arch() != "amdgpu:gfx950":
+        return False
+    comptime if not (
+        a_type == .bfloat16 and b_type == .bfloat16 and c_type == .bfloat16
+    ):
+        return False
+
+    comptime if static_N == 7168 and static_K == 1216:
+        return 2 <= m <= 64
+
+    return False
+
+
+def _amd_k31_small_m_tile[
+    c_type: DType,
+    a_type: DType,
+    b_type: DType,
+    static_N: Int,
+    static_K: Int,
+](m: Int) -> Int:
+    """Returns which decode tile the K3.1 bands launch, or 0 to keep the
+    auto-scored block shape.
+
+    The auto-scored arm (`_amdgpu_matmul_build_block_shape_list`) ranks a
+    candidate by how many CTAs sit idle in the last wave. It prefers the tile
+    that exactly fills a 256-CTA wave even when every CTA does a fraction of
+    the work. Two shapes lose the most to that rule:
+
+    - N == 7168, K == 1536 (the `o_proj`): the scorer picks BM16 x BN224.
+      Larger M gets a squarer tile instead:
+      M ==  64 -> code 1, `AMDMatmul` BM16 x BN64
+      M == 128 -> code 2, `AMDMatmul` BM64 x BN64
+      M == 256 -> code 3, `AMDMatmul` BM64 x BN128
+      M == 32 and every other M keep the scorer, whose pick is already close
+      to the best tile there.
+    - N == 8448, K == 7168 (the dense-MLP gate+up, 8448 = 2 x 4224): N is
+      past the 4-wave gate's N <= 8192 cap, so the scorer picks a BM32 tile
+      and the 4-wave split-K arm is unreachable. These bands route to it:
+      17 <= m <= 64   -> code 4, 4-wave split-K(4), BM = BN = 64
+      65 <= m <= 128  -> code 5, 4-wave split-K(2), BM = BN = 128
+      129 <= m <= 256 -> code 6, 4-wave split-K(4), BM = BN = 128, BK = 64
+      m <= 16 keeps the BM16 small-M band, and m > 256 keeps the scorer.
+
+    Both bands are pinned to their (N, K) family and to the listed M ranges;
+    every other shape and M keeps the auto-scored pick. gfx950 and bf16
+    output only.
+    """
+    comptime if _accelerator_arch() != "amdgpu:gfx950":
+        return 0
+    comptime if not (
+        a_type == .bfloat16 and b_type == .bfloat16 and c_type == .bfloat16
+    ):
+        return 0
+
+    comptime if static_N == 7168 and static_K == 1536:
+        if m == 64:
+            return 1
+        if m == 128:
+            return 2
+        if m == 256:
+            return 3
+        return 0
+
+    comptime if static_N == 8448 and static_K == 7168:
+        if 17 <= m <= 64:
+            return 4
+        if 65 <= m <= 128:
+            return 5
+        if 129 <= m <= 256:
+            return 6
+
+    return 0
+
+
 @inline(.always)
 def _matmul_gpu[
     *,
@@ -1253,6 +1467,38 @@ def _matmul_gpu_impl[
                     )
                     return _multistage_gemm[config]()
 
+                # Narrow-K bf16 decode GEMM: the MoE exit projection
+                # (N=7168, K=1216) runs 92 times per decode step. See
+                # `_amd_k31_narrow_k` for the measured before/after and the
+                # shapes it deliberately leaves alone. The win comes from
+                # `block_k` 64 -> 128 and `block_n` 32 -> 16 -- half as many
+                # K-loop tiles per CTA, twice as many CTAs -- not from the
+                # stage count: `num_pipeline_stages` is inert under
+                # `AMDMatmul`, whose single-buffer pipeline
+                # (`build_default_matmul_schedule`) never reads it.
+                comptime if (
+                    transpose_b
+                    and not has_epilogue_fn
+                    and not has_compute_fn
+                    and not get_defined_bool["AUTOTUNING_MODE", False]()
+                    and get_defined_int["TUNE_4WAVE_KERNEL", 0]() == 0
+                ):
+                    var k31_narrow_k = _amd_k31_narrow_k[
+                        c_type, a_type, b_type, static_N, static_K
+                    ](m)
+                    if k31_narrow_k:
+                        comptime narrow_k_config = MatmulConfig[
+                            a_type, b_type, c_type, transpose_b
+                        ](
+                            block_tile_shape=(16, 16, 128),
+                            warp_tile_shape=(16, 16, 128),
+                            num_pipeline_stages=4,
+                        )
+                        logger.info(
+                            "Executing: AMD BM16 x BN16 narrow-K bf16 matmul"
+                        )
+                        return _multistage_gemm[narrow_k_config]()
+
                 comptime if (
                     transpose_b
                     and _is_amd_small_m_gemv[
@@ -1452,6 +1698,70 @@ def _matmul_gpu_impl[
                                 block_k_override=block_k,
                             ](a, b, c, ctx)
 
+                    # K3.1's merged MoE entry writes fp32, so the bf16-output
+                    # bands above pass it over. A call carrying an epilogue
+                    # or a compute closure keeps the 4-wave arm's
+                    # closure-aware launch. `_amd_k31_merged_entry_f32_tile`
+                    # holds the selector and its measured band.
+                    # Autotuning builds keep authority over the launch.
+                    comptime if (
+                        a_type == .bfloat16
+                        and b_type == .bfloat16
+                        and c_type == .float32
+                        and not has_epilogue_fn
+                        and not has_compute_fn
+                        and static_N == 6016
+                        and static_K == 7168
+                        and not get_defined_bool["AUTOTUNING_MODE", False]()
+                        and get_defined_int["TUNE_4WAVE_KERNEL", 0]() == 0
+                    ):
+                        if (
+                            _amd_k31_merged_entry_f32_tile[
+                                c_type, a_type, b_type, static_N, static_K
+                            ](m)
+                            == 1
+                        ):
+                            comptime config = _amd_k31_warpk_tile_config[
+                                a_type, b_type, c_type, transpose_b, pdl_level
+                            ]()
+                            logger.info(
+                                "Executing: AMD K3.1 merged MoE entry fp32"
+                                " 16x32x128 multistage matmul"
+                            )
+                            _multistage_gemm[config]()
+                            return
+
+                    # Decode bf16 tiles: at decode M the AMDMatmul small-M
+                    # arms stage one 256-element K chunk per iteration
+                    # (block K 64 x 4 warp-K partitions), which leaves too few
+                    # bytes in flight to saturate HBM when the launch is one
+                    # weight stream. Doubling the chunk to 512 elements
+                    # (block K 128 x 4 partitions; `AMDMatmul` is
+                    # single-buffered, so `num_pipeline_stages` is inert)
+                    # measured 5-15% faster on the four K3.1 decode families,
+                    # over the bounded M band (M >= 6) each one was measured
+                    # at; see `_amd_k31_decode_warpk_tile` for the per-shape
+                    # table and the per-family bound.
+                    comptime if (
+                        a_type == .bfloat16
+                        and b_type == .bfloat16
+                        and c_type == .bfloat16
+                        and not get_defined_bool["AUTOTUNING_MODE", False]()
+                        and get_defined_int["TUNE_4WAVE_KERNEL", 0]() == 0
+                    ):
+                        if _amd_k31_decode_warpk_tile[
+                            c_type, a_type, b_type, static_N, static_K
+                        ](m):
+                            comptime config = _amd_k31_warpk_tile_config[
+                                a_type, b_type, c_type, transpose_b, pdl_level
+                            ]()
+                            logger.info(
+                                "Executing: AMD bf16 decode BM16 x BN32"
+                                " x BK128 (4 warp-K partitions) matmul"
+                            )
+                            _multistage_gemm[config]()
+                            return
+
                     # Small-M bf16 bands: one unsplit BM16
                     # `AMDMatmul` launch replaces the split-K + reduce arm
                     # (4096 <= N < 8192, K >= 4096) or the auto-scored tile
@@ -1512,6 +1822,111 @@ def _matmul_gpu_impl[
                                 "Executing: AMD BM16 x BN32 small-M bf16 matmul"
                             )
                             return _multistage_gemm[config]()
+
+                    # Measured decode tiles for the two K3.1 shapes the
+                    # wave-count scorer mis-picks: the 7168x1536 `o_proj`
+                    # and the 8448x7168 dense-MLP gate+up. See
+                    # `_amd_k31_small_m_tile` for the per-M table and the
+                    # measured before/after. Every other shape and M keeps
+                    # the auto-scored block shape; autotuning builds keep
+                    # authority over the launch.
+                    comptime if (
+                        not get_defined_bool["AUTOTUNING_MODE", False]()
+                        and get_defined_int["TUNE_4WAVE_KERNEL", 0]() == 0
+                    ):
+                        var k31_tile = _amd_k31_small_m_tile[
+                            c_type, a_type, b_type, static_N, static_K
+                        ](m)
+                        match k31_tile:
+                            case 1:
+                                comptime config = (
+                                    _amdgpu_matmul_config_from_block_shape[
+                                        c_type,
+                                        a_type,
+                                        b_type,
+                                        transpose_b,
+                                        static_K,
+                                        pdl_level,
+                                    ]((16, 64))
+                                )
+                                logger.info(
+                                    "Executing: AMD bf16 7168x1536 o_proj"
+                                    " BM16 x BN64 matmul"
+                                )
+                                return _multistage_gemm[config]()
+                            case 2:
+                                comptime config = (
+                                    _amdgpu_matmul_config_from_block_shape[
+                                        c_type,
+                                        a_type,
+                                        b_type,
+                                        transpose_b,
+                                        static_K,
+                                        pdl_level,
+                                    ]((64, 64))
+                                )
+                                logger.info(
+                                    "Executing: AMD bf16 7168x1536 o_proj"
+                                    " BM64 x BN64 matmul"
+                                )
+                                return _multistage_gemm[config]()
+                            case 3:
+                                comptime config = (
+                                    _amdgpu_matmul_config_from_block_shape[
+                                        c_type,
+                                        a_type,
+                                        b_type,
+                                        transpose_b,
+                                        static_K,
+                                        pdl_level,
+                                    ]((64, 128))
+                                )
+                                logger.info(
+                                    "Executing: AMD bf16 7168x1536 o_proj"
+                                    " BM64 x BN128 matmul"
+                                )
+                                return _multistage_gemm[config]()
+                            case _:
+                                pass
+
+                        # `comptime if`, not `if`: the split-K launcher
+                        # asserts K / num_splits % (2 * BK) == 0, which the
+                        # 7168x1536 o_proj shape (K = 1536) fails, and that
+                        # BK is a multiple of the 128-wide FP8 MMA K, which
+                        # rules out the BK = 64 arm for FP8 inputs. Mojo
+                        # type-checks every branch of a runtime `if`, so both
+                        # gates have to be comptime.
+                        comptime if (
+                            a_type == .bfloat16 and static_K % 1024 == 0
+                        ):
+                            match k31_tile:
+                                case 4:
+                                    logger.info(
+                                        "Executing: AMD 4-wave + split-K(4)"
+                                        " bf16 dense-MLP matmul (BM=BN=64)"
+                                    )
+                                    return _launch_4wave_split_k[
+                                        4, block_m=64, block_n=64
+                                    ]()
+                                case 5:
+                                    logger.info(
+                                        "Executing: AMD 4-wave + split-K(2)"
+                                        " bf16 dense-MLP matmul (BM=BN=128)"
+                                    )
+                                    return _launch_4wave_split_k[
+                                        2, block_m=128, block_n=128
+                                    ]()
+                                case 6:
+                                    logger.info(
+                                        "Executing: AMD 4-wave + split-K(4)"
+                                        " bf16 dense-MLP matmul (BM=BN=128,"
+                                        " BK=64)"
+                                    )
+                                    return _launch_4wave_split_k[
+                                        4, block_m=128, block_n=128, block_k=64
+                                    ]()
+                                case _:
+                                    pass
 
                     comptime if (
                         static_N >= 1024

@@ -15,22 +15,21 @@
 # RUN: mojo build --emit llvm --target-triple arm64-apple-macosx --target-cpu apple-m1 %s -o %t.ll
 # RUN: FileCheck %s --check-prefix=DARWIN-IR --input-file=%t.ll
 # RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t
-# RUN: %t | FileCheck %s --check-prefixes=RUNTIME,%if system-darwin || x86_64-linux %{NEST%} %else %{NEST-FLAT%} --match-full-lines
+# RUN: %t | FileCheck %s --check-prefix=RUNTIME --match-full-lines
 # RUN: mojo build -O3 -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t
-# RUN: %t | FileCheck %s --check-prefixes=RUNTIME,%if system-darwin || x86_64-linux %{NEST%} %else %{NEST-FLAT%} --match-full-lines
+# RUN: %t | FileCheck %s --check-prefix=RUNTIME --match-full-lines
 
 # Structs with an alignment of 16 bytes and a size of 16 bytes, passed between
 # Mojo and C in both directions. See c_abi_test_align16.c for the C rules. Each
 # function returns a checksum of the arguments that the alignment can move.
 #
 # Darwin passes all three structs as i128. Linux uses the natural alignment,
-# so A16P16 and A16S16 stay as two i64 registers.
-# TODO(MOCO-5129): LowerLIT flattens A16NestP16 into A16P16, so AArch64 Linux
-# passes it as A16P16. Clang passes it as i128. Check the AArch64 Linux values
-# when LowerLIT keeps the struct.
+# so A16P16 and A16S16 stay as two i64 registers. The member of A16NestP16 has
+# an alignment of 16, so Linux passes A16NestP16 as i128.
 # LINUX-IR-DAG: define {{.*}}i64 @mojo_align16_reg_p16(i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}},
 # LINUX-IR-DAG: define {{.*}}i64 @mojo_align16_reg_s16(i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}},
-# LINUX-IR-DAG: define {{.*}}i64 @mojo_align16_reg_nestp16(i64 noundef %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 %{{[0-9]+}}, i64 noundef %{{[0-9]+}},
+# LINUX-IR-DAG: define {{.*}}i64 @mojo_align16_reg_nestp16(i64 noundef %{{[0-9]+}}, i128 %{{[0-9]+}}, i64 noundef %{{[0-9]+}},
+# LINUX-IR-DAG: define {{.*}}i64 @mojo_align16_stack_nestp16({{.*}}, i64 noundef %{{[0-9]+}}, i128 %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
 # LINUX-IR-DAG: define {{.*}}i64 @mojo_align16_stack_p16({{.*}}, i64 noundef %{{[0-9]+}}, [2 x i64] %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
 # LINUX-IR-DAG: define {{.*}}i64 @mojo_align16_stack_s16({{.*}}, i64 noundef %{{[0-9]+}}, [2 x i64] %{{[0-9]+}}, i64 noundef %{{[0-9]+}})
 # LINUX-IR-DAG: declare i64 @align16_reg_p16(i64, i64, i64, i64, i64, i64, i64, i64, i64)
@@ -79,21 +78,21 @@ struct A16NestP16(TrivialRegisterPassable):
 @export
 def mojo_align16_reg_p16(
     a: Int, u: A16P16, b: Int, c: Int, d: Int, p: A16Pair, t: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return u.a + 2 * u.b + 4 * p.a + 8 * p.b + 16 * t
 
 
 @export
 def mojo_align16_reg_s16(
     a: Int, u: A16S16, b: Int, c: Int, d: Int, p: A16Pair, t: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return u.a + 4 * p.a + 8 * p.b + 16 * t
 
 
 @export
 def mojo_align16_reg_nestp16(
     a: Int, u: A16NestP16, b: Int, c: Int, d: Int, p: A16Pair, t: Int
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return u.inner.a + 2 * u.inner.b + 4 * p.a + 8 * p.b + 16 * t
 
 
@@ -110,7 +109,7 @@ def mojo_align16_stack_wide(
     s: Int,
     u: A16Wide,
     t: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return s + 2 * Int(u.x) + 8 * t
 
 
@@ -127,7 +126,7 @@ def mojo_align16_stack_p16(
     s: Int,
     u: A16P16,
     t: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return s + 2 * u.a + 4 * u.b + 8 * t
 
 
@@ -144,7 +143,7 @@ def mojo_align16_stack_s16(
     s: Int,
     u: A16S16,
     t: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return s + 2 * u.a + 8 * t
 
 
@@ -161,7 +160,7 @@ def mojo_align16_stack_nestp16(
     s: Int,
     u: A16NestP16,
     t: Int,
-) abi("C") -> Int:
+) abi(.c) -> Int:
     return s + 2 * u.inner.a + 4 * u.inner.b + 8 * t
 
 
@@ -184,8 +183,7 @@ def main():
         external_call["align16_reg_s16", Int](0, s16, 1, 2, 3, p, 33),
         external_call["invoke_align16_reg_s16", Int](mojo_align16_reg_s16),
     )
-    # NEST-NEXT: reg_nestp16 761 761
-    # NEST-FLAT-NEXT: reg_nestp16 {{-?[0-9]+ -?[0-9]+}}
+    # RUNTIME-NEXT: reg_nestp16 761 761
     print(
         "reg_nestp16",
         external_call["align16_reg_nestp16", Int](0, nest, 1, 2, 3, p, 33),
@@ -219,8 +217,7 @@ def main():
         ),
         external_call["invoke_align16_stack_s16", Int](mojo_align16_stack_s16),
     )
-    # NEST-NEXT: stack_nestp16 299 299
-    # NEST-FLAT-NEXT: stack_nestp16 {{-?[0-9]+ -?[0-9]+}}
+    # RUNTIME-NEXT: stack_nestp16 299 299
     print(
         "stack_nestp16",
         external_call["align16_stack_nestp16", Int](

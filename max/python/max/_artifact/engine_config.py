@@ -28,6 +28,7 @@ from .value_types import (
     ArtifactError,
     ArtifactType,
     decode_field,
+    decode_float,
     decode_object,
     decode_optional,
     expect,
@@ -136,10 +137,12 @@ class EngineParallelConfig:
                 f"dcp_interleave {self.dcp_interleave} needs a decode context"
                 " degree above 1"
             )
-        if self.num_devices % self.ep:
+        # A node of a cross-node expert-parallel group records the group's
+        # degree, a multiple of its own devices.
+        if self.num_devices % self.ep and self.ep % self.num_devices:
             raise ArtifactError(
                 f"the expert-parallel degree {self.ep} must divide the"
-                f" {self.num_devices} devices"
+                f" {self.num_devices} devices or be a multiple of them"
             )
 
     @property
@@ -250,6 +253,21 @@ class EngineSpeculativeConfig:
         per_row_verify: Whether the graph verifies a per-row prefix of
             the drafts, so it also takes the previous step's draft scores
             and the calibrator's coefficients.
+        adaptive_verify_widths: The widths an adaptive verify narrows
+            through, strictly ascending from at least 1 to K, each one
+            among ``verify_widths``. ``None`` when the artifact records no
+            ladder.
+        adaptive_verify_min_batch_size: The decode batch size the ladder
+            waits for before narrowing below K. ``None`` when the
+            artifact records no floor.
+        drafter_checkpoint: Whether the drafter's weights live in a
+            checkpoint of their own, outside the artifact.
+        synthetic_acceptance_length: The mean accepted length, bonus token
+            included, of a benchmarking-only synthetic verdict, or ``None``
+            when the graph verifies for real. A synthetic verdict accepts
+            drafts by a fixed schedule, not by the logits, so a serving
+            engine serves the artifact only when its operator passes the
+            same length.
     """
 
     speculative_method: str
@@ -265,6 +283,10 @@ class EngineSpeculativeConfig:
     verify_commits_long_rows: bool = False
     successor_replay: bool = False
     per_row_verify: bool = False
+    adaptive_verify_widths: tuple[int, ...] | None = None
+    adaptive_verify_min_batch_size: int | None = None
+    drafter_checkpoint: bool = False
+    synthetic_acceptance_length: float | None = None
 
     def __post_init__(self) -> None:
         widths = self.verify_widths
@@ -293,10 +315,82 @@ class EngineSpeculativeConfig:
                 f"verify width {widths[-1]} exceeds the"
                 f" {self.num_speculative_tokens} drafted tokens"
             )
+        length = self.synthetic_acceptance_length
+        if length is not None and not (
+            1.0 <= length <= self.num_speculative_tokens + 1
+        ):
+            raise ArtifactError(
+                f"synthetic_acceptance_length {length} must be within 1 and"
+                f" {self.num_speculative_tokens + 1}: a step commits the bonus"
+                " token and at most every draft"
+            )
+        if length is not None and self.adaptive_verify_widths is not None:
+            raise ArtifactError(
+                f"synthetic_acceptance_length {length} needs every step to"
+                f" verify all {self.num_speculative_tokens} drafts, but"
+                " adaptive_verify_widths narrows below that"
+            )
         if self.draft_query_len < 1:
             raise ArtifactError(
                 f"draft_query_len must be positive, got {self.draft_query_len}"
             )
+        # The sidecar mirrors the registry's ladder contract and adds that
+        # every ladder width is one the export captured.
+        ladder = self.adaptive_verify_widths
+        floor = self.adaptive_verify_min_batch_size
+        if ladder is None:
+            if floor is not None:
+                raise ArtifactError(
+                    "adaptive_verify_min_batch_size needs"
+                    " adaptive_verify_widths to name a width ladder; without"
+                    " one every step verifies"
+                    f" {self.num_speculative_tokens}"
+                )
+        else:
+            if not ladder:
+                raise ArtifactError(
+                    "adaptive_verify_widths must name at least one width,"
+                    f" got {list(ladder)}"
+                )
+            if floor is not None and floor < 1:
+                raise ArtifactError(
+                    f"adaptive_verify_min_batch_size {floor} floors nothing;"
+                    " leave the key absent to verify"
+                    f" {self.num_speculative_tokens} at every batch size"
+                )
+            if list(ladder) != sorted(set(ladder)):
+                raise ArtifactError(
+                    "adaptive_verify_widths must be distinct widths,"
+                    f" ascending, got {list(ladder)}"
+                )
+            if ladder[0] < 1:
+                raise ArtifactError(
+                    "adaptive_verify_widths must start at 1 or above, got"
+                    f" {list(ladder)}"
+                )
+            if ladder[-1] != self.num_speculative_tokens:
+                raise ArtifactError(
+                    f"adaptive_verify_widths {list(ladder)} must end at"
+                    f" {self.num_speculative_tokens}, the width every step"
+                    " drafts"
+                )
+            # A one-width `[K]` ladder never narrows, so the writer refuses
+            # it first; the Rust loader would refuse the artifact at boot.
+            if len(ladder) == 1:
+                raise ArtifactError(
+                    f"adaptive_verify_widths {list(ladder)} never narrows: a"
+                    " one-width ladder names only"
+                    f" {self.num_speculative_tokens}, the width every step"
+                    " drafts; leave the key absent to verify"
+                    f" {self.num_speculative_tokens} at every batch size"
+                )
+            if any(width not in widths for width in ladder):
+                raise ArtifactError(
+                    f"adaptive_verify_widths {list(ladder)} names width"
+                    f" {next(w for w in ladder if w not in widths)}, which"
+                    f" verify_widths {list(widths)} does not capture; the"
+                    " ladder must stay within the captured widths"
+                )
 
 
 @dataclass(frozen=True)
@@ -335,12 +429,41 @@ class SpecGraphFacts:
             row's boundary token for the draft head.
         draft_query_len: Query rows per request when the graph records its
             MHA query-head count.
+        drafter_checkpoint: Whether the drafter ships as its own
+            checkpoint, which an engine must be pointed at to boot.
+        synthetic_acceptance_length: The mean accepted length the graph's
+            synthetic verdict targets, or ``None`` when it verifies for real.
     """
 
     verify_takes_prefill_rows: bool
     verify_commits_long_rows: bool
     successor_replay: bool
     draft_query_len: int | None = None
+    drafter_checkpoint: bool = False
+    synthetic_acceptance_length: float | None = None
+
+
+@dataclass(frozen=True)
+class EngineStepLimits:
+    """The steps a graph that pads to static shapes runs.
+
+    A step runs when it has one row of 1 to ``one_row_tokens`` tokens, or
+    when its rows all have the same ``n`` tokens and it has at most
+    ``rows_by_row_tokens[n]`` rows.
+
+    Args:
+        one_row_tokens: The most tokens of a one-row step, or 0 if the graph
+            runs no one-row step.
+        rows_by_row_tokens: The most rows of a step with the key's tokens in
+            every row.
+        max_batch_size: The most rows of any step the graph runs.
+        max_batch_input_tokens: The most tokens of any step the graph runs.
+    """
+
+    one_row_tokens: int
+    rows_by_row_tokens: Mapping[int, int]
+    max_batch_size: int
+    max_batch_input_tokens: int
 
 
 @dataclass(frozen=True)
@@ -378,12 +501,20 @@ class EngineConfig:
         prefill_context_parallel: When a prefill step takes the PCP path,
             or ``None`` for graphs without one. Recorded exactly when
             ``parallel.pcp`` is above 1.
+        pipeline_partition: Each stage's decoder layer count, in stage
+            order, for an artifact of a decoder cut into two or more
+            pipeline stages, or ``None`` for an artifact of the whole
+            decoder.
+        step_limits: The steps the graphs run, or ``None`` for graphs that
+            run any step within the batch limits. The artifact records it
+            only when set.
 
     Raises:
         ArtifactError: If the devices are not ``dp * tp``, the capture
             exceeds the batch size, the prefill budget or prefill capture
-            exceeds what a step can take, or the PCP record and
-            ``parallel.pcp`` disagree.
+            exceeds what a step can take, the PCP record and
+            ``parallel.pcp`` disagree, or the partition has fewer than two
+            stages or a stage with no layer.
     """
 
     max_batch_size: int
@@ -398,6 +529,8 @@ class EngineConfig:
     speculative: EngineSpeculativeConfig | None
     prefix_caching: bool
     prefill_context_parallel: EnginePrefillContextParallel | None = None
+    pipeline_partition: tuple[int, ...] | None = None
+    step_limits: EngineStepLimits | None = None
 
     def __post_init__(self) -> None:
         if len(self.devices) != self.parallel.num_devices:
@@ -430,6 +563,14 @@ class EngineConfig:
                 f" above 1 and only with it: pcp {self.parallel.pcp}, record"
                 f" {self.prefill_context_parallel}"
             )
+        partition = self.pipeline_partition
+        if partition is not None and (
+            len(partition) < 2 or any(size < 1 for size in partition)
+        ):
+            raise ArtifactError(
+                f"pipeline partition {list(partition)} is not two or more"
+                " positive layer counts"
+            )
 
     @property
     def prefill_tokens(self) -> int:
@@ -445,7 +586,7 @@ class EngineConfig:
         """Returns the settings as a JSON object."""
         speculative = self.speculative
         parallel = self.parallel
-        return {
+        serialized: dict[str, ArtifactType] = {
             "max_batch_size": self.max_batch_size,
             "max_length": self.max_length,
             "max_batch_input_tokens": self.max_batch_input_tokens,
@@ -504,6 +645,31 @@ class EngineConfig:
                     if speculative.per_row_verify
                     else {}
                 ),
+                # The ladder ships only when the pipeline declares adaptive
+                # widths, so a default export stays byte-identical.
+                **(
+                    {"adaptive_verify_widths": list(ladder)}
+                    if (ladder := speculative.adaptive_verify_widths)
+                    is not None
+                    else {}
+                ),
+                **(
+                    {"adaptive_verify_min_batch_size": floor}
+                    if (floor := speculative.adaptive_verify_min_batch_size)
+                    is not None
+                    else {}
+                ),
+                **(
+                    {"drafter_checkpoint": True}
+                    if speculative.drafter_checkpoint
+                    else {}
+                ),
+                **(
+                    {"synthetic_acceptance_length": length}
+                    if (length := speculative.synthetic_acceptance_length)
+                    is not None
+                    else {}
+                ),
             },
             "prefill_context_parallel": None
             if (pcp := self.prefill_context_parallel) is None
@@ -513,7 +679,16 @@ class EngineConfig:
                 "max_batch_context": pcp.max_batch_context,
             },
             "prefix_caching": self.prefix_caching,
+            # Only a pipeline artifact carries the key.
+            **(
+                {"pipeline_partition": list(partition)}
+                if (partition := self.pipeline_partition) is not None
+                else {}
+            ),
         }
+        if self.step_limits is not None:
+            serialized["step_limits"] = _serialize_step_limits(self.step_limits)
+        return serialized
 
     @classmethod
     def __deserialize__(cls, value: Mapping[str, ArtifactType]) -> Self:
@@ -549,7 +724,31 @@ class EngineConfig:
                 decode_optional(_prefill_context_parallel),
             ),
             prefix_caching=decode_field(value, "prefix_caching", _bool),
+            pipeline_partition=(
+                decode_field(value, "pipeline_partition", _partition)
+                if "pipeline_partition" in value
+                else None
+            ),
+            step_limits=decode_field(
+                value, "step_limits", decode_optional(_step_limits)
+            )
+            if "step_limits" in value
+            else None,
         )
+
+
+def _serialize_step_limits(
+    limits: EngineStepLimits,
+) -> Mapping[str, ArtifactType]:
+    return {
+        "one_row_tokens": limits.one_row_tokens,
+        "rows_by_row_tokens": {
+            str(tokens): rows
+            for tokens, rows in sorted(limits.rows_by_row_tokens.items())
+        },
+        "max_batch_size": limits.max_batch_size,
+        "max_batch_input_tokens": limits.max_batch_input_tokens,
+    }
 
 
 def _int(value: ArtifactType) -> int:
@@ -676,6 +875,16 @@ def _speculative(value: ArtifactType) -> EngineSpeculativeConfig:
         verify_commits_long_rows=_bool(obj["verify_commits_long_rows"]),
         successor_replay=_bool(obj["successor_replay"]),
         per_row_verify=_bool(obj.get("per_row_verify", False)),
+        adaptive_verify_widths=decode_optional(
+            lambda widths: tuple(_int(width) for width in expect(widths, list))
+        )(obj.get("adaptive_verify_widths")),
+        adaptive_verify_min_batch_size=decode_optional(_int)(
+            obj.get("adaptive_verify_min_batch_size")
+        ),
+        drafter_checkpoint=_bool(obj.get("drafter_checkpoint", False)),
+        synthetic_acceptance_length=decode_optional(decode_float)(
+            obj.get("synthetic_acceptance_length")
+        ),
     )
 
 
@@ -687,4 +896,21 @@ def _prefill_context_parallel(
         min_step_tokens=expect(obj["min_step_tokens"], int),
         min_rows_per_request=expect(obj["min_rows_per_request"], int),
         max_batch_context=expect(obj["max_batch_context"], int),
+    )
+
+
+def _partition(value: ArtifactType) -> tuple[int, ...]:
+    return tuple(expect(size, int) for size in expect(value, list))
+
+
+def _step_limits(value: ArtifactType) -> EngineStepLimits:
+    obj = decode_object(value, EngineStepLimits)
+    return EngineStepLimits(
+        one_row_tokens=expect(obj["one_row_tokens"], int),
+        rows_by_row_tokens={
+            int(tokens): expect(rows, int)
+            for tokens, rows in expect(obj["rows_by_row_tokens"], dict).items()
+        },
+        max_batch_size=expect(obj["max_batch_size"], int),
+        max_batch_input_tokens=expect(obj["max_batch_input_tokens"], int),
     )

@@ -36,6 +36,7 @@ muse_spark_arch = SupportedArchitecture(
     },
     task=PipelineTask.TEXT_GENERATION,
     tokenizer=MuseGlimmerTokenizer,
+    tokenizer_family=("muse-spark", None),
     context_type=TextAndVisionContext,
     input_modalities={InputModality.TEXT, InputModality.IMAGE},
     default_weights_format=WeightsFormat.safetensors,

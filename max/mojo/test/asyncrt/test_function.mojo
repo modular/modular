@@ -13,6 +13,7 @@
 
 from asyncrt_test_utils import create_test_device_context
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext, default_accelerator
 from std.testing import TestSuite, assert_equal

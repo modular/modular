@@ -29,6 +29,12 @@ off, which writes only the physical rows.
 The score of a key position is that position's f32 key scale by construction,
 so a row's selections are its last ``top_k`` positions and no tie decides
 them; ``_assert_no_ties`` checks that on the same host key tiles.
+
+One more graph runs the ``.paged`` op with ``own_group`` and the k-pool expand
+with ``own_group`` over the same pool: SM100 uses a target-specific
+registration of the op, so one that lacks the parameter fails to compile here,
+not in the Mojo kernel tests. Each key row is then a pool, and every selected
+pool must lie strictly before the query's own group.
 """
 
 from __future__ import annotations
@@ -50,6 +56,7 @@ from max.nn._graph_ops import (
     mla_fp8_index_top_k,
     mla_fp8_index_top_k_physical,
     mla_fp8_index_top_k_with_physical,
+    mla_kpool_expand_topk,
 )
 from max.nn.kv_cache import (
     MIXED_STEP_SPLIT_SIZE,
@@ -75,6 +82,10 @@ KV_LORA_RANK = 512
 QK_ROPE_HEAD_DIM = 64
 PAGE_SIZE = 128
 TOPK = 64
+# The own-group graph's pool size and pools selected per query.
+KPOOL = 4
+POOL_TOPK = 8
+OWN_GROUP = "own_group"
 
 RowKind = Literal["decode", "prefill"]
 
@@ -256,6 +267,49 @@ def _graph(arm: Arm) -> Graph:
                         INDEX_HEAD_DIM,
                     )
                 )
+    return g
+
+
+def _own_group_graph() -> Graph:
+    """Builds the ``.paged`` op with ``own_group``, then the k-pool expand."""
+    gpu = DeviceRef.GPU()
+    indexer = _indexer_params()
+    indexer_leaves = tree.leaves(indexer.get_symbolic_inputs()[0])
+    input_types = [
+        TensorType(
+            DType.float8_e4m3fn,
+            ["total_q", NUM_HEADS, INDEX_HEAD_DIM],
+            gpu,
+        ),
+        TensorType(DType.float32, ["total_q", NUM_HEADS], gpu),
+        TensorType(DType.uint32, ["rows_p1"], gpu),
+        *indexer_leaves,
+    ]
+    with Graph("mla_indexer_own_group", input_types=input_types) as g:
+        q, q_s, row_offsets = (value.tensor for value in g.inputs[:3])
+        index_cache = paged_kv_from_flat_graph_inputs(
+            indexer, list(g.inputs[3:])
+        )
+        layer = ops.constant(0, DType.uint32, device=DeviceRef.CPU())
+        pools = mla_fp8_index_top_k(
+            q,
+            q_s,
+            row_offsets,
+            index_cache,
+            layer,
+            POOL_TOPK,
+            INDEX_HEAD_DIM,
+            kpool=KPOOL,
+            own_group=True,
+        )
+        rows = mla_kpool_expand_topk(
+            pools,
+            row_offsets,
+            index_cache.cache_lengths,
+            KPOOL,
+            own_group=True,
+        )
+        g.output(pools, rows)
     return g
 
 
@@ -562,11 +616,17 @@ def _assert_same_run(
 
 @pytest.fixture(scope="module")
 def models() -> dict[str, Model]:
-    """Loads one graph per arm, compiled by the CPU record action."""
+    """Loads one graph per arm and the own-group graph, all before any run.
+
+    The CPU record action covers the graphs compiled before a test first
+    touches the device, so every graph loads here.
+    """
     if not is_b100_b200():
-        pytest.skip("the MLA indexer's row remap runs on NVIDIA SM100 only")
+        pytest.skip("the MLA indexer graphs run on NVIDIA SM100 only")
     session = InferenceSession(devices=[Accelerator()])
-    return {arm.name: session.load(_graph(arm)) for arm in ARMS}
+    loaded = {arm.name: session.load(_graph(arm)) for arm in ARMS}
+    loaded[OWN_GROUP] = session.load(_own_group_graph())
+    return loaded
 
 
 @pytest.fixture(scope="module", params=ARMS, ids=[arm.name for arm in ARMS])
@@ -612,3 +672,46 @@ def test_the_refused_records_keep_the_unsplit_launch(
     refused = _run(model, step, POOL_ORDER, _refused_record(POOL_ORDER))
     why = f"{step.arm.name}: the refused record took another route"
     _assert_same_run(zeros, refused, why)
+
+
+def test_own_group_selects_strictly_before_the_own_group(
+    models: dict[str, Model],
+) -> None:
+    """The own-group graph picks the best pools before the query's group.
+
+    Every selected pool is below ``(visible - 1) // KPOOL``, so a query that
+    ends its group does not pick it; the row is those pools' positions, the
+    own group through the query, then ``-1``.
+    """
+    step = _step(ARMS[-1])
+    pools, rows = _run(
+        models[OWN_GROUP],
+        step,
+        POOL_ORDER,
+        np.zeros(MIXED_STEP_SPLIT_SIZE, np.uint32),
+    )
+    assert pools.shape[1] == POOL_TOPK
+    token = 0
+    for row in POOL_ORDER:
+        for local in range(POOL[row].tokens):
+            visible = POOL[row].prefix + local + 1
+            own = (visible - 1) // KPOOL
+            want = min(POOL_TOPK, own)
+            what = f"{row} token {local}"
+            # A key row's score grows with its position, so the best pools
+            # are the last ones before the own group.
+            np.testing.assert_array_equal(
+                _live(pools[token]),
+                np.arange(own - want, own),
+                err_msg=what,
+            )
+            expanded = rows[token]
+            tail = np.arange(own * KPOOL, visible)
+            assert len(expanded) == POOL_TOPK * KPOOL + KPOOL
+            np.testing.assert_array_equal(
+                expanded[want * KPOOL : want * KPOOL + len(tail)],
+                tail,
+                err_msg=what,
+            )
+            assert (expanded[want * KPOOL + len(tail) :] == -1).all(), what
+            token += 1

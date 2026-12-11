@@ -49,10 +49,10 @@ struct QuickBench:
 
     @inline(.always)
     def run[
-        T_out: TrivialRegisterPassable, //
+        T: TrivialRegisterPassable, //
     ](
         mut self,
-        func: Some[def() -> T_out],
+        func: Some[def() -> T],
         *,
         bench_id: BenchId,
         measures: List[ThroughputMeasure] = {},
@@ -64,7 +64,7 @@ struct QuickBench:
         closure that captures them.
 
         Parameters:
-            T_out: Output type of func.
+            T: Output type of func.
 
         Args:
             func: The function to be benchmarked (run in benchmark iterations).
@@ -98,7 +98,7 @@ struct QuickBench:
 
         self.m.bench_function(bench_iter, bench_id, measures=measures)
 
-    # TODO(MOCO-5296): Remove once inferring `T_out` from a closure that
+    # TODO(MOCO-5296): Remove once inferring `T` from a closure that
     # returns `None` no longer fails to elaborate; the overload above then
     # covers it.
     @inline(.always)

@@ -103,7 +103,6 @@ def _make_context() -> ModelLoadContext:
     pipeline_config.model.data_parallel_degree = 1
     pipeline_config.runtime = MagicMock()
     pipeline_config.runtime.max_batch_total_tokens = 8192
-    pipeline_config.runtime.pipeline_role = "prefill_and_decode"
     pipeline_config.runtime.ep_size = NUM_DEVICES
     pipeline_config.runtime.max_batch_input_tokens = 512
     pipeline_config.runtime.ep_use_allreduce = False

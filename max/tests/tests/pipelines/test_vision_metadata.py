@@ -38,7 +38,6 @@ from max._artifact.pipeline_modules import PipelineModules
 from max._artifact.value_types import ArtifactFile
 from max._artifact.vision import DeepseekV41Letterbox, VisionMetadata
 from max.pipelines.architectures.deepseekV41.registration import (
-    DeepseekV41VisionEncoder,
     deepseek_v41_vision_metadata,
 )
 from max.pipelines.architectures.gemma4.image_processor import (
@@ -290,10 +289,10 @@ def test_the_deepseek_v41_letterbox_refuses_what_mach_refuses(
         DeepseekV41Letterbox(**fields)
 
 
-def test_export_refuses_the_deepseek_v41_layout_without_preprocessing() -> None:
-    """V4.1 declares its image layout but no ``vision_preprocess`` graph, so
-    ``max export`` refuses its vision graph."""
-    assert not hasattr(DeepseekV41VisionEncoder, "vision_preprocess_spec")
+def test_export_refuses_a_declared_layout_without_preprocessing() -> None:
+    """A model that declares V4.1's image layout but returns no
+    ``vision_preprocess`` graph has its vision graph refused by
+    ``max export``."""
     pipeline_model = _config(
         vision_metadata=_deepseek_v41,
         vision_preprocess_spec=lambda: None,

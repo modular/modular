@@ -19,7 +19,6 @@ import asyncio
 import contextlib
 import json
 import logging
-import random
 import re
 import time
 from collections.abc import Sequence
@@ -29,9 +28,11 @@ try:
 except ImportError:
     from taskgroup import TaskGroup  # Python < 3.11 backport
 
-import numpy as np
 from max.benchmark.benchmark_shared.config import SamplingConfig
-from max.benchmark.benchmark_shared.datasets import ChatSession
+from max.benchmark.benchmark_shared.datasets import (
+    ChatSession,
+    IndexedChatSession,
+)
 from max.benchmark.benchmark_shared.datasets.types import (
     AssistantToolCall,
     ImageContentBlock,
@@ -57,6 +58,7 @@ from max.benchmark.benchmark_shared.request import (
     tag_lora_route,
     tag_response_format_outcome,
 )
+from max.benchmark.benchmark_shared.seeds import Seed, Seeds
 from max.benchmark.benchmark_shared.utils import (
     deadline_passed,
     deadline_remaining_s,
@@ -87,10 +89,12 @@ def _image_content_blocks(
     ]
 
 
-def _poisson_interval(request_rate: float, burstiness: float) -> float:
+def _poisson_interval(
+    seed: Seed, request_rate: float, burstiness: float
+) -> float:
     """Gamma-distributed inter-arrival time for a target Poisson session rate."""
     theta = 1.0 / (request_rate * burstiness)
-    return float(np.random.gamma(shape=burstiness, scale=theta))
+    return float(seed.stream().gamma(shape=burstiness, scale=theta))
 
 
 def _cap_output_len(output_len: int, max_output_len: int | None) -> int:
@@ -215,9 +219,10 @@ async def chat_session_driver(
     api_url: str,
     request_driver: RequestDriver,
     request_counter: RequestCounter,
-    chat_session: ChatSession,
+    indexed: IndexedChatSession,
     max_chat_len: int,
     sampling: SamplingConfig,
+    seeds: Seeds,
     ignore_first_turn_stats: bool = False,
     benchmark_should_end_time: int | None = None,
     run_prefix: str | None = None,
@@ -231,7 +236,11 @@ async def chat_session_driver(
     max_output_len: int | None = None,
     strip_harmony_wire_tags: bool = False,
 ) -> list[RequestFuncOutput]:
-    """Runs one chat session's turns through the request driver."""
+    """Runs one chat session's turns through the request driver.
+
+    The session's position in the sampled workload keys its random draws.
+    """
+    chat_session = indexed.session
     request_func_input = RequestFuncInput(
         model=model_id,
         session_id=str(chat_session.id),
@@ -371,20 +380,20 @@ async def chat_session_driver(
                 runtime_ms = est_ttft_ms + est_tpot_ms * prev_msg.num_tokens
                 window_ms = delay_ms + runtime_ms
                 if window_ms > 0:
+                    u = seeds.first_submit(indexed.index).stream().random()
                     if rate_paced:
                         # Open loop: the pre-warmed sessions are the population
                         # already in flight, so a submit has to arrive at the
                         # offered rate. A session sits at a uniform point of the
                         # turn it just finished, so its next submit comes that
                         # window's forward-recurrence time, uniform[0, R + D].
-                        sleep_s = random.uniform(0.0, window_ms) / 1000
+                        sleep_s = u * window_ms / 1000
                     else:
                         # Closed loop: a draw inside the generation part fires
                         # now, so sessions in reach of the delay submit at t0,
                         # which is what the ramp-up trim assumes. With no
                         # runtime estimates this is uniform[0, D].
-                        u = random.uniform(0.0, window_ms)
-                        sleep_s = max(0.0, u - runtime_ms) / 1000
+                        sleep_s = max(0.0, u * window_ms - runtime_ms) / 1000
                     if sleep_s > 0:
                         if exceeds_deadline(sleep_s, benchmark_should_end_time):
                             return session_outputs
@@ -606,7 +615,7 @@ async def prerun_warmup_turns(
 
 async def run_multiturn_benchmark(
     *,
-    chat_sessions: Sequence[ChatSession],
+    chat_sessions: Sequence[IndexedChatSession],
     max_requests: int,
     semaphore: contextlib.AbstractAsyncContextManager[None],
     benchmark_should_end_time: int | None,
@@ -619,6 +628,7 @@ async def run_multiturn_benchmark(
     warmup_delay_ms: float,
     max_concurrency: int | None,
     sampling: SamplingConfig,
+    seeds: Seeds,
     run_prefix: str | None = None,
     run_prefix_len: int = 0,
     request_rate: float = float("inf"),
@@ -647,13 +657,13 @@ async def run_multiturn_benchmark(
     use_rate_pacing = request_rate != float("inf")
 
     async def limited_chat_session_driver(
-        chat_session: ChatSession,
-        session_idx: int,
+        indexed: IndexedChatSession,
     ) -> tuple[str, list[RequestFuncOutput]]:
+        chat_session = indexed.session
         # Determine which LoRA to use for this chat session
         lora_id = None
         if lora_manager:
-            lora_id = lora_manager.get_lora_for_request(session_idx)
+            lora_id = lora_manager.get_lora_for_request(indexed.index)
 
         async with semaphore:
             outputs = await chat_session_driver(
@@ -661,9 +671,10 @@ async def run_multiturn_benchmark(
                 api_url=api_url,
                 request_driver=request_driver,
                 request_counter=request_counter,
-                chat_session=chat_session,
+                indexed=indexed,
                 max_chat_len=tokenizer.model_max_length,
                 sampling=sampling,
+                seeds=seeds,
                 ignore_first_turn_stats=ignore_first_turn_stats,
                 benchmark_should_end_time=benchmark_should_end_time,
                 run_prefix=run_prefix,
@@ -680,7 +691,7 @@ async def run_multiturn_benchmark(
         session_id = (
             str(chat_session.id)
             if chat_session.id is not None
-            else f"anonymous-{session_idx}"
+            else f"anonymous-{indexed.index}"
         )
         return session_id, outputs
 
@@ -689,10 +700,12 @@ async def run_multiturn_benchmark(
     # already in flight, not sessions joining it. Cold-start sessions are
     # paced here: Poisson inter-arrival when request_rate is finite,
     # warmup_delay_ms stagger otherwise.
-    async def _pace_cold_start(idx: int) -> bool:
-        """Pace a cold-start session launch. Returns True if the deadline was hit."""
+    async def _pace_cold_start(idx: int, k: int) -> bool:
+        """Pace cold-start launch ``k``. Returns True if the deadline was hit."""
         if use_rate_pacing and idx > 0:
-            sleep_s = _poisson_interval(request_rate, burstiness)
+            sleep_s = _poisson_interval(
+                seeds.arrival(k), request_rate, burstiness
+            )
         elif warmup_delay_ms > 0 and max_concurrency and idx < max_concurrency:
             sleep_s = warmup_delay_ms / 1000
         else:
@@ -703,12 +716,13 @@ async def run_multiturn_benchmark(
         return False
 
     tasks: list[asyncio.Task[tuple[str, list[RequestFuncOutput]]]] = []
-    for idx, chat_session in enumerate(chat_sessions):
-        if chat_session.prefix_turns == 0 and await _pace_cold_start(idx):
-            break
-        tasks.append(
-            asyncio.create_task(limited_chat_session_driver(chat_session, idx))
-        )
+    cold_starts = 0
+    for idx, indexed in enumerate(chat_sessions):
+        if indexed.session.prefix_turns == 0:
+            if await _pace_cold_start(idx, cold_starts):
+                break
+            cold_starts += 1
+        tasks.append(asyncio.create_task(limited_chat_session_driver(indexed)))
 
     outputs_by_session: dict[str, list[RequestFuncOutput]] = dict(
         await asyncio.gather(*tasks)
@@ -787,7 +801,7 @@ class ConcurrentTurnsRequestDriver(RequestDriver):
 
 async def run_kv_cache_stress_benchmark(
     *,
-    chat_sessions: Sequence[ChatSession],
+    chat_sessions: Sequence[IndexedChatSession],
     max_requests: int,
     max_concurrent_conversations: int,
     semaphore: contextlib.AbstractAsyncContextManager[None],
@@ -800,6 +814,7 @@ async def run_kv_cache_stress_benchmark(
     lora_manager: LoRABenchmarkManager | None,
     warmup_delay_ms: float,
     sampling: SamplingConfig,
+    seeds: Seeds,
     run_prefix: str | None = None,
     run_prefix_len: int = 0,
     request_rate: float = float("inf"),
@@ -838,17 +853,14 @@ async def run_kv_cache_stress_benchmark(
         request_driver, semaphore, benchmark_should_end_time
     )
 
-    # Queue holds (original_index, session) pairs so LoRA assignment is stable.
     # Pre-warmed sessions (prefix_turns > 0) are enqueued first so workers
     # always dequeue them before cold-start sessions. This ensures a warm
     # session is never blocked behind a cold session that is rate-gating.
-    session_queue: asyncio.Queue[tuple[int, ChatSession]] = asyncio.Queue()
-    indexed = sorted(
-        enumerate(chat_sessions),
-        key=lambda pair: 0 if pair[1].prefix_turns > 0 else 1,
-    )
-    for idx, session in indexed:
-        await session_queue.put((idx, session))
+    session_queue: asyncio.Queue[IndexedChatSession] = asyncio.Queue()
+    for session in sorted(
+        chat_sessions, key=lambda s: 0 if s.session.prefix_turns > 0 else 1
+    ):
+        await session_queue.put(session)
 
     num_workers = min(max_concurrent_conversations, len(chat_sessions))
     worker_outputs: list[dict[str, list[RequestFuncOutput]]] = [
@@ -860,9 +872,13 @@ async def run_kv_cache_stress_benchmark(
 
     async def _emit_rate_tokens() -> None:
         """Produce session-start permits at the target Poisson/gamma rate."""
+        k = 0
         while True:
-            await asyncio.sleep(_poisson_interval(request_rate, burstiness))
+            await asyncio.sleep(
+                _poisson_interval(seeds.arrival(k), request_rate, burstiness)
+            )
             await session_rate_gate.put(None)
+            k += 1
 
     async def _wait_for_rate_token() -> bool:
         """Block until a session-start permit arrives.
@@ -894,9 +910,10 @@ async def run_kv_cache_stress_benchmark(
                 return
 
             try:
-                idx, chat_session = session_queue.get_nowait()
+                indexed = session_queue.get_nowait()
             except asyncio.QueueEmpty:
                 return
+            chat_session = indexed.session
 
             # Pre-warmed sessions (prefix_turns > 0) have their KV cache
             # populated and start immediately; they are the in-flight
@@ -907,16 +924,19 @@ async def run_kv_cache_stress_benchmark(
                     return
 
             lora_id = (
-                lora_manager.get_lora_for_request(idx) if lora_manager else None
+                lora_manager.get_lora_for_request(indexed.index)
+                if lora_manager
+                else None
             )
             outputs = await chat_session_driver(
                 model_id=model_id if lora_id is None else lora_id,
                 api_url=api_url,
                 request_driver=request_driver,
                 request_counter=request_counter,
-                chat_session=chat_session,
+                indexed=indexed,
                 max_chat_len=tokenizer.model_max_length,
                 sampling=sampling,
+                seeds=seeds,
                 ignore_first_turn_stats=ignore_first_turn_stats,
                 benchmark_should_end_time=benchmark_should_end_time,
                 run_prefix=run_prefix,

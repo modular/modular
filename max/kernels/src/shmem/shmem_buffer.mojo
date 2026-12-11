@@ -17,18 +17,13 @@ Provides `SHMEMBuffer`, a typed buffer allocated from the SHMEM symmetric heap
 so that it is directly addressable by all GPUs in the job.
 """
 
-from std.sys import CompilationTarget, size_of
-from std.ffi import external_call
+from std.sys import CompilationTarget
 
-from max.gpu.host import DeviceContext, HostBuffer
-from max.gpu.host import (
-    _checked,
-    _CString,
-    _DeviceContextPtr,
-)
+from max.gpu.host import DeviceBuffer, DeviceContext, HostBuffer
 
 from .shmem_api import shmem_free, shmem_malloc
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 
 struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
@@ -44,7 +39,7 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
     """
 
     var _data: MutPointer[Scalar[Self.dtype], MutUntrackedOrigin]
-    var _ctx_ptr: _DeviceContextPtr[mut=True]
+    var _ctx: DeviceContext.Unknown
     var _size: Int
 
     comptime device_type: AnyType = MutPointer[Scalar[Self.dtype], MutAnyOrigin]
@@ -67,7 +62,7 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
     ) raises:
         comptime if ctx.target.is_nvidia_gpu() or ctx.target.is_amd_gpu():
             self._data = shmem_malloc[Self.dtype](size)
-            self._ctx_ptr = ctx._handle_ptr()
+            self._ctx = ctx.into_unknown_target()
             self._size = size
         else:
             CompilationTarget.unsupported_target_error[
@@ -83,7 +78,7 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
         size: Int,
     ):
         self._data = data
-        self._ctx_ptr = ctx._handle_ptr()
+        self._ctx = ctx.into_unknown_target()
         self._size = size
 
     def __deinit__(deinit self):
@@ -94,6 +89,12 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
 
     def unsafe_ptr(self) -> MutPointer[Scalar[Self.dtype], MutAnyOrigin]:
         return self._data.as_unsafe_any_origin()
+
+    def _device_view(self) raises -> DeviceBuffer[Self.dtype]:
+        # The symmetric heap owns the memory, so the view must not free it.
+        return DeviceBuffer[Self.dtype](
+            self._ctx, self._data, self._size, owning=False
+        )
 
     def enqueue_copy_to(
         self, dst_ptr: MutPointer[Scalar[Self.dtype], _]
@@ -106,22 +107,11 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
 
         Args:
             dst_ptr: Pointer to the destination host memory location.
+
+        Raises:
+            If the copy operation fails.
         """
-        _checked(
-            external_call[
-                "AsyncRT_DeviceContext_DtoH_async_sized",
-                _CString[],
-                _DeviceContextPtr[mut=True],
-                type_of(dst_ptr),
-                MutPointer[Scalar[Self.dtype], MutUntrackedOrigin],
-                Int,
-            ](
-                self._ctx_ptr,
-                dst_ptr,
-                self._data,
-                self._size * size_of[Self.dtype](),
-            )
-        )
+        self._ctx.enqueue_copy(dst_ptr, self._device_view())
 
     def enqueue_copy_to(self, dst: HostBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from this buffer to host memory.
@@ -131,22 +121,14 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
         executed in the stream associated with this buffer's context.
 
         Args:
-            dst: Host buffer to copy to.
+            dst: Host buffer to copy to. The copy fills `dst`, so it must
+                hold at most `len(self)` elements.
 
         Raises:
-            If the copy operation fails.
+            If the copy operation fails, or if `dst` is larger than this
+            buffer.
         """
-        _checked(
-            external_call[
-                "AsyncRT_DeviceContext_DtoH_async_sized",
-                _CString[],
-            ](
-                self._ctx_ptr,
-                dst.unsafe_ptr(),
-                self._data,
-                Int(self._size * size_of[Self.dtype]()),
-            )
-        )
+        self._ctx.enqueue_copy(dst, self._device_view())
 
     def enqueue_copy_from(
         self, src_ptr: MutPointer[Scalar[Self.dtype], _]
@@ -163,21 +145,7 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
         Raises:
             If the copy operation fails.
         """
-        _checked(
-            external_call[
-                "AsyncRT_DeviceContext_HtoD_async_sized",
-                _CString[],
-                _DeviceContextPtr[mut=True],
-                MutPointer[Scalar[Self.dtype], MutUntrackedOrigin],
-                type_of(src_ptr),
-                Int,
-            ](
-                self._ctx_ptr,
-                self._data,
-                src_ptr,
-                self._size * size_of[Self.dtype](),
-            )
-        )
+        self._ctx.enqueue_copy(self._device_view(), src_ptr)
 
     def enqueue_copy_from(self, src: HostBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from host memory to this buffer.
@@ -187,19 +155,11 @@ struct SHMEMBuffer[dtype: DType](DevicePassable, Sized):
         executed in the stream associated with this buffer's context.
 
         Args:
-            src: Host buffer to copy from.
+            src: Host buffer to copy from. Must hold at least `len(self)`
+                elements.
 
         Raises:
-            If the copy operation fails.
+            If the copy operation fails, or if `src` is smaller than this
+            buffer.
         """
-        _checked(
-            external_call[
-                "AsyncRT_DeviceContext_HtoD_async_sized",
-                _CString[],
-            ](
-                self._ctx_ptr,
-                self._data,
-                src.unsafe_ptr(),
-                Int(self._size * size_of[Self.dtype]()),
-            )
-        )
+        self._ctx.enqueue_copy(self._device_view(), src)

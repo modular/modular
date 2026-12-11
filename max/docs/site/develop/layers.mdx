@@ -121,7 +121,7 @@ with `.to(device)`.
 When your component combines several existing layers, build a new `Module` from
 them: declare the children in `__init__()`, then call them in `forward()`. Real
 layers do this at scale.
-[Gemma 3's attention](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/gemma3_modulev3/layers/attention.py)
+[Gemma 4's attention](https://github.com/modular/modular/blob/main/max/python/max/pipelines/architectures/gemma4_modulev3/layers/attention.py)
 normalizes the query and key projections per head with `RMSNorm` modules it
 declares beside its projections.
 
@@ -203,35 +203,50 @@ adapter](/develop/weight-adapters/) maps them.
 
 When you need a primitive the library lacks, or a fusion the compiler isn't
 finding, write the computation as a custom operation in Mojo and wrap it in a
-layer that calls
-[`F.custom()`](/api/python/functional/#max.functional.custom)
-in `forward()`. The op's `name` matches the string your Mojo kernel registers
-with [`@extensibility.register`](/api/mojo/extensibility/decorators/register/),
-and `out_types` declares the shapes it returns:
+layer. Declare the op once with
+[`custom_op.declare()`](/api/python/generated/max.functional.custom_op.declare/),
+then call it from the layer's `forward()`. The op's name matches the string your
+Mojo kernel registers with
+[`@extensibility.register`](/api/mojo/extensibility/decorators/register/), and
+`custom_extensions` points at the Mojo package that holds the kernel. The
+declaration gives the dtype and shape of each input and output:
 
-<!-- skip: next "wrapper pattern; F.custom needs a registered Mojo kernel" -->
+<!-- skip: next "wrapper pattern; declare() needs a registered Mojo kernel" -->
 
 ```python
-from max import functional as F
+from pathlib import Path
+
+from max.dtype import DType
+from max.functional import custom_op
 from max.nn import Linear, Module
 from max.tensor import Tensor
 
+# The output has the same shape as the input.
+seq_len, hidden = custom_op.Symbols("seq_len", "hidden")
+fused_activation = custom_op.declare(
+    "fused_activation",
+    inputs={"x": custom_op.TemplateType(DType.float32, [seq_len, hidden])},
+    outputs=[custom_op.TemplateType(DType.float32, [seq_len, hidden])],
+    custom_extensions=[Path(__file__).parent / "kernels"],
+)
+
 
 class FusedActivation(Module[[Tensor], Tensor]):
-    """Wraps a Mojo custom op registered as "fused_activation"."""
+    """Wraps the Mojo custom op registered as "fused_activation"."""
 
     def forward(self, x: Tensor) -> Tensor:
-        return F.custom(
-            "fused_activation",
-            device=x.device,
-            values=[x],
-            out_types=[x.type],  # same shape and dtype as the input
-        )[0]
+        return fused_activation(x)
 ```
+
+`declare()` compiles the kernel package and checks that it registers the op,
+once, when the module that declares it loads. Each call checks its argument
+against the declaration, and the model's graph compiles the kernel with the
+rest of the model. The declared shapes fix the input's rank, so this layer
+takes a 2-D tensor.
 
 An MLP block then places the custom-op layer between two `Linear` projections:
 
-<!-- skip: next "wrapper pattern; F.custom needs a registered Mojo kernel" -->
+<!-- skip: next "wrapper pattern; declare() needs a registered Mojo kernel" -->
 
 ```python
 class MLPBlock(Module[[Tensor], Tensor]):
@@ -245,13 +260,17 @@ class MLPBlock(Module[[Tensor], Tensor]):
         return self.down(self.act(self.up(x)))
 ```
 
-These snippets show the wrapper pattern, not a runnable program: `F.custom()`
-resolves `"fused_activation"` against a registered Mojo kernel, so the code runs
-only once that kernel exists. For a complete, runnable custom op, including the
-Mojo kernel, see [Intro to custom ops](/develop/custom-ops/), the [Build
-custom ops for GPUs](/develop/build-custom-ops/) tutorial, or the [custom op
+These snippets show the wrapper pattern, not a runnable program: they run only
+once the `fused_activation` kernel exists in the `kernels` package. For a
+complete, runnable custom op, including the Mojo kernel, see the [Build custom
+ops for GPUs](/develop/build-custom-ops/) tutorial or the [custom op
 examples](https://github.com/modular/modular/tree/main/max/examples/custom_ops)
 on GitHub.
+
+To call an op without declaring it, use
+[`F.custom()`](/api/python/functional/#max.functional.custom), which takes the
+output types with each call and loads the kernel package through its own
+`custom_extensions` argument.
 
 ## Connect the layer to your model
 

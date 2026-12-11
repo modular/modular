@@ -63,6 +63,7 @@ struct PayloadMaxPlugin(MaxPlugin):
 
 struct PayloadMaxPluginHooks(MaxPluginHooks):
     comptime warp_size = 32
+    comptime ExecutionConfigType = DefaultMaxPluginHooks.ExecutionConfigType
     comptime barrier_fn: OptionalReg[_BarrierPluginHookFnType] = _marker_barrier
 
 
@@ -97,7 +98,7 @@ comptime _payload_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `opaque_plugin = `,
-        TypeList.of[PayloadMaxPlugin]().values,
+        TypeList.Of[PayloadMaxPlugin]().values,
         `, `,
         `arch = "sm_80", `,
         `features = "+ptx81", `,
@@ -114,7 +115,7 @@ comptime _vendor_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `opaque_plugin = `,
-        TypeList.of[PayloadStdPlugin, PayloadMaxPlugin]().values,
+        TypeList.Of[PayloadStdPlugin, PayloadMaxPlugin]().values,
         `, `,
         `arch = "sm_80", `,
         `features = "+ptx81", `,
@@ -130,7 +131,7 @@ comptime _vendor_target = CompilationTarget[
 comptime _default_payload_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", opaque_plugin = `,
-        TypeList.of[DefaultMaxPlugin]().values,
+        TypeList.Of[DefaultMaxPlugin]().values,
         `, arch = "sm_80"> : !kgen.target`,
     ]
 ]()
@@ -142,7 +143,7 @@ comptime _std_only_target = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
         `opaque_plugin = `,
-        TypeList.of[PayloadStdPlugin]().values,
+        TypeList.Of[PayloadStdPlugin]().values,
         `, `,
         `arch = "sm_80", `,
         `features = "+ptx81", `,
@@ -190,15 +191,15 @@ def test_builtin_targets_carry_their_plugin() raises:
     comptime apple = get_gpu_target["apple-m4"]()
     # The plugin comes from the payload, not from a registry entry.
     comptime assert (
-        nvidia._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
+        nvidia._FirstConformingPlugin[MaxPlugin, Default=DefaultMaxPlugin]
         == CudaMaxPlugin
     )
     comptime assert (
-        amd._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
+        amd._FirstConformingPlugin[MaxPlugin, Default=DefaultMaxPlugin]
         == HipMaxPlugin
     )
     comptime assert (
-        apple._first_conforming_plugin[MaxPlugin, default=DefaultMaxPlugin]
+        apple._FirstConformingPlugin[MaxPlugin, Default=DefaultMaxPlugin]
         == MetalMaxPlugin
     )
     comptime assert MaxPluginForTarget[nvidia] == CudaMaxPluginHooks[nvidia]

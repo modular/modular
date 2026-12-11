@@ -139,7 +139,10 @@ from std.utils.numerics import get_accum_type
 # ===-----------------------------------------------------------------------===#
 
 
-@extensibility.register("mo.composite.matmul_fused_partial_rms_norm")
+@extensibility.register(
+    "mo.composite.matmul_fused_partial_rms_norm",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
+)
 struct MatmulFusedPartialRMSNorm:
     """Fuses GEMV (M=1 matmul) with partial RMS normalization.
 
@@ -711,7 +714,10 @@ def batch_matmul_shape(
     )
 
 
-@extensibility.register("mo.composite.matmul_add")
+@extensibility.register(
+    "mo.composite.matmul_add",
+    extensibility.CUDA & extensibility.arch("sm_100a"),
+)
 struct FusedMatmulAdd:
     """Registers the `mo.composite.matmul_add` graph op with the graph compiler.
     """
@@ -1233,7 +1239,9 @@ struct Struct_grouped_matmul_block_scaled:
                 # storage policy aborts here at run time.
                 a_row_scales=RealRowScales(
                     rebind[Pointer[BFloat16, ImmAnyOrigin]](
-                        a_row_scales.to_tile_tensor().as_unsafe_any_origin().ptr
+                        a_row_scales.to_tile_tensor()
+                        .as_unsafe_any_origin()
+                        .unsafe_ptr()
                     )
                 ),
             )
@@ -1363,8 +1371,8 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
         comptime assert type_of(a_row_scales).rank == 1
         comptime assert type_of(c_input_scales).rank == 1
         comptime assert (
-            context.target.is_gpu()
-        ), "fused SwiGLU+NVFP4 grouped matmul only supports GPUs"
+            context.target._has_blackwell_tcgen05()
+        ), "fused SwiGLU grouped matmul requires an NVIDIA GPU with tcgen05"
         if num_active_experts == 0:
             return
         comptime act = get_swiglu_activation[
@@ -1399,7 +1407,9 @@ struct Struct_grouped_matmul_swiglu_nvfp4:
                 # storage policy aborts here at run time.
                 RealRowScales(
                     rebind[Pointer[BFloat16, ImmAnyOrigin]](
-                        a_row_scales.to_tile_tensor().as_unsafe_any_origin().ptr
+                        a_row_scales.to_tile_tensor()
+                        .as_unsafe_any_origin()
+                        .unsafe_ptr()
                     )
                 ),
             )
@@ -1940,7 +1950,8 @@ struct Struct_grouped_matmul_block_scaled_amd_swiglu_quant[
             -1 if decode_grid_m_cap == 0 else Int(decode_grid_m_cap),
             Int(decode_grid_m_rows),
             c_scales.to_tile_tensor[.float8_e8m0fnu]()
-            .ptr.unsafe_bitcast[UInt8]()
+            .unsafe_ptr()
+            .unsafe_bitcast[UInt8]()
             .unsafe_origin_cast[MutAnyOrigin](),
             Self.scales_max_padded_m,
         )
@@ -2581,7 +2592,7 @@ struct LayoutTransformMatmulKN2KNkni:
         # NOTE `get_kernel_type` expects `m == 0` for dynamic M.
         var kernel_type_m = 0
 
-        comptime if a_shape.element_types[0].is_static_value:
+        comptime if a_shape.Ts[0].is_static_value:
             kernel_type_m = Int(a_shape[0])
         _pack_b_ndbuffer_impl[
             a_type=a_type,
@@ -2620,7 +2631,7 @@ struct LayoutTransformMatmulNK2KNkni:
         # NOTE `get_kernel_type` expects `m == 0` for dynamic M.
         var kernel_type_m = 0
 
-        comptime if a_shape.element_types[0].is_static_value:
+        comptime if a_shape.Ts[0].is_static_value:
             kernel_type_m = Int(a_shape[0])
         _pack_b_ndbuffer_impl[
             a_type=a_type,
@@ -2677,7 +2688,7 @@ def pack_matmul_b_shape_func_shape[
     """
     comptime assert type_of(b_input).rank == 2, "b_input must be rank 2"
     var kernel_type_m = 0
-    comptime if a_shape.element_types[0].is_static_value:
+    comptime if a_shape.Ts[0].is_static_value:
         kernel_type_m = Int(a_shape[0])
     return pack_matmul_b_shape_func[
         a_type,
@@ -2889,6 +2900,48 @@ struct MergeRaggedTensors:
         )
 
 
+@extensibility.register("ragged.merge_ragged_tensors_padded_b")
+struct MergeRaggedTensorsPaddedB:
+    """Registers the `ragged.merge_ragged_tensors_padded_b` graph op with the graph compiler.
+
+    Unlike `ragged.merge_ragged_tensors`, `b` may carry padding rows.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute(
+        output: Some[Output & Tensor],
+        output_row_offsets: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        a_row_offsets: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        b_row_offsets: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(output_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(a_row_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert conforms_to(type_of(b_row_offsets), TileTensorable)
+        comptime dtype = type_of(output).dtype
+        comptime rank = type_of(output).rank
+        comptime assert type_of(output_row_offsets).rank == 1
+        comptime assert type_of(a).rank == rank
+        comptime assert type_of(a_row_offsets).rank == 1
+        comptime assert type_of(b).rank == rank
+        comptime assert type_of(b_row_offsets).rank == 1
+        merge_ragged_tensors[rank=rank, padded_b=True](
+            output.to_tile_tensor(),
+            output_row_offsets.to_tile_tensor[.uint32](),
+            a.to_tile_tensor[dtype](),
+            a_row_offsets.to_tile_tensor[.uint32](),
+            b.to_tile_tensor[dtype](),
+            b_row_offsets.to_tile_tensor[.uint32](),
+            ctx,
+        )
+
+
 @extensibility.register("matmul.lora_sgmv.ragged")
 struct Struct_lora_sgmv_ragged:
     """Registers the `matmul.lora_sgmv.ragged` graph op with the graph compiler.
@@ -3057,7 +3110,10 @@ struct MatmulSwiGLUBias:
         )
 
 
-@extensibility.register("mo.composite.matmul_swiglu", extensibility.ACCELERATOR)
+@extensibility.register(
+    "mo.composite.matmul_swiglu",
+    extensibility.CUDA & extensibility.arch("sm_100a"),
+)
 struct CompositeMatmulSwiGLU:
     @staticmethod
     def execute(
@@ -3070,7 +3126,8 @@ struct CompositeMatmulSwiGLU:
 
 
 @extensibility.register(
-    "mo.composite.matmul_swiglu_bias", extensibility.ACCELERATOR
+    "mo.composite.matmul_swiglu_bias",
+    extensibility.CUDA & extensibility.arch("sm_100a"),
 )
 struct CompositeMatmulSwiGLUBias:
     @staticmethod
@@ -3681,7 +3738,7 @@ struct Struct_smallm_streaming_matmul:
                 unsafe_from_address=Int(
                     b_shuffled.to_tile_tensor[.bfloat16]()
                     .as_unsafe_any_origin()
-                    .ptr
+                    .unsafe_ptr()
                 )
             )
             var c_tt = TileTensor(
@@ -3696,7 +3753,7 @@ struct Struct_smallm_streaming_matmul:
                 unsafe_from_address=Int(
                     a_scratch.to_tile_tensor[.bfloat16]()
                     .as_unsafe_any_origin()
-                    .ptr
+                    .unsafe_ptr()
                 )
             )
             smallm_streaming_matmul[k_static=K](

@@ -47,11 +47,10 @@ def static_merge(session: InferenceSession) -> MergePrefixes:
             input_types=prefix_input_types(DeviceRef.CPU()),
         ) as graph:
             prompt, offsets, drafts, lengths = (v.tensor for v in graph.inputs)
-            graph.output(
-                *merge_draft_prefixes(
-                    prompt, offsets, drafts, lengths, Dim(total)
-                )
+            merged_tokens, merged_offsets, _ = merge_draft_prefixes(
+                prompt, offsets, drafts, lengths, Dim(total)
             )
+            graph.output(merged_tokens, merged_offsets)
         return session.load(graph)
 
     def merge(

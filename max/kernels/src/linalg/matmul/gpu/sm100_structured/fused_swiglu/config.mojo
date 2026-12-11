@@ -444,7 +444,7 @@ def build_sm100_matmul_configs[
     )
 
     comptime nk_configs = tuning_table.find(
-        rule=lambda (x: TuningConfigSwiGLU) -> Bool: x.N == N and x.K == K
+        rule=lambda x: x.N == N and x.K == K
     )
 
     # Tuned shape: build directly from each tuning table entry.

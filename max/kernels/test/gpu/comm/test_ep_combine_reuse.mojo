@@ -33,7 +33,6 @@ round. Each round's output must equal a host reference exactly.
 """
 
 from std.sys import size_of
-from std.memory.alloc import unsafe_alloc
 from std.time import global_perf_counter_ns
 
 from comm.sync import enable_p2p
@@ -140,7 +139,7 @@ def reuse_delay_kernel(ns: UInt64):
 
 
 def pick_experts(
-    topk: MutPointer[Int32, MutUntrackedOrigin],
+    topk: MutPointer[Int32, _],
     rows: Int,
     mode: Int,
     rank: Int,
@@ -262,9 +261,9 @@ def main() raises:
     var d_recv_count_ptrs = Array[MutPointer[UInt64, MutAnyOrigin], N_RANKS](
         uninitialized=True
     )
-    var c_send_ptrs = unsafe_alloc[UInt64](N_RANKS)
-    var c_recv_ptrs = unsafe_alloc[UInt64](N_RANKS)
-    var c_recv_count_ptrs = unsafe_alloc[UInt64](N_RANKS)
+    var c_send_ptrs = List(length=N_RANKS, fill=UInt64(0))
+    var c_recv_ptrs = List(length=N_RANKS, fill=UInt64(0))
+    var c_recv_count_ptrs = List(length=N_RANKS, fill=UInt64(0))
     for i in range(N_RANKS):
         d_recv_ptrs[i] = d_recv[i].unsafe_ptr().as_unsafe_any_origin()
         d_recv_count_ptrs[i] = (
@@ -274,15 +273,9 @@ def main() raises:
         c_recv_ptrs[i] = UInt64(Int(c_recv[i].unsafe_ptr()))
         c_recv_count_ptrs[i] = UInt64(Int(c_recv_count[i].unsafe_ptr()))
     var c_ptrs_layout = row_major[N_RANKS]()
-    var c_send_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin](
-        ptr=c_send_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout
-    )
-    var c_recv_tt = TileTensor[.uint64, type_of(c_ptrs_layout), ImmAnyOrigin](
-        ptr=c_recv_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout
-    )
-    var c_recv_count_tt = TileTensor[
-        .uint64, type_of(c_ptrs_layout), ImmAnyOrigin
-    ](ptr=c_recv_count_ptrs.as_unsafe_any_origin(), layout=c_ptrs_layout)
+    var c_send_tt = TileTensor(c_send_ptrs, c_ptrs_layout).as_imm()
+    var c_recv_tt = TileTensor(c_recv_ptrs, c_ptrs_layout).as_imm()
+    var c_recv_count_tt = TileTensor(c_recv_count_ptrs, c_ptrs_layout).as_imm()
     var counters_layout = row_major[counters_size]()
     var out_tt_layout = row_major((Idx[MAX_RECV], Idx[HIDDEN]))
     var row_offsets_layout = row_major[N_LOCAL + 1]()
@@ -471,19 +464,24 @@ def main() raises:
     # Routings 0-2 are checked; the last pass is the planted fault (uniform
     # routing, 13 rows a rank), which must fail the check.
     var mode_names = ["uniform", "skewed", "rank0", "planted fault"]
-    var host_topk = unsafe_alloc[Int32](ROUNDS * MAX_TOK * TOP_K)
-    var host_tok = unsafe_alloc[Scalar[input_type]](ROUNDS * MAX_TOK * HIDDEN)
-    var host_w = unsafe_alloc[Float32](ROUNDS * MAX_TOK * TOP_K)
+    var host_topk = List(length=ROUNDS * MAX_TOK * TOP_K, fill=Int32(0))
+    var host_tok = List(
+        length=ROUNDS * MAX_TOK * HIDDEN, fill=Scalar[input_type](0)
+    )
+    var host_w = List(length=ROUNDS * MAX_TOK * TOP_K, fill=Float32(0))
     # Expected and returned outputs per rank, for the check.
-    var host_exp = List[MutPointer[Scalar[input_type], MutUntrackedOrigin]]()
-    var host_got = List[MutPointer[Scalar[input_type], MutUntrackedOrigin]]()
-    for _ in range(N_RANKS):
-        host_exp.append(
-            unsafe_alloc[Scalar[input_type]](ROUNDS * MAX_TOK * HIDDEN)
-        )
-        host_got.append(
-            unsafe_alloc[Scalar[input_type]](ROUNDS * MAX_TOK * HIDDEN)
-        )
+    var host_exp = List[List[Scalar[input_type]]](
+        length=N_RANKS,
+        fill_with=lambda _i: List(
+            length=ROUNDS * MAX_TOK * HIDDEN, fill=Scalar[input_type](0)
+        ),
+    )
+    var host_got = List[List[Scalar[input_type]]](
+        length=N_RANKS,
+        fill_with=lambda _i: List(
+            length=ROUNDS * MAX_TOK * HIDDEN, fill=Scalar[input_type](0)
+        ),
+    )
 
     var total_bad = 0
     var case_id = 0
@@ -497,7 +495,9 @@ def main() raises:
             # Host inputs and expected outputs for every round of this case.
             for d in range(N_RANKS):
                 for rnd in range(ROUNDS):
-                    var tk = host_topk.unsafe_offset(rnd * MAX_TOK * TOP_K)
+                    var tk = host_topk.unsafe_ptr().unsafe_offset(
+                        rnd * MAX_TOK * TOP_K
+                    )
                     pick_experts(
                         tk, rows, 0 if planted else mode, d, rnd, case_id
                     )
@@ -610,15 +610,6 @@ def main() raises:
                 "PASS" if case_bad == 0 else "FAIL",
             )
 
-    host_topk.unsafe_free()
-    host_tok.unsafe_free()
-    host_w.unsafe_free()
-    for d in range(N_RANKS):
-        host_exp[d].unsafe_free()
-        host_got[d].unsafe_free()
-    c_send_ptrs.unsafe_free()
-    c_recv_ptrs.unsafe_free()
-    c_recv_count_ptrs.unsafe_free()
     if total_bad != 0:
         raise Error("EP combine reuse test failed: ", total_bad, " mismatches")
     print("EP combine reuse test passed:", case_id, "cases")

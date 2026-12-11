@@ -55,12 +55,12 @@ comptime OriginSet = __mlir_type.`!lit.origin.set`
 comptime Never = __mlir_type.`!kgen.never`
 comptime EllipsisType = __mlir_type.`!lit.ellipsis`
 
-comptime _lit_origin_type_of_mut[mut: Bool] = __mlir_type[
+comptime _LitOriginTypeOfMut[mut: Bool] = __mlir_type[
     `!lit.origin<`, mut._mlir_value, `>`
 ]
 
 
-struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
+struct Origin[mut: Bool, _mlir_origin: _LitOriginTypeOfMut[mut], //](
     TrivialRegisterPassable
 ):
     @always_inline("builtin")
@@ -129,6 +129,8 @@ struct Origin[mut: Bool, _mlir_origin: _lit_origin_type_of_mut[mut], //](
         ]
     ]()
 
+    comptime _subtree = Self.subtree
+
 
 trait Iterable:
     comptime IteratorType[
@@ -190,6 +192,7 @@ struct Error(Copyable):
         pass
 
 
+@__transparent_wrapper
 struct NoneType(TrivialRegisterPassable):
     comptime _mlir_type = __mlir_type.`!kgen.none`
     """Raw MLIR type of the `None` value."""
@@ -405,6 +408,7 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         return {}
 
 
+@__transparent_wrapper
 struct FloatDyn(TrivialRegisterPassable):
     var _mlir_value: __mlir_type.`!kgen.scalar<f64>`
 
@@ -534,6 +538,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
 comptime StringSlice = StringSpan
 
 
+@__transparent_wrapper
 struct StringSpan[origin: ImmOrigin](TrivialRegisterPassable):
     var _slice: Span[Byte, Self.origin]
 
@@ -544,10 +549,6 @@ struct StringSpan[origin: ImmOrigin](TrivialRegisterPassable):
     @implicit
     def __init__(out self: StaticString, lit: StringLiteral):
         self._slice = {}
-
-    @always_inline
-    def __init__(out self: StaticString, _kgen: __mlir_type.`!kgen.string`):
-        pass
 
     @always_inline
     def unsafe_ptr(
@@ -578,6 +579,39 @@ struct InlineLevel(ImplicitlyCopyable, TrivialRegisterPassable):
     comptime never = Self(value=4)
 
 
+struct CallingConvention(ImplicitlyCopyable, TrivialRegisterPassable):
+    """The calling conventions the `abi()` function effect accepts."""
+
+    var _value: Int
+
+    @always_inline("builtin")
+    def __init__(out self, *, value: Int):
+        self._value = value
+
+    @implicit
+    @always_inline("builtin")
+    def __init__(out self, _literal: StringLiteral["C".value]):
+        self = Self.c
+
+    @implicit
+    @always_inline("builtin")
+    def __init__(out self, _literal: StringLiteral["Mojo".value]):
+        self = Self.mojo
+
+    @implicit
+    @always_inline("builtin")
+    def __init__(out self, _literal: StringLiteral["c".value]):
+        self = Self.c
+
+    @implicit
+    @always_inline("builtin")
+    def __init__(out self, _literal: StringLiteral["mojo".value]):
+        self = Self.mojo
+
+    comptime mojo = Self(value=0)
+    comptime c = Self(value=1)
+
+
 @always_inline("builtin")
 def _get_kgen_string[
     string: StaticString, *extra: StaticString
@@ -595,7 +629,7 @@ def _get_kgen_string[
 def get_static_string[
     string: StaticString, *extra: StaticString
 ]() -> StaticString:
-    return StaticString(_get_kgen_string[string, *extra]())
+    return StaticString(StringLiteral[_get_kgen_string[string, *extra]()]())
 
 
 trait Stringable:
@@ -644,10 +678,11 @@ struct String(ErrorConversionTrait, ImplicitlyCopyable, KeyElement):
     def unsafe_ptr(
         self,
     ) -> Pointer[UInt8, origin_of(self)]:
-        return {}
+        return Pointer[UInt8, origin_of(self)].unsafe_dangling()
 
 
 @stable
+@__transparent_wrapper
 struct Bool(EnumLike, TrivialRegisterPassable):
     var _mlir_value: __mlir_type.`!kgen.scalar<bool>`
 
@@ -991,12 +1026,13 @@ trait EnumLike:
     def _get_enum_discriminant(self) -> Int:
         ...
 
-    # FIXME: Use an interior origin.
     # Return type uses TypeList directly (not `_enum_elt_type_for_case`) to
     # avoid a recursive alias cycle when specializing this method.
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Self._enum_case_types]()[id]:
+    ](ref self) -> ref[origin_of(self)._subtree] TypeList[
+        Self._enum_case_types
+    ]()[id]:
         ...
 
 
@@ -1332,19 +1368,15 @@ struct VariadicList[
     ](
         out self,
         value: Pointer[
-            _MLIR.POPArrayType[size, Self._EltPointerType._mlir_lit_ref],
+            _MLIR.POPArrayType[size, Self._EltPointerType._mlir_type],
             container_origin,
-        ]._mlir_lit_ref,
+        ]._mlir_type,
     ):
-        # Convert the !lit.ref to a Pointer, then cast to a pointer to
-        # the first element.
+        # Reinterpret the array address as a pointer to its first element.
         var array_up = Pointer(to=Pointer(value)[])
-        var elt_ptr = Pointer[_, ImmUntrackedOrigin](
-            __mlir_op.`pop.array.gep`(
-                array_up._get_kgen_pointer(),
-                Int(0)._mlir_value,
-            )
-        ).unsafe_bitcast[Self._EltPointerType]()
+        var elt_ptr = array_up.unsafe_bitcast[
+            Self._EltPointerType
+        ]().unsafe_origin_cast[ImmUntrackedOrigin]()
         var size_tmp = size  # FIXME: Weird MLIR syntax error?
         self.value = Span(unsafe_ptr=elt_ptr, length=Int(mlir_value=size_tmp))
 
@@ -1369,6 +1401,7 @@ struct VariadicList[
         return {0, self}
 
 
+@__transparent_wrapper
 struct VariadicPack[
     elt_is_mutable: Bool,
     origin: Origin[mut=elt_is_mutable],
@@ -1415,24 +1448,24 @@ struct AddressSpace(EnumLike, TrivialRegisterPassable):
         self._value = value
 
     # CPU address space
-    comptime GENERIC = AddressSpace(0)
+    comptime generic = AddressSpace(0)
 
     # GPU address spaces
-    comptime GLOBAL = AddressSpace(1)
-    comptime SHARED = AddressSpace(2)
-    comptime CONSTANT = AddressSpace(3)
-    comptime LOCAL = AddressSpace(4)
-    comptime SHARED_CLUSTER = AddressSpace(5)
-    comptime BUFFER_RESOURCE = AddressSpace(6)
+    comptime `global` = AddressSpace(1)
+    comptime shared = AddressSpace(2)
+    comptime constant = AddressSpace(3)
+    comptime local = AddressSpace(4)
+    comptime shared_cluster = AddressSpace(5)
+    comptime buffer_resource = AddressSpace(6)
 
     comptime _enum_case_names = ParameterList.of[
-        "GENERIC".value,
-        "GLOBAL".value,
-        "SHARED".value,
-        "CONSTANT".value,
-        "LOCAL".value,
-        "SHARED_CLUSTER".value,
-        "BUFFER_RESOURCE".value,
+        "generic".value,
+        "global".value,
+        "shared".value,
+        "constant".value,
+        "local".value,
+        "shared_cluster".value,
+        "buffer_resource".value,
     ].values
     comptime _enum_case_types: _MLIR.KGENParamListType[
         AnyType
@@ -1460,17 +1493,18 @@ struct AddressSpace(EnumLike, TrivialRegisterPassable):
         ](self.__mlir_index__(), other.__mlir_index__())
 
 
+@__transparent_wrapper
 struct Pointer[
     mut: Bool,
     //,
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
-](Defaultable, TrivialRegisterPassable):
+    address_space: AddressSpace = .generic,
+](TrivialRegisterPassable):
     comptime type = Self.T
 
-    comptime _mlir_lit_ref = __mlir_type[
+    comptime _mlir_type = __mlir_type[
         `!lit.ref<`,
         Self.T,
         `, `,
@@ -1480,7 +1514,7 @@ struct Pointer[
         `>`,
     ]
 
-    comptime _mlir_type = __mlir_type[
+    comptime _mlir_kgen_pointer_type = __mlir_type[
         `!kgen.pointer<`,
         Self.T,
         `,`,
@@ -1489,21 +1523,19 @@ struct Pointer[
     ]
     var _mlir_value: Self._mlir_type
 
-    def _get_kgen_pointer(self) -> Self._mlir_type:
-        return self._mlir_value
-
-    def __init__(out self):
-        self._mlir_value = __mlir_attr[`#interp.pointer<0> : `, Self._mlir_type]
-
-    @implicit
-    @always_inline("builtin")
-    def __init__(out self, value: Self._mlir_type):
-        self._mlir_value = value
+    def _get_kgen_pointer(self) -> Self._mlir_kgen_pointer_type:
+        return __mlir_op.`lit.ref.to_pointer`(self._mlir_value)
 
     @always_inline("nodebug")
+    def __init__(out self, *, kgen_pointer: Self._mlir_kgen_pointer_type):
+        self._mlir_value = __mlir_op.`lit.ref.from_kgen_ptr`[
+            _type=Self._mlir_type
+        ](kgen_pointer)
+
+    @always_inline("builtin")
     @implicit
-    def __init__(out self, _mlir_value: Self._mlir_lit_ref):
-        self = Self(__mlir_op.`lit.ref.to_pointer`(_mlir_value))
+    def __init__(out self, _mlir_value: Self._mlir_type):
+        self._mlir_value = _mlir_value
 
     @always_inline("nodebug")
     def __init__(
@@ -1516,7 +1548,7 @@ struct Pointer[
         Args:
             to: The value to construct a pointer to.
         """
-        self = Self(__mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(to)))
+        self._mlir_value = __get_mvalue_as_litref(to)
 
     @implicit
     @always_inline("nodebug")
@@ -1527,19 +1559,22 @@ struct Pointer[
 
     @staticmethod
     def address_of(ref[Self.address_space] arg: Self.T) -> Self:
-        return Self(__mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(arg)))
+        return Self(rebind[Self._mlir_type](__get_mvalue_as_litref(arg)))
 
     @staticmethod
     def unsafe_dangling() -> Self:
-        return Self()
+        return Self(
+            kgen_pointer=__mlir_attr[
+                `#interp.pointer<0> : `, Self._mlir_kgen_pointer_type
+            ]
+        )
 
     def __getitem__(
         self,
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
         none Self.origin
     ):
-        while True:
-            pass
+        return __get_litref_as_mvalue(self._mlir_value)
 
     def __getitem__(
         self, offset: Int
@@ -1567,9 +1602,7 @@ struct Pointer[
         ]
         # Do this delicately since we're manufacturing an interior origin here.
         return __get_litref_as_mvalue(
-            __mlir_op.`lit.ref.from_pointer`[
-                _type=ptr_type._mlir_lit_ref, name="(pointer pointee)".value
-            ](self._mlir_value)
+            rebind[ptr_type._mlir_type](self._mlir_value)
         )
 
     @always_inline
@@ -1577,54 +1610,57 @@ struct Pointer[
         self,
     ) -> Self.T where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
         return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
         )
 
-    @always_inline("builtin")
+    @always_inline("nodebug")
     def unsafe_bitcast[
         U: AnyType
     ](self) -> Pointer[U, Self.origin, address_space=Self.address_space]:
-        return __mlir_op.`pop.pointer.bitcast`[
-            _type=Pointer[
-                U, Self.origin, address_space=Self.address_space
-            ]._mlir_type,
-        ](self._mlir_value)
+        return Pointer[U, Self.origin, address_space=Self.address_space](
+            kgen_pointer=__mlir_op.`pop.pointer.bitcast`[
+                _type=Pointer[
+                    U, Self.origin, address_space=Self.address_space
+                ]._mlir_kgen_pointer_type,
+            ](self._get_kgen_pointer())
+        )
 
-    @always_inline("builtin")
+    @always_inline("nodebug")
     def unsafe_address_space_cast[
         target_address_space: AddressSpace = Self.address_space,
     ](self) -> Pointer[Self.T, Self.origin, address_space=target_address_space]:
-        return __mlir_op.`pop.pointer.bitcast`[
-            _type=Pointer[
-                Self.T, Self.origin, address_space=target_address_space
-            ]._mlir_type,
-        ](self._mlir_value)
+        return Pointer[Self.T, Self.origin, address_space=target_address_space](
+            kgen_pointer=__mlir_op.`pop.pointer.bitcast`[
+                _type=Pointer[
+                    Self.T, Self.origin, address_space=target_address_space
+                ]._mlir_kgen_pointer_type,
+            ](self._get_kgen_pointer())
+        )
 
     comptime _OriginCastType[
         target_mut: Bool, //, target_origin: Origin[mut=target_mut]
     ] = Pointer[Self.T, target_origin, address_space=Self.address_space]
 
-    @always_inline("builtin")
+    @always_inline("nodebug")
     def unsafe_mut_cast[
         target_mut: Bool
     ](self) -> Self._OriginCastType[Self.origin.unsafe_mut_cast[target_mut]()]:
-        return __mlir_op.`pop.pointer.bitcast`[
-            _type=Self._OriginCastType[
-                Self.origin.unsafe_mut_cast[target_mut]()
-            ]._mlir_type,
-        ](self._mlir_value)
+        comptime result_type = Self._OriginCastType[
+            Self.origin.unsafe_mut_cast[target_mut]()
+        ]
+        return rebind[result_type._mlir_type](self._mlir_value)
 
-    @always_inline("builtin")
+    @always_inline("nodebug")
     def unsafe_origin_cast[
         target_origin: Origin[mut=Self.mut]
     ](self) -> Self._OriginCastType[target_origin]:
-        return __mlir_op.`pop.pointer.bitcast`[
-            _type=Self._OriginCastType[target_origin]._mlir_type,
-        ](self._mlir_value)
+        return rebind[Self._OriginCastType[target_origin]._mlir_type](
+            self._mlir_value
+        )
 
     def as_imm(
         self,
@@ -1648,7 +1684,11 @@ struct Pointer[
         origin=origin_of(Self.origin, other_type.origin),
         address_space=Self.address_space,
     ]:
-        return {self._mlir_value}  # allow kgen.pointer to convert.
+        return Pointer[
+            T=Self.T,
+            origin=origin_of(Self.origin, other_type.origin),
+            address_space=Self.address_space,
+        ](kgen_pointer=self._get_kgen_pointer())
 
 
 struct Tuple[*element_types: Movable](
@@ -1688,7 +1728,7 @@ struct Tuple[*element_types: Movable](
 comptime MutOpaquePointer[
     origin: Origin[mut=True],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[NoneType, origin, address_space=address_space]
 
 
@@ -1846,7 +1886,9 @@ struct Optional[T: Movable](
 
     def _unsafe_get_enum_payload[
         id: Int
-    ](ref self) -> ref[self] TypeList[Self._enum_case_types]()[id]:
+    ](ref self) -> ref[origin_of(self)._get_owned_interior["value"]] TypeList[
+        Self._enum_case_types
+    ]()[id]:
         comptime assert id != 0, "cannot get payload for the none case"
         while True:
             pass
@@ -1873,7 +1915,7 @@ def rebind[
     dest_type: AnyType,
 ](ref src: src_type) -> ref[src] dest_type:
     var lit = __get_mvalue_as_litref(src)
-    var rebound = rebind[Pointer[dest_type, origin_of(src)]._mlir_lit_ref](lit)
+    var rebound = rebind[Pointer[dest_type, origin_of(src)]._mlir_type](lit)
     return __get_litref_as_mvalue(rebound)
 
 
@@ -1925,6 +1967,7 @@ trait Intable(Deinitable):
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct DType(TrivialRegisterPassable):
     comptime _mlir_type = __mlir_type.`!kgen.dtype`
     var _mlir_value: Self._mlir_type
@@ -1975,6 +2018,7 @@ struct DType(TrivialRegisterPassable):
 # `SIMD`. It exists to break the circular dependency between `SIMD` and `Int`
 # (which is now an alias for `SIMD[DType.int, 1]`).
 @stable
+@__transparent_wrapper
 struct SIMDLength(TrivialRegisterPassable):
     var _mlir_value: __mlir_type.index
 
@@ -2029,6 +2073,7 @@ comptime UInt32 = SIMD[.uint32, 1]
 
 
 @stable
+@__transparent_wrapper
 struct SIMD[dtype: DType, size: SIMDLength](
     Intable, Stringable, TrivialRegisterPassable
 ):

@@ -414,8 +414,8 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     # plane. Layout VALUES are constructed at the call site because the
     # `seq_len` / `num_keys` dim is runtime.
     comptime _QPerHeadLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.DEPTH]].element_types,
-        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].element_types,
+        Coord[Int32, ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self._Q_ROW_STRIDE], ComptimeInt[1]].Ts,
     ]
     # Per-tile K/V layout (valid_rows x DEPTH) used by the DMA loaders.
     # `dim[0]` is a RUNTIME row count (Int32): KV_BLOCK for a full tile,
@@ -427,8 +427,8 @@ struct MhaPrefillV2[config: MhaConfigV2]:
     # stride matches `_KV_ROW_STRIDE` (NUM_KV_HEADS * DEPTH); strides and
     # DEPTH stay comptime so only the per-tile row count costs a register.
     comptime _KvPerTileLayoutT = Layout[
-        Coord[Int32, ComptimeInt[Self.DEPTH]].element_types,
-        Coord[ComptimeInt[Self._KV_ROW_STRIDE], ComptimeInt[1]].element_types,
+        Coord[Int32, ComptimeInt[Self.DEPTH]].Ts,
+        Coord[ComptimeInt[Self._KV_ROW_STRIDE], ComptimeInt[1]].Ts,
     ]
     # IGLP `sched_group` IDs — one per scheduling-distinct cluster. The
     # numbers must be unique within the kernel; names document which
@@ -750,7 +750,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
                 _rows_per_warp, _K_SUB_COLS
             ](row_strip, 0),
             k_src,
-            scalar_offset=Int(k_src.ptr) - k_loader.bc.get_base_ptr(),
+            scalar_offset=Int(k_src.unsafe_ptr()) - k_loader.bc.get_base_ptr(),
         )
 
     @staticmethod
@@ -785,7 +785,8 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             v_gmem_tile,
             w_id,
             l_id,
-            scalar_offset=Int(v_gmem_tile.ptr) - v_loader.bc.get_base_ptr(),
+            scalar_offset=Int(v_gmem_tile.unsafe_ptr())
+            - v_loader.bc.get_base_ptr(),
         )
 
     # Whole-tile K pre-load + consumer-side waitcnt drain. `_load_k_reg`
@@ -1173,7 +1174,7 @@ struct MhaPrefillV2[config: MhaConfigV2]:
             comptime k_in_base = k_local % 16
             comptime d_within_4 = (k_in_base // 4) * 8 + (k_in_base % 4)
             var output_col = i * 32 + d_within_4 + d_extra
-            var v_fp32 = Float32(o_reg_t.ptr[k_local])
+            var v_fp32 = Float32(o_reg_t.unsafe_ptr()[k_local])
             if q_in_bounds:
                 comptime if output_dtype == .float32:
                     epilogue_writer.store(

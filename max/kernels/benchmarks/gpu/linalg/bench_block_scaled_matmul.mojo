@@ -350,12 +350,12 @@ def verify_matmul[
     shape_b: Coord,
     init_type: InitializationType,
 ) raises:
-    comptime assert shape_a.element_types[0].DTYPE.is_integral()
-    comptime assert shape_a.element_types[1].DTYPE.is_integral()
-    comptime assert shape_b.element_types[0].DTYPE.is_integral()
-    comptime assert shape_b.element_types[1].DTYPE.is_integral()
-    comptime assert shape_c.element_types[0].DTYPE.is_integral()
-    comptime assert shape_c.element_types[1].DTYPE.is_integral()
+    comptime assert shape_a.Ts[0].DTYPE.is_integral()
+    comptime assert shape_a.Ts[1].DTYPE.is_integral()
+    comptime assert shape_b.Ts[0].DTYPE.is_integral()
+    comptime assert shape_b.Ts[1].DTYPE.is_integral()
+    comptime assert shape_c.Ts[0].DTYPE.is_integral()
+    comptime assert shape_c.Ts[1].DTYPE.is_integral()
     var c_size = Int(shape_c[0]) * Int(shape_c[1])
     var a_size = Int(shape_a[0]) * Int(shape_a[1])
     var b_size = Int(shape_b[0]) * Int(shape_b[1])
@@ -375,7 +375,7 @@ def verify_matmul[
     # M, N, K dimensions for scales calculation
     var M = Int(shape_c[0])
     var N = Int(shape_c[1])
-    comptime K = shape_a.element_types[1].static_value * (
+    comptime K = shape_a.Ts[1].static_value * (
         2 if _is_packed_fp4_mode[micro_scaling_mode]() else 1
     )
 
@@ -388,7 +388,7 @@ def verify_matmul[
         Idx[SF_ATOM_K],
     )
     var b_scales_shape = Coord(
-        Idx[ceildiv(shape_b.element_types[0].static_value, SF_MN_GROUP_SIZE)],
+        Idx[ceildiv(shape_b.Ts[0].static_value, SF_MN_GROUP_SIZE)],
         Idx[ceildiv(K, SF_VECTOR_SIZE * SF_ATOM_K)],
         Idx[SF_ATOM_M[0]],
         Idx[SF_ATOM_M[1]],
@@ -438,9 +438,7 @@ def verify_matmul[
             TileTensor(a_wide, row_major(Coord(M, Idx[K]))),
             TileTensor(
                 b_wide,
-                row_major(
-                    Coord(Idx[shape_b.element_types[0].static_value], Idx[K])
-                ),
+                row_major(Coord(Idx[shape_b.Ts[0].static_value], Idx[K])),
             ),
             a_scales=a_scales.as_imm(),
             b_scales=b_scales.as_imm(),
@@ -640,12 +638,12 @@ def _get_run_name[
     # N
     var n_str = String(
         N,
-        "_dynamic" if not shape_c.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_c.Ts[1].is_static_value else "",
     )
     # K
     var k_str = String(
         K,
-        "_dynamic" if not shape_a.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_a.Ts[1].is_static_value else "",
     )
 
     var transpose_b_str = String(
@@ -687,12 +685,12 @@ def bench_matmul[
     run_benchmark: Bool,
     matched_data: Bool = False,
 ) raises:
-    comptime assert shape_a.element_types[0].DTYPE.is_integral()
-    comptime assert shape_a.element_types[1].DTYPE.is_integral()
-    comptime assert shape_b.element_types[0].DTYPE.is_integral()
-    comptime assert shape_b.element_types[1].DTYPE.is_integral()
-    comptime assert shape_c.element_types[0].DTYPE.is_integral()
-    comptime assert shape_c.element_types[1].DTYPE.is_integral()
+    comptime assert shape_a.Ts[0].DTYPE.is_integral()
+    comptime assert shape_a.Ts[1].DTYPE.is_integral()
+    comptime assert shape_b.Ts[0].DTYPE.is_integral()
+    comptime assert shape_b.Ts[1].DTYPE.is_integral()
+    comptime assert shape_c.Ts[0].DTYPE.is_integral()
+    comptime assert shape_c.Ts[1].DTYPE.is_integral()
 
     # Choose a size larger than the two times the L2 cache
     # 128 MiB is larger that twice the L2 cache on the A100, A10, and L4.
@@ -707,7 +705,7 @@ def bench_matmul[
     # M, N, K dimensions for scales calculation
     var M = Int(shape_c[0])
     var N = Int(shape_c[1])
-    comptime K = shape_a.element_types[1].static_value * (
+    comptime K = shape_a.Ts[1].static_value * (
         2 if _is_packed_fp4_mode[micro_scaling_mode]() else 1
     )
 
@@ -720,7 +718,7 @@ def bench_matmul[
         Idx[SF_ATOM_K],
     )
     var b_scales_shape = Coord(
-        Idx[ceildiv(shape_b.element_types[0].static_value, SF_MN_GROUP_SIZE)],
+        Idx[ceildiv(shape_b.Ts[0].static_value, SF_MN_GROUP_SIZE)],
         Idx[ceildiv(K, SF_VECTOR_SIZE * SF_ATOM_K)],
         Idx[SF_ATOM_M[0]],
         Idx[SF_ATOM_M[1]],
@@ -1390,8 +1388,8 @@ def bench_mxfp4_amd[
                 DType.float32, BLOCK_SIZE
             ]
             ctx.enqueue_function[verify_kernel](
-                c_tt0.ptr,
-                c_ref_tt.ptr,
+                c_tt0.unsafe_ptr(),
+                c_ref_tt.unsafe_ptr(),
                 Int32(c_size),
                 atol,
                 rtol,

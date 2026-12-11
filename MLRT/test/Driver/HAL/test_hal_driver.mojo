@@ -17,6 +17,7 @@ Requires MODULAR_DRIVER_PLUGINS env var set to a plugin spec, e.g.:
 """
 
 from std.os import getenv
+from std.sys import CompilationTarget
 
 from max._driver import Host
 from max._driver import Driver
@@ -44,12 +45,12 @@ def test_driver_create() raises HALError:
     print("----------------------")
 
 
-def test_device_get() raises:
+def test_device_get[target: CompilationTarget]() raises:
     var host = Host()
     var driver = host.driver(0)
     var device_count = driver[].device_count()
     for i in range(device_count):
-        var device = driver[].get_device_dynamic(Int64(i))
+        var device = driver[].get_device_dynamic[0, target](Int64(i))
         var name = device[].name()
         assert_true(name.byte_length() > 0, "device has an empty name")
         print("Device", i, name)
@@ -57,20 +58,21 @@ def test_device_get() raises:
 
     var rejected = False
     try:
-        _ = driver[].get_device_dynamic(device_count)
+        _ = driver[].get_device_dynamic[0, target](device_count)
     except e:
         assert_equal(e.status, STATUS_INVALID_ARG)
         rejected = True
     assert_true(rejected, "a device ID past the count was accepted")
 
 
-def test_peer_access() raises:
+def test_peer_access[target: CompilationTarget]() raises:
     var host = Host()
     if host.accelerator_count() < 2:
         print("single device; skipping")
         return
-    var dev0 = host.accelerator(0)
-    var dev1 = host.accelerator(1)
+    var driver = host.driver(0)
+    var dev0 = driver[].get_device[0, target]()
+    var dev1 = driver[].get_device[1, target]()
     comptime Ext = type_of(dev0[].extensions())
     comptime if conforms_to(Ext, SupportsPeerAccessV1):
         ref ext = dev0[].extensions()
@@ -119,9 +121,9 @@ def test_completion_flag_tiers() raises:
     comptime assert FlagCondition.eq not in MetalHALExtensions.FlagConditions
 
 
-def test_completion_flag_round_trip() raises:
+def test_completion_flag_round_trip[target: CompilationTarget]() raises:
     var host = Host()
-    var dev = host.accelerator(0)
+    var dev = host.driver(0)[].get_device[0, target]()
     comptime Ext = type_of(dev[].extensions())
     comptime if conforms_to(Ext, SupportsCompletionFlagV1):
         ref ext = dev[].extensions()
@@ -142,8 +144,8 @@ def test_completion_flag_round_trip() raises:
         var flag = ext.create_flag(raw[], ctx[].handle())
         assert_equal(flags.load(raw[], flag), 0)
         flags.signal(raw[], flag, 5)
-        flags.wait(raw[], queue[]._handle, flag, 3, FlagCondition.geq)
-        queue[].synchronize()
+        flags.wait(raw[], queue._handle, flag, 3, FlagCondition.geq)
+        queue.synchronize()
         assert_equal(flags.load(raw[], flag), 5)
 
         comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
@@ -162,12 +164,13 @@ def test_completion_flag_round_trip() raises:
         print("extension set has no completion flags; skipping")
 
 
-def main() raises:
+def run_hal_driver_tests[target: CompilationTarget]() raises:
+    """Runs the HAL driver tests against the devices of `target`."""
     try:
         test_driver_create()
     except e:
         raise Error(String(e))
-    test_device_get()
-    test_peer_access()
+    test_device_get[target]()
+    test_peer_access[target]()
     test_completion_flag_tiers()
-    test_completion_flag_round_trip()
+    test_completion_flag_round_trip[target]()

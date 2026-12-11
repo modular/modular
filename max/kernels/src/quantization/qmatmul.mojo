@@ -90,8 +90,8 @@ def matmul_qint4_pack_b[
 
     var k_groups = ceildiv(K, group_size)
 
-    var src_ptr = b.ptr
-    var dst_ptr = b_rot.ptr
+    var src_ptr = b.unsafe_ptr()
+    var dst_ptr = b_rot.unsafe_ptr()
 
     for _ in range(0, N, n_groups):
         for nn in range(n_groups):
@@ -170,8 +170,8 @@ def _quantize_a_buffer[
     var M = Int(a.dim[0]())
     var K = Int(a.dim[1]())
 
-    var a_quant_ptr = a_quant.ptr
-    var a_scale_ptr = a_scale.ptr
+    var a_quant_ptr = a_quant.unsafe_ptr()
+    var a_scale_ptr = a_scale.unsafe_ptr()
 
     # Pack the quantized integers and scales in batches of K.
     for ko in range(0, K, K_BATCH_SIZE):
@@ -354,10 +354,10 @@ def _scale_and_accumulate[
 ):
     # Load the per-column scale values for the B matrix.
     comptime ScaleType = SIMD[.float32, simd_width]
-    var b_scale = Array[_, tile_n](
-        fill_with=lambda (col: Int) -> ScaleType: b_scale_ptr.unsafe_load[
-            width=simd_width
-        ](col * simd_width).cast[.float32]()
+    var b_scale = Array[ScaleType, tile_n](
+        fill_with=lambda col: b_scale_ptr.unsafe_load[width=simd_width](
+            col * simd_width
+        ).cast[.float32]()
     )
 
     @inline(.always)
@@ -828,10 +828,10 @@ struct _MatmulQInt4Kernel_neon_dotprod(_MatmulQInt4Kernel):
 
         comptime AType = SIMD[.int8, 16]
         comptime for k in range(0, group_size, 16):
-            var a_tile = Array[_, tile_m](
-                fill_with=lambda (row: Int) -> AType: a_ptr.unsafe_load[
-                    width=16
-                ](row * group_size + k)
+            var a_tile = Array[AType, tile_m](
+                fill_with=lambda row: a_ptr.unsafe_load[width=16](
+                    row * group_size + k
+                )
             )
 
             comptime for lane in range(4):
@@ -1014,7 +1014,7 @@ def _matmul_qint4_m_1[
         var task_n_start = block_range[0] * grain_size
         var task_n_count = block_range[1] * grain_size
 
-        var b_ptr = b.ptr.unsafe_bitcast[Int8]()
+        var b_ptr = b.unsafe_ptr().unsafe_bitcast[Int8]()
 
         @inline(.always)
         def process_cols[tile_n: Int](n_idx: Int) {imm}:
@@ -1024,8 +1024,8 @@ def _matmul_qint4_m_1[
 
             c_float.init()
 
-            var ak_ptr = a_quant.ptr.unsafe_bitcast[Int8]()
-            var ak_scale_ptr = a_scale.ptr
+            var ak_ptr = a_quant.unsafe_ptr().unsafe_bitcast[Int8]()
+            var ak_scale_ptr = a_scale.unsafe_ptr()
             var bk_ptr = b_ptr.unsafe_offset(
                 n * k_groups * bytes_per_group_int4
             )
@@ -1041,7 +1041,9 @@ def _matmul_qint4_m_1[
                     tile_n * simd_width * bytes_per_group_int4
                 )
 
-            c_float.store(c.ptr.unsafe_offset(c.layout(Coord(Idx[0], n))), N)
+            c_float.store(
+                c.unsafe_ptr().unsafe_offset(c.layout(Coord(Idx[0], n))), N
+            )
 
             comptime if has_epilogue_fn:
                 comptime for nn in range(tile_n):
@@ -1095,7 +1097,7 @@ def _matmul_qint4_m_any[
         var task_n_start = block_range[0] * grain_size
         var task_n_count = block_range[1] * grain_size
 
-        var b_ptr = b.ptr
+        var b_ptr = b.unsafe_ptr()
 
         for ko in range(0, K, K_BATCH_SIZE):
             var ko_count = min(K_BATCH_SIZE, K - ko)
@@ -1153,14 +1155,18 @@ def _matmul_qint4_m_any[
                     ko_count,
                 )
 
-                var ak_ptr = a_quant.ptr.unsafe_offset(ko * M)
-                var ak_scale_ptr = a_scale.ptr.unsafe_offset(ko_group * M)
+                var ak_ptr = a_quant.unsafe_ptr().unsafe_offset(ko * M)
+                var ak_scale_ptr = a_scale.unsafe_ptr().unsafe_offset(
+                    ko_group * M
+                )
 
                 @inline(.always)
                 def process_rows[
                     tile_m: Int
                 ](m: Int) {mut ak_scale_ptr, mut ak_ptr, imm}:
-                    var c_ptr = c.ptr.unsafe_offset(c.layout(Coord(m, n)))
+                    var c_ptr = c.unsafe_ptr().unsafe_offset(
+                        c.layout(Coord(m, n))
+                    )
                     var c_float = _Accumulator[
                         .float32, tile_m, tile_n, simd_width
                     ]()

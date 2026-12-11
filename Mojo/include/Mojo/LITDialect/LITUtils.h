@@ -19,6 +19,7 @@
 #ifndef KGEN_LITDIALECT_LITUTILS_H
 #define KGEN_LITDIALECT_LITUTILS_H
 
+#include "Mojo/KGENDialect/KGENEnums.h"
 #include "Mojo/KGENDialect/KGENPogUtils.h"
 #include "Mojo/KGENDialect/ParameterEvaluator.h"
 #include "Mojo/LITDialect/LITAttrs.h"
@@ -31,7 +32,10 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/Support/SMLoc.h"
 
-#define UNI_CLOSURE_TRAIT_NAME "##__mojo_closure__##"
+/// The universal parametric closure traits, one per `self` argument convention.
+#define UNI_CLOSURE_TRAIT_IMM_NAME "##__mojo_closure_imm__##"
+#define UNI_CLOSURE_TRAIT_MUT_NAME "##__mojo_closure_mut__##"
+#define UNI_CLOSURE_TRAIT_DEINIT_NAME "##__mojo_closure_deinit__##"
 
 namespace mlir {
 class SymbolOpInterface;
@@ -59,6 +63,24 @@ enum class VariadicKind : uint32_t;
 
 namespace LIT {
 class ImplicitOriginRefAttr;
+
+/// The `ArgConvention` values a closure's `self` may take, in trait order.
+inline constexpr KGEN::ArgConvention closureSelfConventions[] = {
+    KGEN::ArgConvention::ImmMem,
+    KGEN::ArgConvention::Mut,
+    KGEN::ArgConvention::DeinitMem,
+};
+
+/// Returns true if `convention` is one a closure's `self` may take.
+bool isClosureSelfConvention(KGEN::ArgConvention convention);
+
+/// Given an effect name return the corresponding argConvention.
+std::optional<KGEN::ArgConvention>
+argConventionForName(llvm::StringRef spelling);
+
+/// Returns the synthetic trait name given convention.
+StringRef getClosureTraitName(KGEN::ArgConvention convention);
+bool isClosureTraitName(StringRef name);
 
 /// This specifies how the argument or parameter is passed (e.g. `**x`).  This
 /// is not the same as PassingKind or ArgConventions.

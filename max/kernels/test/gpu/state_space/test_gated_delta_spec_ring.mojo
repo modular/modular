@@ -1348,7 +1348,9 @@ def test_records_only_traps_a_row_past_the_window() raises:
 
     # A trapped device-side assert poisons the CUDA context, and its
     # teardown then aborts, so the launch runs in a re-exec'd child via
-    # `assert_aborts` rather than a `try` here.
+    # `assert_aborts` rather than a `try` here. It can't be a forked child
+    # (`fast=False`): earlier tests already initialized the driver in this
+    # process.
     def trigger() raises {} -> None:
         with DeviceContext() as ctx:
             # Two drafts: a four-token row is long, a three-token row is
@@ -1357,7 +1359,7 @@ def test_records_only_traps_a_row_past_the_window() raises:
 
     # `std.testing.assert_aborts` is exported as `_assert_aborts`; the
     # underscore is a stdlib convention, not a privacy marker here.
-    _assert_aborts(
+    _assert_aborts[fast=False](
         trigger,
         contains="exceeding the window of 3",
     )

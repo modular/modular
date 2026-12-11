@@ -41,7 +41,7 @@ from max.engine import InferenceSession
 from max.graph import DeviceRef
 from max.graph import Module as GraphModule
 from max.graph.weights import load_weights
-from max.pipelines.architectures.qwen3.text_encoder import (
+from max.pipelines.architectures.qwen3_common.text_encoder import (
     Qwen3TextEncoderKleinModel,
 )
 from max.pipelines.context import PixelContext

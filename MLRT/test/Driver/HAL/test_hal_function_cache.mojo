@@ -15,13 +15,15 @@
 from std.sys.info import CompilationTarget
 from std.os import getenv
 from max._driver import Context, Driver
+from max.gpu.host.info import default_accelerator
 from max._driver.max_license.hal.device import (
     Device,
-    get_device_spec,
 )
+from max._driver.max_license.hal.kernel_args import UntypedKernelArgsSpan
 from max.gpu import global_idx
 from std.memory import (
     ArcPointer,
+    ImmOpaquePointer,
     OpaquePointer,
     Pointer,
 )
@@ -105,31 +107,25 @@ def test_compile_function_inline_launches[
 
     var data_addr = ctx.memory_get_address(buf)
     var n_val = Int(n)
-    var args_storage = Array[OpaquePointer[ImmUntrackedOrigin], 2](
-        uninitialized=True
-    )
+    var args_storage = Array[
+        ImmOpaquePointer[ImmOrigin(origin_of(data_addr, n_val))], 2
+    ](uninitialized=True)
     var args = args_storage.unsafe_ptr()
     var arg_sizes_storage = Array[UInt64, 2](uninitialized=True)
     var arg_sizes = arg_sizes_storage.unsafe_ptr()
-    args[unsafe_offset=0] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=data_addr)
-    )
-    args[unsafe_offset=1] = rebind[OpaquePointer[MutUntrackedOrigin]](
-        Pointer(to=n_val)
-    )
+    args[unsafe_offset=0] = ImmPointer(to=data_addr).unsafe_bitcast[NoneType]()
+    args[unsafe_offset=1] = ImmPointer(to=n_val).unsafe_bitcast[NoneType]()
     arg_sizes[unsafe_offset=0] = UInt64(size_of[UInt64]())
     arg_sizes[unsafe_offset=1] = UInt64(size_of[Int]())
 
     var queue = ctx.create_queue()
-    queue[].execute(
+    queue.execute_raw_grid_block(
         func,
         grid=(UInt32(1), UInt32(1), UInt32(1)),
         block=(UInt32(n), UInt32(1), UInt32(1)),
-        args=args,
-        arg_sizes=rebind[Pointer[UInt64, MutAnyOrigin]](arg_sizes),
-        num_args=UInt32(2),
+        args=UntypedKernelArgsSpan(args.as_imm(), arg_sizes, 2),
     )
-    queue[].synchronize()
+    queue.synchronize()
 
     var result = SIMD[DType.float32, n](0.0)
     ctx.copy_from_device(Pointer(to=result).unsafe_bitcast[UInt8](), buf.view())
@@ -154,12 +150,12 @@ def main() raises:
     if not plugin_spec:
         raise Error("MODULAR_DRIVER_PLUGINS not set")
 
-    comptime target = get_device_spec[0]()
+    comptime target = default_accelerator()
     test_cache_key_distinguishes[target]()
 
     var driver = Driver.create(plugin_spec)
-    var device: ArcPointer[Device[target]] = driver[].get_device[0]()
-    var ctx: ArcPointer[Context[target]] = device[].get_context()
+    var device: Device[target] = driver[].get_device[0]()
+    var ctx: Context[target] = device[].get_context()
 
     test_content_dedupes_across_buffers(ctx[])
     test_static_and_dynamic_agree(ctx[])

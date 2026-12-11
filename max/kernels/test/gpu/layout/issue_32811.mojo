@@ -11,7 +11,6 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext
 from max.gpu import block_idx, thread_idx
 from layout import *
@@ -34,18 +33,13 @@ def gpu_kernel[
 
 def main() raises:
     with DeviceContext() as ctx:
-        var vec_a_ptr = unsafe_alloc[Float32](16)
-        var vec_b_ptr = unsafe_alloc[Float32](16)
-        var vec_c_ptr = unsafe_alloc[Float32](16)
+        var vec_a_ptr = List[Float32](length=16, fill_with=lambda i: Float32(i))
+        var vec_b_ptr = List[Float32](length=16, fill_with=lambda i: Float32(i))
+        var vec_c_ptr = List(length=16, fill=Float32(0))
 
         var vec_a_dev = ctx.enqueue_create_buffer[.float32](16)
         var vec_b_dev = ctx.enqueue_create_buffer[.float32](16)
         var vec_c_dev = ctx.enqueue_create_buffer[.float32](16)
-
-        for i in range(16):
-            vec_a_ptr[i] = Float32(i)
-            vec_b_ptr[i] = Float32(i)
-            vec_c_ptr[i] = 0
 
         ctx.enqueue_copy(vec_a_dev, vec_a_ptr)
         ctx.enqueue_copy(vec_b_dev, vec_b_ptr)

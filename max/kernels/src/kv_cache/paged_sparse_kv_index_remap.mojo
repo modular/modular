@@ -28,7 +28,7 @@ the output slot is written ``-1``.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.info import is_cpu
@@ -598,15 +598,15 @@ def paged_sparse_kv_index_remap[
         page_size
     ](
         physical_out,
-        sparse_indices.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ](),
-        input_row_offsets.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ](),
-        kv_lookup_table.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ](),
+        sparse_indices.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
+        input_row_offsets.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
+        kv_lookup_table.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
         sparse_indices.num_elements(),
         Int(kv_lookup_table.dim[1]()),
         Int(kv_lookup_table.dim[0]()),

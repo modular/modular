@@ -92,12 +92,19 @@ const char *MojoHAL_DeviceContext_memmapFile(MojoHALBufferBox **out_buf,
                                              MojoHALContextBox *ctx,
                                              const char *path);
 void MojoHAL_MmapBuffer_release(MojoHALBufferBox *buf);
+const char *MojoHAL_DeviceContext_wrapHostMemory(MojoHALBufferBox **out_buf,
+                                                 void **out_ptr,
+                                                 MojoHALContextBox *ctx,
+                                                 void *host_ptr,
+                                                 uint64_t byte_size);
+// Frees the box even when the unregister fails.
+const char *MojoHAL_HostRegisterBuffer_release(MojoHALBufferBox *buf);
 
 // ===-- Copies / memset -------------------------------------------------=== //
 
-const char *MojoHAL_DeviceContext_enqueueCopy(MojoHALContextBox *ctx, void *dst,
-                                              const void *src,
-                                              uint64_t byte_size);
+const char *MojoHAL_DeviceContext_enqueueCopyDeviceToDevice(
+    MojoHALContextBox *ctx, MojoHALBufferBox *dst, MojoHALBufferBox *src,
+    uint64_t src_byte_offset, uint64_t byte_size);
 const char *MojoHAL_DeviceContext_enqueueCopyToDevice(MojoHALContextBox *ctx,
                                                       void *dst,
                                                       const void *src,

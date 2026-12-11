@@ -51,7 +51,7 @@ from max.nn.legacy.transformer.distributed_transformer import (
     DistributedLogitsPostprocessMixin,
 )
 from max.nn.outputs import ReturnHiddenStates
-from max.pipelines.architectures.gemma3.layers.scaled_word_embedding import (
+from max.pipelines.architectures.gemma_common.layers.scaled_word_embedding import (
     ScaledWordEmbedding,
 )
 from max.pipelines.lib.interfaces.batch_processor import (

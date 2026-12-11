@@ -14,13 +14,18 @@
 #include "Mojo/ToolCommon/KGENPasses.h"
 
 #include "Mojo/HLCFDialect/Analysis/CFG.h"
+#include "Mojo/HLCFDialect/HLCFOps.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/KGENDialect/KGENUtils.h"
 #include "Mojo/POPDialect/POPOps.h"
 #include "Mojo/POPDialect/POPTypes.h"
+#include "Mojo/POPDialect/POPUtils.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoOps.h"
+#include "Support/MDialect/MAttrs.h"
+#include "Support/MDialect/MTypeInterfaces.h"
 #include "mlir/IR/Matchers.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/Support/MathExtras.h"
 
 using namespace M;
 using namespace KGEN;
@@ -32,6 +37,8 @@ namespace M::KGEN {
 } // namespace M::KGEN
 
 namespace {
+bool isConstantIndex(Attribute index) { return isa<IntegerAttr>(index); }
+
 class SROAPass : public impl::SROABase<SROAPass> {
 public:
   using SROABase::SROABase;
@@ -181,9 +188,10 @@ private:
     if (fieldType.isError())
       return fieldType.takeError();
 
-    // The element lives in memory (a promoted scalar alloca), so the leaf is a
-    // deref of a pointer-to-element, aggregated back and taken by-ref.
-    auto newFieldType = PointerType::get(fieldType.get());
+    // The scalar allocation keeps the address space the aggregate had, so the
+    // pointer naming it must too or the expression does not verify.
+    auto newFieldType =
+        PointerType::get(fieldType.get(), ptrType.getAddressSpace());
     auto newIrValue = DebugInfo::DIIRValueExprAttr::get(newFieldType);
     auto derefExpr =
         DebugInfo::DIDerefExprAttr::get(newIrValue, fieldType.get());
@@ -194,6 +202,123 @@ private:
     return refExpr;
   }
 };
+
+/// Decomposition rebinds a pointer derived from the aggregate onto the
+/// allocation of the element it named, and that allocation holds the element
+/// alone. A view of it may therefore read no wider, and claim no more
+/// alignment, than the element itself:
+///
+///   %f = kgen.struct.gep %a[0] : <struct<(index, index)>>
+///   pop.pointer.bitcast %f : <index> to <si32>            // fits
+///   pop.pointer.bitcast %f : <index> to <simd<2, index>>  // reaches field 1
+///
+/// The width and the alignment decide this, not the kind of type. The
+/// layout measures an aggregate on the same terms as a scalar, and SROA
+/// declines any type the layout cannot measure.
+///
+/// A bitcast to one of a union's own members needs no comparison: the union
+/// is as wide, and as aligned, as its widest member.
+static bool canRebindBitcast(PointerBitcastOp cast, TargetInfoAttr target) {
+  auto src = dyn_cast<PointerType>(cast.getInput().getType());
+  auto dst = dyn_cast<PointerType>(cast.getType());
+  if (!src || !dst || src.getAddressSpace() != dst.getAddressSpace())
+    return false;
+  Type from = src.getElementType();
+  Type to = dst.getElementType();
+  if (from == to)
+    return true;
+  if (auto unionType = dyn_cast<UntaggedUnionType>(from)) {
+    auto members = dyn_cast<ParamListAttr>(unionType.getVariadic());
+    return members && llvm::any_of(members.getValues(), [to](TypedAttr member) {
+             return ParamType::get(member) == to;
+           });
+  }
+  // Only the width comparison needs a layout, and a detached function carries
+  // no module to hold one: `compileIfNecessary` optimizes a `func.clone()`.
+  if (!target || target.getDataLayout().toString().empty())
+    return false;
+  auto fromSize = DataLayoutInterface::getTypeStoreSize(target, from);
+  auto toSize = DataLayoutInterface::getTypeStoreSize(target, to);
+  auto fromAlign = DataLayoutInterface::getTypeABIAlign(target, from);
+  auto toAlign = DataLayoutInterface::getTypeABIAlign(target, to);
+  return fromSize && toSize && *toSize <= *fromSize && fromAlign && toAlign &&
+         *toAlign <= *fromAlign;
+}
+
+/// A rebound pointer must stay within the scalar allocation for its element.
+static bool areAllDerivedUsersSafeToPromote(Value ptr) {
+  TargetInfoAttr target = lookupTargetInfo(ptr.getDefiningOp());
+  SmallVector<Value> worklist{ptr};
+  llvm::SmallPtrSet<Value, 8> seen{ptr};
+  while (!worklist.empty()) {
+    Value current = worklist.pop_back_val();
+    for (OpOperand &use : current.getUses()) {
+      Operation *user = use.getOwner();
+      // An access names as many bytes as its value's type. The verifier ties
+      // that type to the pointee, so only IR an unchecked
+      // `replaceAllUsesWith` left disagreeing arrives here wider than the
+      // element -- `sroa-malformed-store.mlir` holds that shape.
+      auto isElementType = [&](Type type) {
+        auto ptrTy = dyn_cast<PointerType>(current.getType());
+        return ptrTy && ptrTy.getElementType() == type;
+      };
+      if (isa<DebugInfo::ValueOp>(user))
+        continue;
+      if (auto load = dyn_cast<POP::LoadOp>(user)) {
+        if (!isElementType(load.getResult().getType()))
+          return false;
+        continue;
+      }
+      if (auto store = dyn_cast<POP::StoreOp>(user)) {
+        // Storing the pointer itself puts the address where this walk cannot
+        // follow it.
+        if (store.getArg() == current)
+          return false;
+        if (!isElementType(store.getArg().getType()))
+          return false;
+        continue;
+      }
+      if (auto gep = dyn_cast<POP::ArrayGEPOp>(user)) {
+        auto array = cast<PointerType>(gep.getArray().getType())
+                         .getElementAs<POP::ArrayType>();
+        auto count = array.getResolvedSize();
+        auto index = matchConstantIndex(gep.getIndex());
+        if (!count || !index || *index < 0 || *index >= *count)
+          return false;
+      }
+      // A parametric index names no field, and the verifier does not tie the
+      // result type to one, so what it points at is not established.
+      if (auto gep = dyn_cast<StructGEPOp>(user))
+        if (!llvm::all_of(gep.getIndices(), isConstantIndex))
+          return false;
+      if (auto cast = dyn_cast<PointerBitcastOp>(user))
+        if (!canRebindBitcast(cast, target))
+          return false;
+      if (isa<StructGEPOp, POP::ArrayGEPOp, PointerBitcastOp,
+              POP::UnionBitcastOp>(user)) {
+        Value derived = user->getResult(0);
+        if (seen.insert(derived).second)
+          worklist.push_back(derived);
+        continue;
+      }
+      // A yield hands its operand out as a result of the owning operation, so
+      // the pointer carries on from there. Terminators forwarding to a block
+      // argument fall through to the rejection below.
+      if (auto yield = dyn_cast<HLCF::YieldOp>(user)) {
+        Operation *owner = yield->getParentOp();
+        unsigned index = use.getOperandNumber();
+        if (index >= owner->getNumResults())
+          return false;
+        Value result = owner->getResult(index);
+        if (seen.insert(result).second)
+          worklist.push_back(result);
+        continue;
+      }
+      return false;
+    }
+  }
+  return true;
+}
 
 /// The extra helper class for structures.
 struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
@@ -208,8 +333,56 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
       : Replacer(builder, alloc, container, maxNumElements, valueMemCache),
         leafReplacer(leafReplacer) {}
 
+  /// Returns the alignment of each field allocation, or `std::nullopt` if it
+  /// is not known yet. The struct has the alignment of its allocation and of
+  /// its `@align` decorator. As in LLVM's SROA, each field keeps the part of
+  /// that alignment that its offset preserves. A null entry gives the field the
+  /// alignment of its type.
+  std::optional<SmallVector<TypedAttr>> getFieldAlignments() {
+    auto minAlign = dyn_cast<IntegerAttr>(containerTy.getMinAlignment());
+    if (!minAlign)
+      return std::nullopt;
+    size_t numElements = containerTy.getElementTypes()->size();
+
+    TypedAttr allocAlign = alloc.getAlignmentAttr();
+    auto allocAlignInt = dyn_cast_if_present<IntegerAttr>(allocAlign);
+    if (allocAlign && !allocAlignInt) {
+      // A parametric alignment cannot be reduced per offset, so every field
+      // keeps it.
+      if (minAlign.getInt() != 1)
+        return std::nullopt;
+      return SmallVector<TypedAttr>(numElements, allocAlign);
+    }
+
+    int64_t structAlign = minAlign.getInt();
+    if (allocAlignInt)
+      structAlign = std::max(structAlign, allocAlignInt.getInt());
+
+    SmallVector<TypedAttr> alignments(numElements);
+    if (structAlign == 1)
+      return alignments;
+
+    // Without the field offsets, every field keeps the full alignment.
+    std::optional<SmallVector<int64_t>> offsets;
+    if (TargetInfoAttr target = lookupTargetInfo(alloc))
+      offsets = containerTy.getElementOffsets(target);
+    for (size_t i = 0; i < numElements; ++i) {
+      int64_t align =
+          offsets ? llvm::MinAlign(structAlign, (*offsets)[i]) : structAlign;
+      if (align > 1)
+        alignments[i] = builder.getIndexAttr(align);
+    }
+    return alignments;
+  }
+
   bool canRun() {
+    if (!getFieldAlignments())
+      return false;
+
     for (Operation *user : alloc->getUsers()) {
+      if (POP::isVolatileAccess(user))
+        return false;
+
       // If the user is something which actually expects the full structure like
       // a call then we cannot perform the optimization.
       if (!isa<StructGEPOp, POP::StoreOp, POP::LoadOp, DebugInfo::ValueOp,
@@ -218,9 +391,13 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
 
       // If the user is an unresolved index struct gep, we cannot yet perform
       // the optimization.
-      if (auto gep = dyn_cast<StructGEPOp>(user))
-        if (!isa<IntegerAttr>(gep.getIndex()))
+      if (auto gep = dyn_cast<StructGEPOp>(user)) {
+        if (!llvm::all_of(gep.getIndices(), isConstantIndex))
           return false;
+
+        if (!areAllDerivedUsersSafeToPromote(gep))
+          return false;
+      }
 
       if (auto store = dyn_cast<POP::StoreOp>(user)) {
         // If the user is the argument of the store, then we cannot elide.
@@ -241,11 +418,14 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
     auto elementTypes = containerTy.getElementTypes();
     assert(elementTypes &&
            "expected struct type to have resolved element types");
+    auto addressSpace =
+        cast<PointerType>(alloc.getResult().getType()).getAddressSpace();
+    SmallVector<TypedAttr> alignments = *getFieldAlignments();
     newAllocas.reserve(elementTypes->size());
-    for (Type elem : *elementTypes) {
-      auto asPtr = PointerType::get(elem);
+    for (auto [elem, alignment] : llvm::zip_equal(*elementTypes, alignments)) {
+      auto asPtr = PointerType::get(elem, addressSpace);
       Value v = StackAllocationOp::create(builder, alloc.getLoc(), asPtr,
-                                          /*count=*/1, alloc.getAlignmentAttr(),
+                                          /*count=*/1, alignment,
                                           alloc.getMarkedLifetimes());
       newAllocas.push_back(v);
     }
@@ -255,8 +435,15 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
   void replaceUserImpl(Operation *user,
                        SmallVectorImpl<Operation *> &toDelete) {
     if (auto gep = dyn_cast<StructGEPOp>(user)) {
-      auto indexAttr = cast<IntegerAttr>(gep.getIndex());
-      gep.replaceAllUsesWith(newAllocas[indexAttr.getInt()]);
+      ArrayRef<Attribute> indices = gep.getIndices().getValue();
+      Value field = newAllocas[cast<IntegerAttr>(indices.front()).getInt()];
+      // The leading index picked the field this alloca replaces; the rest still
+      // walk into it.
+      if (indices.size() > 1) {
+        field = StructGEPOp::create(builder, gep.getLoc(), gep.getType(), field,
+                                    indices.drop_front());
+      }
+      gep.replaceAllUsesWith(field);
     } else if (auto load = dyn_cast<POP::LoadOp>(user)) {
       // Store each load in its index in the array, using the fact that C++ will
       // make value null by default.
@@ -291,8 +478,16 @@ struct ReplaceStructs : public Replacer<ReplaceStructs, StructType> {
       for (OpOperand &loadUser : llvm::make_early_inc_range(load->getUses())) {
         // Peephole `extract[i](load(%alloc))` -> `load(%newAlloc_i)`.
         if (auto extract = dyn_cast<StructExtractOp>(loadUser.getOwner())) {
-          if (auto indexAttr = dyn_cast<IntegerAttr>(extract.getIndexAttr())) {
+          ArrayRef<Attribute> indices = extract.getIndices().getValue();
+          if (auto indexAttr = dyn_cast<IntegerAttr>(indices.front())) {
             Value newVal = getOrCreateLoad(indexAttr.getInt());
+            // The leading index picked the field this alloca replaces; the
+            // rest still extract from it.
+            if (indices.size() > 1) {
+              newVal = StructExtractOp::create(builder, extract.getLoc(),
+                                               extract.getType(), newVal,
+                                               indices.drop_front());
+            }
             extract.replaceAllUsesWith(newVal);
             toDelete.push_back(extract);
             continue;
@@ -355,26 +550,6 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
       : Replacer(builder, alloc, container, maxNumElements, valueMemCache),
         leafReplacer(leafReplacer) {}
 
-  // We've found the specified GEP into an array, check to see if all the users
-  // are known to be safe to promote.  We cannot allow arbitrary uses, because
-  // they may have a pop.offset or similar that computes the address of a
-  // neighbor from the address of an element.
-  static bool areAllGEPUsersSafeToPromote(POP::ArrayGEPOp gep) {
-    for (Operation *user : gep->getUsers()) {
-      if (isa<StructGEPOp, POP::ArrayGEPOp, POP::LoadOp, DebugInfo::ValueOp>(
-              user))
-        continue;
-      if (auto store = dyn_cast<POP::StoreOp>(user)) {
-        if (store.getPtr() == gep)
-          continue;
-      }
-
-      // Don't know what it is, be conservative.
-      return false;
-    }
-    return true;
-  }
-
   bool canRun() {
     // If we don't know the size of the array there's nothing to do.
     if (!containerTy.getResolvedSize())
@@ -385,6 +560,9 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
       return false;
 
     for (Operation *user : alloc->getUsers()) {
+      if (POP::isVolatileAccess(user))
+        return false;
+
       // If the user is something which actually expects the full structure like
       // a call then we cannot perform the optimization.
       if (!isa<POP::ArrayGEPOp, POP::StoreOp, POP::LoadOp, DebugInfo::ValueOp,
@@ -412,11 +590,7 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
         if (*index >= *containerTy.getResolvedSize())
           return false;
 
-        // Make sure all the users of the GEP look safe to promote.  We cannot
-        // promote arbitrary uses, because they may have a pop.offset or similar
-        // that computes the address of a neighbor from the address of an
-        // element.
-        if (!areAllGEPUsersSafeToPromote(gep))
+        if (!areAllDerivedUsersSafeToPromote(gep))
           return false;
       }
     }
@@ -431,7 +605,8 @@ struct ReplaceArray : public Replacer<ReplaceArray, POP::ArrayType> {
     newAllocas.reserve(numElems);
 
     Type elem = containerTy.getElementType();
-    auto asPtr = PointerType::get(elem);
+    auto asPtr = PointerType::get(
+        elem, cast<PointerType>(alloc.getResult().getType()).getAddressSpace());
     for (int64_t i = 0; i < numElems; ++i) {
       Value v = StackAllocationOp::create(builder, alloc.getLoc(), asPtr,
                                           /*count=*/1, alloc.getAlignmentAttr(),
@@ -559,8 +734,12 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
         if (!isRoundTripAlias(user->getResult(0)))
           return false;
       } else if (auto gep = dyn_cast<StructGEPOp>(user)) {
-        auto idx = dyn_cast<IntegerAttr>(gep.getIndex());
-        if (!idx || idx.getInt() != 0 || !isRoundTripAlias(gep.getResult()))
+        auto isZero = [](Attribute index) {
+          auto intAttr = dyn_cast<IntegerAttr>(index);
+          return intAttr && intAttr.getInt() == 0;
+        };
+        if (!llvm::all_of(gep.getIndices(), isZero) ||
+            !isRoundTripAlias(gep.getResult()))
           return false;
       } else if (auto gep = dyn_cast<POP::ArrayGEPOp>(user)) {
         if (matchConstantIndex(gep.getIndex()) != 0 ||
@@ -612,6 +791,9 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
       return false;
 
     for (Operation *user : alloc->getUsers()) {
+      if (POP::isVolatileAccess(user))
+        return false;
+
       // Look through a pointer-bitcast round-trip pun.
       if (auto bitcast = dyn_cast<PointerBitcastOp>(user)) {
         if (!isRoundTripAlias(bitcast.getResult()))
@@ -624,10 +806,26 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
               user))
         return false;
 
-      // If the user is the argument of the store, then we cannot elide.
-      if (auto store = dyn_cast<POP::StoreOp>(user))
-        if (store.getArg() == alloc)
+      // An access on the slot itself names its first element, so it is held
+      // to the same width rule as one reached through `pop.offset`: the
+      // allocation that element is given holds nothing else.
+      Type elementTy =
+          cast<PointerType>(alloc.getResult().getType()).getElementType();
+      if (auto store = dyn_cast<POP::StoreOp>(user)) {
+        // If the user is the argument of the store, then we cannot elide.
+        if (store.getArg() == alloc || store.getArg().getType() != elementTy)
           return false;
+      }
+      if (auto load = dyn_cast<POP::LoadOp>(user))
+        if (load.getResult().getType() != elementTy)
+          return false;
+
+      // A GEP addresses one element of the slot, which decomposition gives an
+      // allocation of its own, so the GEP's users must stay inside it.
+      if (isa<POP::ArrayGEPOp, StructGEPOp>(user)) {
+        if (!areAllDerivedUsersSafeToPromote(user->getResult(0)))
+          return false;
+      }
 
       // We only support offsets with constant terms.
       if (auto offset = dyn_cast<POP::OffsetOp>(user)) {
@@ -643,15 +841,22 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
         // accesses. Require that all uses of the alias access the element.
         // We don't have to worry about handling constant offsets of constant
         // offsets, because they are canonicalized down to just one offset.
+        // Same width rule as `areAllDerivedUsersSafeToPromote`.
+        auto elementTy = cast<PointerType>(offset.getType()).getElementType();
         for (Operation *user : offset->getUsers()) {
           // If the user is the argument of the store, then we cannot elide.
           if (auto store = dyn_cast<POP::StoreOp>(user)) {
-            if (store.getArg() == offset || store.mightBeVolatile())
+            if (store.getArg() == offset || POP::isVolatileAccess(store) ||
+                store.getArg().getType() != elementTy)
               return false;
           } else if (auto load = dyn_cast<POP::LoadOp>(user)) {
-            if (load.mightBeVolatile())
+            if (POP::isVolatileAccess(load) ||
+                load.getResult().getType() != elementTy)
               return false;
-          } else if (!isa<POP::ArrayGEPOp, StructGEPOp>(user)) {
+          } else if (isa<POP::ArrayGEPOp, StructGEPOp>(user)) {
+            if (!areAllDerivedUsersSafeToPromote(user->getResult(0)))
+              return false;
+          } else {
             return false;
           }
         }
@@ -701,8 +906,9 @@ struct ReplaceStack : public Replacer<ReplaceStack, POP::StackAllocationOp> {
       gep.replaceAllUsesWith(newGep.getResult());
     } else if (auto gep = dyn_cast<StructGEPOp>(user)) {
       // Ditto with struct geps, index is always legal.
-      auto newGep = StructGEPOp::create(builder, gep.getLoc(), gep.getType(),
-                                        newAllocas[0], gep.getIndex());
+      auto newGep =
+          StructGEPOp::create(builder, gep.getLoc(), gep.getType(),
+                              newAllocas[0], gep.getIndices().getValue());
       gep.replaceAllUsesWith(newGep.getResult());
     } else if (auto load = dyn_cast<LoadOp>(user)) {
       // A load from a stack allocation is implicitly the first element in the

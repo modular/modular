@@ -139,6 +139,3 @@ CommandLineFunc CommandLineFunc::parse(StringRef value) {
   func.name = value;
   return func;
 }
-
-llvm::ManagedStatic<KGENPassCLOptions::PassOptions>
-    KGENPassCLOptions::passOptions;

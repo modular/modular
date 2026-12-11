@@ -48,11 +48,9 @@ from max.pipelines.lib import (
     MemoryPlan,
     PipelineConfig,
     PipelineModel,
-    PipelineRole,
     ProfilingConfig,
     memory_ledger,
 )
-from max.pipelines.lib.eplb_stats import EplbStatsAccumulator
 from max.pipelines.modeling.types import (
     Pipeline,
     PipelineInputsType,
@@ -62,13 +60,13 @@ from max.pipelines.modeling.types import (
 from max.profiler import Tracer, traced
 from max.serve._exceptions import detect_and_wrap_ooms
 from max.serve.config import MetricRecordingMethod, Settings
-from max.serve.pipelines.eplb_stats_rpc import (
-    EplbStatsBackend,
-    EplbStatsResetBackend,
-)
 from max.serve.pipelines.reset_prefix_cache import ResetPrefixCacheBackend
 from max.serve.pipelines.telemetry_worker import MetricClient
-from max.serve.process_control import Liveness, subprocess_manager
+from max.serve.process_control import (
+    MODEL_WORKER_NAME,
+    Liveness,
+    subprocess_manager,
+)
 from max.serve.scheduler import load_scheduler
 from max.serve.scheduler.base import SchedulerProgress
 from max.serve.telemetry import _log_context, _tracing
@@ -103,19 +101,15 @@ GiB = 1024 * 1024 * 1024
 
 
 def _configure_kernel_capture(
-    settings: Settings, pipeline_role: PipelineRole, profiling: ProfilingConfig
+    settings: Settings, profiling: ProfilingConfig
 ) -> KernelCapture | None:
     """Returns the scheduler's kernel capture when requests may arm one.
 
     Also loads the profiler plugin if requests may.
     """
-    # Only load_scheduler's prefill_and_decode scheduler takes a capture, so
-    # other roles skip the profiler plugin, though non-text pipelines in that
-    # role still load it, harmlessly.
-    if (
-        not _tracing.trace_level_header_honored()
-        or pipeline_role != "prefill_and_decode"
-    ):
+    # Only load_scheduler's text generation scheduler takes a capture; other
+    # pipelines still load the profiler plugin, harmlessly.
+    if not _tracing.trace_level_header_honored():
         return None
     # Lazy so default startup skips the capture module.
     from max.serve.telemetry._kernel_capture import (
@@ -142,23 +136,19 @@ def _configure_worker_tracing(
 
 def _warn_raised_kernel_trace_limits(
     profiling: ProfilingConfig,
-    pipeline_role: PipelineRole,
     kernel_capture: bool,
 ) -> None:
     """Warns once for each kernel-tracing limit that is in use and raised.
 
     Args:
         profiling: The model worker's profiling config.
-        pipeline_role: The worker's pipeline role.
         kernel_capture: Whether requests may arm kernel captures.
     """
     # Without a capture, only the link limit can apply, and only while
-    # max.batch spans export: at level batch or higher with tracing on, in
-    # the one role whose scheduler emits them. A capture implies tracing.
+    # max.batch spans export: at level batch or higher with tracing on. A
+    # capture implies tracing.
     batch_spans = kernel_capture or (
-        pipeline_role == "prefill_and_decode"
-        and _tracing.batch_spans_enabled()
-        and _log_context.tracing_enabled()
+        _tracing.batch_spans_enabled() and _log_context.tracing_enabled()
     )
     if not batch_spans:
         return
@@ -247,42 +237,6 @@ def _prime_pinned_memory_cache(device: Device, bytes: int = GiB) -> None:
         usage=Usage.STAGING | Usage.UNTRACKED,
     )
     del pinned
-
-
-def _get_eplb_stats_accumulator(
-    pipeline: Pipeline[Any, Any],
-    enabled: bool,
-) -> EplbStatsAccumulator | None:
-    """Retrieve the pipeline's pre-built EplbStatsAccumulator if profiling is on.
-
-    Args:
-        pipeline: The model pipeline running in this worker process.
-        enabled: pipeline_config.runtime.eplb_profile; that is, whether the user has opted in to EPLB profiling for this run.
-
-    Returns:
-        The accumulator constructed by the pipeline's load_model, or
-        None if profiling is disabled or the pipeline does not expose one.
-    """
-    if not enabled:
-        return None
-
-    pipeline_model = get_pipeline_model(pipeline)
-    accumulator = getattr(pipeline_model, "_eplb_stats_accumulator", None)
-    if accumulator is None:
-        logger.warning(
-            "MAX_SERVE_EPLB_PROFILE is enabled but pipeline %s does not "
-            "expose an EplbStatsAccumulator; routing histograms unavailable.",
-            type(pipeline_model).__name__ if pipeline_model else "None",
-        )
-        return None
-
-    logger.info(
-        "EPLB stats profiling enabled: %d MoE layers x %d logical experts (top-%d).",
-        accumulator.metadata.num_moe_layers,
-        accumulator.metadata.num_logical_experts,
-        accumulator.metadata.num_experts_per_token,
-    )
-    return accumulator
 
 
 def get_reset_prefix_cache_backend(
@@ -393,13 +347,11 @@ class ModelWorker:
         _configure_worker_tracing(settings, pipeline_config.profiling)
         configure_logging(settings, sets_request_ids=False)
         configure_kernel_tracing(settings)
-        pipeline_role = pipeline_config.runtime.pipeline_role
         kernel_capture = _configure_kernel_capture(
-            settings, pipeline_role, pipeline_config.profiling
+            settings, pipeline_config.profiling
         )
         _warn_raised_kernel_trace_limits(
             pipeline_config.profiling,
-            pipeline_role,
             kernel_capture is not None,
         )
         pid = os.getpid()
@@ -602,34 +554,6 @@ class ModelWorker:
             if kv_cache is not None:
                 exit_stack.callback(kv_cache.shutdown)
 
-            # Get the EPLB stats accumulator (None unless profiling is
-            # enabled and the pipeline supports it).
-            eplb_stats_accumulator = _get_eplb_stats_accumulator(
-                pipeline, settings.eplb_profile
-            )
-
-            if eplb_stats_accumulator is not None:
-                # Zero warmup/graph-capture skew so the first snapshot is clean.
-                eplb_stats_accumulator.reset()
-
-            eplb_stats_backend = (
-                EplbStatsBackend(
-                    zmq_endpoint_base,
-                    eplb_stats_accumulator,
-                )
-                if eplb_stats_accumulator is not None
-                else None
-            )
-
-            eplb_stats_reset_backend = (
-                EplbStatsResetBackend(
-                    zmq_endpoint_base,
-                    eplb_stats_accumulator,
-                )
-                if eplb_stats_accumulator is not None
-                else None
-            )
-
             # Maybe retrieve LoRA manager.
             lora_request_processor = None
             pipeline_model = get_pipeline_model(pipeline)
@@ -685,13 +609,6 @@ class ModelWorker:
                 ):
                     assert kv_cache is not None
                     kv_cache.reset_prefix_cache()
-
-                # Serve any pending EP stats requests.
-                if eplb_stats_backend is not None:
-                    eplb_stats_backend.serve_pending_requests()
-
-                if eplb_stats_reset_backend is not None:
-                    eplb_stats_reset_backend.serve_pending_requests()
 
                 # This method must terminate in a reasonable amount of time
                 # so that the ProcessMonitor heartbeat is periodically run.
@@ -862,7 +779,7 @@ async def start_model_worker(
     _enable_driver_staging_for_worker(pipeline_config)
 
     mp = multiprocessing.get_context("spawn")
-    async with subprocess_manager("Model Worker") as proc:
+    async with subprocess_manager(MODEL_WORKER_NAME) as proc:
         liveness = Liveness(mp)
         spawn_start_wall_ts = time.time()
         proc.start(
@@ -895,4 +812,9 @@ async def start_model_worker(
             await model_worker.wait_until_connected(settings.mw_timeout_s)
             logger.debug("Model worker channel connected")
             model_worker.memory_plan = served_plan
+            # Observers outside the managed scope (cascade's frontend) watch
+            # liveness through these tasks; the CancelGroup still owns the
+            # teardown.
+            model_worker.process_task = proc.task
+            model_worker.heartbeat_task = proc.heartbeat
             yield model_worker

@@ -15,6 +15,7 @@
 #
 # ===----------------------------------------------------------------------=== #
 
+# RUN: %parse-mojo-isolated %s | FileCheck %s
 # RUN: %parse-mojo-isolated %s -mlir-print-debuginfo | kgen-opt -lower-semantic-cf -check-lifetimes -verify-parameters -verify-diagnostics
 
 def use_any[*Ts: AnyType](*args: *Ts): pass
@@ -589,3 +590,104 @@ def test_ref_argument_invalidates_nested_origin():
     inspect_view(view)  # expected-note {{origin was invalidated here}}
     # expected-error @+1 {{use of invalidated interior reference 'list["element"]["element"]'}}
     elt += 4
+
+# ===----------------------------------------------------------------------=== #
+# Default trait wrappers and covariance thunks
+# ===----------------------------------------------------------------------=== #
+
+trait Accessor:
+    def get(ref self) -> ref[origin_of(self)._get_owned_interior["payload"]] Int:
+        abort()
+
+
+@fieldwise_init
+struct Box(Accessor, Movable):
+    var value: Int
+
+    # The inherited wrapper must establish the interior returned by its default.
+    # CHECK: lit.fn @"get{{.*}}Box%)Accessor"defines_interior_origins
+
+
+def read(mut box: Box):
+    ref first = box.get()
+    ref second = box.get()
+    first += 1
+    second += 1
+
+
+def invalidate(mut box: Box):
+    ref x = box.get()
+    box = Box(5)  # expected-note {{origin was invalidated here}}
+    # expected-error @+1 {{use of invalidated interior reference 'box["payload"]'}}
+    x += 1
+
+
+trait SubtreeAccessor:
+    def project(ref self) -> ref[origin_of(self).subtree] Int:
+        ...
+
+
+@fieldwise_init
+struct Narrow(SubtreeAccessor, Movable):
+    var data: Pointer[Int, MutUntrackedOrigin]
+
+    def project(
+        ref self,
+    ) -> ref[origin_of(self)._get_owned_interior["payload"]] Int:
+        return self.data._get_ref_with_unsafe_interior_origin["payload"](self)
+
+
+def through_trait[T: SubtreeAccessor](mut value: T) -> Int:
+    ref first = value.project()
+    ref second = value.project()
+    return first + second
+
+
+def use_projection(mut value: Narrow) -> Int:
+    return through_trait(value)
+
+
+# Covariance widens the interior to the trait's subtree result. The thunk
+# derives that result's definition effect.
+# CHECK: lit.fn @"def{{.*}}Narrow%)"defines_interior_origins
+# CHECK-SAME: refresult -> !lit.ref<!Int, {{[^>]*}}#lit.origin.subtree
+# CHECK-SAME: kgen.transparent_thunk_callee_expr
+
+# ===----------------------------------------------------------------------=== #
+# Guard case bindings never warn about being unused
+# ===----------------------------------------------------------------------=== #
+
+# A `guard case` pattern clause that a later clause follows binds through its
+# own declaration, which duplicates the hoisted one. The hoisted declaration
+# stands for the user's binding, so no use site may warn about the binding
+# being unused.
+
+
+def test_guard_binding_used_after_only(x: Optional[Int], c: Bool) -> Int:
+    guard case .some(v) = x; c else:
+        return 0
+    return v
+
+
+def test_guard_binding_used_in_later_clause_only(x: Optional[Int]) -> Int:
+    guard case .some(v) = x; v > 0 else:
+        return 0
+    return 1
+
+
+def test_guard_binding_used_nowhere(x: Optional[Int], c: Bool) -> Int:
+    guard case .some(v) = x; c else:
+        return 0
+    return 2
+
+
+def test_guard_binding_used_in_both(x: Optional[Int]) -> Int:
+    guard case .some(v) = x; v > 0 else:
+        return 0
+    return v
+
+
+def test_guard_var_binding_used_after_only(x: Optional[Int], c: Bool) -> Int:
+    guard case .some(var v) = x; c else:
+        return 0
+    return v

@@ -23,6 +23,7 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.format import Writer
+from std.memory import MutOpaquePointer, OpaquePointer
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.device_context_dispatch.device_buffer import (

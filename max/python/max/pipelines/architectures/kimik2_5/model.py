@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any, ClassVar, cast
 
@@ -58,11 +58,7 @@ from max.pipelines.lib import (
     WeightTransform,
 )
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
-from max.pipelines.lib.eplb_runtime import EplbRuntime
-from max.pipelines.lib.eplb_stats import (
-    EplbStatsAccumulator,
-    EplbStatsMetadata,
-)
+from max.pipelines.lib.eplb_runtime import EplbRuntime, EplbStatsMetadata
 from max.pipelines.lib.graph_specs import (
     GraphRole,
     GraphSpec,
@@ -161,9 +157,6 @@ class KimiK2_5ModelInputs(DeepseekV3Inputs):
     vision_position_ids: list[Buffer] | None = None
     """Vision rotary position IDs per device."""
 
-    eplb_counter_buffers: list[Buffer] = field(default_factory=list)
-    """Per-device EP counter buffers for the language model graph."""
-
     @property
     def has_vision_inputs(self) -> bool:
         """Check if this input contains vision data."""
@@ -188,7 +181,6 @@ class KimiK2_5ModelInputs(DeepseekV3Inputs):
             ),
             *self.batch_context_lengths,
             *self.ep_inputs,
-            *self.eplb_counter_buffers,
         )
 
 
@@ -218,9 +210,6 @@ class KimiK2_5Model(
     _compile_group: ClassVar[str] = "kimik2_5"
     """The group the vision and language graphs compile into one artifact
     under."""
-
-    _eplb_stats_accumulator: EplbStatsAccumulator | None = None
-    """The EPLB routing histogram accumulator."""
 
     def __init__(
         self,
@@ -445,13 +434,6 @@ class KimiK2_5Model(
         # PipelineConfig would automatically resolve it if not set by user.
         assert max_batch_total_tokens is not None, "max_length must be set"
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
         # Initialize config with parameters from pipeline_config
         model_config = KimiK2_5TextConfig.initialize(
             pipeline_config, max_seq_len=max_seq_len
@@ -551,7 +533,7 @@ class KimiK2_5Model(
             state_dict, quant_config, config.num_hidden_layers
         )
         model_config.ep_config = ep_config
-        model_config.graph_mode = graph_mode
+        model_config.graph_mode = "auto"
         model_config.data_parallel_degree = data_parallel_degree
         model_config.dense_mlp_layers_without_quant = (
             dense_mlp_layers_without_quant
@@ -571,7 +553,6 @@ class KimiK2_5Model(
                 f" ep_size={ep_size}. Use {attn_strategy}-attention +"
                 f" {moe_strategy}-MoE strategy."
             )
-        model_config.eplb_profile_enabled = pipeline_config.runtime.eplb_profile
         return model_config
 
     def _load_state_dict(self) -> dict[str, Any]:
@@ -642,17 +623,10 @@ class KimiK2_5Model(
         state_dict: dict[str, Any],
     ) -> None:
         self._eplb = EplbRuntime(
-            self.pipeline_config.runtime,
-            self._eplb_stats_metadata(),
-            self.devices,
+            self.pipeline_config.runtime, self._eplb_stats_metadata()
         )
         if config.ep_config is not None:
-            self._eplb.install_placement(
-                config.ep_config,
-                n_groups=getattr(
-                    self.huggingface_config.text_config, "n_group", 1
-                ),
-            )
+            self._eplb.install_counting(config.ep_config)
 
         self.ep_comm_initializer: EPCommInitializer | None = None
         # Skip EP initialization in virtual device mode (compilation-only)
@@ -666,7 +640,6 @@ class KimiK2_5Model(
                 raise ValueError(
                     "EP node ID is not set. Please check if the EP initialization is successful."
                 )
-            self._eplb.bind(self.ep_comm_initializer)
         # ------------------------------------------------------------------
         # Generate the full KimiK2_5Config from HuggingFace config and LM config
         kimik2_5_config = KimiK2_5Config.initialize_from_config(
@@ -678,14 +651,12 @@ class KimiK2_5Model(
         self.model_config = kimik2_5_config
         self.nn_model = KimiK2_5(self.model_config)
         self.nn_model.load_state_dict(
-            self._eplb.remap_weights(self.nn_model, state_dict),
+            state_dict,
             weight_alignment=1,
             strict=True,
         )
         self.state_dict = self.nn_model.state_dict()
         logger.info("Loaded Weights")
-
-        self._eplb_stats_accumulator = self._eplb.accumulator
 
     def _vision_spec(self) -> GraphSpec:
         """Returns the vision encoder that was built.
@@ -777,16 +748,12 @@ class KimiK2_5Model(
             "KimiK2_5 requires KV cache inputs"
         )
         model_outputs = self.language_model.execute(*model_inputs.buffers)
-        if self._eplb_stats_accumulator is not None:
-            self._eplb_stats_accumulator.record_batch_total_tokens(
-                int(model_inputs.tokens.shape[0])
-            )
         assert self.batch_processor is not None
         return self.batch_processor.process_outputs(model_outputs)
 
     @cached_property
     def _frozen_ep_inputs(self) -> tuple[Buffer, ...]:
-        """Persistent EP inputs, including the EPLB tables when enabled."""
+        """Persistent EP inputs."""
         if self.ep_comm_initializer is None:
             return ()
         return tuple(self.ep_comm_initializer.model_inputs())
@@ -808,12 +775,7 @@ class KimiK2_5Model(
                 ),
             )
             # Graph-capture warmup packs ``.buffers`` straight from prepared
-            # inputs, so the EP / EPLB inputs must be set here, not in
-            # ``execute()``.
-            if self._eplb_stats_accumulator is not None:
-                model_inputs.eplb_counter_buffers = (
-                    self._eplb_stats_accumulator.device_buffers
-                )
+            # inputs, so the EP inputs must be set here, not in ``execute()``.
             model_inputs.ep_inputs = self._frozen_ep_inputs
             return model_inputs
         raise RuntimeError("No batch processor configured for KimiK2_5Model")

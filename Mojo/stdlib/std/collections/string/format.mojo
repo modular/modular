@@ -543,7 +543,7 @@ struct _FormatCurlyEntry[origin: ImmOrigin](ImplicitlyCopyable):
         var exclamation_index = -1
         var idx = 0
         while idx < field_len:
-            if field_ptr[unsafe_offset=idx] == UInt8(ord("!")):
+            if field_ptr.unsafe_offset(idx)[] == UInt8(ord("!")):
                 exclamation_index = idx
                 break
             idx += 1
@@ -551,7 +551,7 @@ struct _FormatCurlyEntry[origin: ImmOrigin](ImplicitlyCopyable):
         if exclamation_index != -1:
             if new_idx == field_len:
                 raise Error("Empty conversion flag.")
-            var conversion_flag = field_ptr[unsafe_offset=new_idx]
+            var conversion_flag = field_ptr.unsafe_offset(new_idx)[]
             if field_len - new_idx > 1 or (
                 conversion_flag not in Self.supported_conversion_flags
             ):

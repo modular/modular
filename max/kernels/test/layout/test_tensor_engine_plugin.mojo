@@ -49,11 +49,11 @@ comptime _DEFAULT = DefaultEngine[element_width=1]
 
 comptime _LAYOUT = type_of(row_major[4, 8]())
 
-comptime _TARGETS = TypeList.of[
+comptime _TARGETS = TypeList.Of[
     Trait=TargetAcceleratorCollection, CudaTargets, HipTargets, MetalTargets
 ]()
 
-comptime _target[arch: StaticString] = TargetAccelerator.from_arch[
+comptime _target[arch: StaticString] = TargetAccelerator.FromArch[
     arch, _TARGETS
 ].mlir_target
 

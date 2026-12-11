@@ -10,33 +10,30 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The HAL launch path shared by `DeviceContext` and `DeviceStream`.
+"""The HAL launch of external functions, shared by `DeviceContext` and
+`DeviceStream`.
 
-A compiled launch goes through the plugin's `Launcher`, which checks its dims;
-an external launch goes to the enqueuer's stream directly and checks them here.
+An external launch goes to the stream directly, never to the plugin's
+`enqueue`, so its dims are checked here.
 """
 
-from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.reflection import SourceLocation
-from std.sys.info import CompilationTarget
+from std.sys import CompilationTarget
 
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
-    DeviceFunction,
-    _DispatchEnqueuer,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
     use_legacy_backend,
 )
+from max._driver.max_license.hal import Stream
 from max.gpu.host._driver_common import _check_dim_in_range
 from max.gpu.host._legacy.constant_memory_mapping import ConstantMemoryMapping
 from max.gpu.host._legacy.dim import Dim
 from max.gpu.host._legacy.launch_attribute import LaunchAttribute
-from max.gpu.host.launch_config import (
-    ExecutionConfig,
-    GridBlockExecutionConfig,
-)
+from max.gpu.host.info import default_accelerator
+from max.gpu.host.launch_config import GridBlockExecutionConfig
 
 
 @inline(.always)
@@ -48,72 +45,14 @@ def _check_grid_block_dims[
 
 
 @inline(.always)
-def _hal_enqueue_compiled[
-    E: _DispatchEnqueuer,
-    //,
-    target: CompilationTarget,
-    func_name: StringLiteral,
-    *Ts: DevicePassable,
-](
-    enqueuer: E,
-    f: DeviceFunction,
-    *args: *Ts,
-    grid_dim: Dim,
-    block_dim: Dim,
-    cluster_dim: OptionalReg[Dim],
-    shared_mem_bytes: OptionalReg[Int],
-    var attributes: List[LaunchAttribute],
-    var constant_memory: List[ConstantMemoryMapping],
-    location: SourceLocation,
-) raises where not use_legacy_backend():
-    """Launches a compiled function with grid/block dims on `enqueuer`."""
-    f._call_with_pack_checked(
-        enqueuer,
-        *args,
-        grid_dim=grid_dim,
-        block_dim=block_dim,
-        cluster_dim=cluster_dim,
-        shared_mem_bytes=shared_mem_bytes,
-        attributes=attributes^,
-        constant_memory=constant_memory^,
-        location=location,
-    )
-
-
-@inline(.always)
-def _hal_enqueue_compiled[
-    E: _DispatchEnqueuer,
-    ExecutionConfigType: ExecutionConfig,
-    //,
-    target: CompilationTarget,
-    func_name: StringLiteral,
-    *Ts: DevicePassable,
-](
-    enqueuer: E,
-    execution_config: ExecutionConfigType,
-    f: DeviceFunction,
-    *args: *Ts,
-    location: SourceLocation,
-) raises where not use_legacy_backend():
-    """Launches a compiled function with an execution config on `enqueuer`."""
-    f._do_call_with_pack_checked(
-        enqueuer._hal_stream(),
-        execution_config,
-        *args,
-        location=location,
-    )
-
-
-@inline(.always)
 def _hal_enqueue_external[
-    E: _DispatchEnqueuer,
-    //,
     target: CompilationTarget,
+    //,
     func_name: StringLiteral,
     *Ts: AnyType,
 ](
-    enqueuer: E,
-    f: DeviceExternalFunction,
+    mut stream: Stream[target],
+    f: DeviceExternalFunction[target=target, ...],
     *args: *Ts,
     grid_dim: Dim,
     block_dim: Dim,
@@ -123,14 +62,14 @@ def _hal_enqueue_external[
     var constant_memory: List[ConstantMemoryMapping],
     location: SourceLocation,
 ) raises where not use_legacy_backend():
-    """Launches an external function with grid/block dims on `enqueuer`.
+    """Launches an external function with grid/block dims on `stream`.
 
-    An external launch goes to the stream directly, never to the plugin's
-    launcher, so its dims are always checked.
+    An external launch goes to the stream directly, never to the MAX plugin's
+    `enqueue`, so its dims are always checked.
     """
     _check_grid_block_dims[func_name](grid_dim, block_dim, location)
     f._call_with_pack(
-        enqueuer._hal_stream(),
+        stream,
         *args,
         grid_dim=grid_dim,
         block_dim=block_dim,
@@ -144,20 +83,19 @@ def _hal_enqueue_external[
 
 @inline(.always)
 def _hal_enqueue_external[
-    E: _DispatchEnqueuer,
+    target: CompilationTarget,
     ExecutionConfigType: GridBlockExecutionConfig,
     //,
-    target: CompilationTarget,
     func_name: StringLiteral,
     *Ts: AnyType,
 ](
-    enqueuer: E,
+    mut stream: Stream[target],
     execution_config: ExecutionConfigType,
-    f: DeviceExternalFunction,
+    f: DeviceExternalFunction[target=target, ...],
     *args: *Ts,
     location: SourceLocation,
 ) raises where not use_legacy_backend():
-    """Launches an external function with an execution config on `enqueuer`,
+    """Launches an external function with an execution config on `stream`,
     as the grid/block overload does."""
     _check_grid_block_dims[func_name](
         execution_config.get_grid_dim(),
@@ -165,7 +103,7 @@ def _hal_enqueue_external[
         location,
     )
     f._call_with_pack(
-        enqueuer._hal_stream(),
+        stream,
         execution_config,
         *args,
         location=location,

@@ -13,6 +13,7 @@
 """Provides tracing utilities."""
 
 
+from std.builtin._enum import EnumLike
 from std.collections.list import List
 from std.utils.coord import Coord
 from std.collections.optional import Optional, OptionalReg
@@ -98,7 +99,7 @@ struct TraceCategory(EnumLike, Equatable, Intable, TrivialRegisterPassable):
     """The integer value representing the trace category. Used for bitwise operations
     when determining if profiling is enabled for a specific category."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "OTHER".value,
         "ASYNCRT".value,
         "MEM".value,
@@ -106,7 +107,7 @@ struct TraceCategory(EnumLike, Equatable, Intable, TrivialRegisterPassable):
         "MAX".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -180,13 +181,13 @@ struct TraceLevel(Comparable, EnumLike, TrivialRegisterPassable):
     - 2 (THREAD): Thread-level tracing
     """
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "ALWAYS".value,
         "OP".value,
         "THREAD".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -318,7 +319,7 @@ def _is_gpu_profiler_detailed_enabled[
 
 @inline(.always)
 def _is_op_logging_enabled[level: TraceLevel]() -> Bool:
-    comptime if logger.DEFAULT_LEVEL == .notset:
+    comptime if logger.default_level == .notset:
         return False
 
     return level <= TraceLevel.OP
@@ -959,7 +960,7 @@ struct Trace[
             and not _is_gpu_profiler_enabled[Self.category, Self.level]()
         )
         var color_val = self.color.map(
-            lambda (var c: Color) -> UInt32: UInt32(Int(c))
+            lambda (var c) -> UInt32: UInt32(Int(c))
         ).or_else(0)
         var bridges: _BridgeState
         if self._name_value.isa[StaticString]():
@@ -1105,7 +1106,7 @@ struct Trace[
                 _tool_annotation_mark(
                     message,
                     self.color.map(
-                        lambda (var c: Color) -> UInt32: UInt32(Int(c))
+                        lambda (var c) -> UInt32: UInt32(Int(c))
                     ).or_else(0),
                 )
 

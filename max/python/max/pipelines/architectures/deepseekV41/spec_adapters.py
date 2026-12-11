@@ -50,7 +50,15 @@ from max import functional as F
 from max import tree
 from max.driver import Buffer
 from max.dtype import DType
-from max.graph import BufferType, Dim, TensorType, TensorValue, Value, ops
+from max.graph import (
+    BufferType,
+    BufferValue,
+    Dim,
+    TensorType,
+    TensorValue,
+    Value,
+    ops,
+)
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputsPerDevice, MultiKVCacheParams
@@ -66,6 +74,7 @@ from max.pipelines.speculative.block_driver import (
     Accepted,
     ArgmaxDraftSampler,
     BlockBatch,
+    DraftRowParameters,
     DraftSampler,
     SampledDraftSampler,
 )
@@ -358,6 +367,106 @@ def _context_store_origins_local(
     return F.gather(positions, starts, axis=0).cast(dtype)
 
 
+def _replica_rows(
+    values: Sequence[TensorValue],
+    splits: Tensor,
+    rows: Sequence[str],
+    mesh: DeviceMesh,
+) -> list[list[TensorValue]]:
+    """Sends each replica its rows of rank 0's ``[batch_size]`` values.
+
+    Returns one list per value, with each replica's rows on its own device,
+    in rank order.
+
+    Each broadcast is a barrier, and a rank can reach it before or after its
+    head GEMM, so the values share as few broadcasts as their dtypes allow.
+    All integers travel in one int64 matrix. ``mo.cast`` lowers to
+    ``SIMD.cast``, which widens exactly and wraps same-width casts in two's
+    complement, so a uint64 seed round-trips unchanged. The graph has no
+    bitcast, so the floats need their own matrix.
+    """
+    by_carrier: dict[DType, list[int]] = {}
+    for index, value in enumerate(values):
+        carrier = DType.int64 if value.dtype.is_integral() else value.dtype
+        by_carrier.setdefault(carrier, []).append(index)
+    placed: list[list[TensorValue]] = [[] for _ in values]
+    for carrier, members in by_carrier.items():
+        packed = F.stack(
+            [F.cast(as_tensors(values[index]), carrier) for index in members]
+        )
+        replicas = F.distributed_broadcast(packed, mesh).local_shards
+        for slot, index in enumerate(members):
+            placed[index] = [
+                as_graph_values(
+                    F.cast(
+                        F.slice_tensor(
+                            shard,
+                            [
+                                slot,
+                                (
+                                    slice(splits[rank], splits[rank + 1]),
+                                    rows[rank],
+                                ),
+                            ],
+                        ),
+                        values[index].dtype,
+                    )
+                )
+                for rank, shard in enumerate(replicas)
+            ]
+    return placed
+
+
+def _delivered_replica_logits(
+    rows: Sequence[TensorValue],
+    head_shards: Sequence[TensorValue],
+    signal_buffers: Sequence[BufferValue],
+    name: str,
+) -> list[TensorValue]:
+    """Returns each replica's float32 logits for its own normalized ``rows``.
+
+    Every device scores every replica's rows against its own vocabulary
+    shard of the head. ``allgather_rows_slice`` then hands each device only
+    its own replica's rows over the whole vocabulary. At decode widths the
+    head GEMM is bound by its weight reads, so a vocabulary shard per device
+    costs a fraction of a whole head per device. The collective needs equal
+    blocks, so each replica's rows are zero-padded to the widest replica's
+    first and cut back after.
+    """
+    lengths = [ops.shape_to_tensor([value.shape[0]]) for value in rows]
+    widest = ops.max(ops.concat(lengths), axis=0)
+    padded = []
+    for rank, value in enumerate(rows):
+        width = value.shape[1]
+        fill = ops.range(
+            0,
+            (widest - lengths[rank])[0],
+            1,
+            out_dim=f"{name}_fill_{rank}",
+            dtype=DType.int64,
+            device=value.device,
+        )
+        zero_row = ops.broadcast_to(
+            ops.constant(0, value.dtype, device=value.device), [1, width]
+        )
+        # The pad's row count is a run-time value, not a shape a broadcast
+        # can take, so the gather repeats the zero row once per fill index.
+        zeros = ops.gather(zero_row, fill * 0, axis=0)
+        padded.append(ops.concat([value, zeros]).rebind([name, width]))
+    every_row = ops.allgather(padded, signal_buffers)
+    logits = [
+        replica_rows @ shard.T
+        for replica_rows, shard in zip(every_row, head_shards, strict=True)
+    ]
+    own = ops.allgather_rows_slice(logits, signal_buffers, axis=-1)
+    return [
+        ops.slice_tensor(
+            block.rebind([name, block.shape[1]]), [slice(0, value.shape[0])]
+        ).cast(DType.float32)
+        for block, value in zip(own, rows, strict=True)
+    ]
+
+
 def _sample_next(
     sampler: DraftSampler, mesh: DeviceMesh
 ) -> Callable[[Tensor, int], Tensor]:
@@ -403,6 +512,7 @@ class DeepseekV41BlockTarget:
         self.kv_params = kv_params
         self.takes_distributed_inputs = target.dp > 1
         self.replica_logits = False
+        self.delivers_replica_rows = False
 
     def __call__(
         self, batch: SequentialBatch | BlockBatch
@@ -473,6 +583,11 @@ class DeepseekV41BlockTarget:
                 ops.shape_to_tensor([batch.num_draft_tokens])[0]
             ),
             vision=_vision(batch, target.mesh),
+            live_ends=(
+                as_tensors(batch.merged_live_ends)
+                if batch.merged_live_ends is not None
+                else None
+            ),
         )
         stream, pre = target.embed_stream(b)
         stream, pre, taps = target.run_trunk_with_taps(b, stream, pre)
@@ -490,6 +605,9 @@ class DeepseekV41BlockTarget:
                 as_tensors(batch.return_n_logits),
                 target.mesh,
                 dp,
+                # The anchored merge parks filler behind its last row's live
+                # end, so the gather must read the live ends, not the span ends.
+                live_ends=b.live_ends,
             )
         elif dp > 1:
             var_h = _dp_gather_variable_rows(
@@ -507,7 +625,14 @@ class DeepseekV41BlockTarget:
                 target.mesh,
             )
         per_replica = (
-            [
+            _delivered_replica_logits(
+                as_graph_values(var_h.local_shards),
+                as_graph_values(target.head.weight.local_shards),
+                batch.signal_buffers,
+                "variable_logits_replica_rows",
+            )
+            if self.delivers_replica_rows
+            else [
                 as_graph_values(value)
                 for value in target.logits_per_replica(var_h).local_shards
             ]
@@ -636,6 +761,7 @@ class DSparkDeepseekV41Proposer:
         *,
         per_replica_head: bool = False,
         per_replica_probs: bool = False,
+        delivers_replica_rows: bool = False,
         scores: bool = False,
         head_scores: bool = False,
     ) -> None:
@@ -654,6 +780,7 @@ class DSparkDeepseekV41Proposer:
         self.config = config
         self.per_replica_head = per_replica_head
         self.per_replica_probs = per_replica_probs
+        self.delivers_replica_rows = delivers_replica_rows
         self.mesh = drafter.mesh
         self.block_size = config.dspark_block_size
         self.mask_token_id = config.dspark_noise_token_id
@@ -936,34 +1063,25 @@ class DSparkDeepseekV41Proposer:
         assert batch.data_parallel_splits is not None
         splits = as_tensors(batch.data_parallel_splits)
         rows = [f"dspark_head_rows_{rank}" for rank in range(self.dp)]
-
-        def select(value: TensorValue) -> list[TensorValue]:
-            replicas = F.distributed_broadcast(as_tensors(value), self.mesh)
-            return [
-                as_graph_values(
-                    F.slice_tensor(
-                        shard,
-                        [(slice(splits[rank], splits[rank + 1]), rows[rank])],
-                    )
-                )
-                for rank, shard in enumerate(replicas.local_shards)
-            ]
-
+        values = [accepted.next_tokens]
+        if isinstance(sampler, SampledDraftSampler):
+            values.extend(sampler.row_parameters)
+        anchors, *parameters = _replica_rows(values, splits, rows, self.mesh)
         samplers: Sequence[DraftSampler] = (
-            sampler.split(select, rows)
+            sampler.split_placed(
+                [
+                    DraftRowParameters(*subset)
+                    for subset in zip(*parameters, strict=True)
+                ],
+                rows,
+            )
             if isinstance(sampler, SampledDraftSampler)
             else [sampler] * self.dp
         )
-        anchors = select(accepted.next_tokens)
-        weights = self.target.replicated_head_weight()
-        drafted = []
-        scored = []
-        for rank, (local_hidden, local_anchor, local_sampler) in enumerate(
-            zip(hidden.local_shards, anchors, samplers, strict=True)
-        ):
-            # Module is a pytree: each local view keeps the same code and
-            # selects that rank's parameter shards, without copying weights.
-            local = tree.map(
+        # Module is a pytree: each local view keeps the same code and
+        # selects that rank's parameter shards, without copying weights.
+        views = [
+            tree.map(
                 lambda tensor, index=rank: (
                     tensor.local_shards[index]
                     if tensor.is_distributed
@@ -972,7 +1090,38 @@ class DSparkDeepseekV41Proposer:
                 self.drafter,
                 leaf=Tensor,
             )
-            logits = local.logits(local_hidden, weights.local_shards[rank])
+            for rank in range(self.dp)
+        ]
+        replica_logits = (
+            as_tensors(
+                _delivered_replica_logits(
+                    [
+                        as_graph_values(view.norm(shard))
+                        for view, shard in zip(
+                            views, hidden.local_shards, strict=True
+                        )
+                    ],
+                    as_graph_values(self.target.head.weight.local_shards),
+                    batch.signal_buffers,
+                    "dspark_head_replica_rows",
+                )
+            )
+            if self.delivers_replica_rows
+            else [
+                view.logits(shard, weight)
+                for view, shard, weight in zip(
+                    views,
+                    hidden.local_shards,
+                    self.target.replicated_head_weight().local_shards,
+                    strict=True,
+                )
+            ]
+        )
+        drafted = []
+        scored = []
+        for local, logits, local_anchor, local_sampler in zip(
+            views, replica_logits, anchors, samplers, strict=True
+        ):
             greedy = type(local_sampler) is ArgmaxDraftSampler
             local_ids, biased = local.draft(
                 logits,
@@ -1052,12 +1201,14 @@ def block_proposer(
     assert isinstance(draft, DSparkDrafter)
     assert isinstance(draft_config, DeepseekV41Config)
     verify.replica_logits = speculative.draft_probs_layout == "replica"
+    verify.delivers_replica_rows = speculative.logits_delivery == "replica"
     return DSparkDeepseekV41Proposer(
         draft,
         verify.target,
         draft_config,
         per_replica_head=speculative.draft_head_parallelism == "replica",
         per_replica_probs=verify.replica_logits,
+        delivers_replica_rows=verify.delivers_replica_rows,
         scores=speculative.per_row_verify,
         head_scores=speculative.draft_score_source == "head",
     )
@@ -1135,6 +1286,10 @@ ADAPTER = TargetAdapter(
     batch_trailing_buffers=batch_trailing_buffers,
     extra=extra,
     verify_takes_prefill_rows=_takes_prefill_rows,
+    # The only recurrent leaf is the Engram lookback history, which
+    # `_record_lookback` writes from each row's own length: a prompt row's
+    # window ends at its last real token, its drafts zeroed by the accept.
+    verify_commits_long_rows=True,
     per_row_verify_methods=frozenset({"dspark"}),
     head_score_methods=frozenset({"dspark"}),
 )

@@ -31,6 +31,15 @@ modular_cc_binary(
     deps = ["//SDK:HAL"],
 )
 
+modular_cc_binary(
+    name = "PartialGroupPlugin.so",
+    testonly = True,
+    srcs = ["partial_group_plugin.c"],
+    linkshared = True,
+    linkstatic = False,
+    deps = ["//SDK:HAL"],
+)
+
 # ---------------------------------------------------------------------------
 # Mock-based test — runs without GPU, exercises full HAL lifecycle.
 # ---------------------------------------------------------------------------
@@ -87,9 +96,13 @@ mojo_test(
 mojo_test(
     name = "test_hal_plugin_load.mojo.test",
     srcs = ["test_hal_plugin_load.mojo"],
-    data = [":MockPlugin.so"],
+    data = [
+        ":MockPlugin.so",
+        ":PartialGroupPlugin.so",
+    ],
     env = {
         "MOCK_PLUGIN": "$(rootpath :MockPlugin.so)",
+        "PARTIAL_GROUP_PLUGIN": "$(rootpath :PartialGroupPlugin.so)",
     },
     deps = [
         "//max:max_mojo",
@@ -99,11 +112,35 @@ mojo_test(
 )
 
 # ---------------------------------------------------------------------------
+# The HAL headers and the Mojo plugin bindings against `M_driver_hal_symbols.inc`.
+# Loads no plugin.
+# ---------------------------------------------------------------------------
+mojo_test(
+    name = "test_hal_symbol_manifest.mojo.test",
+    srcs = ["test_hal_symbol_manifest.mojo"],
+    data = [
+        "//SDK:hal_headers",
+        "//SDK:include/HAL/M_driver_hal_symbols.inc",
+    ],
+    env = {
+        "HAL_HEADERS": "$(rootpaths //SDK:hal_headers)",
+        "HAL_SYMBOL_MANIFEST": "$(rootpath //SDK:include/HAL/M_driver_hal_symbols.inc)",
+    },
+    deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+# ---------------------------------------------------------------------------
 # GPU-dependent smoke test (existing).
 # ---------------------------------------------------------------------------
 mojo_test(
     name = "test_hal_driver.mojo.test",
-    srcs = ["test_hal_driver.mojo"],
+    srcs = [
+        "test_hal_driver.mojo",
+        "test_hal_driver_main.mojo",
+    ],
     data = select({
         "//:nvidia_gpu": ["//Target:CUDAPlugin.so"],
         "//:apple_gpu": ["//Target:MetalPlugin.so"],
@@ -122,6 +159,7 @@ mojo_test(
         },
         "//conditions:default": {},
     }),
+    main = "test_hal_driver_main.mojo",
     tags = ["gpu"],
     target_compatible_with = select({
         "//:nvidia_gpu": [],
@@ -317,7 +355,10 @@ mojo_test(
 mojo_test(
     name = "test_hal_ops.mojo.test",
     size = "medium",
-    srcs = ["test_hal_ops.mojo"],
+    srcs = [
+        "test_hal_ops.mojo",
+        "test_hal_ops_main.mojo",
+    ],
     data = select({
         "//:nvidia_gpu": ["//Target:CUDAPlugin.so"],
         "//:apple_gpu": ["//Target:MetalPlugin.so"],
@@ -336,6 +377,7 @@ mojo_test(
         },
         "//conditions:default": {},
     }),
+    main = "test_hal_ops_main.mojo",
     tags = ["gpu"],
     target_compatible_with = select({
         "//:nvidia_gpu": [],
@@ -402,6 +444,7 @@ exports_files(
         name = src + ".test",
         srcs = [
             src,
+            src.replace(".mojo", "_main.mojo"),
             "ukl_test_support.mojo",
         ],
         data = select({
@@ -422,7 +465,7 @@ exports_files(
             },
             "//conditions:default": {},
         }),
-        main = src,
+        main = src.replace(".mojo", "_main.mojo"),
         tags = ["gpu"],
         target_compatible_with = select({
             "//:nvidia_gpu": [],

@@ -82,7 +82,7 @@ trait Copyable(Movable):
     The compiler generates this flag. It is `True` when the struct uses the
     compiler-generated copy constructor and all of its fields are trivially
     copyable. A trivial copy duplicates the value's bits to a new location,
-    with no other side effects. Read it through `IsTriviallyCopyable`.
+    with no other side effects. Read it through `is_trivially_copyable`.
 
     Safety:
 
@@ -93,12 +93,12 @@ trait Copyable(Movable):
     """
 
 
-# TODO(MOCO-4525): Remove `downcast`
-comptime IsTriviallyCopyable[T: AnyType]: Bool = conforms_to(
-    T, TrivialRegisterPassable
-) or (
-    conforms_to(T, Copyable)
-    and downcast[T, Copyable].__unsafe_is_trivially_copyable
+comptime is_trivially_copyable[T: AnyType]: Bool = (
+    True if conforms_to(T, TrivialRegisterPassable) else (
+        downcast[T, Copyable].__unsafe_is_trivially_copyable if conforms_to(
+            T, Copyable
+        ) else False
+    )
 )
 """Indicates whether `T` is `Copyable` with a trivial copy initializer.
 
@@ -110,6 +110,12 @@ Evaluates to `False` for non-`Copyable` types.
 Parameters:
     T: The type to check.
 """
+
+
+@doc_hidden
+@deprecated(use=is_trivially_copyable)
+comptime IsTriviallyCopyable[T: AnyType] = is_trivially_copyable[T]
+"""Alias for `is_trivially_copyable`."""
 
 
 @stable(since="1.0")

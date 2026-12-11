@@ -159,8 +159,18 @@ IREvaluator::evaluateContextSpecific(ContextuallyEvaluatedAttrInterface attr) {
 
   // Don't try to evaluate a parameter operator that still contains parametric
   // things in it, since it may be transitory.
-  if (EscapingReferenceFinder::check(attr))
+  if (EscapingReferenceFinder::check(attr)) {
+    // List conformance expands to an `and` of independently foldable checks.
+    if (auto op = dyn_cast<ParamOperatorAttr>(attr);
+        op && op.getOpcode() == POC::And &&
+        llvm::all_of(op.getOperands(), [](TypedAttr operand) {
+          return sugarIsa<TypeConformsToTraitAttr>(operand);
+        })) {
+      if (auto folded = op.evaluateWithContext(*this); succeeded(folded))
+        return folded;
+    }
     return cast<TypedAttr>(attr);
+  }
 
   if (auto genref = dyn_cast<TypeGeneratorRefAttr>(attr)) {
     // Attempt to concretize the function first.
@@ -395,21 +405,15 @@ FailureOr<TypedAttr> IREvaluator::evaluateApplyLike(ParamOperatorAttr op,
 }
 
 FailureOr<TypedAttr> IREvaluator::evaluateStringAddress(ParamOperatorAttr op) {
-  // Ensure the string is null-terminated. This is safe because `StringAttr`
-  // always stores a null terminator.
   auto value = dyn_cast<StringAttr>(op.getOperand(0));
   if (!value) {
     emitError({*errorLoc, "argument is not a concrete string"});
     return failure();
   }
 
-  StringRef str(value.data(), value.size() + 1);
-  if (value.getValue().empty())
-    str = "\0";
-
   auto resetState = llvm::scope_exit([&] { reset(); });
 
-  MemoryHandleAttr hdl = MemoryHandleAttr::get(getContext(), str);
+  auto hdl = MemoryHandleAttr::getNullTerminated(value);
   ErrorOr<int64_t> addr = mapConstGlobalMemory(hdl);
   if (addr.isError()) {
     emitError({*errorLoc, addr.takeError()});
@@ -653,7 +657,7 @@ ErrorTreeOr<Attribute> IREvaluator::concretizeParameterExpr(ImplNode *parent,
   Attribute result = evaluator.getReboundAttribute(expr);
   if (error)
     return std::move(*error);
-  if (pending && result && !ParameterAttr::isSimpleConstant(result))
+  if (pending && result && isParameterizedAttr(result))
     return std::move(*pending);
   return result;
 }

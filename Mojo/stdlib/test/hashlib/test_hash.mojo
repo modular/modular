@@ -16,7 +16,7 @@
 # These tests aren't _great_. They're platform specific, and implementation
 # specific. But for now they test behavior and reproducibility.
 
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher
 
 from std.testing import assert_equal, assert_not_equal, assert_true
 from std.testing import TestSuite
@@ -170,8 +170,8 @@ def test_hash_signed_zero() raises:
     assert_not_equal(hash(Float64(1.5)), hash(Float64(-1.5)))
 
     # The comptime hasher takes its own `_update_with_simd` path.
-    comptime pos = hash[default_comp_time_hasher](Float64(0.0))
-    comptime neg = hash[default_comp_time_hasher](Float64(-0.0))
+    comptime pos = hash[DefaultComptimeHasher](Float64(0.0))
+    comptime neg = hash[DefaultComptimeHasher](Float64(-0.0))
     assert_equal(pos, neg)
 
 
@@ -191,11 +191,11 @@ def test_issue_31111() raises:
 
 
 def test_hash_comptime() raises:
-    comptime hash_123 = hash[default_comp_time_hasher](StaticString("123"))
-    assert_equal(hash_123, hash[default_comp_time_hasher](StaticString("123")))
+    comptime hash_123 = hash[DefaultComptimeHasher](StaticString("123"))
+    assert_equal(hash_123, hash[DefaultComptimeHasher](StaticString("123")))
 
-    comptime hash_22 = hash[default_comp_time_hasher](22)
-    assert_equal(hash_22, hash[default_comp_time_hasher](22))
+    comptime hash_22 = hash[DefaultComptimeHasher](22)
+    assert_equal(hash_22, hash[DefaultComptimeHasher](22))
 
 
 @fieldwise_init

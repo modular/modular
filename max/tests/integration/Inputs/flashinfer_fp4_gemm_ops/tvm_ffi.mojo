@@ -67,7 +67,7 @@ comptime SafeFunction = def(
     args: Pointer[TVMFFIAny, MutAnyOrigin],
     nargs: Int32,
     result: Pointer[TVMFFIAny, MutAnyOrigin],
-) thin abi("C") -> Int32
+) thin abi(.c) -> Int32
 
 comptime TVMFFIByteArray = Span[Byte, MutAnyOrigin]
 

@@ -1419,14 +1419,18 @@ ModuleState &ModuleLoader::createBinaryPackageState(SMLoc loc,
   origin.tmpModule = tmpModule;
   origin.bytecodeImportLoc = loc;
 
-  // The package's references to the universal closure trait resolve against
-  // the top-level module, but each compilation synthesizes that trait lazily.
-  // Create it here, after the package state is registered, because creation
+  // The package's references to the universal closure traits resolve against
+  // the top-level module, but each compilation synthesizes those traits lazily.
+  // Create them here, after the package state is registered, because creation
   // imports `std.prelude` and may re-enter this package.
-  if (llvm::any_of(tmpModule.getOps<TraitDeclOp>(), [](TraitDeclOp trait) {
-        return trait.getSymName() == UNI_CLOSURE_TRAIT_NAME;
-      }))
-    shared.getUniversalParametricClosureTrait();
+  SmallVector<StringRef> closureTraits;
+  for (TraitDeclOp trait : tmpModule.getOps<TraitDeclOp>())
+    if (isClosureTraitName(trait.getSymName()))
+      closureTraits.push_back(trait.getSymName());
+  for (StringRef traitName : closureTraits)
+    for (ArgConvention convention : closureSelfConventions)
+      if (getClosureTraitName(convention) == traitName)
+        shared.getClosureTrait(convention);
 
   return moduleState;
 }

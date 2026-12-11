@@ -24,6 +24,7 @@
 # RUN: %mojo %s | FileCheck %s
 
 from std.collections import Array
+from std.memory import MutOpaquePointer
 from std.reflection import reflect
 
 
@@ -68,7 +69,7 @@ def wrapped_entry_point[
         T: AnyType
     ]: ImplicitlyCopyable & Deinitable = Pointer[T, MutUntrackedOrigin]
     comptime PointerTupleType = Tuple[
-        *kernel.declared_arg_types.map[to_pointer_mapper]()
+        *kernel.declared_arg_types.Map[to_pointer_mapper]()
     ]
     var ptr_tuple: PointerTupleType
     __mlir_op.`lit.ownership.mark_initialized`(

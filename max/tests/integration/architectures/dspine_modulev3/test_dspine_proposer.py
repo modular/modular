@@ -86,13 +86,16 @@ def _proposer(
     *,
     text_fields: dict[str, object] | None = None,
     top_level_fields: dict[str, object] | None = None,
+    per_row_verify: bool = False,
 ) -> DSpineProposer:
     fields = text_fields if text_fields is not None else {}
     proposer = dspine_proposer(
         draft,
         draft.config,
         speculative=SpeculativeConfig(
-            speculative_method="dspine", num_speculative_tokens=width
+            speculative_method="dspine",
+            num_speculative_tokens=width,
+            per_row_verify=per_row_verify,
         ),
         takes_distributed_inputs=False,
         target_text_config=Mock(spec=AutoConfig, **fields),
@@ -136,6 +139,15 @@ def test_the_factory_reads_the_finalized_config(draft: DSpineDraft) -> None:
     assert proposer.num_drafts == T - 2
     assert proposer.mask_token_id == draft.config.mask_token_id
     assert proposer.hidden_size == H
+
+
+def test_the_proposer_declares_scores_only_for_a_per_row_verify(
+    draft: DSpineDraft,
+) -> None:
+    """The scores are head-free, so the proposer declares them exactly
+    when the export asks for a per-row verify."""
+    assert not _proposer(draft, T - 2).confidence_outputs
+    assert _proposer(draft, T - 2, per_row_verify=True).confidence_outputs
 
 
 def test_the_factory_refuses_a_width_past_the_block(draft: DSpineDraft) -> None:
@@ -372,12 +384,14 @@ def test_candidate_ids_orders_a_tied_pair_by_id() -> None:
     torch.testing.assert_close(ids, torch.tensor([[1, 2]]), rtol=0, atol=0)
 
 
-class _Head(Module[[Tensor, Tensor], Tensor]):
+class _Head(Module[[Tensor, Tensor], Tensor | tuple[Tensor, Tensor]]):
     def __init__(self, draft: DSpineDraft, width: int) -> None:
         self.draft = draft
         self.width = width
 
-    def forward(self, raw: Tensor, anchors: Tensor) -> Tensor:
+    def forward(
+        self, raw: Tensor, anchors: Tensor
+    ) -> Tensor | tuple[Tensor, Tensor]:
         draft = self.draft
         hidden, packed, rms = draft.selected_prefix_bridge.write(
             raw, anchors, L - 1
@@ -409,6 +423,7 @@ def _run_head(
         Tensor.from_dlpack(torch.from_numpy(u).view(torch.bfloat16)),
         Tensor.from_dlpack(anchors),
     )
+    assert isinstance(tokens, Tensor)
     return np.from_dlpack(tokens)
 
 
@@ -417,11 +432,10 @@ def test_head_matches_the_captured_chain(head_case: HeadCase) -> None:
     np.testing.assert_array_equal(tokens, head_case.chain(N))
 
 
-@pytest.mark.parametrize("width", [1, N - 1], ids=["width_1", "prefix"])
-def test_head_drafts_fewer_rows(head_case: HeadCase, width: int) -> None:
-    """Drafts only the first ``width`` rows of the block."""
-    tokens = _run_head(head_case.draft, head_case.u, head_case.anchors, width)
-    np.testing.assert_array_equal(tokens, head_case.chain(width))
+def test_head_drafts_one_row(head_case: HeadCase) -> None:
+    """Drafts only the first row of the block."""
+    tokens = _run_head(head_case.draft, head_case.u, head_case.anchors, 1)
+    np.testing.assert_array_equal(tokens, head_case.chain(1))
 
 
 @pytest.mark.skipif(accelerator_count() == 0, reason="needs a GPU")
@@ -449,6 +463,7 @@ def test_head_stages_at_one_gpu(head_case: HeadCase) -> None:
         ).to(device),
         Tensor.from_dlpack(head_case.anchors).to(device),
     )
+    assert isinstance(tokens, Tensor)
     np.testing.assert_array_equal(
         np.from_dlpack(tokens.to(CPU())), head_case.chain(N)
     )

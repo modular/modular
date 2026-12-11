@@ -15,6 +15,7 @@
 import hashlib
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -97,6 +98,11 @@ def test_export_writes_the_graphs_by_role(tmp_path: Path) -> None:
             }
         ]
     }
+    metadata = json.loads((dest / "metadata.json").read_text())
+    assert metadata["export_inputs"]["pipeline"]["max_length"] == 128
+    assert (
+        metadata["export_inputs"]["pipeline"]["runtime"]["max_batch_size"] == 1
+    )
     loaded = deserialize(dest)
     assert loaded.model is not None
     assert set(loaded.model.roles) == {"decoder", "sampler"}
@@ -206,12 +212,15 @@ def test_export_target_configures_virtual_devices_before_export(
         *,
         prefill_token_budget: int | None,
         prefill_capture_tokens: int,
+        inputs: Mapping[str, object],
+        overwrite: bool,
     ) -> Path:
         assert driver.is_virtual_device_mode()
         assert len(config.model.device_specs) == 2
         events.append(
             ("export", (prefill_token_budget, prefill_capture_tokens))
         )
+        assert inputs["target"] == "cuda:sm_100a"
         return output.with_suffix(".m")
 
     monkeypatch.setattr(export_module, "export_pipeline", export)
@@ -244,19 +253,50 @@ def test_export_target_configures_virtual_devices_before_export(
         set_count(0)
 
 
-def test_export_refuses_an_existing_output(tmp_path: Path) -> None:
+def test_export_refuses_an_output_that_is_not_an_artifact(
+    tmp_path: Path,
+) -> None:
     (tmp_path / "taken.m").mkdir()
-    result = CliRunner().invoke(
-        pipelines.main, _export_args(tmp_path / "taken"), catch_exceptions=False
-    )
-    assert result.exit_code == 1
-    assert "already exists" in result.output
+    for flags in ([], ["--overwrite"]):
+        result = CliRunner().invoke(
+            pipelines.main,
+            [*_export_args(tmp_path / "taken"), *flags],
+            catch_exceptions=False,
+        )
+        assert result.exit_code == 1
+        assert "is not a model artifact" in result.output
+
+
+def test_export_reruns_reuse_refuse_or_overwrite(tmp_path: Path) -> None:
+    dest = tmp_path / "rerun.m"
+    args = _export_args(tmp_path / "rerun")
+    changed = [
+        "--max-batch-size=2" if arg == "--max-batch-size=1" else arg
+        for arg in args
+    ]
+
+    def run(cli_args: list[str], exit_code: int) -> str:
+        result = CliRunner().invoke(
+            pipelines.main, cli_args, catch_exceptions=False
+        )
+        assert result.exit_code == exit_code, result.output
+        return result.output
+
+    assert "Exported pipeline artifact" in run(args, 0)
+    assert "already exported with these settings" in run(args, 0)
+    refused = run(changed, 1)
+    assert "runtime.max_batch_size: 1 -> 2" in refused
+    assert "add --overwrite" in refused
+    assert "Exported pipeline artifact" in run([*changed, "--overwrite"], 0)
+    sections = json.loads((dest / "artifact.json").read_text())
+    assert sections["engine_config"]["max_batch_size"] == 2
 
 
 def test_export_help_lists_pipeline_options() -> None:
     result = CliRunner().invoke(pipelines.main, ["export", "--help"])
     assert result.exit_code == 0, result.output
     assert "--output" in result.output
+    assert "--overwrite" in result.output
     assert "--model-path" in result.output
     assert "--target" in result.output
     assert "--prefill-token-budget" in result.output

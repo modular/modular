@@ -21,7 +21,7 @@ for 1D, 2D, and 3D convolutions in NHWC/NDHWC layouts.
 from std.collections import Optional
 from std.math import align_down, align_up, ceildiv
 from std.math.uutils import udivmod
-from std.memory import ThinAllocation, dealloc
+from std.memory import alloc, ThinAllocation, dealloc
 
 
 from std.os import abort
@@ -633,7 +633,9 @@ struct ConvDirectNHWC[
         # other partition accumulates in its own slice of `scratch`.
         # Safety: the task outputs alias `output`, so cast to an untracked
         # origin here to turn off the check.
-        var output_ptr = output.ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        var output_ptr = output.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ]()
         var output_size = output.num_elements()
         var scratch_size = (num_partitions[1] - 1) * output_size
         var scratch_ptr = output_ptr
@@ -926,10 +928,10 @@ struct ConvDirectNHWC[
         comptime micro_kernel_f_size = micro_kernel_width * simd_size
 
         # Base input offsets.
-        var input_base_stack = Array[_, micro_kernel_height](
-            fill_with=lambda (i: Int) {
+        var input_base_stack = Array[Int32, micro_kernel_height](
+            fill_with=lambda i {
                 imm self, imm n, imm output_flat_coord, imm c_tile_offset
-            } -> Int32: Int32(
+            }: Int32(
                 self.conv_shape.output_flat_coord_to_input_offset(
                     n, output_flat_coord + i
                 )
@@ -959,13 +961,13 @@ struct ConvDirectNHWC[
             acc.init(0)
         else:
             acc.load[partial_load=has_residual](
-                self.output.ptr.unsafe_offset(output_offset),
+                self.output.unsafe_ptr().unsafe_offset(output_offset),
                 self.conv_shape.f,
                 self.conv_shape.f_per_group() % simd_size,
             )
         var filter_ptr: ImmPointer[
             Scalar[Self.filter_type], Self.filter_origin
-        ] = self.filter.ptr
+        ] = self.filter.unsafe_ptr()
 
         comptime if Self.filter_packed:
             # Move the pointer to the current group's start.
@@ -999,7 +1001,7 @@ struct ConvDirectNHWC[
                 # each c, we access micro_kernel_f_size contiguous elements.
                 # These contiguous segments are strided by F.
                 comptime if not Self.filter_packed:
-                    filter_ptr = self.filter.ptr.unsafe_offset(
+                    filter_ptr = self.filter.unsafe_ptr().unsafe_offset(
                         (s + r * self.conv_shape.s())
                         * self.conv_shape.c
                         * self.conv_shape.f
@@ -1017,7 +1019,7 @@ struct ConvDirectNHWC[
                     input_base_offsets,
                     input_offset,
                     c_tile_size,
-                    self.input.ptr,
+                    self.input.unsafe_ptr(),
                     filter_ptr,
                     acc,
                 )
@@ -1029,7 +1031,7 @@ struct ConvDirectNHWC[
                     )
 
         acc.store[partial_store=has_residual](
-            self.output.ptr.unsafe_offset(output_offset),
+            self.output.unsafe_ptr().unsafe_offset(output_offset),
             self.conv_shape.f,
             self.conv_shape.f_per_group() % simd_size,
         )
@@ -1345,7 +1347,7 @@ struct ConvDirectNHWC[
         # Filter pointer to the current cf tile offset location.
         # Use ImmAnyOrigin to detach from self's filter_origin for aliasing.
         var filter_ptr: Pointer[
-            Scalar[Self.filter_type], type_of(self.filter.ptr).origin
+            Scalar[Self.filter_type], type_of(self.filter.unsafe_ptr()).origin
         ]
 
         comptime if Self.filter_packed:
@@ -1365,17 +1367,17 @@ struct ConvDirectNHWC[
                 * micro_kernel_f_size
             )
         else:
-            filter_ptr = self.filter.ptr.unsafe_offset(
+            filter_ptr = self.filter.unsafe_ptr().unsafe_offset(
                 c_tile_offset * self.conv_shape.f + f_tile_offset
             )
 
         # Pointer to input and output of the current sample (batch dim).
         # fmt: off
-        var input_ptr  = self.input.ptr.unsafe_offset(c_tile_offset) \
+        var input_ptr  = self.input.unsafe_ptr().unsafe_offset(c_tile_offset) \
                        .unsafe_offset(self.conv_shape.input_image_flat_size() \
                        * self.conv_shape.c * n)
 
-        var output_ptr = self.output.ptr.unsafe_offset(f_tile_offset) \
+        var output_ptr = self.output.unsafe_ptr().unsafe_offset(f_tile_offset) \
                        .unsafe_offset(self.conv_shape.output_image_flat_size() \
                        * self.conv_shape.f * n)
         # fmt: on
@@ -1815,20 +1817,24 @@ struct ConvDirectNHWC[
         comptime F = Self.output_layout.static_shape[3]  # NHWC
 
         var filter_base: Pointer[
-            Scalar[Self.filter_type], type_of(self.filter.ptr).origin
+            Scalar[Self.filter_type], type_of(self.filter.unsafe_ptr()).origin
         ]
 
         comptime if Self.filter_packed:
-            filter_base = self.filter.ptr.unsafe_offset(
+            filter_base = self.filter.unsafe_ptr().unsafe_offset(
                 f_tile_offset * C * R * S + c_tile_offset * micro_kernel_f_size
             )
         else:
-            filter_base = self.filter.ptr.unsafe_offset(
+            filter_base = self.filter.unsafe_ptr().unsafe_offset(
                 c_tile_offset * F + f_tile_offset
             )
 
-        var input_curr_image = self.input.ptr.unsafe_offset(n * W * H * C)
-        var output_curr_image = self.output.ptr.unsafe_offset(n * WO * HO * F)
+        var input_curr_image = self.input.unsafe_ptr().unsafe_offset(
+            n * W * H * C
+        )
+        var output_curr_image = self.output.unsafe_ptr().unsafe_offset(
+            n * WO * HO * F
+        )
         var conv_attr_dyn = materialize[Self.conv_attr]()
 
         for ho in range(
@@ -2053,7 +2059,7 @@ struct ConvDirectNHWC[
         var acc = _Accumulator[
             Self.output_type, micro_kernel_height, micro_kernel_width, simd_size
         ]()
-        acc.load(output_micro_tile.ptr, micro_kernel_width * simd_size)
+        acc.load(output_micro_tile.unsafe_ptr(), micro_kernel_width * simd_size)
 
         comptime W = Self.input_layout.static_shape[2]  # NHWC
         comptime H = Self.input_layout.static_shape[1]  # NHWC
@@ -2120,7 +2126,9 @@ struct ConvDirectNHWC[
 
             h_shift += conv_attr_dyn.dilations()[0]
 
-        acc.store(output_micro_tile.ptr, micro_kernel_width * simd_size)
+        acc.store(
+            output_micro_tile.unsafe_ptr(), micro_kernel_width * simd_size
+        )
         # Store the micro tile
         self._store_output_micro_tile[
             micro_kernel_height,
@@ -2928,50 +2936,6 @@ def conv3d_update_wo_tile[
 
 
 @inline(.always)
-def pack_filter_shape_impl[
-    filter_type: DType
-](Q: Int, R: Int, S: Int, C: Int, F: Int, num_groups: Int) -> DynamicCoord[
-    DType.int, 6
-]:
-    """
-    Compute the shape of packed filter. The packed layout is FRSCf.
-    shape_ref should be allocated with size 5 outside this kernel.
-
-    Parameters:
-        filter_type: Element type of the filter, used to determine the
-            SIMD width for packing.
-
-    Args:
-        Q: Original Q filter dimension.
-        R: Original R filter dimension.
-        S: Original S filter dimension.
-        C: Original C filter dimension.
-        F: Original F filter dimension.
-        num_groups: Number of groups in the convolution.
-
-    Returns:
-        The output shape.
-    """
-    comptime simd_size = simd_width_of[filter_type]()
-    comptime micro_kernel_width = get_direct_conv_micro_kernel_width()
-    comptime micro_kernel_f_size = micro_kernel_width * simd_size
-
-    assert (
-        F % num_groups == 0
-    ), "number of filters F must be divisible by number of groups"
-    var F_per_group = F // num_groups
-
-    return Coord(
-        num_groups * ceildiv(F_per_group, micro_kernel_f_size),
-        Q,
-        R,
-        S,
-        C,
-        micro_kernel_f_size,
-    )
-
-
-@inline(.always)
 def pack_conv_filter_shape(
     filter: TileTensor, num_groups: Int
 ) -> DynamicCoord[DType.int, filter.flat_rank + 1]:
@@ -3067,12 +3031,10 @@ def pack_filter_shape[
 
     # TODO: extend to 1D/3D.
     comptime WO = (
-        output_shape.element_types[2].static_value if filter.flat_rank
+        output_shape.Ts[2].static_value if filter.flat_rank
         == 4 else UNKNOWN_VALUE
     )
-    comptime F_NHWC = output_shape.element_types[
-        filter.flat_rank - 1
-    ].static_value
+    comptime F_NHWC = output_shape.Ts[filter.flat_rank - 1].static_value
     comptime micro_kernel_shape = get_micro_kernel_shape[
         filter.flat_rank - 2,
         WO,
@@ -3130,7 +3092,7 @@ def _get_group_filter_base(
                    * micro_kernel_f_size
     # fmt: on
 
-    return packed_filter.ptr.unsafe_offset(group_idx * group_size)
+    return packed_filter.unsafe_ptr().unsafe_offset(group_idx * group_size)
 
 
 @inline(.always)
@@ -3567,12 +3529,13 @@ def conv_nhwc_direct[
 
     # Rebuild the views with the default engine and index type that
     # `ConvDirectNHWC` is declared with.
-    var input_tt = TileTensor(input.ptr, input.layout)
-    var filter_tt = TileTensor(filter.ptr, filter.layout)
+    var input_tt = TileTensor(input.unsafe_ptr(), input.layout)
+    var filter_tt = TileTensor(filter.unsafe_ptr(), filter.layout)
     # FIXME: The epilogue captures output while the convolution also takes it
     # mutably; each row is read only after convolution writes it.
     var output_tt = TileTensor(
-        output.ptr.unsafe_origin_cast[MutUntrackedOrigin](), output.layout
+        output.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+        output.layout,
     )
 
     @inline(.always)
@@ -4470,7 +4433,7 @@ def _conv_cudnn[
             ptr_meta[].ptr_handle,
             Pointer(to=alpha).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
             filter_krsc.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
@@ -4481,7 +4444,7 @@ def _conv_cudnn[
             ptr_meta[].workspace_size,
             Pointer(to=beta).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
         )
     )
     _ = scratch^
@@ -4937,12 +4900,12 @@ def _conv_miopen[
             miopenFindConvolutionForwardAlgorithm(
                 ptr_meta[].handle,
                 ptr_meta[].input_desc,
-                input.ptr.unsafe_bitcast[NoneType](),
+                input.unsafe_ptr().unsafe_bitcast[NoneType](),
                 ptr_meta[].filter_desc,
                 filter_frsc_ptr.unsafe_bitcast[NoneType](),
                 ptr_meta[].conv_desc,
                 ptr_meta[].output_desc,
-                output.ptr.unsafe_bitcast[NoneType](),
+                output.unsafe_ptr().unsafe_bitcast[NoneType](),
                 Int32(1),
                 Pointer(to=returned_count).as_unsafe_any_origin(),
                 Pointer(to=perf).as_unsafe_any_origin(),
@@ -4984,14 +4947,14 @@ def _conv_miopen[
             ptr_meta[].handle,
             Pointer(to=alpha).as_imm().as_unsafe_any_origin(),
             ptr_meta[].input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].filter_desc,
             filter_frsc_ptr.unsafe_bitcast[NoneType](),
             ptr_meta[].conv_desc,
             ptr_meta[].algo,
             Pointer(to=beta).as_imm().as_unsafe_any_origin(),
             ptr_meta[].output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
             forward_workspace.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].workspace_size,
         )
@@ -5589,7 +5552,7 @@ def conv_gpu[
             padded_device_buffer,
             padded_shape,
             input,
-            paddings_tensor.ptr,
+            paddings_tensor.unsafe_ptr(),
             zero_scalar,
             ctx,
         )
@@ -7259,8 +7222,8 @@ def _conv3d_cudnn_depth_tiled[
         # Compute pointer offsets for input and output tiles.
         var in_offset = d_in_start * in_d_stride
         var out_offset = d_out_start * out_d_stride
-        var in_ptr = input.ptr.unsafe_offset(in_offset)
-        var out_ptr = output.ptr.unsafe_offset(out_offset)
+        var in_ptr = input.unsafe_ptr().unsafe_offset(in_offset)
+        var out_ptr = output.unsafe_ptr().unsafe_offset(out_offset)
 
         var fwd_status = cudnnConvolutionForward(
             ptr_meta[].ptr_handle,
@@ -7268,7 +7231,7 @@ def _conv3d_cudnn_depth_tiled[
             ptr_meta[].ptr_input_desc,
             in_ptr.unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             algo,
             workspace_buffer.unsafe_ptr().unsafe_bitcast[NoneType](),
@@ -7536,12 +7499,12 @@ def _conv3d_cudnn[
         var find_status = cudnnFindConvolutionForwardAlgorithmEx(
             ptr_meta[].ptr_handle,
             ptr_meta[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             ptr_meta[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
             MAX_ALGOS,
             Pointer(to=returned_count),
             perf,
@@ -7631,16 +7594,16 @@ def _conv3d_cudnn[
         ptr_meta[].ptr_handle,
         Pointer(to=alpha).unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_input_desc,
-        input.ptr.unsafe_bitcast[NoneType](),
+        input.unsafe_ptr().unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_filter_desc,
-        filter.ptr.unsafe_bitcast[NoneType](),
+        filter.unsafe_ptr().unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_conv_desc,
         algo,
         workspace_buffer.unsafe_ptr().unsafe_bitcast[NoneType](),
         workspace_size_var,
         Pointer(to=beta).unsafe_bitcast[NoneType](),
         ptr_meta[].ptr_output_desc,
-        output.ptr.unsafe_bitcast[NoneType](),
+        output.unsafe_ptr().unsafe_bitcast[NoneType](),
     )
     # Free workspace BEFORE sync to release the buffer back to the pool.
     _ = workspace_buffer^
@@ -7669,16 +7632,16 @@ def _conv3d_cudnn[
             ptr_meta[].ptr_handle,
             Pointer(to=alpha).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_input_desc,
-            input.ptr.unsafe_bitcast[NoneType](),
+            input.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_filter_desc,
-            filter.ptr.unsafe_bitcast[NoneType](),
+            filter.unsafe_ptr().unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_conv_desc,
             algo,
             retry_workspace.unsafe_ptr().unsafe_bitcast[NoneType](),
             0,
             Pointer(to=beta).unsafe_bitcast[NoneType](),
             ptr_meta[].ptr_output_desc,
-            output.ptr.unsafe_bitcast[NoneType](),
+            output.unsafe_ptr().unsafe_bitcast[NoneType](),
         )
         _ = retry_workspace^
 

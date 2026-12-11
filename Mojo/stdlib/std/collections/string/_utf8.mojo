@@ -19,68 +19,69 @@ from std.sys.intrinsics import likely
 
 from std.bit import count_leading_zeros
 from std.collections import Span
+from std.collections.string.error import UTF8Error
 
 # ===-----------------------------------------------------------------------===#
 # Validate UTF-8
 # ===-----------------------------------------------------------------------===#
 
-comptime BIGGEST_UTF8_FIRST_BYTE = Byte(0b1111_0100)
+comptime biggest_utf8_first_byte = Byte(0b1111_0100)
 """Since the biggest unicode codepoint is 0x10FFFF then the biggest
 first byte that a utf-8 sequence can have is 0b1111_0100 (0xF4).
 """
 
-comptime TOO_SHORT: UInt8 = 1 << 0
-comptime TOO_LONG: UInt8 = 1 << 1
-comptime OVERLONG_3: UInt8 = 1 << 2
-comptime SURROGATE: UInt8 = 1 << 4
-comptime OVERLONG_2: UInt8 = 1 << 5
-comptime TWO_CONTS: UInt8 = 1 << 7
-comptime TOO_LARGE: UInt8 = 1 << 3
-comptime TOO_LARGE_1000: UInt8 = 1 << 6
-comptime OVERLONG_4: UInt8 = 1 << 6
-comptime CARRY: UInt8 = TOO_SHORT | TOO_LONG | TWO_CONTS
+comptime too_short: UInt8 = 1 << 0
+comptime too_long: UInt8 = 1 << 1
+comptime overlong_3: UInt8 = 1 << 2
+comptime surrogate: UInt8 = 1 << 4
+comptime overlong_2: UInt8 = 1 << 5
+comptime two_conts: UInt8 = 1 << 7
+comptime too_large: UInt8 = 1 << 3
+comptime too_large_1000: UInt8 = 1 << 6
+comptime overlong_4: UInt8 = 1 << 6
+comptime carry: UInt8 = too_short | too_long | two_conts
 
 
 # fmt: off
 comptime shuf1 = SIMD[.uint8, 16](
-    TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG,
-    TOO_LONG, TOO_LONG, TOO_LONG, TOO_LONG,
-    TWO_CONTS, TWO_CONTS, TWO_CONTS, TWO_CONTS,
-    TOO_SHORT | OVERLONG_2,
-    TOO_SHORT,
-    TOO_SHORT | OVERLONG_3 | SURROGATE,
-    TOO_SHORT | TOO_LARGE | TOO_LARGE_1000 | OVERLONG_4
+    too_long, too_long, too_long, too_long,
+    too_long, too_long, too_long, too_long,
+    two_conts, two_conts, two_conts, two_conts,
+    too_short | overlong_2,
+    too_short,
+    too_short | overlong_3 | surrogate,
+    too_short | too_large | too_large_1000 | overlong_4
 )
 
 comptime shuf2 = SIMD[.uint8, 16](
-    CARRY | OVERLONG_3 | OVERLONG_2 | OVERLONG_4,
-    CARRY | OVERLONG_2,
-    CARRY,
-    CARRY,
-    CARRY | TOO_LARGE,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000 | SURROGATE,
-    CARRY | TOO_LARGE | TOO_LARGE_1000,
-    CARRY | TOO_LARGE | TOO_LARGE_1000
+    carry | overlong_3 | overlong_2 | overlong_4,
+    carry | overlong_2,
+    carry,
+    carry,
+    carry | too_large,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000 | surrogate,
+    carry | too_large | too_large_1000,
+    carry | too_large | too_large_1000
 )
 comptime shuf3 = SIMD[.uint8, 16](
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE_1000 | OVERLONG_4,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | OVERLONG_3 | TOO_LARGE,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
-    TOO_LONG | OVERLONG_2 | TWO_CONTS | SURROGATE | TOO_LARGE,
-    TOO_SHORT, TOO_SHORT, TOO_SHORT, TOO_SHORT
+    too_short, too_short, too_short, too_short,
+    too_short, too_short, too_short, too_short,
+    too_long | overlong_2 | two_conts | overlong_3 | too_large_1000 | overlong_4,
+    too_long | overlong_2 | two_conts | overlong_3 | too_large,
+    too_long | overlong_2 | two_conts | surrogate | too_large,
+    too_long | overlong_2 | two_conts | surrogate | too_large,
+    too_short, too_short, too_short, too_short
 )
 
-comptime UTF8_CHAR_WIDTHS: Array[Byte, 256] = [
+comptime utf8_char_widths: Array[Byte, 256] = [
     #  1  2  3  4  5  6  7  8  9  A  B  C  D  E  F
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, # 0
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, # 1
@@ -104,7 +105,7 @@ comptime UTF8_CHAR_WIDTHS: Array[Byte, 256] = [
 
 @inline(.always)
 def _utf8_char_width(b: Byte) -> Int:
-    return Int(materialize[UTF8_CHAR_WIDTHS]()[Int(b)])
+    return Int(materialize[utf8_char_widths]()[Int(b)])
 
 
 @inline(.always)
@@ -146,7 +147,7 @@ def validate_chunk[
     return must23_as_80 ^ sc
 
 
-def _is_valid_utf8_runtime(span: ImmSpan[Byte, _]) -> Bool:
+def _validate_utf8_runtime(span: ImmSpan[Byte, _]) raises UTF8Error:
     """Fast utf-8 validation using SIMD instructions.
 
     References for this algorithm:
@@ -172,7 +173,7 @@ def _is_valid_utf8_runtime(span: ImmSpan[Byte, _]) -> Bool:
         var has_error = validate_chunk(current_bytes, previous)
         previous = current_bytes
         if any(has_error.ne(0)):
-            return False
+            raise _utf8_error_in_block(span, i)
         i += simd_size
 
     var has_error: SIMD[.uint8, simd_size]
@@ -186,48 +187,63 @@ def _is_valid_utf8_runtime(span: ImmSpan[Byte, _]) -> Bool:
         # Add a chunk of 0s to the end to validate continuations bytes
         has_error = validate_chunk(SIMD[.uint8, simd_size](), previous)
 
-    return all(has_error.eq(0))
+    if any(has_error.ne(0)):
+        raise _utf8_error_in_block(span, i)
 
 
-def _is_valid_utf8_comptime(span: ImmSpan[Byte, _]) -> Bool:
+@inline(.never)
+def _utf8_error_in_block(span: ImmSpan[Byte, _], block_start: Int) -> UTF8Error:
+    # The SIMD check finds the block with the error but not its byte. Every
+    # sequence that ends before `block_start` is valid, and a sequence that
+    # continues into the block starts at most 3 bytes before it, so a scan
+    # from the first sequence start in those 3 bytes finds the exact index.
+    var start = max(block_start - 3, 0)
+    while start < block_start and _is_utf8_continuation_byte(
+        span.unsafe_get(start)
+    ):
+        start += 1
+    for chunk in UTF8Chunks(span[start:]):
+        return UTF8Error(valid_up_to=start + chunk.valid.byte_length())
+    return UTF8Error(valid_up_to=start)
+
+
+def _validate_utf8_comptime(span: ImmSpan[Byte, _]) raises UTF8Error:
     var ptr = span.unsafe_ptr()
     var length = Int(len(span))
     var offset = 0
 
     while offset < length:
-        var b0 = ptr[unsafe_offset=offset]
-        if b0 > BIGGEST_UTF8_FIRST_BYTE:
-            return False
+        var b0 = ptr.unsafe_offset(offset)[]
+        if b0 > biggest_utf8_first_byte:
+            raise UTF8Error(valid_up_to=offset)
         var byte_type = _utf8_byte_type(b0)
         if byte_type == 0:
             offset += 1
             continue
         elif byte_type == 1:
-            return False
+            raise UTF8Error(valid_up_to=offset)
 
         for i in range(1, Int(byte_type)):
             var idx = offset + i
             if idx >= length or not _is_utf8_continuation_byte(
-                ptr[unsafe_offset=idx]
+                ptr.unsafe_offset(idx)[]
             ):
-                return False
+                raise UTF8Error(valid_up_to=offset)
 
         # special unicode ranges
-        var b1 = ptr[unsafe_offset=offset + 1]
+        var b1 = ptr.unsafe_offset(offset + 1)[]
         if byte_type == 2 and b0 < 0b1100_0010:
-            return False
+            raise UTF8Error(valid_up_to=offset)
         elif b0 == 0xE0 and b1 < 0xA0:
-            return False
+            raise UTF8Error(valid_up_to=offset)
         elif b0 == 0xED and b1 > 0x9F:
-            return False
+            raise UTF8Error(valid_up_to=offset)
         elif b0 == 0xF0 and b1 < 0x90:
-            return False
+            raise UTF8Error(valid_up_to=offset)
         elif b0 == 0xF4 and b1 > 0x8F:
-            return False
+            raise UTF8Error(valid_up_to=offset)
 
         offset += Int(byte_type)
-
-    return True
 
 
 @inline(.nodebug)
@@ -256,10 +272,28 @@ def _is_valid_utf8(span: ImmSpan[Byte, _]) -> Bool:
     U+40000..U+FFFFF   | F1..F3     | 80..BF      | 80..BF     | 80..BF      |
     U+100000..U+10FFFF | F4         | 80..**8F**  | 80..BF     | 80..BF      |
     """
+    try:
+        _validate_utf8(span)
+    except:
+        return False
+    return True
+
+
+@inline(.nodebug)
+def _validate_utf8(span: ImmSpan[Byte, _]) raises UTF8Error:
+    """Verify that the bytes are valid UTF-8.
+
+    Args:
+        span: The Span of bytes.
+
+    Raises:
+        `UTF8Error` with the length of the longest valid prefix if the bytes
+        are not valid UTF-8.
+    """
     if __is_run_in_comptime_interpreter:
-        return _is_valid_utf8_comptime(span)
+        _validate_utf8_comptime(span)
     else:
-        return _is_valid_utf8_runtime(span)
+        _validate_utf8_runtime(span)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -294,7 +328,7 @@ def _utf8_first_byte_sequence_length(b: Byte) -> Int:
     """Get the length of the sequence starting with given byte. Do note that
     this does not work correctly if given a continuation byte."""
 
-    assert b <= BIGGEST_UTF8_FIRST_BYTE, "first byte is out of range for utf-8"
+    assert b <= biggest_utf8_first_byte, "first byte is out of range for utf-8"
     assert not _is_utf8_continuation_byte(
         b
     ), "Function does not work correctly if given a continuation byte."
@@ -315,7 +349,7 @@ def _utf8_byte_type(b: SIMD[.uint8, _], /) -> type_of(b):
         - 3 -> start of 3 byte long sequence.
         - 4 -> start of 4 byte long sequence.
     """
-    assert b <= BIGGEST_UTF8_FIRST_BYTE, "first byte is out of range for utf-8"
+    assert b <= biggest_utf8_first_byte, "first byte is out of range for utf-8"
     return count_leading_zeros(~b)
 
 
@@ -345,7 +379,7 @@ def _is_newline_char_utf8[
     elif char_len == 4:
         return False
 
-    var b1 = p[unsafe_offset=eol_start + 1]
+    var b1 = p.unsafe_offset(eol_start + 1)[]
     if char_len == 2:
         var is_next_line = b0 == 0xC2 and b1 == 0x85  # unicode next line \x85
 
@@ -355,7 +389,7 @@ def _is_newline_char_utf8[
             return is_next_line
     else:  # unicode line sep or paragraph sep: \u2028 , \u2029
         assert char_len == 3, "invalid UTF-8 byte length"
-        var b2 = p[unsafe_offset=eol_start + 2]
+        var b2 = p.unsafe_offset(eol_start + 2)[]
         return b0 == 0xE2 and b1 == 0x80 and (b2 == 0xA8 or b2 == 0xA9)
 
 
@@ -411,7 +445,7 @@ struct UTF8Chunks[origin: ImmOrigin](ImplicitlyCopyable, Iterable, Iterator):
         @inline(.always)
         def is_continuation_byte(byte: Byte) -> Bool:
             # Check if byte has the pattern 10xxxxxx (continuation byte).
-            return byte & 192 == TWO_CONTS
+            return byte & 192 == two_conts
 
         var i = 0
         var valid_up_to = 0
@@ -422,7 +456,7 @@ struct UTF8Chunks[origin: ImmOrigin](ImplicitlyCopyable, Iterable, Iterator):
 
             # ASCII bytes (0-127) are always valid single-byte characters
             # Multi-byte sequences start with bytes >= 128
-            if byte >= TWO_CONTS:
+            if byte >= two_conts:
                 var width = _utf8_char_width(byte)
 
                 # 2-byte sequence: one continuation byte must follow

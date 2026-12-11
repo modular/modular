@@ -13,8 +13,9 @@
 """The fused Laguna + DFlash graph's no-GPU gate.
 
 The pairing resolves through the registry, and the fused module stages on CPU
-with a tiny target and drafter, without compiling. What is pinned is what
-Mach binds: the graph's name, its inputs and the drafter's weight names.
+with a tiny target and drafter, without compiling. What is pinned is what an
+engine serving the export binds: the graph's named inputs and its weight
+names.
 """
 
 from __future__ import annotations
@@ -33,11 +34,12 @@ from laguna_dflash_fixtures import (
 )
 from laguna_spec_fixtures import build_decoder, fake_weights, target_config
 from max import functional as F
+from max import tree
 from max.driver import CPU
 from max.dtype import DType
 from max.nn import _graph_ops as kernels
 from max.nn.outputs import ReturnHiddenStates
-from max.pipelines.architectures.dflash_laguna_modulev3 import (
+from max.pipelines.architectures.laguna_modulev3.dflash_config import (
     DFlashLagunaDraftConfig,
 )
 from max.pipelines.architectures.laguna_modulev3.spec_adapters import (
@@ -45,6 +47,7 @@ from max.pipelines.architectures.laguna_modulev3.spec_adapters import (
     LagunaBlockTarget,
     verify,
 )
+from max.pipelines.lib import ServeEngine
 from max.pipelines.lib.arch_lookup import find_architecture
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModuleV3PipelineModel,
@@ -55,7 +58,7 @@ from max.tensor import default_device, default_dtype
 from max.tensor.compilation import StagedGraph
 
 GRAPH_NAME = "unified_dflash_laguna"
-"""The name Mach's block adapter binds Laguna's fused graph by."""
+"""The name the pairing compiles Laguna's fused graph under."""
 
 
 def test_the_pairing_resolves_to_the_fused_modulev3_model() -> None:
@@ -70,6 +73,7 @@ def test_the_pairing_resolves_to_the_fused_modulev3_model() -> None:
     assert arch.pipeline_model is _SpecDecodeModuleV3PipelineModel
     assert arch.spec_decode_graph_names["dflash"] == GRAPH_NAME
     assert arch.supports_spec_decode_mixed_batches
+    assert arch.engine is ServeEngine.MACH_ONLY
     assert spec_adapters.has_adapter("LagunaForCausalLM_ModuleV3")
     # A served config checks the draft by its checkpoint's own name.
     draft = find_architecture("DFlashLagunaForCausalLM")
@@ -112,14 +116,29 @@ def test_the_graph_stages_under_the_engine_binding_name(
     assert graph.graph.name == GRAPH_NAME
 
 
-def test_the_inputs_are_the_block_adapters(
+def test_the_graph_takes_a_named_input_tree(
     staged: tuple[StagedGraph[Any, Any], set[str]],
 ) -> None:
-    """No bitmask triple: its host-wait op is GPU-only."""
+    """An engine binds the fused graph's inputs by the groups of one tree.
+
+    The ``kv`` group holds the target's two cache leaves, then the
+    drafter's. No input is a bitmask: its host-wait op is GPU-only.
+    """
+    call = build_module().driver_call()
+    named = call.input_tree
+    assert named is not None, "every input of the fused graph is named"
+    assert [str(t) for t in tree.leaves(named)] == [
+        str(t) for t in call.input_types
+    ]
+    assert list(named["kv"]) == ["target", "draft"]
+    assert list(named["kv"]["target"]) == [
+        "sliding_attention",
+        "full_attention",
+    ]
     graph, _ = staged
-    inputs = graph.graph.inputs
     assert not any(
-        getattr(value.type, "dtype", None) == DType.bool for value in inputs
+        getattr(value.type, "dtype", None) == DType.bool
+        for value in graph.graph.inputs
     )
 
 

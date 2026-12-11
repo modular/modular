@@ -13,6 +13,7 @@
 """Provides input pairs for testing two-argument math functions such as
 `hypot` and `remainder`."""
 
+from std.builtin._enum import EnumLike
 from std.math import inf, nan
 from std.utils.numerics import FPUtils, max_finite
 
@@ -41,14 +42,14 @@ struct PairMode(EnumLike, Equatable, ImplicitlyCopyable):
     `mantissa_width + 1` bits, where an inexact `x / y` misjudges
     `trunc(x / y)`."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "random_bits".value,
         "integer_y".value,
         "small_quotients".value,
         "near_multiples".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

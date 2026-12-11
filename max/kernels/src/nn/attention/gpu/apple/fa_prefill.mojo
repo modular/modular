@@ -217,16 +217,14 @@ def _softmax_update[
       5. `output *= alpha`
     """
     var m_tile = _softmax_row_max[num_n_mmas](scores)
-    var m_new = Array[_, _SOFTMAX_FRAG_ROWS](
-        fill_with_unrolled=lambda [i: Int]() -> Float32: max(sm_m[i], m_tile[i])
+    var m_new = Array[Float32, _SOFTMAX_FRAG_ROWS](
+        fill_with_unrolled=lambda [i](): max(sm_m[i], m_tile[i])
     )
     # A still-fully-masked row keeps its running max at the finite NEG_INF floor
     # (finite, so the subtraction never NaNs), and resolves once its first real
     # key arrives in a later tile.
-    var alpha = Array[_, _SOFTMAX_FRAG_ROWS](
-        fill_with_unrolled=lambda [i: Int]() -> Float32: exp2(
-            sm_m[i] - m_new[i]
-        )
+    var alpha = Array[Float32, _SOFTMAX_FRAG_ROWS](
+        fill_with_unrolled=lambda [i](): exp2(sm_m[i] - m_new[i])
     )
 
     # Accumulate `l` from each P fragment while it is still register-live (vs a
@@ -273,8 +271,8 @@ def _softmax_normalize[
     window and the key range; causal always attends its own position and the sink
     seed keeps `l >= 1`, so the guard is a no-op there.
     """
-    var inv = Array[_, _SOFTMAX_FRAG_ROWS](
-        fill_with_unrolled=lambda [i: Int]() -> Float32: (
+    var inv = Array[Float32, _SOFTMAX_FRAG_ROWS](
+        fill_with_unrolled=lambda [i](): (
             Float32(1) / sm_l[i] if sm_l[i] > Float32(0) else Float32(0)
         )
     )
@@ -498,7 +496,7 @@ def fa_prefill_apple_core[
     # Offsetting through the engine keeps `q`'s engine on the view; the `ptr=`
     # constructor would pin this tile to `DefaultEngine`.
     var q_tile = q.OffsetViewType[
-        TypeList.of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
+        TypeList.Of[Scalar[q.linear_idx_type]](), type_of(q_layout_val)
     ](
         q._offset_storage(
             Scalar[q.linear_idx_type](q_offset + q_load_row0 * q_row_stride)
@@ -843,7 +841,7 @@ def fa_prefill_apple_core[
         Coord(Idx[SQ], Idx[Depth]), Coord(q_row_stride, Idx[1])
     )
     var out_tile = output.OffsetViewType[
-        TypeList.of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
+        TypeList.Of[Scalar[output.linear_idx_type]](), type_of(out_layout_val)
     ](
         output._offset_storage(
             Scalar[output.linear_idx_type](out_offset + q_row0 * q_row_stride)

@@ -48,8 +48,8 @@ def tcgen05_st_ld_roundtrip_kernel[
 
     var tmem_addr = ptr_tmem_addr[0]
 
-    var data_st = Array[_, width](
-        fill_with=lambda (n: Int) -> Float32: Float32(thread_idx.x * N + n)
+    var data_st = Array[Float32, width](
+        fill_with=lambda n: Float32(thread_idx.x * N + n)
     )
 
     tcgen05_st[

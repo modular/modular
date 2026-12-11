@@ -22,6 +22,8 @@
 
 #include "mlir/Bytecode/BytecodeWriter.h"
 
+#include <optional>
+
 using namespace M;
 
 namespace {
@@ -41,8 +43,6 @@ enum class State {
 State nextState(State state) {
   return (State)std::min((int)State::Done, (int)state + 1);
 }
-
-bool isAfter(State lhs, State rhs) { return (int)lhs > (int)rhs; }
 
 struct Node
     : public KGEN::SCCNode<Node, KGEN::GeneratorOpInterface, KGEN::CallOp> {
@@ -76,6 +76,17 @@ struct Node
   StringAttr totalHash;
 
   State state{State::SetGenerator};
+
+  /// Per-SCC state, carried on the SCC's first node. `SCCGraph::doAnalysis`
+  /// gives one SCC to one thread, so these need no synchronization.
+  ///
+  /// How many members have computed their generator hash. Replaces an O(n)
+  /// scan of the SCC on every visit of every member.
+  unsigned sccGeneratorsHashed = 0;
+  /// The SCC-member renaming every member's generator hash applies. The map
+  /// is the same for all of them, so it is built once rather than n times.
+  /// Empty until the SCC's first member builds it.
+  std::optional<llvm::SmallDenseMap<SymbolRefAttr, SymbolRefAttr>> sccRenaming;
 };
 
 struct Graph : public KGEN::SCCGraph<Graph, Node> {
@@ -145,12 +156,16 @@ bool Graph::setGeneratorHash(Node *node) {
 
   // Erasing names works for SCC inputs only because setInputsHash incorporates
   // each callsite; map references to SCC members to unique numbers instead.
-  llvm::SmallDenseMap<SymbolRefAttr, SymbolRefAttr> attrMap;
-  for (auto [index, sccNode] : llvm::enumerate(node->scc->nodes)) {
-    auto name = FlatSymbolRefAttr::get(sccNode->functionName);
-    attrMap[name] =
-        FlatSymbolRefAttr::get(builder.getStringAttr(std::to_string(index)));
+  Node *rep = node->scc->nodes.front();
+  if (!rep->sccRenaming) {
+    auto &renaming = rep->sccRenaming.emplace();
+    for (auto [index, sccNode] : llvm::enumerate(node->scc->nodes)) {
+      auto name = FlatSymbolRefAttr::get(sccNode->functionName);
+      renaming[name] =
+          FlatSymbolRefAttr::get(builder.getStringAttr(std::to_string(index)));
+    }
   }
+  const auto &attrMap = *rep->sccRenaming;
 
   auto emptyString = FlatSymbolRefAttr::get(builder.getStringAttr(""));
   auto unknownLoc = UnknownLoc::get(ctx);
@@ -186,6 +201,7 @@ bool Graph::setGeneratorHash(Node *node) {
   (void)mlir::writeBytecodeToFile(*clone, *node->hasher);
 
   node->generatorHash = builder.getStringAttr(node->hasher->hashString());
+  ++rep->sccGeneratorsHashed;
   return true;
 }
 
@@ -205,9 +221,7 @@ bool Graph::setInputsHash(Node *node) {
 
 bool Graph::setSccHash(Node *node) {
   // Can only proceed if all nodes in the SCC have their generator hashes set.
-  if (!llvm::all_of(node->scc->nodes, [&](Node *sccNode) {
-        return isAfter(sccNode->state, State::SetGenerator);
-      }))
+  if (node->scc->nodes.front()->sccGeneratorsHashed != node->scc->nodes.size())
     return false;
 
   for (auto sccNode : node->scc->nodes)

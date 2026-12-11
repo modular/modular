@@ -34,7 +34,7 @@ from std.python.bindings import PythonModuleBuilder
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
+def PyInit_mojo_module() abi(.c) -> PythonObject:
     try:
         var b = PythonModuleBuilder("mojo_module")
 
@@ -80,7 +80,7 @@ def add_def(a: PythonObject, b: PythonObject) raises -> PythonObject:
 
 
 @export
-def noop_raw(py_self: PyObjectPtr, args: PyObjectPtr) abi("C") -> PyObjectPtr:
+def noop_raw(py_self: PyObjectPtr, args: PyObjectPtr) abi(.c) -> PyObjectPtr:
     ref cpy = Python().cpython()
     # PyTuple_GetItem returns a borrowed reference; we must IncRef before
     # returning, since the caller expects a new (owned) reference.
@@ -89,7 +89,7 @@ def noop_raw(py_self: PyObjectPtr, args: PyObjectPtr) abi("C") -> PyObjectPtr:
 
 
 @export
-def add_raw(py_self: PyObjectPtr, args: PyObjectPtr) abi("C") -> PyObjectPtr:
+def add_raw(py_self: PyObjectPtr, args: PyObjectPtr) abi(.c) -> PyObjectPtr:
     ref cpy = Python().cpython()
     var a = cpy.PyTuple_GetItem(args, 0)
     var b = cpy.PyTuple_GetItem(args, 1)
@@ -108,7 +108,7 @@ def noop_raw_fastcall(
     py_self: PyObjectPtr,
     args: Pointer[PyObjectPtr, MutUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     ref cpy = Python().cpython()
     return cpy.Py_NewRef(args[])
 
@@ -118,10 +118,10 @@ def add_raw_fastcall(
     py_self: PyObjectPtr,
     args: Pointer[PyObjectPtr, MutUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     ref cpy = Python().cpython()
     # Read directly from the borrowed `PyObject *const *` array, matching the
     # METH_FASTCALL convention CPython uses to invoke the callee.
     var ai = cpy.PyLong_AsSsize_t(args[])
-    var bi = cpy.PyLong_AsSsize_t(args[unsafe_offset=1])
+    var bi = cpy.PyLong_AsSsize_t(args.unsafe_offset(1)[])
     return cpy.PyLong_FromSsize_t(ai + bi)

@@ -98,7 +98,7 @@ initialized or uninitialized:
   be declared but uninitialized.
 
   ```mojo no-test
-  var ptr: Pointer[Int, MutUntrackedOrigin]
+  var ptr: Pointer[Int, MutUnsafeUntrackedOrigin]
   ```
 
 - Pointing to allocated, uninitialized memory. The
@@ -263,12 +263,10 @@ ptr[] = 0
 5
 ```
 
-If you've allocated space for multiple values, you can use subscript syntax
-with the `unsafe_offset` keyword argument to access the values:
+If you've allocated space for multiple values, offset the pointer with
+`unsafe_offset()`, then dereference it to access a value:
 
 ```mojo no-test
-ptr[unsafe_offset=3] = 0
-# Equivalent to:
 ptr.unsafe_offset(3)[] = 0
 ```
 
@@ -385,13 +383,13 @@ for offset in range(6):
     float_ptr.unsafe_offset(offset).unsafe_write(0.0)
 ```
 
-Once the values are initialized, you can access them using subscript syntax
-with the `unsafe_offset` keyword argument:
+Once the values are initialized, you can access them by offsetting the
+pointer and dereferencing it:
 
 ```mojo
-float_ptr[unsafe_offset=2] = 3.0
+float_ptr.unsafe_offset(2)[] = 3.0
 for offset in range(6):
-    print(float_ptr[unsafe_offset=offset], end=", ")
+    print(float_ptr.unsafe_offset(offset)[], end=", ")
 ```
 
 ```output
@@ -424,11 +422,12 @@ var s = "Testing"
 var s_ptr = Pointer(to=s)
 ```
 
-When allocating memory with the `alloc()` function, the returned pointer has an
-`origin` value of `MutUntrackedOrigin`. This value represents an origin that is
-mutable and doesn't *alias* existing values. For example, it doesn't point to
-the memory allocated for any other variable. This memory isn't
-tracked by Mojo's lifetime checker and you're responsible for freeing it.
+When you take ownership of an allocation with `unsafe_leak()`, the returned
+pointer has an `origin` value of `MutUnsafeUntrackedOrigin`. This origin is
+mutable and empty: the pointer keeps no Mojo value alive, and Mojo's lifetime
+checker doesn't track the memory, so you're responsible for freeing it. For
+more information, see
+[Untracked origins](/docs/manual/values/lifetimes/#untracked-origins).
 
 If you're using a pointer in the implementation of a struct, you usually
 don't have to worry about the origin, as long as the pointer isn't exposed
@@ -473,7 +472,7 @@ origin. Here's an example:
 ```mojo
 def print_bytes(bytes: Pointer[mut=False, Byte, _], count: Int):
     for i in range(count):
-        print(hex(bytes[unsafe_offset=i]), end=" ")
+        print(hex(bytes.unsafe_offset(i)[]), end=" ")
     print()
 ```
 
@@ -489,7 +488,7 @@ but the function can't mutate the data.
 in [`Optional`](/docs/std/collections/optional/Optional/):
 
 ```mojo
-var ptr = Optional[Pointer[Int, MutUntrackedOrigin]]()
+var ptr = Optional[Pointer[Int, MutUnsafeUntrackedOrigin]]()
 ```
 
 This creates an `Optional` with a value of `None`, which is equivalent
@@ -501,7 +500,6 @@ To check whether an optional pointer is null and unwrap it, use
 
 ```mojo
 if case .some(p) = ptr:
-    # ptr is not None — safe to unwrap
     print(p[])
 ```
 
@@ -509,11 +507,11 @@ When you need a non-null value for deferred initialization, use
 `unsafe_dangling()` instead of an `Optional`:
 
 ```mojo
-var ptr = Pointer[Int, MutUntrackedOrigin].unsafe_dangling()
+var ptr = Pointer[Int, MutUnsafeUntrackedOrigin].unsafe_dangling()
 ```
 
 For a practical example of optional pointers in a data structure, see
-[Self-referential structs](/docs/manual/structs/reference/).
+[Self-referential structs](/docs/manual/pointers/reference/).
 
 ## More memory allocation patterns
 
@@ -655,7 +653,7 @@ You can create a `Pointer` from a raw memory address using the
 
 ```mojo
 def write_to_address(mmio_address: Int, value: Int32):
-    var ptr = Pointer[Int32, MutUntrackedOrigin](
+    var ptr = Pointer[Int32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=mmio_address
     )
 
@@ -695,7 +693,7 @@ def share_array() raises:
     var arr = np.array(Python.list(1, 2, 3, 4, 5, 6, 7, 8, 9))
     var ptr = arr.ctypes.data.unsafe_get_as_pointer[.int64]()
     for i in range(9):
-        print(ptr[unsafe_offset=i], end=", ")
+        print(ptr.unsafe_offset(i)[], end=", ")
     print()
 
 def main() raises:
@@ -720,16 +718,16 @@ specify the return type as a `Pointer`, and Mojo will handle the type conversion
 for you.
 
 Notably, the `origin` parameter when working across FFI boundaries should often
-be set to `(Mut/Immut)UntrackedOrigin`, since the pointer points to memory
-allocated outside of the Mojo program.
+be set to `MutUnsafeUntrackedOrigin` or `ImmUnsafeUntrackedOrigin`, since the
+pointer points to memory allocated outside of the Mojo program.
 
 ```mojo no-test
 from std.ffi import external_call
 
-def get_foreign_pointer() -> Pointer[Int, MutUntrackedOrigin]:
+def get_foreign_pointer() -> Pointer[Int, MutUnsafeUntrackedOrigin]:
     var ptr = external_call[
         "my_c_function", # external function name
-        Pointer[Int, MutUntrackedOrigin] # return type
+        Pointer[Int, MutUnsafeUntrackedOrigin] # return type
     ]()
     return ptr
 ```
@@ -780,7 +778,7 @@ def read_chunks(
         var ui32_ptr = ptr.unsafe_offset(1).unsafe_bitcast[UInt32]()
         var chunk = List[UInt32](capacity=chunk_size)
         for i in range(chunk_size):
-            chunk.append(ui32_ptr[unsafe_offset=i])
+            chunk.append(ui32_ptr.unsafe_offset(i)[])
         # List is not implicitly copyable, so it needs the transfer sigil (^)
         chunks.append(chunk^)
         # Move our pointer to the next byte after the current chunk
@@ -807,7 +805,7 @@ example, if the function above were reading big-endian data, you'd need to
 change a single line:
 
 ```mojo no-test
-chunk.append(byte_swap(ui32_ptr[unsafe_offset=i]))
+chunk.append(byte_swap(ui32_ptr.unsafe_offset(i)[]))
 ```
 
 ## Working with SIMD vectors

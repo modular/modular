@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "max/max_license/API/c/EngineConfig.h"
+#include "AsyncRT/Runtime/CPUDevice.h"
 #include "Support/Configuration.h"
 #include "llvm/ADT/StringExtras.h"
 
@@ -23,7 +24,8 @@ using namespace M;
 // identifier to use, if specified, under the section 'triton_modular_backend'
 // and key 'context_name'. If found, use it as the context name, otherwise
 // use 'AsyncRT Thread ' as the prefix for threads in the thread pool.
-M::Engine::Config::Config() {
+M::Engine::Config::Config()
+    : threadBusyWaitTime(AsyncRT::getDefaultThreadBusyWaitTime()) {
   M::Config config;
   ErrorOr<M::Config> configOr = M::Config::open();
   if (!configOr.isError()) {
@@ -36,14 +38,6 @@ M::Engine::Config::Config() {
     contextThreadPoolName = val.str();
   }
 
-  // Consider a default num_threads.
-  val = config.getValue("runtime.num_threads");
-  if (!val.empty()) {
-    int parsedValue;
-    if (llvm::to_integer<int>(val, parsedValue))
-      setNumThreads(parsedValue);
-  }
-
   // Extract a thread busy wait time.
   val = config.getValue("runtime.thread_busy_wait_time_us");
   if (!val.empty()) {
@@ -51,10 +45,6 @@ M::Engine::Config::Config() {
     if (llvm::to_integer<size_t>(val, parsedValue))
       threadBusyWaitTime = std::chrono::microseconds(parsedValue);
   }
-}
-
-void M::Engine::Config::setNumThreads(size_t count) {
-  numThreads = count; // May still be zero (intentional).
 }
 
 void M::Engine::Config::setMaxThreads(size_t count) {

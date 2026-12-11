@@ -27,7 +27,6 @@ from extensibility import (
 
 
 from std.utils.coord import Coord
-from std.utils.index import IndexList
 
 comptime logger = Logger()
 
@@ -98,5 +97,5 @@ struct AddOneCustom:
 @extensibility.register_shape_function("add_one_custom")
 def add_one_custom_shape(
     x: Some[Tensor],
-) raises -> IndexList[type_of(x).rank]:
+) raises -> type_of(x.shape()):
     raise "NotImplemented"

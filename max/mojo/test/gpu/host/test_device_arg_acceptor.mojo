@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.sys import CompilationTarget
 from std.testing import assert_equal, TestSuite
 
@@ -73,8 +74,8 @@ def test_launcher_validates_accepted_arguments() raises:
     comptime assert not _HostPair._is_implicitly_encodable_to[_DevicePair]()
     var validated = _validate_encodable_arguments[
         CompilationTarget(),
-        DeclaredArgTypes=TypeList.of[Trait=AnyType, _DeviceView, _DevicePair](),
-        ActualArgTypes=TypeList.of[
+        DeclaredArgTypes=TypeList.Of[Trait=AnyType, _DeviceView, _DevicePair](),
+        ActualArgTypes=TypeList.Of[
             Trait=DevicePassable, _HostBuffer, _HostPair
         ](),
     ]()

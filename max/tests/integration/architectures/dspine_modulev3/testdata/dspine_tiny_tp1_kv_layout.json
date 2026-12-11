@@ -17,7 +17,7 @@
         {
           "bytes_per_page": 65536,
           "group": "full",
-          "leaf_id": "target.attn.full_group",
+          "leaf_id": "attn.full_group",
           "stride_alignment": null,
           "window_size": null
         }

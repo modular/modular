@@ -16,9 +16,9 @@ An expert-parallel target at one attention replica (Mistral Large 4's TP8
 attention beside EP8 routed experts) declares the collective buffers on an
 undistributed signature, and the batch that feeds it comes from *its own*
 batching rather than the spec-decode one. That batching is the target's, so
-what it carries is the target's too: ``DeepseekV3Inputs`` holds the tokens, the
-offsets, the logit count, the context lengths and the EP buffers, and no signal
-buffers at all, because a ``ModuleV3`` trace appends those itself.
+what it carries is the target's too: its decoder batch holds the tokens, the
+offsets, the logit count, the context lengths and the EP buffers, and no
+signal buffers, because a ``ModuleV3`` trace appends those itself.
 
 Both facts are pinned here, against a batch shaped like that one: the runtime's
 signal buffers stand in for the absent field, and a batch that stages a
@@ -38,6 +38,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -49,6 +50,9 @@ from max.nn.ep.init import payload_types
 from max.nn.ep_config import EPConfig
 from max.pipelines.architectures.dspark_mistral_large4_modulev3.arch import (
     dspark_mistral_large4_modulev3_draft_arch,
+)
+from max.pipelines.architectures.mistral_large4_modulev3.modules import (
+    MistralLarge4Decoder,
 )
 from max.pipelines.lib.pipeline_variants import spec_decode_pipeline_model
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
@@ -123,7 +127,7 @@ def _config(*, ep_tail: bool, arity: int | None = None) -> SpecDecodeArchConfig:
 
 
 def _batch(ep_inputs: tuple[Buffer, ...]) -> Any:
-    """A ``DeepseekV3Inputs``-shaped batch: no ``signal_buffers`` field."""
+    """A target decoder batch without signal buffers."""
     return SimpleNamespace(
         tokens=Buffer.zeros(shape=[3], dtype=DType.int64),
         input_row_offsets=Buffer.zeros(shape=[3], dtype=DType.uint32),
@@ -170,9 +174,9 @@ def _batching(batch: Any) -> Any:
 def test_an_ep_tail_batch_takes_the_runtimes_signal_buffers() -> None:
     """The target's batching holds none, so the runtime's are the ones bound.
 
-    ``DeepseekV3Inputs`` has no ``signal_buffers`` field, and a ``ModuleV3``
-    trace appends the mesh's own; reading the field off the target's inputs
-    raised ``AttributeError`` on the first batch of such a pairing.
+    A ``ModuleV3`` target's batch holds no signal buffers, since its trace
+    appends the mesh's own; reading the field off the target's inputs raised
+    ``AttributeError`` on the first batch of such a pairing.
     """
     config = _config(ep_tail=True)
     batch = _batch(_tail())
@@ -228,6 +232,12 @@ def test_a_batch_without_an_ep_tail_stages_no_collectives() -> None:
     assert inputs.signal_buffers == [AIR]
 
 
+def _target_without_ep() -> MistralLarge4Decoder:
+    target = MagicMock(spec=MistralLarge4Decoder)
+    target.model = SimpleNamespace(ep_config=None)
+    return target
+
+
 def test_the_tail_width_a_non_ep_spec_records_is_zero() -> None:
     """The width is only recorded for a tail that is declared."""
     spec = spec_decode_pipeline_model._input_type_spec(
@@ -238,7 +248,7 @@ def test_the_tail_width_a_non_ep_spec_records_is_zero() -> None:
         [DeviceRef.CPU()],
         ARCH,
         # A target whose build bound no EP initializer declares no tail...
-        SimpleNamespace(ep_config=None),
+        _target_without_ep(),
         distributed=False,
         include_signal_buffers=True,
         trace_owns_signal_buffers=True,

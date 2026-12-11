@@ -16,7 +16,6 @@
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
 from std.math import ceildiv, min, max
 
 
@@ -361,17 +360,14 @@ def main() raises:
     var total = m + n
 
     # Allocate host memory
-    var h_A = unsafe_alloc[Int32](m)
-    var h_B = unsafe_alloc[Int32](n)
-    var h_C = unsafe_alloc[Int32](total)
-    var h_ref = unsafe_alloc[Int32](total)
+    var h_C = List(length=total, fill=Int32(0))
+    var h_ref = List(length=total, fill=Int32(0))
 
     # Initialize sorted arrays
-    for i in range(m):
-        h_A[i] = Int32(i * 2)  # Even numbers
-
-    for i in range(n):
-        h_B[i] = Int32(i * 2 + 1)  # Odd numbers
+    # Even numbers
+    var h_A = List[Int32](length=m, fill_with=lambda i: Int32(i * 2))
+    # Odd numbers
+    var h_B = List[Int32](length=n, fill_with=lambda i: Int32(i * 2 + 1))
 
     # Create device context
     var ctx = DeviceContext()
@@ -411,7 +407,7 @@ def main() raises:
     ctx.synchronize()
 
     # Run CPU reference
-    cpu_merge(h_A, m, h_B, n, h_ref)
+    cpu_merge(h_A.unsafe_ptr(), m, h_B.unsafe_ptr(), n, h_ref.unsafe_ptr())
 
     # Print sample
     print("\nFirst 20 merged: ", end="")
@@ -428,12 +424,6 @@ def main() raises:
                     "Error at index ", i, ": CPU=", h_ref[i], ", GPU=", h_C[i]
                 )
             errors += 1
-
-    # Free memory
-    h_A.unsafe_free()
-    h_B.unsafe_free()
-    h_C.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

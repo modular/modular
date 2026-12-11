@@ -71,11 +71,11 @@ def _check_last_axis_gather[
     var outer = input.num_elements() // dim
     for o in range(outer):
         for k in range(num_indices):
-            var j = Int(indices.ptr[unsafe_offset=k])
+            var j = Int(indices.unsafe_ptr()[unsafe_offset=k])
             if j < 0:
                 j += dim
-            var got = output.ptr[unsafe_offset=o * num_indices + k]
-            var expected = input.ptr[unsafe_offset=o * dim + j]
+            var got = output.unsafe_ptr()[unsafe_offset=o * num_indices + k]
+            var expected = input.unsafe_ptr()[unsafe_offset=o * dim + j]
             assert_equal(got, expected)
 
 

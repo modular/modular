@@ -20,9 +20,8 @@ modulo rule at the point of use, and it emits the HF-style ``config.json`` the
 rest of MAX and Mach read (:func:`normalized_hf_config`), reproducing
 ``transformers``' ``convert_mistral_large4_to_hf.py`` output.
 
-``MistralLarge4NormalizedConfig`` is not yet an ``ArchConfig``: M0 ships
-metadata only. M1's ``MistralLarge4Config`` (which forks
-``DeepseekV3_2Config``) is built from it.
+``MistralLarge4NormalizedConfig`` is not an ``ArchConfig``: it carries
+metadata only, and :class:`~.config.MistralLarge4Config` is built from it.
 """
 
 from __future__ import annotations
@@ -113,6 +112,12 @@ split-K for this many rows, so a one-row decode step reduces each row's keys in
 the verify's order and a solo request's greedy output does not depend on
 whether speculation is on.
 """
+
+SM100_ARCHS = frozenset(
+    ("sm_100", "sm_100a", "sm_101", "sm_101a", "sm_103", "sm_103a")
+)
+"""The targets the SM100 matmul dispatch serves, as the stdlib's
+``_has_blackwell_tcgen05`` names them."""
 
 
 def pins_verify_split(row_invariant_decode: bool, graph_mode: str) -> bool:
@@ -288,8 +293,8 @@ class MistralLarge4Quantization:
     """ModelOpt per-module quantization, resolved by longest prefix.
 
     ``modules`` holds the checkpoint's own module paths, so resolution happens
-    on checkpoint names rather than on the module names
-    :mod:`.weight_adapters` derives.
+    on checkpoint names rather than on the module names the weight rules
+    derive.
     """
 
     method: str

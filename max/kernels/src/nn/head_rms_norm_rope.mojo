@@ -29,6 +29,7 @@ the lane functions below.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv, rsqrt
+from std.memory import MutOpaquePointer
 
 from algorithm.bisect import bisect_right
 from internal_utils.fp8_utils import cast_saturating
@@ -120,17 +121,13 @@ struct GateArgs(DevicePassable, ImplicitlyCopyable):
 def head_norm(x: Piece, eps: Float32) -> Piece:
     """The lane's piece of `rms_norm` over its 8-lane head row.
 
-    Adds as `rowwise`'s warp tier does at 64 channels: lane `l` of 32 sums
-    channels `2l, 2l + 1`, then strides 16, 8, 4, 2, 1. This lane holds that
-    warp's lanes `4j .. 4j + 3`: three strides are shuffles, two are local.
+    Adds as `rowwise`'s warp tier does at 64 channels: a group of 8 lanes per
+    row, lane `l` sums its channels `8l .. 8l + 7` with `reduce_add`, then
+    `lane_group_sum` joins the group.
     """
     var xf = x.cast[DType.float32]()
     var sq = xf * xf
-    var p = sq.deinterleave()[0] + sq.deinterleave()[1]
-    p += warp.shuffle_xor(p, 4)
-    p += warp.shuffle_xor(p, 2)
-    p += warp.shuffle_xor(p, 1)
-    var ssq = (p[0] + p[2]) + (p[1] + p[3])
+    var ssq = warp.lane_group_sum[num_lanes=LANES](sq.reduce_add())
     return (xf * rsqrt(ssq / Float32(HEAD_DIM) + eps)).cast[DType.bfloat16]()
 
 
@@ -142,7 +139,7 @@ def _batch_of(offsets: In[DType.uint32], batch: Int, token: Int) -> Int:
         bisect_right(
             batch,
             token,
-            lambda (i: Int) {offsets} -> Int: Int(offsets[unsafe_offset=i]),
+            lambda i {offsets}: Int(offsets[unsafe_offset=i]),
         )
         - 1,
         0,

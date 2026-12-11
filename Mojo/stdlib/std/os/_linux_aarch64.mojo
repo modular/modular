@@ -13,6 +13,7 @@
 
 from std.collections import Array
 from std.ffi import external_call
+from std.io import IOError
 from std.time.time import _CTimeSpec
 
 from .fstat import stat_result
@@ -28,7 +29,7 @@ comptime blkcnt_t = Int64
 comptime blksize_t = Int32
 
 
-struct _c_stat(Copyable, Defaultable, Writable):
+struct _CStat(Copyable, Defaultable, Writable):
     var st_dev: dev_t
     """ID of device containing file."""
     var st_ino: Int64
@@ -106,22 +107,22 @@ struct _c_stat(Copyable, Defaultable, Writable):
 
 
 @inline(.always)
-def _stat(var path: String) raises -> _c_stat:
-    var stat = _c_stat()
+def _stat(var path: String) raises IOError -> _CStat:
+    var stat = _CStat()
     var err = external_call["__xstat", Int32](
         Int32(0), path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to stat '", path, "'")
+        raise IOError.last_os_error("stat")._with_subject(.path(path))
     return stat^
 
 
 @inline(.always)
-def _lstat(var path: String) raises -> _c_stat:
-    var stat = _c_stat()
+def _lstat(var path: String) raises IOError -> _CStat:
+    var stat = _CStat()
     var err = external_call["__lxstat", Int32](
         Int32(0), path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to lstat '", path, "'")
+        raise IOError.last_os_error("lstat")._with_subject(.path(path))
     return stat^

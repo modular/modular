@@ -91,7 +91,7 @@ def _to_sass[
     _ = _ptxas_path()
     with std.tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
         var elf_file = Path(tmpdir) / "output.elf"
-        _ = _ptxas_compile(
+        _ = _ptxas_compile[target](
             asm,
             output_file=elf_file,
         )

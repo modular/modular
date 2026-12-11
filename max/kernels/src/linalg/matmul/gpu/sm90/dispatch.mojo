@@ -664,13 +664,13 @@ def matmul_dispatch_sm90_fp8[
         T: Table[TuningConfigSM90], domain: List[Int] = List[Int]()
     ]() raises {imm} -> Int:
         comptime m_values = T.query_values[Int, domain=domain](
-            rule=lambda (x: TuningConfigSM90) -> Int: x.M
+            rule=lambda x: x.M
         )
 
         comptime for static_m in m_values:
             if m <= static_m:
                 comptime idx_list = T.query_index[domain=domain](
-                    rule=lambda (x: TuningConfigSM90) -> Bool: x.M == static_m
+                    rule=lambda x: x.M == static_m
                 )
 
                 comptime if idx_list:
@@ -692,8 +692,7 @@ def matmul_dispatch_sm90_fp8[
     ):
         # First, filter by static params N and K
         comptime nk_idx_list = llama_405b_fp8_table.query_index(
-            rule=lambda (x: TuningConfigSM90) -> Bool: x.K == static_K
-            and x.N == static_N
+            rule=lambda x: x.K == static_K and x.N == static_N
         )
         # Search the table for matching values of M within domain
         if _search[llama_405b_fp8_table, domain=nk_idx_list]() == DISPATCH_HIT:
@@ -1021,13 +1020,13 @@ def matmul_dispatch_sm90_bf16_fp32[
         domain: List[Int] = List[Int](),
     ]() raises {imm} -> Int:
         comptime m_values = T.query_values[Int, domain=domain](
-            rule=lambda (x: TuningConfigSM90) -> Int: x.M
+            rule=lambda x: x.M
         )
 
         comptime for static_m in m_values:
             if m <= static_m:
                 comptime idx_list = T.query_index[domain=domain](
-                    rule=lambda (x: TuningConfigSM90) -> Bool: x.M == static_m
+                    rule=lambda x: x.M == static_m
                 )
 
                 comptime if idx_list:

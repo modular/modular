@@ -65,6 +65,8 @@ from max.pipelines.lib.graph_specs import (
     _EagerCallable,
     compile_and_init_graphs,
 )
+from max.pipelines.lib.interfaces.arch_config import ArchConfig
+from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.utils import (
     CompilationTimer,
     parse_state_dict_from_weights,
@@ -668,6 +670,9 @@ class ModelLoadContext:
     weight_loads: list[WeightLoad] | None = None
     """The queue :meth:`defer_weight_load` adds to, for a caller that runs
     host-side weight loads once the module's graph is built."""
+    target_config: ArchConfig | None = None
+    """The finalized config of the target that a draft runs beside. A draft that
+    takes its layer settings from its target reads it."""
 
     @classmethod
     def from_pipeline_model(cls, model: PipelineModel[Any]) -> ModelLoadContext:
@@ -775,6 +780,9 @@ class PipelineModel(
     #: The entries that name each graph's weights, by role. Empty for a
     #: model whose naming isn't rules, which exports no ``weight_loader``.
     weight_naming: Mapping[str, Sequence[WeightEntry]] = MappingProxyType({})
+    #: The steps this model's graphs run, for graphs that pad to static
+    #: shapes. ``None`` for graphs that run any step within the batch limits.
+    step_limits: StepLimits | None = None
 
     def __init__(
         self,

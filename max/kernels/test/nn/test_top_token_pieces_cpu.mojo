@@ -89,8 +89,7 @@ def run_case[
     var pieces_h = ctx.enqueue_create_host_buffer[.float32](rows * 3)
     ctx.enqueue_copy(pieces_h, pieces_dev)
     # A CPU rowwise launch runs outside the context's queue, so the
-    # copies must complete before the host reads (see
-    # rowwise_reduce_test_utils/public_reduce.mojo:41).
+    # copies must complete before the host reads.
     ctx.synchronize()
 
     for row in range(rows):

@@ -594,20 +594,20 @@ def inner_constraint[n: Int]() -> def() thin -> None where n > 0: ...
 def outer_constraint[n: Int]() -> (def() thin -> None) where n > 0: ...
 ```
 
-### `abi("C")` {#abi-c}
+### `abi(.c)` {#abi-c}
 
 Declares that a function uses the C calling convention. Because C has no
-closure mechanism, `abi("C")` normally appears together with `thin` in
+closure mechanism, `abi(.c)` normally appears together with `thin` in
 function types:
 
 ```mojo
 # `add` is compiled with the C calling convention, so it can be called
 # from C or stored in a C-ABI function pointer.
-def add(a: Int32, b: Int32) abi("C") -> Int32:
+def add(a: Int32, b: Int32) abi(.c) -> Int32:
     return a + b
 
 def main():
-    var fp: def(Int32, Int32) thin abi("C") -> Int32 = add
+    var fp: def(Int32, Int32) thin abi(.c) -> Int32 = add
     print(fp(1, 2))  # 3
 ```
 
@@ -617,10 +617,10 @@ Raising functions change calling conventions in non-obvious ways.
 
 The Mojo compiler:
 
-- accepts `def (String) abi("Mojo") raises`
-- rejects `def (String) abi("C") raises`
+- accepts `def (String) abi(.mojo) raises`
+- rejects `def (String) abi(.c) raises`
 
-`abi("Mojo")` is already the default. You don't need to specify it.
+`abi(.mojo)` is already the default. You don't need to specify it.
 
 :::
 

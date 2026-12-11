@@ -13,7 +13,7 @@
 """Implements functionality to start a mojo execution."""
 
 from std.ffi import external_call, _get_global
-from std.sys.compile import SanitizeAddress
+from std.sys.compile import sanitize_address
 from std.sys import stderr
 
 
@@ -55,7 +55,7 @@ def __wrap_and_execute_main[
     # Initialize the global runtime.
     _ensure_runtime_init()
 
-    comptime if SanitizeAddress:
+    comptime if sanitize_address:
         external_call["KGEN_CompilerRT_SetAsanAllocators", NoneType]()
 
     # Initialize the mojo argv with those provided.
@@ -89,7 +89,7 @@ def __wrap_and_execute_raising_main[
     # Initialize the global runtime.
     _ensure_runtime_init()
 
-    comptime if SanitizeAddress:
+    comptime if sanitize_address:
         external_call["KGEN_CompilerRT_SetAsanAllocators", NoneType]()
 
     # Initialize the mojo argv with those provided.

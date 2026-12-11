@@ -22,19 +22,33 @@ Chat templates such as MiniMax M3's render tool definitions into the system
 block, ahead of the conversation, so a session that toggled tools between turns
 would change its prompt from that block onward and miss the prefix cache on
 every toggle. An agent sends the same tools on every turn it takes.
+
+An optional tool-count distribution varies the block between sessions: each
+selected session draws a count k once and sends the first k tools on every
+turn, so sessions that draw the same k share one block and its cached prefix.
 """
 
 from __future__ import annotations
 
 import json
 import logging
-import random
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+import numpy as np
+from max.benchmark.benchmark_shared.seeds import Seeds, Stream
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from .chat_judge import ChatJudgeChatSamples
+from .distribution import (
+    BaseDistribution,
+    CategoricalDistribution,
+    ConstantDistribution,
+    DiscreteUniformDistribution,
+    DistributionParameter,
+    UniformDistribution,
+)
 from .types import ChatSamples, RequestSamples, Samples
 
 logger = logging.getLogger(__name__)
@@ -46,7 +60,8 @@ def augment_samples_with_tools(
     tools: Sequence[Mapping[str, Any]],
     fraction: float,
     tokenizer: PreTrainedTokenizerBase | None,
-    seed: int | None = None,
+    count: DistributionParameter | None = None,
+    seeds: Seeds,
 ) -> None:
     """Attach ``tools`` to a fraction of already-sampled requests/sessions.
 
@@ -63,6 +78,12 @@ def augment_samples_with_tools(
     A single-turn request whose dataset already attached its own tools keeps
     them, and is neither selected nor trimmed.
 
+    With ``count`` set, each selected session or request draws a tool count k
+    once and sends the first k of ``tools``. Sessions that draw the same k
+    share one list object and one block, and each is trimmed by its own
+    block's cost. The count is drawn after the selection, so setting
+    ``count`` does not change which sessions or requests are selected.
+
     ``ignore_eos`` is left as drawn. With the default ``tool_choice`` of auto,
     MAX Serve enforces its tool grammar only between a call's start and end
     tags, so generating past a finished call runs unconstrained instead of
@@ -77,12 +98,19 @@ def augment_samples_with_tools(
         tokenizer: Sizes the rendered tool block for the prompt carve-out.
             Without one the carve-out is skipped, and the prompt grows by the
             block.
-        seed: Seed for this function's own RNG, so the selection is
-            reproducible without displacing the draws any later augmentation
-            makes.
+        count: Distribution of the tool count k, drawn once per selected
+            session or request and rounded to an integer. Must be a constant,
+            ``Cat``, ``DU`` or ``U`` distribution whose values all round into
+            [1, ``len(tools)``]. ``None`` sends the whole list.
+        seeds: Seeds of the benchmark's random draws. Request or session
+            ``i`` draws its selection and tool count from ``seeds.tools(i)``
+            alone, so neither depends on how many others were sampled or on
+            another augmentation.
 
     Raises:
-        ValueError: If ``fraction`` is outside [0, 1] or ``tools`` is empty.
+        ValueError: If ``fraction`` is outside [0, 1], ``tools`` is empty, or
+            ``count`` is unbounded or can draw a count outside
+            [1, ``len(tools)``].
         TypeError: If ``samples`` is neither ``RequestSamples`` nor
             ``ChatSamples``.
     """
@@ -90,6 +118,9 @@ def augment_samples_with_tools(
         raise ValueError(f"tools_fraction must be in [0, 1], got {fraction}")
     if not tools:
         raise ValueError("tools must hold at least one tool definition")
+    count_dist = BaseDistribution.from_distribution_parameter(count)
+    if count_dist is not None:
+        _check_count_bounds(count_dist, len(tools))
     if fraction == 0:
         logger.info(
             "Tool mixing: fraction is 0, leaving the workload tool-free"
@@ -97,10 +128,7 @@ def augment_samples_with_tools(
         return
 
     tool_list = [dict(tool) for tool in tools]
-    block_tokens = _tool_block_tokens(tokenizer, tool_list)
-    # Salted so a run mixing tools and response_format under one seed does not
-    # draw both selections from the same stream, which would correlate them.
-    rng = random.Random(None if seed is None else f"tools-{seed}")
+    blocks = _ToolBlocks(tool_list, tokenizer, count_dist)
 
     max_context = tokenizer.model_max_length if tokenizer is not None else None
     if isinstance(samples, RequestSamples):
@@ -109,13 +137,14 @@ def augment_samples_with_tools(
         over_context = 0
         kept_dataset_tools = 0
         untrimmed = 0
-        for request in samples.requests:
+        for index, request in enumerate(samples.requests):
             if request.tools:
                 kept_dataset_tools += 1
                 continue
+            rng = seeds.tools(index).stream()
             if rng.random() >= fraction:
                 continue
-            request.tools = tool_list
+            request.tools, block_tokens = blocks.draw(rng)
             selected += 1
             if tokenizer is None:
                 continue
@@ -135,9 +164,8 @@ def augment_samples_with_tools(
             else:
                 untrimmed += 1
         logger.info(
-            "Tool mixing: attached %d tools (~%d tokens) to %d/%d requests",
-            len(tool_list),
-            block_tokens,
+            "Tool mixing: attached %s to %d/%d requests",
+            blocks.describe(),
             selected,
             len(samples.requests),
         )
@@ -150,11 +178,11 @@ def augment_samples_with_tools(
         if untrimmed:
             logger.warning(
                 "Tool mixing: %d selected prompts are chat messages, which are"
-                " not trimmed, so each grows by the ~%d-token tool block",
+                " not trimmed, so each grows by %s",
                 untrimmed,
-                block_tokens,
+                blocks.block_phrase(),
             )
-        _warn_grown(grown, over_context, block_tokens, "requests")
+        _warn_grown(grown, over_context, blocks.block_phrase(), "requests")
     elif isinstance(samples, ChatJudgeChatSamples):
         # chat_judge_session_driver builds its own requests and never reads the
         # per-turn field, so attaching here would be reported but never sent.
@@ -168,13 +196,15 @@ def augment_samples_with_tools(
         total_turns = 0
         grown = 0
         over_context = 0
-        for session in samples.chat_sessions:
+        for index, session in enumerate(samples.chat_sessions):
             user_turns = [m for m in session.messages if m.source == "user"]
             total_turns += len(user_turns)
+            rng = seeds.tools(index).stream()
             if not user_turns or rng.random() >= fraction:
                 continue
+            session_tools, block_tokens = blocks.draw(rng)
             for message in user_turns:
-                message.tools = tool_list
+                message.tools = session_tools
             if tokenizer is not None:
                 first = user_turns[0]
                 first.content = _trim_tail(
@@ -194,19 +224,130 @@ def augment_samples_with_tools(
         # Sessions are selected but production reports requests; turn counts
         # vary by session, so the two shares can differ.
         logger.info(
-            "Tool mixing: attached %d tools (~%d tokens) to %d/%d chat"
-            " sessions, %d/%d user turns (%.1f%% of requests)",
-            len(tool_list),
-            block_tokens,
+            "Tool mixing: attached %s to %d/%d chat sessions, %d/%d user"
+            " turns (%.1f%% of requests)",
+            blocks.describe(),
             selected_sessions,
             len(samples.chat_sessions),
             tool_turns,
             total_turns,
             100.0 * tool_turns / total_turns if total_turns else 0.0,
         )
-        _warn_grown(grown, over_context, block_tokens, "sessions")
+        _warn_grown(grown, over_context, blocks.block_phrase(), "sessions")
     else:
         raise TypeError(f"Unsupported samples type: {type(samples)}")
+
+
+class _ToolBlocks:
+    """Hands out the tool list and block cost each selected unit sends.
+
+    One list object and one token count per distinct tool count, so units
+    that draw the same count send the same block.
+    """
+
+    def __init__(
+        self,
+        tools: list[dict[str, Any]],
+        tokenizer: PreTrainedTokenizerBase | None,
+        count: BaseDistribution | None,
+    ) -> None:
+        self._tools = tools
+        self._tokenizer = tokenizer
+        self._count = count
+        self._lists: dict[int, list[dict[str, Any]]] = {}
+        self._tokens: dict[int, int] = {}
+        self._drawn_counts: list[int] = []
+        self._drawn_tokens: list[int] = []
+        if count is None:
+            self._block(len(tools))
+
+    def _block(self, k: int) -> tuple[list[dict[str, Any]], int]:
+        if k not in self._lists:
+            self._lists[k] = (
+                self._tools if k == len(self._tools) else self._tools[:k]
+            )
+            self._tokens[k] = _tool_block_tokens(
+                self._tokenizer, self._lists[k]
+            )
+        return self._lists[k], self._tokens[k]
+
+    def draw(self, rng: Stream) -> tuple[list[dict[str, Any]], int]:
+        """Returns a selected unit's tool list and its block tokens.
+
+        Args:
+            rng: The unit's own stream, which draws its tool count.
+        """
+        if self._count is None:
+            return self._block(len(self._tools))
+        k = round(self._count.sample_value(rng))
+        tools, tokens = self._block(k)
+        self._drawn_counts.append(k)
+        self._drawn_tokens.append(tokens)
+        return tools, tokens
+
+    def describe(self) -> str:
+        """Summarizes the attached tools for the mixing log line."""
+        if self._count is None:
+            k = len(self._tools)
+            return f"{k} tools (~{self._tokens[k]} tokens)"
+        if not self._drawn_counts:
+            return "no tools"
+        counts = np.array(self._drawn_counts)
+        tokens = np.array(self._drawn_tokens)
+        p10, p50, p90 = np.percentile(counts, [10, 50, 90], method="nearest")
+        return (
+            f"p10/p50/p90 {p10}/{p50}/{p90} tools (mean"
+            f" {counts.mean():.1f}, max {counts.max()}; block p50/mean/max"
+            f" ~{np.percentile(tokens, 50, method='nearest')}/"
+            f"{tokens.mean():.0f}/{tokens.max()} tokens)"
+        )
+
+    def block_phrase(self) -> str:
+        """Names the tool block in a warning."""
+        if self._count is None:
+            k = len(self._tools)
+            return f"the ~{self._tokens[k]}-token tool block"
+        return "its tool block"
+
+
+def _check_count_bounds(count: BaseDistribution, num_tools: int) -> None:
+    """Rejects a tool-count distribution that can draw outside the tools."""
+    low: float
+    high: float
+    if isinstance(count, (ConstantDistribution, CategoricalDistribution)):
+        values = (
+            [count.value]
+            if isinstance(count, ConstantDistribution)
+            else list(count.values)
+        )
+        non_finite = [v for v in values if not math.isfinite(v)]
+        if non_finite:
+            raise ValueError(
+                f"tools_count values must be finite, got {non_finite}"
+            )
+        fractional = [v for v in values if v != int(v)]
+        if fractional:
+            raise ValueError(
+                f"tools_count values must be whole numbers, got {fractional}"
+            )
+        low, high = min(values), max(values)
+    elif isinstance(count, (DiscreteUniformDistribution, UniformDistribution)):
+        low, high = count.lower, count.upper
+    else:
+        raise ValueError(
+            "tools_count must be a bounded distribution (a constant, Cat, DU"
+            f" or U), got {type(count).__name__}"
+        )
+    # Draws are rounded, and rounding is monotonic, so every draw falls within
+    # the rounded bounds. The check can reject a distribution that never
+    # reaches a bound, such as U(1, 5.5) with 5 tools.
+    if round(low) < 1:
+        raise ValueError(f"tools_count can draw {round(low)}; it must be >= 1")
+    if round(high) > num_tools:
+        raise ValueError(
+            f"tools_count can draw {round(high)}, more than the {num_tools}"
+            " tools in --tools"
+        )
 
 
 def _tool_block_tokens(
@@ -246,19 +387,17 @@ def _tool_block_tokens(
     return len(tokenizer.encode(json.dumps(tools), add_special_tokens=False))
 
 
-def _warn_grown(
-    grown: int, over_context: int, block_tokens: int, unit: str
-) -> None:
+def _warn_grown(grown: int, over_context: int, block: str, unit: str) -> None:
     """Reports prompts that the tool block outgrew, once per workload."""
     if not grown:
         return
     logger.warning(
-        "Tool mixing: %d %s open with a prompt shorter than the ~%d-token tool"
-        " block, so each is sent as the block alone, longer than drawn and"
-        " without its shared prefix",
+        "Tool mixing: %d %s open with a prompt shorter than %s, so each is"
+        " sent as the block alone, longer than drawn and without its shared"
+        " prefix",
         grown,
         unit,
-        block_tokens,
+        block,
     )
     if over_context:
         # The drivers still stop at the context limit; this says how often.

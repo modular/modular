@@ -53,11 +53,10 @@ static constexpr llvm::StringLiteral kCapabilitiesKey = "capabilities";
 static constexpr llvm::StringLiteral kBoundKey = "bound";
 static constexpr llvm::StringLiteral kStableKey = "stable";
 
-/// Build a "root.intermediate...leaf" opaque type string from a symbol ref,
-/// '.'-joined like a Mojo qualified name, so consumers (e.g.
-/// mlirOpaqueTypeToMojoType) use it directly.
-static mlir::StringAttr buildOpaqueSymbol(mlir::MLIRContext *ctx,
-                                          mlir::SymbolRefAttr sym) {
+/// Build a "root.intermediate...leaf" type name from a struct's symbol ref,
+/// '.'-joined like a Mojo qualified name.
+static mlir::StringAttr buildStructTypeName(mlir::MLIRContext *ctx,
+                                            mlir::SymbolRefAttr sym) {
   std::string result = sym.getRootReference().strref().str();
   for (auto ref : sym.getNestedReferences()) {
     // A package's `__init__` is addressed by the package's own name, and the
@@ -244,8 +243,9 @@ static KernelDeclOperandVariant classifyArgType(mlir::MLIRContext *ctx,
   if (symbolMatchesBackendLeaf(sym, kPackageMax, kLeafDeviceGraphBuilder))
     return KernelDeclGraphBuilderAdaptor{};
 
-  // --- Opaque: unrecognised struct ---
-  return KernelDeclOpaqueAdaptor{buildOpaqueSymbol(ctx, sym)};
+  // A graph value can't bind to any other struct. Keep its name for the
+  // diagnostic raised when an op uses the kernel.
+  return KernelDeclUnsupportedAdaptor{buildStructTypeName(ctx, sym)};
 }
 
 /// Count the number of leading DPS output arguments: trait-bound tensors with

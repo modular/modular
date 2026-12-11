@@ -343,15 +343,13 @@ def test_axpy_on_stream[target: CompilationTarget](ctx: Context[target]) raises:
     var x = ctx.alloc_sync(2 * half_bytes)
     var out = ctx.alloc_sync(2 * half_bytes)
     var x_host = _ramp[dtype](LENGTH, 31)
-    stream[].copy_to_device(
-        x.view(), x_host.unsafe_ptr().unsafe_bitcast[UInt8]()
-    )
-    stream[].set_memory(out.view(), 0)
+    stream.copy_to_device(x.view(), x_host.unsafe_ptr().unsafe_bitcast[UInt8]())
+    stream.set_memory(out.view(), 0)
 
     # The upper half of `out` from the upper half of `x`.
     var x_upper = x.view(byte_offset=half_bytes, byte_size=half_bytes)
     var out_upper = out.view(byte_offset=half_bytes, byte_size=half_bytes)
-    stream[].execute[axpy[dtype, half]](
+    stream.compile_and_execute[axpy[dtype, half]](
         Float32(2),
         x_upper,
         x_upper,
@@ -360,10 +358,10 @@ def test_axpy_on_stream[target: CompilationTarget](ctx: Context[target]) raises:
     )
 
     var result = List[Scalar[dtype]](length=LENGTH, fill=0)
-    stream[].copy_from_device(
+    stream.copy_from_device(
         result.unsafe_ptr().unsafe_bitcast[UInt8](), out.view()
     )
-    stream[].synchronize()
+    stream.synchronize()
     for i in range(LENGTH):
         var expected = Float32(0) if i < half else 3 * x_host[i]
         assert_equal(result[i], expected, String("axpy on stream [", i, "]"))
@@ -381,19 +379,20 @@ def test_every_kernel[
     test_matmul_buffers[dtype](ctx, queue)
 
 
-def main() raises:
+def run_e2e_driver_ukl_tests[target: CompilationTarget]() raises:
+    """Runs every kernel suite on the first device of `target`."""
     var driver = Driver.create(driver_plugins())
-    var device = driver[].get_device[0]()
+    var device = driver[].get_device[0, target]()
     var ctx = device[].get_context()
 
     var queue = ctx[].create_queue()
-    test_every_kernel[DType.float32](ctx[], queue[])
-    test_every_kernel[DType.int32](ctx[], queue[])
-    test_every_kernel[DType.int64](ctx[], queue[])
-    test_every_kernel[DType.uint32](ctx[], queue[])
-    test_every_kernel[DType.uint64](ctx[], queue[])
-    test_matmul_dynamic_shape(ctx[], queue[])
-    test_no_args(queue[])
+    test_every_kernel[DType.float32](ctx[], queue)
+    test_every_kernel[DType.int32](ctx[], queue)
+    test_every_kernel[DType.int64](ctx[], queue)
+    test_every_kernel[DType.uint32](ctx[], queue)
+    test_every_kernel[DType.uint64](ctx[], queue)
+    test_matmul_dynamic_shape(ctx[], queue)
+    test_no_args(queue)
     # A context may allow only one live queue, so this one goes before the
     # stream makes its own.
     _ = queue^

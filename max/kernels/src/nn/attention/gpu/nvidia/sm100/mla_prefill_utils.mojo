@@ -449,7 +449,7 @@ def split_smem[
     comptime SmemPtr[dt: DType] = MutPointer[
         Scalar[dt], MutAnyOrigin, address_space=.shared
     ]
-    var ptr = rebind[SmemPtr[first_dtype]](tensor.ptr)
+    var ptr = rebind[SmemPtr[first_dtype]](tensor.unsafe_ptr())
     comptime first_layout = tt_row_major[first_size]()
     comptime second_layout = tt_row_major[second_size]()
     return {

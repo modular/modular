@@ -28,7 +28,7 @@ def launch[target: CompilationTarget](queue: Queue[target]) raises:
     # A vendor config can hold constant memory mappings, which the launch
     # would drop.
     # CHECK: HAL `Queue.execute` does not support `constant_memory` mappings.
-    queue.execute[scale](
+    queue.compile_and_execute[scale](
         Float32(1),
         MutPointer[Float32, MutUntrackedOrigin](unsafe_from_address=8),
         execution_config=GPUExecutionConfiguration[has_constant_memory=True](
@@ -42,4 +42,4 @@ def main() raises:
     var device = driver[].get_device[0]()
     var ctx = device[].get_context()
     var queue = ctx[].create_queue()
-    launch(queue[])
+    launch(queue)

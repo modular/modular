@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.collections.string import UTF8Error
 from std.collections.string.string import (
     _calc_initial_buffer_size_int32,
     _calc_initial_buffer_size_int64,
@@ -70,7 +71,7 @@ def test_constructors() raises:
 def test_copy() raises:
     var s0 = "find"
     var s1 = String(s0)
-    s1.unsafe_as_bytes_mut().unsafe_ptr()[unsafe_offset=3] = Byte(ord("e"))
+    s1.unsafe_as_bytes_mut().unsafe_ptr().unsafe_offset(3)[] = Byte(ord("e"))
     assert_equal("find", s0)
     assert_equal("fine", s1)
 
@@ -1334,8 +1335,8 @@ def test_string_codepoints_iter() raises:
     assert_equal(iter.__next__(), Codepoint("a"))
     assert_equal(iter.__next__(), Codepoint("b"))
     assert_equal(iter.__next__(), Codepoint("c"))
-    with assert_raises():
-        _ = iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = iter.__next__()
 
 
 def test_string_char_slices_iter() raises:
@@ -1344,8 +1345,8 @@ def test_string_char_slices_iter() raises:
     assert_true(s0_iter.__next__() == "a")
     assert_true(s0_iter.__next__() == "b")
     assert_true(s0_iter.__next__() == "c")
-    with assert_raises():
-        _ = s0_iter.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = s0_iter.__next__()
 
     var vs = "123"
 
@@ -1424,8 +1425,8 @@ def test_string_char_slices_iter() raises:
             var byte_len = v.byte_length()
             for i in range(byte_len):
                 assert_equal(
-                    ptr[unsafe_offset=byte_idx + i],
-                    v.as_bytes().unsafe_ptr()[unsafe_offset=i],
+                    ptr.unsafe_offset(byte_idx + i)[],
+                    v.as_bytes().unsafe_ptr().unsafe_offset(i)[],
                 )
             byte_idx += byte_len
             amnt_characters += 1
@@ -1749,7 +1750,7 @@ def test_as_c_string_span_empty() raises:
     assert_true(string.capacity_bytes() > 0)
     # Safe to index `string.byte_length()` as this has a nul terminator
     assert_equal(
-        string.as_bytes().unsafe_ptr()[unsafe_offset=string.byte_length()], 0
+        string.as_bytes().unsafe_ptr().unsafe_offset(string.byte_length())[], 0
     )
     assert_true(string.as_bytes() == cslice.as_bytes())
 
@@ -1759,7 +1760,7 @@ def test_as_c_string_span_inlined() raises:
     var cslice = string.as_c_string_span()
     # Safe to index `string.byte_length()` as this has a nul terminator
     assert_equal(
-        string.as_bytes().unsafe_ptr()[unsafe_offset=string.byte_length()], 0
+        string.as_bytes().unsafe_ptr().unsafe_offset(string.byte_length())[], 0
     )
     assert_true(string.as_bytes() == cslice.as_bytes())
 
@@ -1769,7 +1770,7 @@ def test_as_c_string_span_heap() raises:
     var cslice = string.as_c_string_span()
     # Safe to index `string.byte_length()` as this has a nul terminator
     assert_equal(
-        string.as_bytes().unsafe_ptr()[unsafe_offset=string.byte_length()], 0
+        string.as_bytes().unsafe_ptr().unsafe_offset(string.byte_length())[], 0
     )
     assert_true(string.as_bytes() == cslice.as_bytes())
 
@@ -1794,7 +1795,7 @@ def test_sso() raises:
     assert_equal(s.byte_length(), 5)
     assert_equal(s._is_inline(), False)
     assert_equal(s._has_nul_terminator(), True)
-    assert_equal(s.as_bytes().unsafe_ptr()[unsafe_offset=s.byte_length()], 0)
+    assert_equal(s.as_bytes().unsafe_ptr().unsafe_offset(s.byte_length())[], 0)
 
     # Adding a single char should remove the nul terminator and inline it.
     s += "f"
@@ -1811,7 +1812,7 @@ def test_sso() raises:
     assert_equal(s.capacity_bytes(), 55)
     assert_equal(s._is_inline(), False)
     assert_equal(s._has_nul_terminator(), True)
-    assert_equal(s.as_bytes().unsafe_ptr()[unsafe_offset=s.byte_length()], 0)
+    assert_equal(s.as_bytes().unsafe_ptr().unsafe_offset(s.byte_length())[], 0)
 
     # Modifying it should remove the nul terminator.
     s += "f"
@@ -2051,9 +2052,13 @@ def test_from_utf8() raises:
         [Byte(0xC2), 0x00],  # Invalid continuation byte
     ]
 
-    for sequence in invalid_sequences:
-        with assert_raises():
-            _ = String(from_utf8=Span(sequence))
+    var expected_valid_up_to = [0, 4, 2, 1, 1, 1, 0, 1, 0]
+
+    for i in range(len(invalid_sequences)):
+        with assert_raises(
+            error=UTF8Error(valid_up_to=expected_valid_up_to[i])
+        ):
+            _ = String(from_utf8=Span(invalid_sequences[i]))
 
 
 def test_append_codepoint() raises:

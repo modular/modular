@@ -69,7 +69,7 @@ from max.graph import (
     ops,
 )
 from max.tensor import _passes
-from max.tensor.executor import (
+from max.tensor._executor import (
     CompilingExecutor,
     Executor,
     InterpreterExecutor,
@@ -208,10 +208,10 @@ class EagerRealizationContext(RealizationContext):
         """Initializes the context.
 
         Args:
-            executor: Executor used to run the finalized graph.  ``None``
-                resolves to
-                :func:`~max.tensor.executor.default_executor` at
-                construction time.
+            executor: Object used to run the finalized graph.  ``None`` uses
+                the current process-wide default. Set
+                ``MAX_EAGER_EXECUTOR`` before importing MAX to choose the
+                initial default.
             use_interpreter: Deprecated.  Selects an executor for backward
                 compatibility when ``executor`` is not given: ``True`` forces
                 the interpreter for any graph the interpreter accepts (runtime
@@ -310,9 +310,9 @@ class EagerRealizationContext(RealizationContext):
     async def realize_all(self) -> list[Tensor]:
         """Compiles and executes the computation graph, realizing all tensors.
 
-        Finalizes the computation graph, passes it to the bound
-        :class:`~max.tensor.executor.Executor`, and applies the results
-        to produce concrete values for all pending (unrealized) tensors.
+        Finalizes the computation graph, hands it to the executor the
+        context was constructed with, and applies the results to produce
+        concrete values for all pending (unrealized) tensors.
 
         Returns:
             list[Tensor]: The tensors this call realized, excluding the
@@ -769,7 +769,14 @@ def set_default_realization_context(
 
 @contextlib.contextmanager
 def ensure_context() -> Generator[None]:
-    """Ensures a realization context exists for Tensor / TensorValue conversion."""
+    """Opens a realization context for the block when none is active.
+
+    Inside an active context, the block uses that context. Otherwise, inside
+    a :class:`~max.graph.Graph`, the block's ops add nodes to that graph, and
+    outside one, MAX runs the block's ops when the block exits. Wrap calls
+    to graph ops in it, as :func:`~max.functional.custom` does, so that the
+    same function works on tensors and while building a graph.
+    """
     if current_realization_context(None) is not None:
         yield
         return
@@ -784,7 +791,32 @@ def ensure_context() -> Generator[None]:
 
 @contextlib.contextmanager
 def lazy() -> Generator[None]:
-    """Defers tensor realization until explicitly awaited."""
+    """Defers running the ops called in a block until you read a result.
+
+    The ops you call inside the block build one graph, and the tensors they
+    return stay unrealized after the block exits. MAX compiles and runs the
+    graph the first time you read one of those tensors, for example with
+    :meth:`~max.tensor.Tensor.to_numpy`. Printing an unrealized tensor shows
+    its shape, dtype, and device without running the graph.
+
+    .. code-block:: python
+
+        from max import functional as F
+        from max.driver import CPU
+
+        with F.lazy():
+            x = F.ones([2], device=CPU())
+            y = F.mul(x, 3.0)
+        # y.real is False: nothing has run yet.
+        values = y.to_numpy()  # Runs the graph: values is [3.0, 3.0].
+
+    .. invisible-code-block: python
+
+        import numpy as np
+
+        assert y.real
+        np.testing.assert_allclose(values, [3.0, 3.0])
+    """
     with LazyRealizationContext() as ctx, realization_context(ctx):
         # Arm subgraph dedup: a lazy block builds one graph, like compile.
         ctx.subgraph_cache = {}

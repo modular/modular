@@ -89,6 +89,10 @@ struct RaiseContext {
   /// Routes all pending raises to the catch-all handler.
   void selectCatchAllHandler(size_t handlerIndex);
 
+  /// Routes pending raises to one forwarding handler per error slot, without
+  /// introducing conversions. Returns the slots in handler order.
+  SmallVector<MLValue> selectForwardingHandlers(IREmitter &emitter);
+
   /// Returns the distinct error types that no handler has consumed.
   SmallVector<ASTType> getPendingErrorTypes() const;
 
@@ -517,15 +521,18 @@ public:
   //===--------------------------------------------------------------------===//
   // Parametric closure trait helpers.
 
-  /// Create the universal parametric closure trait, a synthetic trait that
-  /// any fn signature can be adapted to
-  static ASTDecl *createParametricClosureTrait(SharedState &shared);
+  /// Create a universal parametric closure trait for the given `self` argument
+  /// convention, a synthetic trait that any fn signature can be adapted to.
+  static ASTDecl *createParametricClosureTrait(SharedState &shared,
+                                               KGEN::ArgConvention convention);
 
   /// Bind the universal parametric closure trait's parameters to match the
   /// given function signature, returning the resulting concrete `TraitType`.
-  TraitSymbolAttr bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig);
+  TraitSymbolAttr
+  bindParamsToClosureTraitFromSig(FnTypeGeneratorType sig,
+                                  KGEN::ArgConvention convention);
 
-  /// Remove the `_Self` parameter and `mut self` argument that the universal
+  /// Remove the `_Self` parameter and the `self` argument that the universal
   /// parametric closure trait prepends, recovering the closure's own signature.
   /// This is the inverse of `bindParamsToClosureTraitFromSig`.
   static FnTypeGeneratorType

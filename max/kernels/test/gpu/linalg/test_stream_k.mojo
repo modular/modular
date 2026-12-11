@@ -20,7 +20,6 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from layout import DefaultEngine, TensorEngine, TileTensor, row_major
 from linalg.matmul.gpu import matmul_kernel_naive
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_almost_equal
 
 from std.utils import IndexList
@@ -479,23 +478,13 @@ def run_matmul_stream_k[
 ](ctx: DeviceContext) raises:
     print("== run_matmul kernel stream_k")
 
-    var a_host = unsafe_alloc[Scalar[dtype]](M * K)
-    var b_host = unsafe_alloc[Scalar[dtype]](K * N)
-    var c_host = unsafe_alloc[Scalar[dtype]](M * N)
-    var c_host_n = unsafe_alloc[Scalar[dtype]](M * N)
+    def init_val(i: Int) -> Scalar[dtype]:
+        return Float32(i % 20).cast[dtype]()
 
-    for i in range(M * K):
-        var val = Float32(i % 20)
-        a_host[i] = val.cast[dtype]()
-
-    for i in range(K * N):
-        var val = Float32(i % 20)
-        b_host[i] = val.cast[dtype]()
-
-    for i in range(M * N):
-        var val = Float32(0)
-        c_host[i] = val.cast[dtype]()
-        c_host_n[i] = c_host[i]
+    var a_host = List(length=M * K, fill_with=init_val)
+    var b_host = List(length=K * N, fill_with=init_val)
+    var c_host = List(length=M * N, fill=Scalar[dtype](0))
+    var c_host_n = List(length=M * N, fill=Scalar[dtype](0))
 
     var a_device = ctx.enqueue_create_buffer[dtype](M * K)
     var b_device = ctx.enqueue_create_buffer[dtype](K * N)
@@ -523,6 +512,9 @@ def run_matmul_stream_k[
 
     ctx.enqueue_copy(c_host, c_device)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host^
+    _ = b_host^
 
     comptime BLOCK_DIM = 16
 

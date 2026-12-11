@@ -264,10 +264,10 @@ def execute_fused_qk_rope_ragged(
                 )
 
                 unsafe_memcpy(
-                    dest=mixed_ce_q_ragged_tensor.ptr.unsafe_offset(
+                    dest=mixed_ce_q_ragged_tensor.unsafe_ptr().unsafe_offset(
                         mixed_ce_dest_offset
                     ),
-                    src=true_ce_q_ragged_tensor.ptr.unsafe_offset(
+                    src=true_ce_q_ragged_tensor.unsafe_ptr().unsafe_offset(
                         true_ce_src_offset
                     ),
                     count=mixed_ce_prompt_len
@@ -746,7 +746,9 @@ def execute_fused_qk_rope_ragged_mla(ctx: DeviceContext) raises:
                     seq_idx * num_q_heads * rope_dim + head_idx * rope_dim
                 )
                 unsafe_memcpy(
-                    dest=q_ragged_64_tensor.ptr.unsafe_offset(dest_offset),
+                    dest=q_ragged_64_tensor.unsafe_ptr().unsafe_offset(
+                        dest_offset
+                    ),
                     src=q_ragged_host_ptr.unsafe_ptr().unsafe_offset(
                         src_offset
                     ),
@@ -816,7 +818,7 @@ def execute_fused_qk_rope_ragged_mla(ctx: DeviceContext) raises:
                                 + head_idx * rope_dim
                             )
                             unsafe_memcpy(
-                                dest=kv_block_64_tensor.ptr.unsafe_offset(
+                                dest=kv_block_64_tensor.unsafe_ptr().unsafe_offset(
                                     dest_offset
                                 ),
                                 src=kv_block_host_ptr.unsafe_ptr().unsafe_offset(

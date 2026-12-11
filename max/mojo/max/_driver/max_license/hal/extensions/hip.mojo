@@ -11,9 +11,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 from std.collections import OptionalReg
-from std.ffi import _DLHandle
+from std.ffi import OwnedDLHandle
 
-from ..plugins import RawPluginComponent
+from ..plugins import load_optional
 from ..status import HALError
 from .completion_flag import (
     FlagCondition,
@@ -21,20 +21,19 @@ from .completion_flag import (
     RawPluginCompletionFlag,
     RawPluginCompletionFlagAddress,
     RawPluginCompletionFlagReset,
-    load_optional,
 )
+from .occupancy import RawPluginOccupancy
+from .host_register import RawPluginHostRegister
 from .peer_access import RawPluginPeerAccess
 from .traits import (
     HALExtensions,
     SupportsCompletionFlagAddressV1,
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
+    SupportsOccupancyV1,
+    SupportsHostRegisterV1,
     SupportsPeerAccessV1,
 )
-
-
-struct HIPExtensionFunctions(RawPluginComponent):
-    pass
 
 
 struct HIPHALExtensions(
@@ -42,14 +41,18 @@ struct HIPHALExtensions(
     SupportsCompletionFlagAddressV1,
     SupportsCompletionFlagResetV1,
     SupportsHostPointerV1,
+    SupportsHostRegisterV1,
+    SupportsOccupancyV1,
     SupportsPeerAccessV1,
 ):
     """`HALExtensions` implementation for AMD HIP backends."""
 
+    comptime OccupancyGroup = RawPluginOccupancy
     comptime PeerGroup = RawPluginPeerAccess
     comptime FlagGroup = RawPluginCompletionFlag
     comptime ResetGroup = RawPluginCompletionFlagReset
     comptime AddressGroup = RawPluginCompletionFlagAddress
+    comptime HostRegisterGroup = RawPluginHostRegister
     comptime FlagConditions = FlagConditionSet(
         FlagCondition.geq, FlagCondition.eq
     )
@@ -57,8 +60,12 @@ struct HIPHALExtensions(
     var _flag: OptionalReg[RawPluginCompletionFlag]
     var _flag_reset: OptionalReg[RawPluginCompletionFlagReset]
     var _flag_address: OptionalReg[RawPluginCompletionFlagAddress]
+    var _occupancy: OptionalReg[RawPluginOccupancy]
+    var _host_register: OptionalReg[RawPluginHostRegister]
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
+    def __init__(
+        out self, lib: OwnedDLHandle, so_path: StringSpan
+    ) raises HALError:
         # TODO(DRIV-4): require peer access once a `Device`'s spec follows its
         # loaded plugin.
         self._peer = load_optional[RawPluginPeerAccess](lib, so_path)
@@ -69,6 +76,8 @@ struct HIPHALExtensions(
         self._flag_address = load_optional[RawPluginCompletionFlagAddress](
             lib, so_path
         )
+        self._occupancy = load_optional[RawPluginOccupancy](lib, so_path)
+        self._host_register = load_optional[RawPluginHostRegister](lib, so_path)
 
     def peer_group(self) -> OptionalReg[Self.PeerGroup]:
         return self._peer
@@ -81,3 +90,9 @@ struct HIPHALExtensions(
 
     def completion_flag_address(self) -> OptionalReg[Self.AddressGroup]:
         return self._flag_address
+
+    def occupancy(self) -> OptionalReg[Self.OccupancyGroup]:
+        return self._occupancy
+
+    def host_register(self) -> OptionalReg[Self.HostRegisterGroup]:
+        return self._host_register

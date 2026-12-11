@@ -26,7 +26,7 @@
 # COM: the trait instance refers to it directly instead of through an alias on
 # COM: a per-signature trait.
 # S0: lit.struct.decl @"closure$makeIt{{.*}}::parametric::__storage"<U: !AnyType_Copyable_Deinitable_ImplicitlyCopyable_Movable_RegisterPassable_TrivialRegisterPassable, {{.*}}>
-# S0: kgen.conformance @"##__mojo_closure__##"{{.*}}:type #kgen.quote<!kgen.param<:!AnyType_Copyable_Deinitable_ImplicitlyCopyable_Movable_RegisterPassable_TrivialRegisterPassable U>>
+# S0: kgen.conformance @"##__mojo_closure_mut__##"{{.*}}:type #kgen.quote<!kgen.param<:!AnyType_Copyable_Deinitable_ImplicitlyCopyable_Movable_RegisterPassable_TrivialRegisterPassable U>>
 # COM: No bridging wrapper around storage.
 # S0-NOT: lit.struct.decl @"extension$
 
@@ -44,8 +44,8 @@ def conditionallyDevicePassable(x: Int):
 # COM: Ensure external parameter references are carried inside the closure
 # COM: trait instance's quoted signature (they used to become alias decls on a
 # COM: per-signature trait).
-# S2-DAG: impl: !lit.ref<:trait<@"##__mojo_closure__##"{{.*}}#kgen.quote<!lit.ref<:!AnyType_DoIt T, imm *[0,1]>>
-# S2-DAG: impl: !lit.ref<:trait<@"##__mojo_closure__##"{{.*}}#kgen.quote<!lit.ref<:!AnyType_DoIt TT, imm *[0,1]>>
+# S2-DAG: impl: !lit.ref<:trait<@"##__mojo_closure_mut__##"{{.*}}#kgen.quote<!lit.ref<:!AnyType_DoIt T, imm *[0,1]>>
+# S2-DAG: impl: !lit.ref<:trait<@"##__mojo_closure_mut__##"{{.*}}#kgen.quote<!lit.ref<:!AnyType_DoIt TT, imm *[0,1]>>
 
 
 trait DoIt:
@@ -79,7 +79,7 @@ def addTrivialRegisterPassable(x: Int):
 # COM: Verify top-level function symbols get conformance for count's closure
 # COM: trait.
 # S4: lit.struct.decl @"inflated$def[::SIMD[DType.int, 1]](vec: unified_closure_rebind::s4_ToySIMD{{.*}}|{{[0-9a-f]+}}"
-# S4: kgen.conformance @"##__mojo_closure__##"{{.*}}ToySIMD{{.*}}{:scalar<index> 1}{{.*}}ToyMask{{.*}}{:scalar<index> 1}
+# S4: kgen.conformance @"##__mojo_closure_mut__##"{{.*}}ToySIMD{{.*}}{:scalar<index> 1}{{.*}}ToyMask{{.*}}{:scalar<index> 1}
 # S4-NEXT: kgen.witness "__call__" : !lit.generator
 
 
@@ -126,7 +126,7 @@ def repro_top_level():
 # COM: Verify nested captured closures get conformance for count's
 # COM: closure trait on the storage struct (no parametric wrapper).
 # S5: lit.struct.decl @"{{.*}}is_vec_a_capturing::__storage"
-# S5: kgen.conformance @"##__mojo_closure__##"{{.*}}ToySIMD{{.*}}{:scalar<index> 1}{{.*}}ToyMask{{.*}}{:scalar<index> 1}
+# S5: kgen.conformance @"##__mojo_closure_mut__##"{{.*}}ToySIMD{{.*}}{:scalar<index> 1}{{.*}}ToyMask{{.*}}{:scalar<index> 1}
 # S5-NEXT: kgen.witness "__call__" : !lit.generator
 
 
@@ -177,7 +177,7 @@ def repro_capturing(mem: String):
 # COM: Verify nested type parameters constrained by a trait (not just Int
 # COM: parameters) get conformance resolved from nested struct type arguments.
 # S6: lit.struct.decl @"{{.*}}apply_concrete::__storage"
-# S6: kgen.conformance @"##__mojo_closure__##"{{.*}}#Box <:!AnyType_ElemLike !ConcreteElem
+# S6: kgen.conformance @"##__mojo_closure_mut__##"{{.*}}#Box <:!AnyType_ElemLike !ConcreteElem
 # S6-NEXT: kgen.witness "__call__" : !lit.generator
 
 
@@ -222,7 +222,7 @@ def repro_nested_type_param(mem: String):
 
 # COM: Verify that custom types (the result type !kgen.none in this case) are compared using equality
 # S7: lit.struct.decl @"{{.*}}my_func::__storage"
-# S7: kgen.conformance @"##__mojo_closure__##"<:param_list<type> [#kgen.quote<!Int>, #kgen.quote<!Int>, #kgen.quote<!Int>], :param_list<type> [], :type #kgen.quote<none>
+# S7: kgen.conformance @"##__mojo_closure_mut__##"<:param_list<type> [#kgen.quote<!Int>, #kgen.quote<!Int>, #kgen.quote<!Int>], :param_list<type> [], :type #kgen.quote<none>
 # S7-NEXT:   kgen.witness "__call__" : !lit.generator
 
 
@@ -259,7 +259,7 @@ def main() raises:
 # COM: function's own parameter, so the result needs no separate rebind.
 # S8: lit.call tail[!lit.generator<() -> !lit.struct<#V <:!Int {:scalar<index> 42}, :!Int *"Closure_Syn#0">>>: bind_params(
 # S8-NEXT: lit.return %{{.*}} : !lit.struct<#V <:!Int {:scalar<index> 42}, :!Int *"Closure_Syn#0">>
-# S8: kgen.conformance @"##__mojo_closure__##"{{.*}}:type #kgen.quote<!lit.struct<#V <:!Int {:scalar<index> 42}, :!Int *(0,1)>>>
+# S8: kgen.conformance @"##__mojo_closure_mut__##"{{.*}}:type #kgen.quote<!lit.struct<#V <:!Int {:scalar<index> 42}, :!Int *(0,1)>>>
 # S8-NEXT: kgen.witness "__call__" : !lit.generator
 
 
@@ -285,7 +285,7 @@ def rebindResult():
 # COM: Verify ParamListAttr matching: closure returning Tuple with parameterized
 # COM: elements requires recursive matching through #kgen.param_list param values.
 # S9: lit.struct.decl @"{{.*}}my_map_fn::__storage"
-# S9: kgen.conformance @"##__mojo_closure__##"{{.*}}#ToyIndex <:!Int {:scalar<index> 2}
+# S9: kgen.conformance @"##__mojo_closure_mut__##"{{.*}}#ToyIndex <:!Int {:scalar<index> 2}
 # S9-NEXT:   kgen.witness "__call__" : !lit.generator
 
 

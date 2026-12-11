@@ -17,7 +17,6 @@ from std.itertools import product
 from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory.alloc import unsafe_alloc
 
 # ========================== TILING CONFIGURATION ==========================
 comptime STENCIL_WIDTH = 7
@@ -186,29 +185,25 @@ def main() raises:
 
     # Define stencil coefficients
     # c[0] = center, c[1] = k-1, c[2] = k+1, c[3] = j-1, c[4] = j+1, c[5] = i-1, c[6] = i+1
-    var h_c = unsafe_alloc[Float32](7)
-    h_c[0] = 1.0  # center
-    h_c[1] = 1.0  # k-1
-    h_c[2] = 1.0  # k+1
-    h_c[3] = 1.0  # j-1
-    h_c[4] = 1.0  # j+1
-    h_c[5] = 1.0  # i-1
-    h_c[6] = 1.0  # i+1
+    var h_c: List[Float32] = [
+        1.0,  # center
+        1.0,  # k-1
+        1.0,  # k+1
+        1.0,  # j-1
+        1.0,  # j+1
+        1.0,  # i-1
+        1.0,  # i+1
+    ]
 
     # Host memory allocation
-    var h_in = unsafe_alloc[Float32](total_elements)
-    var h_out = unsafe_alloc[Float32](total_elements)
-    var h_ref = unsafe_alloc[Float32](total_elements)
+    var h_in = List(length=total_elements, fill=Float32(0))
+    var h_out = List(length=total_elements, fill=Float32(0))
+    var h_ref = List(length=total_elements, fill=Float32(0))
 
     # Initialize input with random values
     print("Initializing input data...")
     for i in range(total_elements):
         h_in[i] = Float32(random_float64(0, 1.0))
-
-    # Initialize output to zero
-    for i in range(total_elements):
-        h_out[i] = Float32(0.0)
-        h_ref[i] = Float32(0.0)
 
     # Create GPU context
     var ctx = DeviceContext()
@@ -278,7 +273,7 @@ def main() raises:
 
     # Run CPU reference
     print("Running CPU reference...")
-    cpu_3d_stencil(h_in, h_ref, N, h_c)
+    cpu_3d_stencil(h_in.unsafe_ptr(), h_ref.unsafe_ptr(), N, h_c.unsafe_ptr())
     print()
 
     # Verify results
@@ -312,9 +307,3 @@ def main() raises:
         print("✓ SUCCESS: All values match!")
     else:
         print("✗ FAILED: Found", errors, "errors")
-
-    # Cleanup
-    h_in.unsafe_free()
-    h_out.unsafe_free()
-    h_ref.unsafe_free()
-    h_c.unsafe_free()

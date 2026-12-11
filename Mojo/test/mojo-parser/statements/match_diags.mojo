@@ -17,6 +17,9 @@
 # 1. Diagnose pattern shapes, bindings and exhaustiveness.
 # 2. Reject invalid consuming and compile-time matches.
 
+from std.builtin._enum import EnumLike
+
+
 struct SomeLinearType(Movable):
     def __init__(out self):
         pass
@@ -906,6 +909,23 @@ def match_list_requires_sized(value: Int):
     # expected-error @+1 {{value of type 'Int' does not conform to 'Sized'}}
     case [element]:
         _ = element
+    case _:
+        pass
+
+
+struct LengthOnly(Sized):
+    def __len__(self) -> Int:
+        return 1
+
+
+# Only a subpattern that inspects the element subscripts the subject.
+def match_list_element_requires_getitem(value: LengthOnly):
+    match value:
+    case [_]:
+        pass
+    # expected-error @+1 {{'LengthOnly' is not subscriptable}}
+    case [(a, b)]:
+        _ = a + b
     case _:
         pass
 

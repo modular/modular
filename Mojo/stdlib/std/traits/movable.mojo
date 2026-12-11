@@ -64,7 +64,7 @@ trait Movable:
     The compiler generates this flag. It is `True` when the struct uses the
     compiler-generated move constructor and all of its fields are trivially
     movable. A trivial move copies the value's bits to a new location, with no
-    other side effects. Read it through `IsTriviallyMovable`.
+    other side effects. Read it through `is_trivially_movable`.
 
     Safety:
 
@@ -75,12 +75,12 @@ trait Movable:
     """
 
 
-# TODO(MOCO-4525): Remove `downcast`
-comptime IsTriviallyMovable[T: AnyType]: Bool = conforms_to(
-    T, TrivialRegisterPassable
-) or (
-    conforms_to(T, Movable)
-    and downcast[T, Movable].__unsafe_is_trivially_movable
+comptime is_trivially_movable[T: AnyType]: Bool = (
+    True if conforms_to(T, TrivialRegisterPassable) else (
+        downcast[T, Movable].__unsafe_is_trivially_movable if conforms_to(
+            T, Movable
+        ) else False
+    )
 )
 """Indicates whether `T` is `Movable` with a trivial move initializer.
 
@@ -92,3 +92,9 @@ Evaluates to `False` for non-`Movable` types.
 Parameters:
     T: The type to check.
 """
+
+
+@doc_hidden
+@deprecated(use=is_trivially_movable)
+comptime IsTriviallyMovable[T: AnyType] = is_trivially_movable[T]
+"""Alias for `is_trivially_movable`."""

@@ -30,8 +30,9 @@ from linalg.matmul.gpu.amd.blockwise_scaled_fp8_grouped_matmul_amd import (
 
 
 def parse_directive_value(asm: String, directive: String) -> Int:
-    guard case .some(directive_idx) = asm.find(directive);
-      case .some(line_end) = asm.find("\n", directive_idx) else:
+    guard case .some(directive_idx) = asm.find(directive) else:
+        return 0
+    guard case .some(line_end) = asm.find("\n", directive_idx) else:
         return 0
     var line = asm[byte=directive_idx:line_end]
     guard case .some(colon_idx) = line.find(":") else:

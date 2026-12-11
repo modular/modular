@@ -32,7 +32,6 @@ would. For each step it checks that:
 then times dispatch + combine of both paths.
 """
 
-from std.memory.alloc import unsafe_alloc
 from std.random import randn, random_si64, seed
 from std.sys import get_defined_bool, get_defined_int, size_of
 from std.time import perf_counter_ns
@@ -164,10 +163,8 @@ struct Rank:
         ctx.enqueue_memset(self.layer, Int32(0))
 
 
-def ptr_table(
-    ranks: List[Rank], which: Int
-) -> MutPointer[UInt64, MutAnyOrigin]:
-    var table = unsafe_alloc[UInt64](len(ranks))
+def ptr_table(ranks: List[Rank], which: Int) -> List[UInt64]:
+    var table = List(length=len(ranks), fill=UInt64(0))
     for r in range(len(ranks)):
         var p: Int
         if which == 0:
@@ -182,8 +179,8 @@ def ptr_table(
             p = Int(ranks[r].c_recv.unsafe_ptr()) + C_HDR
         else:
             p = Int(ranks[r].c_count.unsafe_ptr())
-        table[unsafe_offset=r] = UInt64(p)
-    return table.unsafe_origin_cast[MutAnyOrigin]()
+        table[r] = UInt64(p)
+    return table^
 
 
 def run_dispatch[
@@ -191,7 +188,7 @@ def run_dispatch[
 ](
     ctx: DeviceContext,
     rank: Rank,
-    tables: List[MutPointer[UInt64, MutAnyOrigin]],
+    tables: List[List[UInt64]],
     input_buf: DeviceBuffer[DType.bfloat16],
     topk_buf: DeviceBuffer[DType.int32],
     n: Int,
@@ -229,9 +226,9 @@ def run_dispatch[
         ),
         TileTensor(input_buf, row_major((n, Idx[HIDDEN]))).as_imm(),
         TileTensor(topk_buf, row_major(n, Idx[TOP_K])).as_imm(),
-        TileTensor(tables[0], ptrs_layout),
-        TileTensor(tables[1], ptrs_layout),
-        TileTensor(tables[2], ptrs_layout),
+        TileTensor(Span(tables[0]), ptrs_layout),
+        TileTensor(Span(tables[1]), ptrs_layout),
+        TileTensor(Span(tables[2]), ptrs_layout),
         ctx,
         ExpertLoadTally(
             MutPointer[UInt64, MutUntrackedOrigin](
@@ -249,7 +246,7 @@ def run_combine[
 ](
     ctx: DeviceContext,
     rank: Rank,
-    tables: List[MutPointer[UInt64, MutAnyOrigin]],
+    tables: List[List[UInt64]],
     weights_buf: DeviceBuffer[DType.float32],
     n: Int,
 ) raises:
@@ -298,9 +295,9 @@ def run_combine[
             rank.expert_out, row_major((Idx[MAX_RECV], Idx[HIDDEN]))
         ).as_imm(),
         TileTensor(rank.src_info, row_major((Idx[SRC_ROWS], Idx[2]))).as_imm(),
-        TileTensor(tables[3], ptrs_layout),
-        TileTensor(tables[4], ptrs_layout),
-        TileTensor(tables[5], ptrs_layout),
+        TileTensor(Span(tables[3]), ptrs_layout),
+        TileTensor(Span(tables[4]), ptrs_layout),
+        TileTensor(Span(tables[5]), ptrs_layout),
         ctx,
         store_fn,
         router_weights_fn,
@@ -351,8 +348,8 @@ def step[
     ctxs: List[DeviceContext[]],
     slow: List[Rank],
     fast: List[Rank],
-    st: List[MutPointer[UInt64, MutAnyOrigin]],
-    ft: List[MutPointer[UInt64, MutAnyOrigin]],
+    st: List[List[UInt64]],
+    ft: List[List[UInt64]],
     counts: List[Int],
     step_seed: Int,
 ) raises -> Int:
@@ -367,9 +364,9 @@ def step[
     for r in range(world):
         var n = counts[r]
         var ctx = ctxs[r]
-        var h_topk = unsafe_alloc[Int32](max(n, 1) * TOP_K)
-        var h_input = unsafe_alloc[BFloat16](max(n, 1) * HIDDEN)
-        var h_w = unsafe_alloc[Float32](max(n, 1) * TOP_K)
+        var h_topk = List(length=max(n, 1) * TOP_K, fill=Int32(0))
+        var h_input = List(length=max(n, 1) * HIDDEN, fill=BFloat16(0))
+        var h_w = List(length=max(n, 1) * TOP_K, fill=Float32(0))
         seed(step_seed * 17 + r)
         for t in range(n):
             # Distinct experts per token.
@@ -379,9 +376,9 @@ def step[
                 while used[Int(e)]:
                     e = Int32((Int(e) + 1) % n_experts)
                 used[Int(e)] = True
-                h_topk[unsafe_offset=t * TOP_K + k] = e
-        randn(h_input, max(n, 1) * HIDDEN)
-        randn(h_w, max(n, 1) * TOP_K)
+                h_topk[t * TOP_K + k] = e
+        randn(h_input)
+        randn(h_w)
         inputs.append(
             ctx.enqueue_create_buffer[DType.bfloat16](max(n, 1) * HIDDEN)
         )
@@ -393,6 +390,10 @@ def step[
         ctx.enqueue_copy(topks[r], h_topk)
         ctx.enqueue_copy(weights[r], h_w)
         ctx.synchronize()
+        # Keep these host lists alive until their async copies complete.
+        _ = h_topk^
+        _ = h_input^
+        _ = h_w^
 
     # Padding rows are never written, so clear what earlier steps left there.
     # Scribble over the dispatch receive data too, as another exchange
@@ -427,7 +428,7 @@ def step[
     for r in range(world):
         all_small = all_small and counts[r] <= SMALL
     for r in range(world):
-        var took = unsafe_alloc[Int32](1)
+        var took = List(length=1, fill=Int32(0))
         ctxs[r].enqueue_copy(
             took,
             fast[r].counters.create_sub_buffer[DType.int32](
@@ -436,7 +437,7 @@ def step[
         )
         ctxs[r].synchronize()
         assert_equal(
-            took[unsafe_offset=0] == 1,
+            took[0] == 1,
             all_small,
             String("rank ", r, " small path taken"),
         )
@@ -446,14 +447,14 @@ def step[
     for r in range(world):
         var ctx = ctxs[r]
         # fmt: off
-        var s_off = unsafe_alloc[UInt32](n_groups + 1)
-        var f_off = unsafe_alloc[UInt32](n_groups + 1)
-        var s_ids = unsafe_alloc[Int32](n_groups)
-        var f_ids = unsafe_alloc[Int32](n_groups)
-        var s_tok = unsafe_alloc[UInt8](MAX_RECV * HIDDEN)
-        var f_tok = unsafe_alloc[UInt8](MAX_RECV * HIDDEN)
-        var s_scl = unsafe_alloc[Float32](MAX_RECV * N_SCALES)
-        var f_scl = unsafe_alloc[Float32](MAX_RECV * N_SCALES)
+        var s_off = List(length=n_groups + 1, fill=UInt32(0))
+        var f_off = List(length=n_groups + 1, fill=UInt32(0))
+        var s_ids = List(length=n_groups, fill=Int32(0))
+        var f_ids = List(length=n_groups, fill=Int32(0))
+        var s_tok = List(length=MAX_RECV * HIDDEN, fill=UInt8(0))
+        var f_tok = List(length=MAX_RECV * HIDDEN, fill=UInt8(0))
+        var s_scl = List(length=MAX_RECV * N_SCALES, fill=Float32(0))
+        var f_scl = List(length=MAX_RECV * N_SCALES, fill=Float32(0))
         ctx.enqueue_copy(s_off, slow[r].row_offsets); ctx.enqueue_copy(f_off, fast[r].row_offsets)
         ctx.enqueue_copy(s_ids, slow[r].expert_ids); ctx.enqueue_copy(f_ids, fast[r].expert_ids)
         ctx.enqueue_copy(s_tok, slow[r].tokens); ctx.enqueue_copy(f_tok, fast[r].tokens)
@@ -462,21 +463,21 @@ def step[
         ctx.synchronize()
         for g in range(n_groups + 1):
             assert_equal(
-                f_off[unsafe_offset=g],
-                s_off[unsafe_offset=g],
+                f_off[g],
+                s_off[g],
                 String("rank ", r, " row offset ", g),
             )
         for g in range(n_groups):
-            assert_equal(f_ids[unsafe_offset=g], s_ids[unsafe_offset=g])
-        var s_load = unsafe_alloc[UInt64](N_LOCAL)
-        var f_load = unsafe_alloc[UInt64](N_LOCAL)
+            assert_equal(f_ids[g], s_ids[g])
+        var s_load = List(length=N_LOCAL, fill=UInt64(0))
+        var f_load = List(length=N_LOCAL, fill=UInt64(0))
         ctx.enqueue_copy(s_load, slow[r].load)
         ctx.enqueue_copy(f_load, fast[r].load)
         ctx.synchronize()
         for e in range(N_LOCAL):
             assert_equal(
-                f_load[unsafe_offset=e],
-                s_load[unsafe_offset=e],
+                f_load[e],
+                s_load[e],
                 String("rank ", r, " expert load ", e),
             )
         var n_rows = 0
@@ -484,11 +485,13 @@ def step[
         for g in range(n_groups):
             var s_keys = List[UInt64]()
             var f_keys = List[UInt64]()
-            for row in range(
-                Int(s_off[unsafe_offset=g]), Int(s_off[unsafe_offset=g + 1])
-            ):
-                s_keys.append(row_key(s_tok, s_scl, row))
-                f_keys.append(row_key(f_tok, f_scl, row))
+            for row in range(Int(s_off[g]), Int(s_off[g + 1])):
+                s_keys.append(
+                    row_key(s_tok.unsafe_ptr(), s_scl.unsafe_ptr(), row)
+                )
+                f_keys.append(
+                    row_key(f_tok.unsafe_ptr(), f_scl.unsafe_ptr(), row)
+                )
             sort(s_keys)
             sort(f_keys)
             var bad = 0
@@ -499,17 +502,15 @@ def step[
                 # Which half differs: rows matched on their FP8 bytes alone.
                 var s_b = List[UInt64]()
                 var f_b = List[UInt64]()
-                for row in range(
-                    Int(s_off[unsafe_offset=g]), Int(s_off[unsafe_offset=g + 1])
-                ):
+                for row in range(Int(s_off[g]), Int(s_off[g + 1])):
                     var hs = UInt64(1469598103934665603)
                     var hf = UInt64(1469598103934665603)
                     for i in range(HIDDEN):
                         hs = (
-                            hs ^ UInt64(s_tok[unsafe_offset=row * HIDDEN + i])
+                            hs ^ UInt64(s_tok[row * HIDDEN + i])
                         ) * 1099511628211
                         hf = (
-                            hf ^ UInt64(f_tok[unsafe_offset=row * HIDDEN + i])
+                            hf ^ UInt64(f_tok[row * HIDDEN + i])
                         ) * 1099511628211
                     s_b.append(hs)
                     f_b.append(hf)
@@ -520,12 +521,10 @@ def step[
                     if f_b[i] != s_b[i]:
                         bad_bytes += 1
                 var zero_rows = 0
-                for row in range(
-                    Int(f_off[unsafe_offset=g]), Int(f_off[unsafe_offset=g + 1])
-                ):
+                for row in range(Int(f_off[g]), Int(f_off[g + 1])):
                     var nz = 0
                     for i in range(HIDDEN):
-                        if f_tok[unsafe_offset=row * HIDDEN + i] != 0:
+                        if f_tok[row * HIDDEN + i] != 0:
                             nz += 1
                     if nz == 0:
                         zero_rows += 1
@@ -536,19 +535,19 @@ def step[
                 )
                 n_bad_total += bad
             n_rows += len(s_keys)
-        var h_out_s = unsafe_alloc[BFloat16](MAX_RECV * HIDDEN)
-        var h_out_f = unsafe_alloc[BFloat16](MAX_RECV * HIDDEN)
-        fill_expert_out(s_tok, s_off, h_out_s)
-        fill_expert_out(f_tok, f_off, h_out_f)
+        var h_out_s = List(length=MAX_RECV * HIDDEN, fill=BFloat16(0))
+        var h_out_f = List(length=MAX_RECV * HIDDEN, fill=BFloat16(0))
+        fill_expert_out(
+            s_tok.unsafe_ptr(), s_off.unsafe_ptr(), h_out_s.unsafe_ptr()
+        )
+        fill_expert_out(
+            f_tok.unsafe_ptr(), f_off.unsafe_ptr(), h_out_f.unsafe_ptr()
+        )
         ctx.enqueue_copy(slow[r].expert_out, h_out_s)
         ctx.enqueue_copy(fast[r].expert_out, h_out_f)
         ctx.synchronize()
-        for p in [s_tok, f_tok]:
-            p.unsafe_free()
-        for p in [s_scl, f_scl]:
-            p.unsafe_free()
-        for p in [h_out_s, h_out_f]:
-            p.unsafe_free()
+        _ = h_out_s^
+        _ = h_out_f^
         print(t"  rank {r}: {n_rows} rows, {n_bad_total} differ")
         step_bad += n_bad_total
 
@@ -563,8 +562,8 @@ def step[
 
     for r in range(world):
         var n = counts[r]
-        var s_c = unsafe_alloc[BFloat16](MAX_TOK * HIDDEN)
-        var f_c = unsafe_alloc[BFloat16](MAX_TOK * HIDDEN)
+        var s_c = List(length=MAX_TOK * HIDDEN, fill=BFloat16(0))
+        var f_c = List(length=MAX_TOK * HIDDEN, fill=BFloat16(0))
         ctxs[r].enqueue_copy(s_c, slow[r].combined)
         ctxs[r].enqueue_copy(f_c, fast[r].combined)
         ctxs[r].synchronize()
@@ -575,8 +574,8 @@ def step[
         var max_abs = Float32(0)
         var max_diff = Float32(0)
         for i in range(n * HIDDEN):
-            var a = Float32(f_c[unsafe_offset=i])
-            var b = Float32(s_c[unsafe_offset=i])
+            var a = Float32(f_c[i])
+            var b = Float32(s_c[i])
             if a == b:
                 n_exact += 1
             max_abs = max(max_abs, abs(b))
@@ -586,8 +585,6 @@ def step[
             t"  rank {r}: combine {n_exact}/{n * HIDDEN} exact, max rel err"
             t" {max_err}"
         )
-        s_c.unsafe_free()
-        f_c.unsafe_free()
         # The small combine sums the same values in the same order.
         if max_err >= 0.02 or (all_small and n_exact != n * HIDDEN):
             print("  COMBINE MISMATCH")
@@ -600,7 +597,7 @@ def time_path[
 ](
     ctxs: List[DeviceContext[]],
     ranks: List[Rank],
-    tables: List[MutPointer[UInt64, MutAnyOrigin]],
+    tables: List[List[UInt64]],
     n: Int,
     iters: Int,
 ) raises:
@@ -609,7 +606,7 @@ def time_path[
     var weights = List[DeviceBuffer[DType.float32]]()
     for r in range(world):
         var ctx = ctxs[r]
-        var h_topk = unsafe_alloc[Int32](n * TOP_K)
+        var h_topk = List(length=n * TOP_K, fill=Int32(0))
         seed(1000 + r)
         for t in range(n):
             for k in range(TOP_K):
@@ -617,7 +614,7 @@ def time_path[
                 var e = Int32(
                     random_si64(0, Int64(N_LOCAL * world // TOP_K - 1))
                 )
-                h_topk[unsafe_offset=t * TOP_K + k] = e + Int32(
+                h_topk[t * TOP_K + k] = e + Int32(
                     k * (N_LOCAL * world // TOP_K)
                 )
         inputs.append(ctx.enqueue_create_buffer[DType.bfloat16](n * HIDDEN))
@@ -628,6 +625,7 @@ def time_path[
         weights[r].enqueue_fill(0.125)
         ranks[r].expert_out.enqueue_fill(0.5)
         ctx.synchronize()
+        _ = h_topk^
 
     var times = List[Int](length=world, fill=0)
 
@@ -679,8 +677,8 @@ def run[world: Int]() raises:
         slow.append(Rank(ctxs[i], msg_bytes, world))
         fast.append(Rank(ctxs[i], msg_bytes, world))
         ctxs[i].synchronize()
-    var st = List[MutPointer[UInt64, MutAnyOrigin]]()
-    var ft = List[MutPointer[UInt64, MutAnyOrigin]]()
+    var st = List[List[UInt64]]()
+    var ft = List[List[UInt64]]()
     for w in range(6):
         st.append(ptr_table(slow, w))
         ft.append(ptr_table(fast, w))
@@ -715,8 +713,7 @@ def run[world: Int]() raises:
     # Start the small path's epoch just short of its wrap, so the steps
     # cross it.
     comptime n_experts = N_LOCAL * world
-    var seed_epoch = unsafe_alloc[Int32](1)
-    seed_epoch[unsafe_offset=0] = Int32(EP_P2P_EPOCH_MAX - 2)
+    var seed_epoch: List[Int32] = [Int32(EP_P2P_EPOCH_MAX - 2)]
     for r in range(world):
         ctxs[r].enqueue_copy(
             fast[r].counters.create_sub_buffer[DType.int32](

@@ -79,7 +79,7 @@ struct CpAsyncBulk[dt: DType, bytes: Int, barrier_origin: MutOrigin](
         barrier_origin: The origin of the barrier.
     """
 
-    comptime shape_values = ParameterList.of[
+    comptime shape_values = ParameterList.Of[
         Self.bytes // size_of[Self.dt]()
     ]().values
     """One issue moves a run of `bytes` bytes of elements."""

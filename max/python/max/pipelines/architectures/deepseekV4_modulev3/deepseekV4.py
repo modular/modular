@@ -54,10 +54,10 @@ class DeepseekV4Block(Module[..., PendingPost]):
         self.attn = DeepseekV4Attention(config, layer_idx, max_seq_len)
         self.ffn = DeepseekV4MoE(config, layer_idx)
         self.attn_norm = DeepseekV4RMSNorm(
-            config.hidden_size, config.rms_norm_eps
+            config.hidden_size, config.rms_norm_eps, config.norm_dtype
         )
         self.ffn_norm = DeepseekV4RMSNorm(
-            config.hidden_size, config.rms_norm_eps
+            config.hidden_size, config.rms_norm_eps, config.norm_dtype
         )
         # float32 mixer weights: the Sinkhorn chain is not safe in bf16.
         with default_dtype(DType.float32):
@@ -131,7 +131,9 @@ class DeepseekV4(Module[..., ModuleV3Outputs]):
                 for layer_idx in range(config.num_hidden_layers)
             ]
         )
-        self.norm = DeepseekV4RMSNorm(config.hidden_size, config.rms_norm_eps)
+        self.norm = DeepseekV4RMSNorm(
+            config.hidden_size, config.rms_norm_eps, config.norm_dtype
+        )
         # The final mHC contraction; flat names, as the checkpoint has them.
         hc = config.hc_mult
         self.hc_head_fn = Tensor.zeros(

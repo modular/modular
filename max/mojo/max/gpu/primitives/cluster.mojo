@@ -432,33 +432,6 @@ def cluster_mask_base[
 
 
 @inline(.always)
-def cluster_remote_smem_addr(local_addr: UInt32, peer_rank: UInt32) -> UInt32:
-    """Map a local `.shared` byte address to peer `peer_rank`'s window in the cluster.
-
-    Wraps `mapa.shared::cluster.u32`. `local_addr` is the 32-bit shared-state-space
-    address of an object in *this* CTA's shared memory (e.g. `UInt32(Int(ptr))`); the
-    result is the corresponding `.shared::cluster` address of the same object in CTA
-    `peer_rank`'s shared memory. Pure address arithmetic; no memory access.
-
-    Args:
-        local_addr: The 32-bit shared-state-space address of an object in
-            this CTA's shared memory.
-        peer_rank: Cluster rank of the CTA whose shared-memory window the
-            address maps into.
-
-    Returns:
-        The `.shared::cluster` address of the same object in CTA
-        `peer_rank`'s shared memory.
-    """
-    return inlined_assembly[
-        "mapa.shared::cluster.u32 $0, $1, $2;",
-        UInt32,
-        constraints="=r,r,r",
-        has_side_effect=False,
-    ](local_addr, peer_rank)
-
-
-@inline(.always)
 def load_cluster_smem[
     dtype: DType, width: Int
 ](

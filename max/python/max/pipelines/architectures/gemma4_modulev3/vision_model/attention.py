@@ -15,24 +15,15 @@
 
 from __future__ import annotations
 
-from max import functional as F
 from max.nn import Module
 from max.nn.attention_mask import MHAMaskVariant
 from max.nn.kernels import flash_attention_ragged_gpu
 from max.nn.linear import Linear
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    apply_multidimensional_rope as _apply_multidimensional_rope,
-)
-from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-)
 from max.tensor import Tensor
 
 from ..layers.rms_norm import Gemma4RMSNorm
-
-# The 2-D RoPE helper is gemma4-specific, so it is wrapped here instead of
-# being registered in common_layers/functional_kernels.py.
-apply_multidimensional_rope = F.functional(_apply_multidimensional_rope)
+from ..model_config import Gemma4ForConditionalGenerationConfig
+from .rotary_embedding import apply_multidimensional_rope
 
 
 class Gemma4VisionAttention(Module[..., Tensor]):

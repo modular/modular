@@ -293,18 +293,20 @@ public:
     return getOrCreatePath(PatternPath::EnumPayload, parent, payloadType,
                            caseIndex, 0, {});
   }
-  const PatternPath *getListElement(const PatternPath *parent, size_t index) {
-    return getOrCreatePath(PatternPath::ListElement, parent, {}, index, 0, {});
-  }
-  const PatternPath *getListElementFromEnd(const PatternPath *parent,
-                                           size_t offset) {
-    return getOrCreatePath(PatternPath::ListElementFromEnd, parent, {}, offset,
+  const PatternPath *getListElement(const PatternPath *parent, size_t index,
+                                    ASTType elementType) {
+    return getOrCreatePath(PatternPath::ListElement, parent, elementType, index,
                            0, {});
   }
+  const PatternPath *getListElementFromEnd(const PatternPath *parent,
+                                           size_t offset, ASTType elementType) {
+    return getOrCreatePath(PatternPath::ListElementFromEnd, parent, elementType,
+                           offset, 0, {});
+  }
   const PatternPath *getListSlice(const PatternPath *parent, size_t start,
-                                  size_t endOffset) {
-    return getOrCreatePath(PatternPath::ListSlice, parent, {}, start, endOffset,
-                           {});
+                                  size_t endOffset, ASTType sliceType) {
+    return getOrCreatePath(PatternPath::ListSlice, parent, sliceType, start,
+                           endOffset, {});
   }
 
   PatternCommand *createEqual(const PatternPath *path, const ExprNode *expr) {

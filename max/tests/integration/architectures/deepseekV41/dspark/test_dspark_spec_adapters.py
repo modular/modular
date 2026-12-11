@@ -130,7 +130,7 @@ def test_trunk_tap_captures_the_layer_entry_stream(
     class Layer:
         layer_id = tap_layer_id
         group = "tap"
-        plan = None
+        plan = SimpleNamespace(slots={"swa": 0})
 
         def __call__(self, *args):
             return (
@@ -151,7 +151,7 @@ def test_trunk_tap_captures_the_layer_entry_stream(
         swa_begin=None,
         global_write_floor=None,
         image_token_mask=None,
-        kv={},
+        kv={"swa": SimpleNamespace(kv_blocks=np.zeros((1, 1, 1, 1, 1, 1)))},
         ep=None,
     )
     model = SimpleNamespace(
@@ -171,6 +171,19 @@ def test_trunk_tap_captures_the_layer_entry_stream(
     )
     monkeypatch.setattr(trunk, "leaf_values", lambda *_: ())
     monkeypatch.setattr(trunk, "slot_constants", lambda *_: ())
+    # The layer call's window-page offset is a graph constant; this test runs
+    # the trunk outside a graph, so the stub layer takes a placeholder.
+    real_ops = trunk.ops
+
+    class _OpsOutsideAGraph:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(real_ops, name)
+
+        @staticmethod
+        def constant(*_: Any, **__: Any) -> tuple[()]:
+            return ()
+
+    monkeypatch.setattr(trunk, "ops", _OpsOutsideAGraph())
     monkeypatch.setattr(
         trunk,
         "_hc_mean",
@@ -532,13 +545,17 @@ class _RecordingTarget:
         draft_width: Tensor | None = None,
         history: Any = None,
         vision: VisionInputs[Tensor] | None = None,
+        live_ends: Tensor | None = None,
     ) -> Any:
         self.assembled = (tokens, input_row_offsets, kv, extras)
         self.history = history
         self.draft_width = draft_width
         self.vision = vision
+        self.live_ends = live_ends
         return SimpleNamespace(
-            row_offsets=input_row_offsets, positions=self.positions
+            row_offsets=input_row_offsets,
+            positions=self.positions,
+            live_ends=live_ends,
         )
 
     def embed_stream(self, b: Any) -> tuple[Tensor, Tensor]:
@@ -618,11 +635,13 @@ class _RecordingDPTarget(_RecordingTarget):
         draft_width: Tensor | None = None,
         history: Any = None,
         vision: VisionInputs[Tensor] | None = None,
+        live_ends: Tensor | None = None,
     ) -> Any:
         self.assembled = (tokens, input_row_offsets, kv, extras)
         self.draft_width = draft_width
         self.history = history
         self.vision = vision
+        self.live_ends = live_ends
         assert data_parallel_splits is not None
         # The host knows the split; reading the device offsets back here
         # would realize inside the still-open eager context.
@@ -633,6 +652,7 @@ class _RecordingDPTarget(_RecordingTarget):
         return SimpleNamespace(
             row_offsets=Tensor.from_shard_values(shards, _DP_ROWS),
             positions=self.positions,
+            live_ends=live_ends,
         )
 
     def logits_all_rows(self, hidden: Tensor) -> Tensor:
@@ -1615,8 +1635,12 @@ def test_context_store_origins_are_the_staged_lengths_unshifted() -> None:
     )
 
 
-def test_replica_proposals_enable_replica_verify_logits() -> None:
-    """The q and target-logit ownership must select the same replica path."""
+@pytest.mark.parametrize("logits_delivery", ["allgather", "replica"])
+def test_replica_proposals_enable_replica_verify_logits(
+    logits_delivery: str,
+) -> None:
+    """The q and target-logit ownership must select the same replica path,
+    and the verify and the draft head the same logits delivery."""
     with F.lazy():
         config = _small_config()
         drafter = DSparkDrafter(config, _MESH, rope=_rope())
@@ -1632,6 +1656,7 @@ def test_replica_proposals_enable_replica_verify_logits() -> None:
                 SimpleNamespace(
                     draft_probs_layout="replica",
                     draft_head_parallelism="replica",
+                    logits_delivery=logits_delivery,
                     per_row_verify=False,
                     draft_score_source=None,
                 ),
@@ -1640,6 +1665,9 @@ def test_replica_proposals_enable_replica_verify_logits() -> None:
     assert verify.replica_logits
     assert proposer.per_replica_head
     assert proposer.per_replica_probs
+    delivers = logits_delivery == "replica"
+    assert verify.delivers_replica_rows is delivers
+    assert proposer.delivers_replica_rows is delivers
 
 
 def test_the_replica_head_refuses_head_scores() -> None:
@@ -2108,6 +2136,7 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
             return_n_logits: Tensor,
             mesh: DeviceMesh,
             data_parallel_degree: int = 1,
+            live_ends: Tensor | None = None,
         ) -> tuple[Tensor, Tensor]:
             seen.append(verify_lengths)
             return real_gather(
@@ -2117,6 +2146,7 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
                 return_n_logits,
                 mesh,
                 data_parallel_degree,
+                live_ends,
             )
 
         spec_driver.gather_prefix_rows = record

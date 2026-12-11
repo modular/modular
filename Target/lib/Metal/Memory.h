@@ -28,6 +28,8 @@ struct M_driver_memory {
   // wrapped sub-range would alias the buffer base. Zero for whole-buffer
   // allocs.
   uint64_t offset = 0;
+  // Host address of a registered range; also its key in `allocations`.
+  void *registeredHost = nullptr;
 
   // The CPU-visible address of this handle's first byte. Metal allocations use
   // shared storage, so contents() is host-dereferenceable; gpuAddress() is not.

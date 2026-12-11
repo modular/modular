@@ -16,7 +16,7 @@ from std.sys import has_accelerator
 
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
-from layout import TileTensor, row_major
+from layout import ImmTileTensor, MutTileTensor, TileTensor, row_major
 
 comptime float_dtype = DType.float32
 comptime VECTOR_WIDTH = 10
@@ -49,8 +49,8 @@ def main() raises:
 
     # Launch the vector_addition function as a GPU kernel
     ctx.enqueue_function[vector_addition](
-        lhs_tensor,
-        rhs_tensor,
+        lhs_tensor.as_imm(),
+        rhs_tensor.as_imm(),
         out_tensor,
         Int32(VECTOR_WIDTH),
         grid_dim=grid_dim,
@@ -62,11 +62,16 @@ def main() raises:
         var host_tensor = TileTensor(host_buffer, layout)
         print("Resulting vector:", host_tensor)
 
+    # Mojo destroys a value after its last use. Using the input buffers
+    # here keeps them alive until the queued work no longer needs them.
+    _ = lhs_buffer^
+    _ = rhs_buffer^
+
 
 def vector_addition(
-    lhs_tensor: TileTensor[float_dtype, type_of(layout), ImmAnyOrigin],
-    rhs_tensor: TileTensor[float_dtype, type_of(layout), ImmAnyOrigin],
-    out_tensor: TileTensor[float_dtype, type_of(layout), MutAnyOrigin],
+    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
     size_dev: Int32,
 ):
     """The calculation to perform across the vector on the GPU."""

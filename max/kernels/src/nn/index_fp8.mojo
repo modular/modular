@@ -49,6 +49,7 @@ from max.gpu.host import (
 from max.gpu.intrinsics import AMDBufferResource, permlane_swap, readfirstlane
 from max.gpu.sync import barrier, s_waitcnt
 from max.gpu.memory import external_memory
+from kv_cache.context_parallel import ContextParallelLayout
 from kv_cache.types import create_flat_kv_tma_tile
 from structured_kernels.amd_tile_io import _load_from_lds, _load_to_lds
 from nn.attention.mha_operand import RaggedMHAOperand, MHAOperand
@@ -376,6 +377,8 @@ def _fp8_index_score_amd_kernel[
     kpool: Int,
     pool_row_tokens: Int,
     BLOCK_M: Int,
+    cp_size: Int = 1,
+    cp_interleave: Int = 1,
     *,
     OutputEngine: TensorEngine = DefaultEngine[element_width=1],
     QEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -394,6 +397,7 @@ def _fp8_index_score_amd_kernel[
     chunk_begin: Int32,
     chunk_rows: Int32,
     kv_splits: Int32,
+    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin],
 ):
     """Scores a row group against one KV split with a two-stage LDS K ring.
 
@@ -425,6 +429,11 @@ def _fp8_index_score_amd_kernel[
             `depth / kpool` wide, one row per token, with each pool's key
             spread over the rows of the tokens it covers.
         BLOCK_M: Query rows per workgroup.
+        cp_size: Ranks in the decode context-parallel group. With
+            `cp_size > 1` this rank's cache holds only the positions it owns
+            (`ContextParallelLayout`), so an output column is a local slot and
+            every candidate count is a local count.
+        cp_interleave: Consecutive positions a rank owns in turn.
         OutputEngine: Engine of the `output_tt` tile.
         QEngine: Engine of the `q_tt` tile.
         QSEngine: Engine of the `q_s_tt` tile.
@@ -441,6 +450,8 @@ def _fp8_index_score_amd_kernel[
         chunk_begin: Global row held in output row 0.
         chunk_rows: Number of output rows in this window.
         kv_splits: Disjoint candidate-key walks per row group.
+        cp_rank: This rank of the context-parallel group, one `int32` on the
+            device. Read only when `cp_size > 1`.
     """
     comptime assert (
         is_amd_gpu() and _cdna_4_or_newer()
@@ -461,6 +472,9 @@ def _fp8_index_score_amd_kernel[
     comptime assert (
         dtype == .float8_e4m3fn
     ), "the AMD MFMA index scorer is validated for float8_e4m3fn only"
+    comptime assert (
+        cp_size == 1 or kpool == 1
+    ), "context-parallel slots are token positions, not pools"
 
     comptime assert q_tt.flat_rank == 3
     comptime assert q_s_tt.flat_rank == 2
@@ -512,6 +526,16 @@ def _fp8_index_score_amd_kernel[
         ),
     )
 
+    # With context parallelism `num_keys` stays the GLOBAL key count, from
+    # which every causal bound is formed, while the scan and the output columns
+    # walk this rank's local slots: a global bound `L` covers the local slots
+    # `[0, local_len(L))`. Without CP `local_len` is the identity, so both
+    # forms below reduce to the plain ones.
+    var rank = 0
+    comptime if cp_size > 1:
+        rank = Int(cp_rank[])
+    var cp = ContextParallelLayout[cp_size, cp_interleave](rank)
+
     var num_keys = k_operand.cache_length(b)
     comptime if not _is_cache_length_accurate:
         num_keys += Int(seq_len)
@@ -521,6 +545,9 @@ def _fp8_index_score_amd_kernel[
     var group_bound = num_rows
     comptime if causal:
         group_bound = (num_keys - (Int(seq_len) - seq - active_tokens)) // kpool
+    comptime if cp_size > 1:
+        num_rows = cp.local_len(num_keys)
+        group_bound = cp.local_len(max(group_bound, 0))
     var split_tiles = ceildiv(ceildiv(group_bound, _AMD_BN_KEY), Int(kv_splits))
     var first_tile = block_idx.y * split_tiles
     var last_tile = min(
@@ -735,6 +762,8 @@ def _fp8_index_score_amd_kernel[
                         key_bound = (
                             num_keys - (Int(seq_len) - 1 - seq - t)
                         ) // kpool
+                        comptime if cp_size > 1:
+                            key_bound = cp.local_len(max(key_bound, 0))
                     if Int32(key) < Int32(key_bound):
                         var o_ptr = output_tt.ptr_at_offset(
                             Coord(
@@ -757,6 +786,8 @@ def fp8_index_score_amd[
     causal: Bool = False,
     kpool: Int = 1,
     pool_row_tokens: Int = 1,
+    cp_size: Int = 1,
+    cp_interleave: Int = 1,
 ](
     output: TileTensor[.float32, ...],
     q: TileTensor[mut=False, dtype, ...],
@@ -769,6 +800,9 @@ def fp8_index_score_amd[
     max_num_keys: Int,
     ctx: DeviceContext,
     chunk_begin: Int = 0,
+    cp_rank: ImmPointer[Int32, ImmUntrackedOrigin] = ImmPointer[
+        Int32, ImmUntrackedOrigin
+    ].unsafe_dangling(),
 ) raises:
     """Enqueues the gfx950 MFMA FP8 indexer scorer (`_fp8_index_score_amd_kernel`).
 
@@ -790,6 +824,11 @@ def fp8_index_score_amd[
         kpool: Tokens per scored key; see `_fp8_index_score_amd_kernel`.
         pool_row_tokens: Cache rows a pooled key spans; see
             `_fp8_index_score_amd_kernel`.
+        cp_size: Ranks in the decode context-parallel group. With
+            `cp_size > 1` `k_operand` holds only the positions rank `cp_rank[0]`
+            owns, `max_num_keys` is the rank's local slot count, and the output
+            columns are local slots.
+        cp_interleave: Consecutive positions a rank owns in turn.
 
     Args:
         output: Score buffer `[chunk_rows, max_num_keys]`, f32.
@@ -803,7 +842,12 @@ def fp8_index_score_amd[
         max_num_keys: Row stride of `output` (>= every per-batch key count).
         ctx: Device context used to enqueue the kernel.
         chunk_begin: Global row held in output row 0.
+        cp_rank: This rank of the context-parallel group, one `int32` on the
+            device. Read only when `cp_size > 1`.
     """
+    comptime assert (
+        cp_size == 1 or kpool == 1
+    ), "context-parallel slots are token positions, not pools"
     comptime assert (
         KOperand.page_size % pool_row_tokens == 0
         and KSOperand.page_size % pool_row_tokens == 0
@@ -887,6 +931,8 @@ def fp8_index_score_amd[
         kpool,
         pool_row_tokens,
         _AMD_TOKENS_PER_CTA,
+        cp_size,
+        cp_interleave,
         OutputEngine=output.Engine,
         QEngine=q.Engine,
         QSEngine=q_s.Engine,
@@ -904,6 +950,7 @@ def fp8_index_score_amd[
         Int32(chunk_begin),
         Int32(chunk_rows),
         Int32(kv_splits),
+        cp_rank,
         execution_config=GridBlockLaunchConfig(
             grid_dim=(
                 row_groups,
