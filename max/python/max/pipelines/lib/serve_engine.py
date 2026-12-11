@@ -525,7 +525,8 @@ def mach_worker_gap(
             "--hisparse-offload needs --hisparse-host-gb, the host mirror size"
         )
     return (
-        _weights_gap(config)
+        _kv_hash_gap(config)
+        or _weights_gap(config)
         or _spec_decode_gap(config)
         or _weight_naming_gap(config, arch)
         or _data_parallel_gap(config, arch)
@@ -581,6 +582,26 @@ def _image_gap(arch: SupportedArchitecture) -> str | None:
             " the Mach worker"
         )
     return None
+
+
+def _kv_hash_gap(config: PipelineConfig) -> str | None:
+    """Returns the KV block hash setting the Mach engine can't serve.
+
+    The engine keys its pages by unseeded aHash
+    (``max/mach/crates/block-hash``), the hash the router keys prefixes by,
+    and takes no hash flag.
+    """
+    kv_cache = config.model.kv_cache
+    if kv_cache.kv_cache_hash_algo != "ahash64":
+        flag = f"--kv-cache-hash-algo {kv_cache.kv_cache_hash_algo}"
+    elif kv_cache.kv_cache_hash_seed is not None:
+        flag = "--kv-cache-hash-seed"
+    else:
+        return None
+    return (
+        f"{flag} is not supported by the Mach engine, which hashes KV blocks"
+        " with unseeded ahash64"
+    )
 
 
 def _weights_gap(config: PipelineConfig) -> str | None:

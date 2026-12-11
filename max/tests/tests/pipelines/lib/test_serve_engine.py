@@ -35,6 +35,7 @@ from max._artifact.value_types import JsonValue
 from max.pipelines.architectures import register_all_models
 from max.pipelines.lib import (
     PIPELINE_REGISTRY,
+    KVCacheConfig,
     MAXModelConfig,
     PipelineArgs,
     PipelineConfig,
@@ -904,6 +905,8 @@ def _gap_config(**overrides: Any) -> PipelineConfig:
             enable_prefix_caching=overrides.pop("prefix_caching", True),
             hisparse_offload=overrides.pop("hisparse", False),
             hisparse_host_gb=overrides.pop("hisparse_host_gb", None),
+            kv_cache_hash_algo=overrides.pop("hash_algo", "ahash64"),
+            kv_cache_hash_seed=overrides.pop("hash_seed", None),
         ),
     )
     fields: dict[str, Any] = {
@@ -989,6 +992,31 @@ def test_mach_worker_gap_needs_a_hisparse_host_mirror_size() -> None:
     )
     sized = _gap_config(hisparse=True, hisparse_host_gb=64.0)
     assert gap(sized, _gap_arch()) is None
+
+
+def test_mach_worker_gap_refuses_a_kv_hash_other_than_unseeded_ahash() -> None:
+    # The engine and the router key blocks by unseeded aHash, so another
+    # hash serves on the Python engine instead of being ignored.
+    gap = serve_engine.mach_worker_gap
+    arch = _gap_arch()
+    assert gap(_gap_config(hash_algo="sha256"), arch) == (
+        "--kv-cache-hash-algo sha256 is not supported by the Mach engine,"
+        " which hashes KV blocks with unseeded ahash64"
+    )
+    seed = "ab" * 32
+    assert gap(_gap_config(hash_seed=seed), arch) == (
+        "--kv-cache-hash-seed is not supported by the Mach engine, which"
+        " hashes KV blocks with unseeded ahash64"
+    )
+
+    def hash_gap(kv_cache: KVCacheConfig) -> str | None:
+        model = SimpleNamespace(kv_cache=kv_cache)
+        config = cast(PipelineConfig, SimpleNamespace(model=model))
+        return serve_engine._kv_hash_gap(config)
+
+    assert hash_gap(KVCacheConfig()) is None
+    assert "sha256" in str(hash_gap(KVCacheConfig(kv_cache_hash_algo="sha256")))
+    assert "seed" in str(hash_gap(KVCacheConfig(kv_cache_hash_seed=seed)))
 
 
 def test_mach_worker_gap_needs_safetensors_weights() -> None:
