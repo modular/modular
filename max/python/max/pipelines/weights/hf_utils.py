@@ -1215,7 +1215,23 @@ class HuggingFaceRepo:
         """Returns whether the given file exists in the repo."""
         if self.repo_type == "local":
             return os.path.exists(os.path.join(self.local_path, filename))
-        return huggingface_hub.file_exists(self.repo_id, filename)
+        # Check the local cache first: the Hub file lookup needs a token for
+        # gated repos, so going online first fails with a 401 even when the
+        # snapshot is already cached. Unlike fetch_repo_file, this trusts a
+        # cache hit for a branch revision too, as weight_path_parser does;
+        # a branch can trail the Hub, so a file removed upstream may still
+        # report as present here.
+        cached = huggingface_hub.try_to_load_from_cache(
+            self.repo_id, filename, revision=self.revision
+        )
+        if isinstance(cached, str):
+            return True
+        if cached is not None:
+            # The cache recorded that this file does not exist.
+            return False
+        return huggingface_hub.file_exists(
+            self.repo_id, filename, revision=self.revision
+        )
 
     @property
     def formats_available(self) -> list[WeightsFormat]:
