@@ -17,7 +17,10 @@ requests to each, and diffs the responses. Any difference not listed in
 :data:`ALLOWED_DIFFS` fails the test, so a new gap in cascade's server surface
 shows up here rather than in production.
 
-Runs on CPU with no network: the model is the committed tiny llama fixture.
+On CPU it runs with no network on the committed tiny llama fixture. The GPU
+target serves a Hugging Face checkpoint from the executor's cache instead,
+because the Mach engine loads safetensors only. The few tests that need the
+Python engine serve the GGUF fixture on GPU too, which keeps them off Mach.
 """
 
 from __future__ import annotations
@@ -43,11 +46,28 @@ from python.runfiles import runfiles
 
 MODEL_DIR = "max/tests/integration/architectures/llama3/testdata"
 WEIGHT_FILE = f"{MODEL_DIR}/tiny_llama.gguf"
+WEIGHT_FILE_BF16 = f"{MODEL_DIR}/tiny_llama_bf16.gguf"
+# A Hugging Face repo and revision to serve in place of the GGUF fixture. The
+# Mach engine loads safetensors only, so the GPU target serves one.
+MODEL = os.environ.get("CASCADE_MODEL")
+MODEL_REVISION = os.environ.get("CASCADE_MODEL_REVISION")
 # Presubmit runs on CPU. A GPU box can opt into the structured-output case,
 # which neither engine supports on CPU, by setting these three.
 DEVICES = os.environ.get("CASCADE_DEVICES", "cpu")
 QUANTIZATION = os.environ.get("CASCADE_QUANTIZATION", "float32")
 STRUCTURED_OUTPUT = os.environ.get("CASCADE_STRUCTURED_OUTPUT") == "1"
+# The GPU presubmit target runs only the tests that share the module's two
+# servers. Tests that boot their own servers run on CPU and in the full GPU
+# target, which is postsubmit (FULL is always true on CPU). Tests the CPU
+# target already covers are skipped on GPU (_cpu_only).
+FULL = DEVICES == "cpu" or os.environ.get("CASCADE_CONTRACT_FULL") == "1"
+_boots_its_own_servers = pytest.mark.skipif(
+    not FULL, reason="boots its own servers; the full GPU target runs it"
+)
+_cpu_only = pytest.mark.skipif(
+    DEVICES != "cpu",
+    reason="exercises only what the CPU target already runs",
+)
 # Two servers share one GPU, so each takes a slice rather than the default 95%.
 DEVICE_MEMORY_UTILIZATION = os.environ.get("CASCADE_DEVICE_MEMORY_UTILIZATION")
 
@@ -117,13 +137,38 @@ class Server:
                 self.process.wait(timeout=10)
 
 
+def _model_args(python_engine: bool = False) -> list[str]:
+    """The model both servers load.
+
+    *python_engine* picks the GGUF fixture, which keeps cascade on the Python
+    engine, since the Mach engine loads safetensors only.
+    """
+    if MODEL is not None and not python_engine:
+        assert MODEL_REVISION, "CASCADE_MODEL needs CASCADE_MODEL_REVISION"
+        return [
+            "--model",
+            MODEL,
+            "--huggingface-model-revision",
+            MODEL_REVISION,
+            "--huggingface-weight-revision",
+            MODEL_REVISION,
+        ]
+    return [
+        "--model",
+        _runfile(MODEL_DIR),
+        "--weight-path",
+        _runfile(
+            WEIGHT_FILE_BF16 if QUANTIZATION == "bfloat16" else WEIGHT_FILE
+        ),
+    ]
+
+
 def _serve(
     cascade: bool,
     port: int,
-    model_dir: str,
-    weight_file: str,
     extra_args: list[str] | None = None,
     env: dict[str, str] | None = None,
+    python_engine: bool = False,
 ) -> Server:
     args = [
         sys.executable,
@@ -132,10 +177,7 @@ def _serve(
         "serve",
         # With no flag, max serve serves on cascade.
         *([] if cascade else ["--legacy"]),
-        "--model",
-        model_dir,
-        "--weight-path",
-        weight_file,
+        *_model_args(python_engine),
         "--devices",
         DEVICES,
         "--quantization-encoding",
@@ -186,10 +228,10 @@ def _serve(
 
 @pytest.fixture(scope="module")
 def servers() -> Iterator[tuple[Server, Server]]:
-    model_dir = _runfile(MODEL_DIR)
-    weight_file = _runfile(WEIGHT_FILE)
-    legacy = _serve(False, _free_port(), model_dir, weight_file)
-    cascade = _serve(True, _free_port(), model_dir, weight_file)
+    # Long enough for the SIGTERM test, the last, to drain its request.
+    drain = {"MAX_SERVE_GRACEFUL_SHUTDOWN_TIMEOUT_S": "30"}
+    legacy = _serve(False, _free_port(), env=drain)
+    cascade = _serve(True, _free_port(), env=drain)
     try:
         legacy.wait_ready()
         cascade.wait_ready()
@@ -293,6 +335,8 @@ ALLOWED_DIFFS: dict[str, str] = {
     # Cascade's image route accepts streamed responses; the legacy one refuses
     # them. Dedicated image tests cover the streaming extension.
     "responses_stream": "cascade extension: streamed images",
+    # Cascade's own frontend names the field a malformed-body 400 is about.
+    "chat_bad_request": "cascade extension: the 400 names its request field",
 }
 
 
@@ -443,7 +487,7 @@ def _cases(model: str) -> list[tuple[str, str, dict[str, Any], dict[str, str]]]:
             "/v1/completions",
             {
                 "model": model,
-                "prompt": [128000, 15339, 1917],
+                "prompt": [15339, 1917],
                 "max_tokens": 8,
                 "temperature": 0,
             },
@@ -547,14 +591,17 @@ def test_request_surface(
         "CPU refusal is covered by chat_response_format_refused."
     ),
 )
+@_boots_its_own_servers
 def test_response_format_parity() -> None:
     """Constrained decoding matches the standard server.
 
     Runs the servers one after the other: on a single GPU, two model workers
     cannot both fit, so the shared fixture would starve the second one.
+
+    Cascade serves on the Python engine here: the Mach worker refuses
+    ``response_format`` for a model whose artifact has no FormatSpec, which
+    Llama's has not.
     """
-    model_dir = _runfile(MODEL_DIR)
-    weight_file = _runfile(WEIGHT_FILE)
     body = {
         "messages": [{"role": "user", "content": "Give me JSON with a key a"}],
         "max_tokens": 64,
@@ -573,7 +620,7 @@ def test_response_format_parity() -> None:
     }
 
     def digest(cascade: bool) -> object:
-        server = _serve(cascade, _free_port(), model_dir, weight_file)
+        server = _serve(cascade, _free_port(), python_engine=True)
         try:
             server.wait_ready()
             status, text = _post(
@@ -648,6 +695,28 @@ _LEGACY_ONLY_FAMILIES = frozenset(
 )
 
 
+# TODO(MXSERV-1363): cascade boots the Mach engine without its meter
+# provider, so the engine's scheduler and KV cache instruments record to a
+# no-op meter. Drop these once cascade installs it and serves the engine's
+# registry beside Python's.
+_UNMETERED_ON_MACH_PREFIXES = ("max_batch_", "max_cache_")
+_UNMETERED_ON_MACH = frozenset(
+    {
+        "max_model_load_time_milliseconds",
+        "max_num_requests_queued",
+        "max_response_queue_time_milliseconds",
+        "max_scheduler_batch_step_time_milliseconds",
+    }
+)
+
+
+def _unmetered_on_mach(name: str) -> bool:
+    return DEVICES != "cpu" and (
+        name in _UNMETERED_ON_MACH
+        or name.startswith(_UNMETERED_ON_MACH_PREFIXES)
+    )
+
+
 def test_metrics_names(servers: tuple[Server, Server]) -> None:
     legacy, cascade = servers
     for server in servers:
@@ -684,89 +753,16 @@ def test_metrics_names(servers: tuple[Server, Server]) -> None:
 
     extra = sorted(cascade_names - legacy_names)
     missing = sorted(
-        legacy_names - cascade_names - _LEGACY_ONLY_FAMILIES - _SAMPLED_FAMILIES
+        name
+        for name in legacy_names
+        - cascade_names
+        - _LEGACY_ONLY_FAMILIES
+        - _SAMPLED_FAMILIES
+        if not _unmetered_on_mach(name)
     )
     unexpected_extra = [name for name in extra if name not in _SAMPLED_FAMILIES]
     assert not missing and not unexpected_extra, (
         f"metrics names differ: missing={missing} extra={unexpected_extra}"
-    )
-
-
-def test_sigterm_drains_in_flight_requests() -> None:
-    """Both servers exit on SIGTERM after finishing an in-flight request."""
-    model_dir = _runfile(MODEL_DIR)
-    weight_file = _runfile(WEIGHT_FILE)
-
-    def run(cascade: bool) -> tuple[int, bool]:
-        server = _serve(
-            cascade,
-            _free_port(),
-            model_dir,
-            weight_file,
-            env={"MAX_SERVE_GRACEFUL_SHUTDOWN_TIMEOUT_S": "30"},
-        )
-        try:
-            server.wait_ready()
-            model = _served_model(server)
-            body = {
-                "model": model,
-                "prompt": "hello",
-                "max_tokens": 256,
-                "ignore_eos": True,
-                "temperature": 0,
-                "stream": True,
-            }
-            first_token = threading.Event()
-            finished = threading.Event()
-
-            def request() -> bool:
-                finish_reason = None
-                try:
-                    with httpx.Client(timeout=60.0) as client:
-                        with client.stream(
-                            "POST", server.url("/v1/completions"), json=body
-                        ) as response:
-                            if response.status_code != 200:
-                                return False
-                            for line in response.iter_lines():
-                                if not line.startswith("data: {"):
-                                    continue
-                                first_token.set()
-                                for choice in json.loads(line[6:])["choices"]:
-                                    finish_reason = (
-                                        choice.get("finish_reason")
-                                        or finish_reason
-                                    )
-                except httpx.HTTPError:
-                    return False
-                finally:
-                    first_token.set()
-                    finished.set()
-                return finish_reason == "length"
-
-            with concurrent.futures.ThreadPoolExecutor(1) as pool:
-                pending = pool.submit(request)
-                assert first_token.wait(timeout=60), "no token streamed"
-                server.process.send_signal(signal.SIGTERM)
-                # The signal must land while generation is still active;
-                # a stream that finished first would prove nothing about
-                # draining.
-                assert not finished.is_set(), (
-                    "the stream completed before SIGTERM; the test "
-                    "exercised no in-flight draining"
-                )
-                completed = pending.result()
-            code = server.process.wait(timeout=60)
-            return code, completed
-        finally:
-            server.stop()
-
-    legacy_code, legacy_completed = run(False)
-    cascade_code, cascade_completed = run(True)
-    assert legacy_completed, "the standard server dropped the in-flight request"
-    assert cascade_completed, "cascade dropped the in-flight request"
-    assert (legacy_code == 0) == (cascade_code == 0), (
-        f"SIGTERM exit differs: legacy={legacy_code} cascade={cascade_code}"
     )
 
 
@@ -826,10 +822,9 @@ def _raise_open_file_limit(needed: int) -> None:
     resource.setrlimit(resource.RLIMIT_NOFILE, (needed, hard))
 
 
+@_boots_its_own_servers
 def test_admission_sheds_load() -> None:
     """Both servers reject overload with 429, not with a server error."""
-    model_dir = _runfile(MODEL_DIR)
-    weight_file = _runfile(WEIGHT_FILE)
     body = {
         "prompt": "hello",
         "max_tokens": 16,
@@ -846,8 +841,6 @@ def test_admission_sheds_load() -> None:
         server = _serve(
             cascade,
             _free_port(),
-            model_dir,
-            weight_file,
             extra_args=[
                 "--max-queue-size",
                 "1",
@@ -880,17 +873,18 @@ def test_admission_sheds_load() -> None:
         )
 
 
+@_cpu_only
 def test_cascade_exits_when_the_model_worker_dies() -> None:
     """A dead worker takes the cascade server down, as the standard one does.
 
     Production probes the process rather than a body, so a server left up
-    without a worker would keep failing readiness silently.
+    without a worker would keep failing readiness silently. The Mach engine
+    runs in the server's process, so only the Python engine has a worker
+    process to kill.
     """
     server = _serve(
         True,
         _free_port(),
-        _runfile(MODEL_DIR),
-        _runfile(WEIGHT_FILE),
         env={"MAX_SERVE_METRIC_RECORDING_METHOD": "ASYNCIO"},
     )
     try:
@@ -909,40 +903,38 @@ def test_cascade_exits_when_the_model_worker_dies() -> None:
         server.stop()
 
 
-@pytest.mark.parametrize(
-    "extra_args",
-    [
-        # The default ModuleV3 Llama architecture.
-        [],
-        # The graph-API Llama architecture.
-        ["--no-prefer-module-v3"],
-    ],
-)
-def test_max_serve_picks_the_engine_without_a_flag(
-    extra_args: list[str],
-) -> None:
-    """With no flag, ``max serve`` serves either Llama on cascade.
+def _assert_picked_the_engine(server: Server) -> None:
+    """Text generation takes Mach where the Mach worker serves the config (it
+    needs a GPU) and the MAX model worker otherwise."""
+    picks = [line for line in server.log.splitlines() if "Engine: " in line]
+    assert len(picks) == 1, server.log
+    (pick,) = picks
+    if DEVICES != "cpu":
+        assert "Mach on cascade" in pick, pick
+    else:
+        assert "Python engine on cascade" in pick, pick
 
-    Text generation takes Mach where the Mach worker serves the config (it
-    needs a GPU) and the MAX model worker otherwise. Either way the server
-    answers a request.
-    """
+
+def test_max_serve_picks_the_engine_without_a_flag(
+    servers: tuple[Server, Server],
+) -> None:
+    """With no flag, ``max serve`` serves the default ModuleV3 Llama on
+    cascade."""
+    _assert_picked_the_engine(servers[1])
+
+
+@_boots_its_own_servers
+def test_the_graph_api_llama_picks_the_engine_too() -> None:
+    """The graph-API Llama architecture serves on cascade the same way, and
+    answers a request."""
     server = _serve(
         True,
         _free_port(),
-        _runfile(MODEL_DIR),
-        _runfile(WEIGHT_FILE),
-        extra_args=extra_args,
+        extra_args=["--no-prefer-module-v3"],
     )
     try:
         server.wait_ready()
-        picks = [line for line in server.log.splitlines() if "Engine: " in line]
-        assert len(picks) == 1, server.log
-        (pick,) = picks
-        if DEVICES != "cpu":
-            assert "Mach on cascade" in pick, pick
-        else:
-            assert "Python engine on cascade" in pick, pick
+        _assert_picked_the_engine(server)
         status, text = _post(
             server,
             "/v1/chat/completions",
@@ -976,3 +968,79 @@ def test_cli_surface() -> None:
     ).stdout
     assert "--cascade" not in legacy
     assert "--legacy" in legacy
+
+
+# Runs last: it stops the module's servers, which every test above shares.
+def test_sigterm_drains_in_flight_requests(
+    servers: tuple[Server, Server],
+) -> None:
+    """Both servers exit on SIGTERM after finishing an in-flight request.
+
+    On GPU this is the one check that Mach, which runs in the server's own
+    process, drains on shutdown.
+    """
+
+    def drain(server: Server) -> tuple[int, bool]:
+        try:
+            model = _served_model(server)
+            body = {
+                "model": model,
+                "prompt": "hello",
+                "max_tokens": 256,
+                "ignore_eos": True,
+                "temperature": 0,
+                "stream": True,
+            }
+            first_token = threading.Event()
+            finished = threading.Event()
+
+            def request() -> bool:
+                finish_reason = None
+                try:
+                    with httpx.Client(timeout=60.0) as client:
+                        with client.stream(
+                            "POST", server.url("/v1/completions"), json=body
+                        ) as response:
+                            if response.status_code != 200:
+                                return False
+                            for line in response.iter_lines():
+                                if not line.startswith("data: {"):
+                                    continue
+                                first_token.set()
+                                for choice in json.loads(line[6:])["choices"]:
+                                    finish_reason = (
+                                        choice.get("finish_reason")
+                                        or finish_reason
+                                    )
+                except httpx.HTTPError:
+                    return False
+                finally:
+                    first_token.set()
+                    finished.set()
+                return finish_reason == "length"
+
+            with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                pending = pool.submit(request)
+                assert first_token.wait(timeout=60), "no token streamed"
+                server.process.send_signal(signal.SIGTERM)
+                # The signal must land while generation is still active;
+                # a stream that finished first would prove nothing about
+                # draining.
+                assert not finished.is_set(), (
+                    "the stream completed before SIGTERM; the test "
+                    "exercised no in-flight draining"
+                )
+                completed = pending.result()
+            code = server.process.wait(timeout=60)
+            return code, completed
+        finally:
+            server.stop()
+
+    legacy, cascade = servers
+    legacy_code, legacy_completed = drain(legacy)
+    cascade_code, cascade_completed = drain(cascade)
+    assert legacy_completed, "the standard server dropped the in-flight request"
+    assert cascade_completed, "cascade dropped the in-flight request"
+    assert (legacy_code == 0) == (cascade_code == 0), (
+        f"SIGTERM exit differs: legacy={legacy_code} cascade={cascade_code}"
+    )

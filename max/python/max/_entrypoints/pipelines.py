@@ -452,32 +452,6 @@ def _refuse_hisparse_offload(hisparse_offload: bool | None) -> None:
         "otherwise, with the startup log saying why."
     ),
 )
-# Cascade runs every local worker in the server process and picks the
-# transport, so only the remote pool endpoints remain configurable.
-@click.option(
-    "--cascade-remote-cpu-workers",
-    multiple=True,
-    type=str,
-    hidden=True,
-    help=(
-        "Addresses of already-running remote CPU workers to include in the "
-        "cascade pool (repeatable). Cascade picks the transport from the "
-        "address: an ``http://`` or ``unix://`` URL selects HTTP, and "
-        "``host:port`` (or ``grpc://host:port``) selects gRPC."
-    ),
-)
-@click.option(
-    "--cascade-remote-gpu-workers",
-    multiple=True,
-    type=str,
-    hidden=True,
-    help=(
-        "Addresses of already-running remote GPU workers to include in the "
-        "cascade pool (repeatable). Cascade picks the transport from the "
-        "address: an ``http://`` or ``unix://`` URL selects HTTP, and "
-        "``host:port`` (or ``grpc://host:port``) selects gRPC."
-    ),
-)
 def cli_serve(
     port: int,
     host: str | None,
@@ -489,8 +463,6 @@ def cli_serve(
     pretty_print_config: bool,
     allow_cold_interpreter_cache: bool,
     legacy: bool,
-    cascade_remote_cpu_workers: tuple[str, ...],
-    cascade_remote_gpu_workers: tuple[str, ...],
     **config_kwargs: Any,
 ) -> None:
     """Start a model serving endpoint for inference.
@@ -606,40 +578,15 @@ def cli_serve(
     )
     logger.info(choice.describe(pipeline_args.model_path))
 
-    if choice.server != "cascade":
-        cascade_only = {
-            "--cascade-remote-cpu-workers": cascade_remote_cpu_workers,
-            "--cascade-remote-gpu-workers": cascade_remote_gpu_workers,
-        }
-        if given := [flag for flag, v in cascade_only.items() if v]:
-            raise click.UsageError(
-                f"{', '.join(given)} configures cascade, but "
-                f"{pipeline_args.model_path} serves on the legacy server "
-                f"({choice.reason})."
-            )
-
     if choice.server == "cascade":
         import asyncio
 
-        from max.experimental.cascade.deployment.context_config import (
-            ContextConfig,
-        )
         from max.experimental.cascade.serve.main import serve_deployed
-
-        # Cascade runs its own local workers in the server process and picks
-        # the transport from the remote endpoints, so only the remote pools
-        # are configurable.
-        context_kwargs: dict[str, Any] = {}
-        if cascade_remote_cpu_workers:
-            context_kwargs["remote_cpu_workers"] = cascade_remote_cpu_workers
-        if cascade_remote_gpu_workers:
-            context_kwargs["remote_gpu_workers"] = cascade_remote_gpu_workers
 
         asyncio.run(
             serve_deployed(
                 pipeline_args=pipeline_args,
                 settings=settings,
-                context_config=ContextConfig(**context_kwargs),
                 mach_artifact=choice.artifact,
                 engine=choice.engine,
             )

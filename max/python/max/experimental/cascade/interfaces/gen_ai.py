@@ -351,8 +351,8 @@ class TextGenOptions(BaseModel):
     model workers never see them."""
 
     stop_token_ids: list[int] | None = None
-    """Token ids that end the response after the first one produced. The
-    pipeline matches them for a model worker that cannot."""
+    """Token ids that end the response after the first one produced, which
+    the model worker matches."""
 
     response_format: dict[str, Any] | None = None
     """Constrained-decoding schema, normalized by the route.

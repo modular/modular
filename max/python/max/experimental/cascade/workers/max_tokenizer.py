@@ -50,22 +50,22 @@ logger = logging.getLogger(__name__)
 Int32Array = npt.NDArray[np.int32]
 
 
-_FAST_TOKENIZER_MODULE = "max.experimental.cascade.mach.fast_tokenizer_worker"
+_RUST_TOKENIZER_MODULE = "max.experimental.cascade.rust_runtime.tokenizer"
 
 
-def _fast_tokenizer_module() -> Any | None:
-    """The Mach fast tokenizer worker module, or ``None`` if not in the build.
+def _rust_tokenizer_module() -> Any | None:
+    """The Rust tokenizer's worker module, or ``None`` if not in the build.
 
-    The open-source build leaves the Mach package out, so it is imported by
-    name.
+    The cascade Rust runtime ships only in builds that carry Mach, and the
+    open-source build leaves it out, so it is imported by name.
     """
     try:
-        spec = importlib.util.find_spec(_FAST_TOKENIZER_MODULE)
+        spec = importlib.util.find_spec(_RUST_TOKENIZER_MODULE)
     except ModuleNotFoundError:
         spec = None
     if spec is None:
         return None
-    return importlib.import_module(_FAST_TOKENIZER_MODULE)
+    return importlib.import_module(_RUST_TOKENIZER_MODULE)
 
 
 def takes_images(artifact: Path | None) -> bool:
@@ -139,12 +139,15 @@ def make_tokenizer_worker(
         tokenizer_impl: The ``TokenizerWorker`` subclass to construct, either
             as the class itself or as a ``"module.path:ClassName"`` import
             path. ``None`` picks as the orchestrator does: in a build that
-            ships the Mach fast tokenizer, a pipeline *artifact* whose
-            ``tokenizer`` section names a tokenizer gets that one, and so
-            does a model name the crate routes to a fast path. Anything else
-            gets :class:`MAXTokenizer` (HuggingFace ``transformers``). A
-            ``--chat-template`` in *hf* keeps the Hugging Face tokenizer,
-            since only it applies a replacement template.
+            ships the cascade Rust runtime, a pipeline *artifact* whose
+            ``tokenizer`` section names a family gets the Rust tokenizer, and
+            so does one that names none for a model name the crate routes to
+            a fast path, and so does a checkpoint whose Universal tokenizer
+            matches Hugging Face's. Anything else, a model served without an
+            artifact among them, gets :class:`MAXTokenizer` (HuggingFace
+            ``transformers``). A ``--chat-template`` in *hf* keeps the
+            Hugging Face tokenizer, since only it applies a replacement
+            template.
         tool_call_policy: The policy the tokenizer uses to resolve each
             tool's effective ``strict`` flag.
         artifact: The pipeline artifact the Mach model worker boots, if any.
@@ -156,18 +159,16 @@ def make_tokenizer_worker(
             ``TokenizerWorker`` subclass.
     """
     if tokenizer_impl is None:
-        fast = _fast_tokenizer_module()
+        rust = _rust_tokenizer_module()
         custom_template = hf is not None and hf.chat_template is not None
         if (
             not custom_template
-            and fast is not None
-            and fast.serves(
-                model_path, artifact, hf.revision if hf is not None else None
-            )
+            and rust is not None
+            and rust.serves(model_path, artifact)
         ):
             return cast(
                 TokenizerWorker,
-                fast.FastTokenizer(model_path, tool_call_policy, artifact, hf),
+                rust.RustTokenizer(model_path, tool_call_policy, artifact),
             )
         logger.info("Using the HuggingFace tokenizer for %s", model_path)
         return MAXTokenizer(model_path, tool_call_policy, hf)

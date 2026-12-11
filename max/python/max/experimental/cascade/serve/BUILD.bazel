@@ -41,7 +41,7 @@ modular_py_library(
     # model the user selects on the CLI.
     deps = [
         "//max/python/max/experimental/cascade/core",
-        "//max/python/max/experimental/cascade/deployment:context_config",
+        "//max/python/max/experimental/cascade/deployment:routing",
         "//max/python/max/experimental/cascade/pipelines:all_pipelines",
         "//max/python/max/experimental/cascade/serve",
         "//max/python/max/pipelines/lib",
@@ -50,6 +50,7 @@ modular_py_library(
         "//max/python/max/serve:config",
         "//max/python/max/serve/telemetry",
         "//max/python/max/serve/worker_interface",
+        requirement("prometheus-client"),
         requirement("sse-starlette"),
     ],
 )

@@ -330,6 +330,10 @@ This version is still a work in progress.
   reduce-scatter and expert-parallel combine collectives during prefill to
   reduce communication time on AMD GPUs. Both are off by default.
 
+- `max serve` removes the hidden `--cascade-remote-cpu-workers` and
+  `--cascade-remote-gpu-workers` flags. Cascade runs every worker in the
+  server process.
+
 ## Python API
 
 - `max.functional.random.gaussian` and `max.graph.ops.random.gaussian` on the

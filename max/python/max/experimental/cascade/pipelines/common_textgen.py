@@ -22,14 +22,7 @@ model is loaded.
 
 from __future__ import annotations
 
-from collections.abc import (
-    AsyncGenerator,
-    AsyncIterable,
-    AsyncIterator,
-    Awaitable,
-    Callable,
-    Sequence,
-)
+from collections.abc import AsyncIterable, Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -39,7 +32,6 @@ from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
     GenAIImageChunk,
     GenAIRequest,
-    GenAIStreamMetadata,
     Modality,
 )
 from max.experimental.cascade.interfaces.pipeline import GenAIPipeline
@@ -51,10 +43,7 @@ from max.experimental.cascade.workers.format_spec_parser import (
     FormatSpecParser,
     carries_format_spec,
 )
-from max.experimental.cascade.workers.max_model_worker import (
-    MAXModelWorker,
-    make_model_worker,
-)
+from max.experimental.cascade.workers.max_model_worker import make_model_worker
 from max.experimental.cascade.workers.max_tokenizer import (
     HFTokenizerOptions,
     make_tokenizer_worker,
@@ -131,31 +120,6 @@ def chat_parser_config(config: PipelineConfig) -> ChatParserConfig:
     )
 
 
-async def _through_stop_token(
-    tokens: AsyncIterable[TokenStreamItem], stop_token_ids: Sequence[int]
-) -> AsyncIterator[TokenStreamItem]:
-    """Ends *tokens* with the first stop token, as MAX Serve ends at an EOS.
-
-    The stop token itself is kept, so the detokenizer drops it only when it
-    is a special token. Closing *tokens* on a match stops the model worker
-    now rather than when the request ends.
-    """
-    chunks = aiter(tokens)
-    try:
-        async for chunk in chunks:
-            if isinstance(chunk, GenAIStreamMetadata):
-                yield chunk
-                continue
-            hits = np.flatnonzero(np.isin(chunk, stop_token_ids))
-            if hits.size:
-                yield chunk[: hits[0] + 1]
-                return
-            yield chunk
-    finally:
-        if isinstance(chunks, AsyncGenerator):
-            await chunks.aclose()
-
-
 def _image_bytes(req: GenAIRequest) -> list[bytes]:
     """The bytes of the request's images, in message order.
 
@@ -222,10 +186,6 @@ class CommonTextGenPipeline(GenAIPipeline):
         )
         self.model = make_model_worker(
             config, model_worker_impl, settings, mach_artifact
-        )
-        # Read before deploy replaces the worker with a proxy.
-        self._model_stops_at_stop_tokens = isinstance(
-            self.model, MAXModelWorker
         )
         self._takes_images = takes_images(mach_artifact)
         self._config = config
@@ -353,6 +313,9 @@ class CommonTextGenPipeline(GenAIPipeline):
             options = options.model_copy(
                 update={"response_format": None, "grammar": plan["grammar"]}
             )
+        # The model worker ends the response at the request's stop tokens, so
+        # its stream goes to the detokenizer or parser as it is: on the Rust
+        # runtime, as a handle that never passes through Python.
         gen_tokens: AsyncIterable[TokenStreamItem]
         if images:
             # Only the Mach model worker takes images, as a third argument.
@@ -362,17 +325,6 @@ class CommonTextGenPipeline(GenAIPipeline):
             gen_tokens = await decode(options, token_array, images)
         else:
             gen_tokens = await self.model.decode(options, token_array)
-        # A MAX model worker stops at them itself, after ``min_new_tokens``.
-        # Any other, such as Mach, may not, so the pipeline ends the response
-        # at the first one. As for an EOS token, ``ignore_eos`` ignores them.
-        if (
-            req.text.stop_token_ids
-            and not req.text.ignore_eos
-            and not self._model_stops_at_stop_tokens
-        ):
-            gen_tokens = _through_stop_token(
-                gen_tokens, req.text.stop_token_ids
-            )
         if self.format_parser is not None and plan is not None:
             return await self.format_parser.parse_stream(
                 gen_tokens, token_array, plan["parser"]

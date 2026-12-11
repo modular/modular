@@ -21,7 +21,6 @@ is downloaded.
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import importlib.machinery
 import json
@@ -37,6 +36,7 @@ import pytest
 from max.experimental.cascade import LocalRuntime
 from max.experimental.cascade.core import (
     InvalidRequestError,
+    ResultIter,
     Worker,
     worker_method,
 )
@@ -377,18 +377,16 @@ def _stub_module(
     monkeypatch.setitem(sys.modules, name, module)
 
 
-class _FastCodePointTokenizer(_CodePointTokenizer):
-    """Stands in for the Mach fast tokenizer, with its constructor."""
+class _RustCodePointTokenizer(_CodePointTokenizer):
+    """Stands in for the Rust tokenizer, with its constructor."""
 
     def __init__(
         self,
         model_path: str,
         tool_call_policy: object = None,
         artifact: Path | None = None,
-        hf: max_tokenizer.HFTokenizerOptions | None = None,
     ) -> None:
         super().__init__(model_path, artifact)
-        self.hf = hf
 
 
 _MACH_ARTIFACT = Path("/cache/model.m")
@@ -400,11 +398,11 @@ def _install_mach(monkeypatch: pytest.MonkeyPatch) -> None:
     Its tokenizer and model workers are :class:`_CodePointTokenizer` and
     :class:`_StubModelWorker`.
     """
-    fast_tokenizer = ModuleType("fast_tokenizer_worker")
-    fast_tokenizer.FastTokenizer = _FastCodePointTokenizer  # type: ignore[attr-defined]
-    fast_tokenizer.serves = lambda model_path, artifact, revision: True  # type: ignore[attr-defined]
+    rust_tokenizer = ModuleType("tokenizer")
+    rust_tokenizer.RustTokenizer = _RustCodePointTokenizer  # type: ignore[attr-defined]
+    rust_tokenizer.serves = lambda model_path, artifact: True  # type: ignore[attr-defined]
     monkeypatch.setattr(
-        max_tokenizer, "_fast_tokenizer_module", lambda: fast_tokenizer
+        max_tokenizer, "_rust_tokenizer_module", lambda: rust_tokenizer
     )
     _stub_module(
         monkeypatch,
@@ -1066,27 +1064,10 @@ async def test_gemma4_special_tokens_reach_its_parsers(
     assert json.loads("".join(c.arguments or "" for c in calls)) == {"q": "x"}
 
 
-class _EndlessModelWorker(ModelWorker):
-    """Leads with metadata as Mach does, then generates ``Hi!there``
-    forever, recording the options it was sent."""
+class _StreamSpyTokenizer(_CodePointTokenizer):
+    """Records the token stream the pipeline hands its detokenizer."""
 
-    sent: ClassVar[list[TextGenOptions]] = []
-
-    def __init__(self, config: PipelineConfig) -> None:
-        super().__init__(deploy_hints=["gpu"])
-
-    @worker_method()
-    async def decode(
-        self, options: TextGenOptions, tokens: Int32Array
-    ) -> AsyncIterator[TokenStreamItem]:
-        self.sent.append(options)
-        yield GenAIStreamMetadata(cached_prompt_tokens=3)
-        while True:
-            yield np.array([ord(char) for char in "Hi!there"], dtype=np.int32)
-
-
-class _SpecialBangTokenizer(_CodePointTokenizer):
-    """Treats ``!`` as a special token, which a skipping decode drops."""
+    received: ClassVar[list[object]] = []
 
     @worker_method()
     async def decode_stream(
@@ -1094,54 +1075,39 @@ class _SpecialBangTokenizer(_CodePointTokenizer):
         token_iter: AsyncIterable[TokenStreamItem],
         skipped_special_ids: list[int] | None,
     ) -> AsyncIterator[RawTextChunk | GenAIStreamMetadata]:
-        def text(ids: Sequence[int]) -> str:
-            chars = map(chr, ids)
-            return "".join(
-                char
-                for char in chars
-                if char != "!" or skipped_special_ids is not None
-            )
-
-        async for piece in stream_incremental_text(token_iter, text):
+        self.received.append(token_iter)
+        async for piece in stream_incremental_text(
+            token_iter, lambda ids: "".join(map(chr, ids))
+        ):
             yield piece
 
 
-@pytest.mark.parametrize(
-    ("tokenizer", "expected"),
-    [
-        pytest.param("_CodePointTokenizer", "Hi!", id="kept_as_text"),
-        pytest.param("_SpecialBangTokenizer", "Hi", id="special_dropped"),
-    ],
-)
 @pytest.mark.asyncio
-async def test_a_stop_token_ends_the_response_in_cascade(
-    tokenizer: str, expected: str
-) -> None:
-    """The stop token ends the text as MAX Serve's EOS set does: a special
-    token is skipped by the detokenizer, any other is kept. The worker's
-    metadata still arrives, since it leads the tokens."""
+async def test_the_model_stream_reaches_the_detokenizer_as_it_is() -> None:
+    """The model worker ends a response at its stop tokens, so the pipeline
+    hands the model's stream to the detokenizer as it is: on the Rust runtime,
+    a handle that never passes through Python."""
     pipeline = CommonTextGenPipeline(
         PipelineConfig.from_args(_args("some-org/some-llm")),
-        tokenizer_impl=f"{__name__}:{tokenizer}",
-        model_worker_impl=f"{__name__}:_EndlessModelWorker",
+        tokenizer_impl=f"{__name__}:_StreamSpyTokenizer",
+        model_worker_impl=f"{__name__}:_FixedReplyModelWorker",
     )
     request = GenAIRequest(
         messages=[ChatMessage.text("user", "hello")],
-        text=TextGenOptions(stop_token_ids=[ord("!")]),
+        text=TextGenOptions(stop_token_ids=[ord("o")]),
     )
     async with LocalRuntime() as runtime:
         await pipeline.deploy(runtime)
-
-        async def collect() -> list[GenAIChunk]:
-            return [chunk async for chunk in pipeline.generate(request)]
-
-        chunks = await asyncio.wait_for(collect(), timeout=30)
-    text = "".join(c.text for c in chunks if isinstance(c, GenAITextChunk))
-    assert text == expected
-    assert [c for c in chunks if isinstance(c, GenAIStreamMetadata)] == [
-        GenAIStreamMetadata(cached_prompt_tokens=3)
-    ]
-    assert _EndlessModelWorker.sent[-1].stop_token_ids == [ord("!")]
+        text = "".join(
+            [
+                chunk.text
+                async for chunk in pipeline.generate(request)
+                if isinstance(chunk, GenAITextChunk)
+            ]
+        )
+    # The stand-in model ignores the stop tokens, and nothing else cuts.
+    assert text == _FixedReplyModelWorker.REPLY
+    assert isinstance(_StreamSpyTokenizer.received[-1], ResultIter)
 
 
 class _MAXReplyModelWorker(MAXModelWorker):

@@ -21,11 +21,11 @@ import sys
 import types
 from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterator
 from types import SimpleNamespace
+from typing import Literal
 
 import pytest
 from httpx import ASGITransport, AsyncClient
 from max.experimental.cascade import LocalRuntime, Runtime, Worker
-from max.experimental.cascade.deployment.context_config import ContextConfig
 from max.experimental.cascade.deployment.routing import HybridRuntime
 from max.experimental.cascade.interfaces.gen_ai import (
     GenAIChunk,
@@ -41,7 +41,7 @@ from max.experimental.cascade.serve.cascade_fastapi import CascadeFastAPI
 from max.pipelines.lib import PipelineArgs
 from max.pipelines.modeling.types import PipelineTask
 from max.serve.api_server import configure_app, fastapi_app, health
-from max.serve.config import Settings
+from max.serve.config import MetricRecordingMethod, Settings
 from max.serve.process_control import SubprocessExit
 from max.serve.telemetry.metrics import METRICS
 
@@ -95,13 +95,68 @@ async def test_serve_starts_rust_pool_for_rust_workers(
     monkeypatch.setattr(main, "build_pipeline", build_pipeline)
     monkeypatch.setattr(main, "build_router", build_router)
     with pytest.raises(_Stop):
-        await main.serve_deployed(
-            PipelineArgs(), Settings(), ContextConfig(), engine="python"
-        )
+        await main.serve_deployed(PipelineArgs(), Settings(), engine="python")
 
     (runtime,) = runtimes
     assert isinstance(runtime, HybridRuntime)
     assert set(runtime._runtimes) == pools
+    # Every worker runs in this process: cpu and gpu share one runtime.
+    assert isinstance(runtime._runtimes["cpu"], LocalRuntime)
+    assert runtime._runtimes["gpu"] is runtime._runtimes["cpu"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("engine", "recording", "served"),
+    [
+        ("mach", MetricRecordingMethod.PROCESS, [(9124, "127.0.0.1")]),
+        # The standard server mounts these metrics on its own port instead.
+        ("mach", MetricRecordingMethod.ASYNCIO, []),
+        # The model worker's telemetry process serves the port.
+        ("python", MetricRecordingMethod.PROCESS, []),
+    ],
+)
+async def test_mach_serves_the_metrics_port(
+    monkeypatch: pytest.MonkeyPatch,
+    engine: Literal["mach", "python"],
+    recording: MetricRecordingMethod,
+    served: list[tuple[int, str]],
+) -> None:
+    started: list[tuple[int, str]] = []
+
+    async def build_pipeline(
+        args: PipelineArgs,
+        settings: object = None,
+        mach_artifact: object = None,
+        engine: object = None,
+    ) -> _Pipeline:
+        return _Pipeline("cpu")
+
+    async def build_router(
+        pipeline: _Pipeline,
+        runtime: Runtime,
+        emit: bool,
+        settings: object = None,
+    ) -> None:
+        raise _Stop
+
+    def start_http_server(port: int, addr: str) -> None:
+        started.append((port, addr))
+
+    monkeypatch.setattr(main, "build_pipeline", build_pipeline)
+    monkeypatch.setattr(main, "build_router", build_router)
+    monkeypatch.setattr(
+        main.prometheus_client, "start_http_server", start_http_server
+    )
+    settings = Settings(
+        host="127.0.0.1",
+        metrics_port=9124,
+        metric_recording=recording,
+    )
+    with pytest.raises(_Stop):
+        await main.serve_deployed(PipelineArgs(), settings, engine=engine)
+
+    assert started == served
 
 
 @pytest.mark.asyncio
@@ -154,7 +209,6 @@ async def test_serve_deployed_serves_settings_host_and_port(
             max_request_bytes=1024,
             request_body_timeout_s=7,
         ),
-        ContextConfig(),
         engine="python",
     )
 
@@ -211,9 +265,7 @@ async def test_the_server_binds_only_after_the_pipeline_deploys(
     monkeypatch.setattr(main, "build_router", build_router)
     monkeypatch.setattr(main, "CascadeFastAPI", _App)
 
-    await main.serve_deployed(
-        PipelineArgs(), Settings(), ContextConfig(), engine="python"
-    )
+    await main.serve_deployed(PipelineArgs(), Settings(), engine="python")
 
     assert events == ["deploy", "serve"]
 
@@ -420,7 +472,6 @@ async def test_a_legacy_pipeline_serves_the_standard_routes(
     await main.serve_deployed(
         PipelineArgs(),
         Settings(host="127.0.0.1", port=9124),
-        ContextConfig(),
         engine="python",
     )
     assert calls == [
@@ -441,9 +492,7 @@ async def test_a_legacy_model_worker_crash_stops_the_server(
         monkeypatch, _legacy_pipeline(), SubprocessExit("model worker")
     )
     with pytest.raises(SystemExit) as exited:
-        await main.serve_deployed(
-            PipelineArgs(), Settings(), ContextConfig(), engine="python"
-        )
+        await main.serve_deployed(PipelineArgs(), Settings(), engine="python")
     assert exited.value.code == 1
 
 
@@ -464,9 +513,7 @@ async def test_sigterm_tears_the_legacy_model_worker_down(
         monkeypatch, _legacy_pipeline(), on_serve=sigterm
     )
     with pytest.raises(SystemExit) as exited:
-        await main.serve_deployed(
-            PipelineArgs(), Settings(), ContextConfig(), engine="python"
-        )
+        await main.serve_deployed(PipelineArgs(), Settings(), engine="python")
     assert exited.value.code == 128 + signal.SIGTERM
     assert calls[-1] == "lifespan exit"
 
@@ -517,21 +564,6 @@ async def test_the_legacy_app_counts_each_request_once(
         response = await client.post("/v1/chat/completions")
     assert response.status_code == 200
     assert counted == [(200, "/v1/chat/completions")]
-
-
-@pytest.mark.asyncio
-async def test_a_legacy_pipeline_refuses_remote_workers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    calls, _ = _serve_legacy_stubs(monkeypatch, _legacy_pipeline())
-    with pytest.raises(ValueError, match="remote cascade workers"):
-        await main.serve_deployed(
-            PipelineArgs(),
-            Settings(),
-            ContextConfig(remote_gpu_workers=("http://gpu:1",)),
-            engine="python",
-        )
-    assert calls == []
 
 
 def test_a_legacy_pipeline_reports_its_task_modalities() -> None:
