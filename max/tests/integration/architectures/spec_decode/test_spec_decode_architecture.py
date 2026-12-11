@@ -20,9 +20,13 @@ either serves the wrong graph or refuses a pairing that should work.
 
 from __future__ import annotations
 
-from typing import Literal
+from types import SimpleNamespace
+from typing import Literal, cast
 
 from max.pipelines.context.context_validators import validate_no_images
+from max.pipelines.lib import MAXModelConfig
+from max.pipelines.lib.config import SpeculativeConfig
+from max.pipelines.lib.config import config as config_module
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     SpecDecodeArchConfig,
     SpecDecodePipelineModel,
@@ -30,7 +34,7 @@ from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModuleV3VisionCachePipelineModel,
     spec_decode_architecture,
 )
-from max.pipelines.modeling.types import InputModality
+from max.pipelines.modeling.types import InputModality, PipelineTask
 
 TARGET = "LlamaForCausalLM"
 # An EAGLE checkpoint declares its target's own architecture; the target maps
@@ -153,3 +157,46 @@ def test_a_target_that_builds_both_pairs_on_the_graph_api_by_default() -> None:
     )
     assert arch is not None
     assert arch.name == "Gemma4ForConditionalGeneration+mtp"
+
+
+def _prefers_module_v3(
+    method: Literal["eagle", "dflash"] | None, draft: str
+) -> bool:
+    """Resolves the default ModuleV3 preference for the target and ``draft``.
+
+    A ``method`` of ``None`` resolves it with no speculative config.
+    """
+    target = SimpleNamespace(
+        quantization_encoding="bfloat16",
+        _resolved_dtype_cast=(None, None),
+        huggingface_config=SimpleNamespace(architectures=[TARGET]),
+    )
+    checkpoint = SimpleNamespace(
+        huggingface_config=SimpleNamespace(architectures=[draft])
+    )
+    return config_module._resolve_prefer_module_v3(
+        True,
+        {
+            "main": cast(MAXModelConfig, target),
+            "draft": cast(MAXModelConfig, checkpoint),
+        },
+        TARGET,
+        PipelineTask.TEXT_GENERATION,
+        None
+        if method is None
+        else SpeculativeConfig(
+            speculative_method=method, num_speculative_tokens=2
+        ),
+    )
+
+
+def test_a_draft_only_the_graph_api_pairs_with_clears_the_preference() -> None:
+    """A ModuleV3 target pairs only with a ModuleV3 draft. The EAGLE draft
+    has none, so its pairing resolves on the graph API; the DFlash draft has
+    one, so its pairing keeps ModuleV3. A draft neither variant pairs with,
+    or no draft at all, keeps ModuleV3 too."""
+    # The name the target maps the EAGLE checkpoint's architecture to.
+    assert not _prefers_module_v3("eagle", "LlamaForCausalLMEagle")
+    assert _prefers_module_v3("dflash", DFLASH_DRAFT)
+    assert _prefers_module_v3("eagle", "NoSuchDraftModel")
+    assert _prefers_module_v3(None, "LlamaForCausalLMEagle")
