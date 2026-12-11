@@ -14,6 +14,8 @@
 #ifndef KGEN_TARGET_METAL_METALTRAITS_H
 #define KGEN_TARGET_METAL_METALTRAITS_H
 
+#include "Support/SymbolExport.h"
+
 #include "Target/TargetTraits.h"
 
 #include "llvm/TargetParser/Triple.h"
@@ -68,7 +70,7 @@ struct MetalTraits final : TargetTraits {
   bool isBaseTarget() const override { return false; }
 
   /// Shared stateless instance for the backend/lowering `traits()`.
-  static const MetalTraits &get();
+  MODULAR_CXX_EXPORT static const MetalTraits &get();
 };
 
 } // namespace M::KGEN

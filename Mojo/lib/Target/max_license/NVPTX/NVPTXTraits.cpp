@@ -57,11 +57,4 @@ NVPTXTraits::supportedAcceleratorArchs() const {
   return kNVPTXAcceleratorArchs;
 }
 
-namespace {
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wglobal-constructors"
-RegisterTargetTraits<NVPTXTraits> registerNVPTXTraits;
-#pragma GCC diagnostic pop
-} // namespace
-
 } // namespace M::KGEN

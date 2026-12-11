@@ -25,6 +25,7 @@
 
 #include "Mojo/KGENDialect/KGENEnums.h"
 #include "Support/ErrorOr.h"
+#include "Support/SymbolExport.h"
 
 #include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
@@ -180,12 +181,12 @@ public:
   /// The emission kinds every code-generating target shares. Targets return
   /// this directly or append their own kinds; identical descriptions merge
   /// into one row in the `--help` table.
-  static llvm::ArrayRef<EmissionKind> commonEmissionKinds();
+  MODULAR_CXX_EXPORT static llvm::ArrayRef<EmissionKind> commonEmissionKinds();
 
   /// Whether this target accepts `kind` as an emission kind. Non-virtual:
   /// derived from `supportedEmissionKinds` so acceptance cannot diverge
   /// from the declared table.
-  bool supportsEmissionKind(llvm::StringRef kind) const;
+  MODULAR_CXX_EXPORT bool supportsEmissionKind(llvm::StringRef kind) const;
 
   /// Errors if this target does not accept `kind` as an emission kind,
   /// naming the kinds it does accept. Non-virtual, as above.
@@ -193,12 +194,12 @@ public:
 
   /// The EmitAs this target's `kind` compiles to; errors like
   /// `validateEmissionKind` if the target does not accept `kind`.
-  ErrorOr<EmitAs> emitAsForKind(llvm::StringRef kind) const;
+  MODULAR_CXX_EXPORT ErrorOr<EmitAs> emitAsForKind(llvm::StringRef kind) const;
 
   /// The file extension an artifact of `kind` carries. Non-virtual, so a
   /// file's name cannot disagree with its content across the places that
   /// name one.
-  llvm::StringRef extensionFor(EmitAs kind) const;
+  MODULAR_CXX_EXPORT llvm::StringRef extensionFor(EmitAs kind) const;
 
   /// One accelerator architecture accepted by `--target-accelerator`.
   struct AcceleratorArch {
@@ -229,36 +230,41 @@ private:
 /// `TargetLoweringRegistry` and `TargetBackendRegistry`.
 class TargetTraitsRegistry {
 public:
-  static TargetTraitsRegistry &get();
+  MODULAR_CXX_EXPORT static TargetTraitsRegistry &get();
 
   /// Registers a traits object, taking ownership.
-  void add(std::unique_ptr<TargetTraits> traits);
+  MODULAR_CXX_EXPORT void add(std::unique_ptr<TargetTraits> traits);
 
   /// Registers a traits object a loaded library owns. That library stays
   /// loaded for as long as the registry lives.
   void addExternal(const TargetTraits *traits);
 
   /// Returns the traits describing `triple`.
-  ErrorOr<const TargetTraits *> lookup(const llvm::Triple &triple) const;
+  MODULAR_CXX_EXPORT ErrorOr<const TargetTraits *>
+  lookup(const llvm::Triple &triple) const;
 
   /// The registered targets, in registration order. A plugin's target is among
   /// them, so a query that walks them answers the same either way.
   llvm::ArrayRef<const TargetTraits *> targets() const { return Targets; }
 
   /// The registered target that implements `dialectNamespace`, or null.
-  const TargetTraits *traitsForDialect(llvm::StringRef dialectNamespace) const;
+  MODULAR_CXX_EXPORT const TargetTraits *
+  traitsForDialect(llvm::StringRef dialectNamespace) const;
 
   /// Whether `dialectNamespace` is registered in `ctx` or owned by a target.
-  bool isKnownDialect(mlir::MLIRContext *ctx,
-                      llvm::StringRef dialectNamespace) const;
+  MODULAR_CXX_EXPORT bool
+  isKnownDialect(mlir::MLIRContext *ctx,
+                 llvm::StringRef dialectNamespace) const;
 
   /// Runs the corresponding hook on every registered target.
-  void registerAllDialects(mlir::DialectRegistry &registry) const;
-  void loadAllDialects(mlir::MLIRContext *ctx) const;
-  void configureContext(mlir::MLIRContext *ctx) const;
+  MODULAR_CXX_EXPORT void
+  registerAllDialects(mlir::DialectRegistry &registry) const;
+  MODULAR_CXX_EXPORT void loadAllDialects(mlir::MLIRContext *ctx) const;
+  MODULAR_CXX_EXPORT void configureContext(mlir::MLIRContext *ctx) const;
   void registerAllPasses() const;
-  void appendHostLinkArgs(llvm::StringRef accelerator,
-                          llvm::SmallVectorImpl<std::string> &args) const;
+  MODULAR_CXX_EXPORT void
+  appendHostLinkArgs(llvm::StringRef accelerator,
+                     llvm::SmallVectorImpl<std::string> &args) const;
 
 private:
   TargetTraitsRegistry() = default;
@@ -272,20 +278,23 @@ private:
 
 /// Print one kind-sorted `kind (target, ...) - description` row per distinct
 /// (kind, description) pair, for the tools' `--emit` help output.
-void printSupportedEmissionKinds(llvm::raw_ostream &os, unsigned indent = 2);
+MODULAR_CXX_EXPORT void printSupportedEmissionKinds(llvm::raw_ostream &os,
+                                                    unsigned indent = 2);
 
 /// Whether any registered target accepts `kind` as an emission kind.
-bool isKnownEmissionKind(llvm::StringRef kind);
+MODULAR_CXX_EXPORT bool isKnownEmissionKind(llvm::StringRef kind);
 
 /// The traits listing `arch` among their accelerator archs, or null.
-const TargetTraits *traitsForAcceleratorArch(llvm::StringRef arch);
+MODULAR_CXX_EXPORT const TargetTraits *
+traitsForAcceleratorArch(llvm::StringRef arch);
 
 /// Errors if not `isBastTarget` and MAX is not installed.
-ErrorOrSuccess requireMaxForAccelerator(bool isMaxOnly);
+MODULAR_CXX_EXPORT ErrorOrSuccess requireMaxForAccelerator(bool isMaxOnly);
 
 /// Same gate for a non-empty `--target-accelerator`.
 /// Aborts rather than returns an error.
-void requireMaxForAcceleratorRequest(llvm::StringRef targetAccelerator);
+MODULAR_CXX_EXPORT void
+requireMaxForAcceleratorRequest(llvm::StringRef targetAccelerator);
 
 /// Registers `TraitsT` at static-init, e.g.:
 ///   static RegisterTargetTraits<HostTraits> X;

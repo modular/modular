@@ -14,6 +14,8 @@
 #ifndef KGEN_TARGET_HOST_HOSTTRAITS_H
 #define KGEN_TARGET_HOST_HOSTTRAITS_H
 
+#include "Support/SymbolExport.h"
+
 #include "Target/TargetTraits.h"
 
 #include "llvm/TargetParser/Triple.h"
@@ -40,7 +42,7 @@ struct HostTraits final : TargetTraits {
   }
 
   /// Shared stateless instance for the backend `traits()`.
-  static const HostTraits &get();
+  MODULAR_CXX_EXPORT static const HostTraits &get();
 
 protected:
   // bast target that is always registered

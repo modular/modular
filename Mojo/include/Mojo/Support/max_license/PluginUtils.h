@@ -14,6 +14,8 @@
 #ifndef KGEN_SUPPORT_INTERNAL_PLUGINUTILS_H
 #define KGEN_SUPPORT_INTERNAL_PLUGINUTILS_H
 
+#include "Support/SymbolExport.h"
+
 #include "Support/ErrorOr.h"
 
 #include "llvm/ADT/StringRef.h"
@@ -42,7 +44,7 @@ ErrorOr<FnType> getFunction(void *hdl, llvm::StringRef symbolName) {
 class Plugin {
 public:
   Plugin(const std::string &path);
-  ~Plugin();
+  MODULAR_CXX_EXPORT ~Plugin();
 
   void *getHandle() const { return handle; }
 
@@ -62,7 +64,7 @@ private:
 /// `MODULAR_COMPILER_PLUGINS` and owns them for callers to enumerate.
 class PluginManager {
 public:
-  PluginManager();
+  MODULAR_CXX_EXPORT PluginManager();
   ~PluginManager() = default;
 
   /// The loaded plugins.
