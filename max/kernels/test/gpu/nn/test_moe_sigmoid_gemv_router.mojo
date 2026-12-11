@@ -409,6 +409,9 @@ def main() raises:
         # Hy4-flash's bf16 gate: 512 experts, 16 a lane, top-16, hidden 3072.
         test_sigmoid_gemv_router[1, 512, 16, 3072, .bfloat16](ctx)
         test_sigmoid_gemv_router[32, 512, 16, 3072, .bfloat16](ctx)
+        # 80 experts leave the router's last step partial: lanes past the
+        # last expert load nothing.
+        test_sigmoid_gemv_router[7, 80, 8, 1024, .bfloat16](ctx)
         # A hidden size the tensor-core slices do not divide keeps the
         # CUDA-core split-K GEMV, accumulating the bf16 gate in float32: one
         # warp a split up to 16 rows, shared-memory tiles above.

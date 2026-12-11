@@ -2124,6 +2124,7 @@ def single_group_router_kernel[
     ExpertIndicesEngine: TensorEngine,
     ExpertWeightsEngine: TensorEngine,
     packed: Bool = False,
+    sigmoid_scores: Bool = False,
 ](
     expert_indices: TileTensor[
         mut=True,
@@ -2157,6 +2158,8 @@ def single_group_router_kernel[
     `(token, expert)` index, so the bias may differ per token.
     With `packed`, each token's ids, as `scores_type`, then its weights
     are also written to its `[2 * n_experts_per_tok]` row of `packed_p`.
+    With `sigmoid_scores`, `scores_input_fn` returns logits and the kernel
+    takes their sigmoid after issuing all of a token's loads.
     """
 
     comptime assert expert_indices.flat_rank == 2
@@ -2212,29 +2215,62 @@ def single_group_router_kernel[
             var key = Array[Scalar[scores_type], experts_per_lane](fill=dead)
             var expert = Array[Int32, experts_per_lane](fill=no_expert)
             var score = Array[Scalar[scores_type], experts_per_lane](fill=0)
-            comptime for s in range(steps):
-                var first = s * span + lane * vec
-                # Full steps load without a guard, so all of a token's loads
-                # issue before the first compare.
-                comptime if (s + 1) * span <= n_routed_experts:
-                    var v = scores_input_fn[width=vec]((token_idx, first))
-                    var c = v + bias_input_fn[width=vec]((token_idx, first))
-                    comptime for i in range(vec):
-                        score[s * vec + i] = v[i]
-                        expert[s * vec + i] = Int32(first + i)
-                        # A NaN would fail every comparison of the warp max.
-                        if c[i] == c[i]:
-                            key[s * vec + i] = c[i]
-                else:
-                    comptime assert vec == 1, "only a scalar step is partial"
-                    if first < n_routed_experts:
-                        score[s] = scores_input_fn[width=1]((token_idx, first))
-                        expert[s] = Int32(first)
-                        var c = score[s] + bias_input_fn[width=1](
+            comptime if sigmoid_scores:
+                # A sigmoid's division between loads holds each later load
+                # behind it, so every load issues before the first sigmoid.
+                var logit = Array[SIMD[scores_type, vec], steps](fill=0)
+                var bias = Array[SIMD[scores_type, vec], steps](fill=0)
+                comptime for s in range(steps):
+                    var first = s * span + lane * vec
+                    comptime full = (s + 1) * span <= n_routed_experts
+                    comptime assert (
+                        full or vec == 1
+                    ), "only a scalar step is partial"
+                    if full or first < n_routed_experts:
+                        logit[s] = scores_input_fn[width=vec](
                             (token_idx, first)
                         )
-                        if c == c:
-                            key[s] = c
+                        bias[s] = bias_input_fn[width=vec]((token_idx, first))
+                comptime for s in range(steps):
+                    var first = s * span + lane * vec
+                    comptime full = (s + 1) * span <= n_routed_experts
+                    if full or first < n_routed_experts:
+                        var v = sigmoid(logit[s])
+                        var c = v + bias[s]
+                        comptime for i in range(vec):
+                            score[s * vec + i] = v[i]
+                            expert[s * vec + i] = Int32(first + i)
+                            # A NaN would fail every comparison of the warp max.
+                            if c[i] == c[i]:
+                                key[s * vec + i] = c[i]
+            else:
+                comptime for s in range(steps):
+                    var first = s * span + lane * vec
+                    # Full steps load without a guard, so all of a token's loads
+                    # issue before the first compare.
+                    comptime if (s + 1) * span <= n_routed_experts:
+                        var v = scores_input_fn[width=vec]((token_idx, first))
+                        var c = v + bias_input_fn[width=vec]((token_idx, first))
+                        comptime for i in range(vec):
+                            score[s * vec + i] = v[i]
+                            expert[s * vec + i] = Int32(first + i)
+                            # A NaN would fail every comparison of the warp max.
+                            if c[i] == c[i]:
+                                key[s * vec + i] = c[i]
+                    else:
+                        comptime assert (
+                            vec == 1
+                        ), "only a scalar step is partial"
+                        if first < n_routed_experts:
+                            score[s] = scores_input_fn[width=1](
+                                (token_idx, first)
+                            )
+                            expert[s] = Int32(first)
+                            var c = score[s] + bias_input_fn[width=1](
+                                (token_idx, first)
+                            )
+                            if c == c:
+                                key[s] = c
 
             # Sorted once, so a round only reads each lane's head.
             _sort_by_key_desc(key, expert, score)
@@ -2539,6 +2575,7 @@ def single_group_router[
     n_experts_per_tok: Int,
     norm_weights: Bool,
     packed: Bool = False,
+    sigmoid_scores: Bool = False,
 ](
     expert_indices: TileTensor[mut=True, .int32, ...],
     expert_weight: TileTensor[mut=True, scores_type, ...],
@@ -2564,6 +2601,8 @@ def single_group_router[
         norm_weights: If True, normalize selected weights to sum to 1 before
             applying routed_scaling_factor.
         packed: Also write `packed_p` (Muse Spark's decode routing).
+        sigmoid_scores: If True, `scores_input_fn` returns logits and the
+            kernel takes their sigmoid after issuing all of a token's loads.
 
     Inputs:
         expert_indices: Output expert indices. Shape: [num_tokens, n_experts_per_tok].
@@ -2595,6 +2634,7 @@ def single_group_router[
         n_experts_per_tok,
         norm_weights,
         packed=packed,
+        sigmoid_scores=sigmoid_scores,
     ](
         expert_indices,
         expert_weight,
@@ -2708,6 +2748,7 @@ def single_group_router[
     n_experts_per_tok: Int,
     norm_weights: Bool,
     packed: Bool = False,
+    sigmoid_scores: Bool = False,
 ](
     expert_indices: TileTensor[mut=True, .int32, ...],
     expert_weight: TileTensor[mut=True, scores_type, ...],
@@ -2736,6 +2777,8 @@ def single_group_router[
             applying routed_scaling_factor. An all-zero selection keeps
             zero weights.
         packed: Also write `packed_p` (Muse Spark's decode routing).
+        sigmoid_scores: If True, `scores_input_fn` returns logits and the
+            kernel takes their sigmoid after issuing all of a token's loads.
 
     Inputs:
         expert_indices: Output expert indices. Shape: [num_tokens, n_experts_per_tok].
@@ -2786,6 +2829,7 @@ def single_group_router[
             ExpertIndicesEngine=expert_indices.Engine,
             ExpertWeightsEngine=expert_weight.Engine,
             packed=packed,
+            sigmoid_scores=sigmoid_scores,
         ]
 
         gpu_ctx.enqueue_function[kernel](
@@ -3102,10 +3146,14 @@ def _single_group_router_on_partials[
     """Runs the single-group router on the sigmoid of summed partial scores.
 
     `partials` stacks `num_splits` blocks of `[num_tokens, n_routed_experts]`
-    partial dot products along its first axis. The loader adds the blocks
-    and applies the sigmoid, so no separate reduction runs.
+    partial dot products along its first axis. The loader adds the blocks,
+    so no separate reduction runs.
     """
     var num_tokens = Int(partials.dim(0)) // num_splits
+    # ptxas holds each later load behind a sigmoid's division in the loader,
+    # so on NVIDIA the kernel takes the sigmoid after its loads. Other
+    # targets keep the loader's sigmoid and their codegen.
+    comptime sigmoid_scores = context.target.is_nvidia_gpu()
 
     def load_scores[
         width: Int
@@ -3119,12 +3167,15 @@ def _single_group_router_on_partials[
             score += partials.load[width=width](
                 (split * tokens + Int(coords[0]), Int(coords[1]))
             )
+        comptime if sigmoid_scores:
+            return score
         return sigmoid(score)
 
     single_group_router[
         n_routed_experts,
         n_experts_per_tok,
         norm_weights,
+        sigmoid_scores=sigmoid_scores,
     ](
         expert_indices,
         expert_weights,
@@ -3171,7 +3222,7 @@ def sigmoid_gemv_single_group_router[
     `sigmoid(hidden.cast[weight_type]() @ gate_weight.T)`, with the products
     and their sums in `scores_type`. The GEMV splits the hidden dimension
     across blocks and writes partial dot products; the router kernel adds
-    them and applies the sigmoid as it loads its scores, so no separate
+    them as it loads its scores and applies the sigmoid, so no separate
     reduction runs. On SM80 and newer NVIDIA GPUs, with bf16 hidden states
     and gate, float32 scores, `n_routed_experts` a multiple of 8 and
     `hidden_size` a multiple of 512, `router_gemv_mma_kernel` instead
