@@ -19,6 +19,7 @@ from std.io import (
     IOError,
     RawFileDescriptor,
 )
+from std.pathlib import Path
 from std.sys import size_of
 from std.sys._io import stdin, stdout, stderr
 from std.sys._libc import FcntlCommands, FcntlFDFlags, fcntl, pipe
@@ -97,6 +98,42 @@ def test_read_bytes_over_int_max() raises:
         reader.close()
     assert_equal(n, 2)
     assert_equal(String(from_utf8_lossy=buffer[:n]), "ab")
+
+
+def test_write_bytes_over_int_max() raises:
+    var mapping = ZeroedMmap[mut=True](Int(c_int.max) + 1)
+    var bytes = mapping.as_bytes()
+    var dev_null = open(Path.devnull(), "w")
+    var writer = RawFileDescriptor(dev_null)
+    # More bytes than macOS will write in a single call.
+    writer.write_all_bytes(bytes)
+    dev_null^.close()
+
+
+def test_write_bytes_returns_bytes_written() raises:
+    var read_fd, write_fd = _make_pipe()
+    var writer = RawFileDescriptor(write_fd)
+    var written: Int
+    try:
+        written = writer.write_bytes("ab".as_bytes())
+    finally:
+        writer.close()
+        RawFileDescriptor(read_fd).close()
+    assert_equal(written, 2)
+
+
+def test_write_bytes_raises_on_failure() raises:
+    var read_fd, write_fd = _make_pipe()
+    # The read end of a pipe can't be written to, so `write` fails with EBADF.
+    var reader = RawFileDescriptor(read_fd)
+    try:
+        with assert_raises[IOError]():
+            _ = reader.write_bytes("ab".as_bytes())
+        with assert_raises[IOError]():
+            reader.write_all_bytes("ab".as_bytes())
+    finally:
+        reader.close()
+        RawFileDescriptor(write_fd).close()
 
 
 def test_close_closes_fd() raises:
