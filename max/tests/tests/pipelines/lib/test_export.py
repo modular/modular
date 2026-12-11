@@ -3546,3 +3546,27 @@ def test_weight_census_skips_a_checkpoint_that_is_not_safetensors(
     )
     assert census is None
     assert "records no census" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "missing", ["max.serve.fast_tokenizer", "max.serve", "max"]
+)
+def test_the_fast_tokenizer_is_absent_when_its_package_is_missing(
+    monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    def import_module(name: str) -> object:
+        raise ModuleNotFoundError(f"No module named {missing!r}", name=missing)
+
+    monkeypatch.setattr(export_module.importlib, "import_module", import_module)
+    assert export_module._fast_tokenizer_function("compile_tables") is None
+
+
+def test_a_missing_dependency_of_the_fast_tokenizer_propagates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def import_module(name: str) -> object:
+        raise ModuleNotFoundError("No module named 'numpy'", name="numpy")
+
+    monkeypatch.setattr(export_module.importlib, "import_module", import_module)
+    with pytest.raises(ModuleNotFoundError):
+        export_module._fast_tokenizer_function("compile_tables")

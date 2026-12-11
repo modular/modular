@@ -1539,10 +1539,13 @@ def _fast_tokenizer_function(name: str) -> Callable[..., object] | None:
     Returns ``None`` in a build that does not ship the fast tokenizer.
     """
     try:
-        module = importlib.import_module("fast_tokenizer")
+        module = importlib.import_module("max.serve.fast_tokenizer")
     except ModuleNotFoundError as e:
-        # A missing dependency inside the shipped module is a broken build.
-        if e.name != "fast_tokenizer":
+        # A missing dependency inside the shipped module is a broken build;
+        # a missing package on its own path means the build doesn't ship it.
+        if e.name is None or not "max.serve.fast_tokenizer.".startswith(
+            e.name + "."
+        ):
             raise
         return None
     return getattr(module, name, None)

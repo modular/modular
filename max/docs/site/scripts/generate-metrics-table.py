@@ -72,11 +72,11 @@ TYPE_LABEL = {
 
 # Exported metrics that stay off the page entirely, and why. They are
 # absent from the rendered tables and from --report. Drop the chat-encoder
-# entry once W1 (MXSERV-1169) ships fast_tokenizer in max.
+# entry once W1 (MXSERV-1169) ships max.serve.fast_tokenizer in max.
 UNDOCUMENTED_ON_PURPOSE = {
     "max_dkv_": "The dKV connector is available only in Modular Cloud.",
     "max_tokenizer_chat_encoder_": (
-        "Emitted only by builds that ship the fast_tokenizer package (not "
+        "Emitted only by builds that ship max.serve.fast_tokenizer (not "
         "yet the max wheel)."
     ),
 }

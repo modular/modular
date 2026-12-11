@@ -151,8 +151,8 @@ def _encoder_class(impl: str) -> tuple[type | None, str | None]:
 
 
 DEFAULT_CHAT_ENCODERS = (
-    "fast_tokenizer:GlmEncoder",
-    "fast_tokenizer:DeepSeekV41Encoder",
+    "max.serve.fast_tokenizer:GlmEncoder",
+    "max.serve.fast_tokenizer:DeepSeekV41Encoder",
 )
 """The fast encoders, each declaring the one ``tokenizer.json`` it encodes.
 
