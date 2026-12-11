@@ -1787,6 +1787,16 @@ class KVCacheParams(KVCacheParamInterface):
     shares every window's pages, so a model that sets it serves with prefix
     caching off there."""
 
+    replayed_window: bool = False
+    """Whether this window cache is a drafter's, which a prefix hit rebuilds
+    exactly by replaying the target below the hit: the draft's KV at a
+    position is a function of the target's state there. The window never
+    limits a hit. Needs :attr:`window_size` and excludes
+    :attr:`request_private`.
+
+    A pipeline artifact records it for the Mach engine. MAX's own KV manager
+    shares every window's pages."""
+
     v_head_dim: int | None = None
     """Dimensionality of each value head.
 
@@ -1843,6 +1853,14 @@ class KVCacheParams(KVCacheParamInterface):
 
         if self.request_private and self.window_size is None:
             raise ValueError("Only a window cache can be request-private.")
+
+        if self.replayed_window and (
+            self.window_size is None or self.request_private
+        ):
+            raise ValueError(
+                "Only a window cache that is not request-private can be"
+                " replayed."
+            )
 
         if (cp := self.context_parallel) is not None:
             tp = self.n_devices // self.data_parallel_degree

@@ -63,6 +63,9 @@ class KVPoolLeaf:
             leaf's pages by replaying the window below it instead of sharing
             them. An artifact recorded before the field existed reads as
             ``False``.
+        replayed_window: Whether the ``sliding_window`` leaf is a drafter's
+            window, which a prefix hit rebuilds exactly by replaying the
+            target below it. Absent from the record when ``False``.
         sparse_offload: Whether a decoding request may give up the leaf's
             older pages to a pinned host mirror (Hybrid HiSparse), as MAX's
             ``MLAKVCacheParams.sparse_offload`` sets it. At most one leaf of
@@ -76,6 +79,7 @@ class KVPoolLeaf:
     bytes_per_page: int
     stride_alignment: int | None
     request_private: bool = False
+    replayed_window: bool = False
     sparse_offload: bool = False
 
 
@@ -548,6 +552,8 @@ def _serialize_leaf(leaf: KVPoolLeaf) -> dict[str, ArtifactType]:
     # it did before the field existed.
     if leaf.request_private:
         fields["request_private"] = True
+    if leaf.replayed_window:
+        fields["replayed_window"] = True
     if leaf.sparse_offload:
         fields["sparse_offload"] = True
     return fields
@@ -740,6 +746,7 @@ def _leaf(value: ArtifactType) -> KVPoolLeaf:
         bytes_per_page=_int(obj["bytes_per_page"]),
         stride_alignment=decode_optional(_int)(obj["stride_alignment"]),
         request_private=_bool(obj.get("request_private", False)),
+        replayed_window=_bool(obj.get("replayed_window", False)),
         sparse_offload=_bool(obj.get("sparse_offload", False)),
     )
 

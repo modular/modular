@@ -2709,24 +2709,34 @@ def _mha(num_layers: int, window_size: int | None = None) -> MHAKVCacheParams:
     )
 
 
-def test_a_request_private_window_records_its_leaf_private(
+def test_a_rebuilt_window_records_how_a_hit_rebuilds_it(
     tmp_path: Path,
 ) -> None:
     window = replace(_mha(2, window_size=256), request_private=True)
+    draft = replace(_mha(1, window_size=256), replayed_window=True)
     layout = pipeline_kv_cache(
-        MultiKVCacheParams.from_params({"swa": window, "full": _mha(2)})
+        MultiKVCacheParams.from_params(
+            {"swa": window, "full": _mha(2), "draft": draft}
+        )
     )
     assert [
-        (leaf.group, leaf.request_private)
+        (leaf.group, leaf.request_private, leaf.replayed_window)
         for cache in layout.caches
         for leaf in cache.leaves
-    ] == [("sliding_window", True), ("full", False)]
+    ] == [
+        ("sliding_window", True, False),
+        ("full", False, False),
+        ("sliding_window", False, True),
+    ]
     dest = serialize(ModelArtifact(kv_cache=layout), tmp_path / "a")
     caches = json.loads((dest / "artifact.json").read_text())["kv_cache"][
         "caches"
     ]
-    flags = [cache["leaves"][0].get("request_private") for cache in caches]
-    assert flags == [True, None]
+    flags = [
+        (leaf.get("request_private"), leaf.get("replayed_window"))
+        for leaf in (cache["leaves"][0] for cache in caches)
+    ]
+    assert flags == [(True, None), (None, None), (None, True)]
     assert deserialize(dest).kv_cache == layout
 
 

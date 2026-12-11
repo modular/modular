@@ -499,6 +499,7 @@ class KVCacheConfig(ConfigModel):
         int32_value_row_ids: bool = True,
         *,
         request_private: bool = False,
+        replayed_window: bool = False,
         mha_num_q_heads: int | None = None,
         mha_attention_mask_window: int | None = None,
     ) -> KVCacheParams:
@@ -561,6 +562,9 @@ class KVCacheConfig(ConfigModel):
             request_private: Whether a prefix hit rebuilds the window cache's
                 pages instead of sharing them (see
                 :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.request_private`).
+            replayed_window: Whether the window cache is a drafter's, which a
+                prefix hit rebuilds by replay (see
+                :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.replayed_window`).
 
         Returns:
             The constructed KV cache parameters.
@@ -594,6 +598,7 @@ class KVCacheConfig(ConfigModel):
             v_head_dim=v_head_dim,
             int32_value_row_ids=int32_value_row_ids,
             request_private=request_private,
+            replayed_window=replayed_window,
         )
         if is_mla:
             if num_q_heads is None:

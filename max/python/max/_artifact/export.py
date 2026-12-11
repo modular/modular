@@ -1169,6 +1169,9 @@ def _caches(
     request_private = (
         isinstance(params, KVCacheParams) and params.request_private
     )
+    replayed_window = (
+        isinstance(params, KVCacheParams) and params.replayed_window
+    )
     # The host mirror holds the latent's value pages; a scales leaf stays
     # resident.
     offloaded = (
@@ -1180,6 +1183,7 @@ def _caches(
         _pool_leaf(
             region,
             request_private=request_private,
+            replayed_window=replayed_window,
             sparse_offload=region.leaf_id == offloaded,
         )
         for region in params.leaves(leaf_prefix).values()
@@ -1260,7 +1264,11 @@ def _caches(
 
 
 def _pool_leaf(
-    region: KVLeafRegion, *, request_private: bool, sparse_offload: bool
+    region: KVLeafRegion,
+    *,
+    request_private: bool,
+    replayed_window: bool,
+    sparse_offload: bool,
 ) -> KVPoolLeaf:
     group = region.group_id
     window = group.is_sliding_window()
@@ -1272,6 +1280,7 @@ def _pool_leaf(
         stride_alignment=region.stride_alignment,
         # Only window pages can rebuild by replaying the window.
         request_private=request_private and window,
+        replayed_window=replayed_window and window,
         sparse_offload=sparse_offload,
     )
 
