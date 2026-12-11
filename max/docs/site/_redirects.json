@@ -198,5 +198,15 @@
     "source": "/serve/prefill-decode-disaggregation/?",
     "dest": "/serve/parallelism/",
     "status": 302
+  },
+  {
+    "source": "/stable/?",
+    "dest": "/",
+    "status": 301
+  },
+  {
+    "source": "/stable/(.*)",
+    "dest": "/{0}",
+    "status": 301
   }
 ]
