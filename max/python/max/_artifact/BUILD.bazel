@@ -1,5 +1,6 @@
 load("@bazel_skylib//rules:copy_file.bzl", "copy_file")
 load("//bazel:api.bzl", "modular_py_library", "requirement")
+load("//bazel:internal_deps.bzl", "internal_only")
 
 package(default_visibility = ["//max:consumers"])
 
@@ -78,11 +79,16 @@ modular_py_library(
     ],
 )
 
+# The fast tokenizer, which export.py imports by name to write the tokenizer
+# tables into the artifact.
+_FAST_TOKENIZER = internal_only(["//max/python/max/serve/fast_tokenizer"])
+
 # max export, which builds a pipeline.
 modular_py_library(
     name = "export",
     srcs = ["export.py"],
-    deps = [
+    ignore_extra_deps = _FAST_TOKENIZER,
+    deps = _FAST_TOKENIZER + [
         ":_artifact",
         ":model_artifact",
         ":overlap_helpers",
