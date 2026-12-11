@@ -56,6 +56,7 @@ class ModelWorker(Worker, ABC):
         A worker that measures facts about the request, such as the prompt
         tokens the prefix cache served, sends them in one
         :class:`GenAIStreamMetadata` ahead of its tokens, so a consumer that
-        stops early still gets them.
+        stops early still gets them. The token ids end with the first of
+        *options*' ``stop_token_ids``, kept, unless ``ignore_eos`` is set.
         """
         ...

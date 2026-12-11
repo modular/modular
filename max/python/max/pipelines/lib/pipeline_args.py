@@ -231,7 +231,7 @@ class PipelineArgs(ConfigFileModel):
             "Import path of an alternative tokenizer, as "
             "``'module.path:ClassName'``. It never changes the engine. On "
             "Mach it names cascade's tokenizer worker; left unset, a model "
-            "the Mach fast tokenizer serves gets it and any other model the "
+            "the Rust tokenizer serves gets it and any other model the "
             "HuggingFace tokenizer. On the Python engine it names the chat "
             "encoder; left unset, the fast encoder that declares the "
             "checkpoint's ``tokenizer.json`` is used, and the HuggingFace "

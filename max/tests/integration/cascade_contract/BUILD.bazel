@@ -45,39 +45,57 @@ modular_py_test(
     ],
 )
 
-modular_py_test(
-    name = "test_cascade_contract_gpu",
-    size = "medium",
-    srcs = ["test_cascade_contract.py"],
-    data = [
-        "//max/tests/integration/architectures/llama3/testdata",
-    ],
-    env = {
-        "CASCADE_DEVICES": "gpu",
-        "CASCADE_QUANTIZATION": "float32",
-        "CASCADE_STRUCTURED_OUTPUT": "1",
-    },
-    exec_properties = {
-        "test.resources:gpu-memory": "32",
-    },
-    gpu_constraints = [
-        "//:has_gpu",
-        "//:nvidia_gpu",
-    ],
-    ignore_extra_deps = [
-        "//max/python/max/_entrypoints:_pipelines",
-        "//max/python/max/pipelines/architectures/llama3",
-        "//max/python/max/pipelines/architectures/llama3_modulev3",
-    ],
-    tags = [
-        "gpu",
-        "no-sandbox",
-        "postsubmit",
-    ],
-    deps = [
-        "//max/python/max/_entrypoints:_pipelines",
-        "//max/python/max/pipelines/architectures/llama3",
-        "//max/python/max/pipelines/architectures/llama3_modulev3",
-        requirement("httpx"),
-    ],
-)
+# The GPU targets serve Mach. The presubmit one runs only the tests that
+# share the module's two servers; the full one, postsubmit, adds the tests
+# that boot servers of their own.
+[
+    modular_py_test(
+        name = name,
+        size = "large",
+        srcs = ["test_cascade_contract.py"],
+        env = {
+            "CASCADE_CONTRACT_FULL": full,
+            "CASCADE_DEVICES": "gpu",
+            # The Mach engine loads safetensors only. This is a small Llama
+            # checkpoint with a chat template, at the revision CI caches.
+            "CASCADE_MODEL": "HuggingFaceTB/SmolLM2-135M-Instruct",
+            "CASCADE_MODEL_REVISION": "a91318be21aeaf0879874faa161dcb40c68847e9",
+            "CASCADE_QUANTIZATION": "bfloat16",
+            "CASCADE_STRUCTURED_OUTPUT": "1",
+            # Loads only from the executor's Hugging Face cache, which the
+            # requires-network tag shares.
+            "HF_HUB_OFFLINE": "1",
+        },
+        exec_properties = {
+            "test.resources:gpu-memory": "32",
+        },
+        gpu_constraints = [
+            "//:has_gpu",
+            "//:nvidia_gpu",
+        ],
+        ignore_extra_deps = [
+            "//max/python/max/_entrypoints:_pipelines",
+            "//max/python/max/pipelines/architectures/llama3",
+            "//max/python/max/pipelines/architectures/llama3_modulev3",
+        ],
+        tags = [
+            "gpu",
+            "no-sandbox",
+            "requires-network",
+        ] + extra_tags,
+        deps = [
+            "//max/python/max/_entrypoints:_pipelines",
+            "//max/python/max/pipelines/architectures/llama3",
+            "//max/python/max/pipelines/architectures/llama3_modulev3",
+            requirement("httpx"),
+        ],
+    )
+    for name, full, extra_tags in [
+        ("test_cascade_contract_gpu", "0", []),
+        (
+            "test_cascade_contract_gpu_full",
+            "1",
+            ["postsubmit"],
+        ),
+    ]
+]

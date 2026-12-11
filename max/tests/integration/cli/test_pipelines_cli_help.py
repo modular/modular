@@ -93,42 +93,22 @@ def test_serve_legacy_flag_published() -> None:
     assert "--cascade" not in result.output
 
 
-def test_serve_cascade_remote_options_are_hidden() -> None:
-    # The remote pool endpoints are experimental and have no users. They parse,
-    # but they stay out of the user-facing help.
-    runner = CliRunner()
-    result = runner.invoke(pipelines.main, ["serve", "--help"])
-    assert result.exit_code == 0
-    for flag in (
-        "--cascade-remote-cpu-workers",
-        "--cascade-remote-gpu-workers",
-    ):
-        assert flag not in result.output
-    for removed in (
-        "--cascade-transport",
-        "--cascade-local-cpu-workers",
-        "--cascade-local-gpu-workers",
-    ):
-        assert removed not in result.output
-
-
 @pytest.mark.parametrize(
     "flag",
     [
-        "--cascade-remote-cpu-workers=a:9001",
-        "--cascade-remote-gpu-workers=a:9001",
+        "--cascade-transport",
+        "--cascade-local-cpu-workers",
+        "--cascade-local-gpu-workers",
+        "--cascade-remote-cpu-workers",
+        "--cascade-remote-gpu-workers",
     ],
 )
-def test_serve_cascade_only_flags_refused_with_legacy(flag: str) -> None:
-    # The cascade deployment knobs are meaningless on the legacy server, so
-    # they fail before the server starts instead of being dropped.
-    result = CliRunner().invoke(
-        pipelines.main,
-        ["serve", "--legacy", "--model", "echo:org/model", flag],
-    )
-    assert result.exit_code == 2, result.output
-    assert "configures cascade" in result.output
-    assert "(--legacy)" in result.output
+def test_serve_removed_cascade_options_are_rejected(flag: str) -> None:
+    # Cascade runs every worker in the server process, so it takes no worker
+    # pool or transport options.
+    result = CliRunner().invoke(pipelines.main, ["serve", f"{flag}=a:9001"])
+    assert result.exit_code == 2
+    assert "No such option" in result.output
 
 
 class _Served:
@@ -206,30 +186,6 @@ def test_serve_legacy_serves_on_the_legacy_server(
     result = _serve("--legacy")
     assert result.exit_code == 0, result.output
     assert served.servers == ["legacy"]
-
-
-def test_serve_cascade_knobs_follow_a_cascade_pick(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    served = _Served(monkeypatch)
-    served.pick(monkeypatch, _MACH)
-    result = _serve("--cascade-remote-gpu-workers=a:9001")
-    assert result.exit_code == 0, result.output
-    [(server, kwargs)] = served.calls
-    assert server == "cascade"
-    assert kwargs["context_config"].remote_gpu_workers == ("a:9001",)
-
-
-def test_serve_cascade_knobs_refused_on_a_legacy_pick(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    served = _Served(monkeypatch)
-    served.pick(monkeypatch, _LEGACY)
-    result = _serve("--cascade-remote-gpu-workers=a:9001")
-    assert result.exit_code == 2, result.output
-    assert "--cascade-remote-gpu-workers configures cascade" in result.output
-    assert "no MAX architecture for this model" in result.output
-    assert served.calls == []
 
 
 def test_serve_artifact_cache_dir_reaches_select_engine(

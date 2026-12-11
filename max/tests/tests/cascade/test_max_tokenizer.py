@@ -33,7 +33,9 @@ from max.experimental.cascade import (
 )
 from max.experimental.cascade.core import InvalidRequestError
 from max.experimental.cascade.core.pipeline_method import _pipeline_method_scope
+from max.experimental.cascade.workers import max_tokenizer
 from max.experimental.cascade.workers.max_tokenizer import (
+    HFTokenizerOptions,
     MAXTokenizer,
     flatten_message,
 )
@@ -214,3 +216,32 @@ async def test_encode_before_deploy_raises() -> None:
     tokenizer = MAXTokenizer(REPO_ID)
     with pytest.raises(AssertionError, match="must be deployed"):
         await tokenizer.encode(MESSAGES, None)
+
+
+@pytest.mark.asyncio
+async def test_hugging_face_loads_as_max_serve_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fallback tokenizer loads at ``--revision`` with
+    ``--trust-remote-code`` and applies a ``--chat-template``."""
+    loads: list[tuple[str, dict[str, object]]] = []
+
+    class _Loaded:
+        chat_template = "model's own"
+
+    def from_pretrained(model_path: str, **kwargs: object) -> _Loaded:
+        loads.append((model_path, kwargs))
+        return _Loaded()
+
+    monkeypatch.setattr(
+        max_tokenizer.AutoTokenizer, "from_pretrained", from_pretrained
+    )
+    options = HFTokenizerOptions(
+        revision="abc", trust_remote_code=True, chat_template="custom"
+    )
+    tokenizer = MAXTokenizer("org/m", hf=options)
+    async with tokenizer.open():
+        loaded: object = tokenizer._tokenizer
+        assert isinstance(loaded, _Loaded)
+        assert loaded.chat_template == "custom"
+    assert loads == [("org/m", {"revision": "abc", "trust_remote_code": True})]

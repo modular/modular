@@ -130,7 +130,7 @@ async def build_pipeline(
             :meth:`PipelineArgs.from_flat_kwargs` from the ``max serve``
             flags. ``args.tokenizer_impl`` names the
             ``TokenizerWorker`` subclass the text-gen pipelines use, as
-            ``"module.path:ClassName"``. An unset tokenizer is the Mach fast
+            ``"module.path:ClassName"``. An unset tokenizer is the Rust
             tokenizer for a model it serves and HuggingFace's otherwise.
         settings: The server settings the model worker's queue caps, heartbeat,
             and telemetry read. ``None`` builds them from the environment, as
