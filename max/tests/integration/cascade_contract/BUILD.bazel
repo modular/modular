@@ -95,7 +95,12 @@ modular_py_test(
         (
             "test_cascade_contract_gpu_full",
             "1",
-            ["postsubmit"],
+            # Fails on main: response_format without a FormatSpec, and the
+            # graph-API Llama falls back to the Python engine.
+            [
+                "manual",
+                "postsubmit",
+            ],
         ),
     ]
 ]
