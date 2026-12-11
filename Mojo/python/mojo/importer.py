@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import functools
 import hashlib
 import logging
 import os
@@ -40,6 +41,24 @@ _REDIRECTED_CACHE_SUBDIR = "python_extensions"
 # ---------------------------------------
 
 
+@functools.cache
+def _toolchain_fingerprint() -> bytes:
+    """Returns the Mojo version and effective target of this host.
+
+    A compiled extension is specific to the toolchain, the CPU features and the
+    GPU, so the cache key must include them. A shared filesystem or CI cache
+    otherwise serves a build from one machine to another.
+    """
+    fingerprint = b""
+    for args in (["--version"], ["build", "--print-effective-target"]):
+        try:
+            result = subprocess_run_mojo(args, capture_output=True, check=True)
+        except (subprocess.SubprocessError, OSError, RuntimeError):
+            continue
+        fingerprint += result.stdout
+    return fingerprint
+
+
 def _calculate_mojo_source_hash(mojo_dir: Path) -> str:
     """Calculates a truncated SHA256 hash of all .mojo files in a directory."""
     # Find all .mojo files recursively
@@ -59,6 +78,7 @@ def _calculate_mojo_source_hash(mojo_dir: Path) -> str:
     # If running in Bazel, this is ephemeral anyways, no need to do anything.
     if root := get_package_root():
         hasher.update(str(root).encode("utf-8"))
+    hasher.update(_toolchain_fingerprint())
     for file_path in source_files:
         try:
             # Add file path to hash to distinguish identical content in different files
