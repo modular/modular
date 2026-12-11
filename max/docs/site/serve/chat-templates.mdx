@@ -13,23 +13,30 @@ Hugging Face, but you can override it with your own template.
 
 ## Quickstart
 
-To use a custom chat template, use the `--chat-template` flag:
+To use a custom chat template, start from a copy of the model's own template.
+For example, download the Gemma 4 template from Hugging Face:
+
+```bash
+curl -L -o template.jinja \
+  https://huggingface.co/google/gemma-4-31B-it/resolve/main/chat_template.jinja
+```
+
+Edit `template.jinja`, then pass it to the `--chat-template` flag:
 
 ```bash
 max serve --model google/gemma-4-31B-it \
-  --chat-template path/to/template.jinja
+  --chat-template template.jinja
 ```
 
-See the [file formats](#chat-template-file-formats) section for accepted file
-formats.
+The `--chat-template` flag only takes effect if the model's tokenizer supports
+custom chat templates. To check, look for a `chat_template` argument in the
+tokenizer's constructor. If the argument is missing, the tokenizer ignores the
+flag.
 
-:::note
-Whether the flag takes effect depends on the model's tokenizer. The default
-[`TextTokenizer`](/api/python/generated/max.pipelines.TextTokenizer/) always
-applies your template, and some model-specific tokenizers do too. To check if
-the tokenizer uses the flag, look for a `chat_template` argument in the
-tokenizer's constructor. If it isn't there, the tokenizer ignores the flag.
-:::
+Additionally, some models, such as Gemma 4, require parts of their original chat
+template to be preserved. If the server fails to start with your custom
+template, start with a copy of the model's original template or try the
+`--legacy` flag.
 
 ## How chat templates work
 
@@ -247,14 +254,27 @@ curl http://0.0.0.0:8000/v1/chat/completions \
 </TabItem>
 </Tabs>
 
-The chat template variable should match the key in `chat_template_kwargs`:
+The chat template variable should match the key in `chat_template_kwargs`. For
+example, this edit to the Gemma 4 template opens a system turn when the request
+sets `date_string` and writes the date in that turn:
 
-```jinja
-{%- if date_string %}
-<|system|>
-Today's date: {{ date_string }}<|end|>
-{%- endif %}
+<!-- rumdl-disable MD013 -->
+
+```diff title="template.jinja"
+-{%- if enable_thinking or tools or (messages and messages[0]['role'] in ['system', 'developer']) -%}
++{%- if enable_thinking or tools or date_string or (messages and messages[0]['role'] in ['system', 'developer']) -%}
+     {{- '<|turn>system\n' -}}
+     {#- Inject Thinking token at the very top of the FIRST system turn -#}
+     {%- if enable_thinking -%}
+         {{- '<|think|>\n' -}}
+         {%- set ns.prev_message_type = 'think' -%}
+     {%- endif -%}
++    {%- if date_string -%}
++        {{- "Today's date: " + date_string + '\n' -}}
++    {%- endif -%}
 ```
+
+<!-- rumdl-enable MD013 -->
 
 When MAX renders the template, `date_string` evaluates to `26 Jul 2024`:
 
@@ -286,16 +306,23 @@ print(
         chat_template=template,
         tokenize=False,
         add_generation_prompt=True,
+        date_string="26 Jul 2024",
     )
 )
 ```
 
-With the template from the beginning of this page, this outputs:
+The `date_string` argument stands in for the request's `chat_template_kwargs`.
+With the edited Gemma 4 template, this outputs:
 
 ```output
-<bos><|system|>
-You are helpful.<|end|><|user|>
-Hello!<|end|><|assistant|>
+<bos><|turn>system
+Today's date: 26 Jul 2024
+You are helpful.<turn|>
+<|turn>user
+Hello!<turn|>
+<|turn>model
+<|channel>thought
+<channel|>
 ```
 
 ## Next steps
