@@ -58,8 +58,8 @@ def _write_residual_kernel[
     Engine: TensorEngine = DefaultEngine[element_width=1],
     OutEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
-    probs: TileTensor[dtype, LayoutType, ImmutAnyOrigin, Engine=Engine],
-    proposal: TileTensor[dtype, LayoutType, ImmutAnyOrigin, Engine=Engine],
+    probs: TileTensor[dtype, LayoutType, ImmAnyOrigin, Engine=Engine],
+    proposal: TileTensor[dtype, LayoutType, ImmAnyOrigin, Engine=Engine],
     residual: TileTensor[dtype, LayoutType, MutAnyOrigin, Engine=OutEngine],
     d: Int32,
 ):

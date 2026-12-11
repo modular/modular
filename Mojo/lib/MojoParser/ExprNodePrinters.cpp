@@ -632,9 +632,8 @@ void FunctionTypeNode::print(raw_indented_ostream &os) const {
   os.unindent() << "]\n";
 
   os << "effects: " << stringifyFnEffects(effects.getImpl()) << "\n";
-  os << "unsafe nested origins read only: " << isUnsafeNestedOriginsReadOnly
-     << "\n";
-  os << "nested origins read only: " << isNestedOriginsReadOnly << "\n";
+  os << "nested origin access: "
+     << stringifyNestedOriginAccess(nestedOriginAccess) << "\n";
   os << "originExpr: ";
   if (originExpr)
     originExpr->print(os);

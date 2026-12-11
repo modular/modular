@@ -81,18 +81,12 @@ bool canJoinBlob(RoutineOp routine, SymbolTable &symbols,
   // Inputs are tensors or buffers, and outputs other than the chain are
   // tensors.
   auto isTensor = [](Type type) { return isa<MO::TensorType>(type); };
-  [[maybe_unused]] auto isBuffer = [](Type type) {
-    return isa<MO::BufferType>(type);
-  };
   auto isTensorOrBuffer = [](Type type) {
     return isa<MO::TensorType, MO::BufferType>(type);
   };
   if (!llvm::all_of(routine.getInputs().getTypes(), isTensorOrBuffer) ||
       !llvm::all_of(nonChainOutputs(routine).getTypes(), isTensor))
     return false;
-  ASSERT_STREAM(routine.getChain() ||
-                    llvm::none_of(routine.getInputs().getTypes(), isBuffer),
-                << "a routine that reads a buffer has a chain");
 
   // Only named dims, and one context. The blob shares one argument per dim
   // name, so an unnamed dim could stand for any dim.

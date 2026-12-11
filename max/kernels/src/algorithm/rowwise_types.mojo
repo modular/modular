@@ -175,6 +175,12 @@ struct ContextParams(TrivialRegisterPassable):
     the wait. `NO_WAIT_OVERLAP_AT_END` is unsupported, and the per-element
     split-K tier always releases at exit. Scaffolder-internal — a body never
     reads it."""
+    var row_lanes: Int
+    """Lanes that cover one row on the warp tier: `0` for the whole warp,
+    or a power of two below the warp size when the tier packs
+    `WARP_SIZE // row_lanes` short rows per warp, one per aligned group of
+    lanes. A body that splits a row's work across lanes itself reads it to
+    find its row's lanes."""
 
     @inline(.always)
     def __init__(
@@ -188,6 +194,7 @@ struct ContextParams(TrivialRegisterPassable):
         num_phases: Int = 0,
         name: StaticString = "rowwise",
         pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
+        row_lanes: Int = 0,
     ):
         """Initializes a `ContextParams` from per-tier comptime values.
 
@@ -204,6 +211,7 @@ struct ContextParams(TrivialRegisterPassable):
             name: Operation name for the tier kernels' `@__name`
                 (defaults to `"rowwise"`).
             pdl_level: PDL level of the GPU tier kernels.
+            row_lanes: Lanes per row on the warp tier (`0`: the whole warp).
         """
         debug_assert(
             not is_cpu(target) or BLOCK_SIZE == 1,
@@ -218,6 +226,7 @@ struct ContextParams(TrivialRegisterPassable):
         self._num_phases = num_phases
         self.name = name
         self.pdl_level = pdl_level
+        self.row_lanes = row_lanes
 
 
 # ===-----------------------------------------------------------------------===#

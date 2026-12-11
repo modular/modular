@@ -237,7 +237,7 @@ def _gemm_smallm_streaming_kernel[
     # stride is an odd multiple of 4 words: every ds_read_b128 phase of the
     # warp-0 reduction then hits all 64 LDS banks conflict-free.
     comptime lane_slot = (m_tiles * col_tiles + 1) * 4
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var c_smem_storage = Array[
         Float32, warps_per_block * WARP_SIZE * lane_slot
     ](uninitialized=True)

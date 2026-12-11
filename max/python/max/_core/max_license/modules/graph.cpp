@@ -443,16 +443,6 @@ void M::Graph::Python::bindGraphModule(nb::module_ m) {
         }),
         "Converts a MAX :class:`DType` to the corresponding MLIR type.");
 
-  m.def(
-      "type_to_dtype",
-      [](mlir::Type dtype) -> M::DType {
-        ErrorOr<DType> type = M::MO::fromMLIRType(dtype);
-        if (type.isError())
-          throw std::runtime_error("Invalid type");
-        return *type;
-      },
-      "Converts an MLIR type to the corresponding MAX :class:`DType`.");
-
   /// Creates an opaque location containing a python frame.
   m.def("frame_loc", &frame_loc,
         "Creates an opaque MLIR location containing a Python stack frame.");
@@ -525,9 +515,9 @@ void M::Graph::Python::bindGraphModule(nb::module_ m) {
       .def("add_path", &Analysis::addPath,
            "Adds a library search path to this analysis.")
       .def("seed_kernel_decls", &Analysis::seedKernelDecls,
-           "Copies kernel decl ops and the opaque-type mapping attribute "
-           "into the given target module. Called by the compile path to "
-           "seed a model module so the GC pipeline can skip "
+           "Copies kernel decl ops and the ``mogg.kernel_decls_seeded`` "
+           "attribute into the given target module. Called by the compile "
+           "path to seed a model module so the GC pipeline can skip "
            "``mogg-import-packages``.")
       .def("kernel_torch_info", &Analysis::kernelTorchInfo, "name"_a,
            "Returns the :class:`KernelTorchInfo` that "

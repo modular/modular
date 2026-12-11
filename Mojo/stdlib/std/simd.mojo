@@ -64,7 +64,8 @@ from std.sys import (
 )
 from std.sys.info import is_32bit
 
-from std.bit import bit_width, byte_swap, pop_count
+from std.bit import bit_width, byte_swap, log2_floor, pop_count
+from std.builtin._enum import EnumLike
 from std.builtin._format_float import _write_float
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.format_int import _write_int
@@ -72,7 +73,7 @@ from std.builtin.simd_length import SIMDLength
 from std.builtin.int import _FromInt
 from std.ffi import c_double, c_long, c_size_t, c_ssize_t
 from std.math import DivModable
-from std.memory import bitcast, unsafe_memcpy, pack_bits
+from std.memory import bitcast, unsafe_memcpy, pack_bits, MutOpaquePointer
 from std.os import abort
 from std.python import (
     ConvertibleToPython,
@@ -423,7 +424,7 @@ struct FastMathFlag(
     comptime FAST = Self.fast
     """Deprecated: The former name of `fast`."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "none".value,
         "nnan".value,
         "ninf".value,
@@ -435,7 +436,7 @@ struct FastMathFlag(
         "fast".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -545,6 +546,7 @@ struct TryCastSIMDError(TrivialRegisterPassable, Writable):
 
 @stable(since="1.1")
 @lldb_formatter_wrapping_type
+@__transparent_wrapper
 struct SIMD[dtype: DType, length: SIMDLength](
     Absable,
     Boolable,
@@ -728,17 +730,33 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime MAX = Self(_max_or_inf[Self.dtype]())
+    comptime max = Self(_max_or_inf[Self.dtype]())
     """Gets the maximum value for the SIMD value, potentially +inf."""
 
-    comptime MIN = Self(_min_or_neg_inf[Self.dtype]())
+    comptime min = Self(_min_or_neg_inf[Self.dtype]())
     """Gets the minimum value for the SIMD value, potentially -inf."""
 
-    comptime MAX_FINITE = Self(_max_finite[Self.dtype]())
+    comptime max_finite = Self(_max_finite[Self.dtype]())
     """Returns the maximum finite value of SIMD value."""
 
-    comptime MIN_FINITE = Self(_min_finite[Self.dtype]())
+    comptime min_finite = Self(_min_finite[Self.dtype]())
     """Returns the minimum (lowest) finite value of SIMD value."""
+
+    @deprecated(use=max)
+    comptime MAX = Self.max
+    """Alias for `max`."""
+
+    @deprecated(use=min)
+    comptime MIN = Self.min
+    """Alias for `min`."""
+
+    @deprecated(use=max_finite)
+    comptime MAX_FINITE = Self.max_finite
+    """Alias for `max_finite`."""
+
+    @deprecated(use=min_finite)
+    comptime MIN_FINITE = Self.min_finite
+    """Alias for `min_finite`."""
 
     comptime _Mask = SIMD[.bool, Self.length]
 
@@ -878,7 +896,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         # Numbers equal after truncation of float literal and cast truncation
         Float32(Float64(123456789.123456789)) == Float32(123456789.123456789)
 
-        # Float to int/uint floors
+        # Float to int/uint truncates toward zero
         Int64(Float64(42.2)) == Int64(42)
         ```
         """
@@ -1363,7 +1381,9 @@ struct SIMD[dtype: DType, length: SIMDLength](
             The quotient and remainder as a
             `Tuple(self // denominator, self % denominator)`.
         """
-        var is_zero_mask = denominator.eq(0)
+        var is_zero_mask = Self._Mask(
+            fill=Self.dtype.is_integral()
+        ) and denominator.eq(0)
         var safe_denominator = is_zero_mask.select(Self(1), denominator)
 
         comptime if Self.dtype.is_unsigned():
@@ -2305,7 +2325,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
         return Self(mlir_value=__mlir_op.`pop.abs`(self._mlir_value))
 
-    @always_inline("builtin")
+    @inline(.nodebug)
     def __round__(self) -> Self:
         """Performs elementwise rounding on the elements of a SIMD vector.
 
@@ -2317,6 +2337,12 @@ struct SIMD[dtype: DType, length: SIMDLength](
         Returns:
             The elementwise rounded value of this SIMD vector.
         """
+        if not __is_run_in_comptime_interpreter:
+            comptime if case .some(f) = CurrentPlugin.unary_math_fn[
+                .round, Self.dtype, Self.length
+            ]:
+                return f(self)
+
         return Self(mlir_value=__mlir_op.`pop.round`(self._mlir_value))
 
     @inline(.nodebug)
@@ -2490,7 +2516,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         # Numbers equal after truncation of float literal and cast truncation
         Float32(Float64(123456789.123456789)) == Float32(123456789.123456789)
 
-        # Float to int/uint floors
+        # Float to int/uint truncates toward zero
         Int64(Float64(42.2)) == Int64(42)
         ```
         """
@@ -2499,7 +2525,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
             return self._refine[target]()
 
         if not __is_run_in_comptime_interpreter:
-            comptime if case .Some(f) = CurrentPlugin.cast_fn[
+            comptime if case .some(f) = CurrentPlugin.cast_fn[
                 Self.dtype, target
             ]:
                 return f(self)
@@ -2973,7 +2999,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         ), "size of the mask must match the output SIMD size"
 
         comptime array = Array[SIMDLength, output_size](
-            fill_with_unrolled=lambda [i: Int]() -> SIMDLength: mask[i]
+            fill_with_unrolled=lambda [i](): mask[i]
         )
         return self._shuffle_list[output_size, array](other)
 
@@ -3257,7 +3283,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
         """
 
         comptime indices = Array[SIMDLength, 2 * Int(Self.length)](
-            fill_with=lambda (i: Int) -> SIMDLength: i
+            fill_with=lambda i: i
         )
         return self._shuffle_list[2 * Self.length, indices](other)
 
@@ -3409,6 +3435,22 @@ struct SIMD[dtype: DType, length: SIMDLength](
         comptime if Self.length == size_out:
             return self._refine[new_size=size_out]()
         else:
+            # Rotate the whole vector because some backends scalarize a
+            # half-register vector. Each step still pairs lane `i` with lane
+            # `i + half`, so the low lanes match a split exactly. The comptime
+            # interpreter cannot fold `llvm.vector.splice`, and `rotate_left`
+            # without subvector intrinsics recurses into `reduce`, so both
+            # keep the split.
+            comptime if CurrentPlugin.lowers_subvector_intrinsics:
+                if not __is_run_in_comptime_interpreter:
+                    var reduced = self
+                    comptime for i in range(
+                        log2_floor(Int(Self.length) // size_out)
+                    ):
+                        comptime half = Int(Self.length) >> (i + 1)
+                        reduced = func(reduced, reduced.rotate_left[half]())
+                    return reduced.slice[size_out]()
+
             var lhs, rhs = self.split()
             return func(lhs, rhs).reduce[size_out](func)
 
@@ -3856,7 +3898,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # CoordLike
     # ===-------------------------------------------------------------------===#
 
-    comptime ParamListType = Coord[Self].element_types
+    comptime ParamListType = Coord[Self].Ts
     """The element types (Self for scalar types)."""
 
     comptime _ParamListType = Self.ParamListType.values
@@ -4078,7 +4120,7 @@ def _powi(
             )
 
     var a = base
-    # Negating in the unsigned type gives `MIN` a magnitude too.
+    # Negating in the unsigned type gives `min` a magnitude too.
     var b = exp.cast[_unsigned_integral_type_of[exp.dtype]()]()
     if exp < 0:
         b = 0 - b
@@ -4124,7 +4166,7 @@ def _convert_f32_to_float8_ue8m0[
 
     # Kernels call this directly rather than through `SIMD.cast`.
     if not __is_run_in_comptime_interpreter:
-        comptime if case .Some(f) = CurrentPlugin.cast_fn[dtype, target]:
+        comptime if case .some(f) = CurrentPlugin.cast_fn[dtype, target]:
             return f(val)
 
     # The precompiled snippet rounds toward +infinity, as this conversion
@@ -4157,7 +4199,7 @@ def _convert_float8_ue8m0_to_f32[
 
     # `SIMD.cast` converts to other dtypes through this helper.
     if not __is_run_in_comptime_interpreter:
-        comptime if case .Some(f) = CurrentPlugin.cast_fn[dtype, target]:
+        comptime if case .some(f) = CurrentPlugin.cast_fn[dtype, target]:
             return f(val)
 
     var exp = val.to_bits[DType.uint8]()
@@ -4303,8 +4345,12 @@ def _floor(x: SIMD) -> type_of(x):
     var e = ((bits & BitsType(mask)) >> BitsType(mantissa_width)) - BitsType(
         bias
     )
+    var shift = BitsType(shift_factor) - e
+    # Only the comptime interpreter rejects out-of-range shifts.
+    if __is_run_in_comptime_interpreter:
+        shift = shift.clamp(0, BitsType(shift_factor))
     bits = e.lt(BitsType(shift_factor)).select(
-        bits & type_of(bits)(~((1 << (BitsType(shift_factor) - e)) - 1)),
+        bits & type_of(bits)(~((1 << shift) - 1)),
         bits,
     )
     return type_of(x)(from_bits=bits)

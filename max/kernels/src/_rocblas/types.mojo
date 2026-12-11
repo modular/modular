@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections import OptionalReg
+from std.memory import OpaquePointer
 from std.os import abort
 
 

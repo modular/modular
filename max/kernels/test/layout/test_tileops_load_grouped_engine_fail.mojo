@@ -31,7 +31,7 @@ from layout.tileops import tiled_load
 @fieldwise_init
 struct GroupedLoad(LoadAtom):
     comptime AsyncEngine = CpAsyncEngine
-    comptime shape_values = ParameterList.of[4]().values
+    comptime shape_values = ParameterList.Of[4]().values
     comptime dtype = DType.float32
     comptime Engine = DefaultEngine[element_width=1]
     comptime mem_map = vector_map(4, size_of[DType.float32]())
@@ -52,7 +52,7 @@ struct GroupedLoad(LoadAtom):
 
 
 def main():
-    var mem = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var regs = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
+    var mem = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var regs = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
     # CHECK: per-thread TileOps take an atom whose async engine is Synchronous or has a count route
     tiled_load(GroupedLoad(), TileTensor(regs), TileTensor(mem))

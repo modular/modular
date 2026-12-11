@@ -28,6 +28,7 @@ from max._entrypoints.cli.quantize import (
     _ignore_pattern,
     checkpoint_quantization_config,
     export_quantized_checkpoint,
+    warn_if_unservable,
 )
 from max.driver import accelerator_count
 from max.dtype import DType
@@ -52,6 +53,7 @@ from max.nn.common_layers.quant_tensor import (
 from max.nn.ep_config import EPConfig
 from max.nn.quant_config import QuantConfig, QuantFormat, WeightSource
 from max.nn.sequential import ModuleList
+from max.pipelines.lib import SupportedEncoding
 from max.pipelines.lib.interfaces.pipeline_model import (
     ModuleV3PipelineModelWithKVCache,
 )
@@ -441,6 +443,33 @@ def test_error_prints_drop_stale_dumps(tmp_path: Path) -> None:
     assert calls["output_directory"] == tmp_path
     _enable_error_prints(session, None)
     assert calls["output_directory"] == tmp_path
+
+
+def test_export_arms_error_dumps_before_any_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The export creates the dump directory and arms the shared session."""
+    calls: dict[str, Any] = {}
+
+    class _Session:
+        def set_debug_print_options(self, **kwargs: Any) -> None:
+            calls.update(kwargs)
+
+    monkeypatch.setattr(
+        "max._entrypoints.cli.quantize._session", lambda: _Session()
+    )
+
+    class _Host:
+        nn_module: Module[..., Any] = Module()
+        final_state_dict: dict[str, Any] = {}
+
+    errors = tmp_path / "errors"
+    export_quantized_checkpoint(
+        _Host(), tmp_path / "out", "nvfp4", error_report_dir=errors
+    )
+
+    assert errors.is_dir()
+    assert calls["output_directory"] == errors
 
 
 def test_report_error_is_off_by_default() -> None:
@@ -1308,3 +1337,37 @@ def test_quantizing_factory_refuses_a_graph_api_model() -> None:
             factory,
             on_the_fly_config("nvfp4", targets=_GEMMA4_EXPORT_TARGETS),
         )
+
+
+def test_warns_when_architecture_cannot_serve_the_format(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """An architecture serving only bf16 cannot load any exported format."""
+    for fmt in quant_formats():
+        caplog.clear()
+        assert warn_if_unservable("Lfm3ForCausalLM", {"bfloat16"}, fmt)
+        assert "Lfm3ForCausalLM" in caplog.text
+        assert fmt in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("fmt", "encoding"),
+    [
+        ("nvfp4", "float4_e2m1fnx2"),
+        ("mxfp4", "float4_e2m1fnx2"),
+        ("mxfp8", "float8_e4m3fn"),
+    ],
+)
+def test_no_warning_when_architecture_serves_the_format(
+    fmt: str,
+    encoding: SupportedEncoding,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    assert not warn_if_unservable("Arch", {"bfloat16", encoding}, fmt)
+    assert not caplog.text
+
+
+def test_every_offered_format_has_a_serving_encoding() -> None:
+    """A format added to the command needs a row in the serving table."""
+    for fmt in quant_formats():
+        assert warn_if_unservable("Arch", set(), fmt)

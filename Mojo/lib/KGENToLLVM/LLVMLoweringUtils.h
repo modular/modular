@@ -27,6 +27,7 @@
 #include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/IR/Value.h"
 #include "llvm/ADT/APFloat.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/SmallVector.h"
 #include <optional>
 #include <string>
@@ -43,7 +44,6 @@ class ParamType;
 class PointerType;
 class FuncType;
 class NoneType;
-class StringType;
 class StructType;
 class StructInstanceType;
 class TypeParamAttr;
@@ -97,6 +97,14 @@ public:
   /// packed struct, each field starts where the field before it ends.
   SmallVector<int64_t>
   getStructFieldOffsets(mlir::LLVM::LLVMStructType type) const;
+  /// Walk the LLVM type `type` as a tree and call `callback` for each leaf
+  /// with its type and byte offset, in field order. `offset` is the byte
+  /// offset of `type`. Leaves are scalars, vectors and types without size. If
+  /// `openArrays` is true, each array element is visited, so bound the size of
+  /// `type` first. Otherwise an array is a leaf. If `allowPacked` is false,
+  /// `type` must not contain a packed struct, whose fields can be unaligned.
+  void forEachLeaf(Type type, int64_t offset, bool openArrays, bool allowPacked,
+                   llvm::function_ref<void(Type, int64_t)> callback) const;
 
   /// Get the target info.
   TargetInfoAttr getTarget() const { return target; }
@@ -153,6 +161,11 @@ struct POPToLLVMTypeConverter : public mlir::LLVMTypeConverter,
   /// fields. Returns the logical index if no padding was added.
   int64_t getRemappedFieldIndex(StructType structType,
                                 int64_t logicalIndex) const;
+
+  /// Return true if each bit of the LLVM value of the given type is defined
+  /// when the KGEN value is initialized, so that a parameter of the type can
+  /// be `noundef`.
+  bool canBeNoUndef(Type type) const;
 
 private:
   /// Cache mapping (StructType, logicalIndex) -> llvmIndex.
@@ -288,12 +301,18 @@ public:
     static Value getBlobPointer(ImplicitLocOpBuilder &b, Type ptrType,
                                 MaterializedBlob &value, int64_t index,
                                 int64_t offset);
+    /// Get or create a global holding the blob, with its pointer regions
+    /// resolved in the initializer to globals for the blobs they reach.
+    Operation *getOrCreateStaticBlob(Location loc, MemorySpaceAttr space,
+                                     size_t index);
 
     /// The interpreter memory converter.
     InterpreterMemoryConverter &imc;
 
     /// Lazily materialized memory spaces.
     DenseMap<MemorySpaceAttr, MaterializedBlobs> blobs;
+    /// Globals created by `getOrCreateStaticBlob`.
+    DenseMap<std::pair<MemorySpaceAttr, size_t>, Operation *> staticBlobs;
 
     friend class InterpreterMemoryConverter;
   };
@@ -412,7 +431,6 @@ private:
   DebugInfo::DIType buildDebugType(GeneratorType type);
   DebugInfo::DIType buildDebugType(IndexType type);
   DebugInfo::DIType buildDebugType(ParamType type);
-  DebugInfo::DIType buildDebugType(StringType type);
   DebugInfo::DIType buildDebugType(FuncType type);
   DebugInfo::DIType buildDebugType(POP::UnionType type);
   DebugInfo::DIType buildDebugType(KGEN::NoneType type);

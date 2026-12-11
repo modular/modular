@@ -643,9 +643,9 @@ def _placement_short_code(p: Placement) -> str:
 def _placement_constructor_expr(p: Placement) -> str:
     """Spells a placement as it is written in a ``DeviceMapping``."""
     if isinstance(p, Replicated):
-        return "R"
+        return "Replicated()"
     if isinstance(p, Partial) and p == Partial():
-        return "P"
+        return "Partial()"
     if isinstance(p, Sharded):
         return f"Sharded({p.axis})"
     return repr(p)

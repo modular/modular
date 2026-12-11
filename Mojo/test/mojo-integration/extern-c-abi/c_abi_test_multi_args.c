@@ -10,9 +10,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C reference for cross-argument register allocation.
-// Mojo test: test_struct_arguments_multi.mojo
-//
 // Every other C reference in this directory takes exactly one struct
 // argument, which exercises classification but never allocation: which
 // register or stack slot a struct lands in once earlier arguments have
@@ -23,10 +20,6 @@
 // misplaced one produces a wrong answer rather than an accidental pass.
 
 #include <stdint.h>
-
-// ============================================================================
-// Scalar preceding a MEMORY-class aggregate
-// ============================================================================
 
 // 36 bytes: MEMORY class on both SysV and AAPCS.
 struct MultiInt36 {
@@ -40,10 +33,6 @@ int64_t c_func_scalar_then_memory_struct(int32_t k, struct MultiInt36 s) {
          (int64_t)s.h * 10000000 + (int64_t)s.i * 100000000;
 }
 
-// ============================================================================
-// Scalar preceding a sub-eightbyte aggregate with tail padding
-// ============================================================================
-
 // 4 bytes: two fields plus one byte of tail padding, which forwarding must
 // not read.
 struct MultiPadShort {
@@ -54,10 +43,6 @@ struct MultiPadShort {
 int64_t c_func_scalar_then_padded_small(int32_t k, struct MultiPadShort s) {
   return (int64_t)k * 10000 + (int64_t)s.a * 100 + (int64_t)s.b;
 }
-
-// ============================================================================
-// Aggregates arriving with the SIMD registers partly or fully consumed
-// ============================================================================
 
 struct MultiHfa2D {
   double a, b;
@@ -78,10 +63,6 @@ double c_func_eight_doubles_then_hfa2d(double a, double b, double c, double d,
          h * 8.0 + s.a * 100.0 + s.b * 1000.0;
 }
 
-// ============================================================================
-// Trailing scalar after an HFA
-// ============================================================================
-
 struct MultiHfa4F {
   float a, b, c, d;
 };
@@ -95,10 +76,6 @@ struct MultiHfa4F c_func_hfa4f_then_scalar(struct MultiHfa4F s, float k) {
   s.d *= k;
   return s;
 }
-
-// ============================================================================
-// 24-byte homogeneous double aggregate, where the two ABIs disagree
-// ============================================================================
 
 // AAPCS keeps this in D0-D2, since an HFA may hold up to four members. SysV
 // classifies anything over 16 bytes as MEMORY.
@@ -119,10 +96,6 @@ struct MultiHfa3D c_func_hfa3d_make(double base, double step) {
   s.c = base + step * 3.0;
   return s;
 }
-
-// ============================================================================
-// Sub-eightbyte aggregate on the stack
-// ============================================================================
 
 struct MultiSubEightbyte {
   int8_t a, b;

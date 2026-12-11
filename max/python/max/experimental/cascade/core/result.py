@@ -22,7 +22,7 @@ runtime proxies (such as :py:class:`HttpRuntimeProxy`) implement
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Generator
+from collections.abc import AsyncGenerator, AsyncIterator, Generator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast
 
@@ -86,5 +86,12 @@ class ResultIter(Generic[T]):
         return self._resolve()
 
     async def _resolve(self) -> AsyncIterator[T]:
-        async for item in self.runtime.stream_result(self.result_id):
-            yield self._decode(item)
+        stream = self.runtime.stream_result(self.result_id)
+        try:
+            async for item in stream:
+                yield self._decode(item)
+        finally:
+            # Closing this handle closes the runtime's stream, so its
+            # producer stops now.
+            if isinstance(stream, AsyncGenerator):
+                await stream.aclose()

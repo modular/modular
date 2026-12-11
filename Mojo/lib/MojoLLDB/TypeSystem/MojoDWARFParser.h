@@ -36,8 +36,12 @@ class MojoTypeSystem;
 /// The purpose of the class is to translate DWARF entries into decls and types,
 /// trying to reconstruct the original source code to some extent. The result
 /// objects must have correct memory layouts for variable printing.
-class MojoDWARFParser : public lldb_private::plugin::dwarf::DWARFASTParser {
+class MojoDWARFParser
+    : public llvm::RTTIExtends<MojoDWARFParser,
+                               lldb_private::plugin::dwarf::DWARFASTParser> {
 public:
+  static char ID;
+
   MojoDWARFParser(MojoTypeSystem &typeSystem);
 
   ~MojoDWARFParser() override;

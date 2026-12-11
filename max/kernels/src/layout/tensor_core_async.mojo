@@ -206,7 +206,7 @@ def warpgroup_fence[
 ](
     accum: TileTensor[
         accum_type,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
@@ -854,7 +854,7 @@ def _convert_cfrags_to_tuple[
 ](
     c_frags: TileTensor[
         c_type,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
@@ -878,7 +878,7 @@ def _convert_cfrags_to_simd[
     c_frags: TileTensor[
         mut=True,
         c_type,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
@@ -939,15 +939,15 @@ struct TensorCoreAsync[
         num_k_iters: Optional[Int] = None,
     ](
         a_smem_tile: TileTensor[
-            mut=True, Self.a_type, address_space=.SHARED, ...
+            mut=True, Self.a_type, address_space=.shared, ...
         ],
         b_smem_tile: TileTensor[
-            mut=True, Self.b_type, address_space=.SHARED, ...
+            mut=True, Self.b_type, address_space=.shared, ...
         ],
         c_reg_tile: TileTensor[
             mut=True,
             Self.c_type,
-            address_space=.LOCAL,
+            address_space=.local,
             Engine=DefaultEngine[element_width=1],
             ...,
         ],
@@ -1043,10 +1043,10 @@ struct TensorCoreAsync[
         ]()
         var a_desc = WGMMADescriptor.create[
             a_sbo_lbo[0], a_sbo_lbo[1], Self.a_swizzle
-        ](a_smem_tile.ptr)
+        ](a_smem_tile.unsafe_ptr())
         var b_desc = WGMMADescriptor.create[
             b_sbo_lbo[0], b_sbo_lbo[1], Self.b_swizzle
-        ](b_smem_tile.ptr)
+        ](b_smem_tile.unsafe_ptr())
 
         comptime if num_warp_groups > 1:
             a_desc += a_m_stride * num_m_mmas * wg_idx
@@ -1115,14 +1115,14 @@ struct TensorCoreAsync[
     @staticmethod
     @inline(.always)
     def wgmma(
-        a_frag_tile: TileTensor[Self.a_type, address_space=.LOCAL, ...],
+        a_frag_tile: TileTensor[Self.a_type, address_space=.local, ...],
         b_smem_tile: TileTensor[
-            mut=True, Self.b_type, address_space=.SHARED, ...
+            mut=True, Self.b_type, address_space=.shared, ...
         ],
         c_reg_tile: TileTensor[
             mut=True,
             Self.c_type,
-            address_space=.LOCAL,
+            address_space=.local,
             Engine=DefaultEngine[element_width=1],
             ...,
         ],
@@ -1202,7 +1202,7 @@ struct TensorCoreAsync[
         ]()
         var b_desc = WGMMADescriptor.create[
             b_sbo_lbo[0], b_sbo_lbo[1], Self.b_swizzle
-        ](b_smem_tile.ptr)
+        ](b_smem_tile.unsafe_ptr())
         comptime layout_b = "col" if Self.transpose_b else "row"
 
         comptime for k_mma in range(num_k_mmas):

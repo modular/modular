@@ -20,52 +20,75 @@ measured per power-of-two batch bucket.
 from __future__ import annotations
 
 import logging
+import sys
 from bisect import bisect_left
 from collections.abc import Sequence
 from itertools import accumulate
 
 logger = logging.getLogger("max.pipelines")
 
-__all__ = ["AdaptiveVerifyWidth", "parse_adaptive_widths"]
+__all__ = ["AdaptiveVerifyWidth", "parse_verify_widths"]
+
+_MAX_RANGE_SPAN = 64
+_MAX_WIDTH = 2 * sys.maxsize + 1
+# Rust's str::trim uses Unicode White_Space.
+_WIDTH_WHITESPACE = (
+    " \t\n\v\f\r\x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004"
+    "\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
+)
 
 
-def parse_adaptive_widths(value: str, max_width: int | None) -> list[int]:
-    """Returns the verify widths ``value`` names, ascending and distinct.
-
-    Args:
-        value: A comma-separated list such as ``"1,3,5"``, or ``"all"`` for
-            every width from 1 to ``max_width``.
-        max_width: The drafts a step carries, which no width may exceed.
-            ``None`` while it is still unknown: only the syntax is checked,
-            and ``"all"`` names no widths yet.
-
-    Raises:
-        ValueError: If a field is not an integer or is outside
-            ``1..max_width``.
-    """
-    if value.strip() == "all":
-        return [] if max_width is None else list(range(1, max_width + 1))
-    widths: set[int] = set()
-    for field in value.split(","):
-        try:
-            widths.add(int(field))
-        except ValueError:
-            raise ValueError(
-                f"Could not read {field.strip()!r} as a verify width. Use a "
-                'comma-separated list such as "1,3,5", or "all".'
-            ) from None
-    # 0 is legal in a batch-size schedule, but a step that verifies nothing
-    # reports no acceptance, so the width could never widen again.
-    out_of_range = sorted(
-        w for w in widths if w < 1 or (max_width is not None and w > max_width)
+def _parse_width(field: str, text: str) -> int:
+    digits = text.strip(_WIDTH_WHITESPACE).removeprefix("+")
+    if digits.isascii() and digits.isdecimal():
+        digits = digits.lstrip("0") or "0"
+        if len(digits) <= len(str(_MAX_WIDTH)):
+            width = int(digits)
+            if width <= _MAX_WIDTH:
+                return width
+    raise ValueError(
+        f"could not read '{text}' in '{field}' as a verify width; use a value "
+        'of at least 1, a list such as "2,3,4,5", or a range such as "1-5"'
     )
-    if out_of_range:
-        limit = "num_speculative_tokens" if max_width is None else max_width
-        raise ValueError(
-            f"Verify widths {out_of_range} are outside 1..{limit}: a step "
-            "verifies at least one draft and at most the drafts it carries."
-        )
-    return sorted(widths)
+
+
+def parse_verify_widths(value: object) -> int | tuple[int, ...]:
+    """Returns one fixed width or the ascending, distinct adaptive widths."""
+    widths: set[int] = set()
+    if isinstance(value, str):
+        for field in value.split(","):
+            field = field.strip(_WIDTH_WHITESPACE)
+            low, sep, high = field.partition("-")
+            start = _parse_width(field, low)
+            end = _parse_width(field, high) if sep else start
+            if start == 0 or end == 0:
+                raise ValueError(
+                    f"'{field}' verifies 0 drafts; a step verifies at least one"
+                )
+            if start > end:
+                raise ValueError(
+                    f"verify-width range '{field}' starts above its end; "
+                    'write it low to high, such as "2-5"'
+                )
+            span = end - start + 1
+            if span > _MAX_RANGE_SPAN:
+                raise ValueError(
+                    f"verify-width range '{field}' names {span} widths; "
+                    "the export's K bounds the list, so write the widths you mean"
+                )
+            widths.update(range(start, end + 1))
+    else:
+        values = value if isinstance(value, (list, tuple)) else (value,)
+        for width in values:
+            if type(width) is not int or not 1 <= width <= _MAX_WIDTH:
+                raise ValueError(
+                    f"{width!r} is not a verify width; use an integer of at least 1"
+                )
+            widths.add(width)
+    if not widths:
+        raise ValueError("the verify-width list must name at least one width")
+    ordered = tuple(sorted(widths))
+    return ordered[0] if len(ordered) == 1 else ordered
 
 
 class AdaptiveVerifyWidth:

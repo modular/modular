@@ -22,13 +22,14 @@ from std.format._utils import (
 )
 from std.hash.hasher import Hasher
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
+from std.builtin._enum import __TupleLike
 from std.builtin.rebind import downcast
-from std.builtin.variadics import TypeList, _MLIR
+from std.builtin.variadics import TypeList
 from std.memory import MaybeUninit
 from std.utils._nicheable import (
     NicheIndex,
@@ -42,30 +43,8 @@ from std.utils._visualizers import lldb_formatter_wrapping_type
 # Tuple
 # ===-----------------------------------------------------------------------===#
 
-comptime _IsNicheable[T: AnyType]: Bool = conforms_to(T, UnsafeNicheable)
+comptime _is_nicheable[T: AnyType]: Bool = conforms_to(T, UnsafeNicheable)
 """True if `T` conforms to `UnsafeNicheable`."""
-
-
-trait __TupleLike:
-    """A fixed sequence of elements, each reached by a compile-time index."""
-
-    comptime __element_types: _MLIR.KGENParamListType[AnyType]
-    """The element types, in order."""
-
-    def __getitem_param__[
-        idx: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self.__element_types]()[
-        idx
-    ]:
-        """Returns a reference to an element.
-
-        Parameters:
-            idx: The element to return.
-
-        Returns:
-            A reference to the specified element.
-        """
-        ...
 
 
 @lldb_formatter_wrapping_type
@@ -86,7 +65,7 @@ struct Tuple[*Ts: AnyType](
     UnsafeCustomNicheStorage where Ts.length == 1 and conforms_to(
         Ts[0], UnsafeCustomNicheStorage
     ),
-    UnsafeNicheable where Ts.any[_IsNicheable](),
+    UnsafeNicheable where Ts.any[_is_nicheable](),
     Writable where Ts.all_conforms_to[Writable](),
     __TupleLike,
 ):
@@ -98,9 +77,13 @@ struct Tuple[*Ts: AnyType](
         Ts: The elements type.
     """
 
-    comptime __del__is_trivial = Self.Ts.all[IsTriviallyDeinitable]()
-    comptime __copy_ctor_is_trivial = Self.Ts.all[IsTriviallyCopyable]()
-    comptime __move_ctor_is_trivial = Self.Ts.all[IsTriviallyMovable]()
+    comptime __unsafe_is_trivially_deinitable = Self.Ts.all[
+        is_trivially_deinitable
+    ]()
+    comptime __unsafe_is_trivially_copyable = Self.Ts.all[
+        is_trivially_copyable
+    ]()
+    comptime __unsafe_is_trivially_movable = Self.Ts.all[is_trivially_movable]()
 
     @doc_hidden
     comptime __element_types = Self.Ts.values
@@ -128,7 +111,7 @@ struct Tuple[*Ts: AnyType](
         Constraints:
             All `Ts` must conform to `Defaultable`.
         """
-        self = Self(init_with=lambda [i: Int]() -> Self.Ts[i]: Self.Ts[i]())
+        self = Self(init_with=lambda [i](): Self.Ts[i]())
 
     @inline(.nodebug)
     def __init__(
@@ -195,7 +178,7 @@ struct Tuple[*Ts: AnyType](
             # supports these closure conversions:
             # Pointer(to=self[i]).unsafe_write(init_with=Self.Ts[i].__init__)
             __get_address_as_uninit_lvalue(
-                Pointer(to=self[i])._mlir_value
+                Pointer(to=self[i])._get_kgen_pointer()
             ) = init_with[i]()
 
     def __deinit__(
@@ -239,12 +222,10 @@ struct Tuple[*Ts: AnyType](
         Args:
             copy: The value to copy from.
         """
-        comptime if Self.__copy_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_copyable:
             self._mlir_value = copy._mlir_value
         else:
-            self = Self(
-                init_with=lambda [i: Int]() -> Self.Ts[i]: copy[i].copy()
-            )
+            self = Self(init_with=lambda [i](): copy[i].copy())
 
     @inline(.nodebug)
     def __init__(
@@ -255,7 +236,7 @@ struct Tuple[*Ts: AnyType](
         Args:
             move: The value to move from.
         """
-        comptime if Self.__move_ctor_is_trivial:
+        comptime if Self.__unsafe_is_trivially_movable:
             self._mlir_value = move._mlir_value
         else:
             # Mark '_mlir_value' as being initialized so we can work on it.
@@ -312,21 +293,18 @@ struct Tuple[*Ts: AnyType](
     ](memory: Pointer[MaybeUninit[Self], origin]) -> Pointer[
         MaybeUninit[downcast[Self.Ts[idx], UnsafeNicheable]], origin
     ]:
-        var storage_kgen_ptr = Pointer(
-            to=memory[].unsafe_ptr()[]._mlir_value
-        )._get_kgen_pointer()
-        var elt_kgen_ptr = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[Self.Ts[idx]]._mlir_type,
-        ](storage_kgen_ptr)
-        return Pointer[Self.Ts[idx], origin](
-            _mlir_value=elt_kgen_ptr
-        ).unsafe_bitcast[MaybeUninit[downcast[Self.Ts[idx], UnsafeNicheable]]]()
+        return (
+            Pointer(to=memory[].unsafe_ptr()[][idx])
+            .unsafe_bitcast[
+                MaybeUninit[downcast[Self.Ts[idx], UnsafeNicheable]]
+            ]()
+            .unsafe_origin_cast[origin]()
+        )
 
     @staticmethod
     @inline(.always)
     @doc_hidden
-    def niche_count() -> Int where Self.Ts.any[_IsNicheable]():
+    def niche_count() -> Int where Self.Ts.any[_is_nicheable]():
         """Returns the number of niches of the element with the most niches.
 
         A tuple uses the niches of one element: the one with the most niches,
@@ -348,7 +326,7 @@ struct Tuple[*Ts: AnyType](
     def write_niche[
         index: Int
     ](memory: MutPointer[MaybeUninit[Self], _]) where Self.Ts.any[
-        _IsNicheable
+        _is_nicheable
     ]():
         """Writes niche `index` of the element with the most niches.
 
@@ -371,14 +349,14 @@ struct Tuple[*Ts: AnyType](
     @doc_hidden
     def classify_niche(
         memory: ImmPointer[MaybeUninit[Self], _]
-    ) -> NicheIndex where Self.Ts.any[_IsNicheable]():
+    ) -> NicheIndex where Self.Ts.any[_is_nicheable]():
         """Classifies the bytes of the element with the most niches.
 
         Args:
             memory: Storage holding a tuple or one of its niches.
 
         Returns:
-            The niche the element holds, or `NicheIndex.NotANiche` when the
+            The niche the element holds, or `NicheIndex.not_a_niche` when the
             storage holds a tuple.
 
         Constraints:
@@ -409,7 +387,9 @@ struct Tuple[*Ts: AnyType](
         return Self.__len__()
 
     @inline(.nodebug)
-    def __getitem_param__[idx: Int](ref self) -> ref[self] Self.Ts[idx]:
+    def __getitem_param__[
+        idx: Int
+    ](ref self) -> ref[origin_of(self)._get_element[idx]] Self.Ts[idx]:
         """Get a reference to an element in the tuple.
 
         Parameters:
@@ -422,16 +402,12 @@ struct Tuple[*Ts: AnyType](
             idx >= 0
         ), "negative indexing is not supported, use e.g. `x[len(x) - 1]`"
         comptime assert idx < Self.__len__(), "index is out of bounds"
-        # Return a reference to an element at the specified index, propagating
-        # mutability of self.
-        var storage_kgen_ptr = Pointer(to=self._mlir_value)._get_kgen_pointer()
-
-        # KGenPointer to the element.
-        var elt_kgen_ptr = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[Self.Ts[idx]]._mlir_type,
-        ](storage_kgen_ptr)
-        return Pointer[_, origin_of(self)](_mlir_value=elt_kgen_ptr)[]
+        ref element = rebind[Self.Ts[idx]](
+            __struct_field_ref(idx, self._mlir_value)
+        )
+        return Pointer(to=element).unsafe_origin_cast[
+            origin_of(self)._get_element[idx]
+        ]()[]
 
     @inline(.nodebug)
     def __contains__[
@@ -477,7 +453,11 @@ struct Tuple[*Ts: AnyType](
         return -1
 
     @inline(.nodebug)
-    def first_of[T: AnyType](ref self) -> ref[self] T:
+    def first_of[
+        T: AnyType
+    ](ref self) -> ref[
+        origin_of(self)._get_element[Self._first_index_of[T]()]
+    ] T:
         """Get a reference to the first element whose type is `T`.
 
         The lookup is resolved at compile time, and it is a compile-time error
@@ -705,7 +685,7 @@ struct Tuple[*Ts: AnyType](
     ](
         deinit self,
         deinit other: Tuple[*OtherTs],
-        out result: Tuple[*TypeList._concat[Self.Ts.values, OtherTs.values]()],
+        out result: Tuple[*TypeList._Concat[Self.Ts.values, OtherTs.values]()],
     ) where (
         Self.Ts.all_conforms_to[Movable]()
         and OtherTs.all_conforms_to[Movable]()

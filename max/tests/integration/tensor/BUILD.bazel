@@ -158,6 +158,7 @@ modular_eager_py_test(
     }),
     deps = [
         "//max/python/max:_core",
+        "//max/python/max:interpreter",
         "//max/python/max:tensor",
         "//max/python/max/driver",
         "//max/python/max/dtype",

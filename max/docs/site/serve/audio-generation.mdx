@@ -1,6 +1,6 @@
 ---
 title: Audio generation
-description: Generate music from a style caption and lyrics using the MAX v1/audio/speech endpoint
+description: Generate music from a style caption and lyrics using the MAX v1/audio/speech endpoint.
 ---
 
 import Tabs from '@theme/Tabs';
@@ -18,7 +18,7 @@ to generate a song from a style caption and lyrics.
 ## Endpoint
 
 MAX serves audio generation on the `v1/audio/speech` endpoint. This endpoint
-currently only supports music generation. It does not support text-to-speech.
+currently only supports music generation. It doesn't support text-to-speech.
 
 :::note
 
@@ -51,6 +51,9 @@ and play them.
 
 ## Write the prompt
 
+Each request includes a song description and lyrics. The following sections
+explain how to write each one.
+
 ### Song description
 
 [MiniMax-Music3](https://huggingface.co/MiniMaxAI/MiniMax-Music3) recognizes
@@ -61,7 +64,7 @@ three song descriptors from its training:
 - **Arrangement**: the instruments, and how they enter and leave across the
   song.
 
-Therefore, your prompt should also use these descriptors. For example:
+Use the same descriptors in your prompt. For example:
 
 ```text
 Global Metadata: dream pop, 92 BPM, A minor, wistful turning hopeful,
@@ -76,7 +79,7 @@ voice, and the outro decays into tape hiss.
 
 ### Lyrics and section tags
 
-MiniMax-Music3 accepts lyrics that are organized with certain case-insensitive
+You can organize your lyrics for MiniMax-Music3 with certain case-insensitive
 tags.
 
 These include `[intro]`, `[verse]`, `[pre-chorus]`, `[chorus]`,
@@ -145,7 +148,7 @@ For a complete list of `max` CLI commands and options, refer to the
 ### Generate a song
 
 The example below sends the song description and lyrics to the server. Then, it
-saves the WAV file that it returns.
+saves the WAV file that the server returns.
 
 Note that the first request after startup also compiles the model, so it takes
 several minutes longer than later requests.
@@ -226,8 +229,7 @@ curl -X POST http://localhost:8000/v1/audio/speech \
 
 ## Next steps
 
-Now that you can generate music, explore other inference capabilities and
-deployment options.
+Now that you can generate music, explore these related features:
 
 - [Music generation](https://github.com/modular/modular/tree/main/max/examples/music_generation):
   Renders a full-length song rather than a short clip.

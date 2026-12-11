@@ -17,7 +17,7 @@ from std.sys import has_accelerator
 
 from max.gpu.host import DeviceContext
 from max.gpu import global_idx
-from layout import TileTensor, row_major
+from layout import ImmTileTensor, MutTileTensor, TileTensor, row_major
 
 comptime WIDTH = 5
 comptime HEIGHT = 10
@@ -67,7 +67,7 @@ def main() raises:
     # first, followed by all function arguments. The last two named parameters
     # are the dimensions of the grid in blocks, and the block dimensions.
     ctx.enqueue_function[color_to_grayscale](
-        rgb_tensor,
+        rgb_tensor.as_imm(),
         gray_tensor,
         grid_dim=(num_col_blocks, num_row_blocks),
         block_dim=(BLOCK_SIZE, BLOCK_SIZE),
@@ -78,10 +78,18 @@ def main() raises:
         print("Resulting grayscale image:")
         print_image(host_tensor)
 
+    # Mojo destroys a value after its last use. Using `rgb_buffer` here keeps
+    # it alive until the queued work no longer needs it.
+    _ = rgb_buffer^
+
 
 def color_to_grayscale(
-    rgb_tensor: TileTensor[int_dtype, type_of(rgb_layout), MutAnyOrigin],
-    gray_tensor: TileTensor[int_dtype, type_of(gray_layout), MutAnyOrigin],
+    rgb_tensor: ImmTileTensor[
+        int_dtype, type_of(rgb_layout), ImmUntrackedOrigin
+    ],
+    gray_tensor: MutTileTensor[
+        int_dtype, type_of(gray_layout), MutUntrackedOrigin
+    ],
 ):
     """Converting each RGB pixel to grayscale, parallelized across the output tensor on the GPU.
     """

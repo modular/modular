@@ -13,17 +13,8 @@
 
 # shellcheck disable=SC2034  # Variables are used when sourced
 
-batch_size=64
+# Fuzzed on Mach only (no MAX Serve lane), at this context length.
 max_length=131072
-
-extra_pipelines_args=(
-  --no-prefer-module-v3
-  --device-memory-utilization=0.75
-  --max-batch-input-tokens 32768
-  --enable-prefix-caching
-  --kv-cache-format float8_e4m3fn
-  --enable-structured-output
-)
 
 # llm-fuzz knobs. Empty scenarios runs the tool's full default suite.
 model_profile=gemma4

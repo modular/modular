@@ -1123,36 +1123,6 @@ def test_max_server_response() -> None:
     CreateChatCompletionResponse.model_validate_json(response)
 
 
-def test_create_chat_completion_request_with_target_endpoint() -> None:
-    """Test that CreateChatCompletionRequest correctly parses target_endpoint field."""
-    # Test with target_endpoint provided
-    request_with_target = {
-        "model": "gpt-3.5-turbo",
-        "messages": [{"role": "user", "content": "Hello, world!"}],
-        "target_endpoint": "endpoint-instance-123",
-    }
-
-    parsed_request = CreateChatCompletionRequest.model_validate(
-        request_with_target
-    )
-    assert parsed_request.target_endpoint == "endpoint-instance-123"
-    assert parsed_request.model == "gpt-3.5-turbo"
-    assert len(parsed_request.messages) == 1
-    assert parsed_request.messages[0]["content"] == "Hello, world!"
-
-    # Test without target_endpoint (should default to None)
-    request_without_target = {
-        "model": "gpt-3.5-turbo",
-        "messages": [{"role": "user", "content": "Hello, world!"}],
-    }
-
-    parsed_request_default = CreateChatCompletionRequest.model_validate(
-        request_without_target
-    )
-    assert parsed_request_default.target_endpoint is None
-    assert parsed_request_default.model == "gpt-3.5-turbo"
-
-
 def test_create_chat_completion_request_with_cache_salt() -> None:
     """Test that CreateChatCompletionRequest correctly parses cache_salt field
     and enforces the 512-char length cap."""
@@ -5010,21 +4980,6 @@ def _feature_metrics_request(**extra: Any) -> CreateChatCompletionRequest:
 def test_tool_choice_label(tool_choice: Any, expected: str) -> None:
     """Every tool_choice maps to a bounded label; a named choice hides the name."""
     assert _tool_choice_label(tool_choice) == expected
-
-
-def test_empty_tools_array_is_truthy_but_converts_to_empty_list() -> None:
-    """Pins the trap the feature counter has to route around.
-
-    ``CreateChatCompletionRequest.tools`` is a lazily-validated pydantic
-    ``Iterable``: it is truthy even for ``tools: []``, and iterating it
-    consumes it. The converted list is the only safe thing to test.
-    """
-    request = _feature_metrics_request(tools=[])
-    assert bool(request.tools) is True
-    assert (
-        _convert_chat_completion_tools_to_token_generator_tools(request.tools)
-        == []
-    )
 
 
 @pytest.mark.parametrize(

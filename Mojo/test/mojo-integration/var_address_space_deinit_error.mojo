@@ -14,39 +14,39 @@
 # RUN: not %mojo %s 2>&1 | FileCheck %s
 
 # A variable outside the default address space must have a type that the
-# stdlib's `IsTriviallyDeinitable` accepts. Generic code establishes it with a
+# stdlib's `is_trivially_deinitable` accepts. Generic code establishes it with a
 # `where` clause.
 
 from std.memory import MaybeUninit
-from std.traits import IsTriviallyDeinitable
+from std.traits import is_trivially_deinitable
 
 
 def concrete_types():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var trivial: Int32
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var uninit_trivial: MaybeUninit[Int32]
 
     # CHECK: [[@LINE+2]]:9: error: variable 'string' in address space '3' must have a trivially deinitable type, not 'String'
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var string: String
 
     # CHECK: [[@LINE+2]]:9: error: variable 'linear' in address space '3' must have a trivially deinitable type, not 'MaybeUninit[String]'
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var linear: MaybeUninit[String]
 
 
 def generic_type[T: Deinitable]():
-    # CHECK: [[@LINE+2]]:9: error: variable 'value' in address space '3' must have a trivially deinitable type; add 'where IsTriviallyDeinitable[T]'
-    @__address_space(.SHARED)
+    # CHECK: [[@LINE+2]]:9: error: variable 'value' in address space '3' must have a trivially deinitable type; add 'where is_trivially_deinitable[T]'
+    @__address_space(.shared)
     var value: T
 
 
 def generic_type_with_where_clause[
     T: Deinitable
-]() where IsTriviallyDeinitable[T]:
-    @__address_space(.SHARED)
+]() where is_trivially_deinitable[T]:
+    @__address_space(.shared)
     var value: T
 
 

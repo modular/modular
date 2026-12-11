@@ -311,8 +311,7 @@ def _module_output_keys(per_row: bool, count: int) -> list[str]:
         primary="",
         penalties=(),
         input_types=(),
-        boundary_count=0,
-        export_contract=None,
+        boundary_types=(),
         count=count,
     )
     module = _SpecDecodeModule(

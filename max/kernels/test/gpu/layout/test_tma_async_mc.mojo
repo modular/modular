@@ -46,8 +46,8 @@ def test_tma_mcast_load_kernel[
     dst: TileTensor[dtype, type_of(layout), dst_origin],
     tma_tile: TMATensorTile[dtype, tile_shape],
 ):
-    comptime tileM = Int(tile_shape.element_types[0].static_value)
-    comptime tileN = Int(tile_shape.element_types[1].static_value)
+    comptime tileM = Int(tile_shape.Ts[0].static_value)
+    comptime tileN = Int(tile_shape.Ts[1].static_value)
     comptime expected_bytes = _idx_product[tile_shape]() * size_of[dtype]()
 
     var block_rank = block_rank_in_cluster()
@@ -58,7 +58,7 @@ def test_tma_mcast_load_kernel[
     var tma_multicast_mask = (1 << CLUSTER_N) - 1
 
     comptime __tile_layout = row_major[tileM, tileN]()
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         __tile_layout
     ).fill(10)
 
@@ -67,7 +67,7 @@ def test_tma_mcast_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     if thread_idx.x == 0:
@@ -129,12 +129,8 @@ def test_tma_multicast_load_row_major[
     var tma_tensor = create_tma_tile[tileM, tileN](ctx, src.device_tensor())
     ctx.synchronize()
 
-    comptime __tileM = Int(
-        type_of(tma_tensor).tile_shape.element_types[0].static_value
-    )
-    comptime __tileN = Int(
-        type_of(tma_tensor).tile_shape.element_types[1].static_value
-    )
+    comptime __tileM = Int(type_of(tma_tensor).tile_shape.Ts[0].static_value)
+    comptime __tileN = Int(type_of(tma_tensor).tile_shape.Ts[1].static_value)
     comptime __thread_layout = row_major[__tileM, __tileN]()
     comptime kernel = test_tma_mcast_load_kernel[
         type_of(tma_tensor).dtype,
@@ -197,7 +193,7 @@ def test_tma_sliced_multicast_load_kernel[
 
     var tma_multicast_mask = (1 << CLUSTER_N) - 1
 
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         row_major[tileM, tileN]()
     ).fill(10)
 
@@ -206,7 +202,7 @@ def test_tma_sliced_multicast_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     if thread_idx.x == 0:

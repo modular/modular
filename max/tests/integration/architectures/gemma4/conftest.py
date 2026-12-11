@@ -267,6 +267,64 @@ def torch_apply_multidimensional_rope(
     return torch.cat(y_parts, dim=-1)
 
 
+def torch_vision_rope_reference(
+    position_ids: torch.Tensor,
+    head_dim: int,
+    theta: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Pure-PyTorch reference for Gemma4 multi-dimensional vision RoPE.
+
+    Transcribed from ``Gemma4RotaryEmbedding.forward()`` in
+    ``transformers/models/gemma4/modeling_gemma4.py`` (the ``ndim > 1``
+    branch, lines 1570-1603). ``attention_scaling`` is omitted because it
+    is always 1.0 for proportional RoPE.
+
+    Args:
+        position_ids: Integer grid coordinates, shape
+            ``[batch, num_patches, ndim]``.
+        head_dim: Full per-head dimension.
+        theta: RoPE base frequency (``rope_theta``).
+
+    Returns:
+        ``(cos, sin)`` each of shape ``[batch, num_patches, head_dim]``.
+        Within ``head_dim``, each spatial dimension contributes
+        ``head_dim // ndim`` values arranged as
+        ``[freqs, freqs_dup]`` (the HF "half-rotate" convention).
+    """
+    ndim = position_ids.shape[-1]
+    head_dim_per_dim = head_dim // ndim
+    all_embs: list[torch.Tensor] = []
+
+    for d in range(ndim):
+        dim_inv_freq = 1.0 / (
+            theta
+            ** (
+                torch.arange(0, head_dim_per_dim, 2, dtype=torch.float)
+                / head_dim_per_dim
+            )
+        )
+        dim_inv_freq_expanded = (
+            dim_inv_freq[None, :, None]
+            .float()
+            .expand(position_ids.shape[0], -1, 1)
+        )
+        dim_positions = position_ids[:, :, d]  # [batch, num_patches]
+        dim_positions_expanded = dim_positions[:, None, :].float()
+
+        dim_freqs = (
+            dim_inv_freq_expanded.float() @ dim_positions_expanded.float()
+        ).transpose(1, 2)
+        dim_emb = torch.cat(
+            (dim_freqs, dim_freqs), dim=-1
+        )  # [batch, seq, 2*freq_per_dim]
+        all_embs.append(dim_emb)
+
+    emb = torch.cat(all_embs, dim=-1)
+    cos = emb.cos()
+    sin = emb.sin()
+    return cos, sin
+
+
 def token_type_ids_mask_function(
     token_type_ids: torch.Tensor | None,
     image_group_ids: torch.Tensor | None,

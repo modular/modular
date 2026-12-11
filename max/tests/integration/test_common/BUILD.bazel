@@ -164,6 +164,13 @@ modular_py_library(
 )
 
 modular_py_library(
+    name = "mef_callables",
+    testonly = True,
+    srcs = ["mef_callables.py"],
+    imports = [".."],
+)
+
+modular_py_library(
     name = "mixed_step_split_ops",
     testonly = True,
     srcs = ["mixed_step_split_ops.py"],

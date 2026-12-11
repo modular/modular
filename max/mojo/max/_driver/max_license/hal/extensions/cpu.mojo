@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-from std.ffi import _DLHandle
+from std.ffi import OwnedDLHandle
 
 from ..status import HALError
 from .traits import HALExtensions, SupportsHostPointerV1
@@ -19,5 +19,7 @@ from .traits import HALExtensions, SupportsHostPointerV1
 struct CPUHALExtensions(HALExtensions, SupportsHostPointerV1):
     """`HALExtensions` implementation for the host CPU."""
 
-    def __init__(out self, lib: _DLHandle, so_path: StringSpan) raises HALError:
+    def __init__(
+        out self, lib: OwnedDLHandle, so_path: StringSpan
+    ) raises HALError:
         pass

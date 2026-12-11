@@ -16,7 +16,7 @@ from std.sys.info import simd_width_of
 from std.sys import align_of, size_of
 from std.math import ceildiv
 from std.math.uutils import udivmod
-from std.memory import ThinAllocation, dealloc
+from std.memory import alloc, ThinAllocation, dealloc
 from std.memory.alloc import Layout as AllocLayout
 
 from std.algorithm.functional import unswitch
@@ -110,14 +110,14 @@ def generic_fused_qkv_matmul_kv_cache_paged_ragged[
     group_size: Optional[Int] = None,
     has_zp: Optional[Bool] = None,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Performs a fused QKV matmul. Q outputs are written to the output argument
@@ -194,15 +194,15 @@ def generic_fused_qkv_matmul_kv_cache_paged_ragged_bias[
     group_size: Optional[Int] = None,
     has_zp: Optional[Bool] = None,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    bias: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    bias: TileTensor[mut=False, dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Performs a fused QKV matmul. Q outputs are written to the output argument
@@ -281,27 +281,27 @@ def generic_fused_qkv_matmul_kv_cache_paged_ragged_scale[
     scale_dtype: DType,
     scales_granularity_mnk: Coord[Int, Int, Int],
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     input_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     weight_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     ctx: DeviceContext,
     bias: OptionalReg[
         TileTensor[
             output_dtype,
             RowMajorLayout[Int64],
-            ImmutAnyOrigin,
-            address_space=.GENERIC,
+            ImmAnyOrigin,
+            address_space=.generic,
         ]
     ] = None,
 ) raises:
@@ -400,17 +400,17 @@ def generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Performs a fused QKV matmul. Q outputs are written to the output argument
@@ -519,14 +519,14 @@ def _fused_qkv_matmul_kv_cache_ragged[
     group_size: Optional[Int] = None,
     has_zp: Optional[Bool] = None,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Performs a fused QKV matmul. Q outputs are written to the output argument
@@ -578,15 +578,15 @@ def _fused_qkv_matmul_kv_cache_ragged_bias[
     group_size: Optional[Int] = None,
     has_zp: Optional[Bool] = None,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     kv_collection: collection_t,
     layer_idx: UInt32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    bias: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    bias: TileTensor[mut=False, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Performs a fused QKV matmul. Q outputs are written to the output argument
@@ -636,27 +636,27 @@ def _fused_qkv_matmul_kv_cache_ragged_scale[
     scales_granularity_mnk: Coord[Int, Int, Int],
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     input_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     weight_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     kv_collection: collection_t,
     layer_idx: UInt32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
     bias: OptionalReg[
         TileTensor[
             output_dtype,
             RowMajorLayout[Int64],
-            ImmutAnyOrigin,
-            address_space=.GENERIC,
+            ImmAnyOrigin,
+            address_space=.generic,
         ]
     ] = None,
 ) raises:
@@ -723,17 +723,17 @@ def _fused_qkv_matmul_kv_cache_ragged_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     kv_collection: collection_t,
     layer_idx: UInt32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Performs a fused QKV matmul. Q outputs are written to the output argument
@@ -795,9 +795,9 @@ def _store_fused_qkv_element[
     *,
     mla: Bool,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     k_cache: cache_t,
     v_cache: OptionalReg[cache_t],
@@ -868,14 +868,14 @@ def _fused_qkv_matmul_kv_cache_ragged_impl[
     group_size: Optional[Int] = None,
     has_zp: Optional[Bool] = None,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     k_cache: cache_t,
     v_cache: OptionalReg[cache_t],
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Performs a fused QKV matmul on ragged tensors. Q outputs are written to the output argument
@@ -937,7 +937,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl[
             val,
         )
 
-    comptime if case .Some(group_size) = group_size:
+    comptime if case .some(group_size) = group_size:
         comptime assert (
             Optional(False) == has_zp
         ), "Zero point is not supported for quantization."
@@ -975,15 +975,15 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_bias[
     group_size: Optional[Int] = None,
     has_zp: Optional[Bool] = None,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     k_cache: cache_t,
     v_cache: cache_t,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    bias: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    bias: TileTensor[mut=False, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Performs a fused QKV matmul on ragged tensors. Q outputs are written to the output argument
@@ -1051,7 +1051,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_bias[
             output_val,
         )
 
-    comptime if case .Some(group_size) = group_size:
+    comptime if case .some(group_size) = group_size:
         comptime assert (
             Optional(False) == has_zp
         ), "Zero point is not supported for quantization."
@@ -1090,27 +1090,27 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale[
     scales_granularity_mnk: Coord[Int, Int, Int],
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     input_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     weight_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     k_cache: cache_t,
     v_cache: OptionalReg[cache_t],
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
     bias: OptionalReg[
         TileTensor[
             output_dtype,
             RowMajorLayout[Int64],
-            ImmutAnyOrigin,
-            address_space=.GENERIC,
+            ImmAnyOrigin,
+            address_space=.generic,
         ]
     ] = None,
 ) raises:
@@ -1203,7 +1203,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale[
             SIMD[output_dtype, width]
         ](output_val.cast[output_dtype]())
 
-        if case .Some(bias) = bias:
+        if case .some(bias) = bias:
             output_val_out += bias.load[
                 width=width, alignment=align_of[output_dtype]()
             ](Coord(col))
@@ -1285,7 +1285,7 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale[
                 SIMD[output_dtype, width]
             ](val.cast[output_dtype]())
 
-            if case .Some(bias) = bias:
+            if case .some(bias) = bias:
                 output_val_out += bias.load[
                     width=width, alignment=align_of[output_dtype]()
                 ](Coord(col))
@@ -1373,17 +1373,17 @@ def _fused_qkv_matmul_kv_cache_ragged_impl_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     k_cache: cache_t,
     v_cache: OptionalReg[cache_t],
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Performs a fused QKV matmul on ragged tensors. Q outputs are written to the output argument
@@ -1571,20 +1571,20 @@ def generic_fused_qkv_index_matmul_kv_cache_paged_ragged_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     kv_collection: PagedKVCacheCollection,
     index_kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
     iq_dim: Int,
-    q_output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
-    iq_output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    q_output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
+    iq_output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Performs a fused QKV + index-QK matmul. Q is written to `q_output` and
@@ -1711,20 +1711,20 @@ def _fused_qkv_index_matmul_kv_cache_ragged_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     kv_collection: collection_t,
     index_kv_collection: index_collection_t,
     layer_idx: UInt32,
     iq_dim: Int,
-    q_output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
-    iq_output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    q_output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
+    iq_output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Resolves both KVCache objects from their collections and dispatches the
@@ -1785,20 +1785,20 @@ def _fused_qkv_index_matmul_kv_cache_ragged_impl_scale_float4[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[dtype, a_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[dtype, a_layout, ImmAnyOrigin],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[weight_dtype, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scale_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmutAnyOrigin],
+    weight: TileTensor[weight_dtype, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scale_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scale_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     k_cache: cache_t,
     v_cache: cache_t,
     index_k_cache: index_cache_t,
     iq_dim: Int,
-    q_output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
-    iq_output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    q_output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
+    iq_output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Dual-cache fused QKV + index matmul on ragged tensors.
@@ -1993,16 +1993,16 @@ def generic_fused_qkv_index_matmul_kv_cache_paged_ragged[
     dtype: DType,
     weight_dtype: DType,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection,
     index_kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
     iq_dim: Int,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Performs a fused QKV + index-QK matmul (BF16, non-scaled). Q and IndexQ
@@ -2081,16 +2081,16 @@ def _fused_qkv_index_matmul_kv_cache_ragged[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     kv_collection: collection_t,
     index_kv_collection: index_collection_t,
     layer_idx: UInt32,
     iq_dim: Int,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Resolves both KVCache objects from their collections and dispatches the
@@ -2134,16 +2134,16 @@ def _fused_qkv_index_matmul_kv_cache_ragged_impl[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     k_cache: cache_t,
     v_cache: cache_t,
     index_k_cache: index_cache_t,
     iq_dim: Int,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Dual-cache fused QKV + index matmul on ragged tensors (BF16, non-scaled).
@@ -2316,8 +2316,8 @@ def _matmul_common[
     *,
     output_dtype: DType = dtype,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     context: DeviceContext,
     epilogue_fn: EpilogueFnType,
 ) raises:
@@ -2359,8 +2359,8 @@ def _qmatmul_common[
     *,
     group_size: Int,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     context: DeviceContext,
     epilogue_fn: EpilogueFnType,
 ) raises:
@@ -2401,13 +2401,13 @@ def _matmul_blockwise_scaled_fp8_common[
     *,
     scales_granularity_mnk: Coord[Int, Int, Int],
 ](
-    hidden_state: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    weight: TileTensor[mut=False, b_type, address_space=.generic, ...],
     input_scale: TileTensor[
-        mut=False, a_scales_type, address_space=.GENERIC, ...
+        mut=False, a_scales_type, address_space=.generic, ...
     ],
     weight_scale: TileTensor[
-        mut=False, b_scales_type, address_space=.GENERIC, ...
+        mut=False, b_scales_type, address_space=.generic, ...
     ],
     epilogue_fn: EpilogueFnType,
     context: DeviceContext,
@@ -2461,10 +2461,10 @@ def _matmul_blockwise_scaled_fp4_common[
     mx_format: MXFormat = MXFormat.FP8_E4M3,
     preshuffled_b: Bool = False,
 ](
-    hidden_state: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    input_scale: TileTensor[scales_dtype, sfa_layout, ImmutAnyOrigin],
-    weight_scale: TileTensor[scales_dtype, sfb_layout, ImmutAnyOrigin],
+    hidden_state: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    input_scale: TileTensor[scales_dtype, sfa_layout, ImmAnyOrigin],
+    weight_scale: TileTensor[scales_dtype, sfb_layout, ImmAnyOrigin],
     tensor_sf: Float32,
     epilogue_fn: EpilogueFnType,
     context: DeviceContext,
@@ -2627,11 +2627,11 @@ def kv_matmul_ragged_paged[
     page_size: Int,
     //,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection[
         dtype,
         params,
@@ -2699,11 +2699,11 @@ def _matmul_kv_cache_ragged[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
     context: DeviceContext,
@@ -2749,11 +2749,11 @@ def _matmul_kv_cache_ragged_impl[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     k_cache: cache_t,
     v_cache: cache_t,
     ctx: DeviceContext,
@@ -2821,11 +2821,11 @@ def k_matmul_ragged_paged[
     page_size: Int,
     //,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection[
         dtype,
         params,
@@ -2892,11 +2892,11 @@ def _matmul_k_cache_ragged[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
     context: DeviceContext,
@@ -2934,11 +2934,11 @@ def _matmul_k_cache_ragged_impl[
     //,
     *,
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     k_cache: cache_t,
     ctx: DeviceContext,
 ) raises:
@@ -2976,16 +2976,16 @@ def k_matmul_ragged_paged_scale[
     scale_dtype: DType,
     scales_granularity_mnk: Coord[Int, Int, Int],
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     input_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     weight_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
@@ -3075,16 +3075,16 @@ def _matmul_k_cache_ragged_scale_impl[
     *,
     scales_granularity_mnk: Coord[Int, Int, Int],
 ](
-    hidden_state: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    weight: TileTensor[mut=False, weight_dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, weight_dtype, address_space=.generic, ...],
     input_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     weight_scale: TileTensor[
-        mut=False, scale_dtype, address_space=.GENERIC, ...
+        mut=False, scale_dtype, address_space=.generic, ...
     ],
     k_cache: cache_t,
     ctx: DeviceContext,
@@ -3175,13 +3175,13 @@ def unfused_qkv_matmul_ragged_paged_gguf_quantized[
     quantization_encoding_k: StaticString,
     quantization_encoding_v: StaticString,
 ](
-    hidden_state: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    q_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    k_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    v_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    q_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    k_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    v_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection[
         dtype,
         params,
@@ -3189,7 +3189,7 @@ def unfused_qkv_matmul_ragged_paged_gguf_quantized[
         ...,
     ],
     layer_idx: UInt32,
-    output: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Performs a quantized matmul, writing the output into a mutable PagedKVCacheCollection object.
@@ -3283,16 +3283,16 @@ def _unfused_qkv_matmul_ragged_paged_gguf_quantized_impl[
     quantization_encoding_k: StaticString,
     quantization_encoding_v: StaticString,
 ](
-    hidden_state: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    q_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    k_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    v_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    q_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    k_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    v_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
-    output: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .float32, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     var layer_idx_cast = Int(layer_idx)
@@ -3345,16 +3345,16 @@ def _matmul_kv_cache_ragged_gguf_quantized_impl[
     quantization_encoding_k: StaticString,
     quantization_encoding_v: StaticString,
 ](
-    hidden_state: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    q_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    k_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    v_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    q_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    k_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    v_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     k_cache: cache_t,
     v_cache: cache_t,
-    output: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, .float32, address_space=.generic, ...],
 ) raises:
     """Performs quantized matmul with a custom KVCacheT type.
 
@@ -3398,11 +3398,11 @@ def _qmatmul_k_or_v_cache_ragged_gguf_quantized_impl[
     cache_t: KVCacheT,
     quantization_encoding: StaticString,
 ](
-    hidden_state: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    k_or_v_weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    k_or_v_weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     k_or_v_cache: cache_t,
 ) raises:
     comptime kv_params = cache_t.kv_params
@@ -3428,7 +3428,7 @@ def _store_ragged_k_or_v_element[
 ](
     k_or_v_cache: cache_t,
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     idx: Coord,
     val: SIMD[dtype, width],
@@ -3470,8 +3470,8 @@ def _qmatmul_gguf_quantized_alloc_output[
     //,
     quantization_encoding: StaticString,
 ](
-    hidden_state: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
 ) raises:
     var TOTAL_SEQ_LEN = Int(hidden_state.dim[0]())
@@ -3495,9 +3495,9 @@ def _qmatmul_gguf_quantized_alloc_output[
 def _qmatmul_gguf_quantized_common[
     quantization_encoding: StaticString,
 ](
-    hidden_state: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    output: TileTensor[mut=True, .float32, address_space=.generic, ...],
 ) raises:
     comptime match quantization_encoding:
         case "q4_0":
@@ -3518,9 +3518,9 @@ def _qmatmul_gguf_quantized_common[
     //,
     quantization_encoding: StaticString,
 ](
-    hidden_state: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    hidden_state: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    weight: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    output: TileTensor[mut=True, .float32, address_space=.generic, ...],
     epilogue_fn: EpilogueFnType,
 ) raises:
     comptime match quantization_encoding:
@@ -3549,28 +3549,27 @@ def generic_fused_qk_rope_bshd_paged_ragged[
     *,
     interleaved: Bool,
     has_position_ids: Bool,
-    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.of[
+    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.Of[
         Trait=CoordLike
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,
 ](
-    q_proj: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q_proj: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_collection: PagedKVCacheCollection,
-    freqs_cis: TileTensor[mut=False, freq_dtype, address_space=.GENERIC, ...],
-    position_ids: TileTensor[.uint32, address_space=.GENERIC, ...],
+    freqs_cis: TileTensor[mut=False, freq_dtype, address_space=.generic, ...],
+    position_ids: TileTensor[.uint32, address_space=.generic, ...],
     layer_idx: UInt32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Performs a fused RoPE projection for Q and K projections.
 
-    We have a manually fused QKV projection with mo.opaque dtypes in our Llama model.
-    Due to a limitation in custom op definitions, we can't declare both a tensor
-    and opaque dtype as output from a custom kernel. This requires us to only note
-    Q_proj as an output from the QKV projection. If we immediately follow the
+    The manually fused QKV projection in our Llama model writes K and V into the
+    KV cache, which is not an output of its custom op, so only Q_proj is noted as
+    an output from the QKV projection. If we immediately follow the
     QKV proj kernel with a RoPE kernel applied to K, we'll get a race condition
     because the graph compiler doesn't know about the dependency between these
     kernels in the graph definition. Here we fuse the RoPE kernel applied to
@@ -3647,7 +3646,7 @@ def generic_fused_qk_rope_bshd_paged_ragged[
                     TileTensor[
                         .uint32,
                         type_of(position_ids).LayoutType,
-                        ImmutAnyOrigin,
+                        ImmAnyOrigin,
                     ]
                 ](position_ids.reshape(position_ids.layout)),
                 layer_idx,
@@ -3686,14 +3685,14 @@ def generic_flash_attention_kv_cache_ragged[
     local_window_size: Int = -1,
     output_dtype: DType = dtype,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
     decode_dispatch_metadata: MHADecodeDispatchMetadata,
     mask_operands: TensorTuple[*MaskIns],
@@ -3782,15 +3781,15 @@ def _launch_flash_attention_with_mask[
     output_dtype: DType = dtype,
     sink: Bool = False,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     k: cache_t,
     v: cache_t,
     mask: mask_t,
     scale: Float32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
     decode_dispatch_metadata: MHADecodeDispatchMetadata,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
@@ -3844,14 +3843,14 @@ def _flash_attention_dispatch[
     local_window_size: Int = -1,
     output_dtype: DType = dtype,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_cache: collection_t,
     layer_idx: UInt32,
     scale: Float32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
     decode_dispatch_metadata: MHADecodeDispatchMetadata,
     mask_operands: TensorTuple[*MaskIns],
@@ -3899,16 +3898,16 @@ def generic_flash_attention_kv_cache_ragged_sink[
     local_window_size: Int = -1,
     output_dtype: DType = dtype,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
-    sink_weights: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    sink_weights: TileTensor[mut=False, dtype, address_space=.generic, ...],
     decode_dispatch_metadata: MHADecodeDispatchMetadata,
 ) raises:
     """Dispatches flash attention over a ragged batch with attention sink weights.
@@ -4018,15 +4017,15 @@ def generic_flare_mla_decode_kv_cache_ragged[
     # Selects the vendor's decode and prefill kernels; see `MLAKernels`.
     kernels: MLAKernels,
 ](
-    q: TileTensor[mut=False, q_dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    scalar_args_buf: TileTensor[mut=False, .int64, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    scalar_args_buf: TileTensor[mut=False, .int64, address_space=.generic, ...],
     context: DeviceContext,
     q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
     d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
@@ -4218,15 +4217,15 @@ def _flare_mla_decode_kv_cache_ragged[
     # Selects the vendor's decode and prefill kernels; see `MLAKernels`.
     kernels: MLAKernels,
 ](
-    q: TileTensor[mut=False, q_dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, q_dtype, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
-    scalar_args_buf: TileTensor[mut=False, .int64, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
+    scalar_args_buf: TileTensor[mut=False, .int64, address_space=.generic, ...],
     context: DeviceContext,
     # TODO: Must use OptionalReg as Optional does not work with copy-capture.
     q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
@@ -4401,20 +4400,20 @@ def generic_flare_mla_prefill_kv_cache_ragged[
     # Selects the vendor's decode and prefill kernels; see `MLAKernels`.
     kernels: MLAKernels,
 ](
-    q: TileTensor[mut=False, input_dtype, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, input_dtype, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, input_dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, input_dtype, address_space=.generic, ...],
+    k: TileTensor[mut=False, input_dtype, address_space=.generic, ...],
+    v: TileTensor[mut=False, input_dtype, address_space=.generic, ...],
     buffer_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    cache_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    cache_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Dispatches MLA prefill attention over a ragged batch against a paged KV cache.
@@ -4521,20 +4520,20 @@ def _flare_mla_prefill_kv_cache_ragged[
     # Selects the vendor's decode and prefill kernels; see `MLAKernels`.
     kernels: MLAKernels,
 ](
-    q: TileTensor[mut=False, input_dtype, address_space=.GENERIC, ...],
-    k: TileTensor[mut=False, input_dtype, address_space=.GENERIC, ...],
-    v: TileTensor[mut=False, input_dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, input_dtype, address_space=.generic, ...],
+    k: TileTensor[mut=False, input_dtype, address_space=.generic, ...],
+    v: TileTensor[mut=False, input_dtype, address_space=.generic, ...],
     buffer_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    cache_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    cache_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Performs MLA prefill.
@@ -4584,16 +4583,16 @@ def _flare_mla_prefill_kv_cache_ragged[
 @inline(.always)
 def generic_flare_mla_prefill_ragged_paged_plan(
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
     buffer_token_size: UInt32,
     buffer_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
-    cache_offsets: TileTensor[mut=True, .uint32, address_space=.GENERIC, ...],
-    buffer_lengths: TileTensor[mut=True, .int32, address_space=.GENERIC, ...],
+    cache_offsets: TileTensor[mut=True, .uint32, address_space=.generic, ...],
+    buffer_lengths: TileTensor[mut=True, .int32, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Computes the MLA prefill plan for a ragged paged KV cache.
@@ -4644,12 +4643,12 @@ def generic_flare_mla_prefill_ragged_paged_plan(
 @inline(.always)
 def kv_cache_row_offsets_ragged_paged(
     cache_row_offsets: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ...
+        mut=True, .uint32, address_space=.generic, ...
     ],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    cache_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    cache_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Builds cumulative valid-cache row offsets for a ragged prefill batch.
@@ -4749,17 +4748,17 @@ def generic_flare_mla_decompress_k_cache_ragged_paged[
     dtype: DType
 ](
     buffer_row_offsets_1d: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     cache_offsets_1d: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     buffer_length: Int32,
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
-    k_latent_buffer: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    k_buffer: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    k_latent_buffer: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    k_buffer: TileTensor[mut=True, dtype, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Decompresses MLA latent K cache rows into a full K buffer via a matmul.
@@ -4833,18 +4832,18 @@ def _cross_attention_dispatch[
     local_window_size: Int = -1,
     output_dtype: DType = dtype,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     q_input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     q_max_seq_len: UInt32,
     kv_input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_cache: collection_t,
     layer_idx: UInt32,
     scale: Float32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ) raises:
@@ -4913,18 +4912,18 @@ def generic_cross_attention_kv_cache[
     local_window_size: Int = -1,
     output_dtype: DType = dtype,
 ](
-    q: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    q: TileTensor[mut=False, dtype, address_space=.generic, ...],
     q_input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    q_max_seq_len: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    q_max_seq_len: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     kv_input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     kv_collection: collection_t,
     layer_idx: UInt32,
     scale: Float32,
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
     context: DeviceContext,
     sink_weights: OptionalReg[ImmutTileTensor1D[dtype]] = None,
 ) raises:
@@ -5032,10 +5031,10 @@ def generic_kv_cache_radd_dispatch[
     collection_t: KVCollectionT,
     //,
 ](
-    a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    a: TileTensor[mut=False, dtype, address_space=.generic, ...],
     cache: collection_t,
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     batch_offset: UInt32,
     layer_idx: UInt32,
@@ -5149,7 +5148,7 @@ def kv_cache_store_ragged[
     cache: cache_t,
     input_shape: Coord,
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     input_fn: InputFnType,
     context: DeviceContext,
@@ -5243,7 +5242,7 @@ def kv_cache_store_scales_ragged[
     cache: cache_t,
     input_shape: Coord,
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     input_fn: InputFnType,
     context: DeviceContext,
@@ -5317,7 +5316,7 @@ def kv_cache_store_padded[
 ](
     cache: cache_t,
     input_shape: Coord,
-    valid_lengths: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    valid_lengths: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     input_fn: InputFnType,
     context: DeviceContext,
 ) raises:
@@ -5383,13 +5382,13 @@ def kv_cache_2m_iadd_dispatch[
     collection_t: KVCollectionT,
     //,
 ](
-    kv: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    kv: TileTensor[mut=False, dtype, address_space=.generic, ...],
     cache: collection_t,
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
-    lora_end_idx: TileTensor[mut=False, .int64, address_space=.GENERIC, ...],
-    batch_seq_len: TileTensor[mut=False, .int64, address_space=.GENERIC, ...],
+    lora_end_idx: TileTensor[mut=False, .int64, address_space=.generic, ...],
+    batch_seq_len: TileTensor[mut=False, .int64, address_space=.generic, ...],
     layer_idx: UInt32,
     ctx: DeviceContext,
 ) raises:

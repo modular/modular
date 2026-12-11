@@ -13,7 +13,7 @@
 
 from std.logger import Logger
 from std.bit import bit_width
-from std.math import gcd
+from std.math import align_up, gcd
 from std.ffi import external_call, c_size_t
 from std.sys import size_of, align_of
 from std.sys.info import CompilationTarget
@@ -50,7 +50,7 @@ from max.gpu.host import (
 from max.gpu.host import _DeviceContextPtr
 
 from max.gpu.host.info import is_accelerator, is_cpu, is_gpu
-from std.memory import OwnedPointer, MaybeUninit, alloc
+from std.memory import OwnedPointer, MaybeUninit, alloc, OpaquePointer
 from std.builtin.device_passable import DevicePassable
 from std.os import abort
 from layout import (
@@ -126,9 +126,7 @@ def create_i1_async_value(value: Bool) -> AnyAsyncValueRef:
 def create_tensor_spec_async_value[
     spec_rank: Int
 ](spec: IndexList[spec_rank]) -> AnyAsyncValueRef:
-    var storage = Array[_, spec_rank](
-        fill_with=lambda (i: Int) {imm spec} -> Int: spec[i]
-    )
+    var storage = Array[Int, spec_rank](fill_with=lambda i {imm spec}: spec[i])
     var handle = external_call[
         "MGP_RT_CreateAsyncTensorShape", _AsyncValuePtr[mut=True]
     ](storage.unsafe_ptr(), spec_rank)
@@ -481,23 +479,24 @@ def unpack_state_ctx(
 
 @inline(.never)
 def unpack_device_ctx[
-    device_kind: StaticString
-](
-    async_ref: AnyAsyncValueRef,
-    out result: DeviceContext[
-        CompilationTarget[
-            _mlir_value=(
-                CompilationTarget.current()._mlir_value if device_kind
-                == "cpu" else default_accelerator()._mlir_value
-            )
-        ]()
-    ],
-):
+    device_kind: StaticString,
+    target: CompilationTarget = CompilationTarget[
+        _mlir_value=(
+            CompilationTarget.current()._mlir_value if device_kind
+            == "cpu" else default_accelerator()._mlir_value
+        )
+    ](),
+](async_ref: AnyAsyncValueRef, out result: DeviceContext[target],):
     """Unpacks the runtime's device context as a `DeviceContext` whose static
     target matches the graph's device.
 
     Parameters:
         device_kind: The device kind of the graph value, either "cpu" or "gpu".
+        target: The compilation target of the graph's device. The graph
+            compiler passes the target that the device's driver plugin names,
+            so that the result type does not depend on `default_accelerator()`.
+            By default it is the host for "cpu" and the default accelerator
+            otherwise.
 
     Args:
         async_ref: The async value holding the runtime's device context.
@@ -779,7 +778,7 @@ def mgp_buffer_alloc(
     byte_size: Int, dev_context: DeviceContext
 ) raises -> OwnedByteBuffer:
     # Default to alignment of 0 which means kPreferredMemoryAlignment if cRawAlign is kUnknownSize (SizeUtils.h).
-    # alias alignment = 0 if bRawAlign == UInt64.MAX else Int(bRawAlign)
+    # alias alignment = 0 if bRawAlign == UInt64.max else Int(bRawAlign)
 
     # This primitive has a byte-size input, so always assume a byte format
     return {dev_context.enqueue_create_buffer[.int8](byte_size)}
@@ -798,7 +797,7 @@ def mgp_device_graph_alloc[
 def mgp_buffer_constant(
     resource_ptr: OpaquePointer[MutAnyOrigin],
     resource_bytecount: Int,
-) abi("Mojo") -> OwnedByteBuffer:
+) abi(.mojo) -> OwnedByteBuffer:
     # Should we keep the alignment? It seems that the static alignment is
     # dropped in the kernels anyway.
     # Constant memory is owned by the resource system, not refcounted, so the
@@ -949,71 +948,61 @@ def mgp_buffer_bulk_slice[
 @register_internal("mgp.buffer.plan")
 @inline(.never)
 def mgp_buffer_plan[
-    num_static_sizes: Int,
-    num_runtime_sizes: Int,
+    num_static: Int,
+    num_allocs: Int,
     //,
-    alignments: Array[Int, num_static_sizes + num_runtime_sizes],
+    alignments: Array[Int, num_allocs],
     can_share: StaticString,
-    static_sizes: Array[Int, num_static_sizes],
-](runtime_sizes: Array[Int, num_runtime_sizes]) -> Tuple[
-    Int, Array[Int, num_static_sizes + num_runtime_sizes]
+    static_offsets: Array[Int, num_static],
+    static_size: Int,
+](sizes: Array[Int, num_allocs]) -> Tuple[
+    Int, Array[Int, num_static + num_allocs]
 ]:
     """Runtime memory planning for buffers.
 
-    Given static and runtime size information along with a sharing matrix for
-    allocations, returns the high watermark size and offsets for each
-    allocation.
-
-    The allocations are ordered as: [static_sizes..., runtime_sizes...]
-    where the first num_static_sizes allocations have compile-time known sizes,
-    and the remaining num_runtime_sizes allocations have runtime sizes.
+    Given runtime sizes and a sharing matrix for allocations, returns the high
+    watermark size and offsets for each allocation. Allocations planned at
+    compile time occupy the first `static_size` bytes of the pool; the runtime
+    allocations are placed after them.
 
     can_share is a string of NxN '0'/'1' digits in row-major order, where
-    digit i*N+j is 1 iff allocations i and j have non-overlapping lifetimes
-    and can therefore occupy the same memory slot.
-    N = num_static_sizes + num_runtime_sizes.
+    N = num_allocs and digit i*N+j is 1 iff runtime allocations i and j have
+    non-overlapping lifetimes and can therefore occupy the same memory slot.
 
     Parameters:
-        num_static_sizes: Number of allocations with static sizes.
-        num_runtime_sizes: Number of allocations with runtime sizes.
-        alignments: Alignment requirements for each allocation.
+        num_static: Number of allocations planned at compile time.
+        num_allocs: Number of allocations planned at runtime.
+        alignments: Alignment requirements for each runtime allocation.
         can_share: NxN sharing matrix (row-major, 0/1 values) as a digit string.
-        static_sizes: Compile-time known sizes for first num_static_sizes allocations.
+        static_offsets: Offsets of the allocations planned at compile time.
+        static_size: Bytes used by the allocations planned at compile time.
 
     Args:
-        runtime_sizes: Runtime sizes for last num_runtime_sizes allocations.
+        sizes: Size of each runtime allocation in bytes.
 
     Returns:
         A tuple containing:
         - highWatermark: Total memory required.
-        - offsets: Offsets for each allocation (static_sizes first, then runtime_sizes).
+        - offsets: The static offsets, then one offset per runtime allocation.
     """
-
-    def compute_static_allocations(
-        out result: BufferPlanState[
-            alignments,
-            can_share,
-        ],
-    ):
-        result = {}
-        result.allocate_greedy(materialize[static_sizes]())
-
-    comptime state = compute_static_allocations()
-
-    # If all sizes are static, then we can avoid materializing the allocator
-    # state.
-    comptime if num_runtime_sizes == 0:
-        comptime stats = state.stats()
-        logger.debug(stats)
-
-        comptime results = state.take_results()
-        return materialize[results]()
+    comptime if num_allocs == 0:
+        return static_size, rebind_var[Array[Int, num_static + num_allocs]](
+            materialize[static_offsets]()
+        )
     else:
-        var runtime_state = materialize[state]()
-        runtime_state.allocate_greedy[start=num_static_sizes](runtime_sizes)
+        var state = BufferPlanState[alignments, can_share]()
+        state.allocate_greedy(sizes)
+        logger.debug(state.stats())
 
-        logger.debug(runtime_state.stats())
-        return runtime_state^.take_results()
+        var base = align_up(static_size, state.max_alignment)
+        var planned = state^.take_results()
+        var offsets = Array[Int, num_static + num_allocs](fill=0)
+        var precomputed = materialize[static_offsets]()
+        for i in range(num_static):
+            offsets[i] = precomputed[i]
+        for i in range(num_allocs):
+            offsets[num_static + i] = base + planned[1][i]
+        return base + planned[0], offsets^
 
 
 @register_internal("mgp.buffer.concat")
@@ -1240,7 +1229,7 @@ def mgp_tensor_spec_create[
     # Update Shape with runtime elements. The raw-dims encoding uses -1 for
     # a dynamic dim, whose real value arrives in `runtimeDims`.
     comptime for i in range(aRawDimsRank):
-        comptime dim = dims.element_types[i].static_value
+        comptime dim = dims.Ts[i].static_value
         if dim >= 0:
             shape[i] = dim
         else:
@@ -1729,7 +1718,7 @@ def mogg_tensor_init[
         dtype,
         rank,
         static_layout=LayoutType,
-    ](alignment, .GENERIC),
+    ](alignment, .generic),
 ]:
     """
     Helper for constructing a ManagedTensorSlice from a layout.
@@ -2016,8 +2005,8 @@ def mogg_index_reshape[
     comptime assert (
         to_rank == type_of(to_shape).rank
     ), "to_rank must be to_shape's rank"
-    comptime from_types = type_of(from_shape).element_types
-    comptime to_types = type_of(to_shape).element_types
+    comptime from_types = type_of(from_shape).Ts
+    comptime to_types = type_of(to_shape).Ts
     var out = DynamicCoord[DType.int, to_rank]()
 
     # Fast path: identity -- no remap. Guarded like the unit-shuffle path below:
@@ -2148,17 +2137,15 @@ def mogg_index_slice_select[
     comptime assert (
         type_of(in_shape).rank == rank and type_of(out_shape).rank == rank
     ), "index, in_shape and out_shape must have the same rank"
-    comptime in_types = type_of(in_shape).element_types
-    comptime out_types = type_of(out_shape).element_types
+    comptime in_types = type_of(in_shape).Ts
+    comptime out_types = type_of(out_shape).Ts
     var result = rebind[DynamicCoord[DType.int, rank]](
         index.make_dynamic[DType.int]()
     )
     var in_slice = True
     comptime for d in range(rank):
         comptime start = (
-            Int(static_starts[d]) if static_starts.element_types[
-                d
-            ].is_static_value else -1
+            Int(static_starts[d]) if static_starts.Ts[d].is_static_value else -1
         )
         comptime step = Int(static_steps[d])
         comptime n_in = _CoordDimValue[in_types[d]]
@@ -2668,7 +2655,8 @@ def _rowwise[
 
     Parameters:
         Body: The body's concrete type.
-        SimdMonoid: The fold monoid that picks the SIMD width, at width 1.
+        SimdMonoid: The fold monoid whose state, at width 1, and
+            `_simd_budget_hint` pick the SIMD width.
         dtype: The element type of the input the folds walk.
         accum: The type the folds' contributions are computed in.
         axis: The reduced axis.
@@ -2679,7 +2667,8 @@ def _rowwise[
             expensive enough to change the GPU block tier's threshold:
             always for a normalize-shaped body, as every hand-written
             normalization sets it; for a reduce-shaped body, when its
-            per-element cost reaches the compiler's threshold.
+            per-element cost reaches the compiler's threshold or a fold
+            keeps several fields (as argmax).
         dtype_size: For a normalize-shaped body whose folds each keep one
             field (as rms_norm and softmax), the byte size of `dtype`,
             which lets a long row split across blocks; else 0 (as
@@ -2693,7 +2682,7 @@ def _rowwise[
             allows any width.
     """
     comptime simd_width = pick_simd_width[
-        SimdMonoid, ctx.target, 64, dtype, accum
+        SimdMonoid, ctx.target, SimdMonoid._simd_budget_hint, dtype, accum
     ]()
     comptime if MaxSimdWidth.is_static_value:
         comptime limit = MaxSimdWidth.static_value
@@ -2799,7 +2788,7 @@ comptime _MoggSliceStrideTypes[
     rank: Int,
     input_stride_types: TypeList[Trait=CoordLike, ...],
     step_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     rank, _MoggSliceStrideTypesTabulator[input_stride_types, step_types, _]
 ]()
 
@@ -2856,8 +2845,8 @@ def _mogg_slice_view_alignment[
     way a static stride does; 0 when nothing can be established.
     """
     comptime stride_types = input_strides
-    comptime start_types = static_starts.element_types
-    comptime step_types = static_steps.element_types
+    comptime start_types = static_starts.Ts
+    comptime step_types = static_steps.Ts
     comptime anchor = _dense_row_major_anchor_stride[
         rank, input_shape, input_strides
     ]()
@@ -2931,11 +2920,11 @@ def mogg_tensor_create_slice[
     static_spec=input.static_spec.with_tile_layout_and_alignment[
         rank,
         Layout[
-            shape_types=output_static_shape.element_types,
+            shape_types=output_static_shape.Ts,
             stride_types=_MoggSliceStrideTypes[
                 rank,
                 input.static_spec.static_layout._stride_types,
-                static_steps.element_types,
+                static_steps.Ts,
             ],
         ],
     ](
@@ -3084,7 +3073,7 @@ def _mogg_collapse_group_start[groups: Coord, g: Int]() -> Int:
     """Returns the input dim where group `g` of a collapse view starts."""
     var start = 0
     comptime for i in range(g):
-        start += groups.element_types[i].static_value
+        start += groups.Ts[i].static_value
     return start
 
 
@@ -3102,7 +3091,7 @@ def _mogg_collapse_view_strides[
     comptime for g in range(out_rank):
         strides[g] = tv[
             _mogg_collapse_group_start[groups, g]()
-            + groups.element_types[g].static_value
+            + groups.Ts[g].static_value
             - 1
         ]
     return strides
@@ -3160,7 +3149,7 @@ def mogg_tensor_create_collapse[
     var new_strides = IndexList[out_rank]()
     comptime for g in range(out_rank):
         comptime first = _mogg_collapse_group_start[groups, g]()
-        comptime last = first + groups.element_types[g].static_value - 1
+        comptime last = first + groups.Ts[g].static_value - 1
         comptime for d in range(first, last):
             comptime stride = tv[d]
             comptime next_stride = tv[d + 1]
@@ -3247,10 +3236,10 @@ comptime _MoggTransposeStrideTypesTabulator[
     permutations: Coord,
     input_stride_types: TypeList[Trait=CoordLike, ...],
     idx: Int,
-]: CoordLike = Scalar[DType.int] if not permutations.element_types[
+]: CoordLike = Scalar[DType.int] if not permutations.Ts[
     idx
 ].is_static_value else input_stride_types[
-    permutations.element_types[idx].static_value
+    permutations.Ts[idx].static_value
 ]
 
 
@@ -3258,7 +3247,7 @@ comptime _MoggTransposeStrideTypes[
     rank: Int,
     permutations: Coord,
     input_stride_types: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     rank,
     _MoggTransposeStrideTypesTabulator[permutations, input_stride_types, _],
 ]()
@@ -3270,7 +3259,7 @@ comptime _MoggTransposeLayout[
     static_permutations: Coord,
     input_stride_types: TypeList[Trait=CoordLike, ...],
 ] = Layout[
-    shape_types=output_static_shape.element_types,
+    shape_types=output_static_shape.Ts,
     stride_types=_MoggTransposeStrideTypes[
         rank, static_permutations, input_stride_types
     ],
@@ -3328,12 +3317,12 @@ def mogg_tensor_create_transpose[
     var new_shape = IndexList[rank]()
     var new_strides = IndexList[rank]()
     comptime for i in range(rank):
-        comptime if not static_permutations.element_types[i].is_static_value:
+        comptime if not static_permutations.Ts[i].is_static_value:
             var src = Int(permutations[i])
             new_shape[i] = input.dim_size(src)
             new_strides[i] = input.stride_length(src)
         else:
-            comptime src = static_permutations.element_types[i].static_value
+            comptime src = static_permutations.Ts[i].static_value
             new_shape[i] = input.dim_size[src]()
             new_strides[i] = input.stride_length[src]()
     return {input.unsafe_ptr(), new_shape, new_strides}
@@ -3375,7 +3364,7 @@ def mogg_tensor_create_transpose[
     var new_shape = IndexList[rank]()
     var new_strides = IndexList[rank]()
     comptime for i in range(rank):
-        comptime src = static_permutations.element_types[i].static_value
+        comptime src = static_permutations.Ts[i].static_value
         new_shape[i] = input.dim_size[src]()
         new_strides[i] = input.stride_length[src]()
     return {input.unsafe_ptr(), new_shape, new_strides}
@@ -3444,7 +3433,12 @@ struct _ElementwiseFusionTileAdapter[
         # column. Carried into the kernel as a closure (the adapter is not
         # `DevicePassable`, so its captures cross via the same mechanism
         # `functional.elementwise` uses for its body closure).
-        var tile_coords = IndexList[Self.rank](block_idx.y, block_idx.x)
+        comptime assert (
+            Self.rank == 2
+        ), "a tile is addressed by its block's (row, column)"
+        var tile_coords = rebind[DynamicCoord[DType.int, Self.rank]](
+            Coord(Int(block_idx.y), Int(block_idx.x))
+        )
         # NOTE(GEX-3913): we likely want to replace the adapter defining the
         # load copier here with a `functional.tile_elementwise` primitive, so
         # the load / tiling policy is reusable.
@@ -3461,11 +3455,11 @@ struct _ElementwiseFusionTileAdapter[
         # TODO(GEX-3912): generalizes the trait's tile address space and makes
         # `dst` an inout to remove this.
         var dst_local = stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](row_major[1, 1]())
         var dst = TileTensor(
             dst_local._storage.unsafe_address_space_cast[
-                .GENERIC
+                .generic
             ]().unsafe_origin_cast[MutAnyOrigin](),
             row_major[1, 1](),
         )
@@ -3483,7 +3477,7 @@ struct _ElementwiseFusionTileAdapter[
         var out_tile = self.tensor.to_tile_tensor().tile[
             Self.tile_shape[0], Self.tile_shape[1]
         ](tc)
-        var res_local = res.address_space_cast[.LOCAL]()
+        var res_local = res.address_space_cast[.local]()
         LocalToGenericTileCopier[Self.thread_layout]().copy(out_tile, res_local)
 
 
@@ -3665,29 +3659,4 @@ def shape_func_result(
     """
     return rebind[DynamicCoord[DType.int, type_of(shape).rank]](
         shape.make_dynamic[DType.int]()
-    )
-
-
-# TODO(GPUA-325): Remove this overload once no shape function returns an
-# `IndexList`.
-@inline(.always)
-def shape_func_result[
-    rank: Int, dtype: DType, //
-](shape: IndexList[rank, element_type=dtype]) -> DynamicCoord[DType.int, rank]:
-    """Returns a shape function's output shape as the graph compiler holds it.
-
-    This overload takes the `IndexList` a legacy shape function returns.
-
-    Parameters:
-        rank: The rank of `shape`.
-        dtype: The element type of `shape`.
-
-    Args:
-        shape: The shape the shape function returned.
-
-    Returns:
-        The dims of `shape`, each a runtime `Scalar[DType.int]`.
-    """
-    return rebind[DynamicCoord[DType.int, rank]](
-        shape_func_result(Coord(shape))
     )

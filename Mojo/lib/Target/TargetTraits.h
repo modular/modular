@@ -234,11 +234,16 @@ public:
   /// Registers a traits object, taking ownership.
   void add(std::unique_ptr<TargetTraits> traits);
 
+  /// Registers a traits object a loaded library owns. That library stays
+  /// loaded for as long as the registry lives.
+  void addExternal(const TargetTraits *traits);
+
   /// Returns the traits describing `triple`.
   ErrorOr<const TargetTraits *> lookup(const llvm::Triple &triple) const;
-  llvm::ArrayRef<std::unique_ptr<TargetTraits>> targets() const {
-    return Targets;
-  }
+
+  /// The registered targets, in registration order. A plugin's target is among
+  /// them, so a query that walks them answers the same either way.
+  llvm::ArrayRef<const TargetTraits *> targets() const { return Targets; }
 
   /// The registered target that implements `dialectNamespace`, or null.
   const TargetTraits *traitsForDialect(llvm::StringRef dialectNamespace) const;
@@ -259,7 +264,10 @@ private:
   TargetTraitsRegistry() = default;
   friend struct llvm::object_creator<TargetTraitsRegistry>;
 
-  std::vector<std::unique_ptr<TargetTraits>> Targets;
+  std::vector<const TargetTraits *> Targets;
+  /// Keeps the owned ones alive. `Targets` also points into loaded libraries,
+  /// which the registry must not delete.
+  std::vector<std::unique_ptr<TargetTraits>> OwnedTargets;
 };
 
 /// Print one kind-sorted `kind (target, ...) - description` row per distinct

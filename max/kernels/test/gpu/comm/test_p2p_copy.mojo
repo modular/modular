@@ -22,7 +22,7 @@ from std.testing import assert_almost_equal, assert_true
 
 def p2p_copy_kernel(
     dst: MutPointer[Float32, MutAnyOrigin],
-    src: ImmPointer[Float32, ImmutAnyOrigin],
+    src: ImmPointer[Float32, ImmAnyOrigin],
     num_elements_dev: Int32,
 ):
     # `Int` is not device-passable; widen the fixed-width arg.

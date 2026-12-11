@@ -304,7 +304,7 @@ struct GroupedWorkIterator[
             bisect_right(
                 Int(self.num_groups),
                 linear_idx,
-                lambda (g: Int) {self} -> UInt32: self.cumulative_tiles[g + 1],
+                lambda g {self}: self.cumulative_tiles[g + 1],
             )
         )
 
@@ -685,7 +685,7 @@ struct GroupedCLCWorkIterator[
             bisect_right(
                 Int(self.num_groups),
                 linear_idx,
-                lambda (g: Int) {self} -> UInt32: self.cumulative_tiles[g + 1],
+                lambda g {self}: self.cumulative_tiles[g + 1],
             )
         )
 
@@ -971,7 +971,7 @@ struct GroupedCLCSchedulerIterator[
             bisect_right(
                 Int(self.num_groups),
                 linear_idx,
-                lambda (g: Int) {self} -> UInt32: self.cumulative_tiles[g + 1],
+                lambda g {self}: self.cumulative_tiles[g + 1],
             )
         )
 

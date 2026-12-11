@@ -85,6 +85,7 @@ enum ExprContext {
   EC_Trait,                // trait conformance checking for `T`
   EC_Closure,              // closure formation
   EC_Origin,               // origin specifier
+  EC_ABI,                  // def f() abi(x)
   EC_TypeOf,               // type_of(x)
   EC_ConformsTo,           // conforms_to
   EC_FunctionsInModule,    // __functions_in_module()

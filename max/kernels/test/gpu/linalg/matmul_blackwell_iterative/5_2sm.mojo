@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher, DefaultHashBuilder
 from std.math import align_up
 from std.math.uutils import umod, ufloordiv, udivmod
 from std.memory import bitcast
@@ -115,11 +115,11 @@ def kernel_5[
     comptime CLUSTER_M = Int(cluster_shape[0])
     comptime CLUSTER_N = Int(cluster_shape[1])
 
-    comptime TMA_BN = c_tile_shape.element_types[1].static_value
+    comptime TMA_BN = c_tile_shape.Ts[1].static_value
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
@@ -135,7 +135,7 @@ def kernel_5[
         b_type, BN, 64, b_swizzle
     ]
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=8]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=8]()
 
     comptime a_smem_bytes = BM * BK * size_of[a_type]()
     comptime b_smem_bytes = BN * BK * size_of[b_type]()
@@ -419,8 +419,8 @@ def kernel_5[
             Int(thread_idx.x), 0
         ).reshape(
             row_major[
-                c_tile_shape.element_types[0].static_value,
-                c_tile_shape.element_types[1].static_value,
+                c_tile_shape.Ts[0].static_value,
+                c_tile_shape.Ts[1].static_value,
             ]()
         )
 
@@ -684,9 +684,11 @@ def get_dic_of_shapes(
 
 
 def make_dic_of_shapes() -> (
-    Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher]
+    Dict[Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]]
 ):
-    var dic = Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher]()
+    var dic = Dict[
+        Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]
+    ]()
     dic[0] = (4096, 4096, 4096)
     return dic^
 

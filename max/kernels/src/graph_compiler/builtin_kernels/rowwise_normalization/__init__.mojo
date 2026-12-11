@@ -41,12 +41,7 @@ from builtin_kernels.monoids import ReduceMax, ReduceSum, Welford
 
 # ===----------------------------------------------------------------------=== #
 # Row-based normalizations (free-form body layer). The graph compiler
-# generates plain rms_norm from its parts.
-#
-# layer_norm: one Welford phase (mean + variance in a single pass) -> map
-# (normalize * gamma + beta). gamma/beta are broadcast side-loads inside the
-# map, like the GC IR's `%weight` load. The row is cached once and replayed
-# across the reduce + map on the cache-eligible tier.
+# generates plain rms_norm and layer_norm from their parts.
 # ===----------------------------------------------------------------------=== #
 
 
@@ -198,172 +193,43 @@ def rms_norm_residual_add[
 
 
 # ===----------------------------------------------------------------------=== #
-# Row-based layer_norm: mean + variance via Welford (or a two-pass
-# sum), then a normalizing map scaled by gamma and shifted by beta.
+# One warp's step of a layer_norm row, for kernels that hold the row in
+# registers and norm it themselves.
 # ===----------------------------------------------------------------------=== #
-
-
-def layer_norm[
-    dtype: DType,
-    rank: Int,
-    InputFn: ImplicitlyCopyable
-    & RegisterPassable
-    & (def[width: Int, alignment: Int](Coord) -> SIMD[dtype, width]),
-    OutputFn: ImplicitlyCopyable
-    & RegisterPassable
-    & (
-        def[
-            width: SIMDLength, alignment: Int
-        ](Coord, SIMD[dtype, width]) -> None
-    ),
-    AxisSizeT: CoordLike,
-    /,
-    reduce_dim: Int = rank - 1,
-](
-    input_fn: InputFn,
-    output_fn: OutputFn,
-    shape: Coord,
-    axis_size: AxisSizeT,
-    gamma: TileTensor[mut=False, dtype, ...],
-    beta: TileTensor[mut=False, dtype, ...],
-    epsilon: Scalar[dtype],
-    context: DeviceContext.Optional = DeviceContext.NoneValue,
-) raises:
-    comptime accum = get_accum_type[dtype]()
-    comptime assert accum.is_floating_point(), "layer_norm requires fp accum"
-    # Welford's triple-field state is 12B at W=1, so the default 64B
-    # per-thread budget halves the SIMD width to 4 for a bf16/fp16 input
-    # (natural width 8), giving layer_norm 2x the tiles/ALU of rms_norm
-    # (4B `ReduceSum` state keeps W=8). Bump the budget to 96B here so
-    # Welford keeps W=8 (12B * 8 = 96); scoped to this call site rather
-    # than raising the global default. fp32/fp64 inputs are unaffected
-    # (natural width already <= 4).
-    comptime simd_width = rowwise.pick_simd_width[
-        Welford[accum, 1],
-        context.T.target,
-        96,
-        dtype,
-        accum,
-    ]()
-
-    @inline(.always)
-    def body[
-        params: rowwise.ContextParams
-    ](row_coords: Coord, mut ctx_p: rowwise.Context[params]) {
-        var axis_size,
-        var gamma,
-        var beta,
-        var epsilon,
-        var input_fn,
-        var output_fn,
-    }:
-        comptime row_rank = row_coords.rank
-
-        # Load: fuses the caller's input closure into the row's primary load.
-        @inline(.always)
-        def load[
-            width: Int, alignment: Int
-        ](idx: DynamicCoord[DType.int, row_rank]) {var input_fn} -> SIMD[
-            dtype, width
-        ]:
-            return input_fn[width, alignment](idx)
-
-        var row = rowwise.Row[
-            params, accum, dtype, reduce_dim, row_rank, keep_tile=True
-        ](row_coords, axis_size, ctx_p, load)
-
-        # Reduce: mean and variance in one Welford pass.
-        @inline(.always)
-        def cast_to_accum[
-            width: Int
-        ](
-            tile: SIMD[dtype, width], idx: DynamicCoord[DType.int, row_rank]
-        ) {} -> SIMD[accum, width]:
-            return tile.cast[accum]()
-
-        # Stats held W-wide (one value broadcast to every lane, or one per
-        # output column, depending on how the launch maps threads to
-        # outputs); read via `.slice[width]` uniformly either way.
-        # `cast_to_accum` crosses into `reduce` as a value arg (value-closure
-        # inner-callback form).
-        var stats = row.reduce[Welford[accum, params.simd_width]](
-            cast_to_accum, load
-        )
-        var mean = stats.mean
-        var inv = rsqrt(stats.M2 / stats.count + epsilon.cast[accum]())
-
-        # gamma/beta indexed by the reduced axis: inner stride 1 when that axis
-        # is inner (consecutive), else 0 (splat). Strided load, compile-time
-        # stride, no branching.
-        comptime g_stride = 1 if reduce_dim == rank - 1 else 0
-
-        # Emit: per-element normalize, scale by gamma, shift by beta, store.
-        @inline(.always)
-        def write[
-            width: Int
-        ](tile: SIMD[dtype, width], idx: DynamicCoord[DType.int, row_rank]) {
-            var mean,
-            var inv,
-            var gamma,
-            var beta,
-            var output_fn,
-            var ctx_p,
-        }:
-            comptime alignment = ctx_p.element_alignment[dtype, width]()
-            var col = Int(idx[reduce_dim])
-            var gamma_val = strided_load[width, g_stride, alignment=alignment](
-                gamma.ptr_at_offset(Coord(col))
-            ).cast[accum]()
-            var beta_val = strided_load[width, g_stride, alignment=alignment](
-                beta.ptr_at_offset(Coord(col))
-            ).cast[accum]()
-            var out = (tile.cast[accum]() - mean.slice[width]()) * inv.slice[
-                width
-            ]() * gamma_val + beta_val
-            var result = out.cast[dtype]()
-            output_fn[width, alignment](idx, result)
-
-        # `write` crosses into `elementwise` as a value arg; `mean`/`inv`/
-        # `gamma`/`beta`/`output_fn` ride the value via its capture list.
-        row.elementwise(write, load)
-
-    rowwise.launch[
-        axis=reduce_dim,
-        simd_width=simd_width,
-        num_phases=2,
-        computationally_expensive=True,
-    ](body, shape, context)
 
 
 @inline(.always)
 def layer_norm_warp_lane[
-    dtype: DType, //, width: Int, warps_per_block: Int
+    dtype: DType, //, width: Int, warps_per_block: Int, lanes: Int = WARP_SIZE
 ](
     x: SIMD[dtype, width],
     gamma: SIMD[dtype, width],
     beta: SIMD[dtype, width],
     epsilon: Scalar[dtype],
 ) -> SIMD[dtype, width]:
-    """Normalizes one lane's `width` channels of a row that one warp holds,
-    `width` channels a lane, as `layer_norm`'s warp tier does.
+    """Normalizes one lane's `width` channels of a row that an aligned group
+    of `lanes` lanes holds, `width` channels a lane, as the generated
+    layer_norm kernel's warp tier does.
 
     This is that tier's arithmetic step for step (the `Welford` fold, the lane
-    collapse, the `WarpReducer` butterfly, then the normalize), so a kernel
-    that holds a row this way gets the bits `layer_norm` stores. A row of
-    `WARP_SIZE * width` channels takes this tier at every row count. Every
-    lane of the warp must call it.
+    collapse, the `WarpReducer` butterfly over the group, then the normalize),
+    so a kernel that holds a row this way gets the bits that kernel stores. A
+    row of `lanes * width` channels, at the tier's SIMD width, takes this tier
+    at every row count. Every lane of the warp must call it.
 
     Parameters:
         dtype: The row's dtype (inferred).
         width: Channels per lane.
         warps_per_block: Warps in the launching block.
+        lanes: Lanes per row: the whole warp, or an aligned power-of-two
+            group of it.
 
     Args:
         x: This lane's channels of the row.
         gamma: The norm's scale at those channels.
         beta: The norm's shift at those channels.
-        epsilon: The norm's epsilon, in the row's dtype as `layer_norm` takes
-            it.
+        epsilon: The norm's epsilon, in the row's dtype as `ops.layer_norm`
+            takes it.
 
     Returns:
         This lane's channels of the normed row.
@@ -372,7 +238,7 @@ def layer_norm_warp_lane[
     var state = Welford[accum, width]()
     state.accumulate[accum, width](x.cast[accum]())
     var single = state.reduce()
-    single.join_parallel(WarpReducer[warps_per_block]())
+    single.join_parallel(WarpReducer[warps_per_block, lanes]())
     var stats = Welford[accum, width](single)
     var inv = rsqrt(stats.M2 / stats.count + epsilon.cast[accum]())
     var out = (x.cast[accum]() - stats.mean.slice[width]()) * inv.slice[
@@ -437,7 +303,7 @@ def layer_norm_rope_ragged[
     comptime simd_width_cand = rowwise.pick_simd_width[
         Welford[accum, 1],
         context.T.target,
-        96,
+        Welford[accum, 1]._simd_budget_hint,
         input_dtype,
         accum,
     ]()
@@ -855,6 +721,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
     num_cols: Int,
     reduce_dim: Int = rank - 1,
     pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
+    pow2_scales: Bool = False,
 ](
     input_fn: InputFn,
     fp8_fn: Fp8Fn,
@@ -905,6 +772,13 @@ def layer_norm_quantize_dynamic_scaled_fp8[
         num_cols: The row width.
         reduce_dim: The reduced axis.
         pdl_level: The tier kernels' programmatic dependent launch level.
+        pow2_scales: Whether the scales are UE8M0 power-of-two values, as
+            `quantize_dynamic_scaled_fp8` derives them for its `float8_e8m0fnu`
+            scales: the row max over `fp8_max` rounded to a power of two, with
+            no `scale_ub` bound and a `1e-10` floor, and the quantized bytes
+            taking that rounded scale's reciprocal. Requires `scales_dtype ==
+            float32`, which holds the rounded scale widened, so `scale_fn`
+            stores the value the `float8_e8m0fnu` bytes decode to.
 
     Args:
         input_fn: Loads a tile of the unnormalized input.
@@ -925,12 +799,16 @@ def layer_norm_quantize_dynamic_scaled_fp8[
     comptime assert accum.is_floating_point(), "layer_norm requires fp accum"
     comptime assert rank == 2, "the fused quantize writes rank-2 block scales"
     comptime assert reduce_dim == rank - 1, "the reduced axis must be the row"
-    # `layer_norm`'s own width selection, including the 96-byte budget that
-    # keeps Welford's 12-byte state at the natural width. The tier picks the
-    # block size and the reduction tree from this width, so matching it is what
+    # The width a layer_norm's `Welford` fold takes, whose `_simd_budget_hint`
+    # keeps its 12-byte state at the natural width. The tier picks the block
+    # size and the reduction tree from this width, so matching it is what
     # makes the fused statistics the unfused ones.
     comptime simd_width = rowwise.pick_simd_width[
-        Welford[accum, 1], context.T.target, 96, dtype, accum
+        Welford[accum, 1],
+        context.T.target,
+        Welford[accum, 1]._simd_budget_hint,
+        dtype,
+        accum,
     ]()
     comptime gw = _LNQ_GROUP_LANE_WIDTH
     comptime lanes_per_group = group_size // gw
@@ -942,6 +820,12 @@ def layer_norm_quantize_dynamic_scaled_fp8[
     comptime assert (
         num_cols % group_size == 0
     ), "the row must tile whole scale groups"
+    comptime assert (
+        not pow2_scales or scales_dtype == .float32
+    ), "power-of-two scales are written widened to float32"
+    comptime assert (
+        not pow2_scales or out_dtype == .float8_e4m3fn
+    ), "power-of-two scales are the float8_e4m3fn dynamic quantize's"
     var scale_ub_scaled = Scalar[scales_dtype](scale_ub)
 
     @inline(.always)
@@ -1009,7 +893,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             num_cols,
             Scalar[dtype],
             alignment=stage_align,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         var x_addr = Int(x_row)
 
@@ -1027,7 +911,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             comptime if staged:
                 comptime al = align_of[SIMD[dtype, width]]()
                 MutPointer[
-                    Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+                    Scalar[dtype], MutUntrackedOrigin, address_space=.shared
                 ](unsafe_from_address=x_addr).unsafe_store[alignment=al](
                     Int(idx[reduce_dim]), tile
                 )
@@ -1054,7 +938,15 @@ def layer_norm_quantize_dynamic_scaled_fp8[
         # split the pass between them; on the warp tier each warp owns a row of
         # its own and walks all of it.
         comptime warps = params.BLOCK_SIZE // WARP_SIZE
-        comptime groups_per_warp = WARP_SIZE // lanes_per_group
+        # On the warp tier a row owns its lane group, which is the whole warp
+        # unless the tier packs short rows.
+        comptime row_lanes = (
+            params.row_lanes if warp_tier
+            and params.row_lanes > 0 else WARP_SIZE
+        )
+        # A lane count below one scale group is compiled for run-time row
+        # lengths but never launched: `num_cols` sets the row's lanes.
+        comptime groups_per_warp = max(row_lanes // lanes_per_group, 1)
         comptime groups_per_pass = (
             groups_per_warp if warp_tier else warps * groups_per_warp
         )
@@ -1071,7 +963,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             var group = (
                 p * groups_per_pass
                 + Int(warp_id()) * warp_group_stride
-                + Int(lane_id()) // lanes_per_group
+                + (Int(lane_id()) % row_lanes) // lanes_per_group
             )
             var live = group < num_groups
             # The rounds past the last group recompute the last one and store
@@ -1084,7 +976,7 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             comptime if staged:
                 x = (
                     MutPointer[
-                        Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+                        Scalar[dtype], MutUntrackedOrigin, address_space=.shared
                     ](unsafe_from_address=x_addr)
                     .unsafe_load[width=gw, alignment=gw_align](col)
                     .cast[accum]()
@@ -1111,9 +1003,27 @@ def layer_norm_quantize_dynamic_scaled_fp8[
             )
             var scale: Scalar[scales_dtype]
             var recip: Scalar[accum]
-            scale, recip = compute_dynamic_fp8_scale[out_dtype](
-                group_max, scale_ub_scaled
-            )
+            comptime if pow2_scales:
+                # `quantize_dynamic_scaled_fp8`'s UE8M0 branch: the scale is
+                # the row max over `fp8_max` rounded to a power of two, floored
+                # at 1e-10 and not bounded by `scale_ub`, and the bytes take
+                # the rounded scale's reciprocal rather than the row max's.
+                scale = (
+                    max(
+                        group_max / Scalar[accum](Scalar[out_dtype].max_finite),
+                        Scalar[accum](1e-10),
+                    )
+                    .cast[.float8_e8m0fnu]()
+                    .cast[scales_dtype]()
+                )
+                recip = (
+                    Scalar[accum](0.0) if group_max
+                    == 0.0 else 1.0 / scale.cast[accum]()
+                )
+            else:
+                scale, recip = compute_dynamic_fp8_scale[out_dtype](
+                    group_max, scale_ub_scaled
+                )
             if live and lane_in_group == 0:
                 scale_fn(Coord(group, row_idx), scale)
             if live:
@@ -1331,7 +1241,7 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             num_cols,
             Scalar[dtype],
             alignment=stage_align,
-            address_space=.SHARED,
+            address_space=.shared,
         ]()
         var x_addr = Int(x_row)
 
@@ -1349,7 +1259,7 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             comptime if staged:
                 comptime al = align_of[SIMD[dtype, width]]()
                 MutPointer[
-                    Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+                    Scalar[dtype], MutUntrackedOrigin, address_space=.shared
                 ](unsafe_from_address=x_addr).unsafe_store[alignment=al](
                     Int(idx[reduce_dim]), tile
                 )
@@ -1372,7 +1282,15 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
         # lane segment of a warp, so its maximum is a `lane_group_max` and its
         # lanes keep their normalized values in registers across it.
         comptime warps = params.BLOCK_SIZE // WARP_SIZE
-        comptime groups_per_warp = WARP_SIZE // lanes_per_group
+        # On the warp tier a row owns its lane group, which is the whole warp
+        # unless the tier packs short rows.
+        comptime row_lanes = (
+            params.row_lanes if warp_tier
+            and params.row_lanes > 0 else WARP_SIZE
+        )
+        # A lane count below one scale group is compiled for run-time row
+        # lengths but never launched: `num_cols` sets the row's lanes.
+        comptime groups_per_warp = max(row_lanes // lanes_per_group, 1)
         comptime groups_per_pass = (
             groups_per_warp if warp_tier else warps * groups_per_warp
         )
@@ -1387,7 +1305,7 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             var group = (
                 p * groups_per_pass
                 + Int(warp_id()) * warp_group_stride
-                + Int(lane_id()) // lanes_per_group
+                + (Int(lane_id()) % row_lanes) // lanes_per_group
             )
             var live = group < num_groups
             # Rounds past the last group recompute it and store nothing, so
@@ -1399,7 +1317,7 @@ def rms_norm_quantize_dynamic_scaled_fp8_dual[
             comptime if staged:
                 x = (
                     MutPointer[
-                        Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+                        Scalar[dtype], MutUntrackedOrigin, address_space=.shared
                     ](unsafe_from_address=x_addr)
                     .unsafe_load[width=gw, alignment=gw_align](col)
                     .cast[accum]()

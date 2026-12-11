@@ -17,6 +17,7 @@ from std.atomic import Atomic, Ordering
 from std.math import align_up, ceildiv, iota, rsqrt
 from std.math.uutils import uceildiv, udivmod, ufloordiv
 from std.memory import unsafe_stack_allocation
+from std.os import abort
 from max.gpu import (
     block_idx,
     thread_idx,
@@ -169,21 +170,17 @@ def quantize_dynamic_scaled_fp4fp8[
     rope_dim: Int = 0,
     rope_head_dim: Int = 0,
     rope_inverse: Bool = False,
-    rope_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    rope_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
     grid_by_occupancy: Bool = False,
     given_block_amax: Bool = False,
-    block_amax_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    block_amax_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
 ](
     ctx: DeviceContext,
-    output_tile: TileTensor[mut=True, out_dtype, address_space=.GENERIC, ...],
+    output_tile: TileTensor[mut=True, out_dtype, address_space=.generic, ...],
     scales_tile: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ...
+        mut=True, scales_dtype, address_space=.generic, ...
     ],
-    input_tile: TileTensor[mut=False, in_dtype, address_space=.GENERIC, ...],
+    input_tile: TileTensor[mut=False, in_dtype, address_space=.generic, ...],
     num_cols: Int,
     num_cols_padded: Int,
     tensor_sf: Float32 = 1.0,  # tensor-wise scale factor
@@ -388,17 +385,13 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
     rope_dim: Int = 0,
     rope_head_dim: Int = 0,
     rope_inverse: Bool = False,
-    rope_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    rope_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
     given_block_amax: Bool = False,
-    block_amax_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    block_amax_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
 ](
     output: TileTensor[out_dtype, output_layout, MutAnyOrigin],
     scales: TileTensor[scales_dtype, scales_layout, MutAnyOrigin],
-    input: TileTensor[in_dtype, input_layout, ImmutAnyOrigin],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin],
     num_cols: Int32,
     num_cols_padded: Int32,
     tensor_sf: Float32,
@@ -463,7 +456,7 @@ def quantize_dynamic_scaled_fp4fp8_kernel[
             var pf_row = row + UInt32(grid_dim.x)
             if thread_idx.x == 0 and block_idx.y == 0 and pf_row < num_rows:
                 cp_async_bulk_prefetch(
-                    input.ptr.unsafe_offset(
+                    input.unsafe_ptr().unsafe_offset(
                         Int(pf_row) * Int(input_layout.static_shape[1])
                     ),
                     Int32(input_layout.static_shape[1] * size_of[in_dtype]()),
@@ -608,10 +601,10 @@ def block_scales_interleave_fp4[
 ](
     ctx: DeviceContext,
     input_scales_tile: TileTensor[
-        mut=False, scales_dtype, address_space=.GENERIC, ...
+        mut=False, scales_dtype, address_space=.generic, ...
     ],
     output_scales_tile: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ...
+        mut=True, scales_dtype, address_space=.generic, ...
     ],
 ) raises:
     """Launches the SM100 kernel that reinterleaves rank-2 scale factors into the 5D TCGEN layout.
@@ -693,7 +686,7 @@ def block_scales_interleave_fp4_kernel[
     SF_VECTOR_SIZE: Int = 16,
     num_max_threads: Int = 1024,
 ](
-    input_scales: TileTensor[scales_dtype, input_scales_layout, ImmutAnyOrigin],
+    input_scales: TileTensor[scales_dtype, input_scales_layout, ImmAnyOrigin],
     output_scales: TileTensor[scales_dtype, output_scales_layout, MutAnyOrigin],
 ):
     """GPU kernel that reinterleaves rank-2 scale factors into the 5D TCGEN layout.
@@ -749,11 +742,11 @@ def naive_block_scaled_matmul[
     transpose_b: Bool = True,
     BLOCK_DIM: Int = 16,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[a_type, address_space=.GENERIC, ...],
-    b: TileTensor[b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[b_scales_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[a_type, address_space=.generic, ...],
+    b: TileTensor[b_type, address_space=.generic, ...],
+    a_scales: TileTensor[a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[b_scales_type, address_space=.generic, ...],
     ctx: DeviceContext,
     alpha: Float32 = 1.0,
 ) raises:
@@ -937,10 +930,10 @@ def naive_block_scaled_matmul_kernel[
     transpose_b: Bool = True,
 ](
     c: TileTensor[mut=True, c_type, c_layout, MutAnyOrigin],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmutAnyOrigin],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scale_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scale_layout, ImmAnyOrigin],
     alpha: Float32,
 ):
     """Naive GPU kernel that emulates a block-scaled matmul using TCGEN scale factors.
@@ -1118,11 +1111,11 @@ def quantize_dynamic_scaled_async_kernel[
     comptime is_mxfp8 = output_dtype == .float8_e4m3fn
 
     var smem_storage = rebind[
-        MutPointer[Scalar[input_dtype], MutAnyOrigin, address_space=.SHARED]
+        MutPointer[Scalar[input_dtype], MutAnyOrigin, address_space=.shared]
     ](
         external_memory[
             Scalar[input_dtype],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]()
     )
@@ -1372,13 +1365,13 @@ def quantize_dynamic_scaled_fp4_async[
 ](
     ctx: DeviceContext,
     output_tensor_tile: TileTensor[
-        mut=True, output_dtype, address_space=.GENERIC, ...
+        mut=True, output_dtype, address_space=.generic, ...
     ],
     scales_tensor_tile: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ...
+        mut=True, scales_dtype, address_space=.generic, ...
     ],
     input_tensor_tile: TileTensor[
-        mut=False, input_dtype, address_space=.GENERIC, ...
+        mut=False, input_dtype, address_space=.generic, ...
     ],
     tensor_sf: Float32 = 1.0,  # tensor-wise scale factor
 ) raises:
@@ -1493,13 +1486,13 @@ def quantize_dynamic_scaled_fp4_async[
     ](ctx, scales_4d_tensor)
 
     comptime smem_use = (
-        input_tma_tile_shape.element_types[0].static_value
-        * input_tma_tile_shape.element_types[1].static_value
+        input_tma_tile_shape.Ts[0].static_value
+        * input_tma_tile_shape.Ts[1].static_value
         * size_of[input_dtype]()
         * NUM_PIPELINES_STAGES
     ) + (
-        output_tma_tile_shape.element_types[0].static_value
-        * output_tma_tile_shape.element_types[1].static_value
+        output_tma_tile_shape.Ts[0].static_value
+        * output_tma_tile_shape.Ts[1].static_value
         * size_of[output_dtype]()
     ) + (
         size_of[SharedMemBarrier]() * NUM_PIPELINES_STAGES
@@ -1524,7 +1517,7 @@ def quantize_dynamic_scaled_fp4_async[
         NUM_PIPELINES_STAGES=NUM_PIPELINES_STAGES,
     ]
 
-    ctx.enqueue_function[kernel, dump_asm=False](
+    ctx.enqueue_function[kernel](
         input_tma_op,
         output_tma_op,
         scales_tma_op,
@@ -1619,7 +1612,7 @@ def _scale_tile_expert[
     # Keep this slot in its own 16 bytes. No barrier separates its read from
     # the next shared-memory write of the caller.
     var search_smem = unsafe_stack_allocation[
-        1, Int32, alignment=16, address_space=.SHARED
+        1, Int32, alignment=16, address_space=.shared
     ]()
     if thread_idx.x < WARP_SIZE:
         var lane = thread_idx.x
@@ -1697,9 +1690,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
     ScalesOffsetsEngine: TensorEngine,
     ExpertIdsEngine: TensorEngine,
     SfEngine: TensorEngine,
-    row_indices_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    row_indices_layout: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -1714,22 +1705,22 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
         scales_dtype, scales_tile_shape, scales_desc_shape
     ],
     input_tensor: TileTensor[
-        input_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
+        input_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, ImmutAnyOrigin, Engine=RowOffsetsEngine
+        .uint32, row_offsets_layout, ImmAnyOrigin, Engine=RowOffsetsEngine
     ],
     scales_offsets: TileTensor[
         .uint32,
         scales_offsets_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=ScalesOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, ImmutAnyOrigin, Engine=ExpertIdsEngine
+        .int32, expert_ids_layout, ImmAnyOrigin, Engine=ExpertIdsEngine
     ],
     sf_tensor: TileTensor[
-        .float32, sf_layout, ImmutAnyOrigin, Engine=SfEngine
+        .float32, sf_layout, ImmAnyOrigin, Engine=SfEngine
     ],  # tensor-wise scale factor
     row_indices: OptionalReg[
         TileTensor[
@@ -1874,7 +1865,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
         scales_smem_tile_size * k_tiles_per_block,
         Scalar[scales_dtype],
         alignment=128,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     comptime ELEMENTS_PER_THREAD = 8
@@ -1967,7 +1958,7 @@ def grouped_quantize_dynamic_scaled_fp4_async_kernel[
         var input_vector = SIMD[input_dtype, ELEMENTS_PER_THREAD](0)
         if is_valid:
             var source_row = token_start + local_row
-            if case .Some(row_indices) = row_indices:
+            if case .some(row_indices) = row_indices:
                 source_row = Int(row_indices[source_row]) // row_index_divisor
             input_vector = input_tensor.load[width=ELEMENTS_PER_THREAD](
                 (source_row, input_col)
@@ -2048,42 +2039,40 @@ def grouped_quantize_dynamic_scaled_fp4_async[
     ScalesOffsetsEngine: TensorEngine,
     ExpertIdsEngine: TensorEngine,
     SfEngine: TensorEngine,
-    RowIndicesLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    RowIndicesLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
     row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
 ](
     output_tensor: TileTensor[
-        mut=True, output_dtype, address_space=.GENERIC, ..., Engine=OutputEngine
+        mut=True, output_dtype, address_space=.generic, ..., Engine=OutputEngine
     ],
     scales_tensor: TileTensor[
         mut=True,
         scales_dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=ScalesEngine,
     ],
     input_tensor: TileTensor[
-        mut=False, input_dtype, address_space=.GENERIC, ..., Engine=InputEngine
+        mut=False, input_dtype, address_space=.generic, ..., Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ..., Engine=RowOffsetsEngine
+        mut=False, .uint32, address_space=.generic, ..., Engine=RowOffsetsEngine
     ],
     scales_offsets: TileTensor[
         mut=False,
         .uint32,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=ScalesOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        mut=False, .int32, address_space=.GENERIC, ..., Engine=ExpertIdsEngine
+        mut=False, .int32, address_space=.generic, ..., Engine=ExpertIdsEngine
     ],
     sf_tensor: TileTensor[
-        mut=False, .float32, address_space=.GENERIC, ..., Engine=SfEngine
+        mut=False, .float32, address_space=.generic, ..., Engine=SfEngine
     ],
     ctx: DeviceContext,
     row_indices: OptionalReg[
@@ -2307,23 +2296,23 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
         scales_dtype, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
     input_tensor: TileTensor[
-        input_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
+        input_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, ImmutAnyOrigin, Engine=RowOffsetsEngine
+        .uint32, row_offsets_layout, ImmAnyOrigin, Engine=RowOffsetsEngine
     ],
     scales_offsets: TileTensor[
         .uint32,
         scales_offsets_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=ScalesOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, ImmutAnyOrigin, Engine=ExpertIdsEngine
+        .int32, expert_ids_layout, ImmAnyOrigin, Engine=ExpertIdsEngine
     ],
-    sf_tensor: TileTensor[.float32, sf_layout, ImmutAnyOrigin, Engine=SfEngine],
+    sf_tensor: TileTensor[.float32, sf_layout, ImmAnyOrigin, Engine=SfEngine],
     restore: TileTensor[
-        .uint32, restore_layout, ImmutAnyOrigin, Engine=RestoreEngine
+        .uint32, restore_layout, ImmAnyOrigin, Engine=RestoreEngine
     ],
 ):
     """GPU kernel that quantizes each MoE token row to NVFP4 once for all its experts.
@@ -2385,13 +2374,13 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
     comptime SF_ROW_BYTES = SF_ATOM_M[1] * SF_ATOM_K
     comptime SF_TILE_BYTES = SF_MN_GROUP_SIZE * SF_ATOM_K
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var dest_data_storage = Array[Int64, top_k](uninitialized=True)
     var dest_data = dest_data_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var dest_scale_storage = Array[Int64, top_k](uninitialized=True)
     var dest_scale = dest_scale_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var dest_sf_storage = Array[Float32, top_k](uninitialized=True)
     var dest_sf = dest_sf_storage.unsafe_ptr()
 
@@ -2426,7 +2415,7 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
         for k_tile in range(
             Int(warp_id()), num_k_tiles, num_threads // WARP_SIZE
         ):
-            var line_ptr = scales_tensor.ptr.unsafe_offset(
+            var line_ptr = scales_tensor.unsafe_ptr().unsafe_offset(
                 (tile * num_k_tiles + k_tile) * SF_TILE_BYTES
                 + line * SF_ROW_BYTES
             )
@@ -2535,13 +2524,13 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
                     quantized_sf = input_sf
                     quantized = True
                 if data >= 0 and col_is_valid:
-                    output_tensor.ptr.unsafe_offset(
+                    output_tensor.unsafe_ptr().unsafe_offset(
                         data + data_col
                     ).unsafe_store[alignment=CHUNK // 2](
                         rebind[SIMD[output_dtype, CHUNK // 2]](output_vector)
                     )
                     if lead:
-                        scales_tensor.ptr.unsafe_offset(
+                        scales_tensor.unsafe_ptr().unsafe_offset(
                             Int(dest_scale[k]) + scale_col
                         ).unsafe_store[alignment=SF_ATOM_K](
                             bitcast[scales_dtype, SF_ATOM_K](factors)
@@ -2564,36 +2553,36 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources[
     top_k: Int,
 ](
     output_tensor: TileTensor[
-        mut=True, output_dtype, address_space=.GENERIC, ..., Engine=OutputEngine
+        mut=True, output_dtype, address_space=.generic, ..., Engine=OutputEngine
     ],
     scales_tensor: TileTensor[
         mut=True,
         scales_dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=ScalesEngine,
     ],
     input_tensor: TileTensor[
-        mut=False, input_dtype, address_space=.GENERIC, ..., Engine=InputEngine
+        mut=False, input_dtype, address_space=.generic, ..., Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ..., Engine=RowOffsetsEngine
+        mut=False, .uint32, address_space=.generic, ..., Engine=RowOffsetsEngine
     ],
     scales_offsets: TileTensor[
         mut=False,
         .uint32,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=ScalesOffsetsEngine,
     ],
     expert_ids: TileTensor[
-        mut=False, .int32, address_space=.GENERIC, ..., Engine=ExpertIdsEngine
+        mut=False, .int32, address_space=.generic, ..., Engine=ExpertIdsEngine
     ],
     sf_tensor: TileTensor[
-        mut=False, .float32, address_space=.GENERIC, ..., Engine=SfEngine
+        mut=False, .float32, address_space=.generic, ..., Engine=SfEngine
     ],
     restore: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ..., Engine=RestoreEngine
+        mut=False, .uint32, address_space=.generic, ..., Engine=RestoreEngine
     ],
     ctx: DeviceContext,
 ) raises:
@@ -2757,9 +2746,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
     RowOffsetsEngine: TensorEngine,
     ScalesOffsetsEngine: TensorEngine,
     input_fn: Optional[nvfp4_row_input_fn_type],
-    row_indices_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    row_indices_layout: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -2776,15 +2763,15 @@ def grouped_quantize_nvfp4_row_amax_kernel[
         .bfloat16, row_scales_layout, MutAnyOrigin, Engine=RowScalesEngine
     ],
     input_tensor: TileTensor[
-        input_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
+        input_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, ImmutAnyOrigin, Engine=RowOffsetsEngine
+        .uint32, row_offsets_layout, ImmAnyOrigin, Engine=RowOffsetsEngine
     ],
     scales_offsets: TileTensor[
         .uint32,
         scales_offsets_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=ScalesOffsetsEngine,
     ],
     row_indices: OptionalReg[
@@ -2983,7 +2970,7 @@ def grouped_quantize_nvfp4_row_amax_kernel[
                 var atom_col = row_in_tile // SF_ATOM_M[0]
                 var global_row = row
                 var source_row = global_row
-                if case .Some(row_indices) = row_indices:
+                if case .some(row_indices) = row_indices:
                     source_row = (
                         Int(row_indices[global_row]) // row_index_divisor
                     )
@@ -3137,9 +3124,7 @@ def grouped_quantize_nvfp4_row_amax[
     ScalesOffsetsEngine: TensorEngine,
     *,
     input_fn: Optional[nvfp4_row_input_fn_type] = None,
-    RowIndicesLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64].element_types
-    ],
+    RowIndicesLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     RowIndicesEngine: TensorEngine = DefaultEngine[element_width=1],
     row_indices_dtype: DType = .uint32,
     row_index_divisor: Int = 1,
@@ -3147,28 +3132,28 @@ def grouped_quantize_nvfp4_row_amax[
     row_indices_origin: ImmOrigin = ImmUntrackedOrigin,
 ](
     output_tensor: TileTensor[
-        mut=True, output_dtype, address_space=.GENERIC, ..., Engine=OutputEngine
+        mut=True, output_dtype, address_space=.generic, ..., Engine=OutputEngine
     ],
     scales_tensor: TileTensor[
         mut=True,
         scales_dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=ScalesEngine,
     ],
     row_scales: TileTensor[
-        mut=True, .bfloat16, address_space=.GENERIC, ..., Engine=RowScalesEngine
+        mut=True, .bfloat16, address_space=.generic, ..., Engine=RowScalesEngine
     ],
     input_tensor: TileTensor[
-        mut=False, input_dtype, address_space=.GENERIC, ..., Engine=InputEngine
+        mut=False, input_dtype, address_space=.generic, ..., Engine=InputEngine
     ],
     row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ..., Engine=RowOffsetsEngine
+        mut=False, .uint32, address_space=.generic, ..., Engine=RowOffsetsEngine
     ],
     scales_offsets: TileTensor[
         mut=False,
         .uint32,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=ScalesOffsetsEngine,
     ],
@@ -3503,14 +3488,14 @@ def block_scaled_matmul[
     pdl_level: PDLLevel = PDLLevel.ON,
     _trace_description: StaticString = "",
 ](
-    c_device: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a_device: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b_device: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
+    c_device: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a_device: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b_device: TileTensor[mut=False, b_type, address_space=.generic, ...],
     a_scales_device: TileTensor[
-        mut=False, scales_dtype, address_space=.GENERIC, ...
+        mut=False, scales_dtype, address_space=.generic, ...
     ],
     b_scales_device: TileTensor[
-        mut=False, scales_dtype, address_space=.GENERIC, ...
+        mut=False, scales_dtype, address_space=.generic, ...
     ],
     tensor_sf: Float32,
     ctx: DeviceContext,
@@ -3920,11 +3905,11 @@ def quantize_dynamic_block_scaled[
     *,
     SF_VECTOR_SIZE: Int,
 ](
-    output_device: TileTensor[mut=True, out_dtype, address_space=.GENERIC, ...],
+    output_device: TileTensor[mut=True, out_dtype, address_space=.generic, ...],
     scales_device: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ...
+        mut=True, scales_dtype, address_space=.generic, ...
     ],
-    input_device: TileTensor[mut=False, in_dtype, address_space=.GENERIC, ...],
+    input_device: TileTensor[mut=False, in_dtype, address_space=.generic, ...],
     tensor_sf: Float32,  # tensor-wise scale factor
     ctx: DeviceContext,
 ) raises:
@@ -4100,12 +4085,12 @@ def swiglu_quantize_dynamic_block_scaled[
     SF_VECTOR_SIZE: Int,
     activation: swiglu_activation_type,
 ](
-    output_device: TileTensor[mut=True, out_dtype, address_space=.GENERIC, ...],
+    output_device: TileTensor[mut=True, out_dtype, address_space=.generic, ...],
     scales_device: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ...
+        mut=True, scales_dtype, address_space=.generic, ...
     ],
     gate_up_device: TileTensor[
-        mut=False, in_dtype, address_space=.GENERIC, ...
+        mut=False, in_dtype, address_space=.generic, ...
     ],
     tensor_sf: Float32,
     ctx: DeviceContext,
@@ -4227,13 +4212,13 @@ def rope_quantize_dynamic_block_scaled[
     head_dim: Int,
     inverse: Bool,
 ](
-    output_device: TileTensor[mut=True, out_dtype, address_space=.GENERIC, ...],
+    output_device: TileTensor[mut=True, out_dtype, address_space=.generic, ...],
     scales_device: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ...
+        mut=True, scales_dtype, address_space=.generic, ...
     ],
-    input_device: TileTensor[mut=False, in_dtype, address_space=.GENERIC, ...],
+    input_device: TileTensor[mut=False, in_dtype, address_space=.generic, ...],
     freqs_device: TileTensor[
-        mut=False, DType.float32, address_space=.GENERIC, ...
+        mut=False, DType.float32, address_space=.generic, ...
     ],
     tensor_sf: Float32,
     ctx: DeviceContext,
@@ -4356,13 +4341,13 @@ def quantize_block_scaled_with_amax[
     *,
     SF_VECTOR_SIZE: Int,
 ](
-    output_device: TileTensor[mut=True, out_dtype, address_space=.GENERIC, ...],
+    output_device: TileTensor[mut=True, out_dtype, address_space=.generic, ...],
     scales_device: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ...
+        mut=True, scales_dtype, address_space=.generic, ...
     ],
-    input_device: TileTensor[mut=False, in_dtype, address_space=.GENERIC, ...],
+    input_device: TileTensor[mut=False, in_dtype, address_space=.generic, ...],
     block_amax_device: TileTensor[
-        mut=False, DType.float32, address_space=.GENERIC, ...
+        mut=False, DType.float32, address_space=.generic, ...
     ],
     tensor_sf: Float32,
     ctx: DeviceContext,
@@ -4461,10 +4446,10 @@ def block_scales_interleave[
     SF_VECTOR_SIZE: Int,
 ](
     output_scales_device: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ...
+        mut=True, scales_dtype, address_space=.generic, ...
     ],
     input_scales_device: TileTensor[
-        mut=False, scales_dtype, address_space=.GENERIC, ...
+        mut=False, scales_dtype, address_space=.generic, ...
     ],
     ctx: DeviceContext,
 ) raises:
@@ -4612,9 +4597,9 @@ def rms_norm_quantize_mxfp8_q_kv_kernel[
     output: TileTensor[_MXFP8_Q_DTYPE, output_layout, MutAnyOrigin],
     scales: TileTensor[MXFP8_SF_DTYPE, scales_layout, MutAnyOrigin],
     kv_output: TileTensor[DType.bfloat16, kv_layout, MutAnyOrigin],
-    input: TileTensor[DType.bfloat16, input_layout, ImmutAnyOrigin],
-    q_gamma: TileTensor[DType.bfloat16, q_gamma_layout, ImmutAnyOrigin],
-    kv_gamma: TileTensor[DType.bfloat16, kv_gamma_layout, ImmutAnyOrigin],
+    input: TileTensor[DType.bfloat16, input_layout, ImmAnyOrigin],
+    q_gamma: TileTensor[DType.bfloat16, q_gamma_layout, ImmAnyOrigin],
+    kv_gamma: TileTensor[DType.bfloat16, kv_gamma_layout, ImmAnyOrigin],
     epsilon: Float32,
     num_rows: Int32,
 ):
@@ -4665,7 +4650,7 @@ def rms_norm_quantize_mxfp8_q_kv_kernel[
                 gamma = kv_gamma.load[width=ELEMENTS_PER_THREAD]((Int(col),))
 
             # One reduction per row: q warps, then kv warps, of one block.
-            @__address_space(.SHARED)
+            @__address_space(.shared)
             var warp_sums_storage = Array[Float32, num_warps](
                 uninitialized=True
             )
@@ -4716,22 +4701,22 @@ def rms_norm_quantize_mxfp8_q_kv_kernel[
 
 def rms_norm_quantize_mxfp8_q_kv(
     output_device: TileTensor[
-        mut=True, _MXFP8_Q_DTYPE, address_space=.GENERIC, ...
+        mut=True, _MXFP8_Q_DTYPE, address_space=.generic, ...
     ],
     scales_device: TileTensor[
-        mut=True, MXFP8_SF_DTYPE, address_space=.GENERIC, ...
+        mut=True, MXFP8_SF_DTYPE, address_space=.generic, ...
     ],
     kv_output_device: TileTensor[
-        mut=True, DType.bfloat16, address_space=.GENERIC, ...
+        mut=True, DType.bfloat16, address_space=.generic, ...
     ],
     input_device: TileTensor[
-        mut=False, DType.bfloat16, address_space=.GENERIC, ...
+        mut=False, DType.bfloat16, address_space=.generic, ...
     ],
     q_gamma_device: TileTensor[
-        mut=False, DType.bfloat16, address_space=.GENERIC, ...
+        mut=False, DType.bfloat16, address_space=.generic, ...
     ],
     kv_gamma_device: TileTensor[
-        mut=False, DType.bfloat16, address_space=.GENERIC, ...
+        mut=False, DType.bfloat16, address_space=.generic, ...
     ],
     epsilon: Float32,
     ctx: DeviceContext,
@@ -4964,17 +4949,17 @@ def quantize_mx_amd[
 ](
     ctx: DeviceContext,
     output_tile: TileTensor[
-        mut=True, out_dtype, address_space=.GENERIC, ..., Engine=OutputEngine
+        mut=True, out_dtype, address_space=.generic, ..., Engine=OutputEngine
     ],
     scales_tile: TileTensor[
         mut=True,
         scales_dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=ScalesEngine,
     ],
     input_tile: TileTensor[
-        mut=False, in_dtype, address_space=.GENERIC, ..., Engine=InputEngine
+        mut=False, in_dtype, address_space=.generic, ..., Engine=InputEngine
     ],
 ) raises:
     """Quantize BF16 activations to MXFP4 or MXFP8 on AMD CDNA4 (MI355X).
@@ -5113,11 +5098,9 @@ def _moe_gather_quantize_mx_amd_kernel[
     scales: TileTensor[
         .float8_e8m0fnu, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
     token_expert_order: TileTensor[
-        .uint32, order_layout, ImmutAnyOrigin, Engine=OrderEngine
+        .uint32, order_layout, ImmAnyOrigin, Engine=OrderEngine
     ],
     topk: Int32,
     num_cols: Int32,
@@ -5208,20 +5191,20 @@ def moe_gather_quantize_mx_amd[
 ](
     ctx: DeviceContext,
     output_tile: TileTensor[
-        mut=True, out_dtype, address_space=.GENERIC, ..., Engine=OutputEngine
+        mut=True, out_dtype, address_space=.generic, ..., Engine=OutputEngine
     ],
     scales_tile: TileTensor[
         mut=True,
         scales_dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=ScalesEngine,
     ],
     input_tile: TileTensor[
-        mut=False, in_dtype, address_space=.GENERIC, ..., Engine=InputEngine
+        mut=False, in_dtype, address_space=.generic, ..., Engine=InputEngine
     ],
     order_tile: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ..., Engine=OrderEngine
+        mut=False, .uint32, address_space=.generic, ..., Engine=OrderEngine
     ],
     topk: Int,
 ) raises:
@@ -5390,9 +5373,12 @@ def moe_gather_quantize_mx_amd[
 
 
 # The one-launch sort+gather+quantize covers at most this many fanned slots:
-# past it the per-CTA O(P) rank scan stops paying against the two-launch
-# `moe_create_indices` + `moe_source_scatter_quantize_mx_amd` chain; the
-# fused arm measured ahead at every covered decode batch.
+# past it the per-CTA O(P) rank scan stops paying against the
+# `moe_create_indices` chain. Measured on MI355 at K3's widths, this launch
+# against `moe_cast_window_bf16` + `moe_create_indices` + the source-major
+# scatter (back-to-back batch mean): 1024 slots 8.0 vs 13.4 us, 2048 14.8 vs
+# 15.7 us, 4096 30.3 vs 20.7 us -- a wash at 2048, behind past it, so the
+# rank scan stays bounded by the slots one block can hold.
 comptime _MOE_SORT_FUSED_MAX_SLOTS = 1024
 
 # Fused-reduce query slots per CTA: the CTA's own pair-key rank plus the CSR
@@ -5519,9 +5505,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
     scales: TileTensor[
         .float8_e8m0fnu, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
     order: TileTensor[.uint32, order_layout, MutAnyOrigin, Engine=OrderEngine],
     start: TileTensor[.uint32, start_layout, MutAnyOrigin, Engine=StartEngine],
     restore: TileTensor[
@@ -5530,7 +5514,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
     ids: TileTensor[.int32, ids_layout, MutAnyOrigin, Engine=IdsEngine],
     stats: TileTensor[.uint32, stats_layout, MutAnyOrigin, Engine=StatsEngine],
     topk_ids: TileTensor[
-        .int32, topk_ids_layout, ImmutAnyOrigin, Engine=TopkIdsEngine
+        .int32, topk_ids_layout, ImmAnyOrigin, Engine=TopkIdsEngine
     ],
     topk: Int32,
     num_slots: Int32,
@@ -5598,13 +5582,13 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
     )
     debug_assert(n % 4 == 0, "the slot count must be a multiple of four")
 
-    var hist = tt_stack_allocation[dtype=.uint32, address_space=.SHARED](
+    var hist = tt_stack_allocation[dtype=.uint32, address_space=.shared](
         row_major[num_experts]()
     )
-    var part = tt_stack_allocation[dtype=.uint32, address_space=.SHARED](
+    var part = tt_stack_allocation[dtype=.uint32, address_space=.shared](
         row_major[_MOE_SORT_MAX_QUERIES, _MOE_SORT_MAX_WARPS]()
     )
-    var result = tt_stack_allocation[dtype=.uint32, address_space=.SHARED](
+    var result = tt_stack_allocation[dtype=.uint32, address_space=.shared](
         row_major[_MOE_SORT_MAX_QUERIES]()
     )
 
@@ -5653,7 +5637,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
                     result[q] = UInt32(0)
             barrier()
 
-        # Fused scan: count the chunk's keys below every query bound, then
+        # Fused scan: count this thread's keys below every query bound, then
         # reduce all counts in one pass (warp shuffle, one LDS partial per
         # query per warp, warp 0 folds the per-warp partials; a ragged
         # block folds the same counts through LDS atomics instead).
@@ -5671,7 +5655,7 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
             else:
                 _ = Atomic[UInt32, scope="workgroup"].fetch_add[
                     ordering=.relaxed
-                ](result.ptr.unsafe_offset(q), cnt)
+                ](result.unsafe_ptr().unsafe_offset(q), cnt)
         barrier()
         comptime if warp_aligned:
             if wid == 0:
@@ -5696,7 +5680,10 @@ def _moe_sort_gather_quantize_mx_amd_kernel[
                     if keys[l] != _MOE_SORT_INVALID_KEY:
                         _ = Atomic[UInt32, scope="workgroup"].fetch_add[
                             ordering=.relaxed
-                        ](hist.ptr.unsafe_offset(Int(keys[l]) >> 16), UInt32(1))
+                        ](
+                            hist.unsafe_ptr().unsafe_offset(Int(keys[l]) >> 16),
+                            UInt32(1),
+                        )
             barrier()
             comptime if warp_aligned:
                 var local_max = UInt32(0)
@@ -5815,31 +5802,31 @@ def moe_sort_gather_quantize_mx_amd[
 ](
     ctx: DeviceContext,
     output_tile: TileTensor[
-        mut=True, out_dtype, address_space=.GENERIC, ..., Engine=OutputEngine
+        mut=True, out_dtype, address_space=.generic, ..., Engine=OutputEngine
     ],
     scales_tile: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ..., Engine=ScalesEngine
+        mut=True, scales_dtype, address_space=.generic, ..., Engine=ScalesEngine
     ],
     input_tile: TileTensor[
-        mut=False, in_dtype, address_space=.GENERIC, ..., Engine=InputEngine
+        mut=False, in_dtype, address_space=.generic, ..., Engine=InputEngine
     ],
     order_tile: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ..., Engine=OrderEngine
+        mut=True, .uint32, address_space=.generic, ..., Engine=OrderEngine
     ],
     start_tile: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ..., Engine=StartEngine
+        mut=True, .uint32, address_space=.generic, ..., Engine=StartEngine
     ],
     restore_tile: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ..., Engine=RestoreEngine
+        mut=True, .uint32, address_space=.generic, ..., Engine=RestoreEngine
     ],
     ids_tile: TileTensor[
-        mut=True, .int32, address_space=.GENERIC, ..., Engine=IdsEngine
+        mut=True, .int32, address_space=.generic, ..., Engine=IdsEngine
     ],
     stats_tile: TileTensor[
-        mut=True, .uint32, address_space=.GENERIC, ..., Engine=StatsEngine
+        mut=True, .uint32, address_space=.generic, ..., Engine=StatsEngine
     ],
     topk_ids_tile: TileTensor[
-        mut=False, .int32, address_space=.GENERIC, ..., Engine=TopkIdsEngine
+        mut=False, .int32, address_space=.generic, ..., Engine=TopkIdsEngine
     ],
     topk: Int,
     *,
@@ -6079,9 +6066,7 @@ def _moe_cast_window_bf16_kernel[
     window: TileTensor[
         .bfloat16, window_layout, MutAnyOrigin, Engine=WindowEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
 ):
     """Rounds one producer row's trailing window to bfloat16, one CTA a row.
 
@@ -6120,10 +6105,10 @@ def moe_cast_window_bf16[
 ](
     ctx: DeviceContext,
     window: TileTensor[
-        mut=True, .bfloat16, address_space=.GENERIC, ..., Engine=WindowEngine
+        mut=True, .bfloat16, address_space=.generic, ..., Engine=WindowEngine
     ],
     input: TileTensor[
-        mut=False, in_dtype, address_space=.GENERIC, ..., Engine=InputEngine
+        mut=False, in_dtype, address_space=.generic, ..., Engine=InputEngine
     ],
 ) raises:
     """Launches `_moe_cast_window_bf16_kernel` over `input`'s rows.
@@ -6208,6 +6193,8 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     ScalesEngine: TensorEngine,
     InputEngine: TensorEngine,
     RestoreEngine: TensorEngine,
+    *,
+    cast_cols: Int = 0,
 ](
     output: TileTensor[
         .float8_e4m3fn, output_layout, MutAnyOrigin, Engine=OutputEngine
@@ -6215,14 +6202,13 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     scales: TileTensor[
         .float8_e8m0fnu, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
     restore: TileTensor[
-        .uint32, restore_layout, ImmutAnyOrigin, Engine=RestoreEngine
+        .uint32, restore_layout, ImmAnyOrigin, Engine=RestoreEngine
     ],
     topk: Int32,
     num_slots: Int32,
+    window: Optional[MutPointer[Scalar[.bfloat16], MutAnyOrigin]],
 ):
     """Source-major fan-out scatter + MXFP8 quantize, AMD CDNA4 (MI355X).
 
@@ -6235,7 +6221,9 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
     fan-out this reads each bf16 row once instead of `topk` times, cutting
     the glue chain's dominant traffic. A pair whose expert id was out of
     range never lands in the CSR; its restore entry holds the `num_slots`
-    sentinel and the write is skipped.
+    sentinel and the write is skipped. At `cast_cols > 0` the CTA also
+    rounds the producer row's trailing window to bfloat16 -- the cast
+    `moe_cast_window_bf16` would otherwise run as its own launch.
     """
     comptime assert OutputEngine.element_size == 1
     comptime assert ScalesEngine.element_size == 1
@@ -6275,6 +6263,34 @@ def _moe_source_scatter_quantize_mx_amd_kernel[
                 if tid % 4 == 0:
                     scales.store((pos, tid // 4), e8m0_scale)
 
+        # The producer row's trailing window, rounded to bfloat16 for its own
+        # consumer. The CTA already owns token row `t`, so this costs one
+        # vector step per pass and saves a launch.
+        comptime if cast_cols > 0:
+            guard case .some(window_ptr) = window else:
+                abort(
+                    "moe_source_scatter_quantize_mx_amd: cast_cols is set but"
+                    " no window pointer was passed"
+                )
+            var window_tile = TileTensor(
+                window_ptr,
+                row_major((Int(input.dim(0)), Idx[cast_cols])),
+            )
+            comptime out_align_bf16 = align_of[SIMD[.bfloat16, 8]]()
+            # The CTA has `num_cols // 8` threads, so a window wider than the
+            # quantized columns needs more than one pass.
+            comptime vec = 8
+            comptime stride = num_cols
+            var window_col = vec * tid
+            while window_col < cast_cols:
+                var window_vec = input.load[width=vec, alignment=in_align](
+                    (t, num_cols + window_col)
+                )
+                window_tile.store[alignment=out_align_bf16](
+                    (t, window_col), window_vec.cast[.bfloat16]()
+                )
+                window_col += stride
+
 
 @inline(.always)
 def moe_source_scatter_quantize_mx_amd[
@@ -6282,6 +6298,7 @@ def moe_source_scatter_quantize_mx_amd[
     out_dtype: DType = .float8_e4m3fn,
     scales_dtype: DType = .float8_e8m0fnu,
     in_dtype: DType = .bfloat16,
+    cast_cols: Int = 0,
     //,
     OutputEngine: TensorEngine,
     ScalesEngine: TensorEngine,
@@ -6290,18 +6307,19 @@ def moe_source_scatter_quantize_mx_amd[
 ](
     ctx: DeviceContext,
     output_tile: TileTensor[
-        mut=True, out_dtype, address_space=.GENERIC, ..., Engine=OutputEngine
+        mut=True, out_dtype, address_space=.generic, ..., Engine=OutputEngine
     ],
     scales_tile: TileTensor[
-        mut=True, scales_dtype, address_space=.GENERIC, ..., Engine=ScalesEngine
+        mut=True, scales_dtype, address_space=.generic, ..., Engine=ScalesEngine
     ],
     input_tile: TileTensor[
-        mut=False, in_dtype, address_space=.GENERIC, ..., Engine=InputEngine
+        mut=False, in_dtype, address_space=.generic, ..., Engine=InputEngine
     ],
     restore_tile: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ..., Engine=RestoreEngine
+        mut=False, .uint32, address_space=.generic, ..., Engine=RestoreEngine
     ],
     topk: Int,
+    window: Optional[MutPointer[Scalar[.bfloat16], MutAnyOrigin]] = None,
 ) raises:
     """Scatters each token's MXFP8-quantized row to its sorted slots.
 
@@ -6326,6 +6344,9 @@ def moe_source_scatter_quantize_mx_amd[
             reduce's output, read without the separate bf16 cast -- rounds
             through bfloat16 before the quantize, so it produces the same
             payload and scales.
+        cast_cols: Width of the trailing window the CTA also rounds to
+            bfloat16, at columns `[num_cols, num_cols + cast_cols)`. Zero
+            leaves the window untouched.
         OutputEngine: Engine policy of the `output_tile` tensor.
         ScalesEngine: Engine policy of the `scales_tile` tensor.
         InputEngine: Engine policy of the `input_tile` tensor.
@@ -6343,6 +6364,8 @@ def moe_source_scatter_quantize_mx_amd[
             uint32 with `P == M * topk`. A pair whose expert id was out of
             range holds the `P` sentinel and is skipped.
         topk: Experts per token; at least 1.
+        window: The `[M, cast_cols]` bfloat16 window output, row-major
+            contiguous when `cast_cols > 0`; unused otherwise.
 
     Raises:
         Error: If any tensor's shape or stride disagrees with the
@@ -6398,6 +6421,20 @@ def moe_source_scatter_quantize_mx_amd[
             "moe_source_scatter_quantize_mx_amd: an output's shape disagrees"
             " with the moe_create_indices + gather+quantize contract"
         )
+    comptime if cast_cols > 0:
+        comptime assert (
+            cast_cols % 8 == 0
+        ), "a cast window needs a multiple of 8 columns"
+        if not window:
+            raise Error(
+                "moe_source_scatter_quantize_mx_amd: cast_cols is set but no"
+                " window was given"
+            )
+        if Int(input_tile.dim[1]()) < num_cols + cast_cols:
+            raise Error(
+                "moe_source_scatter_quantize_mx_amd: the input row must hold"
+                " num_cols + cast_cols columns to cast the window"
+            )
     if not moe_source_scatter_quantize_supported(num_cols):
         raise Error(
             "moe_source_scatter_quantize_mx_amd: "
@@ -6434,6 +6471,7 @@ def moe_source_scatter_quantize_mx_amd[
         ScalesEngine,
         InputEngine,
         RestoreEngine,
+        cast_cols=cast_cols,
     ]
 
     ctx.enqueue_function[kernel](
@@ -6443,6 +6481,7 @@ def moe_source_scatter_quantize_mx_amd[
         restore_tile,
         Int32(topk),
         Int32(num_slots),
+        window,
         grid_dim=(num_tokens, 1, 1),
         block_dim=(num_cols // 8, 1, 1),
         attributes=pdl_launch_attributes(PDLLevel.ON),
@@ -6586,17 +6625,17 @@ def swiglu_quantize_mx_amd[
 ](
     ctx: DeviceContext,
     output_tile: TileTensor[
-        mut=True, out_dtype, address_space=.GENERIC, ..., Engine=OutputEngine
+        mut=True, out_dtype, address_space=.generic, ..., Engine=OutputEngine
     ],
     scales_tile: TileTensor[
         mut=True,
         scales_dtype,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
         Engine=ScalesEngine,
     ],
     gate_up_tile: TileTensor[
-        mut=False, in_dtype, address_space=.GENERIC, ..., Engine=GateUpEngine
+        mut=False, in_dtype, address_space=.generic, ..., Engine=GateUpEngine
     ],
 ) raises:
     """Quantizes the gated activation of a BF16 ``[gate | up]`` tensor to
@@ -6754,9 +6793,7 @@ def quantize_dynamic_block_scaled_mxfp4_kernel[
     output_scales: TileTensor[
         .float8_e8m0fnu, scales_layout, MutAnyOrigin, Engine=ScalesEngine
     ],
-    input: TileTensor[
-        in_dtype, input_layout, ImmutAnyOrigin, Engine=InputEngine
-    ],
+    input: TileTensor[in_dtype, input_layout, ImmAnyOrigin, Engine=InputEngine],
     num_elements: Int32,
 ):
     var _num_elements = Int(num_elements)
@@ -6902,10 +6939,10 @@ def _mxfp4_dotprod[
                 (a_scales_offset + ko,)
             )
         ).cast[.float32]()
-        var b_scale = Array[_, BLOCK_N](
-            fill_with_unrolled=lambda [bn: Int]() {
+        var b_scale = Array[Float32, BLOCK_N](
+            fill_with_unrolled=lambda [bn]() {
                 imm b_scales_flat, imm b_scales_offset, imm k_groups, imm ko
-            } -> Float32: b_scales_flat.load[width=1, invariant=False](
+            }: b_scales_flat.load[width=1, invariant=False](
                 (b_scales_offset + bn * k_groups + ko,)
             ).cast[
                 .float32
@@ -6918,10 +6955,10 @@ def _mxfp4_dotprod[
                     width=4, alignment=align_of[DType.uint8](), invariant=False
                 ]((a_local_offset + ki,))
             )
-            var b_data = Array[_, BLOCK_N](
-                fill_with_unrolled=lambda [bn: Int]() {
+            var b_data = Array[Int32, BLOCK_N](
+                fill_with_unrolled=lambda [bn]() {
                     imm b_flat, imm b_local_offset, imm K
-                } -> Int32: bitcast[.int32, 1](
+                }: bitcast[.int32, 1](
                     b_flat.load[
                         width=4,
                         alignment=align_of[DType.uint8](),
@@ -6974,13 +7011,13 @@ def matmul_dynamic_block_scaled_amd_kernel[
     BScalesEngine: TensorEngine,
 ](
     c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=AEngine],
-    b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=BEngine],
+    a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=AEngine],
+    b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=BEngine],
     a_scales: TileTensor[
-        .float8_e8m0fnu, a_scales_layout, ImmutAnyOrigin, Engine=AScalesEngine
+        .float8_e8m0fnu, a_scales_layout, ImmAnyOrigin, Engine=AScalesEngine
     ],
     b_scales: TileTensor[
-        .float8_e8m0fnu, b_scales_layout, ImmutAnyOrigin, Engine=BScalesEngine
+        .float8_e8m0fnu, b_scales_layout, ImmAnyOrigin, Engine=BScalesEngine
     ],
     M: Int32,
     N: Int32,
@@ -7111,19 +7148,19 @@ def grouped_matmul_block_scaled_amd_kernel[
     ExpertIdsEngine: TensorEngine,
 ](
     c: TileTensor[out_dtype, c_layout, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, a_layout, ImmutAnyOrigin, Engine=AEngine],
-    b: TileTensor[.uint8, b_layout, ImmutAnyOrigin, Engine=BEngine],
+    a: TileTensor[.uint8, a_layout, ImmAnyOrigin, Engine=AEngine],
+    b: TileTensor[.uint8, b_layout, ImmAnyOrigin, Engine=BEngine],
     a_scales: TileTensor[
-        .float8_e8m0fnu, a_scales_layout, ImmutAnyOrigin, Engine=AScalesEngine
+        .float8_e8m0fnu, a_scales_layout, ImmAnyOrigin, Engine=AScalesEngine
     ],
     b_scales: TileTensor[
-        .float8_e8m0fnu, b_scales_layout, ImmutAnyOrigin, Engine=BScalesEngine
+        .float8_e8m0fnu, b_scales_layout, ImmAnyOrigin, Engine=BScalesEngine
     ],
     row_offsets: TileTensor[
-        .uint32, row_offsets_layout, ImmutAnyOrigin, Engine=RowOffsetsEngine
+        .uint32, row_offsets_layout, ImmAnyOrigin, Engine=RowOffsetsEngine
     ],
     expert_ids: TileTensor[
-        .int32, expert_ids_layout, ImmutAnyOrigin, Engine=ExpertIdsEngine
+        .int32, expert_ids_layout, ImmAnyOrigin, Engine=ExpertIdsEngine
     ],
     num_active_experts: Int32,
     M: Int32,

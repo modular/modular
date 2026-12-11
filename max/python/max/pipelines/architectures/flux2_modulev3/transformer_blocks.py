@@ -19,21 +19,22 @@ sharded attention paths are deferred to a multi-device follow-up.
 from __future__ import annotations
 
 from max import functional as F
-from max.dtype import DType
+from max.dtype import DType, finfo
 from max.nn import Module
 from max.nn.norm import LayerNorm
 from max.tensor import Tensor
 
 from .layers import Flux2Attention, Flux2FeedForward, Flux2ParallelSelfAttention
 
+_FLOAT16_MAX = finfo(DType.float16).max
+
 
 class Flux2TransformerBlock(Module[..., tuple[Tensor, Tensor]]):
     """Dual-stream image+text transformer block.
 
-    Mirrors the legacy
-    :class:`max.pipelines.architectures.flux2.flux2.Flux2TransformerBlock`
-    single-device path: pre-norm + modulation feeds joint attention,
-    then per-stream gate + residual + post-norm + FF + gate + residual.
+    Pre-norm + modulation feeds joint attention, then per-stream gate +
+    residual + post-norm + FF + gate + residual. At float16, the block
+    clamps both streams to the finite float16 range.
     """
 
     def __init__(
@@ -155,11 +156,14 @@ class Flux2TransformerBlock(Module[..., tuple[Tensor, Tensor]]):
             encoder_hidden_states + c_gate_mlp * context_ff_output
         )
 
-        # Float16 saturation, matching legacy block.
+        # A float16 residual stream can overflow to inf, so clamp both streams
+        # to the finite float16 range.
         if encoder_hidden_states.dtype == DType.float16:
-            encoder_hidden_states = F.min(
-                F.max(encoder_hidden_states, -65504), 65504
+            encoder_hidden_states = F.clamp(
+                encoder_hidden_states, -_FLOAT16_MAX, _FLOAT16_MAX
             )
+        if hidden_states.dtype == DType.float16:
+            hidden_states = F.clamp(hidden_states, -_FLOAT16_MAX, _FLOAT16_MAX)
 
         return encoder_hidden_states, hidden_states
 
@@ -215,6 +219,6 @@ class Flux2SingleTransformerBlock(Module[..., Tensor]):
         hidden_states = hidden_states + mod_gate * attn_output
 
         if hidden_states.dtype == DType.float16:
-            hidden_states = F.min(F.max(hidden_states, -65504), 65504)
+            hidden_states = F.clamp(hidden_states, -_FLOAT16_MAX, _FLOAT16_MAX)
 
         return hidden_states

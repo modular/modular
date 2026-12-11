@@ -750,7 +750,10 @@ struct BundledAllGather:
         )
 
 
-@extensibility.register("mo.composite.bundled.allreduce_add_rms_norm_quant_fp8")
+@extensibility.register(
+    "mo.composite.bundled.allreduce_add_rms_norm_quant_fp8",
+    extensibility.CUDA | extensibility.HIP | extensibility.METAL,
+)
 struct BundledAllReduceAddRMSNormQuantFP8:
     """Registers the `mo.composite.bundled.allreduce_add_rms_norm_quant_fp8` graph op with the graph compiler.
     """
@@ -866,7 +869,8 @@ struct BundledAllReduceAddRMSNormQuantFP8:
             return (
                 signal_buffers[i]
                 .to_tile_tensor()
-                .ptr.unsafe_bitcast[Signal]()
+                .unsafe_ptr()
+                .unsafe_bitcast[Signal]()
                 .as_unsafe_any_origin()
             )
 
@@ -892,7 +896,7 @@ struct BundledAllReduceAddRMSNormQuantFP8:
             gamma.to_tile_tensor[dtype](),
             epsilon,
             weight_offset.cast[dtype](),
-            scale_ub.to_tile_tensor[DType.float32]().ptr[],
+            scale_ub.to_tile_tensor[DType.float32]().unsafe_ptr()[],
             out_scale.to_tile_tensor[scales_type](),
             rank_sigs,
             ctx,

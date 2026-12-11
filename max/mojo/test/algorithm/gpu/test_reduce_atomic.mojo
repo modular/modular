@@ -77,11 +77,11 @@ def reduce_add_via_shared_cas(
     len_dev: Int32,
 ):
     """Same CAS-retry-loop reduction as `reduce_add_via_cas`, but on
-    threadgroup (`AddressSpace.SHARED`) memory, to exercise Apple GPU's
+    threadgroup (`AddressSpace.shared`) memory, to exercise Apple GPU's
     local-address-space `cmpxchg` path."""
     # `Int` is not device-passable; widen the fixed-width arg.
     var len = Int(len_dev)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var shared_storage = Array[Float32, 1](uninitialized=True)
     var shared = shared_storage.unsafe_ptr()
 

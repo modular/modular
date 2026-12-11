@@ -85,6 +85,41 @@ modular_py_test(
 )
 
 modular_py_test(
+    name = "test_pipelines_cli_config_file",
+    srcs = ["test_pipelines_cli_config_file.py"],
+    data = [
+        "//max/tests/integration/test_common:pipeline_model_dummy_graph_specs",
+        "//max/tests/integration/test_common/test_llama",
+    ],
+    env = {
+        "PIPELINES_CUSTOM_ARCHITECTURE": "max/tests/integration/test_common:pipeline_model_dummy_graph_specs",
+        "TEST_LLAMA_REPO": (
+            "max/tests/integration/test_common/test_llama"
+        ),
+    },
+    # Imported by --custom-architectures at runtime.
+    ignore_extra_deps = [
+        "//max/tests/integration/test_common:pipeline_model_dummy_graph_specs",
+    ],
+    tags = [
+        "no-sandbox",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),  # FIXME: MOCO-2411
+    deps = [
+        "//max/python/max/_artifact:export",
+        "//max/python/max/_entrypoints",
+        "//max/python/max/_entrypoints:pipelines",
+        "//max/python/max/driver",
+        "//max/python/max/pipelines/lib",
+        "//max/tests/integration/test_common:pipeline_model_dummy_graph_specs",
+        requirement("click"),
+    ],
+)
+
+modular_py_test(
     name = "test_pipelines_cli_gpu",
     size = "enormous",
     srcs = ["test_pipelines_cli_gpu.py"],
@@ -205,6 +240,7 @@ modular_multi_py_version_test(
         "//conditions:default": [],
     }),
     deps = [
+        "//max/python/max/_entrypoints",
         "//max/python/max/_entrypoints:pipelines",
         "//max/python/max/experimental/cascade/serve:main_lib",
         "//max/python/max/pipelines/lib",
@@ -264,9 +300,10 @@ _QUANT_ERROR_CASES = [
 ]
 
 # Architectures are loaded by name from the registry, so pydeps sees them as
-# unused even though retrieve_factory needs them on the import path.
+# unused even though retrieve_factory needs them on the import path. Gemma 3
+# registers from max[contrib].
 _QUANT_ERROR_ARCHES = [
-    "//max/python/max/pipelines/architectures/gemma3_modulev3",
+    "//max/contrib/python/max_contrib",
     "//max/python/max/pipelines/architectures/olmo2_modulev3",
 ]
 

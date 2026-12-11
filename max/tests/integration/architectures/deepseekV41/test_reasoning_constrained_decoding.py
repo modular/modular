@@ -26,8 +26,8 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from max._core import xgrammar as xgr
-from max.pipelines.architectures.deepseekV4.reasoning import (
-    DeepseekV4ReasoningParser,
+from max.pipelines.architectures.deepseekV41.reasoning import (
+    DeepseekV41ReasoningParser,
 )
 from max.pipelines.context import (
     GrammarEnforcementState,
@@ -35,8 +35,8 @@ from max.pipelines.context import (
 )
 from max.pipelines.lib.registry import _ThinkingRegionNewContext
 
-THINK_START = DeepseekV4ReasoningParser.REASONING_START
-THINK_END = DeepseekV4ReasoningParser.REASONING_END
+THINK_START = DeepseekV41ReasoningParser.REASONING_START
+THINK_END = DeepseekV41ReasoningParser.REASONING_END
 _MARKERS = [THINK_START, THINK_END]
 
 _SCHEMA = {

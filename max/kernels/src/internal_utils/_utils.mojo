@@ -16,8 +16,9 @@ from std.collections import Optional
 from std.math import ceildiv, floor, gcd
 from std.os import getenv
 from std.sys import argv, get_defined_bool, get_defined_string
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from std.benchmark import (
     Bench,
     Bencher,
@@ -52,7 +53,7 @@ struct InitializationType(
     # cases do not cover, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "zero".value,
         "one".value,
         "uniform_distribution".value,
@@ -60,7 +61,7 @@ struct InitializationType(
         "fill".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -250,14 +251,14 @@ def _get_arg(handle: String) -> Optional[String]:
 
 def arg_parse(handle: String, default: Int) raises -> Int:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return Int(val)
     return default
 
 
 def arg_parse(handle: String, default: Bool) raises -> Bool:
     var val = _get_arg(handle)
-    if case .Some(value) = val:
+    if case .some(value) = val:
         match value:
             case "True":
                 return True
@@ -270,14 +271,14 @@ def arg_parse(handle: String, default: Bool) raises -> Bool:
 
 def arg_parse(handle: String, default: String) raises -> String:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return val
     return default
 
 
 def arg_parse(handle: String, default: Float64) raises -> Float64:
     var val = _get_arg(handle)
-    if case .Some(val) = val:
+    if case .some(val) = val:
         return atof(val)
     return default
 
@@ -424,7 +425,7 @@ def init_vector_gpu[
                 values = SIMD[dtype, 4](rng.step_uniform())
 
             elif dtype.is_unsigned():
-                values = (rng.step() & Scalar[dtype].MAX.cast[.uint32]()).cast[
+                values = (rng.step() & Scalar[dtype].max.cast[.uint32]()).cast[
                     dtype
                 ]()
             else:

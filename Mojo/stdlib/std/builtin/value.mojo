@@ -93,8 +93,8 @@ trait Defaultable:
                 T, Defaultable
             ), _field_conforms_to_error[
                 Parent=Self,
-                FieldIndex=i,
-                ParentConformsTo="Defaultable",
+                field_index=i,
+                parent_conforms_to="Defaultable",
             ]()
             # TODO(MOCO-5088): Inline the `unsafe_write(init_with=)` once a
             # lambda can bind a `comptime for` loop's field type.
@@ -107,7 +107,7 @@ def _default_init_field[
     origin: MutOrigin,
     //,
 ](ptr: MutPointer[T, origin]) where conforms_to(T, Defaultable):
-    ptr.unsafe_write(init_with=lambda () -> T: T())
+    ptr.unsafe_write(init_with=lambda (): T())
 
 
 trait TrivialRegisterPassable(

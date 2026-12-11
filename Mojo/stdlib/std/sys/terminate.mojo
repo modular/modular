@@ -24,12 +24,12 @@ def exit() -> Never:
     exit(0)
 
 
-def exit[intable: Intable](code: intable) -> Never:
+def exit[T: Intable](code: T) -> Never:
     """Exits from Mojo. Unlike the Python implementation this does not raise an
     exception to exit.
 
     Parameters:
-        intable: The type of the exit code.
+        T: The type of the exit code.
 
     Args:
         code: The exit code.

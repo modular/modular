@@ -1,0 +1,83 @@
+load("//bazel:api.bzl", "modular_py_test", "requirement")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+# Differential contract: `max serve` vs `max serve --cascade` on the same
+# offline tiny llama checkpoint. Starts both servers as subprocesses and diffs
+# their responses; intentional differences live in the test's allowlist.
+#
+# Lives outside the serving test packages so no conftest imports MAX and
+# initializes a device context in the test process before the servers start.
+modular_py_test(
+    name = "test_cascade_contract",
+    size = "medium",
+    srcs = ["test_cascade_contract.py"],
+    data = [
+        "//max/tests/integration/architectures/llama3/testdata",
+    ],
+    # The Bazel test env caps the device memory manager at this budget, and
+    # both servers inherit it. The default (~1 GiB) leaves the model worker no
+    # room for a KV cache. Apple GPU executors cannot fit this request, and
+    # the test runs on CPU there.
+    exec_properties = select({
+        "//:amd_gpu": {"test.resources:gpu-memory": "32"},
+        "//:nvidia_gpu": {"test.resources:gpu-memory": "32"},
+        "//conditions:default": {},
+    }),
+    # The servers import these in their own processes, which the import
+    # scan of this file cannot see.
+    ignore_extra_deps = [
+        "//max/python/max/_entrypoints:_pipelines",
+        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
+    ],
+    # The servers load the model, bind localhost ports, and spawn workers.
+    tags = ["no-sandbox"],
+    deps = [
+        "//max/python/max/_entrypoints:_pipelines",
+        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
+        requirement("httpx"),
+    ],
+)
+
+modular_py_test(
+    name = "test_cascade_contract_gpu",
+    size = "medium",
+    srcs = ["test_cascade_contract.py"],
+    data = [
+        "//max/tests/integration/architectures/llama3/testdata",
+    ],
+    env = {
+        "CASCADE_DEVICES": "gpu",
+        "CASCADE_QUANTIZATION": "float32",
+        "CASCADE_STRUCTURED_OUTPUT": "1",
+    },
+    exec_properties = {
+        "test.resources:gpu-memory": "32",
+    },
+    gpu_constraints = [
+        "//:has_gpu",
+        "//:nvidia_gpu",
+    ],
+    ignore_extra_deps = [
+        "//max/python/max/_entrypoints:_pipelines",
+        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
+    ],
+    tags = [
+        "gpu",
+        "no-sandbox",
+        "postsubmit",
+    ],
+    deps = [
+        "//max/python/max/_entrypoints:_pipelines",
+        "//max/python/max/pipelines/architectures/llama3",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
+        requirement("httpx"),
+    ],
+)

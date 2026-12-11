@@ -294,6 +294,14 @@ MojoValue MojoBuilder::listLiteral(ArrayRef<MojoValue> values) {
 
   return MojoValue(std::move(str));
 }
+MojoValue MojoBuilder::arrayVar(llvm::StringRef elementType,
+                                ArrayRef<MojoValue> values) {
+  auto name = newVar("var");
+  statement("var ",
+            createTypedVar(name, makeMojoArrayType(elementType, values.size())),
+            " = ", listLiteral(values));
+  return name;
+}
 MojoValue MojoBuilder::tupleType(ArrayRef<MojoValue> elements) {
   std::string str;
   llvm::raw_string_ostream os(str);

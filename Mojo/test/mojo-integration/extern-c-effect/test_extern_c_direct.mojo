@@ -10,13 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests that @extern with abi("C") calls C library functions with the correct
+# Tests that @extern with abi(.c) calls C library functions with the correct
 # C ABI at the call site (ConvertKGENCall path, direct named-symbol calls).
 #
 # Unlike external_call[], @extern binds a symbol name to a Mojo declaration
 # and lets users call it with ordinary Mojo call syntax.  This test verifies
 # that the C ABI coercion is applied correctly at the call site when a
-# function is declared with both @extern and abi("C").
+# function is declared with both @extern and abi(.c).
 #
 # Two struct types are used:
 #
@@ -43,17 +43,17 @@ struct BigStruct(TrivialRegisterPassable):
 
 
 @extern("c_add_one")
-def c_add_one(p: FloatPair) abi("C") -> FloatPair:
+def c_add_one(p: FloatPair) abi(.c) -> FloatPair:
     ...
 
 
 @extern("c_add_ten")
-def c_add_ten(p: FloatPair) abi("C") -> FloatPair:
+def c_add_ten(p: FloatPair) abi(.c) -> FloatPair:
     ...
 
 
 @extern("c_big_struct_add_one")
-def c_big_struct_add_one(p: BigStruct) abi("C") -> BigStruct:
+def c_big_struct_add_one(p: BigStruct) abi(.c) -> BigStruct:
     ...
 
 

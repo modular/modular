@@ -21,6 +21,9 @@ from max.nn._graph_ops import (
     _router_gate_mixed_gemv,
 )
 from max.nn._graph_ops import grouped_matmul_ragged as _grouped_matmul_ragged
+from max.nn._graph_ops import (
+    grouped_matmul_weight_only as _grouped_matmul_weight_only,
+)
 from max.nn._graph_ops import moe_create_indices as _moe_create_indices
 from max.nn._graph_ops import (
     moe_create_indices_packed as _moe_create_indices_packed,
@@ -84,6 +87,42 @@ def grouped_matmul_ragged_rule(
 
 grouped_matmul_ragged = F.functional(
     _grouped_matmul_ragged, rule=grouped_matmul_ragged_rule
+)
+
+
+def grouped_matmul_weight_only_rule(
+    hidden_states: TensorLayout,
+    weight: TensorLayout,
+    weight_scales: TensorLayout,
+    expert_start_indices: TensorLayout,
+    expert_ids: TensorLayout,
+    expert_scales: TensorLayout | None = None,
+    out_type: DType = DType.bfloat16,
+) -> list[AxisAssignment]:
+    """Strategies for the packed-weight MoE matmul ``hidden_states @ weight.T``.
+
+    ``weight`` is ``[num_experts, N, K]`` for MXFP8 and
+    ``[num_experts, N, K // 2]`` for NVFP4, and ``weight_scales`` holds one
+    block scale per ``N`` row, so the two shard the same way. The output is
+    ``[tokens, N]``; the per-expert metadata stays ``Replicated``.
+
+    There is no row-parallel strategy: the packed weight and its scales split
+    the contraction axis at different granularities (``K // 2`` and
+    ``K // 16`` for NVFP4), so that split needs a kernel that reduces a
+    partial contraction first.
+    """
+    per_expert = (R,) if expert_scales is not None else ()
+    return [
+        AxisAssignment((R, R, R, R, R, *per_expert), (R,)),
+        # Column-parallel: weight's N (out) axis sharded -> output's N axis.
+        AxisAssignment(
+            (R, Sharded(1), Sharded(1), R, R, *per_expert), (Sharded(1),)
+        ),
+    ]
+
+
+grouped_matmul_weight_only = F.functional(
+    _grouped_matmul_weight_only, rule=grouped_matmul_weight_only_rule
 )
 
 
@@ -270,6 +309,7 @@ __all__ = [
     "fused_silu",
     "fused_silu_quantized",
     "grouped_matmul_ragged",
+    "grouped_matmul_weight_only",
     "mixed_gemv_epilogue",
     "moe_create_indices",
     "moe_create_indices_packed",

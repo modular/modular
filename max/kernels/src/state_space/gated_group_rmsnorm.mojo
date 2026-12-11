@@ -108,9 +108,9 @@ def gated_group_rmsnorm_kernel[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     output: TileTensor[dtype, OutLayout, MutAnyOrigin, Engine=OutEngine],
-    y: TileTensor[dtype, YLayout, ImmutAnyOrigin, Engine=YEngine],
+    y: TileTensor[dtype, YLayout, ImmAnyOrigin, Engine=YEngine],
     weight: TileTensor[
-        .float32, WeightLayout, ImmutAnyOrigin, Engine=WeightEngine
+        .float32, WeightLayout, ImmAnyOrigin, Engine=WeightEngine
     ],
     n_rows_dev: Int32,
     num_groups_dev: Int32,
@@ -208,9 +208,9 @@ def gated_group_rmsnorm_vec_kernel[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     output: TileTensor[dtype, OutLayout, MutAnyOrigin, Engine=OutEngine],
-    y: TileTensor[dtype, YLayout, ImmutAnyOrigin, Engine=YEngine],
+    y: TileTensor[dtype, YLayout, ImmAnyOrigin, Engine=YEngine],
     weight: TileTensor[
-        .float32, WeightLayout, ImmutAnyOrigin, Engine=WeightEngine
+        .float32, WeightLayout, ImmAnyOrigin, Engine=WeightEngine
     ],
     n_rows_dev: Int32,
     num_groups_dev: Int32,

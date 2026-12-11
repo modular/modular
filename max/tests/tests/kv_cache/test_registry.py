@@ -46,7 +46,6 @@ from max.pipelines.kv_cache.config import KVConnectorConfig
 from max.pipelines.kv_cache.registry import (
     CompileOnlyKVCacheManager,
     _use_jenga_kv_cache,
-    jenga_supports_di,
 )
 
 
@@ -74,7 +73,6 @@ def _load_kv_manager_with_defaults(
     max_seq_len: int,
     session: InferenceSession,
     available_cache_memory: int,
-    is_di_enabled: bool = False,
     model_name: str = "FAKE",
 ) -> PagedKVCacheManagerInterface:
     return load_kv_manager(
@@ -83,7 +81,6 @@ def _load_kv_manager_with_defaults(
         max_seq_len=max_seq_len,
         session=session,
         available_cache_memory=available_cache_memory,
-        is_di_enabled=is_di_enabled,
         model_name=model_name,
         max_num_input_tokens=None,
     )
@@ -102,55 +99,8 @@ class TestUseJengaKvCache:
         monkeypatch.setenv("MODULAR_USE_LEGACY_KV_CACHE", "1")
         assert not _use_jenga_kv_cache(
             create_kv_params(),
-            is_di_enabled=False,
             model_name=model_name,
         )
-
-    def test_disaggregated_inference_keeps_jenga_for_full_attention(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("MODULAR_USE_LEGACY_KV_CACHE", raising=False)
-        assert _use_jenga_kv_cache(
-            create_kv_params(),
-            is_di_enabled=True,
-            model_name="meta-llama/Llama-3.1-8B-Instruct",
-        )
-
-    def test_disaggregated_inference_rejects_sliding_window(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.delenv("MODULAR_USE_LEGACY_KV_CACHE", raising=False)
-        sliding = MHAKVCacheParams(
-            dtype=DType.bfloat16,
-            n_kv_heads=8,
-            head_dim=128,
-            num_layers=2,
-            devices=[DeviceRef.GPU()],
-            page_size=128,
-            window_size=4096,
-        )
-        assert not jenga_supports_di(sliding)
-        with pytest.raises(ValueError, match="only full-attention"):
-            _use_jenga_kv_cache(
-                sliding,
-                is_di_enabled=True,
-                model_name="openai/gpt-oss-20b",
-            )
-
-    def test_legacy_env_rejects_disaggregated_inference(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        monkeypatch.setenv("MODULAR_USE_LEGACY_KV_CACHE", "1")
-        with pytest.raises(
-            ValueError,
-            match=r"Disaggregated inference.*legacy KV manager.*Unset"
-            r" MODULAR_USE_LEGACY_KV_CACHE",
-        ):
-            _use_jenga_kv_cache(
-                create_kv_params(),
-                is_di_enabled=True,
-                model_name="meta-llama/Llama-3.1-8B-Instruct",
-            )
 
     @pytest.mark.parametrize(
         "connector",
@@ -174,7 +124,7 @@ class TestUseJengaKvCache:
             match=rf"'{connector.value}' KV connector.*legacy KV manager.*"
             r"Unset MODULAR_USE_LEGACY_KV_CACHE",
         ):
-            _use_jenga_kv_cache(params, is_di_enabled=False, model_name="FAKE")
+            _use_jenga_kv_cache(params, model_name="FAKE")
 
     def test_jenga_accepts_kv_connector(
         self, monkeypatch: pytest.MonkeyPatch
@@ -187,9 +137,7 @@ class TestUseJengaKvCache:
                 type=KVConnectorType.rust_tiered
             ),
         )
-        assert _use_jenga_kv_cache(
-            params, is_di_enabled=False, model_name="FAKE"
-        )
+        assert _use_jenga_kv_cache(params, model_name="FAKE")
 
     def test_a_state_selects_jenga_whatever_else_says(
         self, monkeypatch: pytest.MonkeyPatch
@@ -213,13 +161,7 @@ class TestUseJengaKvCache:
                 ),
             }
         )
-        assert _use_jenga_kv_cache(
-            with_state, is_di_enabled=False, model_name="FAKE"
-        )
-        with pytest.raises(ValueError, match="only full-attention"):
-            _use_jenga_kv_cache(
-                with_state, is_di_enabled=True, model_name="FAKE"
-            )
+        assert _use_jenga_kv_cache(with_state, model_name="FAKE")
 
     def test_legacy_env_rejects_scratch_leaf(
         self, monkeypatch: pytest.MonkeyPatch
@@ -237,15 +179,14 @@ class TestUseJengaKvCache:
             ValueError,
             match=r"scratch KV cache leaf.*Unset MODULAR_USE_LEGACY_KV_CACHE",
         ):
-            _use_jenga_kv_cache(params, is_di_enabled=False, model_name="FAKE")
+            _use_jenga_kv_cache(params, model_name="FAKE")
 
     def test_nvfp4_mla_cache_selects_jenga(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """An NVFP4 MLA cache pages its scales as their own Jenga leaf. The
         sparse MLA kernels read them through the scales lookup table, so it
-        needs no legacy cache, which has no KV connectors or disaggregated
-        inference."""
+        needs no legacy cache, which has no KV connectors."""
         monkeypatch.delenv("MODULAR_USE_LEGACY_KV_CACHE", raising=False)
         nvfp4 = MLAKVCacheParams(
             dtype=DType.uint8,
@@ -265,10 +206,7 @@ class TestUseJengaKvCache:
             {"mla": nvfp4, "indexer": create_kv_params(num_layers=2)}
         )
         for params in (nvfp4, multi):
-            for is_di_enabled in (False, True):
-                assert _use_jenga_kv_cache(
-                    params, is_di_enabled=is_di_enabled, model_name="FAKE"
-                )
+            assert _use_jenga_kv_cache(params, model_name="FAKE")
 
 
 @pytest.mark.parametrize(
@@ -560,7 +498,6 @@ class TestKvCacheMemorySize:
             self.PLENTY,
             self.BATCH,
             self.SEQ,
-            is_di_enabled=False,
             model_name=model_name,
         )
 

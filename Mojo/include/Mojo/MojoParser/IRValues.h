@@ -64,6 +64,7 @@
 #include "mlir/IR/Value.h"
 
 namespace M::KGEN::LIT {
+class ASTDecl;
 class BaseDLValue;
 struct ParsedArgument;
 class ExprNode;
@@ -460,22 +461,34 @@ public:
   static LambdaUValue
   create(SMLoc loc, FnTypeGeneratorType partialSignature,
          ArrayRef<ParsedArgument> params, ArrayRef<ParsedArgument> args,
-         const ExprNode *bodyExpr, ArrayRef<Capture> captures,
-         bool hasExplicitCaptureList,
+         const ParsedArgument *resultArg, const ExprNode *bodyExpr,
+         ArrayRef<Capture> captures, bool hasExplicitCaptureList,
          std::optional<CaptureConvention> captureAllByConvention);
 
   SMLoc getLoc() const;
   FnTypeGeneratorType getPartialSignature() const;
+  /// Resolves the partial signature of a lambda with no contextual type by
+  /// filling each unresolved entry with its default with the given result type.
+  ///
+  /// NOTE:This function assumes that all parameters/arguments types are fully
+  /// specified in the lambda expression, it returns nullptr if not.
+  FnTypeGeneratorType finalizeWithoutCtxSig(IREmitter &emitter,
+                                            Type resultType) const;
+
   ArrayRef<ParsedArgument> getParams() const;
   ArrayRef<ParsedArgument> getArgs() const;
+  /// Returns the parsed result, from either `-> T` or an `out` argument.
+  const ParsedArgument &getResultArg() const;
   const ExprNode *getBodyExpr() const;
   ArrayRef<Capture> getCaptures() const;
   bool hasExplicitCaptureList() const;
   std::optional<CaptureConvention> getCaptureAllByConvention() const;
 
+  CValue emitAsCValue(IREmitter &emitter, ExprDest &dest);
   CValue emitAsCValue(IREmitter &emitter, FnTypeGeneratorType ctxSig,
                       bool requireThin);
 
+  bool hasFullyTypedArgParamList() const;
   bool mightBeThin() const {
     return !getCaptureAllByConvention().has_value() && getCaptures().empty();
   }

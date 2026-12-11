@@ -51,15 +51,15 @@ def _ulp_diff[
     dtype: DType
 ](a: Scalar[dtype], b: Scalar[dtype]) -> Int where dtype.is_floating_point():
     if isnan(a) or isnan(b):
-        return 0 if isnan(a) and isnan(b) else Int.MAX
+        return 0 if isnan(a) and isnan(b) else Int.max
     if isinf(a) or isinf(b):
-        return 0 if a == b else Int.MAX
+        return 0 if a == b else Int.max
     # A ULP budget must not hide a wrong sign on zeros or tiny values.
     if FPUtils[dtype].get_sign(a) != FPUtils[dtype].get_sign(b):
-        return Int.MAX
+        return Int.max
     var a_bits = FPUtils[dtype].bitcast_to_uint(a).cast[.uint64]()
     var b_bits = FPUtils[dtype].bitcast_to_uint(b).cast[.uint64]()
-    # Same-sign finite encodings differ by less than Int.MAX, even for f64.
+    # Same-sign finite encodings differ by less than Int.max, even for f64.
     return Int(max(a_bits, b_bits) - min(a_bits, b_bits))
 
 
@@ -70,14 +70,14 @@ def _check_comparator[dtype: DType]() raises where dtype.is_floating_point():
     assert_true(_ulp_diff(infinity, infinity) == 0)
     assert_true(_ulp_diff(-infinity, -infinity) == 0)
     assert_true(_ulp_diff(nan[dtype](), nan[dtype]()) == 0)
-    assert_true(_ulp_diff(largest, infinity) == Int.MAX)
-    assert_true(_ulp_diff(infinity, largest) == Int.MAX)
-    assert_true(_ulp_diff(-largest, -infinity) == Int.MAX)
-    assert_true(_ulp_diff(infinity, -infinity) == Int.MAX)
-    assert_true(_ulp_diff(nan[dtype](), T(1)) == Int.MAX)
-    assert_true(_ulp_diff(T(1), nan[dtype]()) == Int.MAX)
-    assert_true(_ulp_diff(T(0), T(-0.0)) == Int.MAX)
-    assert_true(_ulp_diff(largest, -largest) == Int.MAX)
+    assert_true(_ulp_diff(largest, infinity) == Int.max)
+    assert_true(_ulp_diff(infinity, largest) == Int.max)
+    assert_true(_ulp_diff(-largest, -infinity) == Int.max)
+    assert_true(_ulp_diff(infinity, -infinity) == Int.max)
+    assert_true(_ulp_diff(nan[dtype](), T(1)) == Int.max)
+    assert_true(_ulp_diff(T(1), nan[dtype]()) == Int.max)
+    assert_true(_ulp_diff(T(0), T(-0.0)) == Int.max)
+    assert_true(_ulp_diff(largest, -largest) == Int.max)
     assert_true(_ulp_diff(T(1), T(1)) == 0)
     var one_bits = FPUtils[dtype].bitcast_to_integer(T(1))
     var next_one = FPUtils[dtype].bitcast_from_integer(one_bits + 1)
@@ -94,7 +94,7 @@ def _check_comparator[dtype: DType]() raises where dtype.is_floating_point():
         var x = FP.bitcast_from_integer(bits)
         assert_true(_is_tiny_identity(x))
         assert_true(_is_tiny_identity(FP.set_sign(x, True)))
-        assert_true(_ulp_diff(x, FP.set_sign(x, True)) == Int.MAX)
+        assert_true(_ulp_diff(x, FP.set_sign(x, True)) == Int.max)
     assert_true(not _is_tiny_identity(T(0)))
     assert_true(not _is_tiny_identity(T(1)))
 

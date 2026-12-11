@@ -465,6 +465,7 @@ static void processRegion(
       // which the GEP/offset occurs could have a different value for the
       // alloc than at the load.
       ImplicitLocOpBuilder b(load.getLoc(), OpBuilder(load));
+      bool loadsWholeAllocation = alloc.getResult() == load.getPtr();
       OpOperand *operand = &load->getOpOperand(0);
       for (Operation *defOp = operand->get().getDefiningOp(); defOp != alloc;
            defOp = operand->get().getDefiningOp()) {
@@ -480,7 +481,7 @@ static void processRegion(
 
       // Save the value of the load for copy elision.
       // TODO(#22921): Support copy elision on aliases.
-      if (alloc.getResult() == load.getPtr())
+      if (loadsWholeAllocation)
         loadValues.try_emplace(load, value);
       continue;
     }

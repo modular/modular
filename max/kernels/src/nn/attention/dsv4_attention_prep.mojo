@@ -73,13 +73,13 @@ def dsv4_qkv_prep_ragged_paged[
     //,
     rope_dim: Int,
 ](
-    q_output: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
-    q: TileTensor[mut=False, act_type, address_space=.GENERIC, ...],
-    kv: TileTensor[mut=False, act_type, address_space=.GENERIC, ...],
-    kv_gamma: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    freqs: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    q_output: TileTensor[mut=True, act_type, address_space=.generic, ...],
+    q: TileTensor[mut=False, act_type, address_space=.generic, ...],
+    kv: TileTensor[mut=False, act_type, address_space=.generic, ...],
+    kv_gamma: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    freqs: TileTensor[mut=False, .float32, address_space=.generic, ...],
     input_row_offsets: TileTensor[
-        mut=False, .uint32, address_space=.GENERIC, ...
+        mut=False, .uint32, address_space=.generic, ...
     ],
     swa_cache: cache_t,
     kv_col: Int,

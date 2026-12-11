@@ -92,11 +92,11 @@ from max.nn.kv_cache import (
     PagedCacheValues,
 )
 from max.nn.module import InputType
-from max.pipelines.architectures.dflash_mimo_v2_modulev3 import DFlashMiMoV2
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.model_config import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash import DFlashMiMoV2
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.model_config import (
     DFlashMiMoV2Config,
 )
-from max.pipelines.architectures.dflash_mimo_v2_modulev3.weight_adapters import (
+from max.pipelines.architectures.mimo_v2_modulev3.dflash.weight_adapters import (
     MASK_EMBEDDING,
     drafter_tensor_shapes,
 )
@@ -659,7 +659,7 @@ def _run_drafter(
             weights={f"drafter.{k}": v for k, v in strict_state.items()},
             name=f"dflash_v3_drafter_{probe_type.__name__}",
         )
-        return compilation.CompiledCallable(graph, registry, session=session)
+        return graph.compile(registry, session=session)
 
     write_call = staged(_WriteProbe, *tap_layout, offsets_layout, *kv_types)
     block_call = staged(_BlockProbe, rows_layout, offsets_layout, *kv_types)

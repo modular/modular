@@ -24,6 +24,7 @@ BlockScaledMatmulConfig extends this with 3 scaling-specific fields
 ranges and alignment requirements differ between standard and scaled kernels.
 """
 
+from std.builtin._enum import EnumLike
 from std.hash.hasher import Hasher
 from std.collections.set import Set
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
@@ -75,14 +76,14 @@ struct GEMMKind(
     # for them, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "GEMM".value,
         "BMM".value,
         "GMM".value,
         "BLOCK_SCALED_1D2D_FP8".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -758,7 +759,7 @@ struct MatmulConfig[
             epilogue_is_1d,
         )
 
-        if case .Some(epilogue_stages) = num_tma_epilogue_pipeline_stages:
+        if case .some(epilogue_stages) = num_tma_epilogue_pipeline_stages:
             self.num_tma_epilogue_pipeline_stages = epilogue_stages
         else:
             self.num_tma_epilogue_pipeline_stages = (
@@ -781,7 +782,7 @@ struct MatmulConfig[
             epilogue_is_1d=self.epilogue_is_1d,
         )
 
-        if case .Some(num_pipeline_stages) = num_pipeline_stages:
+        if case .some(num_pipeline_stages) = num_pipeline_stages:
             assert (
                 num_pipeline_stages <= max_num_pipeline_stages
             ), "MatmulConfig requested num_pipeline_stages exceeds smem budget."
@@ -812,9 +813,9 @@ struct MatmulConfig[
         # derivable from mma_shape, so they are explicit opt-in knobs;
         # applied last so the default derivations (block_tile_shape, A/B
         # swizzles) are unaffected.
-        if case .Some(output_tile_shape) = output_tile_shape:
+        if case .some(output_tile_shape) = output_tile_shape:
             self.output_tile_shape = output_tile_shape
-        if case .Some(c_swizzle) = c_swizzle:
+        if case .some(c_swizzle) = c_swizzle:
             self.c_swizzle = c_swizzle
 
     def swap_AB_type(
@@ -1035,7 +1036,7 @@ def choose_config[
     var k_group_size = 1  # maybe increased for small M later
 
     var mma_mn = Tuple[Int, Int](256, 256)
-    var min_num_waves = Int.MAX
+    var min_num_waves = Int.max
 
     # Traverse possible combinations of BM x MMA_N to choose the one minimizes the
     # workload per SM. The computation per SM is the flops (ignoring 2x in 2MNK)
@@ -1135,7 +1136,7 @@ def choose_config[
     if output_block_size <= 64 * 16 and ceildiv(K, BK) % 4 == 0:
         k_group_size = 4
 
-    var min_load_volume = Int.MAX
+    var min_load_volume = Int.max
     var optimal_block_swizzle_size = 0
 
     # Tile waves when there are >= 4 waves. In theory it should be >=2, but let's
@@ -1497,7 +1498,7 @@ struct BlockScaledMatmulConfig[
             reserved_smem=reserved_smem,
         )
 
-        if case .Some(num_pipeline_stages) = num_pipeline_stages:
+        if case .some(num_pipeline_stages) = num_pipeline_stages:
             assert num_pipeline_stages <= max_num_pipeline_stages, (
                 "BlockScaledMatmulConfig requested num_pipeline_stages exceeds"
                 " smem budget. "
@@ -1784,7 +1785,7 @@ def choose_block_scaled_config[
     var k_group_size = 1  # maybe increased for small M later
 
     var mma_mn = Tuple[Int, Int](256, 256)
-    var min_num_waves = Int.MAX
+    var min_num_waves = Int.max
 
     # Traverse possible combinations of BM x MMA_N to choose the one minimizes the
     # workload per SM. The computation per SM is the flops (ignoring 2x in 2MNK)
@@ -1847,7 +1848,7 @@ def choose_block_scaled_config[
     if output_block_size <= 64 * 16 and num_k_iters % 4 == 0:
         k_group_size = 4
 
-    var min_load_volume = Int.MAX
+    var min_load_volume = Int.max
     var optimal_block_swizzle_size = 0
 
     # Tile waves when there are >= 4 waves. In theory it should be >=2, but let's

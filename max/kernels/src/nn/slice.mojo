@@ -50,12 +50,12 @@ def slice_dim_as_view[
 ) -> TileTensor[
     dtype,
     Layout[
-        shape_types=DynamicCoord[.int64, tensor.rank].element_types,
-        stride_types=DynamicCoord[.int64, tensor.rank].element_types,
+        shape_types=DynamicCoord[.int64, tensor.rank].Ts,
+        stride_types=DynamicCoord[.int64, tensor.rank].Ts,
     ],
     tensor.origin,
     Engine=tensor.Engine.OffsetResultType[
-        TypeList.of[Scalar[tensor.linear_idx_type]]()
+        TypeList.Of[Scalar[tensor.linear_idx_type]]()
     ],
     address_space=tensor.address_space,
 ]:
@@ -126,12 +126,12 @@ def slice_as_view[
 ) -> TileTensor[
     dtype,
     Layout[
-        shape_types=DynamicCoord[.int64, tensor.rank].element_types,
-        stride_types=DynamicCoord[.int64, tensor.rank].element_types,
+        shape_types=DynamicCoord[.int64, tensor.rank].Ts,
+        stride_types=DynamicCoord[.int64, tensor.rank].Ts,
     ],
     tensor.origin,
     Engine=tensor.Engine.OffsetResultType[
-        TypeList.of[Scalar[tensor.linear_idx_type]]()
+        TypeList.Of[Scalar[tensor.linear_idx_type]]()
     ],
     address_space=tensor.address_space,
 ]:

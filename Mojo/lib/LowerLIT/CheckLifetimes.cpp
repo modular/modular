@@ -18,6 +18,8 @@
 
 #include "Mojo/ToolCommon/KGENPasses.h"
 
+#include "SingletonTypeHelper.h"
+
 #include "Mojo/HLCFDialect/HLCFOps.h"
 #include "Mojo/HLCFDialect/HLCFUtils.h"
 #include "Mojo/KGENDialect/KGENOps.h"
@@ -226,8 +228,15 @@ struct StructLayout {
     unsigned startBit;
     unsigned numBits;
   };
+  struct Element {
+    Type type;
+    unsigned startBit;
+    unsigned numBits;
+  };
   /// Stored fields in declaration order.
   SmallVector<Field> fields;
+  /// Logical inline elements, when the struct exposes element origins.
+  SmallVector<Element> elements;
   /// Total bits, including the whole-object bit.
   unsigned numBits = 0;
 };
@@ -236,7 +245,8 @@ struct StructLayout {
 /// pass. The declaration maps are immutable after construction; struct layouts
 /// are filled in lazily under `layoutMutex`.
 struct WholeProgramState {
-  WholeProgramState(Operation *module, std::vector<FnOp> &funcList);
+  WholeProgramState(Operation *module, std::vector<FnOp> &funcList,
+                    StructDecls &structDecls);
 
   /// Return the layout for `type`. The first caller runs `compute` to fill it
   /// in; concurrent callers for the same type block until that finishes, so
@@ -287,9 +297,13 @@ private:
 };
 } // namespace
 
-/// Find all the functions and types in the module.
+/// Find all the functions and types in the module. `structDecls` gets the
+/// structs in module order, unlike `structMap`, whose iteration order changes
+/// between runs, so `checkNoByValueStructCycles` reports the same struct each
+/// time.
 WholeProgramState::WholeProgramState(Operation *module,
-                                     std::vector<FnOp> &funcList) {
+                                     std::vector<FnOp> &funcList,
+                                     StructDecls &structDecls) {
   module->walk([&](Operation *op) {
     // Collect functions.
     if (auto funcOp = dyn_cast<FnOp>(op)) {
@@ -321,8 +335,22 @@ WholeProgramState::WholeProgramState(Operation *module,
           break;
         }
       }
-      structMap[getFullyResolvedSymbolRef(structOp)] = {structOp,
-                                                        deinitableConformance};
+      SymbolRefAttr symbol = getFullyResolvedSymbolRef(structOp);
+      structMap[symbol] = {structOp, deinitableConformance};
+
+      StructDecl &decl =
+          structDecls.structDecls[flattenSymbolRefAttr(symbol).getAttr()];
+      decl.sourceName = structOp.getSourceNameAttr();
+      decl.decls = structOp.getParamsAttr();
+      decl.loc = structOp->getLoc();
+      // The check takes every struct that appears in a field type as held by
+      // value: e.g. the `Self` in `Array`'s `var _array: Self.type`, although
+      // `.type` names a member of `Array`, not an `Array`. Canonicalization
+      // replaces `Self.type` with the type it represents, here
+      // `!pop.array<length, T>`.
+      for (StructFieldOp field : structOp.getFieldDecls())
+        decl.fields.emplace_back(field.getNameAttr(),
+                                 getCanonicalType(field.getType()));
     } else if (auto traitOp = dyn_cast<LIT::TraitDeclOp>(op)) {
       traitMap[getFullyResolvedSymbolRef(traitOp)] = traitOp;
     }
@@ -389,6 +417,16 @@ struct TypeDeclInfo {
   /// specified type, or nullopt when the type has no such field.
   std::optional<StructLayout::Field> findField(LIT::StructType type,
                                                StringAttr fieldName) const;
+
+  /// Return the flattened bit offset, width, and type of a constant inline
+  /// element, or nullopt when the type has no modeled element layout.
+  std::optional<std::tuple<unsigned, unsigned, Type>>
+  findElement(Type type, unsigned index) const;
+
+  /// Return the modeled inline elements of a struct.
+  ArrayRef<StructLayout::Element> getElements(LIT::StructType type) const {
+    return getStructLayout(type).elements;
+  }
 
   /// Given a subfield bit index that indicates a stored field in the specified
   /// type, return the StructFieldOp of the accessed field, the first bit
@@ -715,10 +753,11 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
     // Fetch the destructor and trivial witness entries from the conformance op.
     TypedAttr dtorAttr;
     TypedAttr isTrivialAttr;
+    StringRef isTrivialFlagName =
+        SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind::kDeinit);
     for (WitnessOp witness : conformance.getOps<WitnessOp>()) {
-      // ImplicitlyDestructable has two witnesses: Ignore del_is_trivial.
-      if (witness.getName() == "__del__is_trivial") {
-        assert(!isTrivialAttr && "Multiple __del__is_trivial witnesses found");
+      if (witness.getName() == isTrivialFlagName) {
+        assert(!isTrivialAttr && "Multiple triviality flag witnesses found");
         isTrivialAttr = witness.getValue();
       } else {
         assert(witness.getName().starts_with("__deinit__(") &&
@@ -736,7 +775,7 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
 
     // Now that we found the conformance information, check to see if the
     // destructor is trivial. We have to substitute any "actual" parameters into
-    // the __del__is_trivial witness to determine this.
+    // the triviality flag witness to determine this.
     auto actualStructType = sugarCast<LIT::StructType>(type);
 
     ParameterEvaluator evaluator = getParameterEvaluator(
@@ -805,8 +844,7 @@ TypedAttr TypeDeclInfo::getMoveInitForType(Type type, Location loc) const {
 
 /// Return the total number of flattened fields in the specified type.
 unsigned TypeDeclInfo::getNumFieldsInType(Type type) const {
-  // We currently treat all non-struct types as being a single element, even
-  // things like kgen.list containing struct types.
+  // We currently treat all non-LIT struct types as a single element.
   auto structType = sugarDynCast<LIT::StructType>(type);
   if (!structType)
     return 1;
@@ -832,10 +870,25 @@ TypeDeclInfo::getStructLayout(LIT::StructType structType) const {
         ParameterEvaluator evaluator = getParameterEvaluator(
             decl.getInputParams(), structType.getParamValues());
 
+        bool isTuple =
+            structType.getSymbol().getLeafReference().getValue() == "Tuple";
         unsigned totalFields = 0;
         for (auto field : decl.getFieldDecls()) {
-          unsigned numBits =
-              getNumFieldsInType(evaluator.getReboundType(field.getType()));
+          Type fieldType = evaluator.getReboundType(field.getType());
+          unsigned numBits = getNumFieldsInType(fieldType);
+          if (isTuple) {
+            if (auto storageType = dyn_cast<KGEN::StructType>(fieldType)) {
+              if (auto elementTypes = storageType.getElementTypes()) {
+                numBits = 0;
+                for (Type elementType : *elementTypes) {
+                  unsigned elementBits = getNumFieldsInType(elementType);
+                  computed.elements.push_back(
+                      {elementType, totalFields + numBits, elementBits});
+                  numBits += elementBits;
+                }
+              }
+            }
+          }
           computed.fields.push_back({field, totalFields, numBits});
           totalFields += numBits;
         }
@@ -864,6 +917,21 @@ TypeDeclInfo::findField(LIT::StructType type, StringAttr fieldName) const {
       return field;
   }
   return std::nullopt;
+}
+
+/// Return the flattened layout of an indexed element in inline aggregate
+/// storage. Tuple currently represents its elements with one KGEN struct field.
+std::optional<std::tuple<unsigned, unsigned, Type>>
+TypeDeclInfo::findElement(Type type, unsigned index) const {
+  auto containerType = sugarDynCast<LIT::StructType>(type);
+  if (!containerType)
+    return std::nullopt;
+
+  const StructLayout &layout = getStructLayout(containerType);
+  if (index >= layout.elements.size())
+    return std::nullopt;
+  const StructLayout::Element &element = layout.elements[index];
+  return std::make_tuple(element.startBit, element.numBits, element.type);
 }
 
 /// Given a subfield bit index that indicates a stored field in the specified
@@ -1087,6 +1155,17 @@ bool ValueInfo::shouldWarnOnUnusedAssignment() const {
   return false;
 }
 
+/// One explicit replacement access set specialized into a function body.
+struct FunctionAccessContract {
+  /// The origin whose default access is replaced.
+  TypedAttr root;
+  /// The field-sensitive origins the body may access instead.
+  SmallVector<TypedAttr, 2> accesses;
+  /// The argument number for an argument-storage root. Origins embedded in an
+  /// argument's type leave this unset because those two forms are orthogonal.
+  std::optional<size_t> argumentIndex;
+};
+
 /// This tracks the values in a function (including nested functions) that are
 /// relevant for ownership - that needs to be tracked for uses without being
 /// initialized, or that need a destructor to be run.
@@ -1120,9 +1199,13 @@ struct ValueSet {
   /// Return the function/closure we're analyzing.
   FnOp getFunc() const { return func; }
 
-  /// Diagnose a disallowed mutable access to an origin. Returns true if it
-  /// emitted a diagnostic.
-  void checkDisallowedOriginAccess(TypedAttr origin, Operation &op);
+  /// Diagnose an operation that exceeds this function's explicit access
+  /// contract.
+  void checkFunctionAccess(TypedAttr origin, Operation &op, bool isMutable,
+                           std::optional<size_t> argumentIndex = std::nullopt);
+
+  /// Return the function argument whose storage contains this access.
+  std::optional<size_t> getArgumentStorageIndex(Value value, bool isDeref);
 
   /// Return the number of values we are tracking.
   MutableArrayRef<ValueInfo> getValueInfos() { return valueInfos; }
@@ -1173,6 +1256,10 @@ struct ValueSet {
   SmallVector<ValueRef>
   getValueRefsForOrigin(TypedAttr origin,
                         SmallVectorImpl<InteriorOriginAttr> &interiorOrigins);
+
+  /// Return true if an access to the specified origin goes through an interior
+  /// origin.
+  bool accessesInteriorOrigin(TypedAttr origin) const;
 
   /// Given a tracked value that is being accessed by an operation, return
   /// the ValueRef for the object being tracked or null if untracked.
@@ -1250,9 +1337,11 @@ private:
   /// This is a mapping of origin attrs to the value index that defines them,
   /// these origins have sugar canonicalized away.
   DenseMap<TypedAttr, unsigned> originToValueIndex;
-  /// Origins reachable through arguments and captures when this function
-  /// promises to access nested origins read-only.
-  SmallPtrSet<Attribute, 8> readOnlyInputOrigins;
+  /// Explicit replacement access sets specialized into the function body.
+  SmallVector<FunctionAccessContract> functionAccessContracts;
+  /// Avoid redundant diagnostics when one operation exposes the same forbidden
+  /// access through more than one effect.
+  SmallPtrSet<Operation *, 8> accessContractDiagnosedOps;
 
   /// Add a value to the set that we are tracking.  This includes:
   ///  * the MLIR representation for the value itself
@@ -1263,44 +1352,27 @@ private:
 };
 } // namespace
 
-/// Return argument types after removing ABI conventions and closure capture
-/// reference wrappers. This ignores return and error slots.
-static SmallVector<Type> getUserArgTypes(FnOp func,
-                                         TypeDeclInfo &typeDeclInfo) {
-  SmallVector<Type> argTypes;
-  auto signature = func.getFuncTypeGenerator();
-  for (auto [argument, convention] :
-       llvm::zip(func.getArguments(), signature.getArgConventions())) {
-    if (isResultSlot(convention))
-      continue;
-
-    Type argumentType =
-        RefType::stripRefConvention(argument.getType(), convention);
-
-    // A closure's synthetic self stores reference captures in ref-typed
-    // fields. Their direct origins retain the capture convention, while
-    // origins nested in the captured values are read-only.
-    if (func.isSynthetic() && argument.getArgNumber() == 0) {
-      if (auto structType = sugarDynCast<LIT::StructType>(argumentType)) {
-        StructInfo structInfo = typeDeclInfo.getStructInfoForType(structType);
-        if (structInfo.decl.isSynthetic()) {
-          ParameterEvaluator evaluator = typeDeclInfo.getParameterEvaluator(
-              structInfo.decl.getInputParams(), structType.getParamValues());
-          for (StructFieldOp field : structInfo.decl.getFieldDecls()) {
-            Type fieldType = evaluator.getReboundType(field.getType());
-            if (auto refType = sugarDynCast<RefType>(fieldType))
-              fieldType = refType.getElementType();
-            argTypes.push_back(fieldType);
-          }
-          continue;
-        }
-      }
+namespace {
+/// Substitute signature index references with their body representations.
+struct FunctionOriginSubstitutor
+    : IndexParameterReplacer<FunctionOriginSubstitutor> {
+  Type tryReplace(Type, size_t) { return {}; }
+  Attribute tryReplace(Attribute attr, size_t depth) {
+    if (auto ref = dyn_cast<ImplicitOriginRefAttr>(attr);
+        ref && ref.getDepth() == depth) {
+      auto iter = implicitOrigins.find(ref.getIndex());
+      if (iter != implicitOrigins.end())
+        return iter->second;
     }
-
-    argTypes.push_back(argumentType);
+    if (auto ref = dyn_cast<ParamIndexRefAttr>(attr);
+        ref && ref.getDepth() == depth)
+      return parameterValues[ref.getIndex()];
+    return {};
   }
-  return argTypes;
-}
+  DenseMap<size_t, TypedAttr> implicitOrigins;
+  SmallVector<TypedAttr> parameterValues;
+};
+} // namespace
 
 /// Initialize the value set with one entry, so index #0 is always invalid and
 /// can be used as a sentinel, and so a null Value is always treated as
@@ -1364,67 +1436,95 @@ ValueSet::ValueSet(PerThreadCache &perThreadCache, FnOp func,
       addValue(arg, trackable, debugVariable);
   }
 
-  // If this functions has the @__nested_origins_read_only decorator, we collect
-  // any nested origins that we need to disable mutable accesses to.
-  if (!func.getFuncTypeGenerator().getIsEnforcedNestedOriginsReadOnly())
-    return;
-
   auto signature = func.getFuncTypeGenerator();
-  SmallVector<Type> argTypes =
-      getUserArgTypes(func, perThreadCache.typeDeclInfo);
-  for (TypedAttr origin : getOriginFinder().findOriginsIn(
-           argTypes, signature.getCaptureOrigins())) {
-    SmallVector<TypedAttr> worklist{origin};
-    while (!worklist.empty()) {
-      origin = getCanonicalAttr(worklist.pop_back_val());
-      if (auto unionAttr = dyn_cast<OriginUnionAttr>(origin)) {
-        llvm::append_range(worklist, unionAttr.getOperands());
-        continue;
-      }
+  auto accessSets = signature.getFnOriginMetadata().getAccessSets();
+  if (!accessSets.empty()) {
+    // Access metadata uses index references because it is part of the function
+    // type. Convert argument-storage roots and generic origin parameters to
+    // the named origins used by operations in the body.
+    FunctionOriginSubstitutor substitutor;
+    for (BlockArgument argument : func.getBodyRegion().front().getArguments())
+      if (auto refType = dyn_cast<RefType>(argument.getType()))
+        substitutor.implicitOrigins.try_emplace(argument.getArgNumber(),
+                                                refType.getOrigin());
+    for (ParamDeclAttr decl : func.getInputParams())
+      substitutor.parameterValues.push_back(
+          ParamDeclRefAttr::get(decl.getName(), decl.getType()));
 
-      origin = OriginMutCastAttr::strip(origin);
-      readOnlyInputOrigins.insert(origin);
-      if (auto field = dyn_cast<OriginFieldAttr>(origin))
-        worklist.push_back(field.getBase());
-      else if (auto interior = dyn_cast<InteriorOriginAttr>(origin))
-        worklist.push_back(interior.getBase());
-      else if (auto subtree = dyn_cast<OriginSubtreeAttr>(origin))
-        worklist.push_back(subtree.getBase());
+    auto specializeAccess = [&](TypedAttr access) {
+      return cast<TypedAttr>(substitutor.replace(Attribute(access)));
+    };
+    for (OriginAccessSetAttr set : accessSets) {
+      FunctionAccessContract contract;
+      if (auto implicitRoot = getImplicitAccessRoot(set.getRoot()))
+        contract.argumentIndex = implicitRoot.getIndex();
+      contract.root = specializeAccess(set.getRoot());
+      for (TypedAttr access : set.getAccesses())
+        contract.accesses.push_back(specializeAccess(access));
+      functionAccessContracts.push_back(std::move(contract));
     }
   }
 }
 
-/// Diagnose a disallowed mutable access to an origin.
-void ValueSet::checkDisallowedOriginAccess(TypedAttr origin, Operation &op) {
-  // If we have no origins with customized access, we can exit early.
-  if (readOnlyInputOrigins.empty() ||
-      // Read-only accesses or accesses to parametrically mutable origins are
-      // fine because the callee could not mutate them.
-      !OriginType::isMutableKnown(origin, /*value=*/true))
+/// Return the entry-block argument whose storage contains this direct access.
+std::optional<size_t> ValueSet::getArgumentStorageIndex(Value value,
+                                                        bool isDeref) {
+  ValueRef valueRef = getDirectValueRef(value, isDeref);
+  if (!valueRef)
+    return std::nullopt;
+
+  auto argument = dyn_cast<BlockArgument>(valueInfos[valueRef.valueId].value);
+  if (!argument || argument.getOwner() != &func.getBodyRegion().front())
+    return std::nullopt;
+  return argument.getArgNumber();
+}
+
+/// Diagnose a read or mutation excluded by an explicit access set.
+///
+/// Reads may use either immutable or mutable permissions. Mutations require a
+/// mutable permission. Containment makes this field sensitive: permission for
+/// `arg.field` does not permit an access to all of `arg`.
+void ValueSet::checkFunctionAccess(TypedAttr origin, Operation &op,
+                                   bool isMutable,
+                                   std::optional<size_t> argumentIndex) {
+  if (functionAccessContracts.empty() ||
+      accessContractDiagnosedOps.contains(&op))
     return;
 
   SmallVector<TypedAttr> worklist{origin};
   while (!worklist.empty()) {
-    TypedAttr candidate = getCanonicalAttr(worklist.pop_back_val());
-    if (auto unionAttr = dyn_cast<OriginUnionAttr>(candidate)) {
+    TypedAttr candidate =
+        OriginType::stripMutCastAndRebind(worklist.pop_back_val());
+    if (auto unionAttr = sugarDynCast<OriginUnionAttr>(candidate)) {
       llvm::append_range(worklist, unionAttr.getOperands());
       continue;
     }
-    candidate = OriginMutCastAttr::strip(candidate);
-    if (readOnlyInputOrigins.contains(candidate)) {
-      emitError(op.getLoc())
-          << "function marked '__nested_origins_read_only' may not mutably "
-             "access origin '"
-          << getOriginStr(origin) << "'";
+
+    for (const FunctionAccessContract &contract : functionAccessContracts) {
+      // Argument storage and origins embedded in the argument's type are
+      // independent even when they specialize to the same origin.
+      bool applies = contract.argumentIndex
+                         ? contract.argumentIndex == argumentIndex
+                         : isSpecializedOriginWithin(candidate, contract.root);
+      if (!applies)
+        continue;
+
+      bool isPermitted =
+          llvm::any_of(contract.accesses, [&](TypedAttr allowed) {
+            return isSpecializedOriginWithin(candidate, allowed) &&
+                   (!isMutable ||
+                    OriginType::isMutableKnown(allowed, /*value=*/true));
+          });
+      if (isPermitted)
+        break;
+
+      emitError(op.getLoc()) << "function access contract does not permit "
+                             << (isMutable ? "mutating" : "reading")
+                             << " origin '" << getOriginStr(candidate) << "'";
+      accessContractDiagnosedOps.insert(&op);
       markErrorEmitted();
       return;
     }
-    if (auto field = dyn_cast<OriginFieldAttr>(candidate))
-      worklist.push_back(field.getBase());
-    else if (auto interior = dyn_cast<InteriorOriginAttr>(candidate))
-      worklist.push_back(interior.getBase());
-    else if (auto subtree = dyn_cast<OriginSubtreeAttr>(candidate))
-      worklist.push_back(subtree.getBase());
   }
 }
 
@@ -1595,6 +1695,27 @@ std::pair<ValueRef, Type> ValueSet::getValueRefAndTypeForOrigin(
                 containerType, getTypeDeclInfo().getEvaluationContext())};
   }
 
+  if (auto element = sugarDynCast<OriginElementAttr>(origin)) {
+    auto [valueRef, type] =
+        getValueRefAndTypeForOrigin(element.getBase(), interiorOrigins);
+    if (!type)
+      return {valueRef, type};
+
+    TypedAttr reboundIndex =
+        getTypeDeclInfo().getParameterEvaluator().getReboundAttribute(
+            element.getIndex());
+    auto index = sugarDynCast<IntegerAttr>(reboundIndex);
+    if (!index || index.getInt() < 0)
+      return {valueRef, Type()};
+
+    auto layout = getTypeDeclInfo().findElement(type, unsigned(index.getInt()));
+    if (!layout)
+      return {valueRef, Type()};
+
+    auto [startBit, numBits, elementType] = *layout;
+    return {valueRef.getSubfield(startBit, numBits), elementType};
+  }
+
   // If this is an interior origin like `a.field["name"]`, then the interior
   // origin isn't directly tracked, but the base origin is being treated as
   // being accessed.
@@ -1668,11 +1789,28 @@ ValueRef ValueSet::getDirectValueRef(Value value, bool isDeref) const {
   if (it != valueInfoIndex.end())
     return getFullValueRef(it->second);
 
+  // Tuple elements can project through the backing storage rather than
+  // directly from the tuple. Resolve the element origin against its owner,
+  // not the backing storage's field.
+  auto structGER = value.getDefiningOp<RefStructGEROp>();
+  if (isDeref && (value.getDefiningOp<RefFromKgenPtrOp>() ||
+                  (structGER && structGER.usesIndexAccess()))) {
+    auto refType = dyn_cast<RefType>(value.getType());
+    if (refType && sugarIsa<OriginElementAttr>(
+                       OriginMutCastAttr::strip(refType.getOrigin()))) {
+      SmallVector<InteriorOriginAttr> interiorOrigins;
+      auto [originRef, _] =
+          getValueRefAndTypeForOrigin(refType.getOrigin(), interiorOrigins);
+      if (originRef)
+        return originRef;
+    }
+  }
+
   // A union cast aliases the whole container, so track the container.
   if (auto unionCast = value.getDefiningOp<RefUnionCastOp>())
     return getDirectValueRef(unionCast.getContainer(), isDeref);
 
-  if (auto structGER = value.getDefiningOp<RefStructGEROp>()) {
+  if (structGER) {
     // For index access, we can't determine field offset without concrete index.
     // Treat as opaque access to the full container.
     if (!structGER.usesFieldAccess())
@@ -1738,6 +1876,16 @@ SmallVector<ValueRef> ValueSet::getValueRefsForOrigin(
   return result;
 }
 
+/// Return true if an access to the specified origin goes through an interior
+/// origin.
+bool ValueSet::accessesInteriorOrigin(TypedAttr origin) const {
+  SmallVector<InteriorOriginAttr> interiorOrigins;
+  processOriginUnionElts(getCanonicalAttr(origin), [&](TypedAttr raw) {
+    getValueRefAndTypeForOrigin(raw, interiorOrigins);
+  });
+  return !interiorOrigins.empty();
+}
+
 /// Look up all the value refs that an access with the specified Value and
 /// dereference bit touch.
 SmallVector<ValueRef> ValueSet::getValueRefsForAccess(
@@ -1765,58 +1913,60 @@ SmallVector<ValueRef> ValueSet::getValueRefsForAccess(
 //===----------------------------------------------------------------------===//
 
 namespace {
-/// Liveness state for tracked values and interior origins at a program point.
+/// Liveness state for tracked values, and validity of the variables that hold
+/// interior origins, at a program point.
 struct TrackedAndInteriorLiveness {
   /// Bitvector of tracked value/field liveness.  Slot #0 is a reachability
   /// sentinel used by control-flow merge.
   BitVector tracked;
 
-  /// For each interior origin, this contains one of three states:
-  /// - Never initialized: False + the operation is null.
-  /// -       Invalidated: False + the operation that invalidated it.
-  /// -             Valid: True + the first operation that defined it.
-  using InteriorEntry = llvm::PointerIntPair<Operation *, 1, bool>;
-  SmallVector<InteriorEntry> interior;
+  /// What invalidated a variable that holds interior origins (see
+  /// InteriorOriginTracker). The variable is valid while `op` is null.
+  struct Invalidation {
+    /// The operation that invalidated the variable.
+    Operation *op = nullptr;
+    /// The ID of the interior origin that the operation invalidated.
+    size_t interiorID = 0;
+  };
 
-  TrackedAndInteriorLiveness(size_t numTrackedBits, size_t numInteriorBits)
-      : tracked(numTrackedBits), interior(numInteriorBits) {}
+  /// The state of each variable. Every variable starts out valid.
+  SmallVector<Invalidation> invalidations;
+
+  TrackedAndInteriorLiveness(size_t numTrackedBits, size_t numVariables)
+      : tracked(numTrackedBits), invalidations(numVariables) {}
 
   static TrackedAndInteriorLiveness
   getEmptyWithMatchingSize(const TrackedAndInteriorLiveness &other) {
     return TrackedAndInteriorLiveness(other.tracked.size(),
-                                      other.interior.size());
+                                      other.invalidations.size());
   }
 
-  /// Return the # of directly tracked bits and the # of interior origins that
-  /// are live at this point. This is used for loop convergence checking.
+  /// Return the # of directly tracked bits and the # of variables that are
+  /// valid at this point. This is used for loop convergence checking.
   std::pair<size_t, size_t> countNumLive() const {
-    size_t numInteriorLive = 0;
-    for (size_t i = 0, e = interior.size(); i != e; ++i) {
-      if (interior[i].getInt())
-        numInteriorLive++;
-    }
-    return {tracked.count(), numInteriorLive};
+    size_t numValid = llvm::count_if(
+        invalidations, [](const Invalidation &state) { return !state.op; });
+    return {tracked.count(), numValid};
   }
 
   bool isReachable() const { return tracked[0]; }
   void markReachable(bool value) { tracked[0] = value; }
 
   /// Merge \p other into this state at a control-flow join.
-  void mergeWith(const TrackedAndInteriorLiveness &other,
-                 mlir::DominanceInfo &domInfo);
+  void mergeWith(const TrackedAndInteriorLiveness &other);
 
   void swap(TrackedAndInteriorLiveness &other) {
     tracked.swap(other.tracked);
-    interior.swap(other.interior);
+    invalidations.swap(other.invalidations);
   }
 
-  /// Print tracked value liveness and, when present, interior-origin validity.
+  /// Print tracked value liveness and, when present, the valid variables.
   raw_ostream &print(const ValueSet &valueSet, raw_ostream &os) const {
     valueSet.printBV(tracked, os);
-    if (!interior.empty()) {
-      os << ", interior = {";
-      for (size_t i = 0, e = interior.size(); i != e; ++i) {
-        if (interior[i].getInt())
+    if (!invalidations.empty()) {
+      os << ", valid variables = {";
+      for (size_t i = 0, e = invalidations.size(); i != e; ++i) {
+        if (!invalidations[i].op)
           os << " #" << i;
       }
       os << " }";
@@ -1830,65 +1980,31 @@ struct TrackedAndInteriorLiveness {
 };
 } // namespace
 
-/// Lift \p op toward \p other by climbing parent ops until \p op's region is an
-/// ancestor of \p other's region.
-static Operation *liftToCommonRegion(Operation *op, Operation *other) {
-  Region *otherRegion = other->getParentRegion();
-  while (!op->getParentRegion()->isAncestor(otherRegion))
-    op = op->getParentOp();
-  return op;
-}
-
-/// Given two operations indicating interior-origin validity, pick the defining
-/// operation that remains valid after a control-flow merge with the shortest
-/// lifetime. Same-block cases pick the later operation; sibling regions are
-/// lifted to their nearest common ancestor.
-static Operation *findNearestCommonAncestor(Operation *op1, Operation *op2,
-                                            mlir::DominanceInfo &domInfo) {
-  if (op1 == op2)
-    return op1;
-  if (op1->getBlock() == op2->getBlock())
-    return domInfo.dominates(op1, op2) ? op2 : op1;
-
-  Operation *op1Common = liftToCommonRegion(op1, op2);
-  Operation *op2Common = liftToCommonRegion(op2, op1);
-  return domInfo.dominates(op1Common, op2Common) ? op2Common : op1Common;
-}
-
 /// Merge \p other into this state at a control-flow join.
 void TrackedAndInteriorLiveness::mergeWith(
-    const TrackedAndInteriorLiveness &other, mlir::DominanceInfo &domInfo) {
+    const TrackedAndInteriorLiveness &other) {
   if (!other.isReachable())
     return; // 'other' isn't reachable, so just use 'this'.
   if (!isReachable()) {
     // 'this' isn't reachable, so just use 'other'.
     tracked = other.tracked;
-    interior = other.interior;
+    invalidations = other.invalidations;
     return;
   }
 
   // Both are reachable, so merge them.
   tracked &= other.tracked;
-  for (size_t i = 0, e = interior.size(); i != e; ++i) {
-    auto &entry = interior[i];
-    auto &otherEntry = other.interior[i];
-    if (entry.getInt() && !otherEntry.getInt()) {
-      // We're invalided if the other one is.
-      entry = otherEntry;
-    } else if (!entry.getPointer() && otherEntry.getPointer()) {
-      entry.setPointer(otherEntry.getPointer());
-    } else if (entry.getInt() && otherEntry.getInt()) {
-      // If both are live, we should pick the common ancestor.
-      entry.setPointer(findNearestCommonAncestor(
-          entry.getPointer(), otherEntry.getPointer(), domInfo));
-    }
+  for (size_t i = 0, e = invalidations.size(); i != e; ++i) {
+    // We're invalided if the other one is.
+    if (!invalidations[i].op && other.invalidations[i].op)
+      invalidations[i] = other.invalidations[i];
   }
 }
 
 // These data structures keep track of all of the interior origins found in a
-// function. This allows us to use bitvector dataflow to push around their
-// liveness and allows us to understand what origins need to be invalidated when
-// something with an interior origin is mutated.
+// function and of the variables that hold them. This allows us to understand
+// what variables need to be invalidated when something with an interior origin
+// is mutated.
 //
 // For example consider:
 //    ref r1 = a.list[].first[].y
@@ -1935,13 +2051,13 @@ public:
                       llvm::raw_ostream &os);
 
   /// This returns the number of distinct interior origins in the function.
-  size_t getNumInteriorOrigins() const { return nextInteriorOriginID; }
+  size_t getNumInteriorOrigins() const { return interiorOrigins.size(); }
 
   /// Given an InteriorOrigin, return its ID.
   size_t getInteriorOriginID(InteriorOriginAttr o) const {
     auto it = interiorOriginID.find(o);
     // If we're going to explode, produce some debris to help debug.
-    if (!(it != interiorOriginID.end() && it->second < nextInteriorOriginID)) {
+    if (it == interiorOriginID.end()) {
       llvm::errs() << "\n-----\n";
       llvm::errs() << o << "\n";
       llvm::errs() << "\n-----\n";
@@ -1949,20 +2065,65 @@ public:
       llvm::errs() << "\n-----\n";
       theFunc->dumpPretty();
     }
-    assert(it != interiorOriginID.end() && it->second < nextInteriorOriginID &&
-           "Unknown interior origin");
+    assert(it != interiorOriginID.end() && "Unknown interior origin");
     return it->second;
   }
 
-  /// Mark the given interior origin as live in the given bitvector.
-  void markInteriorOriginLive(InteriorOriginAttr o,
-                              TrackedAndInteriorLiveness &liveness,
-                              Operation &op,
-                              const mlir::DominanceInfo &domInfo);
+  /// This returns the number of variables in the function.
+  size_t getNumVariables() const { return variables.size(); }
 
-  bool originHasInteriorOrigins(TypedAttr origin) const {
-    return originWithInteriorOrigins.count(origin);
+  /// Given an interior origin ID, return the origin.
+  InteriorOriginAttr getInteriorOrigin(size_t id) const {
+    return interiorOrigins[id];
   }
+
+  /// Return the state of the variable \p value, or null if \p value does not
+  /// hold an interior origin.
+  TrackedAndInteriorLiveness::Invalidation *
+  getVariableState(TrackedAndInteriorLiveness &liveness, Value value) const {
+    auto it = variableID.find(value);
+    return it == variableID.end() ? nullptr
+                                  : &liveness.invalidations[it->second];
+  }
+
+  /// Return true if \p value is a variable, and not a projection of one.
+  bool isVariable(Value value) const {
+    return getOwnVariableID(value).has_value();
+  }
+
+  /// Record that the variable \p value is defined, which makes it valid unless
+  /// \p state says otherwise. A projection does not define the variable it
+  /// points into.
+  void
+  defineVariable(Value value, TrackedAndInteriorLiveness &liveness,
+                 TrackedAndInteriorLiveness::Invalidation state = {}) const {
+    if (std::optional<size_t> var = getOwnVariableID(value))
+      liveness.invalidations[*var] = state;
+  }
+
+  /// Return the invalidation of an operand of \p op, or the valid state if no
+  /// operand is invalidated.
+  TrackedAndInteriorLiveness::Invalidation
+  getOperandInvalidation(Operation &op,
+                         TrackedAndInteriorLiveness &liveness) const {
+    TrackedAndInteriorLiveness::Invalidation state;
+    if (variables.empty())
+      return state;
+    for (Value operand : op.getOperands()) {
+      auto *operandState = getVariableState(liveness, operand);
+      if (operandState && operandState->op)
+        state = *operandState;
+    }
+    return state;
+  }
+
+  /// Diagnose a definition of the interior origin \p o by \p op if the origin
+  /// has a parametric name.
+  void checkInteriorOriginName(InteriorOriginAttr o, Operation &op);
+
+  /// Diagnose each field access that reaches an interior origin which the
+  /// type of the accessed value does not name.
+  void checkFieldOrigins();
 
   /// Return true if any diagnostics have been emitted for interior origins.
   bool hadAnyErrors() const { return interiorOriginErrorEmitted.any(); }
@@ -1976,26 +2137,28 @@ public:
     return false;
   }
 
-  // Given a mutation of an origin "o", invalidate any interior origins derived
-  // from it, like "o[]" or "o.field[]".
+  // Given a mutation of an origin "o", invalidate the variables that hold an
+  // interior origin derived from it, like "o[]" or "o.field[]".
   void invalidateOnMutation(TypedAttr mutatedOrigin,
                             TrackedAndInteriorLiveness &liveness,
                             Operation &thisInvalidatingOp) const {
-    if (interiorOriginInvalidationMap.empty())
+    if (interiorOriginInvalidationMap.empty() || variables.empty())
       return;
     processOriginUnionElts(mutatedOrigin, [&](TypedAttr origin) {
-      // Clear any interior origins derived from the mutated origin.
+      // Find the interior origins derived from the mutated origin.
       auto it = interiorOriginInvalidationMap.find(origin);
       if (it == interiorOriginInvalidationMap.end())
         return;
-      // Zap entries invalided due to the mutation.
+      // Zap the variables invalided due to the mutation.
       for (ssize_t id = it->second.find_first(); id >= 0;
            id = it->second.find_next(id)) {
-        // When we clear it, remember what operation invalidated it.
-        auto &entry = liveness.interior[id];
-        if (entry.getInt()) {
-          entry.setInt(false);
-          entry.setPointer(&thisInvalidatingOp);
+        const BitVector &holders = variablesHoldingOrigin[id];
+        for (ssize_t var = holders.find_first(); var >= 0;
+             var = holders.find_next(var)) {
+          // When we invalidate it, remember what operation did it.
+          auto &state = liveness.invalidations[var];
+          if (!state.op)
+            state = {&thisInvalidatingOp, size_t(id)};
         }
       }
     });
@@ -2005,15 +2168,53 @@ private:
   /// The function we're analyzing.
   FnOp theFunc;
 
+  /// The variables in the function: the values whose type mentions an interior
+  /// origin, or that have a projection whose type does.
+  SmallVector<Value> variables;
+
+  /// The index in `variables` of each variable and of each of its projections.
+  DenseMap<Value, size_t> variableID;
+
+  /// Return the index in `variables` of \p value, or nullopt if \p value is
+  /// not a variable. A projection of a variable is not a variable.
+  std::optional<size_t> getOwnVariableID(Value value) const {
+    auto it = variableID.find(value);
+    if (it == variableID.end() || variables[it->second] != value)
+      return std::nullopt;
+    return it->second;
+  }
+
+  /// For each interior origin ID, the variables that hold the origin.
+  SmallVector<BitVector> variablesHoldingOrigin;
+
+  /// The field projections whose type mentions an interior origin, for
+  /// checkFieldOrigins.
+  SmallVector<Value> fieldProjections;
+
+  bool originHasInteriorOrigins(TypedAttr origin) const {
+    return originWithInteriorOrigins.count(origin);
+  }
+
+  /// The IDs of the interior origins that each type mentions. A type that
+  /// mentions none has no entry.
+  DenseMap<Type, SmallVector<size_t, 2>> interiorOriginsInType;
+
+  ArrayRef<size_t> getInteriorOriginsInType(Type type) const {
+    auto it = interiorOriginsInType.find(type);
+    if (it == interiorOriginsInType.end())
+      return {};
+    return it->second;
+  }
+
   /// This method is called whenever we discover an interior origin.
   void addInteriorOrigin(InteriorOriginAttr interior);
 
-  /// Each interior origin we see is assigned a dense unique ID so we can use
-  /// bitvector dataflow to track their validity.
+  /// Each interior origin we see is assigned a dense unique ID, which indexes
+  /// `interiorOrigins` and the bitvectors below.
   DenseMap<InteriorOriginAttr, size_t> interiorOriginID;
 
-  /// This is the counter for the next assigned ID.
-  size_t nextInteriorOriginID = 0;
+  /// The interior origin with each ID.
+  SmallVector<InteriorOriginAttr> interiorOrigins;
 
   /// If there is a subtree origin x.field~ used in this function, this map
   /// notices it and keeps track of the synthetic interior origin for it.  Most
@@ -2039,42 +2240,48 @@ private:
 };
 } // namespace
 
+/// If \p value is a projection of another value, return that value. This does
+/// not look through RefUpcastOp, which can define interior origins.
+static Value getProjectionBase(Value value) {
+  if (auto structGER = value.getDefiningOp<RefStructGEROp>())
+    return structGER.getOperand();
+  if (auto unionCast = value.getDefiningOp<RefUnionCastOp>())
+    return unionCast.getContainer();
+  if (auto rebind = value.getDefiningOp<RebindOp>())
+    return rebind.getOperand();
+  if (auto immut = value.getDefiningOp<RefImmutOp>())
+    return immut.getOperand();
+  return Value();
+}
+
 InteriorOriginTracker::InteriorOriginTracker(PerThreadCache &perThreadCache,
                                              FnOp func)
     : theFunc(func) {
+  // Interior origins can be found by scanning all the operation results and
+  // block arguments, including the function arguments and the result slot.  We
+  // can ignore any operands because they'll be using the other things.
+  auto forEachDefinedValue = [&](llvm::function_ref<void(Value)> fn) {
+    auto visitBlockArgs = [&](Operation *op) {
+      for (auto &region : op->getRegions()) {
+        for (auto &block : region)
+          for (Value arg : block.getArguments())
+            fn(arg);
+      }
+    };
+    visitBlockArgs(func.getOperation());
+    func.getBodyRegion().walk([&](Operation *op) {
+      for (Value result : op->getResults())
+        fn(result);
+      visitBlockArgs(op);
+    });
+  };
 
   // The same types (eg none) are used over & over again, precache origin scan.
   SmallPtrSet<Type, 32> visitedTypes;
   SmallVector<Type, 32> collectedTypes;
-
-  auto collectType = [&](Type type) {
-    if (visitedTypes.insert(type).second)
-      collectedTypes.push_back(type);
-  };
-
-  // For a function with regions, collect the types from the block arguments.
-  auto collectBlockArgs = [&](Operation *op) {
-    for (auto &region : op->getRegions()) {
-      for (auto &block : region)
-        for (auto arg : block.getArguments())
-          collectType(arg.getType());
-    }
-  };
-
-  // Get any interior origins in function arguments (including the result slot).
-  collectBlockArgs(func.getOperation());
-
-  // Scan the body region to find all the interior origins.
-  func.getBodyRegion().walk([&](Operation *op) -> WalkResult {
-    // Interior origins can be found by scanning all the operation results
-    // and arguments.  We can ignore any operands because they'll be using
-    // the other things.
-    for (Type resultType : op->getResultTypes())
-      collectType(resultType);
-
-    // If there are any regions, check the block arguments for arguments.
-    collectBlockArgs(op);
-    return WalkResult::advance();
+  forEachDefinedValue([&](Value value) {
+    if (visitedTypes.insert(value.getType()).second)
+      collectedTypes.push_back(value.getType());
   });
 
   // Given a set of origins used in the function, scan their structure for any
@@ -2092,9 +2299,9 @@ InteriorOriginTracker::InteriorOriginTracker(PerThreadCache &perThreadCache,
         allDerivedOrigins.insert(raw);
         if (auto mutCast = dyn_cast<OriginMutCastAttr>(raw))
           raw = mutCast.getOperand();
-        else if (auto field = dyn_cast<OriginFieldAttr>(raw)) {
-          raw = field.getBase();
-        } else if (auto sugar = dyn_cast<SugarAttr>(raw))
+        else if (TypedAttr base = OriginType::getProjectionBase(raw))
+          raw = base;
+        else if (auto sugar = dyn_cast<SugarAttr>(raw))
           raw = sugar.getCanonical();
         else
           break;
@@ -2150,13 +2357,67 @@ InteriorOriginTracker::InteriorOriginTracker(PerThreadCache &perThreadCache,
     }
   }
 
+  size_t numInteriorOrigins = getNumInteriorOrigins();
+  if (numInteriorOrigins == 0)
+    return;
+
   // Now that we found all the interior origins, make sure all the bitvectors
   // are the same length.
-  if (size_t numInteriorOrigins = getNumInteriorOrigins()) {
-    for (auto &bitVector : interiorOriginInvalidationMap)
-      bitVector.second.resize(numInteriorOrigins);
-    interiorOriginErrorEmitted.resize(numInteriorOrigins);
+  for (auto &bitVector : interiorOriginInvalidationMap)
+    bitVector.second.resize(numInteriorOrigins);
+  interiorOriginErrorEmitted.resize(numInteriorOrigins);
+
+  // Find the interior origins that each type mentions.
+  for (Type type : collectedTypes) {
+    SmallVector<size_t, 2> ids;
+    for (TypedAttr origin :
+         perThreadCache.originFinder.findOriginsIn(type, {})) {
+      // Ignore the vast majority of origins that don't have interior origins.
+      if (!originHasInteriorOrigins(origin))
+        continue;
+
+      // Given something with an "a.list["x"].second.field["y"].z" origin, this
+      // finds the "x" and "y" interior origins.
+      forEachInteriorOrigin(origin, [&](InteriorOriginAttr interior) {
+        auto idIt = interiorOriginID.find(interior);
+        if (idIt != interiorOriginID.end())
+          ids.push_back(idIt->second);
+      });
+    }
+    if (!ids.empty())
+      interiorOriginsInType.try_emplace(type, std::move(ids));
   }
+
+  // Find the variables that hold each interior origin.
+  variablesHoldingOrigin.resize(numInteriorOrigins);
+  forEachDefinedValue([&](Value value) {
+    ArrayRef<size_t> origins = getInteriorOriginsInType(value.getType());
+    if (origins.empty())
+      return;
+
+    Operation *definingOp = value.getDefiningOp();
+    if (definingOp && isa<RefStructGEROp, RefUnionCastOp>(definingOp))
+      fieldProjections.push_back(value);
+
+    // A projection shares the state of the value it points into, which holds
+    // every origin its projections do. Otherwise forming the projection again
+    // after a mutation would give a valid variable.
+    Value root = value;
+    for (Value base = getProjectionBase(value); base;
+         base = getProjectionBase(base))
+      root = base;
+    auto [idIt, isNew] = variableID.try_emplace(root, variables.size());
+    size_t var = idIt->second;
+    if (isNew)
+      variables.push_back(root);
+    variableID[value] = var;
+    for (size_t id : origins) {
+      BitVector &holders = variablesHoldingOrigin[id];
+      if (holders.size() <= var)
+        holders.resize(var + 1);
+      holders.set(var);
+    }
+  });
 }
 
 /// This method is called whenever we discover a derived origin "X", like
@@ -2181,8 +2442,9 @@ void InteriorOriginTracker::noticeInvalidatedSubtreeOrigins(
   TypedAttr base;
   if (auto mutCast = dyn_cast<OriginMutCastAttr>(origin))
     base = mutCast.getOperand();
-  else if (auto field = dyn_cast<OriginFieldAttr>(origin))
-    base = field.getBase();
+  else if (TypedAttr projectionBase =
+               OriginType::getProjectionBase(cast<TypedAttr>(origin)))
+    base = projectionBase;
   else if (auto sugar = dyn_cast<SugarAttr>(origin))
     base = sugar.getCanonical();
   else if (auto subtree = dyn_cast<OriginSubtreeAttr>(origin))
@@ -2203,10 +2465,10 @@ void InteriorOriginTracker::noticeInvalidatedSubtreeOrigins(
 /// nested origins.
 void InteriorOriginTracker::addInteriorOrigin(InteriorOriginAttr interior) {
   // Only scan an interior origin the first time we see it.
-  if (!interiorOriginID.insert({interior, nextInteriorOriginID}).second)
+  size_t thisID = interiorOrigins.size();
+  if (!interiorOriginID.insert({interior, thisID}).second)
     return;
-  auto thisID = nextInteriorOriginID;
-  ++nextInteriorOriginID;
+  interiorOrigins.push_back(interior);
 
   // Okay, we've found and numbered this interior origin, that may be rooted
   // off a collection of other field references and interior origins. Process
@@ -2224,16 +2486,18 @@ void InteriorOriginTracker::addInteriorOrigin(InteriorOriginAttr interior) {
     bitvector.resize(thisID + 1);
     bitvector.set(thisID);
 
-    if (auto field = dyn_cast<OriginFieldAttr>(body))
-      body = field.getBase();
+    if (TypedAttr base = OriginType::getProjectionBase(body))
+      body = base;
     else if (auto interior = dyn_cast<InteriorOriginAttr>(body)) {
       if (!nextInterior)
         nextInterior = interior;
       body = interior.getBase();
     } else {
       // Otherwise it must be a leaf. We're done.  Enumerate this to make sure
-      // we don't discover any other forms later.
-      assert(isa<ParamDeclRefAttr>(body) && "Unknown origin structure");
+      // we don't discover any other forms later. A static origin is a leaf
+      // too: it is never invalidated, only mutated.
+      assert((isa<ParamDeclRefAttr, StaticOriginAttr>(body)) &&
+             "Unknown origin structure");
       break;
     }
   }
@@ -2259,21 +2523,15 @@ void InteriorOriginTracker::dump() const {
   std::lock_guard<std::mutex> lock(dumpMutex);
 
   auto &os = llvm::errs();
-  if (nextInteriorOriginID == 0)
+  if (interiorOrigins.empty())
     os << "Empty ";
   os << "InteriorOriginTracker\n";
 
-  if (nextInteriorOriginID == 0)
+  if (interiorOrigins.empty())
     return;
 
-  // Invert the map so we can print in order.
-  SmallVector<InteriorOriginAttr> invertedMap;
-  invertedMap.resize(nextInteriorOriginID);
-  for (auto &entry : interiorOriginID)
-    invertedMap[entry.second] = entry.first;
-
   OriginPrinter originPrinter;
-  for (auto [idx, entry] : llvm::enumerate(invertedMap)) {
+  for (auto [idx, entry] : llvm::enumerate(interiorOrigins)) {
     os << "  #" << idx << " => ";
     originPrinter.print(os, entry, /*elideOriginOf=*/true);
     os << "\n";
@@ -2293,10 +2551,8 @@ void InteriorOriginTracker::dump() const {
   os << "\n";
 }
 
-/// Mark the given interior origin as live in the given bitvector.
-void InteriorOriginTracker::markInteriorOriginLive(
-    InteriorOriginAttr o, TrackedAndInteriorLiveness &liveness, Operation &op,
-    const mlir::DominanceInfo &domInfo) {
+void InteriorOriginTracker::checkInteriorOriginName(InteriorOriginAttr o,
+                                                    Operation &op) {
   // Interior origins must not have a parametric user name.  We can't do our
   // analysis before elaboration, so don't know what concrete parameter values
   // will be substituted in.  Reject them so the user doesn't misunderstand our
@@ -2306,45 +2562,25 @@ void InteriorOriginTracker::markInteriorOriginLive(
     if (!markErrorEmittedForInteriorOrigin(interiorID))
       op.emitError("interior origin name must be a string literal, it cannot "
                    "be parametric when used");
-    return;
   }
+}
 
-  // If the entry was previously invalid, mark it as now live.
-  auto &entry = liveness.interior[getInteriorOriginID(o)];
-  if (!entry.getInt()) {
-    entry.setInt(true);
-    entry.setPointer(&op);
-    return;
+void InteriorOriginTracker::checkFieldOrigins() {
+  // A value is only tracked through the interior origins in its type, so a
+  // field that names another one would hide a reference from every function
+  // that does not access the field.
+  for (Value field : fieldProjections) {
+    ArrayRef<size_t> baseOrigins =
+        getInteriorOriginsInType(getProjectionBase(field).getType());
+    for (size_t id : getInteriorOriginsInType(field.getType())) {
+      if (llvm::is_contained(baseOrigins, id) ||
+          markErrorEmittedForInteriorOrigin(id))
+        continue;
+      emitError(field.getLoc())
+          << "interior origin '" << getOriginStr(interiorOrigins[id])
+          << "' in a field type must also be in the type of its struct";
+    }
   }
-
-  // Otherwise the entry was already live.  We prefer to keep track of the first
-  // definition so the liveness scope of the reference is maximized:
-  //    ref a = list[i]
-  //    ...
-  //    ref b = list[j]
-  //    ...
-  //    use(a) # This is valid even though "b" also marked it live.
-  if (domInfo.dominates(entry.getPointer(), &op))
-    return;
-
-  // If the entry was above us but in a nested region, hoist the location up and
-  // recheck dominance.  This handles cases where the live reference doesn't SSA
-  // dominate the new reference, like:
-  //    if cond:
-  //       ref a = list[i]
-  //       use(a)
-  //    else:
-  //       abort()
-  //    ref b = list[j]   # Here.
-  //    use(b)
-  //
-  // In these cases, we bubble the location of "a" up to the "if", and recheck.
-  Operation *liftedDefiningOp = liftToCommonRegion(entry.getPointer(), &op);
-  if (domInfo.dominates(liftedDefiningOp, &op))
-    return;
-
-  // Otherwise, it isn't dominating, so use it.
-  entry.setPointer(&op);
 }
 
 //===----------------------------------------------------------------------===//
@@ -2363,7 +2599,7 @@ struct UninitializedValueScan {
                          InteriorOriginTracker &interiorOriginTracker)
       : valueSet(valueSet), interiorOriginTracker(interiorOriginTracker),
         liveness(valueSet.getNumTotalBits(),
-                 interiorOriginTracker.getNumInteriorOrigins()) {}
+                 interiorOriginTracker.getNumVariables()) {}
   UninitializedValueScan(const UninitializedValueScan &existing) = delete;
 
   void scanFunction(FnOp func);
@@ -2381,16 +2617,19 @@ private:
   void checkTryOp(LIT::TryOp tryOp);
 
   void diagnoseUsageError(ValueRef valueRef, Operation &op);
-  void checkInteriorOriginUsage(InteriorOriginAttr interior, Value operand,
-                                Operation &op);
-  void checkUse(Value value, Operation &op, bool isDeref);
+  void checkInteriorOriginUsage(Value operand, Operation &op);
+  void checkDirectAccess(Value value, Operation &op, bool isDeref,
+                         bool isMutable);
+  void checkLive(Value value, Operation &op, bool isDeref);
+  void checkUse(Value value, Operation &op, bool isDeref,
+                bool isMutable = false);
   void checkDef(Value value, Operation &op, bool isDeref);
   void checkConsume(Value value, Operation &op, bool isDeref);
   void checkMarkDestroyed(Value value, Operation &op);
-  void checkOriginAccesses(TypedAttr origin, Value operand, Operation &op);
+  void checkOriginAccesses(TypedAttr origin, Value operand, Operation &op,
+                           bool isMutable);
   void handleAnyOriginUse(Operation &op, ArrayRef<TypedAttr> definedOrigins);
 
-  SmallVector<InteriorOriginAttr> findInteriorOriginsInType(Type type);
   void invalidateInteriorOriginsForOperand(Value operand, bool isDeref,
                                            Operation &op);
 
@@ -2400,8 +2639,8 @@ private:
   /// This is information about all the interior origins used in the function.
   InteriorOriginTracker &interiorOriginTracker;
 
-  /// This is the set of values and interior origins known to be live at this
-  /// point.
+  /// This is the set of values known to be live at this point, and the
+  /// variables known to be invalidated.
   TrackedAndInteriorLiveness liveness;
 
   /// When analyzing the body of a loop, this bitset indicates what a 'continue'
@@ -2546,38 +2785,6 @@ static void addBadValueNameToDiag(ValueRef valueRef, const BitVector &bits,
   diag << "'";
 }
 
-SmallVector<InteriorOriginAttr>
-UninitializedValueScan::findInteriorOriginsInType(Type type) {
-  SmallVector<InteriorOriginAttr> result;
-
-  // Don't scan anything if no interior origins are accessed.
-  if (!liveness.interior.empty()) {
-    for (auto origin :
-         valueSet.perThreadCache.originFinder.findOriginsIn(type, {})) {
-      // Ignore the vast majority of origins that don't have interior origins.
-      if (!interiorOriginTracker.originHasInteriorOrigins(origin))
-        continue;
-
-      // Given a def of something with an "a.list["x"].second.field["y"].z"
-      // origin, we need to mark the "x" and "y" interior origins live.
-      // Subtree origins (~a) also need the same handling.
-      origin.walk([&](Attribute nested) {
-        if (auto interior = dyn_cast<InteriorOriginAttr>(nested)) {
-          result.push_back(interior);
-          return;
-        }
-        // Subtree origins may have erased an interior origin.  Add a
-        // placeholder for it.
-        if (auto subtree = dyn_cast<OriginSubtreeAttr>(nested)) {
-          result.push_back(getInteriorForSubtreeOrigin(subtree));
-          return;
-        }
-      });
-    }
-  }
-  return result;
-}
-
 void UninitializedValueScan::invalidateInteriorOriginsForOperand(
     Value operand, bool isDeref, Operation &op) {
   // Ignore the results of function calls etc.  These are defining the result,
@@ -2585,44 +2792,51 @@ void UninitializedValueScan::invalidateInteriorOriginsForOperand(
   if (!isDeref)
     return;
 
-  // Given a mutation of an origin "o", invalidate any interior origins derived
-  // from it, like "o[]" or "o.field[]".
+  // Given a mutation of an origin "o", invalidate the variables that hold an
+  // interior origin derived from it, like "o[]" or "o.field[]".
   interiorOriginTracker.invalidateOnMutation(
       cast<RefType>(operand.getType()).getOrigin(), liveness, op);
 }
 
+/// Check the permissions for a direct memory access.
+///
+/// Result effects define new storage rather than accessing an existing value,
+/// so they do not participate in the explicit function contract.
+void UninitializedValueScan::checkDirectAccess(Value value, Operation &op,
+                                               bool isDeref, bool isMutable) {
+  if (!isDeref)
+    return;
+
+  auto refType = cast<RefType>(value.getType());
+  if (value.getDefiningOp() == &op)
+    return;
+
+  valueSet.checkFunctionAccess(
+      refType.getOrigin(), op, isMutable,
+      valueSet.getArgumentStorageIndex(value, /*isDeref=*/true));
+}
+
+/// Check a semantic use of a value, including its access permissions.
+void UninitializedValueScan::checkUse(Value value, Operation &op, bool isDeref,
+                                      bool isMutable) {
+  checkDirectAccess(value, op, isDeref, isMutable);
+  checkLive(value, op, isDeref);
+}
+
 /// Verify that the specified ValueRef is live at this point, diagnosing an
 /// error at the specified operation if not.
-void UninitializedValueScan::checkUse(Value value, Operation &op,
-                                      bool isDeref) {
+void UninitializedValueScan::checkLive(Value value, Operation &op,
+                                       bool isDeref) {
   SmallVector<InteriorOriginAttr> interiorOrigins;
-  SmallVector<ValueRef> accesses;
-
-  // If this is a direct reference to a value, return field sensitive info.
-  if (ValueRef valueRef = valueSet.getDirectValueRef(value, isDeref)) {
-    accesses.push_back(valueRef);
-
-    auto valueType = ValueRef::getDereferencedType(value.getType(), isDeref);
-    interiorOrigins = findInteriorOriginsInType(valueType);
-  } else {
-    accesses = valueSet.getValueRefsForAccess(value, isDeref, interiorOrigins);
-  }
-
-  for (ValueRef access : accesses) {
+  for (ValueRef access :
+       valueSet.getValueRefsForAccess(value, isDeref, interiorOrigins)) {
     // The referenced value fields must be live.
     if (!access.isAllPresent(liveness.tracked))
       diagnoseUsageError(access, op);
   }
 
-  // Verify that any accessed interior origins are also live.
-  for (auto origin : interiorOrigins)
-    checkInteriorOriginUsage(origin, value, op);
-
-  // Check to see if we're accessing an origin marked inaccessible.  If so,
-  // generate an error about the invalid access.
-  if (isDeref)
-    valueSet.checkDisallowedOriginAccess(
-        cast<RefType>(value.getType()).getOrigin(), op);
+  // Verify that the value has not been invalidated.
+  checkInteriorOriginUsage(value, op);
 }
 
 /// One of the specified fields is missing, so emit an error about it.  This is
@@ -2689,13 +2903,10 @@ void UninitializedValueScan::diagnoseUsageError(ValueRef valueRef,
 
 void UninitializedValueScan::checkDef(Value value, Operation &op,
                                       bool isDeref) {
-  // Check that we're not storing to a mutable origin marked read only by a
-  // @__nested_origins_read_only decorator.
-  if (isDeref)
-    valueSet.checkDisallowedOriginAccess(
-        cast<RefType>(value.getType()).getOrigin(), op);
+  checkDirectAccess(value, op, isDeref, /*isMutable=*/true);
 
-  // Invalidate any interior origins derived from the defined value.
+  // Invalidate the variables that hold an interior origin derived from the
+  // defined value.
   invalidateInteriorOriginsForOperand(value, isDeref, op);
 
   // Direct accesses are handled in a field sensitive way, and this can count as
@@ -2719,20 +2930,16 @@ void UninitializedValueScan::checkDef(Value value, Operation &op,
       diagnoseUsageError(access, op);
   }
 
-  // Mark any defined interior origins as live.
   for (auto origin : interiorOrigins)
-    interiorOriginTracker.markInteriorOriginLive(origin, liveness, op,
-                                                 valueSet.domInfo);
+    interiorOriginTracker.checkInteriorOriginName(origin, op);
 }
 
 void UninitializedValueScan::checkConsume(Value value, Operation &op,
                                           bool isDeref) {
-  // Check to see if we're mutating a mutable origin marked read only by a
-  // @__nested_origins_read_only decorator.  If so, generate an error about the
-  // invalid access.
-  if (isDeref)
-    valueSet.checkDisallowedOriginAccess(
-        cast<RefType>(value.getType()).getOrigin(), op);
+  checkDirectAccess(value, op, isDeref, /*isMutable=*/true);
+
+  // Consuming a value can access all the interior origins inside it.
+  checkInteriorOriginUsage(value, op);
 
   ValueRef valueRef = valueSet.getDirectValueRef(value, isDeref);
   if (!valueRef) {
@@ -2744,12 +2951,6 @@ void UninitializedValueScan::checkConsume(Value value, Operation &op,
       valueInfo.emitErrorIfNotDiagnosed(
           op.getLoc(), "cannot consume indirect references to values");
     }
-
-    // Calls and returns that consuming an RP value can access all the interior
-    // origins inside the RP value. Collect and check them.
-    auto valueType = ValueRef::getDereferencedType(value.getType(), isDeref);
-    for (auto origin : findInteriorOriginsInType(valueType))
-      checkInteriorOriginUsage(origin, value, op);
     return;
   }
 
@@ -2761,7 +2962,8 @@ void UninitializedValueScan::checkConsume(Value value, Operation &op,
   // If tracked, marks its value as dead.
   valueRef.markBits(liveness.tracked, false);
 
-  // Invalidate any interior origins derived from the consumed value.
+  // Invalidate the variables that hold an interior origin derived from the
+  // consumed value.
   invalidateInteriorOriginsForOperand(value, isDeref, op);
 }
 
@@ -2769,12 +2971,6 @@ void UninitializedValueScan::checkConsume(Value value, Operation &op,
 /// a value only, but not its fields.  It marks the final aggregate as
 /// uninitialized.
 void UninitializedValueScan::checkMarkDestroyed(Value value, Operation &op) {
-  // Check to see if we're mutating a mutable origin marked read only by a
-  // @__nested_origins_read_only decorator.  If so, generate an error about the
-  // invalid access.
-  valueSet.checkDisallowedOriginAccess(
-      cast<RefType>(value.getType()).getOrigin(), op);
-
   ValueRef access = valueSet.getDirectValueRef(value, /*isDeref=*/true);
   ValueInfo &valueInfo = valueSet.getValueInfo(access.valueId);
   if (!access) {
@@ -2807,190 +3003,51 @@ void UninitializedValueScan::checkMarkDestroyed(Value value, Operation &op) {
   // From this point on, the whole value is uninitialized.
   access.markBits(liveness.tracked, false);
 
-  // Invalidate any interior origins derived from the consumed value.
+  // Invalidate the variables that hold an interior origin derived from the
+  // consumed value.
   invalidateInteriorOriginsForOperand(value, /*isDeref=*/true, op);
 }
 
-/// Given an operand that uses an interior origin, figure out what program point
-/// defined it.  For example, the operand might be a !lit.ref for a ref operand,
-/// or a struct value like a Pointer that contains the origin, or it might be
-/// something like a by-ref DictIterator that contains the origin.
-static Operation *getProgramPointThatDefinedInteriorOrigin(Value v) {
-  // FIXME: This doesn't seem enough to handle the by-ref operand case, it will
-  // get the reference to the VarDecl, not necessarily the store.  This is
-  // "close enough" for now, but should be evaluated as things shape up.
-  while (1) {
-    // Look through stuff that is generally transparent to CheckLifetimes.
-    // Note that this doesn't look through RefUpcastOp, since it can define
-    // interior origins.
-    if (auto structGER = v.getDefiningOp<RefStructGEROp>())
-      v = structGER.getOperand();
-    else if (auto unionCast = v.getDefiningOp<RefUnionCastOp>())
-      v = unionCast.getContainer();
-    else if (auto rebind = v.getDefiningOp<RebindOp>())
-      v = rebind.getOperand();
-    else if (auto immut = v.getDefiningOp<RefImmutOp>())
-      v = immut.getOperand();
-    else if (auto load = v.getDefiningOp<RefLoadOp>()) {
-      // Looking through ref loads will give us the vardecl for local values,
-      // which is strictly more conservative than looking at the load itself:
-      //
-      //   %vd = lit.var.decl
-      //   ... some stuff ...
-      //   %tmp = lit.ref.load %vd
-      //
-      // Here we treat the program point for the reference as %vd instead of
-      // %tmp.
-      v = load.getOperand();
-    } else if (auto load = v.getDefiningOp<LoadConsumeOp>()) {
-      v = load.getOperand(); // Same as LoadOp.
-    } else if (auto varDecl = v.getDefiningOp<VarDeclOp>()) {
-      // If we have a vardecl, scan down its block to find the first use that
-      // might be a store to it.  We know the vardecl itself doesn't have an
-      // interior origin as its origin, so this must be something nested within
-      // it (e.g. a Pointer or Span).  We scan to avoid problems like:
-      //    %vd = lit.var.decl
-      //    ...
-      //    ref r1 = get_interior_origin()
-      //    store r1 -> %vd
-      //    ...
-      //    use(%vd)
-      // If we didn't do this, we'd consider the access to start at the var.decl
-      // which is earlier than the interior origin is alive from. Instead we
-      // want to consider the vardecl live at the first store.  This is very
-      // conservative correct, but could be made more aggressive if needbe.
-      auto *block = varDecl->getBlock();
-      for (Block::iterator it = varDecl->getIterator(); it != block->end();
-           ++it) {
-        if (llvm::any_of(it->getOperands(),
-                         [&](Value operand) { return operand == v; }))
-          return &*it;
-      }
-      // If we found no uses of the vardecl, we could return the terminator, but
-      // be more conservative than that - return the VD itself.
-      return varDecl;
-    } else if (Operation *definingOp = v.getDefiningOp()) {
-      return definingOp;
-    } else {
-      // A block argument has no defining operation, but it is available from
-      // the moment its region is entered, so the enclosing operation is its
-      // program point. This is how an interior origin reaches a synthesized
-      // closure-storage initializer: the origin is carried by the type of a
-      // function parameter, so it is live on the function itself.
-      return cast<BlockArgument>(v).getOwner()->getParentOp();
+void UninitializedValueScan::checkInteriorOriginUsage(Value operand,
+                                                      Operation &op) {
+  // An operation does not use the values that it defines.
+  if (operand.getDefiningOp() == &op)
+    return;
+
+  // The variable that holds the reference must not have been invalidated since
+  // it was defined.
+  auto *state = interiorOriginTracker.getVariableState(liveness, operand);
+  if (!state || !state->op)
+    return;
+  size_t interiorID = state->interiorID;
+  InteriorOriginAttr interior =
+      interiorOriginTracker.getInteriorOrigin(interiorID);
+
+  // If the interior origin is based on something else uninitialized, then
+  // complain about the base of the access, not its internals.
+  SmallVector<InteriorOriginAttr> dummy;
+  for (ValueRef access :
+       valueSet.getValueRefsForOrigin(interior.getBase(), dummy)) {
+    if (!access.isAllPresent(liveness.tracked)) {
+      diagnoseUsageError(access, op);
+      return;
     }
   }
-}
 
-void UninitializedValueScan::checkInteriorOriginUsage(
-    InteriorOriginAttr interior, Value operand, Operation &op) {
-
-  // If we know it isn't live because it has never been invalidated, or got
-  // invalidated, then it is obviously not live.
-  size_t interiorID = interiorOriginTracker.getInteriorOriginID(interior);
-  auto &entry = liveness.interior[interiorID];
-  if (!entry.getInt()) {
-    // If this is being defined by a lit.ref.from_pointer, then this is the
-    // internal implementation of _get_ref_with_unsafe_interior_origin. Allow
-    // use of the interior origin.
-    if (isa<HLCF::ReturnOp>(op) &&
-        RefImmutOp::stripRebinds(operand).getDefiningOp<RefFromPointerOp>())
-      return;
-
-    // If the interior origin is based on something else uninitialized, then
-    // complain about the base of the access, not its internals.
-    SmallVector<InteriorOriginAttr> dummy;
-    for (ValueRef access :
-         valueSet.getValueRefsForOrigin(interior.getBase(), dummy)) {
-      if (!access.isAllPresent(liveness.tracked)) {
-        diagnoseUsageError(access, op);
-        return;
-      }
-    }
-
-    // If we already emitted a diagnostic for this, don't do it again.
-    if (interiorOriginTracker.markErrorEmittedForInteriorOrigin(interiorID))
-      return;
-
-    auto diag = emitError(op.getLoc());
-    if (Operation *invalidatingOp = entry.getPointer()) {
-      diag << "use of invalidated interior reference '"
-           << getOriginStr(interior) << "'";
-      diag.attachNote(invalidatingOp->getLoc())
-          << "origin was invalidated here";
-    } else {
-      diag << "use of a never-initialized interior reference '"
-           << getOriginStr(interior) << "'";
-    }
-    return;
-  }
-
-  // If the interior origin is available at this program point, we still need
-  // to verify that the actual reference being used hasn't been invalidated
-  // and reinstated.  Consider something like:
-  //
-  //     ref r1 = list[i] # Def #1
-  //     list.append(4) # Could reallocate the memory 'r1' points to.
-  //     ref r2 = list[j] # Def #2
-  //     use(r2)  # This is clearly fine.
-  //     use(r1)  # This is invalid because 'list' was invalidated.
-  //
-  // To handle this, we look at the operation in the interior origin entry,
-  // which is the first operation that defined the interior origin.  If that
-  // operation dominates the reference, then it is valid (as in the case of
-  // Def #2 dominating r2). If that operation does not dominate the reference
-  // (as in Def #2 not dominating r1) then it is invalid.
-  Operation *definingOp = entry.getPointer();
-  Operation *operandPt = &op;
-
-  // If this is checking liveness of a result slot for a return, use the
-  // location of the return itself. "operand" may be null when checking capture
-  // set origins.
-  if (operand && !isa<HLCF::ReturnOp, LIT::ErrorReturnOp>(op))
-    operandPt = getProgramPointThatDefinedInteriorOrigin(operand);
-
-  assert(operandPt && "operand wasn't defined by a program point?");
-
-  // If the defining operation dominates the operand, then it is valid.
-  if (valueSet.domInfo.dominates(definingOp, operandPt))
-    return;
-
-  // Otherwise, we may have a more complex case where the defining op is buried
-  // in some control structure (e.g. a "then" block where the "else" block
-  // doesn't fall through:
-  //      var ptr
-  //      if cond:
-  //        ptr = foo() # defining op.
-  //      else:
-  //        return
-  //      use(ptr)
-  // Handle this by climbing up the region tree until \p definingOp and
-  // \p operandPt share a region, then checking dominance there.
-  Operation *liftedDefiningOp = liftToCommonRegion(definingOp, &op);
-  Operation *liftedOperandPt = liftToCommonRegion(operandPt, &op);
-  if (valueSet.domInfo.dominates(liftedDefiningOp, liftedOperandPt))
-    return;
-
-  // Otherwise, it is valid for some other reference but was reinitialized since
-  // this reference was formed.
+  // If we already emitted a diagnostic for this, don't do it again.
   if (interiorOriginTracker.markErrorEmittedForInteriorOrigin(interiorID))
     return;
 
-  auto diag = emitError(op.getLoc(), "use of invalidated interior reference '");
-  diag << getOriginStr(interior) << "'";
-  // Control-flow parents (e.g. the `if` at a branch join) can be the merged
-  // defining point without being a concrete redefinition site.
-  if (definingOp->getNumRegions() == 0)
-    diag.attachNote(definingOp->getLoc())
-        << "origin was defined here, after the reference was formed";
-  else
-    diag.attachNote(definingOp->getLoc())
-        << "origin was defined inside this control structure";
+  auto diag = emitError(op.getLoc());
+  diag << "use of invalidated interior reference '" << getOriginStr(interior)
+       << "'";
+  diag.attachNote(state->op->getLoc()) << "origin was invalidated here";
 }
 
 /// Check any unstructured origins that are accessed by the operation.
 void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
-                                                 Value operand, Operation &op) {
+                                                 Value operand, Operation &op,
+                                                 bool isMutable) {
   SmallVector<InteriorOriginAttr> interiorOrigins;
   SmallVector<ValueRef> accesses =
       valueSet.getValueRefsForOrigin(origin, interiorOrigins);
@@ -3000,13 +3057,12 @@ void UninitializedValueScan::checkOriginAccesses(TypedAttr origin,
       diagnoseUsageError(access, op);
   }
 
-  // Verify that any accessed interior origins are also live.
-  for (auto origin : interiorOrigins)
-    checkInteriorOriginUsage(origin, operand, op);
+  // Verify that a value accessed through interior origins is still valid.
+  // Capture set origins have no operand, and so no variable to check.
+  if (operand && !interiorOrigins.empty())
+    checkInteriorOriginUsage(operand, op);
 
-  // If this operation is accessing an mutable origin marked read only by a
-  // @__nested_origins_read_only decorator, generate an error.
-  valueSet.checkDisallowedOriginAccess(origin, op);
+  valueSet.checkFunctionAccess(origin, op, isMutable);
 }
 
 /// This function is called when an operation uses a #lit.any.origin origin.
@@ -3026,10 +3082,10 @@ void UninitializedValueScan::handleAnyOriginUse(
   for (auto elt : definedOrigins) {
     // Look through imm cast and unions to find the underlying attrs.
     processOriginUnionElts(getCanonicalAttr(elt), [&](TypedAttr raw) {
-      // Ignore field sensitivity of the use: if we have a def of a subfield of
-      // the value then we treat it as defining the value.
-      while (auto field = dyn_cast<OriginFieldAttr>(raw))
-        raw = field.getBase();
+      // Ignore projection sensitivity: a definition of part of the value
+      // counts as defining the value.
+      while (TypedAttr base = OriginType::getProjectionBase(raw))
+        raw = base;
       definedOriginSet.insert(raw);
     });
   }
@@ -3095,12 +3151,10 @@ void UninitializedValueScan::scanFunction(FnOp func) {
     }
   }
 
-  // Function arguments can have interior origins defined in them (the caller
-  // will validate that they are live), so make sure to notice them and set them
-  // as live on entry. Similarly, closures can access interior origins from
-  // their capture set without defining them in the body.
-  SmallVector<InteriorOriginAttr> liveInInteriorOrigins;
-  if (!liveness.interior.empty()) {
+  // Function arguments can have interior origins defined in them, and closures
+  // can access interior origins from their capture set without defining them
+  // in the body, so check their names here.
+  if (interiorOriginTracker.getNumInteriorOrigins() != 0) {
     SmallVector<Type> argTypes;
     for (auto [arg, conv] :
          llvm::zip(func.getArguments(),
@@ -3112,38 +3166,15 @@ void UninitializedValueScan::scanFunction(FnOp func) {
     // Find all the interior origins in the arguments + capture set.
     for (TypedAttr origin : valueSet.getOriginFinder().findOriginsIn(
              argTypes, func.getFuncTypeGenerator().getCaptureOrigins())) {
-      origin.walk([&](Attribute nested) {
-        if (auto into = dyn_cast<InteriorOriginAttr>(nested)) {
-          liveInInteriorOrigins.push_back(into);
-        } else if (auto subtree = dyn_cast<OriginSubtreeAttr>(nested))
-          liveInInteriorOrigins.push_back(getInteriorForSubtreeOrigin(subtree));
+      forEachInteriorOrigin(origin, [&](InteriorOriginAttr interior) {
+        interiorOriginTracker.checkInteriorOriginName(interior,
+                                                      *func.getOperation());
       });
     }
-
-    // Mark all the capture set origins live on entry.
-    for (auto interior : liveInInteriorOrigins)
-      interiorOriginTracker.markInteriorOriginLive(
-          interior, liveness, *func.getOperation(), valueSet.domInfo);
   }
 
   // Scan the body of the function.
   scanBlock(func.getBodyRegion().front());
-
-  // The function must not have invalidated any live-in interior origins.
-  for (auto interior : liveInInteriorOrigins) {
-    size_t interiorID = interiorOriginTracker.getInteriorOriginID(interior);
-    Operation *invalidatingOp = liveness.interior[interiorID].getPointer();
-    if (invalidatingOp == func.getOperation())
-      continue;
-
-    // If we already emitted a diagnostic for this, don't do it again.
-    if (interiorOriginTracker.markErrorEmittedForInteriorOrigin(interiorID))
-      continue;
-
-    emitError(invalidatingOp->getLoc())
-        << "incorrect invalidation of interior origin in closure '"
-        << getOriginStr(interior) << "'";
-  }
 }
 
 /// Scan a block top down, checking all the operations that may use a value or
@@ -3151,14 +3182,36 @@ void UninitializedValueScan::scanFunction(FnOp func) {
 /// initialized, and returns the set of values that are live at the end of the
 /// block.
 void UninitializedValueScan::scanBlock(Block &block) {
+  // Block arguments are defined each time the block is entered.
+  if (interiorOriginTracker.getNumVariables() != 0) {
+    for (Value arg : block.getArguments())
+      interiorOriginTracker.defineVariable(arg, liveness);
+  }
+
   OperationEffects opEffects(valueSet.getOriginFinder());
   SmallVector<TypedAttr> definedOrigins;
+  SmallVector<Value, 2> storedVariables;
   for (Operation &op : block) {
     definedOrigins.clear();
+    storedVariables.clear();
     auto overall = opEffects.analyze(op);
+
+    // Invalidate then define so a call mutating a container and returning
+    // a new reference into it works.
+    TrackedAndInteriorLiveness::Invalidation resultState;
+    if (opEffects.operands.empty() && opEffects.origins.empty())
+      resultState = interiorOriginTracker.getOperandInvalidation(op, liveness);
+    auto defineVariables = [&] {
+      for (Value result : op.getResults())
+        interiorOriginTracker.defineVariable(result, liveness, resultState);
+      for (Value variable : storedVariables)
+        interiorOriginTracker.defineVariable(variable, liveness);
+    };
+
     if (overall == OverallOpValueEffect::unknownOp) {
       // NOTE: Can log here when extending things.
       // op.dump();
+      defineVariables();
       continue;
     }
 
@@ -3183,11 +3236,17 @@ void UninitializedValueScan::scanBlock(Block &block) {
             cast<RefType>(operand.getType()).getOrigin());
         checkDef(operand, op, /*isDeref=*/true);
         definedOrigins.push_back(cast<RefType>(operand.getType()).getOrigin());
+        // A store gives a variable a new value. A store through a reference
+        // into a container does not redefine the reference.
+        if (interiorOriginTracker.isVariable(operand) &&
+            !valueSet.accessesInteriorOrigin(
+                cast<RefType>(operand.getType()).getOrigin()))
+          storedVariables.push_back(operand);
         break;
       case OperandEffect::memMut:
         hasAnyOrigin |= sugarIsa<AnyOriginAttr>(
             cast<RefType>(operand.getType()).getOrigin());
-        checkUse(operand, op, /*isDeref=*/true);
+        checkUse(operand, op, /*isDeref=*/true, /*isMutable=*/true);
         // Call access contracts model their mutations below. Other operations
         // define the operand directly.
         if (!opEffects.isCall)
@@ -3207,7 +3266,9 @@ void UninitializedValueScan::scanBlock(Block &block) {
 
     // Process any origins accessed indirectly.
     for (auto [origin, value] : opEffects.origins) {
-      checkOriginAccesses(origin, value, op);
+      checkOriginAccesses(
+          origin, value, op,
+          /*isMutable=*/!OriginType::isMutableKnown(origin, false));
       hasAnyOrigin |= sugarIsa<AnyOriginAttr>(origin);
     }
 
@@ -3311,10 +3372,8 @@ void UninitializedValueScan::scanBlock(Block &block) {
     if (hasAnyOrigin)
       handleAnyOriginUse(op, definedOrigins);
 
-    // Mark any interior origins declared by this operation as live.
     for (auto interiorOrigin : opEffects.interiorOriginsDefined)
-      interiorOriginTracker.markInteriorOriginLive(interiorOrigin, liveness, op,
-                                                   valueSet.domInfo);
+      interiorOriginTracker.checkInteriorOriginName(interiorOrigin, op);
 
     // Finally, handle any other special per-operation behavior.
     switch (overall) {
@@ -3351,6 +3410,8 @@ void UninitializedValueScan::scanBlock(Block &block) {
       checkTryOp(cast<LIT::TryOp>(op));
       break;
     }
+
+    defineVariables();
   }
 }
 
@@ -3404,7 +3465,7 @@ void UninitializedValueScan::checkTerminatorOp(Operation &op) {
         continue;
 
       // Otherwise, it must be live at return/raise.
-      checkUse(valueInfo.value, op, /*isDeref=*/valueInfo.isIndirect);
+      checkLive(valueInfo.value, op, /*isDeref=*/valueInfo.isIndirect);
     }
   } else {
     auto unreachable = cast<HLCF::UnreachableOp>(op);
@@ -3451,10 +3512,10 @@ void UninitializedValueScan::checkTerminatorOp(Operation &op) {
 void UninitializedValueScan::checkLocalControlFlowOp(Operation &op) {
   if (isa<HLCF::BreakOp, HLCF::ComptimeForBreakOp>(op)) {
     assert(breakSet && "Not in a loop?");
-    breakSet->mergeWith(liveness, valueSet.domInfo);
+    breakSet->mergeWith(liveness);
   } else if (isa<HLCF::ContinueOp, HLCF::ComptimeForContinueOp>(op)) {
     assert(continueSet && "Not in a loop?");
-    continueSet->mergeWith(liveness, valueSet.domInfo);
+    continueSet->mergeWith(liveness);
   } else if (isa<HLCF::MatchNextOp, HLCF::MatchCompleteOp>(op)) {
     auto *match = HLCF::getParentNode(cast<HLCF::ControlFlowTerminator>(op));
     assert(match && "match next/complete without enclosing match?");
@@ -3463,10 +3524,10 @@ void UninitializedValueScan::checkLocalControlFlowOp(Operation &op) {
     assert(entry && "match next/complete without active match scan?");
     if (isa<HLCF::MatchNextOp>(op)) {
       assert(entry->nextSet && "match.next without a next-case set?");
-      entry->nextSet->mergeWith(liveness, valueSet.domInfo);
+      entry->nextSet->mergeWith(liveness);
     } else {
       assert(entry->completeSet && "match.complete without a complete set?");
-      entry->completeSet->mergeWith(liveness, valueSet.domInfo);
+      entry->completeSet->mergeWith(liveness);
     }
   } else {
     auto raiseOp = cast<LIT::TryRaiseOp>(op);
@@ -3476,7 +3537,7 @@ void UninitializedValueScan::checkLocalControlFlowOp(Operation &op) {
     //  lower-semantic-cf should guarantee there is a matching set.
     assert(matchingSet && "No matching 'try'?");
     // Only merge into the selected handler of the matching try.
-    matchingSet->mergeWith(liveness, valueSet.domInfo);
+    matchingSet->mergeWith(liveness);
   }
 
   // Indicate that all values are live after the terminator so an 'if' will get
@@ -3501,7 +3562,7 @@ void UninitializedValueScan::checkIfLikeOp(Operation &op) {
     assert(region.hasOneBlock() && "if-like arm should be a single block");
     liveness = entryLiveness;
     scanBlock(region.front());
-    armLiveOut.mergeWith(liveness, valueSet.domInfo);
+    armLiveOut.mergeWith(liveness);
   }
   liveness = std::move(armLiveOut);
 }
@@ -3517,7 +3578,7 @@ void UninitializedValueScan::checkIfOp(HLCF::IfOp op) {
   // First then uses the live-in set of the elif (cond is an SSA operand).
   scratchSet = liveness;
   scanBlock(op.getThenRegion().front());
-  thenLiveOutValues.mergeWith(liveness, valueSet.domInfo);
+  thenLiveOutValues.mergeWith(liveness);
   std::swap(liveness, scratchSet);
 
   MutableArrayRef<Region> ifRegions = op.getElifRegions();
@@ -3531,7 +3592,7 @@ void UninitializedValueScan::checkIfOp(HLCF::IfOp op) {
 
     // Scan the "then" block for this condition.
     scanBlock(ifRegions[nextElIfRegion + 1].front());
-    thenLiveOutValues.mergeWith(liveness, valueSet.domInfo);
+    thenLiveOutValues.mergeWith(liveness);
 
     // Restore the live-in set to the set of things before the 'then' block.
     std::swap(liveness, scratchSet);
@@ -3542,7 +3603,7 @@ void UninitializedValueScan::checkIfOp(HLCF::IfOp op) {
 
   // The live out set of the whole 'elif' is the intersection of the output set
   // of the else as well as all the 'then' blocks.
-  liveness.mergeWith(thenLiveOutValues, valueSet.domInfo);
+  liveness.mergeWith(thenLiveOutValues);
 }
 
 void UninitializedValueScan::checkMatchOp(HLCF::MatchOp op) {
@@ -3580,7 +3641,7 @@ void UninitializedValueScan::checkMatchOp(HLCF::MatchOp op) {
   scanBlock(op.getElseRegion().front());
 
   // Live-out is the intersection of all complete paths and the else path.
-  liveness.mergeWith(completeLiveOut, valueSet.domInfo);
+  liveness.mergeWith(completeLiveOut);
 }
 
 void UninitializedValueScan::checkLoopOp(Operation &loopOp) {
@@ -3621,7 +3682,7 @@ void UninitializedValueScan::checkLoopOp(Operation &loopOp) {
   // because LowerSemanticCF already processed them.
   if (loopOp.getNumRegions() == 2 && !isa<HLCF::ComptimeForOp>(loopOp)) {
     scanBlock(loopOp.getRegion(1).front());
-    liveness.mergeWith(breakSet, valueSet.domInfo);
+    liveness.mergeWith(breakSet);
   } else {
     liveness = std::move(breakSet);
   }
@@ -3666,7 +3727,7 @@ void UninitializedValueScan::checkTryOp(LIT::TryOp tryOp) {
        llvm::zip(tryOp.getExceptRegions(), exceptSets)) {
     liveness = std::move(exceptSet);
     scanBlock(exceptRegion.front());
-    exceptLiveOut.mergeWith(liveness, valueSet.domInfo);
+    exceptLiveOut.mergeWith(liveness);
   }
   liveness = std::move(exceptLiveOut);
 
@@ -3677,7 +3738,7 @@ void UninitializedValueScan::checkTryOp(LIT::TryOp tryOp) {
 
   // The fall through live values are the intersection from the except and
   // else blocks.
-  liveness.mergeWith(bodySets.liveness, valueSet.domInfo);
+  liveness.mergeWith(bodySets.liveness);
 }
 
 //===----------------------------------------------------------------------===//
@@ -3723,12 +3784,15 @@ public:
   /// This method indicates that the specified value needs to be destroyed after
   /// this operation.  If 'fieldsToDestroy' is non-empty then it specifies which
   /// subfields should be destroyed with zeros, otherwise the whole value needs
-  /// to be destroyed.
-  void add(Value value, ValueRef valueRef, BitVector fieldsToDestroy = {}) {
+  /// to be destroyed.  'endsLifetime' is false when a part of the value that
+  /// needs no destructor is still used after this operation.
+  void add(Value value, ValueRef valueRef, BitVector fieldsToDestroy = {},
+           bool endsLifetime = true) {
     // Look through lit.ref.immut ops to find the underlying mutable thing if
     // we can.  This also helps copy elision which checks for pointer identity.
     value = RefImmutOp::strip(value);
-    valuesToDestroy.push_back({value, valueRef, std::move(fieldsToDestroy)});
+    valuesToDestroy.push_back(
+        {value, valueRef, std::move(fieldsToDestroy), endsLifetime});
   }
 
   enum class DtorEmissionResult {
@@ -3799,13 +3863,16 @@ private:
     /// If not zero length, this indicates that some subfields are already dead
     /// and the rest need to be destroyed.
     BitVector fieldsToDestroy;
+    /// Whether destroying the whole value also ends the lifetime of its
+    /// storage.
+    bool endsLifetime;
   };
   SmallVector<ValueToDestroy> valuesToDestroy;
 
   void destroyValueIfNeeded(Value v, ValueRef valueRef,
-                            const BitVector &consumedValues,
+                            const BitVector &consumedValues, bool endsLifetime,
                             ImplicitLocOpBuilder &builder);
-  void emitDestructorCall(Value value, ValueRef valueRef,
+  void emitDestructorCall(Value value, ValueRef valueRef, bool endsLifetime,
                           ImplicitLocOpBuilder &builder);
   DtorEmissionResult optimizeCopyDestroys(Operation *opWithUse);
 
@@ -3856,7 +3923,8 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
 
   // Emit each value destruction in turn.
   for (auto &v : valuesToDestroy)
-    destroyValueIfNeeded(v.value, v.valueRef, v.fieldsToDestroy, builder);
+    destroyValueIfNeeded(v.value, v.valueRef, v.fieldsToDestroy, v.endsLifetime,
+                         builder);
 
   // Now that we're done, recycle our space for the next iteration.
   valuesToDestroy.clear();
@@ -3868,6 +3936,7 @@ DestructorInserter::emitDestructors(Operation *opWithUse) {
 /// element accesses and calls.
 void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
                                               const BitVector &consumedValues,
+                                              bool endsLifetime,
                                               ImplicitLocOpBuilder &builder) {
 
   // If we've recursed down to a field that is already fully destroyed, then
@@ -3901,7 +3970,7 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
     // Ok, the value needs to be dead here.  If we're tracking it and this is
     // a whole object destroy, emit a debug kill (unless we're extending the
     // debug lifetime of trivially-destructible types at -O0).
-    if (valueRef.valueId) {
+    if (valueRef.valueId && endsLifetime) {
       const ValueInfo &info = valueSet.getValueInfo(valueRef.valueId);
       if (info.debugVariable &&
           (consumedValues.empty() ||
@@ -3920,18 +3989,55 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
     // would be better to be explicit and carry this through.
     if (auto refType = dyn_cast<RefType>(value.getType());
         refType && !refType.isDefaultAddrSpace() &&
-        stripToVarDeclLookThrough(value).getDefiningOp<VarDeclOp>())
-      return emitLifetimeEnd(value, builder);
+        stripToVarDeclLookThrough(value).getDefiningOp<VarDeclOp>()) {
+      if (endsLifetime)
+        emitLifetimeEnd(value, builder);
+      return;
+    }
 
     // Emit the destructor.
-    emitDestructorCall(value, valueRef, builder);
+    emitDestructorCall(value, valueRef, endsLifetime, builder);
     return;
   }
 
   // Otherwise, we must have an indirect value where some fields are present and
-  // some are missing.  Recursively walk the type and destroy just the fields
-  // that are missing.
+  // some are missing. Recursively destroy just the fields that remain live.
   auto valueType = sugarCast<LIT::StructType>(valueRef.getValueType(value));
+  ArrayRef<StructLayout::Element> elements =
+      valueSet.getTypeDeclInfo().getElements(valueType);
+  if (!elements.empty()) {
+    auto storage = valueSet.getTypeDeclInfo().findField(
+        valueType, StringAttr::get(value.getContext(), "_mlir_value"));
+    assert(storage && "inline elements require aggregate storage");
+
+    Value storageRef = RefStructGEROp::create(
+        builder, value, storage->field,
+        valueSet.getTypeDeclInfo().getEvaluationContext());
+    auto valueRefType = cast<RefType>(value.getType());
+    unsigned nextBit = 0;
+    for (auto [index, element] : llvm::enumerate(elements)) {
+      auto indexAttr =
+          IntegerAttr::get(IndexType::get(value.getContext()), index);
+      auto elementOrigin =
+          OriginElementAttr::get(valueRefType.getOrigin(), indexAttr);
+      auto elementRefType = RefType::get(element.type, elementOrigin,
+                                         valueRefType.getAddressSpace());
+      Value elementRef = RefStructGEROp::create(builder, elementRefType,
+                                                indexAttr, storageRef);
+      destroyValueIfNeeded(elementRef,
+                           valueRef.getSubfield(nextBit, element.numBits),
+                           consumedValues, endsLifetime, builder);
+      if (elementRef.use_empty())
+        elementRef.getDefiningOp()->erase();
+      nextBit += element.numBits;
+    }
+    if (storageRef.use_empty())
+      storageRef.getDefiningOp()->erase();
+    assert(valueRef.startBit + nextBit + 1 == valueRef.endBit &&
+           "Lost track of element bits");
+    return;
+  }
+
   LIT::StructDeclOp structDecl =
       valueSet.getTypeDeclInfo().getStructInfoForType(valueType).decl;
 
@@ -3945,7 +4051,7 @@ void DestructorInserter::destroyValueIfNeeded(Value value, ValueRef valueRef,
     unsigned numBits = valueSet.getTypeDeclInfo().getNumFieldsInType(
         fieldVal.getType().getElementType());
     destroyValueIfNeeded(fieldVal, valueRef.getSubfield(nextBit, numBits),
-                         consumedValues, builder);
+                         consumedValues, endsLifetime, builder);
 
     // If there was no destructor generated (because the element has no
     // destructor) then remove the unused pointer access.
@@ -4005,6 +4111,7 @@ static void attachDeinitMethodNotes(InFlightDiagnostic &diag,
 /// The 'opWithUse' value, if present, is the operation using the overall value
 /// being destroyed.  This allows us to perform copy ctor+temp elision.
 void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
+                                            bool endsLifetime,
                                             ImplicitLocOpBuilder &builder) {
   Type destroyedType =
       ValueRef::getDereferencedType(value.getType(), valueRef.isIndirect);
@@ -4070,8 +4177,11 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
   TypedAttr dtor = dtorInfo.getMember();
 
   // Emit the marker to denote the end of lifetime for types with trivial dtors.
-  if (!dtor)
-    return emitLifetimeEnd(value, builder);
+  if (!dtor) {
+    if (endsLifetime)
+      emitLifetimeEnd(value, builder);
+    return;
+  }
 
   FuncType signature = cast<FuncTypeGeneratorType>(dtor.getType()).getBody();
   assert(signature.getNumResults() == 1 &&
@@ -4135,7 +4245,8 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
   // Emit the call to the destructor.
   LIT::CallOp::create(builder, signature.getResults()[0], dtor, implicitOrigins,
                       value);
-  emitLifetimeEnd(value, builder);
+  if (endsLifetime)
+    emitLifetimeEnd(value, builder);
 }
 
 //===----------------------------------------------------------------------===//
@@ -4213,7 +4324,7 @@ DestructorInserter::optimizeCopyDestroys(Operation *opWithUse) {
     ValueToDestroy *deadSrc = nullptr;
     Value copyDst = copyInitCall.getResult(0);
     for (auto [i, elt] : llvm::enumerate(valuesToDestroy)) {
-      if (!elt.fieldsToDestroy.empty())
+      if (!elt.fieldsToDestroy.empty() || !elt.endsLifetime)
         continue; // Can only optimize full object destructions.
 
       // Check to see if the destination is unused.  If so, we can just drop the
@@ -4262,7 +4373,7 @@ DestructorInserter::optimizeCopyDestroys(Operation *opWithUse) {
   // source is dead.
   ValueToDestroy *deadSrc = nullptr;
   for (auto [i, elt] : llvm::enumerate(valuesToDestroy)) {
-    if (!elt.fieldsToDestroy.empty())
+    if (!elt.fieldsToDestroy.empty() || !elt.endsLifetime)
       continue; // Can only optimize full object destructions.
 
     if (elt.value == copyDstMem && elt.valueRef.isIndirect) {
@@ -6020,6 +6131,10 @@ bool DestructorInsertion::scheduleNeededDtors(ValueRef use,
   for (auto origin : valueSet.getOriginFinder().findOriginsIn(valueUseType))
     checkOriginAccesses(origin, dtorInserter);
 
+  // The storage of the value stays alive while any part of it is used below,
+  // including the trivial parts that are cleared next.
+  bool endsLifetime = use.isAllMissing(consumedValues);
+
   // Trivial types don't have __del__ methods and can't be tracked, so if
   // this is referring to one of them, make sure to clear the bits so we
   // don't think they need to be destroyed.
@@ -6031,7 +6146,7 @@ bool DestructorInsertion::scheduleNeededDtors(ValueRef use,
   BitVector fieldsToDestroy;
   if (!use.isAllMissing(consumedValues))
     fieldsToDestroy = consumedValues;
-  dtorInserter.add(value, use, std::move(fieldsToDestroy));
+  dtorInserter.add(value, use, std::move(fieldsToDestroy), endsLifetime);
   use.markBits(consumedValues, true);
 
   // Return true if we destroyed the full reference.
@@ -6156,7 +6271,13 @@ struct CheckLifetimes : impl::CheckLifetimesBase<CheckLifetimes> {
   void runOnOperation() override {
     // Build the shared, immutable module-level state.
     std::vector<FnOp> functionVector;
-    WholeProgramState sharedState(getOperation(), functionVector);
+    StructDecls structDecls;
+    WholeProgramState sharedState(getOperation(), functionVector, structDecls);
+
+    // A struct's layout is computed by recursing through its fields, which
+    // never ends on a by-value cycle, so reject those before any layout.
+    if (failed(checkNoByValueStructCycles(structDecls)))
+      return signalPassFailure();
 
     auto &analysis = getAnalysis<mlir::SymbolTableAnalysis>();
     mlir::LockedSymbolTableCollection sharedSymtabs(analysis.getSymbolTables());
@@ -6210,6 +6331,7 @@ LogicalResult CheckLifetimes::processFunction(FnOp func,
   {
     InteriorOriginTracker interiorOriginTracker(perThreadCache, func);
     // interiorOriginTracker.dump();
+    interiorOriginTracker.checkFieldOrigins();
     UninitializedValueScan(valueSet, interiorOriginTracker).scanFunction(func);
     hadErrors |= interiorOriginTracker.hadAnyErrors();
   }

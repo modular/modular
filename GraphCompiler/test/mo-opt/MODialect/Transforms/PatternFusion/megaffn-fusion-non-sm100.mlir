@@ -1,10 +1,13 @@
 // RUN: mo-opt %s --mo-pattern-fusion="mega-ffn-enable=true" | FileCheck %s
 // RUN: mo-opt %s --mo-pattern-fusion="mega-ffn-enable=true" | mo-opt - --mo-pattern-fusion="mega-ffn-enable=true" | FileCheck %s
 
-// Arch negative: a non-SM100 (sm_90a) module. The MegaFFN pattern arch-gates
-// itself to sm_100a via DeviceInfoMapping (mirroring MatmulAddPattern), so the
-// gate-up -> down chain stays unfused even with the pass option enabled.
+// Arch negative: a non-SM100 (sm_90a) module. The kernel is registered for
+// sm_100a only, so no kernel is registered for the device and the gate-up ->
+// down chain stays unfused even with the pass option enabled.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
 module attributes {mo.device_info_mapping = {gpu = #M.device_info<"gpu", "cuda", "sm_90a", "">}} {
+mogg.kernel.decl @mega_ffn_nvfp4 registration = "mo.composite.mega_ffn_nvfp4" platform_predicate = #kgen.gen<and(identical(:string *(0,0), "gpu"), identical(:string *(0,1), "cuda"), identical(:string *(0,2), "sm_100a"))> : !pred execute = #kf struct_params = [] is_user_defined = false
 
 // CHECK-LABEL: mo.graph @neg_non_sm100
 // CHECK: mo.composite.grouped_matmul_swiglu_nvfp4

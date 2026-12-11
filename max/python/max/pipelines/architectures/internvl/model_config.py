@@ -25,7 +25,7 @@ from max.nn.outputs import ReturnLogits
 from max.pipelines.architectures.llama3.model_config import (
     Llama3Config as Qwen2Config,
 )
-from max.pipelines.architectures.qwen3.model_config import Qwen3Config
+from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (

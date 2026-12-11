@@ -37,7 +37,6 @@ build_test(
         ":fuzz_gemv_split_k.mojo.test",
         ":fuzz_grouped_matmul_mxfp8.mojo.test",
         ":fuzz_grouped_matmul_sm100_w4a8.mojo.test",
-        ":fuzz_layer_norm.mojo.test",
         ":fuzz_mamba2_ssd_scan.mojo.test",
         ":fuzz_matmul.mojo.test",
         ":fuzz_mha_causal.mojo.test",
@@ -48,7 +47,6 @@ build_test(
         ":fuzz_mxfp8_quantize.mojo.test",
         ":fuzz_numeric_canary.mojo.test",
         ":fuzz_oob_canary.mojo.test",
-        ":fuzz_reductions.mojo.test",
         ":fuzz_rms_norm.mojo.test",
         ":fuzz_softmax.mojo.test",
         ":fuzz_sparse_indexer.mojo.test",
@@ -648,34 +646,6 @@ mojo_test(
     ],
 )
 
-# Target: the builtin_kernels.rowwise_reductions arg reductions over the rowwise
-# GPU scaffolder (written-contract + ref oracle). The reduced axis is drawn from
-# 0 — an empty axis is in the contract and must still write index 0.
-mojo_test(
-    name = "fuzz_reductions.mojo.test",
-    size = "large",
-    srcs = [
-        "_fuzz.mojo",
-        "fuzz_reductions.mojo",
-    ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
-    exec_properties = {
-        "test.resources:gpu-memory": "4",
-    },
-    main = "fuzz_reductions.mojo",
-    tags = [
-        "gpu",
-        "manual",
-    ],
-    target_compatible_with = ["//:has_gpu"],
-    deps = [
-        "//max:algorithm",
-        "//max:builtin_kernels",
-        "//max:layout",
-        "@mojo//:std",
-    ],
-)
-
 # Target: gated_group_rmsnorm_gpu (Mamba-2 gated group RMSNorm; vectorized
 # NVIDIA/AMD path plus the scalar fallback). group_size is compile-time
 # (`-D ggr_group_size=512|520|960|100`); rows, group count and the gate view's
@@ -724,32 +694,6 @@ mojo_test(
     ],
     target_compatible_with = ["//:has_gpu"],
     deps = [
-        "//max:internal_utils",
-        "//max:nn",
-        "@mojo//:std",
-    ],
-)
-
-# Target: layer_norm layer_norm_gpu (memory-safety + numerical ref oracle).
-mojo_test(
-    name = "fuzz_layer_norm.mojo.test",
-    size = "large",
-    srcs = [
-        "_fuzz.mojo",
-        "fuzz_layer_norm.mojo",
-    ],
-    copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
-    exec_properties = {
-        "test.resources:gpu-memory": "4",
-    },
-    main = "fuzz_layer_norm.mojo",
-    tags = [
-        "gpu",
-        "manual",
-    ],
-    target_compatible_with = ["//:has_gpu"],
-    deps = [
-        "//max:builtin_kernels",
         "//max:internal_utils",
         "//max:nn",
         "@mojo//:std",

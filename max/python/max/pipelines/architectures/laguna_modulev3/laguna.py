@@ -41,10 +41,6 @@ from max.nn.kv_cache import (
 from max.nn.linear import Linear
 from max.nn.rope_scaling import YarnScalingParams
 from max.nn.sequential import ModuleList
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
-from max.pipelines.architectures.laguna.model_config import LagunaConfig
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
 from max.tensor import Tensor, default_dtype
@@ -66,7 +62,7 @@ def rotary_dim(rope_params: Mapping[str, Any], head_dim: int) -> int:
 
 
 def build_rope(
-    config: LagunaConfig,
+    config: LagunaDecoderConfig,
     rope_params: Mapping[str, Any],
     head_dim: int,
     device: Device,
@@ -111,9 +107,7 @@ def build_rope(
         device=device,
         head_dim=head_dim,
         interleaved=False,
-        scaling_params=ProportionalScalingParams(
-            partial_rotary_factor=partial_rotary_factor
-        ),
+        partial_rotary_factor=partial_rotary_factor,
     )
 
 
@@ -139,13 +133,13 @@ class LagunaTextModel(Module[..., ModuleV3Outputs]):
         norm_dtype: Storage dtype of the checkpoint's RMSNorm gammas.
     """
 
-    def __init__(self, config: LagunaConfig, norm_dtype: DType) -> None:
+    def __init__(self, config: LagunaDecoderConfig, norm_dtype: DType) -> None:
         super().__init__()
         schedule = config.layer_schedule
         if schedule is None:
             raise ValueError(
-                "LagunaConfig.layer_schedule is unset; it is populated by "
-                "LagunaConfig.initialize_from_config."
+                "LagunaDecoderConfig.layer_schedule is unset; it is populated"
+                " by LagunaDecoderConfig.initialize."
             )
         device = config.devices[0].to_device()
         cache_leaves = kv_params_by_type(config.kv_params)

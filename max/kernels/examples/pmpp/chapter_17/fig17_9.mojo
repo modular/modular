@@ -21,7 +21,6 @@ from spmv_utils import (
 from max.gpu import block_idx, thread_idx, block_dim
 from max.gpu.host import DeviceContext
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 
 
 def spmv_csr_kernel(
@@ -78,21 +77,17 @@ def main() raises:
     spmv_cpu(rows, cols, h_row_idx, h_col_idx, h_values, h_x, h_y_ref)
 
     # Prepare host pointers
-    var h_rowPtrs_ptr = unsafe_alloc[UInt32](rows + 1)
-    var h_colIdx_ptr = unsafe_alloc[UInt32](numNonzeros)
-    var h_value_ptr = unsafe_alloc[Float32](numNonzeros)
-    var h_x_ptr = unsafe_alloc[Float32](cols)
-    var h_y_ptr = unsafe_alloc[Float32](rows)
-
-    for i in range(rows + 1):
-        h_rowPtrs_ptr[i] = h_rowPtrs[i]
-    for i in range(numNonzeros):
-        h_colIdx_ptr[i] = h_col_idx[i]
-        h_value_ptr[i] = h_values[i]
-    for i in range(cols):
-        h_x_ptr[i] = h_x[i]
-    for i in range(rows):
-        h_y_ptr[i] = 0.0
+    var h_rowPtrs_ptr = List[UInt32](
+        length=rows + 1, fill_with=lambda i: h_rowPtrs[i]
+    )
+    var h_colIdx_ptr = List[UInt32](
+        length=numNonzeros, fill_with=lambda i: h_col_idx[i]
+    )
+    var h_value_ptr = List[Float32](
+        length=numNonzeros, fill_with=lambda i: h_values[i]
+    )
+    var h_x_ptr = List[Float32](length=cols, fill_with=lambda i: h_x[i])
+    var h_y_ptr = List(length=rows, fill=Float32(0))
 
     var ctx = DeviceContext()
 
@@ -110,11 +105,8 @@ def main() raises:
     ctx.enqueue_copy(d_x_buf, h_x_ptr)
 
     # Initialize y on device to 0
-    var h_y_zeros = unsafe_alloc[Float32](rows)
-    for i in range(rows):
-        h_y_zeros[i] = 0.0
+    var h_y_zeros = List(length=rows, fill=Float32(0))
     ctx.enqueue_copy(d_y_buf, h_y_zeros)
-    h_y_zeros.unsafe_free()
 
     var d_csrMatrix = CSRMatrix(
         rows,
@@ -138,14 +130,15 @@ def main() raises:
 
     ctx.enqueue_copy(h_y_ptr, d_y_buf)
     ctx.synchronize()
+    # Keep `h_y_zeros` alive until its async copy completes.
+    _ = h_y_zeros^
 
-    if verify(h_y_ref, h_y_ptr, rows):
+    if verify(h_y_ref, h_y_ptr.unsafe_ptr(), rows):
         print("CSR Kernel Test Passed!")
     else:
         print("CSR Kernel Test Failed!")
 
-    h_rowPtrs_ptr.unsafe_free()
-    h_colIdx_ptr.unsafe_free()
-    h_value_ptr.unsafe_free()
-    h_x_ptr.unsafe_free()
-    h_y_ptr.unsafe_free()
+    _ = h_rowPtrs_ptr^
+    _ = h_colIdx_ptr^
+    _ = h_value_ptr^
+    _ = h_x_ptr^

@@ -15,7 +15,6 @@
 # This is the complete implementation combining all the concepts from Chapter 2
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 
@@ -44,9 +43,9 @@ def vec_add_kernel(
 
 
 def vec_add(
-    a: MutPointer[Float32, MutUntrackedOrigin],
-    b: MutPointer[Float32, MutUntrackedOrigin],
-    c: MutPointer[Float32, MutUntrackedOrigin],
+    a: ImmPointer[Float32, _],
+    b: ImmPointer[Float32, _],
+    c: MutPointer[Float32, _],
     n: Int,
     ctx: DeviceContext,
 ) raises:
@@ -98,19 +97,14 @@ def main() raises:
     comptime n = 512
 
     # Allocate host memory
-    var a = unsafe_alloc[Float32](n)
-    var b = unsafe_alloc[Float32](n)
-    var c = unsafe_alloc[Float32](n)
-    var c_ref = unsafe_alloc[Float32](n)
-
-    # Initialize input arrays
-    for i in range(n):
-        a[i] = Float32(i)
-        b[i] = Float32(i)
+    var a = List[Float32](length=n, fill_with=lambda i: Float32(i))
+    var b = List[Float32](length=n, fill_with=lambda i: Float32(i))
+    var c = List(length=n, fill=Float32(0))
+    var c_ref = List(length=n, fill=Float32(0))
 
     # Perform vector addition on GPU
     with DeviceContext() as ctx:
-        vec_add(a, b, c, n, ctx)
+        vec_add(a.unsafe_ptr(), b.unsafe_ptr(), c.unsafe_ptr(), n, ctx)
 
     # Compute reference result on CPU
     for i in range(n):
@@ -123,9 +117,3 @@ def main() raises:
             return
 
     print("Success")
-
-    # Clean up
-    a.unsafe_free()
-    b.unsafe_free()
-    c.unsafe_free()
-    c_ref.unsafe_free()

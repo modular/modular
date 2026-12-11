@@ -21,16 +21,10 @@ modular_py_test(
         "MAX_SERVE_DISABLE_TELEMETRY": "True",
         "MAX_SERVE_TESTDATA": "max/tests/tests/serve/testdata",
     },
-    ignore_unresolved_imports = [
-        # test_eplb_rebalance.py imports torch only for an optional parity
-        # check; torch is not a hard test dependency.
-        "torch",
-    ],
     imports = ["../.."],
     per_test_tags = {
         "test_otel_config.py": ["requires-network"],
         "test_reset_prefix_cache.py": ["external-exclusive"],
-        "test_eplb_rebalance.py": ["no-mypy"],
     },
     target_compatible_with = select({
         # note: these tests are critical to max-serve workflows on mac-os, so
@@ -46,9 +40,6 @@ modular_py_test(
     }),
     deps = [
         "//max/python/max:_core",
-        "//max/python/max/dtype",
-        "//max/python/max/nn:core",
-        "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures/hy_v4",
         "//max/python/max/pipelines/architectures/kimik2_5",
         "//max/python/max/pipelines/architectures/qwen3_5",
@@ -61,7 +52,9 @@ modular_py_test(
         "//max/python/max/pipelines/sampling",
         "//max/python/max/pipelines/speculative",
         "//max/python/max/serve",
+        "//max/python/max/serve:body_size_limit",
         "//max/python/max/serve:config",
+        "//max/python/max/serve:exceptions",
         "//max/python/max/serve:process_control",
         "//max/python/max/serve:scheduler_result",
         "//max/python/max/serve/media",
@@ -73,12 +66,16 @@ modular_py_test(
         "//max/python/max/serve/schemas",
         "//max/python/max/serve/telemetry",
         "//max/python/max/serve/telemetry:kernel_capture",
+        "//max/python/max/serve/telemetry:serve_run",
         "//max/python/max/serve/worker_interface",
         "//max/python/max/support:telemetry",
         requirement("async-asgi-testclient"),
         requirement("av"),
+        requirement("click"),
+        requirement("exceptiongroup"),  # only for python < 3.11
         requirement("fastapi"),
         requirement("httpx"),
+        requirement("huggingface-hub"),
         requirement("openai"),
         requirement("opentelemetry-api"),
         requirement("grpcio"),
@@ -90,7 +87,6 @@ modular_py_test(
         requirement("prometheus-client"),
         requirement("pydantic"),
         requirement("pytest-asyncio"),
-        requirement("pyzmq"),
         requirement("sse-starlette"),
         requirement("starlette"),
         requirement("taskgroup"),

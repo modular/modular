@@ -26,6 +26,7 @@ from max.nn.quant_config import QuantConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
+from max.pipelines.lib.data_parallel import check_data_parallel_experts
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ModelOutputConfig,
@@ -261,13 +262,6 @@ class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             cache_dtype=cache_dtype,
         )
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
         return cls(
             dtype=dtype,
             kv_params=kv_params,
@@ -306,7 +300,7 @@ class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
             scoring_func=config.scoring_func,
             attention_bias=config.attention_bias,
             attention_dropout=config.attention_dropout,
-            graph_mode=graph_mode,
+            graph_mode="auto",
             data_parallel_degree=model_config.data_parallel_degree,
             quantization_encoding=quantization_encoding,
         )
@@ -396,7 +390,8 @@ class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
 
         Raises:
             NotImplementedError: If data parallelism runs over fewer
-                replicas than devices.
+                replicas than devices, or with the allreduce expert
+                exchange.
         """
         n_devices = len(runtime.mesh.devices)
         if 1 < runtime.data_parallel_degree != n_devices:
@@ -405,6 +400,7 @@ class DeepseekV3Config(ArchConfigWithKVCache, ExpertParallelDeploymentConfig):
                 f"equal the device count ({n_devices}); dp x tp meshes are "
                 "not supported yet."
             )
+        check_data_parallel_experts(runtime.data_parallel_degree, runtime.ep)
         return replace(
             self,
             mesh=runtime.mesh,

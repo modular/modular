@@ -72,6 +72,12 @@ public:
   /// producing a decl that is usable for the language server.
   ASTDecl *parseFileForLSP(unsigned fileId);
 
+  /// Parse a SourceMgr file for cursor-scoped tooling queries (code completion
+  /// and signature help). Resolves only the declaration chain spanning
+  /// `cursorOffset` (relying on lazy resolution for referenced declarations)
+  /// and skips post-parse external signature resolution.
+  ASTDecl *parseFileForCompletion(unsigned fileId, uint64_t cursorOffset);
+
   /// Ensures that all parsed decls have been signature-resolved. This is a
   /// required step to ensure the IR is well-formed.
   void ensureSignaturesResolved();

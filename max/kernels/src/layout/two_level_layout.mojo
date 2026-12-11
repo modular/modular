@@ -42,6 +42,7 @@ from layout.two_level_layout import TwoLevelLayout
 
 from std.bit import count_leading_zeros, log2_floor
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 from .coord import (
     ComptimeInt,
@@ -251,7 +252,7 @@ comptime _FullShapeTabulator[
 
 comptime _FullShapeTypes[
     Outer: TensorLayout, Inner: TypeList[Trait=CoordLike, ...]
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike, Outer.rank, _FullShapeTabulator[Outer, Inner, _]
 ]()
 """The full shapes: the outer shape scaled by each mode's inner bit count."""
@@ -267,7 +268,7 @@ comptime _FullStrideTabulator[
 
 comptime _FullStrideTypes[
     Outer: TensorLayout, Inner: TypeList[Trait=CoordLike, ...]
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike, Outer.rank, _FullStrideTabulator[Outer, Inner, _]
 ]()
 """The effective stride per mode: the outer stride, or `Lambda` of the
@@ -281,7 +282,7 @@ comptime _ReverseInnerTabulator[
 
 comptime _ReverseInner[
     Inner: TypeList[Trait=CoordLike, ...]
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike, Inner.length, _ReverseInnerTabulator[Inner, _]
 ]()
 """The inner map with the modes in reverse order, for `transpose`."""
@@ -344,7 +345,7 @@ comptime _NestedKeptBits[
 
 comptime _NestedInnerEntry[
     Inner: TypeList[Trait=CoordLike, ...], i: Int, size: Int
-] = Coord[*Inner[i].ParamListType.slice[0, _NestedKeptBits[Inner, i, size]]()]
+] = Coord[*Inner[i].ParamListType.Slice[0, _NestedKeptBits[Inner, i, size]]()]
 """The restricted inner map entry for mode `i` of a tile."""
 
 
@@ -360,7 +361,7 @@ comptime _NestedInnerTypes[
     Outer: TensorLayout,
     Inner: TypeList[Trait=CoordLike, ...],
     TileShape: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     Outer.rank,
     _NestedInnerTabulator[Outer, Inner, TileShape, _],
@@ -381,7 +382,7 @@ comptime _NestedOuterTypes[
     Outer: TensorLayout,
     Inner: TypeList[Trait=CoordLike, ...],
     TileShape: TypeList[Trait=CoordLike, ...],
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     Outer.rank,
     _NestedOuterTabulator[Outer, Inner, TileShape, _],
@@ -797,9 +798,7 @@ struct _TwoLevelLayout[
             else:
                 coordinate = outer_value
             Pointer(to=result[i]).write(
-                rebind[ResultType.element_types[i]](
-                    Scalar[out_dtype](coordinate)
-                )
+                rebind[ResultType.Ts[i]](Scalar[out_dtype](coordinate))
             )
         return result
 
@@ -995,7 +994,7 @@ comptime _BitImageType[
 
 
 comptime _BitInnerEntry[images: BitLayout, Shape: TensorLayout, i: Int] = Coord[
-    *TypeList.tabulate[
+    *TypeList.Tabulate[
         Trait=CoordLike,
         _log2_or_zero(Shape.static_shape[i]),
         _BitImageType[images, Shape, i, _],
@@ -1017,10 +1016,10 @@ comptime _ZeroTabulator[Shape: TensorLayout, i: Int]: CoordLike = ComptimeInt[0]
 
 
 comptime _BitOuter[Shape: TensorLayout, checked: Bool] = Layout[
-    TypeList.tabulate[
+    TypeList.Tabulate[
         Trait=CoordLike, Shape.rank, _UnitTabulator[Shape, checked, _]
     ](),
-    TypeList.tabulate[Trait=CoordLike, Shape.rank, _ZeroTabulator[Shape, _]](),
+    TypeList.Tabulate[Trait=CoordLike, Shape.rank, _ZeroTabulator[Shape, _]](),
 ]
 """The outer part of a `BitTensorLayout`: extent 1 and stride 0 in every
 mode. `checked` is always True; the extents read it so that building the
@@ -1085,7 +1084,7 @@ comptime _CheckedBitTensorLayout[
     images: BitLayout, Shape: TensorLayout, checked: Bool
 ]: TensorLayout = TwoLevelLayout[
     _BitOuter[Shape, checked],
-    TypeList.tabulate[
+    TypeList.Tabulate[
         Trait=CoordLike, Shape.rank, _BitInnerTabulator[images, Shape, _]
     ](),
 ]
@@ -1201,7 +1200,7 @@ comptime _SwizzleImageType[
 comptime _SwizzleInnerEntry[
     LayoutType: TensorLayout, bits: Int, base: Int, shift: Int, i: Int
 ] = Coord[
-    *TypeList.tabulate[
+    *TypeList.Tabulate[
         Trait=CoordLike,
         _SwizzleInnerBits[LayoutType, bits, base, shift, i],
         _SwizzleImageType[LayoutType, bits, base, shift, i, _],
@@ -1216,7 +1215,7 @@ comptime _SwizzleInnerTabulator[
 
 comptime _SwizzleInner[
     LayoutType: TensorLayout, bits: Int, base: Int, shift: Int
-] = TypeList.tabulate[
+] = TypeList.Tabulate[
     Trait=CoordLike,
     LayoutType.rank,
     _SwizzleInnerTabulator[LayoutType, bits, base, shift, _],
@@ -1242,12 +1241,12 @@ comptime _SwizzleOuterStrideTabulator[
 comptime _SwizzleOuter[
     LayoutType: TensorLayout, bits: Int, base: Int, shift: Int
 ] = Layout[
-    TypeList.tabulate[
+    TypeList.Tabulate[
         Trait=CoordLike,
         LayoutType.rank,
         _SwizzleOuterShapeTabulator[LayoutType, bits, base, shift, _],
     ](),
-    TypeList.tabulate[
+    TypeList.Tabulate[
         Trait=CoordLike,
         LayoutType.rank,
         _SwizzleOuterStrideTabulator[LayoutType, bits, base, shift, _],

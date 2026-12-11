@@ -118,7 +118,7 @@ def test_two_level_nested_tile_across_footprints() raises:
         plain
     )
     # Two whole footprints along the row mode, one along the columns.
-    comptime tile = Coord[ComptimeInt[16], ComptimeInt[64]].element_types
+    comptime tile = Coord[ComptimeInt[16], ComptimeInt[64]].Ts
     comptime sub_type = type_of(layout)._NestedTileLayout[tile]
     var sub_outer = rebind[sub_type.Outer](
         MixedLayout(Coord(Idx[2], Idx[1]), Coord(Idx[512], Idx[64]))
@@ -140,7 +140,7 @@ def test_two_level_nested_tile_inside_footprint() raises:
         plain
     )
     # An aligned 1x16 box at rows [0, 1), columns [16, 32).
-    comptime tile = Coord[ComptimeInt[1], ComptimeInt[16]].element_types
+    comptime tile = Coord[ComptimeInt[1], ComptimeInt[16]].Ts
     comptime sub_type = type_of(layout)._NestedTileLayout[tile]
     var sub_outer = rebind[sub_type.Outer](
         MixedLayout(Coord(Idx[1], Idx[1]), Coord(Idx[512], Idx[64]))
@@ -159,7 +159,7 @@ def test_two_level_nested_tile_inside_footprint_rows() raises:
         plain
     )
     # A single row inside one footprint; the column mode is whole.
-    comptime tile = Coord[ComptimeInt[1], ComptimeInt[64]].element_types
+    comptime tile = Coord[ComptimeInt[1], ComptimeInt[64]].Ts
     comptime sub_type = type_of(layout)._NestedTileLayout[tile]
     var sub_outer = rebind[sub_type.Outer](
         MixedLayout(Coord(Idx[1], Idx[1]), Coord(Idx[512], Idx[64]))
@@ -173,7 +173,7 @@ def test_two_level_nested_tile_inside_footprint_rows() raises:
 def test_two_level_manual_construction() raises:
     # Outer shape (2, 2), stride (8, 4); inner images 5 and 1.
     comptime outer = MixedLayout(Coord(Idx[2], Idx[2]), Coord(Idx[8], Idx[4]))
-    comptime inner = TypeList.of[
+    comptime inner = TypeList.Of[
         Trait=CoordLike, Coord[ComptimeInt[5]], Coord[ComptimeInt[1]]
     ]()
     comptime layout_type = TwoLevelLayout[type_of(outer), inner]
@@ -190,8 +190,8 @@ def test_two_level_tile_shape_check() raises:
     comptime layout = two_level_layout_from_swizzle[type_of(plain), swizzle](
         plain
     )
-    comptime whole = Coord[ComptimeInt[16], ComptimeInt[64]].element_types
-    comptime box = Coord[ComptimeInt[1], ComptimeInt[16]].element_types
+    comptime whole = Coord[ComptimeInt[16], ComptimeInt[64]].Ts
+    comptime box = Coord[ComptimeInt[1], ComptimeInt[16]].Ts
     assert_true(type_of(layout).require_tile_shape[whole]())
     assert_true(type_of(layout).require_tile_shape[box]())
 

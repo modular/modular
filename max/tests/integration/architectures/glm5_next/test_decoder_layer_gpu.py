@@ -68,6 +68,9 @@ _Layer = CompiledCallable[[Tensor], Tensor]
 
 
 class _Passthrough(Module[..., Tensor]):
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        return mapping.is_fully_replicated
+
     def forward(self, x: Tensor, *args: object) -> Tensor:
         return x
 

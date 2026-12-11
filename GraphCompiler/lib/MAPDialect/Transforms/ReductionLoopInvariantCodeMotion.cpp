@@ -49,6 +49,29 @@ bool isRowValue(IterMapOp phase, Value value) {
   return !phase.getBody().isAncestor(value.getParentRegion());
 }
 
+// The extents of `shape` off the reduced axis `axis`, where `dims` is the loop
+// dimension of each coordinate, or nullopt when one is unknown: two unknown
+// extents may differ at run time.
+std::optional<SmallVector<TypedAttr>>
+getExtentsOffAxis(ArrayRef<int64_t> dims, MOSH::ShapeAttr shape, int64_t axis) {
+  SmallVector<TypedAttr> extents;
+  for (auto [dim, extent] : llvm::zip_equal(dims, shape.getValues())) {
+    if (dim == axis)
+      continue;
+    if (isa<KGEN::UnknownAttr>(extent))
+      return std::nullopt;
+    extents.push_back(extent);
+  }
+  return extents;
+}
+
+// A row-level index, identified up to its coordinate along the row.
+struct HoistedIndex {
+  SmallVector<int64_t> loopDims;
+  SmallVector<TypedAttr> extentsOffAxis;
+  Value index;
+};
+
 // Re-indexes `load` by the row, before `phase`, when its index ignores the
 // reduced axis. The index may move along that axis first, as in a concat
 // select's region.
@@ -60,31 +83,75 @@ void hoistLoad(IterRowwiseOp dst, IterMapOp phase, LoadOp load,
   if (!dims || llvm::is_contained(*dims, dst.getAxis()) ||
       !isRowValue(phase, load.getTensor()))
     return;
+  // A select region's argument is the select's index moved along the row,
+  // which the load ignores, so the chain goes on from the select's index to
+  // the phase's.
   SmallVector<Operation *> chain;
   Value root = load.getIndex();
-  for (Operation *def = root.getDefiningOp(); def; def = root.getDefiningOp()) {
+  while (root != phase.getIndexArg()) {
+    if (auto arg = dyn_cast<BlockArgument>(root)) {
+      root = cast<ConcatSelectOp>(arg.getOwner()->getParentOp()).getIndex();
+      continue;
+    }
+    Operation *def = root.getDefiningOp();
     chain.push_back(def);
     root = cast<IndexTransformOpInterface>(def).getIndex();
   }
-  // The phase's index or a select region's argument: any index in the row. A
-  // transform that keeps every loop dimension in place only moves the
-  // coordinate along the row, which the load ignores, so it goes: copies read
-  // in a select's regions then match for CSE.
+  // Two indices whose coordinates are the same loop dims, over the same
+  // extents off the row, differ at most along the row, which the load ignores,
+  // so a transform that comes back to an index before it reuses that index.
+  // One that keeps both goes, and copies read in a select's regions then match
+  // for CSE. A slice off the row stays, since the ops after it address its
+  // shape:
+  //
+  //   load %g[slice<[4] -> [1]>(broadcast<[1] -> [8, 128]>(%i))]
   IRMapping toRow;
   toRow.map(root, dst.getRowArg());
   auto loopDims = llvm::to_vector(
       llvm::seq<int64_t>(0, cast<IndexType>(root.getType()).getRank()));
+  SmallVector<HoistedIndex> hoistedIndices;
+  if (std::optional<SmallVector<TypedAttr>> extents =
+          getExtentsOffAxis(loopDims, dst.getShape(), dst.getAxis()))
+    hoistedIndices.push_back({loopDims, *extents, dst.getRowArg()});
+  // Maps a select region's argument to the row index its select reads at,
+  // through every select in between: a select's index may be another
+  // select's region argument.
+  auto mapRegionArgumentToRow = [&](Value index) {
+    SmallVector<BlockArgument> arguments;
+    while (!toRow.contains(index)) {
+      auto argument = cast<BlockArgument>(index);
+      arguments.push_back(argument);
+      index =
+          cast<ConcatSelectOp>(argument.getOwner()->getParentOp()).getIndex();
+    }
+    for (BlockArgument argument : arguments)
+      toRow.map(argument, toRow.lookup(index));
+  };
   for (Operation *def : llvm::reverse(chain)) {
     auto transform = cast<IndexTransformOpInterface>(def);
+    mapRegionArgumentToRow(transform.getIndex());
     std::optional<SmallVector<int64_t>> next =
         transform.mapLoopDims(loopDims, dst.getAxis());
     ASSERT_STREAM(next, << "traceLoopDims mapped the whole chain");
-    if (*next == loopDims) {
-      toRow.map(def->getResult(0), toRow.lookup(transform.getIndex()));
-      continue;
-    }
     loopDims = std::move(*next);
-    rewriter.clone(*def, toRow);
+    std::optional<SmallVector<TypedAttr>> extents = getExtentsOffAxis(
+        loopDims, transform.getSignature().getIn(), dst.getAxis());
+    auto *hoisted =
+        extents ? llvm::find_if(hoistedIndices,
+                                [&](const HoistedIndex &candidate) {
+                                  return candidate.loopDims == loopDims &&
+                                         candidate.extentsOffAxis == *extents;
+                                })
+                : hoistedIndices.end();
+    Value index;
+    if (hoisted != hoistedIndices.end()) {
+      index = hoisted->index;
+    } else {
+      index = rewriter.clone(*def, toRow)->getResult(0);
+      if (extents)
+        hoistedIndices.push_back({loopDims, *extents, index});
+    }
+    toRow.map(def->getResult(0), index);
   }
   rewriter.replaceOp(load, rewriter.clone(*load, toRow)->getResults());
 }

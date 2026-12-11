@@ -221,12 +221,11 @@ static BlockArgument traceChainToArg(Value value,
                                      SmallVector<unsigned> &outPath,
                                      bool ignoreSymbolicIndices = false) {
   outPath.clear();
-  auto step = [&](Attribute index, Value container) -> bool {
+  auto pushIndex = [&](Attribute index) -> bool {
     IntegerAttr idx = dyn_cast<IntegerAttr>(index);
     if (!idx && !ignoreSymbolicIndices)
       return false;
     outPath.push_back(idx ? static_cast<unsigned>(idx.getInt()) : 0);
-    value = container;
     return true;
   };
   while (true) {
@@ -237,14 +236,18 @@ static BlockArgument traceChainToArg(Value value,
     Operation *def = value.getDefiningOp();
     if (!def)
       return {};
+    // `outPath` is collected leaf-first and reversed at the end, so each op's
+    // own indices go in backwards.
     if (auto extr = dyn_cast<StructExtractOp>(def)) {
-      if (!step(extr.getIndex(), extr.getContainer()))
+      if (!llvm::all_of(llvm::reverse(extr.getIndices().getValue()), pushIndex))
         return {};
+      value = extr.getContainer();
       continue;
     }
     if (auto gep = dyn_cast<StructGEPOp>(def)) {
-      if (!step(gep.getIndex(), gep.getContainer()))
+      if (!llvm::all_of(llvm::reverse(gep.getIndices().getValue()), pushIndex))
         return {};
+      value = gep.getContainer();
       continue;
     }
     if (auto ld = dyn_cast<POP::LoadOp>(def)) {
@@ -389,19 +392,22 @@ LogicalResult DecomposeFunctionArgumentsPass::rewriteBody(
   // A leaf is a constant path, so a symbolic index into a decomposed arg
   // can never match one; name that here rather than as a missing leaf later.
   result = func.walk([&](Operation *op) {
-    Attribute index;
+    // One non-constant level makes the whole path symbolic.
+    auto isConstantChain = [](ArrayAttr indices) {
+      return llvm::all_of(indices, llvm::IsaPred<IntegerAttr>);
+    };
     Value container;
     if (auto extr = dyn_cast<StructExtractOp>(op)) {
-      index = extr.getIndex();
+      if (isConstantChain(extr.getIndices()))
+        return WalkResult::advance();
       container = extr.getContainer();
     } else if (auto gep = dyn_cast<StructGEPOp>(op)) {
-      index = gep.getIndex();
+      if (isConstantChain(gep.getIndices()))
+        return WalkResult::advance();
       container = gep.getContainer();
     } else {
       return WalkResult::advance();
     }
-    if (isa<IntegerAttr>(index))
-      return WalkResult::advance();
     SmallVector<unsigned> path;
     BlockArgument root =
         traceChainToArg(container, path, /*ignoreSymbolicIndices=*/true);

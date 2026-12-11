@@ -1,0 +1,18 @@
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
+
+package(default_visibility = ["//visibility:public"])
+
+# The open-source counterpart of the internal //bazel/rust flag that
+# `--config=rust-clippy` sets. Nothing sets it here, so the clippy targets
+# modular_rust_test adds never build.
+bool_flag(
+    name = "clippy",
+    build_setting_default = False,
+    tags = ["maybe-unused"],
+)
+
+config_setting(
+    name = "clippy_enabled",
+    flag_values = {":clippy": "true"},
+    tags = ["maybe-unused"],
+)

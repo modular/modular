@@ -393,7 +393,7 @@ class QuantConfig:
     """
 
     targets: tuple[str, ...] = ()
-    """Tensor-name regexes of the linears to wrap for on-the-fly quantization.
+    """Regexes searched for in module paths to pick the linears to quantize.
 
     Used when ``source`` is :attr:`WeightSource.QUANTIZE` and layers are
     selected by name rather than by :attr:`mlp_quantized_layers` /

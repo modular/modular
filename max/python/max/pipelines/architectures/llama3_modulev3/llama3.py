@@ -60,6 +60,10 @@ class Llama3TextModel(
 
     Decoder-only Transformer with SwiGLU MLP, rotary embeddings,
     and grouped-query attention.
+
+    Raises:
+        ValueError: If it returns selected layers and ``target_layer_ids``
+            is empty or names a layer it doesn't have.
     """
 
     def __init__(self, config: Llama3Config) -> None:
@@ -167,6 +171,16 @@ class Llama3TextModel(
         self.kv_params = config.kv_params
         self.return_logits = config.return_logits
         self.return_hidden_states = config.return_hidden_states
+        self.target_layer_ids = tuple(config.target_layer_ids or ())
+        depth = config.num_hidden_layers
+        if self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS and (
+            not self.target_layer_ids
+            or not set(self.target_layer_ids) <= set(range(depth))
+        ):
+            raise ValueError(
+                "Llama 3 returns selected layers only for target_layer_ids in"
+                f" [0, {depth}); got {list(self.target_layer_ids)}."
+            )
         self.embedding_multiplier = config.embedding_multiplier
         self.logits_scaling = config.logits_scaling
 
@@ -190,6 +204,13 @@ class Llama3TextModel(
         if self.embedding_multiplier != 1.0:
             h = h * float(self.embedding_multiplier)
 
+        capture = (
+            set(self.target_layer_ids)
+            if self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS
+            else set()
+        )
+        captures: list[Tensor] = []
+
         # Run through transformer layers.
         for idx, layer in enumerate(self.layers):
             layer_idx_tensor = F.constant(idx, DType.uint32, device=h.device)
@@ -199,6 +220,8 @@ class Llama3TextModel(
                 kv_collection,
                 input_row_offsets=input_row_offsets,
             )
+            if idx in capture:
+                captures.append(h)
 
         # Compute logits based on return mode.
         last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
@@ -243,6 +266,12 @@ class Llama3TextModel(
             hidden_states = last_h
         elif self.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED:
             hidden_states = self.norm(h)
+        elif self.return_hidden_states == ReturnHiddenStates.SELECTED_LAYERS:
+            hidden_states = (
+                captures[0]
+                if len(captures) == 1
+                else F.concat(captures, axis=-1)
+            )
 
         return ModuleV3Outputs(
             next_token_logits=last_logits,
@@ -297,25 +326,50 @@ def _replica(module: Llama3TextModel, index: int) -> Llama3TextModel:
     )
 
 
-def _split_batch(
-    devices: list[DeviceRef], inputs: DecoderInputs
-) -> list[tuple[Tensor, Tensor]]:
-    """Returns each replica's tokens and row offsets, on its device."""
-    assert inputs.host_input_row_offsets is not None
-    assert inputs.data_parallel_splits is not None
-    mesh = DeviceMesh(
+def _dp_mesh(devices: list[DeviceRef]) -> DeviceMesh:
+    """Returns the data-parallel mesh, one replica per device."""
+    return DeviceMesh(
         tuple(device.to_device() for device in devices),
         (len(devices),),
         ("dp",),
     )
+
+
+def _split_batch(
+    devices: list[DeviceRef], inputs: DecoderInputs
+) -> list[tuple[Tensor, Tensor]]:
+    """Returns each replica's tokens and row offsets, on its device.
+
+    The batch arrives on the first device, and a broadcast collective copies
+    it to the others. A transfer would make each device's stream wait on the
+    first's, which device graph capture refuses: it captures every device's
+    stream as its own graph.
+    """
+    assert inputs.host_input_row_offsets is not None
+    assert inputs.data_parallel_splits is not None
+    mesh = _dp_mesh(devices)
     tokens, row_offsets = split_replicated_batch(
-        inputs.tokens.to(mesh),
-        inputs.input_row_offsets.to(mesh),
+        F.distributed_broadcast(inputs.tokens, mesh),
+        F.distributed_broadcast(inputs.input_row_offsets, mesh),
         inputs.host_input_row_offsets.cast(DType.int64),
         inputs.data_parallel_splits,
         DeviceMapping(mesh, (Sharded(0),)),
     )
     return list(zip(tokens.local_shards, row_offsets.local_shards, strict=True))
+
+
+@F.functional
+def _join_logits(devices: list[DeviceRef], logits: list[Tensor]) -> Tensor:
+    """Returns the replicas' logits joined on the first device.
+
+    An allgather, not a transfer, joins them, for the same reason as the
+    broadcast in :func:`_split_batch`. A decoder called eagerly joins real
+    logits, so the join opens its own realization context for that.
+    """
+    per_replica = Tensor.from_shard_values(
+        logits, DeviceMapping(_dp_mesh(devices), (Sharded(0),))
+    )
+    return F.allgather(per_replica, mesh_axis="dp").local_shards[0]
 
 
 class Llama3Decoder(Module[[DecoderInputs], DecoderOutputs]):
@@ -365,7 +419,6 @@ class Llama3Decoder(Module[[DecoderInputs], DecoderOutputs]):
                 inputs.return_n_logits,
                 inputs.input_row_offsets,
             )
-        first_device = self.devices[0].to_device()
         logits = []
         for index, (tokens, input_row_offsets) in enumerate(
             _split_batch(self.devices, inputs)
@@ -376,5 +429,7 @@ class Llama3Decoder(Module[[DecoderInputs], DecoderOutputs]):
                 inputs.return_n_logits,
                 input_row_offsets,
             )
-            logits.append(outputs.next_token_logits.to(first_device))
-        return DecoderOutputs(next_token_logits=F.concat(logits, axis=0))
+            logits.append(outputs.next_token_logits)
+        return DecoderOutputs(
+            next_token_logits=_join_logits(self.devices, logits)
+        )

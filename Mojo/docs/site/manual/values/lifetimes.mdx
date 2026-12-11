@@ -135,9 +135,9 @@ few ways to specify origin values:
   associated with the value (or values) passed in.
 - Inferred origin. You can use inferred parameters to capture the origin of a
   value passed in to a function.
-- Untracked origins. The untracked origins, `MutUntrackedOrigin` and
-  `ImmUntrackedOrigin` represent values that are not tracked by the lifetime
-  checker, such as dynamically-allocated memory.
+- Untracked origins. The untracked origins, `MutUnsafeUntrackedOrigin` and
+  `ImmUnsafeUntrackedOrigin`, represent memory that no Mojo value owns, such as
+  memory that a C library returns. The lifetime checker doesn't track it.
 - Wildcard origins. The `ImmUnsafeAnyOrigin` and `MutUnsafeAnyOrigin`
   `comptime` values are special cases indicating a reference that might access
   any live value.
@@ -214,7 +214,22 @@ of the possible origin values.
 The union of two or more origins creates a new origin that references all of the
 original origins for the purposes of lifetime extension (so a union of the
 origins of `a` and `b` extends both lifetimes). An origin union is mutable if
-and only if all of its constituent origins are mutable. Use an origin union
+and only if all of its constituent origins are mutable.
+
+A reference converts implicitly to an origin that contains its own origin, for
+example from `origin_of(a)` to `origin_of(a, b)`. This is always safe, because
+the new origin keeps more values alive. The reverse conversion removes a value
+from the origin, so the compiler could destroy that value while the reference
+still points to it. Mojo never does that conversion implicitly:
+
+```mojo
+def main():
+    var a = 1
+    var b = 2
+    var p = Pointer(to=a)
+    var p_ab: Pointer[Int, origin_of(a, b)] = p  # OK: adds `b`
+    var p_b: Pointer[Int, origin_of(b)] = p_ab  # Error: removes `a`
+```
 
 For an example, see
 [Return values with union origins](#return-values-with-union-origins).
@@ -232,16 +247,43 @@ inferred origin.
 
 #### Untracked origins
 
-The untracked origins, `MutUntrackedOrigin` and `ImmUntrackedOrigin` represent
-values that do not alias any existing value. That is, they point to memory that
-is not owned by any other variable, and are therefore not tracked by the
-lifetime checker. For example, the
-[`alloc()`](/docs/std/memory/alloc/alloc/) function returns an
-`Allocation` for a new dynamically-allocated block of memory, with the origin
-`MutUntrackedOrigin`. The origin indicates that the memory is not managed by the
-Mojo ownership system. When you use an unsafe API like this, you're responsible
-for managing the lifetime yourself: for example, a struct that allocates memory
-should generally free that memory in its deinitializer.
+The untracked origins, `MutUnsafeUntrackedOrigin` and
+`ImmUnsafeUntrackedOrigin`, are for memory that no Mojo value owns. For
+example, memory that a C library returns, a fixed hardware address, or the
+a pointer that points to heap memory.
+
+An untracked origin is the empty origin, the same origin as `origin_of()`. The
+lifetime checker keeps alive every value in a reference's origin, so a
+reference with an empty origin keeps no value alive. The checker also can't
+enforce
+[argument exclusivity](/docs/manual/values/ownership/#argument-exclusivity)
+for it. And it's why the names start with `Unsafe`: when you use an untracked
+origin, you, not the compiler, must make sure that the memory outlives every use
+of the reference.
+
+Only an explicit conversion gives a reference to a Mojo value an untracked
+origin: a cast such as
+[`Pointer.unsafe_origin_cast()`](/docs/std/memory/pointer/Pointer/#unsafe_origin_cast),
+a `rebind()`, or a pointer built from an integer address. After the conversion,
+the reference doesn't keep the value alive, and Mojo can destroy the value after
+its last use while the reference is still in use:
+
+```mojo
+def main():
+    var list: List[Int] = [1, 2, 3]
+    var p = Pointer(to=list).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
+    print(p[][0])
+    # `p` doesn't keep `list` alive. Without this line, Mojo destroys `list`
+    # right after the cast, and the read above is a use-after-free.
+    _ = list^
+```
+
+Most code should not use an untracked origin. To own heap memory, use a type
+that tracks origins, such as [`List`](/docs/std/collections/list/List/) or
+[`Allocation`](/docs/std/memory/alloc/Allocation/). The references, pointers,
+and spans that these types return have an origin derived from the value that
+owns the memory. The compiler then keeps that value alive and enforces argument
+exclusivity for you.
 
 #### Wildcard origins
 
@@ -321,35 +363,35 @@ You can also name the origin explicitly. This is useful if you want to
 restrict the argument to either a `ImmOrigin` or `MutOrigin`, or if you
 want to bind a function's return value to the origin of an argument.
 
-For example, the `Span` type is a non-owning view of contiguous data (like
-a substring of a string, or a subset of a list). Because it points to data
-that it doesn't own, it is parameterized on an origin value that represents
-the lifetime and ownership of the data it points to.
+For example, the `Pointer` type is a non-owning reference to a value. Because
+it points to a value that it doesn't own, it is parameterized on an origin
+value that represents the lifetime and ownership of the value it points to.
 
-In the following example, the `to_byte_span()` function takes a
-`List[Byte]` and returns a `Span[Byte]` with the same origin as the list:
+In the following example, the `pointer_to()` function takes a `List[Byte]` and
+returns a `Pointer` to it with the same origin as the list:
 
 ```mojo
-from std.collections import List, Span
+from std.memory import Pointer
 
-def to_byte_span[
+def pointer_to[
     is_mutable: Bool,
     //,
     origin: Origin[mut=is_mutable],
-](ref[origin] list: List[Byte]) -> Span[Byte, origin]:
-    return Span(list)
+](ref[origin] list: List[Byte]) -> Pointer[List[Byte], origin]:
+    return Pointer(to=list)
 
 def main():
     var list: List[Byte] = [77, 111, 106, 111]
-    _ = to_byte_span(list)
+    _ = pointer_to(list)
 ```
 
 In this example, the `origin` parameter is inferred from the `list` argument,
-and then used as the origin for the returned `Span`.
+and then used as the origin for the returned `Pointer`.
 
-Since the `Span` takes on the origin of the `list` argument, the Mojo compiler
-can identify the span's data as owned by the list. The span will have the same
-lifetime as the list, and the span will be mutable if the list is mutable.
+Since the `Pointer` takes on the origin of the `list` argument, the Mojo
+compiler can identify the value it points to as the list. The list stays alive
+as long as the pointer is in use, and the pointer is mutable if the list is
+mutable.
 
 ### `ref` return values
 

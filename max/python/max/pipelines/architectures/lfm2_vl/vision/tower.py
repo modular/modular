@@ -253,6 +253,11 @@ class Lfm2VlVision(Lfm2VlVisionModel):
 
     graph_name = "Lfm2VlVisionModel"
 
+    @classmethod
+    def is_enabled(cls, config: Lfm2VlConfig) -> bool:
+        """Builds the tower unless the image cap of 0 serves text only."""
+        return config.vision is not None
+
     def __init__(self, config: Lfm2VlConfig) -> None:
         super().__init__(config)
         # The decoder's vision input types come from these two: the merge

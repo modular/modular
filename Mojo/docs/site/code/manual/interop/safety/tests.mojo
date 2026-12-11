@@ -20,7 +20,7 @@
 #   - Undefined behavior that varies by platform or run: a narrower return
 #     type, `get_function()` arguments of the wrong type, a raw `String`
 #     passed through `get_function()`, a variadic call without
-#     `num_fixed_args`, callbacks without `abi("C")`, capturing lambdas,
+#     `num_fixed_args`, callbacks without `abi(.c)`, capturing lambdas,
 #     mixed allocators, `ImmStaticOrigin` on library-owned data, pointers
 #     native code keeps, and non-nul-terminated buffers
 #   - Export entries (`@export` signatures, `initialize_runtime()`, shipping

@@ -66,7 +66,7 @@ from layout.tma_async import SharedMemBarrier
 def _smem_ptr[
     BYTES_PER_COPY: Int, S: Int
 ](
-    base: MutPointer[UInt8, _, address_space=.SHARED],
+    base: MutPointer[UInt8, _, address_space=.shared],
     warp: Int,
     slot: Int,
 ) -> type_of(base):
@@ -77,7 +77,7 @@ def _smem_ptr[
 def _mbar_ref[
     S: Int
 ](
-    base: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+    base: MutPointer[SharedMemBarrier, _, address_space=.shared],
     warp: Int,
     slot: Int,
 ) -> type_of(base):
@@ -87,7 +87,7 @@ def _mbar_ref[
 def bulk_memcpy_kernel[
     NUM_THREADS: Int, BYTES_PER_COPY: Int, S: Int, PREFETCH: Bool
 ](
-    src: ImmPointer[UInt8, ImmutAnyOrigin],
+    src: ImmPointer[UInt8, ImmAnyOrigin],
     dst: MutPointer[UInt8, MutAnyOrigin],
     total_chunks: Int32,
 ):
@@ -95,7 +95,7 @@ def bulk_memcpy_kernel[
     comptime DATA_BYTES = NUM_WARPS * S * BYTES_PER_COPY
 
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
     var mbar_base = smem_base.unsafe_offset(DATA_BYTES).unsafe_bitcast[
         SharedMemBarrier
@@ -110,8 +110,8 @@ def bulk_memcpy_kernel[
     fence_mbarrier_init()
     barrier()
 
-    var src_g = src.unsafe_address_space_cast[.GLOBAL]()
-    var dst_g = dst.unsafe_address_space_cast[.GLOBAL]()
+    var src_g = src.unsafe_address_space_cast[.global]()
+    var dst_g = dst.unsafe_address_space_cast[.global]()
 
     var first = block_idx.x * NUM_WARPS + w
     var stride = Int(gpu_grid_dim.x) * NUM_WARPS

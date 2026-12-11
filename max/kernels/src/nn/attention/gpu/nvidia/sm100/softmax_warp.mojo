@@ -2634,8 +2634,8 @@ def fa4_softmax[
         tma_blocks_per_op=_,
     ],
     sink_weights: SinkType,
-    q_scale: QScaleType = NullPointer[.float32, AddressSpace.SHARED](),
-    k_scale: KScaleType = NullPointer[.float32, AddressSpace.SHARED](),
+    q_scale: QScaleType = NullPointer[.float32, AddressSpace.shared](),
+    k_scale: KScaleType = NullPointer[.float32, AddressSpace.shared](),
     # Workspace (traditional/unfused) split-K egress. A non-null `ws_lse_ptr` is
     # what turns the egress on: the KV is windowed by `ws_num_partitions`, the O
     # store is redirected into this partition's slice of the workspace
@@ -4057,7 +4057,7 @@ def fa4_softmax[
             ).cast[accum_dtype]()
         else:
             var sink_weights_ptr = rebind[
-                ImmPointer[Scalar[qkv_type], ImmutAnyOrigin]
+                ImmPointer[Scalar[qkv_type], ImmAnyOrigin]
             ](sink_weights.value())
             sink_logit = sink_weights_ptr[q_head_idx].cast[accum_dtype]()
 

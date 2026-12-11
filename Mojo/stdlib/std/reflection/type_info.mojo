@@ -49,35 +49,33 @@ from .reflect import reflect
 
 
 def get_linkage_name[
-    func_type: AnyType,
+    FuncType: AnyType,
     //,
-    func: func_type,
+    func: FuncType,
     *,
     target: CompilationTarget = CompilationTarget.current(),
 ]() -> StaticString:
     """Returns `func`'s symbol name.
 
     Parameters:
-        func_type: Type of func.
+        FuncType: Type of func.
         func: A mojo function.
         target: The compilation target, defaults to the current target.
 
     Returns:
         Symbol name.
     """
-    var res = __mlir_attr[
+    comptime res = __mlir_attr[
         `#kgen.get_linkage_name<`,
         target._mlir_value,
         `,`,
         func,
         `> : !kgen.string`,
     ]
-    return StaticString(res)
+    return StringLiteral[res]().as_string_slice()
 
 
-def get_function_name[
-    func_type: AnyType, //, func: func_type
-]() -> StaticString:
+def get_function_name[FuncType: AnyType, //, func: FuncType]() -> StaticString:
     """Returns `func`'s name as declared in the source code.
 
     The returned name does not include any information about the function's
@@ -85,22 +83,24 @@ def get_function_name[
     source code.
 
     Parameters:
-        func_type: Type of func.
+        FuncType: Type of func.
         func: A mojo function.
 
     Returns:
         The function's name as declared in the source code.
     """
-    var res = __mlir_attr[`#kgen.get_source_name<`, func, `> : !kgen.string`]
-    return StaticString(res)
+    comptime res = __mlir_attr[
+        `#kgen.get_source_name<`, func, `> : !kgen.string`
+    ]
+    return StringLiteral[res]().as_string_slice()
 
 
 # TODO: This currently does not strip the module name from the inner type name.
 # For example, Generic[Foo] should return "Generic[Foo]" but currently returns
 # "Generic[module_name.Foo]".
-def _unqualified_type_name[type: AnyType]() -> StaticString:
-    comptime name = reflect[type].name()
-    comptime if case .Some(parameter_list_start) = name.find("["):
+def _unqualified_type_name[T: AnyType]() -> StaticString:
+    comptime name = reflect[T].name()
+    comptime if case .some(parameter_list_start) = name.find("["):
         comptime split = name[byte=:parameter_list_start].split(".")
         comptime base_name = split[len(split) - 1]
         comptime parameters = name[byte=parameter_list_start:]

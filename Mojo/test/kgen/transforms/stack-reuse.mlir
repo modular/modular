@@ -24,6 +24,24 @@ kgen.func @two_overlapping(%arg0: index, %arg1: index) -> (index, index) {
   hlcf.return %v0, %v1 : index, index
 }
 
+// CHECK-LABEL: @load_through_reused_copy
+kgen.func @load_through_reused_copy(%arg: index) -> index {
+  // CHECK-NEXT: %[[ORIGINAL:.*]] = pop.stack_allocation
+  // CHECK-NOT: pop.stack_allocation
+  %original = pop.stack_allocation 1 x index
+  %copy = pop.stack_allocation 1 x index
+  %next = pop.stack_allocation 1 x index
+  pop.store %arg, %original : !kgen.pointer<index>
+  pop.store %arg, %copy : !kgen.pointer<index>
+  %v = pop.load %copy : !kgen.pointer<index>
+  pop.store %v, %next : !kgen.pointer<index>
+  // CHECK: pop.load %[[ORIGINAL]]
+  // CHECK: %[[RESULT:.*]] = pop.load %[[ORIGINAL]]
+  %result = pop.load %next : !kgen.pointer<index>
+  // CHECK-NEXT: return %[[RESULT]]
+  hlcf.return %result : index
+}
+
 // CHECK-LABEL: @control_flow_if
 kgen.func @control_flow_if(%arg0: index, %arg1: index, %arg2: !kgen.scalar<bool>) -> index {
   // CHECK-NEXT: %[[S0:.*]] = pop.stack_allocation
@@ -320,7 +338,7 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 
   // Cannot convert the constant of strings into pop.global_constant
   // CHECK: @negative_large_constant_with_strings
-  kgen.func @negative_large_constant_with_strings(%arg0: index) -> !kgen.scalar<index> {
+  kgen.func @negative_large_constant_with_strings(%arg0: index) -> !kgen.string {
     // CHECK-NEXT: kgen.param.constant
     %array = kgen.param.constant: array<8, string> = <["0.0", "0.001953125", "0.00390625", "0.005859375", "0.0078125", "0.009765625", "0.01171875", "0.013671875"]>
     %3 = pop.stack_allocation 1 x array<8, string> marked
@@ -330,9 +348,6 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
     %4 = pop.array.gep %3[%gepidx4] : <array<8, string>>
     %5 = pop.load %4 : !kgen.pointer<string>
     pop.stack_alloc.lifetime.end(%3) : !kgen.pointer<array<8, string>>
-    %6 = pop.string.address %5
-    %7 = pop.pointer.bitcast %6 : !kgen.pointer<scalar<si8>> to !kgen.pointer<none>
-    %8 = pop.string.size %5
-    hlcf.return %8 : !kgen.scalar<index>
+    hlcf.return %5 : !kgen.string
   }
 }

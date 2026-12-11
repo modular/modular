@@ -706,8 +706,7 @@ def build_synthetic_acceptance_sampler_graph(
             synthetic_acceptance_sampler(
                 draft_tokens=draft_tokens.tensor,
                 target_logits=target_logits.tensor,
-                base_acceptance_rate=base_acceptance_rate,
-                num_draft_steps=num_draft_steps,
+                acceptance_rates=[base_acceptance_rate] * num_draft_steps,
                 seed=seed.tensor,
             )
         )

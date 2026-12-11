@@ -3,34 +3,7 @@
 load("@bazel_skylib//rules:build_test.bzl", "build_test")
 load("@rules_mojo//mojo:mojo_library.bzl", _upstream_mojo_library = "mojo_library")
 load("//bazel:config.bzl", "ALLOW_UNUSED_TAG")
-load(":cc_transition.bzl", "asan_to_production_config_select", "cc_transition")
 load(":mojo_doc.bzl", "mojo_doc")
-
-# A variant of the upstream mojo_library that, under `--config=asan`, runs the
-# production (non-instrumented) compiler -- fast -- while the target itself and
-# its dependencies stay in the incoming asan configuration.
-#
-# The transition sits on the compiler attribute rather than on the rule. A
-# rule-level `cfg` reconfigures the whole subgraph, which forks every cc library
-# under it; a shared library then reaches a depending binary in two
-# configurations at once (once through here, once through an ordinary cc dep)
-# and the link fails outright. Only the compiler needs reconfiguring, so only
-# the compiler is transitioned. See cc_transition.bzl for the asan-only gating
-# (`new_config`).
-_transitioned_mojo_library = rule(
-    implementation = lambda ctx: ctx.super(),
-    parent = _upstream_mojo_library,
-    attrs = {
-        "new_config": attr.string(mandatory = True),
-        # Must stay in sync with the toolchain's `mojo`; this is the same
-        # compiler, only reconfigured.
-        "_mojo_override": attr.label(
-            default = Label("//Mojo/tools/mojo"),
-            executable = True,
-            cfg = cc_transition,
-        ),
-    },
-)
 
 # CI skips the parameter verifier when it precompiles a package outside
 # `Mojo/`. The checks find compiler bugs rather than errors in the package, and
@@ -62,6 +35,7 @@ def mojo_library(
         visibility = None,
         additional_compiler_inputs = [],
         use_production_compiler_for_asan = False,
+        override_toolchain = None,
         copts = [],
         ignore_deprecated = [],
         import_path = ".",
@@ -87,6 +61,9 @@ def mojo_library(
         use_production_compiler_for_asan:
             Use a production build of Mojo to build this target when in asan mode.
             This is a speed optimization if the coverage is not worth the slowdown.
+        override_toolchain:
+            A `mojo_toolchain` to compile this target with instead of the
+            resolved one, such as one with a prebuilt compiler.
         copts: Forwarded to `mojo_library`
         ignore_deprecated:
             Qualified names (e.g. `Variant.take`) of `@deprecated` declarations
@@ -102,10 +79,18 @@ def mojo_library(
             https://bazel.build/extending/platforms#skipping-incompatible-targets
         tags: Forwarded to all subtargets
     """
-    library_rule = _transitioned_mojo_library if use_production_compiler_for_asan else _upstream_mojo_library
-    library_kwargs = {"new_config": asan_to_production_config_select} if use_production_compiler_for_asan else {}
+    if use_production_compiler_for_asan:
+        if override_toolchain:
+            fail("{}: use_production_compiler_for_asan and override_toolchain are mutually exclusive".format(name))
+
+        # Only under asan: the production toolchain does not carry a plugin's
+        # compiler plugin, which the resolved toolchain does.
+        override_toolchain = select({
+            "//:asan": "//bazel/internal:mojo_toolchain_production",
+            "//conditions:default": None,
+        })
     ignore_deprecated_copts = ["--ignore-deprecated=" + decl_name for decl_name in ignore_deprecated]
-    library_rule(
+    _upstream_mojo_library(
         name = name,
         srcs = srcs,
         data = data,
@@ -117,7 +102,7 @@ def mojo_library(
         copts = copts + ignore_deprecated_copts + _verify_parameters_copts(),
         import_path = import_path,
         target_compatible_with = target_compatible_with,
-        **library_kwargs
+        override_toolchain = override_toolchain,
     )
 
     if not testonly:

@@ -64,7 +64,7 @@ def warp_scan(val: UInt32) -> UInt32:
 
 def block_scan(
     val: UInt32,
-    warp_sums: MutPointer[UInt32, _, address_space=.SHARED],
+    warp_sums: MutPointer[UInt32, _, address_space=.shared],
 ) -> UInt32:
     """Block-level inclusive scan.
 
@@ -103,8 +103,8 @@ def block_scan(
 
 def block_exclusive_scan(
     val: UInt32,
-    warp_sums: MutPointer[UInt32, _, address_space=.SHARED],
-    temp: MutPointer[UInt32, _, address_space=.SHARED],
+    warp_sums: MutPointer[UInt32, _, address_space=.shared],
+    temp: MutPointer[UInt32, _, address_space=.shared],
 ) -> UInt32:
     """Convert inclusive scan to exclusive scan.
 
@@ -143,10 +143,10 @@ def filter_kernel(
         N: Number of elements.
     """
     # Allocate shared memory for scan operations
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var warp_sums_storage = Array[UInt32, NUM_WARPS](uninitialized=True)
     var warp_sums = warp_sums_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var temp_storage = Array[UInt32, BLOCK_DIM](uninitialized=True)
     var temp = temp_storage.unsafe_ptr()
 

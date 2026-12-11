@@ -343,7 +343,7 @@ def _test_capsule_api(cpy: CPython) raises:
 
     var capsule_impl = alloc(Layout[UInt64].single()).into_managed()
 
-    def empty_dtor(capsule: PyObjectPtr) abi("C"):
+    def empty_dtor(capsule: PyObjectPtr) abi(.c):
         pass
 
     # The capsule stores the `name` pointer directly (CPython does not copy it),

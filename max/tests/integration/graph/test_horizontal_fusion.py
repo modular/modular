@@ -167,10 +167,8 @@ def test_add_and_cast_share_operand(session: InferenceSession) -> None:
 def test_matmul_feeds_add_and_cast(session: InferenceSession) -> None:
     """The dtype-mixed pair, fused into a matmul's epilogue.
 
-    `AllocateAccumulatingBuffers` decides whether the kernel needs a pre-cast
-    accumulation buffer from `dtypeChanges && containsMatmulOrConvOrConcat`,
-    reading the dtype off a single epilogue result -- so a matmul whose two
-    fused destinations disagree is the case that exercises that choice.
+    The two fused destinations disagree on dtype, so the epilogue stores both
+    itself while the matmul accumulates in f32.
     """
     with Graph(
         "matmul_feeds_add_and_cast",

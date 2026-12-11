@@ -107,7 +107,7 @@ def main() raises:
     narrow, ptxas-version-dependent allocation island. That is a ptxas/SASS
     property with no lightweight in-tree check (the AOT binary is JIT'd with no
     static device code; ``_compile_code`` emits pre-ptxas PTX where the spill
-    never appears; ``_dump_sass`` needs a GPU + CUDA Toolkit and would be
+    never appears; ``dump_kernel``'s ``_sass`` needs a GPU + CUDA Toolkit and would be
     brittle as the island moves). After any ptxas/toolchain bump, re-verify
     ZERO local ld/st sectors on the single-O ``mla_prefill_generic`` launch
     using the ncu recipe documented at that ``num_reg_softmax`` line.

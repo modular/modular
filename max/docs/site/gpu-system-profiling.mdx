@@ -173,10 +173,10 @@ For example, here's how to profile a benchmark workload:
 1. Make sure you're in a project environment with [the `max[all]` or
 `max[benchmark]` package installed](/install/).
 
-2. The next step deploys Google Gemma 3, so in order for MAX to download the
-model weights, you must first agree to the [Gemma 3
-license](https://huggingface.co/google/gemma-3-12b-it) and set your [HF Access
-Token](https://huggingface.co/settings/tokens):
+2. The next step deploys [Google Gemma 4
+12B](https://huggingface.co/google/gemma-4-12B-it). The model isn't gated, but
+set your [HF Access Token](https://huggingface.co/settings/tokens) to raise your
+download rate limits:
 
     ```bash
     export HF_TOKEN="hf_..."
@@ -192,7 +192,7 @@ Token](https://huggingface.co/settings/tokens):
       --trace=cuda,nvtx,osrt \
       --cuda-memory-usage=true \
       --trace-fork-before-exec=true \
-      max serve --model google/gemma-3-12b-it
+      max serve --model google/gemma-4-12B-it
     ```
 
 4. Wait until the server is ready—you'll see a message like this in your
@@ -222,7 +222,7 @@ run a benchmark workload:
 
     ```bash
     max benchmark \
-      --model google/gemma-3-12b-it \
+      --model google/gemma-4-12B-it \
       --backend modular \
       --endpoint /v1/chat/completions \
       --dataset-name sonnet \
@@ -240,6 +240,35 @@ run a benchmark workload:
 
 This creates a `server_profile.nsys-rep` file in the current directory
 (the filename and path is specified by the `nsys start --output` option).
+
+### Start and stop tracing with `max benchmark`
+
+Instead of running `nsys start` and `nsys stop` yourself (steps 5 and 7), you
+can add the `--trace` option to the `max benchmark` command in step 6. It starts
+`nsys` collection before the benchmark run and stops it when the run completes:
+
+```bash
+max benchmark \
+  --model google/gemma-4-12B-it \
+  --backend modular \
+  --endpoint /v1/chat/completions \
+  --dataset-name sonnet \
+  --num-prompts 500 \
+  --sonnet-input-len 550 \
+  --output-lengths 256 \
+  --sonnet-prefix-len 200 \
+  --trace \
+  --trace-file server_profile.nsys-rep
+```
+
+The server must still run under `nsys launch` as shown in step 3, and
+`--trace` works only on NVIDIA GPUs. The tracing options are:
+
+- `--trace`: Enables `nsys` tracing for the benchmark run.
+- `--trace-file`: Sets the path for the `.nsys-rep` file (defaults to
+  `profile.nsys-rep` in the current directory).
+- `--trace-session`: Sets the `nsys` session to trace. If you don't set it,
+  `nsys` traces the default session.
 
 ## View the profile
 
@@ -332,7 +361,7 @@ option to [`max serve`](/cli/serve). For example:
 
 ```bash
 max serve --gpu-profiling detailed \
-  --model google/gemma-3-12b-it
+  --model google/gemma-4-12B-it
 ```
 
 Beware that `--gpu-profiling` overrides the `MODULAR_ENABLE_PROFILING`

@@ -24,13 +24,13 @@ There are a few main tools in this module:
     These are useful helpers to specialize for the general bytes implementation.
 """
 
+from std.builtin._enum import EnumLike
 from std.builtin.constrained import _field_conforms_to_error
-from std.builtin.enum_like import EnumLike
 from std.builtin.variadics import ParameterList, TypeList
 from std.os import abort
 from std.reflection import reflect
 
-from .hasher import Hasher, default_hasher
+from .hasher import DefaultHasher, Hasher
 
 # ===----------------------------------------------------------------------=== #
 # Implementation
@@ -100,8 +100,8 @@ trait Hashable:
             comptime T = types[i]
             comptime assert conforms_to(T, Hashable), _field_conforms_to_error[
                 Parent=Self,
-                FieldIndex=i,
-                ParentConformsTo="Hashable",
+                field_index=i,
+                parent_conforms_to="Hashable",
             ]()
             r.field_ref[i](self).__hash__(hasher)
 
@@ -143,7 +143,7 @@ def _enum_payload_hash[
 def hash[
     T: Hashable,
     //,
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher,
+    HasherType: Hasher & Defaultable & Deinitable = DefaultHasher,
 ](hashable: T) -> UInt64:
     """Hash a Hashable type using its underlying hash implementation.
 
@@ -164,7 +164,7 @@ def hash[
 
 
 def hash_bytes[
-    HasherType: Hasher & Defaultable & Deinitable = default_hasher
+    HasherType: Hasher & Defaultable & Deinitable = DefaultHasher
 ](bytes: ImmSpan[Byte, _]) -> UInt64:
     """Hash a sequence of bytes using the specified hasher.
 

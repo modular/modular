@@ -30,55 +30,50 @@ import functools
 import logging
 from collections.abc import Callable, Mapping, Sequence
 
+import numpy as np
 from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
-from max.graph import TensorValue, ops
+from max.graph import DeviceRef, Dim, DimLike, StaticDim, TensorValue, ops
 from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.linear import ColumnParallelLinear
 from max.nn.common_layers.quant_moe import QuantizedMoE
 from max.nn.ep import EPBuffers
-from max.nn.ep import init as ep_init
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import row_invariant_matmul
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     KVCacheParamInterface,
-    MLAKVCacheParams,
-    MultiKVCacheParams,
 )
 from max.nn.legacy.transformer import ReturnHiddenStates, ReturnLogits
 from max.nn.norm import RMSNorm
 from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.data_parallel import gather_last_tokens
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.pipelines.speculative.driver import gather_variable_rows
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated, Unknown
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Unknown
 
-from ..deepseekV3_2_modulev3.deepseekV3_2 import project_to_logits
-from ..deepseekV3_modulev3.deepseekV3 import gather_last_tokens
-from ..deepseekV4.layers.ragged import segment_ids
 from .config import (
     INDEXER_GROUP,
     NOPE_MLA_GROUP,
     ROPE_MLA_GROUP,
     MistralLarge4Config,
+    RowInvariantDecodeBlocker,
     indexer_slot_map,
     kv_slot_map,
     mla_group,
+    pin_verify_split,
+    row_invariant_decode_blocker,
 )
 from .layers.moe import MistralLarge4MoE
 from .layers.rope import LeRope, MistralLarge4RotaryEmbedding
 from .layers.ssmax import log_positions
-from .layers.transformer_block import (
-    MistralLarge4TransformerBlock,
-    RowInvariantDecodeBlocker,
-    row_invariant_decode_blocker,
-)
+from .layers.transformer_block import MistralLarge4TransformerBlock
 from .model_config import pins_verify_split
 
 _ML4_MOE_TYPES = (QuantizedMoE, MistralLarge4MoE)
@@ -100,25 +95,69 @@ def _log_row_invariance_off(blocker: RowInvariantDecodeBlocker) -> None:
     )
 
 
-def _pin_verify_split(
-    key: KVCacheParamInterface, rope_layers: Sequence[bool]
-) -> None:
-    """Pins the latent leaves whose sparse dispatch this model keys.
+def host_scalar(value: DimLike) -> TensorValue:
+    """``value`` as an int32 scalar on the host, as ``ops.range`` reads bounds.
 
-    The capture key is resolved from the cache tree the graph's inputs are
-    flattened from, not from the config's copy of it, so the decision has to
-    land on that tree's leaves: a key that did not know would size the verify's
-    split from the live cache and capture the launch once per cache length.
+    Only shapes: a symbolic dim is read off the shape and a static one is a
+    constant. A bound held in a device tensor would be read back to the host
+    every forward, which no device graph capture can record.
+    """
+    if isinstance(value, str):
+        raise TypeError(f"a dim name ({value!r}) has no value; pass the count")
+    if isinstance(value, StaticDim):
+        value = value.dim
+    elif isinstance(value, Dim):
+        return ops.cast(TensorValue(value), DType.int32)
+    if not isinstance(value, (int, np.integer)):
+        raise TypeError(f"unsupported range bound {value!r}")
+    return ops.constant(int(value), DType.int32, DeviceRef.CPU())
+
+
+def arange_to(
+    stop: DimLike, out_dim: DimLike, device: DeviceRef
+) -> TensorValue:
+    """``[0, stop)`` int32 on ``device`` with length ``out_dim``."""
+    return ops.range(
+        0,
+        host_scalar(stop),
+        1,
+        out_dim=out_dim,
+        device=device,
+        dtype=DType.int32,
+    )
+
+
+def segment_ids(
+    offsets: TensorValue,
+    total: DimLike,
+    device: DeviceRef,
+) -> tuple[TensorValue, TensorValue]:
+    """Which segment each of ``total`` rows falls in, and the row numbers.
+
+    The ids are a prefix sum over segment ends rather than a
+    ``repeat_interleave``, whose GPU kernel takes scalar repeats only.
 
     Args:
-        key: The cache tree the graph's inputs are flattened from.
-        rope_layers: One rope flag per layer, which names the latent groups.
+        offsets: ``[b + 1]`` int32 segment boundaries; row ``r`` belongs to
+            segment ``i`` when ``offsets[i] <= r < offsets[i + 1]``.
+        total: The row count ``offsets[b]`` as a graph dim.
+        device: The device the row-number arange is built on.
     """
-    assert isinstance(key, MultiKVCacheParams)
-    for rope in sorted(set(rope_layers)):
-        leaf = key.children[mla_group(rope)]
-        assert isinstance(leaf, MLAKVCacheParams)
-        leaf.sparse_row_invariant_verify = True
+    b = offsets.shape[0] - 1
+    # A row's segment is the number of segment ends at or before it. Ends at
+    # or past ``total`` land in an extra sink row; zero-length segments
+    # repeat an end, hence the add.
+    pos = arange_to(Dim(total) + 1, Dim(total) + 1, device)
+    ends = ops.gather(offsets, arange_to(b, b, device) + 1, axis=0)
+    ends = ops.min(ends, pos[-1])
+    hist = ops.scatter_add(
+        pos * 0,
+        ops.broadcast_to(ops.constant(1, DType.int32, device), [b]),
+        ends,
+        axis=0,
+    )
+    ids = ops.rebind(ops.cumsum(hist, axis=0)[:-1], [total])
+    return ids, ops.rebind(pos[:-1], [total])
 
 
 def _row_positions(
@@ -169,6 +208,19 @@ def row_positions(
         cache_lengths: ``[batch]`` tokens already cached per request.
     """
     return _row_positions_op(tokens, input_row_offsets, cache_lengths)
+
+
+def project_to_logits(
+    h: Tensor,
+    norm: Callable[[Tensor], Tensor],
+    lm_head: Callable[[Tensor], Tensor],
+    mesh: DeviceMesh | None,
+) -> Tensor:
+    """Returns the float32 logits of ``h`` on the first device of ``mesh``."""
+    logits = lm_head(norm(h))
+    if mesh is not None:
+        logits = logits.to(mesh.devices[0])
+    return logits.cast(DType.float32)
 
 
 class MistralLarge4TextModel(
@@ -252,7 +304,7 @@ class MistralLarge4TextModel(
             _log_row_invariance_off(blocker)
         self.row_invariant_decode = blocker is None
         if pins_verify_split(self.row_invariant_decode, config.graph_mode):
-            _pin_verify_split(kv_params, config.rope_layers)
+            pin_verify_split(kv_params, config.rope_layers)
         layers: list[MistralLarge4TransformerBlock] = []
         for layer_idx in range(config.num_hidden_layers):
             rope = config.rope_layers[layer_idx]
@@ -474,8 +526,8 @@ class MistralLarge4TextModel(
                 slot for it.
             ep: The exchange's buffers, when EP is on.
             image_embeddings: The vision rows this step scatters into the
-                prompt, ``[rows, hidden]``, or ``None`` for a graph whose
-                ABI carries no vision inputs.
+                prompt, ``[rows, hidden]`` replicated on the mesh, or
+                ``None`` for a graph whose ABI carries no vision inputs.
             image_token_indices: The prompt rows the embeddings land in,
                 ``[rows]``; out-of-bounds entries are skipped, so a batch
                 with no image this step (empty embeddings and indices) is a
@@ -487,16 +539,9 @@ class MistralLarge4TextModel(
         h = self.tok_embeddings(tokens)
         if image_embeddings is not None:
             assert image_token_indices is not None
-            if self.mesh is not None and self.mesh.num_devices > 1:
-                # Attention runs TP over the heads with every rank holding
-                # every row, so each rank scatters the same replicated
-                # embeddings at the same replicated indices.
-                image_embeddings = F.distributed_broadcast(
-                    image_embeddings, self.mesh
-                )
-                image_token_indices = F.distributed_broadcast(
-                    image_token_indices, self.mesh
-                )
+            # Attention runs TP over the heads with every rank holding every
+            # row, so each rank scatters the same replicated embeddings at the
+            # same replicated indices, which the graph takes on every device.
             # No embedding norm sits between the table and the first
             # block, so the splice lands directly on the embedded prompt,
             # exactly where the reference's masked_scatter does: the image,
@@ -686,8 +731,6 @@ class MistralLarge4TextModel(
                 else self.lm_head
             ),
             self.mesh,
-            self.config.vocab_size,
-            self.config.unpadded_vocab_size,
         )
         # `final_logit_softcapping` is 30, applied once, on the LM head only.
         cap = self.config.final_logit_softcapping
@@ -723,7 +766,7 @@ class MistralLarge4TextModel(
 
 
 class MistralLarge4(Module[..., ModuleV3Outputs]):
-    """Top-level wrapper that unflattens the variadic KV cache arguments."""
+    """The language model, over the step's batch, KV cache and EP buffers."""
 
     def __init__(
         self,
@@ -751,38 +794,34 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
         tokens: Tensor,
         return_n_logits: Tensor,
         input_row_offsets: Tensor,
-        *variadic_args: Tensor,
+        batch_context_length: Tensor,
+        kv_tree: Mapping[str, object],
+        ep: EPBuffers | None = None,
+        image_embeddings: Tensor | None = None,
+        image_token_indices: Tensor | None = None,
     ) -> ModuleV3Outputs:
-        """Runs the model over its graph inputs."""
+        """Runs the language model over one step's batch.
+
+        Args:
+            tokens: The step's ragged tokens, on the first device.
+            return_n_logits: How many trailing rows of each request score.
+            input_row_offsets: ``[batch + 1]`` ragged offsets.
+            batch_context_length: The host page-aligned context length the
+                dense prefill plan stages.
+            kv_tree: The KV cache's leaves, keyed by cache group as the KV
+                params unflatten them.
+            ep: The exchange's buffers, when EP is on.
+            image_embeddings: The image rows this step scatters into the
+                prompt, replicated on the mesh, or ``None`` without a vision
+                graph.
+            image_token_indices: The prompt rows the embeddings land in,
+                replicated like them.
+
+        Returns:
+            The outputs the language model's output modes name.
+        """
         mesh = self.config.mesh
         assert mesh is not None
-
-        dp_degree = self.config.data_parallel_degree
-        batch_context_lengths = variadic_args[:dp_degree]
-        variadic_args = variadic_args[dp_degree:]
-        image_embeddings: Tensor | None = None
-        image_token_indices: Tensor | None = None
-        if self.config.encodes_images:
-            # The vision-merge inputs end the ABI, after the KV cache's
-            # leaves and the expert-parallel buffers, which is where the
-            # pipeline's input types declare them.
-            *rest, image_embeddings, image_token_indices = variadic_args
-            variadic_args = tuple(rest)
-        data_parallel_splits: Tensor | None = None
-        input_row_offsets_i64: Tensor | None = None
-        if dp_degree > 1:
-            raise NotImplementedError(
-                "Mistral Large 4 ModuleV3 does not implement data-parallel"
-                " batching yet."
-            )
-        batch_context_lengths_tensor = batch_context_lengths[0]
-
-        kv_inputs = iter(x._graph_value for x in variadic_args)
-        # A ``MultiKVCacheParams`` tree unflattens to a dict keyed by child
-        # name, so the cache leaves are addressed by name, not by position.
-        kv_tree = self.kv_params.unflatten_kv_inputs(kv_inputs)
-        assert isinstance(kv_tree, dict)
-
         # Replicas serve different requests, so their caches vary; tensor-
         # parallel devices all store the same latent cache.
         kv_mapping = DeviceMapping(
@@ -800,8 +839,6 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
         nope_kv_collection = (
             collection(NOPE_MLA_GROUP) if NOPE_MLA_GROUP in kv_tree else None
         )
-        # Any variadic graph values left after the KV cache are the EP inputs.
-        ep = ep_init.flat_buffers(self.ep_config, kv_inputs, mesh)
         outputs = self.language_model(
             tokens,
             collection(ROPE_MLA_GROUP),
@@ -809,9 +846,9 @@ class MistralLarge4(Module[..., ModuleV3Outputs]):
             collection(INDEXER_GROUP),
             return_n_logits,
             input_row_offsets,
-            batch_context_lengths_tensor,
-            data_parallel_splits,
-            input_row_offsets_i64,
+            batch_context_length,
+            None,
+            None,
             ep,
             image_embeddings,
             image_token_indices,

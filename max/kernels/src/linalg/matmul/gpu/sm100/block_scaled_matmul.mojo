@@ -68,7 +68,6 @@ from structured_kernels.tile_types import (
     internal_sf_k_major,
     sf_tile_dim0,
     sf_tile_dim1,
-    swizzle_mode_to_bytes,
 )
 from linalg.matmul.gpu.sm100_structured.structured_kernels.config import (
     OutputPipelineConfig,
@@ -389,8 +388,8 @@ def load_AB_SFA_SFB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var stage = load_mma_pipeline.producer_stage()
     var tma_mbar = load_mma_pipeline.producer_mbar(stage)
@@ -420,13 +419,13 @@ def load_AB_SFA_SFB[
             var sfb_smem_tile = sfb_smem_tiles[offset]
 
             var a_smem_slice = type_of(a_smem_tile)(
-                a_smem_tile.ptr.unsafe_offset(
+                a_smem_tile.unsafe_ptr().unsafe_offset(
                     peer_cta_coord[2] * a_tma_load_size
                 ),
                 a_smem_tile.layout,
             )
             var b_smem_slice = type_of(b_smem_tile)(
-                b_smem_tile.ptr.unsafe_offset(
+                b_smem_tile.unsafe_ptr().unsafe_offset(
                     peer_cta_coord[1] * b_tma_load_size
                 ),
                 b_smem_tile.layout,
@@ -571,8 +570,8 @@ def _prefetch_weight_tiles[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -597,7 +596,7 @@ def _prefetch_weight_tiles[
             comptime if not AB_swapped:
                 var b_smem_tile = b_smem_tiles[offset]
                 var b_smem_slice = type_of(b_smem_tile)(
-                    b_smem_tile.ptr.unsafe_offset(
+                    b_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[1] * b_tma_load_size
                     ),
                     b_smem_tile.layout,
@@ -627,7 +626,7 @@ def _prefetch_weight_tiles[
             else:
                 var a_smem_tile = a_smem_tiles[offset]
                 var a_smem_slice = type_of(a_smem_tile)(
-                    a_smem_tile.ptr.unsafe_offset(
+                    a_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[2] * a_tma_load_size
                     ),
                     a_smem_tile.layout,
@@ -721,8 +720,8 @@ def _complete_activation_tiles[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     var a_gmem_slice_coord = (
         peer_cta_coord[2] * a_tma_rows + work_tile_coord[0] * BM
@@ -742,7 +741,7 @@ def _complete_activation_tiles[
             comptime if not AB_swapped:
                 var a_smem_tile = a_smem_tiles[offset]
                 var a_smem_slice = type_of(a_smem_tile)(
-                    a_smem_tile.ptr.unsafe_offset(
+                    a_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[2] * a_tma_load_size
                     ),
                     a_smem_tile.layout,
@@ -772,7 +771,7 @@ def _complete_activation_tiles[
             else:
                 var b_smem_tile = b_smem_tiles[offset]
                 var b_smem_slice = type_of(b_smem_tile)(
-                    b_smem_tile.ptr.unsafe_offset(
+                    b_smem_tile.unsafe_ptr().unsafe_offset(
                         peer_cta_coord[1] * b_tma_load_size
                     ),
                     b_smem_tile.layout,
@@ -1043,8 +1042,8 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[1].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[1].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[1].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[1].static_value
 
     comptime SmemType = B200BlockScaledMatmulSmem[
         a_type,
@@ -1058,7 +1057,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
 
     ref smem_storage = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]().unsafe_bitcast[SmemType]()[]
 
@@ -1119,14 +1118,14 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
         BM,
         BK,
         num_ab_tiles,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ](a_smem_storage.unsafe_ptr())
     var b_smem_tt = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_ab_tiles,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ](b_smem_storage.unsafe_ptr())
 
     # SF tile dimensions from shared helpers (avoids duplicating atom math).
@@ -1176,19 +1175,19 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
     )
 
     var ptr_tmem_addr: MutPointer[
-        UInt32, origin_of(tmem_addr_storage), address_space=.SHARED
+        UInt32, origin_of(tmem_addr_storage), address_space=.shared
     ] = tmem_addr_storage.unsafe_ptr()
 
     var clc_response = clc_response_storage.unsafe_ptr()
     var clc_full_mbar: MutPointer[
         SharedMemBarrier,
         origin_of(clc_mbars_full_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = clc_mbars_full_storage.unsafe_ptr()
     var clc_empty_mbar: MutPointer[
         SharedMemBarrier,
         origin_of(clc_mbars_empty_storage),
-        address_space=.SHARED,
+        address_space=.shared,
     ] = clc_mbars_empty_storage.unsafe_ptr()
 
     var tmem_dealloc_mbar = tmem_dealloc_mbar_storage.unsafe_ptr()
@@ -1665,7 +1664,7 @@ def blackwell_block_scaled_tma_umma_warp_specialized_kernel[
                 )
 
                 # TileWriter handles: TMEM load -> alpha scale -> SMEM write
-                # -> TMA store -> AccumBarrier.arrive()
+                # -> TMA store -> arrive_consumer()
                 comptime if has_epilogue_fn:
                     tile_writer.write_batched(
                         c_tiles,
@@ -1906,9 +1905,9 @@ def _create_tma_and_launch[
 
     comptime assert (not config.AB_swapped) or config.c_swizzle.bytes() == 128, "Only support 128B swizzle mode when AB_swapped is True"
 
-    comptime bs_fin_1 = c_tma_tile_shape.element_types[1].static_value
+    comptime bs_fin_1 = c_tma_tile_shape.Ts[1].static_value
     comptime bs_fin_2 = (
-        c_tma_tile_shape.element_types[2].static_value
+        c_tma_tile_shape.Ts[2].static_value
         if not config.AB_swapped
         else config.c_swizzle.bytes() // size_of[c_type]()
     )
@@ -1922,10 +1921,10 @@ def _create_tma_and_launch[
 
     comptime assert (
         not a_packed_fp4
-        or type_of(a_tma_op).desc_shape.element_types[2].static_value == 128
+        or type_of(a_tma_op).desc_shape.Ts[2].static_value == 128
     ) and (
         not b_packed_fp4
-        or type_of(b_tma_op).desc_shape.element_types[2].static_value == 128
+        or type_of(b_tma_op).desc_shape.Ts[2].static_value == 128
     ), "packed FP4 TMA requires a box of exactly 128 K elements"
 
     # Scale factor TMAs — use flattened 4D uint16 to avoid TMA 2× overfetch.

@@ -125,8 +125,8 @@ def _allreduce_lamport_rmsnorm_kernel[
     post_norm_residual: Bool = False,
 ](
     result: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
-    gamma: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    gamma: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     rows_dev: Int32,
     cols_dev: Int32,
@@ -187,7 +187,7 @@ def _allreduce_lamport_rmsnorm_kernel[
     var col = pack * atomic_width
     var is_valid = col < cols
     var packs_per_row = cols // atomic_width
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var cluster_slot_storage = Array[Scalar[accum_type], 2](uninitialized=True)
     var cluster_slot = cluster_slot_storage.unsafe_ptr()
 
@@ -200,8 +200,8 @@ def _allreduce_lamport_rmsnorm_kernel[
     # This rank's own region (polled) + peer regions in round-robin order.
     var my_region = rank_sigs[my_rank][].lamport_region_ptr[dtype]()
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var peer_regions = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> PtrType: rank_sigs[
+    var peer_regions = Array[PtrType, ngpus](
+        fill_with_unrolled=lambda [i](): rank_sigs[
             circular_add[ngpus](my_rank, i)
         ][].lamport_region_ptr[dtype]()
     )
@@ -492,9 +492,9 @@ def _lamport_allreduce_rmsnorm_launch[
     post_norm_residual: Bool = False,
 ](
     my_rank: Int,
-    src: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst: MutPointer[Scalar[dtype], MutAnyOrigin],
-    gamma: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    gamma: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     rows: Int,
     cols: Int,
@@ -504,7 +504,7 @@ def _lamport_allreduce_rmsnorm_launch[
     residual: _ComptimeConditionalTileTensor[
         dtype, engaged=has_residual, ...
     ] = _ComptimeConditionalTileTensor[
-        dtype, _ZeroSizedLayout, ImmutAnyOrigin, engaged=False
+        dtype, _ZeroSizedLayout, ImmAnyOrigin, engaged=False
     ](),
     residual_output: _ComptimeConditionalTileTensor[
         mut=True, dtype, engaged=has_residual, ...
@@ -619,9 +619,9 @@ def lamport_allreduce_rmsnorm[
     ngpus: Int,
 ](
     my_rank: Int,
-    src: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst: MutPointer[Scalar[dtype], MutAnyOrigin],
-    gamma: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    gamma: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     rows: Int,
     cols: Int,
@@ -665,11 +665,11 @@ def lamport_allreduce_post_norm_residual_rmsnorm[
     //,
 ](
     my_rank: Int,
-    src: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     residual: ImmTileTensor[dtype, ...],
     joined: MutTileTensor[dtype, ...],
     normed: MutPointer[Scalar[dtype], MutAnyOrigin],
-    gamma: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    gamma: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     gamma2: ImmTileTensor[dtype, ...],
     mix: ImmTileTensor[DType.float32, ...],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],

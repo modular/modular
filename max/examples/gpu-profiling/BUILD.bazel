@@ -1,0 +1,21 @@
+load("//bazel:api.bzl", "modular_run_binary_test", "mojo_binary")
+
+package(default_visibility = ["//visibility:private"])
+
+mojo_binary(
+    name = "register_tile_loops",
+    srcs = ["register_tile_loops.mojo"],
+    target_compatible_with = ["//:has_gpu"],
+    deps = [
+        "//max:layout",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+modular_run_binary_test(
+    name = "register_tile_loops_test",
+    size = "small",
+    binary = "register_tile_loops",
+    tags = ["gpu"],
+)

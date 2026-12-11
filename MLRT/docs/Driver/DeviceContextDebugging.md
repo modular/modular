@@ -17,15 +17,20 @@ The launched kernel writes to a host pointer and will always result in a
 
 ```mojo
 # Always errors with a CUDA_ERROR_ILLEGAL_ADDRESS
-def kernel(res: MutPointer[UInt32, MutUntrackedOrigin]):
+def kernel[res_origin: MutOrigin](res: MutPointer[UInt32, res_origin]):
     res[] = 0
 
 def test_function_error(ctx: DeviceContext):
     try:
-      var res_host = unsafe_alloc[UInt32](1)
-      ctx.enqueue_function[kernel](res_host, block_dim=(1), grid_dim=(1))
+      var res_ptr = List(length=1, fill=UInt32(0))
+      var res_host = DeviceBuffer[.uint32](
+          ctx, res_ptr.unsafe_ptr(), 1, owning=False
+      )
+      ctx.enqueue_function[kernel[origin_of(res_host)]](
+          res_host, block_dim=(1), grid_dim=(1)
+      )
       ctx.synchronize()
-      res_host.unsafe_free()
+      _ = res_ptr^
     except e:
       # Prints 'max/kernels/test/gpu/device_context/test_function_error.mojo:30:24'
       # pointing to the ctx.synchronize() call.

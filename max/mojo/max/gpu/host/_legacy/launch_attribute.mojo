@@ -30,7 +30,7 @@ at a granular level, similar to CUDA's native launch attribute system.
 """
 
 from . import Dim
-from std.memory import unsafe_memcpy
+from std.memory import OpaquePointer, unsafe_memcpy
 from std.sys import size_of
 
 from std.utils import StaticTuple
@@ -459,7 +459,7 @@ struct AccessPolicyWindow(
         self.base_ptr = Optional[OpaquePointer[MutUntrackedOrigin]](
             base_ptr.unsafe_bitcast[NoneType]()
             .unsafe_mut_cast[True]()
-            .unsafe_address_space_cast[.GENERIC]()
+            .unsafe_address_space_cast[.generic]()
             .unsafe_origin_cast[MutUntrackedOrigin]()
         )
         self.num_bytes = count * size_of[T]()

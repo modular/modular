@@ -32,8 +32,8 @@ from nn.kv_cache_ragged import _matmul_common
 def _project[
     dtype: DType, //
 ](
-    hidden: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    weight: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    hidden: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    weight: TileTensor[mut=False, dtype, address_space=.generic, ...],
     output: TileTensor[mut=True, dtype, ...],
     context: DeviceContext,
 ) raises:

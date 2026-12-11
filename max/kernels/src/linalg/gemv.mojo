@@ -13,6 +13,7 @@
 
 """Provides general matrix-vector (GEMV) and general vector-matrix (GEVM) kernels for CPU and GPU."""
 
+from std.builtin._enum import EnumLike
 from std.math import align_down, align_up, ceildiv
 from std.math.uutils import ufloordiv
 from std.sys import (
@@ -101,7 +102,7 @@ struct GEMVAlgorithm(
     on runtime shape information and target architecture.
     """
 
-    comptime _enum_case_types = TypeList.of[
+    comptime _enum_case_types = TypeList.Of[
         Tuple[],
         Tuple[],
         Tuple[],
@@ -110,7 +111,7 @@ struct GEMVAlgorithm(
         Tuple[],
         Tuple[],
     ].values
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "GemvKernel".value,
         "GemvKernelVector".value,
         "GemvSplitK".value,
@@ -345,8 +346,8 @@ def gemv_kernel_vector[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],  # m
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],  # m * k
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],  # 1 * k
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],  # m * k
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],  # 1 * k
     m: Int32,
     n: Int32,
     k: Int32,
@@ -384,8 +385,8 @@ def gemv_kernel_vector_epilogue_fn[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -424,8 +425,8 @@ def gemv_kernel_vector_compute_fn[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -466,8 +467,8 @@ def _gemv_kernel_vector_impl[
     pdl_level: PDLLevel,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -574,8 +575,8 @@ def gemv_kernel_vector_multirow[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],  # m
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],  # m * k
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],  # 1 * k
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],  # m * k
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],  # 1 * k
     m: Int32,
     n: Int32,
     k: Int32,
@@ -615,8 +616,8 @@ def gemv_kernel_vector_multirow_epilogue_fn[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -657,8 +658,8 @@ def gemv_kernel_vector_multirow_compute_fn[
     pdl_level: PDLLevel = PDLLevel(),
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -701,8 +702,8 @@ def _gemv_kernel_vector_multirow_impl[
     pdl_level: PDLLevel,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -887,8 +888,8 @@ def gemv_split_k[
     act_wide_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -980,8 +981,8 @@ def gemv_split_k_epilogue_fn[
     small_m_static_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -1067,8 +1068,8 @@ def gemv_split_k_compute_fn[
     small_m_static_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -1211,8 +1212,8 @@ def _gemv_split_k_impl[
     act_wide_k: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int32,
     n: Int32,
     k: Int32,
@@ -1344,12 +1345,12 @@ def _gemv_split_k_impl[
     var tid = thread_idx.x
     var tile_w = tt_stack_allocation[
         dtype=b_type,
-        address_space=.LOCAL,
+        address_space=.local,
         alignment=simd_width * size_of[b_type](),
     ](row_major[tile_n, simd_width]())
     # these are the partial accumlations for each thread this a matrix of values
     # since each thread will process a tile_m x tile_n partials of the output vector
-    var acc = tt_stack_allocation[dtype=accum_type, address_space=.LOCAL](
+    var acc = tt_stack_allocation[dtype=accum_type, address_space=.local](
         row_major[tile_m, tile_n]()
     ).fill(0)
     var iteration = 0
@@ -1517,7 +1518,7 @@ def _gemv_split_k_impl[
         # its own accumulator, so the per-(m, n) summation order is
         # identical to the tile_n == 1 launch.
         var acc_wide = tt_stack_allocation[
-            dtype=accum_type, address_space=.LOCAL
+            dtype=accum_type, address_space=.local
         ](row_major[tile_m, tile_n, simd_width]()).fill(0)
 
         @inline(.always)
@@ -1544,10 +1545,10 @@ def _gemv_split_k_impl[
             comptime assert k_iters % small_m_k_chunk == 0
             comptime num_chunks = k_iters // small_m_k_chunk
             var weights = tt_stack_allocation[
-                dtype=b_type, address_space=.LOCAL
+                dtype=b_type, address_space=.local
             ](row_major[2 * small_m_k_chunk, tile_n, lane_k]())
             var activations = tt_stack_allocation[
-                dtype=a_type, address_space=.LOCAL
+                dtype=a_type, address_space=.local
             ](row_major[2 * small_m_k_chunk, tile_m, lane_k]())
             comptime for phase in range(num_chunks + 1):
                 comptime if phase < num_chunks:
@@ -1591,10 +1592,10 @@ def _gemv_split_k_impl[
                                     )
         else:
             var weights = tt_stack_allocation[
-                dtype=b_type, address_space=.LOCAL
+                dtype=b_type, address_space=.local
             ](row_major[k_iters, tile_n, lane_k]())
             var activations = tt_stack_allocation[
-                dtype=a_type, address_space=.LOCAL
+                dtype=a_type, address_space=.local
             ](row_major[k_iters, tile_m, lane_k]())
             comptime for q in range(k_iters):
                 comptime for jn in range(tile_n):
@@ -1679,7 +1680,7 @@ def _gemv_split_k_impl[
     comptime k_warp_num = num_threads // WARP_SIZE
     var warp_id = warp_id()
     var lane_id = lane_id()
-    var shmem = tt_stack_allocation[dtype=accum_type, address_space=.SHARED](
+    var shmem = tt_stack_allocation[dtype=accum_type, address_space=.shared](
         row_major[1, tile_m * tile_n * k_warp_num]()
     )
 
@@ -2114,8 +2115,8 @@ def router_gate_mixed_gemv[
     b_engine: TensorEngine,
 ](
     c: TileTensor[.float32, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[.bfloat16, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[.bfloat16, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int,
     n: Int,
     k: Int,
@@ -2418,8 +2419,8 @@ def mixed_gemv_store_epilogue[
     EpilogueFnType: ElementwiseEpilogueFn,
 ](
     c: TileTensor[.float32, c_layout, MutAnyOrigin, Engine=c_engine],
-    a: TileTensor[.bfloat16, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    b: TileTensor[.float32, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    a: TileTensor[.bfloat16, a_layout, ImmAnyOrigin, Engine=a_engine],
+    b: TileTensor[.float32, b_layout, ImmAnyOrigin, Engine=b_engine],
     m: Int,
     n: Int,
     k: Int,
@@ -2662,7 +2663,7 @@ def _gevm_kernel_impl[
     var col = block_idx.x * WARP_SIZE + lane_id
     var global_warp_id = global_idx.x // warps_per_block
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var x_shared_storage = Array[Scalar[accum_type], tile_size](
         uninitialized=True
     )
@@ -4710,8 +4711,10 @@ struct _MmaCpAsyncGmemLoaderA[
                     1 + next_stage * 2
                 ][].try_wait(next_phase)
 
-            var gmem_base = self.act.ptr.unsafe_address_space_cast[.GLOBAL]()
-            var smem_tile_ptr = self.smem_a[self.stage].ptr
+            var gmem_base = self.act.unsafe_ptr().unsafe_address_space_cast[
+                .global
+            ]()
+            var smem_tile_ptr = self.smem_a[self.stage].unsafe_ptr()
             comptime for v in range(Self.vec_per_iter):
                 var linear = (
                     self.local_tid * Self.VEC_ELEMS
@@ -4850,8 +4853,10 @@ struct _MmaCpAsyncGmemLoaderB[
                     1 + next_stage * 2
                 ][].try_wait(next_phase)
 
-            var gmem_base = self.weight.ptr.unsafe_address_space_cast[.GLOBAL]()
-            var smem_tile_ptr = self.smem_b[self.stage].ptr
+            var gmem_base = self.weight.unsafe_ptr().unsafe_address_space_cast[
+                .global
+            ]()
+            var smem_tile_ptr = self.smem_b[self.stage].unsafe_ptr()
             comptime for v in range(Self.vec_per_iter):
                 var linear = (
                     self.local_tid * Self.VEC_ELEMS
@@ -4962,8 +4967,8 @@ struct _MmaCpAsyncMmaComputer[
         for loop_idx in range(k_iters):
             self.smem_barrier[self.stage * 2][].wait(self.phase)
 
-            var a_tile_ptr = self.smem_a[self.stage].ptr
-            var b_tile_ptr = self.smem_b[self.stage].ptr
+            var a_tile_ptr = self.smem_a[self.stage].unsafe_ptr()
+            var b_tile_ptr = self.smem_b[self.stage].unsafe_ptr()
             comptime for phase in range(Self.k_phases):
                 var k_in_tile = self.warp_k_off + phase * 16
 
@@ -5107,15 +5112,15 @@ struct _MmaCpAsyncSmem[
     var barrier_storage: Self.Barriers.Storage
 
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.SmemA:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.SmemA:
         return Self.SmemA(self.a_engine.unsafe_ptr())
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.SmemB:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.SmemB:
         return Self.SmemB(self.b_engine.unsafe_ptr())
 
     @inline(.always)
-    def barriers(ref[AddressSpace.SHARED] self) -> Self.Barriers:
+    def barriers(ref[AddressSpace.shared] self) -> Self.Barriers:
         return Self.Barriers(self.barrier_storage)
 
 
@@ -5145,8 +5150,8 @@ def gemm_mma_cpasync_kernel[
     swapAB: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     gemm_m: Int32,
     gemm_k: Int32,
     gemm_n: Int32,
@@ -5202,8 +5207,8 @@ def gemm_mma_cpasync_kernel_epilogue_fn[
     swapAB: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     gemm_m: Int32,
     gemm_k: Int32,
     gemm_n: Int32,
@@ -5293,8 +5298,8 @@ def gemm_mma_cpasync_kernel_compute_fn[
     swapAB: Bool = False,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     gemm_m: Int32,
     gemm_k: Int32,
     gemm_n: Int32,
@@ -5382,8 +5387,8 @@ def _gemm_mma_cpasync_kernel_impl[
     swapAB: Bool,
 ](
     output: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
     gemm_m: Int32,
     gemm_k: Int32,
     gemm_n: Int32,
@@ -5415,7 +5420,9 @@ def _gemm_mma_cpasync_kernel_impl[
     var cta_n = tile_n * block_idx.y
     var batch_idx = block_idx.z
 
-    var out_ptr = output.ptr.unsafe_offset(batch_idx * _gemm_m * _gemm_n)
+    var out_ptr = output.unsafe_ptr().unsafe_offset(
+        batch_idx * _gemm_m * _gemm_n
+    )
 
     # K-loop parameters.
     var k_iters = _gemm_k // tile_k
@@ -5432,7 +5439,7 @@ def _gemm_mma_cpasync_kernel_impl[
     ]
     ref smem = external_memory[
         UInt8,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]().unsafe_bitcast[SmemType]()[]
     var smem_a = smem.a_tiles()
@@ -5953,7 +5960,7 @@ def _enqueue_gemm_mma_cpasync[
             pdl_level=pdl_level,
             swapAB=swapAB,
         ]
-        ctx.enqueue_function[kernel, dump_asm=False](
+        ctx.enqueue_function[kernel](
             c,
             a_operand,
             b_operand,
@@ -5986,7 +5993,7 @@ def _enqueue_gemm_mma_cpasync[
             pdl_level=pdl_level,
             swapAB=swapAB,
         ]
-        ctx.enqueue_function[kernel, dump_asm=False](
+        ctx.enqueue_function[kernel](
             c,
             a_operand,
             b_operand,
@@ -6018,7 +6025,7 @@ def _enqueue_gemm_mma_cpasync[
             pdl_level=pdl_level,
             swapAB=swapAB,
         ]
-        ctx.enqueue_function[kernel, dump_asm=False](
+        ctx.enqueue_function[kernel](
             c,
             a_operand,
             b_operand,

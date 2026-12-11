@@ -123,3 +123,35 @@ def needs_not[a: Bool]() where not a:
 def disproved[a: Bool]() where a:
     # expected-error @below {{invalid call to 'needs_not': violated constraint}}
     needs_not[a]()
+
+
+trait Derived(A):
+    pass
+
+
+comptime guarded[T: AnyType, fallback: Bool] = True if conforms_to(
+    T, A
+) else fallback
+
+
+def needs_guarded[T: AnyType, enabled: Bool, fallback: Bool]() where (
+    enabled and guarded[T, fallback]
+):
+    pass
+
+
+def proves_then_arm[T: AnyType, enabled: Bool, fallback: Bool]() where enabled:
+    comptime assert conforms_to(T, Derived)
+    needs_guarded[T, enabled, fallback]()
+
+
+def needs_selected[test: Bool, left: Bool, right: Bool]() where (
+    left if test else right
+):
+    pass
+
+
+def proves_else_arm[test: Bool, left: Bool, right: Bool]() where (
+    not test and right
+):
+    needs_selected[test, left, right]()

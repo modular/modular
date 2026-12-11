@@ -27,6 +27,7 @@ from max.benchmark.benchmark_shared.datasets.types import (
     TextContentBlock,
 )
 from max.benchmark.benchmark_shared.request import RequestFuncInput
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.benchmark.benchmark_shared.single_turn import (
     build_single_turn_request_input,
     get_request,
@@ -41,8 +42,6 @@ async def generate_test_intervals(
     seed: int = 42,
 ) -> list[float]:
     """Generate request intervals using the actual get_request function."""
-    np.random.seed(seed)
-
     mock_requests = [
         make_sampled_request(f"Test prompt {i}", prompt_len=10, output_len=20)
         for i in range(num_samples)
@@ -51,7 +50,11 @@ async def generate_test_intervals(
     timing_data: dict[str, list[float]] = {}
 
     async for _ in get_request(
-        mock_requests, request_rate, timing_data, burstiness
+        mock_requests,
+        request_rate,
+        timing_data,
+        Seeds(seed),
+        burstiness,
     ):
         pass
 
@@ -80,27 +83,6 @@ def calculate_interval_stats(
         "p95": float(np.percentile(intervals_array, 95)),
         "p99": float(np.percentile(intervals_array, 99)),
     }
-
-
-@pytest.mark.asyncio
-async def test_request_intervals_basic_functionality() -> None:
-    """Test basic request interval generation functionality."""
-    request_rate = 5.0
-    burstiness = 1.0
-    num_samples = 50
-
-    intervals = await generate_test_intervals(
-        request_rate, burstiness, num_samples
-    )
-
-    assert len(intervals) == num_samples - 1
-    assert all(interval > 0 for interval in intervals)
-
-    mean_interval = np.mean(intervals)
-    actual_rate = 1.0 / mean_interval
-    assert actual_rate == pytest.approx(
-        request_rate, rel=0.3
-    )  # 30% tolerance for small samples
 
 
 @pytest.mark.asyncio
@@ -190,6 +172,7 @@ async def test_get_request_stops_when_sleep_would_exceed_deadline() -> None:
         timing_data=timing_data,
         burstiness=1.0,
         benchmark_should_end_time=deadline_ns,
+        seeds=Seeds(0),
     ):
         yielded += 1
     elapsed = time.perf_counter() - start
@@ -213,11 +196,18 @@ async def test_request_intervals_burstiness_variations() -> None:
         intervals = await generate_test_intervals(
             request_rate, burstiness, num_samples
         )
+        assert len(intervals) == num_samples - 1
+        assert all(interval > 0 for interval in intervals)
         stats = calculate_interval_stats(intervals, request_rate)
         results[burstiness] = stats
         assert stats["actual_request_rate"] == pytest.approx(
             request_rate, rel=0.4
         ), f"Burstiness {burstiness} failed rate check"
+
+    # The Poisson case holds to the tighter small-sample tolerance.
+    assert results[1.0]["actual_request_rate"] == pytest.approx(
+        request_rate, rel=0.3
+    )
 
     std_05 = results[0.5]["std_dev"]
     std_10 = results[1.0]["std_dev"]

@@ -376,7 +376,7 @@ def _softmax_3_pass_base[
     # Generate fused input-reduction
     _reduce_generator[reduce_dim=0](
         Coord((output.num_elements(),)),
-        Scalar[dtype].MIN,
+        Scalar[dtype].min,
         input_fn,
         output_fn,
         reduce_impl,
@@ -508,7 +508,7 @@ def _softmax_cpu[
         for i in range(start_offset, end_offset):
             var buffer_offset = i * inner_dim
             var output_buffer_view = TileTensor(
-                output.ptr.unsafe_offset(buffer_offset),
+                output.unsafe_ptr().unsafe_offset(buffer_offset),
                 row_major(inner_dim),
             )
             var indices = _get_nd_indices_from_flat_index(i, shape, rank - 1)
@@ -553,7 +553,7 @@ def softmax_kernel[
     output: TileTensor[
         dtype, OutputLayoutType, output_origin, Engine=OutputEngine
     ],
-    sink_weights: TileTensor[sink_type, SinkWeightsLayoutType, ImmutAnyOrigin],
+    sink_weights: TileTensor[sink_type, SinkWeightsLayoutType, ImmAnyOrigin],
     input_fn: InputFnType,
 ):
     """GPU kernel implementing the three-pass softmax with optional sink-attention and logsoftmax variants.
@@ -591,11 +591,11 @@ def softmax_kernel[
     var row_size = Int(shape[axis])
     var num_rows = ufloordiv(Int(shape.product()), row_size)
 
-    var max_buf = tt_stack_allocation[dtype=accum_type, address_space=.SHARED](
+    var max_buf = tt_stack_allocation[dtype=accum_type, address_space=.shared](
         row_major[1]()
     )
     var exp_sum_buf = tt_stack_allocation[
-        dtype=accum_type, address_space=.SHARED
+        dtype=accum_type, address_space=.shared
     ](row_major[1]())
 
     @inline(.always)
@@ -617,7 +617,7 @@ def softmax_kernel[
         # each block reduces a row, which is convenient because it requires no partial
         # reductions across blocks
         for row_idx in range(block_idx.x, num_rows, grid_dim.x):
-            var sink_val = Scalar[accum_type].MIN
+            var sink_val = Scalar[accum_type].min
 
             # Step 1: compute max in row
             var row_coords = _get_nd_indices_from_flat_index(
@@ -649,7 +649,7 @@ def softmax_kernel[
                 1,
                 accum_type=accum_type,
                 axis=axis,
-            ](row_coords, Scalar[dtype].MIN, row_size, input_fn, _max)
+            ](row_coords, Scalar[dtype].min, row_size, input_fn, _max)
 
             comptime if sink:
                 row_max = max(row_max, sink_val)
@@ -703,8 +703,8 @@ def softmax_kernel[
 # TileTensor layout type for 1D row-major tensors with dynamic size,
 # used for sink_weights parameters.
 comptime _SinkWeightsTTLayout = InternalLayout[
-    shape_types=Coord[Int64].element_types,
-    stride_types=Coord[ComptimeInt[1]].element_types,
+    shape_types=Coord[Int64].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
 ]
 
 
@@ -805,7 +805,7 @@ def _softmax_gpu[
     axis: Int,
     ctx: DeviceContext,
     sink_weights: OptionalReg[
-        TileTensor[sink_type, _SinkWeightsTTLayout, ImmutAnyOrigin]
+        TileTensor[sink_type, _SinkWeightsTTLayout, ImmAnyOrigin]
     ] = None,
 ) raises:
     comptime rank = type_of(shape).rank
@@ -910,7 +910,7 @@ def _softmax_gpu[
                         TileTensor[
                             .float32,
                             RowMajorLayout[Int64],
-                            ImmutAnyOrigin,
+                            ImmAnyOrigin,
                             Engine=DefaultEngine[element_width=1],
                         ]
                     ]()
@@ -930,7 +930,7 @@ def _softmax_gpu[
                             type_of(input_fn_wrapper),
                             dtype,
                             DType.float32,
-                            type_of(shape).element_types,
+                            type_of(shape).Ts,
                         ]
                         ctx.enqueue_function[partial_kernel](
                             shape,
@@ -951,7 +951,7 @@ def _softmax_gpu[
                             type_of(input_fn_wrapper),
                             dtype,
                             DType.float32,
-                            type_of(shape).element_types,
+                            type_of(shape).Ts,
                             output.LayoutType,
                             output.origin,
                             output.Engine,
@@ -979,7 +979,7 @@ def _softmax_gpu[
                         type_of(input_fn_wrapper),
                         dtype,
                         DType.float32,
-                        type_of(shape).element_types,
+                        type_of(shape).Ts,
                         output.LayoutType,
                         output.origin,
                         output.Engine,
@@ -1013,7 +1013,7 @@ def _softmax_gpu[
             type_of(input_fn_wrapper),
             dtype,
             sink_type,
-            type_of(shape).element_types,
+            type_of(shape).Ts,
             output.LayoutType,
             output.origin,
             output.Engine,
@@ -1133,9 +1133,7 @@ def _softmax_temperature_kernel[
     ],
     temperature: Float32,
     temperature_arr: Optional[
-        TileTensor[
-            temp_dtype, TempLayoutType, ImmutAnyOrigin, Engine=TempEngine
-        ]
+        TileTensor[temp_dtype, TempLayoutType, ImmAnyOrigin, Engine=TempEngine]
     ],
     input_fn: InputFnType,
 ):
@@ -1168,7 +1166,7 @@ def _softmax_temperature_kernel[
     # NaN`, which then poisons `exp_sum` for the rest of the row.
     # Skip lanes whose value equals the negative-infinity sentinel so
     # the recurrence only advances on finite inputs.
-    comptime NEG_INF = Scalar[accum_type].MIN
+    comptime NEG_INF = Scalar[accum_type].min
 
     with PDL():
         for row_idx in range(block_idx.x, num_rows, grid_dim.x):
@@ -1177,7 +1175,7 @@ def _softmax_temperature_kernel[
             )
 
             var temp = _temperature.cast[accum_type]()
-            if case .Some(temperature_arr) = temperature_arr:
+            if case .some(temperature_arr) = temperature_arr:
                 temp = temperature_arr.load[width=1]((row_idx,)).cast[
                     accum_type
                 ]()
@@ -1186,7 +1184,7 @@ def _softmax_temperature_kernel[
             var inv_temp = Scalar[accum_type](1) / temp
 
             # Step 1: online max + exp_sum in a single pass over the input.
-            var row_max = Scalar[accum_type].MIN
+            var row_max = Scalar[accum_type].min
             var exp_sum = Scalar[accum_type](0)
 
             for tile_base in range(0, row_size, BLOCK_SPAN):
@@ -1282,9 +1280,7 @@ def _softmax_split_partial_kernel[
     shape: Coord[*shape_types],
     temperature: Scalar[temp_dtype],
     temperature_arr: Optional[
-        TileTensor[
-            temp_dtype, TempLayoutType, ImmutAnyOrigin, Engine=TempEngine
-        ]
+        TileTensor[temp_dtype, TempLayoutType, ImmAnyOrigin, Engine=TempEngine]
     ],
     num_splits_dev: Int32,
     partial_max: MutPointer[Scalar[accum_type], MutAnyOrigin],
@@ -1306,7 +1302,7 @@ def _softmax_split_partial_kernel[
     ), "accum_type must be floating point"
     comptime axis = Coord[*shape_types].rank - 1
     comptime BLOCK_SPAN = BLOCK_SIZE * simd_width
-    comptime NEG_INF = Scalar[accum_type].MIN
+    comptime NEG_INF = Scalar[accum_type].min
 
     var row_size = Int(shape[axis])
     var num_rows = ufloordiv(Int(shape.product()), row_size)
@@ -1323,14 +1319,14 @@ def _softmax_split_partial_kernel[
 
             # Every block owning this row must read the same temperature.
             var temp = temperature.cast[accum_type]()
-            if case .Some(temperature_arr) = temperature_arr:
+            if case .some(temperature_arr) = temperature_arr:
                 temp = temperature_arr.load[width=1]((row_idx,)).cast[
                     accum_type
                 ]()
             temp = max(temp, Scalar[accum_type](1e-6))
             var inv_temp = Scalar[accum_type](1) / temp
 
-            var row_max = Scalar[accum_type].MIN
+            var row_max = Scalar[accum_type].min
             var exp_sum = Scalar[accum_type](0)
 
             # BLOCK_SPAN-aligned chunk so `lane_base` stays simd_width-aligned and
@@ -1399,9 +1395,7 @@ def _softmax_split_combine_kernel[
     ],
     temperature: Scalar[temp_dtype],
     temperature_arr: Optional[
-        TileTensor[
-            temp_dtype, TempLayoutType, ImmutAnyOrigin, Engine=TempEngine
-        ]
+        TileTensor[temp_dtype, TempLayoutType, ImmAnyOrigin, Engine=TempEngine]
     ],
     num_splits_dev: Int32,
     partial_max: MutPointer[Scalar[accum_type], MutAnyOrigin],
@@ -1421,7 +1415,7 @@ def _softmax_split_combine_kernel[
     ), "accum_type must be floating point"
     comptime axis = Coord[*shape_types].rank - 1
     comptime BLOCK_SPAN = BLOCK_SIZE * simd_width
-    comptime NEG_INF = Scalar[accum_type].MIN
+    comptime NEG_INF = Scalar[accum_type].min
 
     var row_size = Int(shape[axis])
     var num_rows = ufloordiv(Int(shape.product()), row_size)
@@ -1437,7 +1431,7 @@ def _softmax_split_combine_kernel[
             )
 
             var temp = temperature.cast[accum_type]()
-            if case .Some(temperature_arr) = temperature_arr:
+            if case .some(temperature_arr) = temperature_arr:
                 temp = temperature_arr.load[width=1]((row_idx,)).cast[
                     accum_type
                 ]()
@@ -1445,7 +1439,7 @@ def _softmax_split_combine_kernel[
             var inv_temp = Scalar[accum_type](1) / temp
 
             # Threads outside `[0, num_splits)` contribute the neutral `(NEG_INF, 0)`.
-            var my_max = Scalar[accum_type].MIN
+            var my_max = Scalar[accum_type].min
             var my_sum = Scalar[accum_type](0)
             if tid < num_splits:
                 my_max = partial_max[row_idx * num_splits + tid]
@@ -1541,12 +1535,12 @@ def _online_softmax_iter_for_mma_output[
     comptime num_rows_per_thread = num_colwise_tiles * frag_num_rows
 
     var score_frag_rowmax = tt_stack_allocation[
-        dtype=dtype, address_space=.LOCAL
+        dtype=dtype, address_space=.local
     ](row_major[num_colwise_tiles, frag_num_rows]())
     var score_frag_rowsum = tt_stack_allocation[
-        dtype=dtype, address_space=.LOCAL
+        dtype=dtype, address_space=.local
     ](row_major[num_colwise_tiles, frag_num_rows]())
-    var correction = tt_stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var correction = tt_stack_allocation[dtype=dtype, address_space=.local](
         row_major[num_colwise_tiles, frag_num_rows]()
     )
 
@@ -1834,9 +1828,9 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
     /,
     use_exp2: Bool = False,
 ](
-    output_reg_tile: TileTensor[mut=True, dtype, address_space=.LOCAL, ...],
-    warp_scratch: TileTensor[mut=True, dtype, address_space=.SHARED, ...],
-    o_smem_ptr_base: MutPointer[Scalar[dtype], address_space=.SHARED, _],
+    output_reg_tile: TileTensor[mut=True, dtype, address_space=.local, ...],
+    warp_scratch: TileTensor[mut=True, dtype, address_space=.shared, ...],
+    o_smem_ptr_base: MutPointer[Scalar[dtype], address_space=.shared, _],
 ):
     comptime assert output_reg_tile.rank == output_reg_tile.flat_rank == 2
     comptime assert output_reg_tile.static_shape[0] > 0
@@ -1915,12 +1909,12 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
     comptime exp_function = _exp2_concrete if use_exp2 else _exp_concrete
 
     var interwarp_frag_rowmax = tt_stack_allocation[
-        dtype=dtype, address_space=.LOCAL
+        dtype=dtype, address_space=.local
     ](row_major[num_m_mmas, frag_num_rows]())
     var interwarp_frag_rowsum = tt_stack_allocation[
-        dtype=dtype, address_space=.LOCAL
+        dtype=dtype, address_space=.local
     ](row_major[num_m_mmas, frag_num_rows]())
-    var correction = tt_stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var correction = tt_stack_allocation[dtype=dtype, address_space=.local](
         row_major[num_m_mmas, frag_num_rows]()
     )
     # corrections across warps
@@ -2079,7 +2073,7 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
                     dtype,
                     type_of(o_smem_layout),
                     MutAnyOrigin,
-                    address_space=.SHARED,
+                    address_space=.shared,
                 ](
                     ptr=o_smem_ptr_write.unsafe_origin_cast[MutAnyOrigin](),
                     layout=o_smem_layout,
@@ -2113,7 +2107,7 @@ def _online_softmax_iter_for_mma_output_split_warp_reduce[
                 dtype,
                 type_of(o_smem_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](
                 ptr=o_smem_ptr_reduce.unsafe_origin_cast[MutAnyOrigin](),
                 layout=o_smem_layout,
@@ -2152,7 +2146,7 @@ def _rowmax_online_softmax[
         dtype,
         RowAccumLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
     ],
     score_reg_tile: TileTensor[
@@ -2160,7 +2154,7 @@ def _rowmax_online_softmax[
         dtype,
         ScoreLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=score_element_size],
     ],
     rowmax_tensor: TileTensor[
@@ -2168,7 +2162,7 @@ def _rowmax_online_softmax[
         dtype,
         RowAccumLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
     ],
     init_rowmax: Bool = False,
@@ -2201,7 +2195,7 @@ def _rowmax_online_softmax[
     # `_online_softmax_correction` always yield exp2(0) == 1, corrupting
     # every multi-tile online-softmax accumulation.
     score_frag_rowmax = rebind[type_of(score_frag_rowmax)](
-        tt_stack_allocation[dtype=dtype, address_space=.LOCAL](
+        tt_stack_allocation[dtype=dtype, address_space=.local](
             row_major[num_colwise_tiles]()
         )
     )
@@ -2289,7 +2283,7 @@ def _rowsum[
         dtype,
         ScoreLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=score_element_size],
     ],
     out score_frag_rowsum: TileTensor[
@@ -2297,7 +2291,7 @@ def _rowsum[
         dtype,
         RowAccumLayoutType,
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
         Engine=DefaultEngine[element_width=1],
     ],
 ):
@@ -2321,7 +2315,7 @@ def _rowsum[
     comptime num_rows_per_thread = num_colwise_tiles * frag_num_rows
 
     # The out param is uninitialized; rebuild it over scratch storage.
-    var rowsum_scratch = tt_stack_allocation[dtype=dtype, address_space=.LOCAL](
+    var rowsum_scratch = tt_stack_allocation[dtype=dtype, address_space=.local](
         row_major[num_colwise_tiles]()
     )
     score_frag_rowsum = rebind[type_of(score_frag_rowsum)](rowsum_scratch)
@@ -2379,10 +2373,10 @@ def _online_softmax_correction[
     use_exp2: Bool,
 ](
     rowmax_tensor: TileTensor[
-        mut=True, dtype, row_accum_layout, address_space=.LOCAL, ...
+        mut=True, dtype, row_accum_layout, address_space=.local, ...
     ],
     score_frag_rowmax: TileTensor[
-        mut=True, dtype, row_accum_layout, address_space=.LOCAL, ...
+        mut=True, dtype, row_accum_layout, address_space=.local, ...
     ],
 ) where (rowmax_tensor.rank == 1) & (score_frag_rowmax.rank == 1):
     # The NVIDIA caller carries one scalar maximum per register row.

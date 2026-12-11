@@ -32,7 +32,6 @@
 # same finite-guard as the FP8 dynamic-quant reciprocal.
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal
 from std.utils.numerics import isinf, isnan
@@ -67,7 +66,7 @@ def test_nvfp4_quant_near_zero[
     comptime output_n = ceildiv(NType.static_value, 2)
     var output_shape = Coord(m, Idx[output_n])
 
-    var host_ptr = unsafe_alloc[Scalar[dtype]](M * N)
+    var host_ptr = List(length=M * N, fill=Scalar[dtype](0))
     var host_tensor = TileTensor(host_ptr, row_major(input_shape))
 
     # Pathological input: every 16-wide scale group is a near-zero denormal
@@ -84,7 +83,9 @@ def test_nvfp4_quant_near_zero[
             else:
                 host_tensor[r, c] = tiny
 
-    var host_ptr_output = unsafe_alloc[Scalar[out_dtype]](M * ceildiv(N, 2))
+    var host_ptr_output = List(
+        length=M * ceildiv(N, 2), fill=Scalar[out_dtype](0)
+    )
 
     var device_buffer = ctx.enqueue_create_buffer[dtype](M * N)
     var device_buffer_output = ctx.enqueue_create_buffer[out_dtype](
@@ -107,7 +108,9 @@ def test_nvfp4_quant_near_zero[
         * SF_ATOM_M[1]
         * SF_ATOM_K
     )
-    var scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](scales_total)
+    var scales_host_ptr = List(
+        length=scales_total, fill=Scalar[scales_dtype](0)
+    )
     var scales_device = ctx.enqueue_create_buffer[scales_dtype](scales_total)
 
     var input_tensor = TileTensor(device_buffer, row_major(input_shape))
@@ -172,9 +175,8 @@ def test_nvfp4_quant_near_zero[
     assert_equal(num_nonfinite, 0)
     assert_equal(num_nonfinite_scales, 0)
 
-    host_ptr.unsafe_free()
-    host_ptr_output.unsafe_free()
-    scales_host_ptr.unsafe_free()
+    # Keep `host_ptr` alive until its async copy completes.
+    _ = host_ptr^
 
 
 def main() raises:

@@ -151,8 +151,8 @@ def run_store_guard_test[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     # The cache view covers every page but the canary, so the store through the
@@ -312,8 +312,8 @@ def run_scale_guard_test[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=scale_granularity,

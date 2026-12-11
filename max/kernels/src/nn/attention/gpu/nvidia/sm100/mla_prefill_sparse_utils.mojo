@@ -80,6 +80,12 @@ struct MLASparseConfig[
     cta_group_: Int = 2,
 ]:
     var num_q_heads: Int
+    # Query tokens a CTA pair packs into its MMA M-tile, `pack` x
+    # `num_q_heads` rows (row = token * num_q_heads + head). 1 is the
+    # one-token-per-CTA kernel. The shipped shape is 8 at 16 heads: eight
+    # consecutive tokens of a sliding-window layer fill the 128-row CTA-pair
+    # tile, 64 rows a CTA, and share all but 7 keys of their windows.
+    var pack: Int
     # Padded per-problem head count = the MMA M-tile. `tcgen05.mma kind::f16`
     # only permits M in {64, 128} (1-CTA / 2-CTA); head counts < 64 are illegal
     # as an M-tile, so they run a padded 64-row tile (cta_group=1). This value
@@ -130,9 +136,13 @@ struct MLASparseConfig[
         group: Int,
         # 0 means "use `qk_depth`" (every rotary-carrying call site).
         input_qk_depth: Int = 0,
+        pack: Int = 1,
     ):
         self.num_q_heads = num_q_heads
-        self.padded_num_q_heads = 64 if num_q_heads <= 64 else num_q_heads
+        self.pack = pack
+        self.padded_num_q_heads = (
+            64 if num_q_heads * pack <= 64 else num_q_heads * pack
+        )
         self.num_kv_heads = num_kv_heads
         self.qk_depth = qk_depth
         self.input_qk_depth = input_qk_depth if input_qk_depth > 0 else qk_depth
@@ -266,7 +276,7 @@ struct QKMMAOp[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def smem_descriptor_q(
-        q_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        q_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.padded_num_q_heads // Self.config.cta_group,
@@ -278,7 +288,7 @@ struct QKMMAOp[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def tmem_descriptor_q(
-        q_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        q_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.padded_num_q_heads // Self.config.cta_group,
@@ -290,7 +300,7 @@ struct QKMMAOp[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def descriptor_k_p0(
-        k_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        k_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.B_TOPK // Self.config.cta_group,
@@ -302,7 +312,7 @@ struct QKMMAOp[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def descriptor_k_p1(
-        k_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        k_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.B_TOPK // Self.config.cta_group,
@@ -362,7 +372,7 @@ struct SVMMAType[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def descriptor_s(
-        s_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        s_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=Self.config.padded_num_q_heads // Self.config.cta_group,
@@ -380,7 +390,7 @@ struct SVMMAType[dtype: DType, accum_dtype: DType, config: MLASparseConfig]:
     @staticmethod
     @inline(.always)
     def descriptor_v(
-        v_smem: Pointer[Scalar[Self.dtype], address_space=.SHARED, ...],
+        v_smem: Pointer[Scalar[Self.dtype], address_space=.shared, ...],
     ) -> MMASmemDescriptorPair:
         return smem_descriptor[
             BMN=(Self.config.v_depth // 2) // Self.config.cta_group,
@@ -402,7 +412,17 @@ struct MLAPrefillSparseCommon[
     comptime q_tmem_depth = Self.config.q_tmem_depth
     comptime qkv_dtype_size = size_of[Self.qkv_dtype]()
 
-    comptime NUM_Q_HEADS_PER_CTA = Self.config.num_q_heads // Self.config.cta_group
+    # Real Q rows of the CTA's MMA tile: the heads of every packed token. A CTA
+    # pair splits a packed tile by tokens, so a packed CTA owns every head of
+    # its tokens.
+    comptime PACK = Self.config.pack
+    comptime NUM_Q_HEADS_PER_CTA = (
+        Self.config.num_q_heads if Self.PACK
+        > 1 else Self.config.num_q_heads // Self.config.cta_group
+    )
+    comptime NUM_Q_ROWS_PER_CTA = (
+        Self.config.num_q_heads * Self.PACK // Self.config.cta_group
+    )
     # Padded per-CTA head rows = the MMA M-tile per CTA (always 64: 64/1 at
     # head<=64, 128/2 at head128). Use this for geometry that must span the
     # full padded MMA tile (O TMEM read stride, S-scratch p1 offset, cp_q Q-row
@@ -427,7 +447,7 @@ struct MLAPrefillSparseCommon[
     # lands at the PADDED (64-row) depth-tile stride the BMN=64 QK-MMA reads
     # (see the Q-load in `kernel`). NFC at 64/128 (real == padded).
     comptime q_tile_shape = coord[
-        1, Self.NUM_Q_HEADS_PER_CTA, Self.config.input_qk_depth
+        1, Self.NUM_Q_ROWS_PER_CTA, Self.config.input_qk_depth
     ]
     comptime q_desc_shape = _default_desc_shape[
         Self.qkv_dtype, Self.q_tile_shape, Self.config.q_swizzle_mode
@@ -530,7 +550,7 @@ struct MLAPrefillSparseCommon[
     @staticmethod
     def _load_q_prologue(
         full_q_ptr: MutPointer[
-            Scalar[Self.config.qkv_dtype], address_space=.SHARED, ...
+            Scalar[Self.config.qkv_dtype], address_space=.shared, ...
         ],
         q_tma_op: TMATensorTile[
             Self.qkv_dtype,
@@ -538,7 +558,7 @@ struct MLAPrefillSparseCommon[
             Self.q_desc_shape,
         ],
         prologue_q_ptr: MutPointer[
-            SharedMemBarrier, address_space=.SHARED, ...
+            SharedMemBarrier, address_space=.shared, ...
         ],
         cta_id: UInt32,
         seq_idx: UInt32,
@@ -562,7 +582,7 @@ struct MLAPrefillSparseCommon[
         # real rows. `fence_async_view_proxy` publishes the generic-proxy zero
         # stores to the async proxy so the tcgen05 Q read (SS-MMA + smem->tmem
         # cp) sees them. Guarded to num_q_heads < 64, so 64/128 stay byte-NFC.
-        comptime if Self.NUM_Q_HEADS_PER_CTA < Self.PADDED_HEADS_PER_CTA:
+        comptime if Self.NUM_Q_ROWS_PER_CTA < Self.PADDED_HEADS_PER_CTA:
             for i in range(
                 thread_idx.x,
                 Self.SMemType.FULL_Q_SIZE,
@@ -581,7 +601,7 @@ struct MLAPrefillSparseCommon[
                 # h=33 (CTA 0 local 33) was duplicated into CTA 1's
                 # local row 32 (= position of h=33 in heads 1..64).
                 comptime if (
-                    Self.NUM_Q_HEADS_PER_CTA < Self.PADDED_HEADS_PER_CTA
+                    Self.NUM_Q_ROWS_PER_CTA < Self.PADDED_HEADS_PER_CTA
                 ):
                     # Manual depth-tile sub-copies. Each reads a REAL-head
                     # box [1, num_q_heads, Q_SWIZZLE_COLS] from GMEM (fully
@@ -595,7 +615,7 @@ struct MLAPrefillSparseCommon[
                     # multiple of 8, asserted below) lands rows
                     # [0, num_q_heads) at the same swizzled positions a 64-row
                     # box would; the untouched rows stay zeroed above.
-                    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.element_types[
+                    comptime Q_SWIZZLE_COLS = Self.q_desc_shape.Ts[
                         2
                     ].static_value
                     comptime NUM_Q_DEPTH_TILES = (
@@ -628,37 +648,52 @@ struct MLAPrefillSparseCommon[
                         full_q_ptr,
                         row_major[
                             1,
-                            Self.NUM_Q_HEADS_PER_CTA,
+                            Self.NUM_Q_ROWS_PER_CTA,
                             Self.config.input_qk_depth,
                         ](),
                     )
-                    q_tma_op.async_copy[cta_group=Self.config.cta_group](
-                        q_full_smem_tensor,
-                        prologue_q_ptr[],
-                        StaticTuple[UInt32, 3](
-                            0,
-                            cta_id * UInt32(Self.NUM_Q_HEADS_PER_CTA),
-                            seq_idx,
-                        ),
-                    )
+                    # A packed CTA reads its tokens' heads as one run of rows
+                    # of Q viewed `[1, tokens * heads, depth]`; `seq_idx` is
+                    # then the first token.
+                    comptime if Self.PACK > 1:
+                        q_tma_op.async_copy[cta_group=Self.config.cta_group](
+                            q_full_smem_tensor,
+                            prologue_q_ptr[],
+                            StaticTuple[UInt32, 3](
+                                0,
+                                seq_idx * UInt32(Self.config.num_q_heads)
+                                + cta_id * UInt32(Self.NUM_Q_ROWS_PER_CTA),
+                                0,
+                            ),
+                        )
+                    else:
+                        q_tma_op.async_copy[cta_group=Self.config.cta_group](
+                            q_full_smem_tensor,
+                            prologue_q_ptr[],
+                            StaticTuple[UInt32, 3](
+                                0,
+                                cta_id * UInt32(Self.NUM_Q_HEADS_PER_CTA),
+                                seq_idx,
+                            ),
+                        )
 
     @inline(.always)
     @staticmethod
     def mma(
-        q_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.SHARED, ...],
-        k_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.SHARED, ...],
-        s_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.SHARED, ...],
-        v_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.SHARED, ...],
-        k_p0_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        k_p1_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        v_p0_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        v_p1_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        sv_p0_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        sv_p1_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        so_ready: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        p_free: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        qk_ss_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
-        qk_ts_done: MutPointer[SharedMemBarrier, address_space=.SHARED, ...],
+        q_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.shared, ...],
+        k_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.shared, ...],
+        s_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.shared, ...],
+        v_smem_ptr: Pointer[Scalar[Self.qkv_dtype], address_space=.shared, ...],
+        k_p0_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        k_p1_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        v_p0_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        v_p1_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        sv_p0_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        sv_p1_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        so_ready: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        p_free: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        qk_ss_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
+        qk_ts_done: MutPointer[SharedMemBarrier, address_space=.shared, ...],
         k: UInt32,
         num_k_blocks: UInt32,
     ):
@@ -925,20 +960,55 @@ struct MLAPrefillSparseCommon[
 
     @inline(.always)
     @staticmethod
+    def load_indices[
+        W: Int
+    ](
+        indices: TileTensor[.uint32, address_space=.generic, ...],
+        indices_base: UInt32,
+        offset: UInt32,
+        index_tokens: UInt32,
+    ) -> SIMD[.uint32, W]:
+        """Loads `W` key-slot indices at `offset` of a CTA's index row.
+
+        A packed CTA (`config.pack > 1`) reads its anchor token's window row
+        at `indices_base` for the first `indices_stride` slots. Slot
+        `indices_stride + m` is the last entry, the token's own key, of the
+        row `m + 1` rows after the anchor; a slot past the `index_tokens` tokens
+        from the anchor on is the invalid sentinel.
+        """
+        comptime if Self.PACK == 1:
+            return indices.load[width=W](Coord(offset))
+        else:
+            comptime window = UInt32(Self.config.indices_stride)
+            var slot = offset - indices_base
+            if slot < window:
+                return indices.load[width=W](Coord(offset))
+            var out = SIMD[.uint32, W](UInt32(0xFFFFFFFF))
+            comptime for e in range(W):
+                var m = slot - window + UInt32(e)
+                if m + 1 < index_tokens:
+                    out[e] = indices.load[width=1](
+                        Coord(indices_base + (m + 1) * window + window - 1)
+                    )[0]
+            return out
+
+    @inline(.always)
+    @staticmethod
     def kv_valid_producer(
-        indices: TileTensor[.uint32, address_space=.GENERIC, ...],
-        is_k_valid_ptr: MutPointer[UInt8, address_space=.SHARED, ...],
+        indices: TileTensor[.uint32, address_space=.generic, ...],
+        is_k_valid_ptr: MutPointer[UInt8, address_space=.shared, ...],
         k_valid_ready_ptr: MutPointer[
-            SharedMemBarrier, address_space=.SHARED, ...
+            SharedMemBarrier, address_space=.shared, ...
         ],
         k_valid_free_ptr: MutPointer[
-            SharedMemBarrier, address_space=.SHARED, ...
+            SharedMemBarrier, address_space=.shared, ...
         ],
         lane_idx: UInt32,
         indices_base: UInt32,
         num_kv_rows: Int32,
         top_k_length: Int32,
         num_k_blocks: Int,
+        index_tokens: UInt32 = 0,
     ):
         # NUM_KV_VALID_LANES active lanes × INDICES_PER_LANE indices
         # = B_TOPK indices/k-block.  The bit-pack matches
@@ -970,8 +1040,8 @@ struct MLAPrefillSparseCommon[
             # alias to `-1` and fail the `idx_i >= 0` check below.  Assumes
             # `num_kv_rows` fits in signed int32 (~2B rows); far above any
             # realistic deployment.
-            var idx_v8 = indices.load[width=INDICES_PER_LANE](
-                Coord(gidx_offset)
+            var idx_v8 = Self.load_indices[INDICES_PER_LANE](
+                indices, indices_base, gidx_offset, index_tokens
             ).cast[.int32]()
 
             var abs_pos_base = Int32(k_block) * Int32(

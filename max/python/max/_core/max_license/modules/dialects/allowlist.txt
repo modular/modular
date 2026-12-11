@@ -111,9 +111,8 @@ MOComposite_DistributedReduceScatterRMSNormOp        # CompositeDistributedReduc
 MOComposite_FusedMatmulAddOp                         # CompositeMatmulAddOp; declares output params; graph.py reaches it structurally
 MOComposite_GroupedMatmulBlockScaledOp               # CompositeGroupedMatmulBlockScaledOp
 MOComposite_GroupedMatmulSwigluNvfp4Op               # CompositeGroupedMatmulSwigluNvfp4Op
-MOComposite_LayerNormRopeRaggedOp                    # CompositeLayerNormRopeRaggedOp; declares output params; graph.py reaches it structurally
 MOComposite_QuantizeDynamicScaledFP8Op               # CompositeQuantizeDynamicScaledFp8Op
-MOComposite_RMSNormResidualAddOp                     # CompositeRmsNormResidualAddOp; declares output params; graph.py reaches it structurally
+MOComposite_ReduceLayerNormOp                        # CompositeReduceLayerNormOp
 MOComposite_ReduceRMSNormOp                          # CompositeReduceRmsNormOp
 MOComposite_ReduceSoftmaxOp                          # CompositeReduceSoftmaxOp
 MOComposite_RopeRaggedOp                             # CompositeRopeRaggedOp
@@ -190,7 +189,6 @@ MO_GreaterOp                                         # GreaterOp
 MO_IndexToTensorOp                                   # IndexToTensorOp
 MO_IsInfOp                                           # IsInfOp
 MO_IsNaNOp                                           # IsNanOp
-MO_LayerNormOp                                       # ReduceLayerNormOp
 MO_LayoutAttr                                        # LayoutAttr
 MO_Log1pOp                                           # Log1pOp
 MO_LogOp                                             # LogOp
@@ -208,7 +206,6 @@ MO_NegativeOp                                        # NegativeOp
 MO_NonMaximumSuppressionOp                           # NonMaximumSuppressionOp
 MO_NotEqualOp                                        # NotEqualOp
 MO_NotOp                                             # NotOp
-MO_Opaque                                            # OpaqueType
 MO_OrOp                                              # OrOp
 MO_OutputOp                                          # OutputOp
 MO_PadConstantOp                                     # PadConstantOp
@@ -224,7 +221,6 @@ MO_RebindOp                                          # RebindOp
 MO_ReduceAddOp                                       # ReduceAddOp
 MO_ReduceGroupNormOp                                 # ReduceGroupNormOp
 MO_ReduceMaxOp                                       # ReduceMaxOp
-MO_ReduceMinAndMaxOp                                 # ReduceReduceMinAndMaxOp; declares output params; graph.py reaches it structurally
 MO_ReduceMinOp                                       # ReduceMinOp
 MO_ReduceMulOp                                       # ReduceMulOp
 MO_ReduceScatterSumOp                                # DistributedReducescatterSumOp

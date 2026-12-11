@@ -120,6 +120,16 @@ Value buildTensor(Location loc, Value ptr, Type tensorType, MO::IOKind io,
       state.builder.getBoolAttr(isMut), MO::IOKindAttr::get(ctx, io));
 }
 
+// Reconstructs a workspace of `bufferType` from the `!mogg.pointer` `ptr`.
+Value buildWorkspace(Location loc, Value ptr, Type bufferType,
+                     MAPToMOGGState &state) {
+  Value size =
+      buildShape(loc, MO::castFromTensorLike(bufferType).getShape(), state);
+  Type workspaceType = MOGG::WorkspaceType::get(state.builder.getContext());
+  return MOGG::WorkspaceCreateOp::create(state.builder, loc, workspaceType, ptr,
+                                         size);
+}
+
 } // namespace
 
 // mo.invoke_shape_func -> mogg.routine wrapping a mogg.call.shape. Not
@@ -193,6 +203,53 @@ LogicalResult lowerInvokeShapeFuncToMOGG(MO::InvokeShapeFuncOp shapeFuncOp,
       isThrows ? builder.getUnitAttr() : nullptr, callOperands,
       builder.getDictionaryAttr(shapeParams));
 
+  MOGG::OutputOp::create(builder, loc, call.getResult());
+
+  op->erase();
+  return success();
+}
+
+// mogg.invoke_workspace_size -> mogg.routine wrapping a
+// mogg.call.workspace_size. The routine has no inputs: the call gets the shape
+// of each tensor, and the size it defines rides in `outputParamDecls`.
+LogicalResult lowerInvokeWorkspaceSize(MOGG::InvokeWorkspaceSizeOp sizeOp,
+                                       MAPToMOGGState &state) {
+  Operation *op = sizeOp.getOperation();
+  MLIRContext *ctx = op->getContext();
+  Location loc = op->getLoc();
+  OpBuilder &builder = state.builder;
+  builder.setInsertionPoint(op);
+
+  Type sizeResultType = MOGG::ShapeFuncResultType::get(ctx, /*rank=*/1);
+
+  state.device = MO::getDeviceOrDefaultAny(op);
+
+  auto kernel = MOGG::RoutineOp::create(
+      builder, loc, /*resultTypes=*/TypeRange{sizeResultType},
+      /*inputs=*/ValueRange(), /*chain=*/Value(),
+      MOGG::FusionInfoAttr::get(ctx, MOGG::createFusionLeaf(op)),
+      sizeOp.getOutputParamDeclsAttr());
+  kernel.setDeviceRef(state.device);
+
+  ArrayAttr inputTypes = sizeOp.getInputTypes();
+  dynamicDimWalker(state).walk(inputTypes);
+
+  Block *body = builder.createBlock(&kernel.getBody());
+  for (auto &[dim, blockArg] : state.dimArgs)
+    blockArg = body->addArgument(
+        MOGG::DimType::get(ctx, dyn_cast<KGEN::ParamDeclRefAttr>(dim)), loc);
+  state.contextArgs.assign(
+      {body->addArgument(MOGG::ContextType::get(ctx), loc)});
+
+  builder.setInsertionPointToEnd(body);
+  SmallVector<Value> shapes;
+  for (auto type : inputTypes.getAsValueRange<TypeAttr>())
+    shapes.push_back(
+        buildShape(loc, cast<MO::TensorType>(type).getShape(), state));
+
+  auto call = MOGG::CallWorkspaceSizeOp::create(
+      builder, loc, sizeOp.getKernelAttr(), shapes, inputTypes,
+      sizeOp.getKernelParamAttr());
   MOGG::OutputOp::create(builder, loc, call.getResult());
 
   op->erase();
@@ -431,12 +488,14 @@ consumingKernelArg(Value mapResult, bool isOutput, MAPToMOGGState &state) {
   // widening, as ConformCallOperands applies: an input fed by a fused
   // `mo.mutable.load` arrives as a buffer for a read-only argument, and only
   // positions are read here.
+  ValueRange callInputs =
+      adaptor.executeFunction->dropWorkspaceInput(callOp.getInputs());
   ErrorOr<MOGG::KernelDeclOperandMapping> mapping =
       MOGG::mapToKernelImplementation(
-          callOp.getInputs(), callOp.getOutputs(), *adaptor.executeFunction,
+          callInputs, callOp.getOutputs(), *adaptor.executeFunction,
           callOp.getCallee(), callOp.getHasSameVariadicOperandSize(),
           /*hasExtraOutputShapeArgument=*/false,
-          /*resultLeavesByValue=*/callOp.getOpaqueResult() != nullptr,
+          /*resultLeavesByValue=*/false,
           /*allowMutToImmut=*/true);
   if (mapping.isError())
     return std::nullopt;
@@ -715,13 +774,12 @@ LogicalResult IterEpilogueOp::lowerToMOGG(MAPToMOGGState &state) {
       consumingFusedContract(getResult(), /*isOutput=*/true, state);
   bool computeOutputArg = kind != MOGG::KernelOutputFusionLambdaType::Output;
 
-  // Set by `AllocateAccumulatingBuffers`.
-  Value intermediateTensor = getIntermediateTensor();
-  if (!intermediateTensor)
-    return emitOpError("MAPToMOGG: epilogue has no source tensor");
+  // Capture 0 is the store target. Only a compute lane, where the kernel does
+  // the store, writes through this pointer.
+  if (moggCaptures.empty())
+    return emitOpError("MAPToMOGG: epilogue has no store-target capture");
   Value outputPtr = MOGG::TensorGetPtrOp::create(
-      state.builder, loc, MOGG::PointerType::get(ctx),
-      state.mapping.lookup(intermediateTensor));
+      state.builder, loc, MOGG::PointerType::get(ctx), moggCaptures.front());
 
   bool isComputeTile = kind == MOGG::KernelOutputFusionLambdaType::ComputeTile;
   if (isTile)
@@ -860,8 +918,6 @@ LogicalResult CallOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   SmallVector<Value> callOutputs;
   for (Value callOut : getOutputs())
     callOutputs.push_back(state.mapping.lookup(callOut));
-  Value opaqueOut = getOpaqueResult();
-  Type opaqueResultTy = opaqueOut ? opaqueOut.getType() : Type();
 
   // Baked in so emit never inspects an output's producer.
   bool hasEpilogueFusion = llvm::any_of(callOutputs, [](Value out) {
@@ -882,14 +938,10 @@ LogicalResult CallOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
         fn->inputArguments.back().isVariadicContextType())))
     contexts = state.contextArgs;
 
-  auto call = MOGG::CallOpaqueOp::create(
-      state.builder, getLoc(),
-      opaqueResultTy ? TypeRange{opaqueResultTy} : TypeRange{}, getCalleeAttr(),
-      callInputs, callOutputs, contexts, getParams(),
-      state.builder.getBoolAttr(hasEpilogueFusion),
+  MOGG::CallOpaqueOp::create(
+      state.builder, getLoc(), getCalleeAttr(), callInputs, callOutputs,
+      contexts, getParams(), state.builder.getBoolAttr(hasEpilogueFusion),
       state.builder.getBoolAttr(getHasSameVariadicOperandSize()));
-  if (opaqueOut)
-    state.mapping.map(opaqueOut, call.getOpaqueResult());
   return success();
 }
 
@@ -1373,24 +1425,21 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   collectDynamicDims(getOperation(), state);
   getBody().walk([&](Operation *op) { collectDynamicDims(op, state); });
 
-  // Body block args: non-chain inputs, DPS outputs, dims, contexts. A
-  // tensor-like entry gets a pointer; an opaque input crosses as itself.
+  // Body block args: non-chain inputs, DPS outputs, dims, contexts. Each
+  // input and output gets a pointer.
   Block *body = builder.createBlock(&kernel.getBody());
-  auto addBodyArg = [&](Type ty) {
-    return body->addArgument(
-        isa<MO::OpaqueType>(ty) ? ty : Type(MOGG::PointerType::get(ctx)), loc);
+  auto addPointerArg = [&] {
+    return body->addArgument(MOGG::PointerType::get(ctx), loc);
   };
   SmallVector<BlockArgument> inputArgs;
-  // Indexed by result number; null for a by-value opaque or the chain.
+  // Indexed by result number; null for the chain.
   SmallVector<BlockArgument> outputArgs(resultTypes.size(), BlockArgument());
-  for (Value in : inputs)
-    inputArgs.push_back(addBodyArg(in.getType()));
+  for (size_t i = 0, e = inputs.size(); i < e; ++i)
+    inputArgs.push_back(addPointerArg());
   for (size_t i = 0, e = resultTypes.size(); i < e; ++i) {
     if (hasOutputChain && i + 1 == e)
       break;
-    if (isa<MO::OpaqueType>(resultTypes[i]))
-      continue;
-    outputArgs[i] = addBodyArg(resultTypes[i]);
+    outputArgs[i] = addPointerArg();
   }
   // E.g. `!mogg.dim<batch>`. Shapes hold no dim expressions, so each dynamic
   // dim is a `ParamDeclRefAttr`.
@@ -1407,20 +1456,22 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   // re-derives -- any reordering of `getUniqueDevicesFromKernel` would silently
   // misassign devices.
   bool variadicContext = false;
+  // The inputs that kernels take as their `Workspace`.
+  SmallPtrSet<Value, 1> workspaces;
   getBody().walk([&](CallOpaqueOp call) {
     MOGG::KernelDeclOp decl =
         state.registry.lookupKernelBySymName(call.getCallee());
     if (!decl)
-      return WalkResult::advance();
+      return;
     MOGG::KernelDeclAdaptor adaptor(decl);
     if (!adaptor.executeFunction)
-      return WalkResult::advance();
-    for (const auto &arg : adaptor.executeFunction->inputArguments)
-      if (arg.isVariadicContextType()) {
-        variadicContext = true;
-        return WalkResult::interrupt();
-      }
-    return WalkResult::advance();
+      return;
+    variadicContext |= llvm::any_of(
+        adaptor.executeFunction->inputArguments,
+        [](const auto &arg) { return arg.isVariadicContextType(); });
+    if (Value workspace =
+            adaptor.executeFunction->getWorkspaceInput(call.getInputs()))
+      workspaces.insert(workspace);
   });
   size_t numContexts =
       variadicContext
@@ -1436,8 +1487,9 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
   // Keyed on the block args, since the region is isolated from above.
   Block::BlockArgListType inputBlockArgs = getInputBlockArgs();
   for (auto [i, in] : llvm::enumerate(inputs)) {
-    if (isa<MO::OpaqueType>(in.getType())) {
-      state.mapping.map(inputBlockArgs[i], inputArgs[i]);
+    if (workspaces.contains(inputBlockArgs[i])) {
+      state.mapping.map(inputBlockArgs[i],
+                        buildWorkspace(loc, inputArgs[i], in.getType(), state));
       continue;
     }
     // A `!mo.buffer` input (e.g. a collective's signal buffers) is mutable.
@@ -1453,21 +1505,8 @@ LogicalResult IterOpaqueOp::lowerToMOGG(MAPToMOGGState &state) {
                       buildTensor(loc, outputArgs[i], resultTypes[i],
                                   MO::IOKind::Output, /*isMut=*/true, state));
 
-  // `map.yield` becomes the `mogg.output` forwarding the by-value result.
-  auto yieldOp = dyn_cast<YieldOp>(opaqueBody.back());
-  if (failed(state.lowerRegionBody(
-          opaqueBody, [&](Operation *op) { return op != yieldOp; })))
+  if (failed(state.lowerRegionBody(opaqueBody)))
     return failure();
-
-  // A yielded DPS output block arg is redundant and not forwarded.
-  if (getOpaqueResult() && yieldOp) {
-    Block::BlockArgListType outputArgs = getOutputBlockArgs();
-    for (Value operand : yieldOp.getOperands())
-      if (!llvm::is_contained(outputArgs, operand)) {
-        MOGG::OutputOp::create(builder, loc, state.mapping.lookup(operand));
-        break;
-      }
-  }
 
   replaceAllUsesWith(kernel.getResults());
   erase();

@@ -34,6 +34,10 @@ import fn_overload_package.module2
 def main():
     _ = fn_overload_package.module1.foo(42)      # ok
     _ = fn_overload_package.module2.foo("hello") # ok
+    # expected-error @+1 {{invalid call to 'foo': value passed to 'x' cannot be converted from 'StringLiteral["hello"]' to 'Int'}}
+    _ = fn_overload_package.module1.foo("hello")
+    # expected-error @+1 {{invalid call to 'foo': value passed to 'x' cannot be converted from 'IntLiteral[42]' to 'String'}}
+    _ = fn_overload_package.module2.foo(42)
 
 # // -----
 

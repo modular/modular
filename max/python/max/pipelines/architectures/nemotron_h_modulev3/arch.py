@@ -14,9 +14,12 @@
 
 from pathlib import Path
 
+from max.experimental.cascade.pipelines.common_textgen import (
+    CommonTextGenPipeline,
+)
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import TextContext
-from max.pipelines.lib import SupportedArchitecture
+from max.pipelines.lib import ServeEngine, SupportedArchitecture
 from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.tokenizer import ReasoningTextTokenizer
 from max.pipelines.modeling.types import PipelineTask
@@ -81,4 +84,6 @@ nemotron_h_modulev3_arch = SupportedArchitecture(
     reasoning_parser="qwen3_5",
     tool_parser="qwen3_5",
     format_spec=nemotron_format_spec,
+    cascade_pipeline_factory=CommonTextGenPipeline,
+    engine=ServeEngine.MACH,
 )

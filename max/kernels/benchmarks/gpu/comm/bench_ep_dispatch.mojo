@@ -117,7 +117,6 @@ from shmem.ep_comm import (
 )
 
 from std.math import align_up
-from std.memory.alloc import unsafe_alloc
 from linalg.fp4_utils import (
     MXFP4_SF_VECTOR_SIZE,
     NVFP4_SF_VECTOR_SIZE,
@@ -176,11 +175,7 @@ def zipf_expert_weights[
 
 def fill_topk_ids[
     n_experts: Int, top_k: Int
-](
-    topk_ids: MutPointer[Int32, MutUntrackedOrigin],
-    n_tokens: Int,
-    cdf: List[Float64],
-) -> None:
+](topk_ids: MutPointer[Int32, _], n_tokens: Int, cdf: List[Float64]) -> None:
     """Draws `top_k` distinct experts for each of `n_tokens` tokens.
 
     An empty `cdf` means the uniform draw. Either way the ids for one token
@@ -198,7 +193,7 @@ def fill_topk_ids[
             bisect_left(
                 n_experts - 1,
                 u,
-                lambda (i: Int) {cdf} -> Float64: cdf[i],
+                lambda i {cdf}: cdf[i],
             )
         )
 
@@ -236,7 +231,7 @@ def routing_cdf[n_experts: Int, n_ranks: Int](out result: List[Float64]) raises:
 
 def report_routing[
     n_experts: Int, n_ranks: Int, top_k: Int
-](topk_ids: MutPointer[Int32, MutUntrackedOrigin], n_tokens: Int) -> None:
+](topk_ids: ImmPointer[Int32, _], n_tokens: Int) -> None:
     """Prints the imbalance this run will actually see.
 
     The two rebalancing optimizations are within noise on even routing by
@@ -639,7 +634,7 @@ def bench_dispatch_common[
     var recv_count_bufs_list = List[DeviceBuffer[.uint64]](capacity=n_ranks)
     var atomic_counters_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
 
-    var host_topk_ids_list = Array[MutPointer[Int32, MutUntrackedOrigin], n_ranks](uninitialized=True)
+    var host_topk_ids_list = List[List[Int32]](length=n_ranks, fill_with=lambda _i: List(length=n_slots * n_tokens_per_rank * top_k, fill=Int32(0)))
 
     var device_topk_bufs_list = List[DeviceBuffer[.int32]](capacity=n_ranks)
     var device_input_bufs_list = List[DeviceBuffer[input_type]](capacity=n_ranks)
@@ -659,9 +654,7 @@ def bench_dispatch_common[
             n_slots * EPLocalSyncCounters[n_experts].total_size()
         ))
         ctx.enqueue_memset(atomic_counters_list[i], Int32(0))
-        ctx.enqueue_memset(recv_count_bufs_list[i], UInt64.MAX_FINITE)
-
-        host_topk_ids_list[i] = unsafe_alloc[Int32](n_slots * n_tokens_per_rank * top_k)
+        ctx.enqueue_memset(recv_count_bufs_list[i], UInt64.max_finite)
 
         device_topk_bufs_list.append(ctx.enqueue_create_buffer[.int32](n_slots * n_tokens_per_rank * top_k))
         device_input_bufs_list.append(ctx.enqueue_create_buffer[input_type](n_slots * n_tokens_per_rank * hidden_size))
@@ -694,14 +687,17 @@ def bench_dispatch_common[
         var ctx = list_of_ctx[dev_idx]
         seed(dev_idx)
         fill_topk_ids[n_experts, top_k](
-            host_topk_ids_list[dev_idx], n_slots * n_tokens_per_rank, cdf
+            host_topk_ids_list[dev_idx].unsafe_ptr(),
+            n_slots * n_tokens_per_rank,
+            cdf,
         )
         if dev_idx == 0:
             # Over every slot, not one: at the decode shape a single slot is
             # a few dozen draws over n_experts, and its imbalance is sampling
             # noise rather than the distribution being generated.
             report_routing[n_experts, n_ranks, top_k](
-                host_topk_ids_list[dev_idx], n_slots * n_tokens_per_rank
+                host_topk_ids_list[dev_idx].unsafe_ptr(),
+                n_slots * n_tokens_per_rank,
             )
         # Perf-only: token content is never verified, so skip the slow randn
         # fill and the input upload; the kernels read whatever the device
@@ -711,9 +707,9 @@ def bench_dispatch_common[
         )
 
     # fmt: off
-    var send_ptrs_inputs = unsafe_alloc[UInt64](n_slots * n_ranks)
-    var recv_ptrs_inputs = unsafe_alloc[UInt64](n_slots * n_ranks)
-    var recv_count_ptrs_inputs = unsafe_alloc[UInt64](n_slots * n_ranks)
+    var send_ptrs_inputs = List(length=n_slots * n_ranks, fill=UInt64(0))
+    var recv_ptrs_inputs = List(length=n_slots * n_ranks, fill=UInt64(0))
+    var recv_count_ptrs_inputs = List(length=n_slots * n_ranks, fill=UInt64(0))
 
     for slot_idx in range(n_slots):
         for dev_idx in range(n_ranks):
@@ -729,16 +725,16 @@ def bench_dispatch_common[
             )
 
     @inline(.always)
-    def get_send_ptrs_tensor(slot_idx: Int, out result: TileTensor[.uint64, type_of(ptrs_layout), ImmutAnyOrigin]) raises {imm}:
-        return type_of(result)(ptr=send_ptrs_inputs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=ptrs_layout)
+    def get_send_ptrs_tensor(slot_idx: Int, out result: TileTensor[.uint64, type_of(ptrs_layout), ImmAnyOrigin]) raises {imm}:
+        return type_of(result)(ptr=send_ptrs_inputs.unsafe_ptr().unsafe_offset(slot_idx * n_ranks), layout=ptrs_layout)
 
     @inline(.always)
-    def get_recv_ptrs_tensor(slot_idx: Int, out result: TileTensor[.uint64, type_of(ptrs_layout), ImmutAnyOrigin]) raises {imm}:
-        return type_of(result)( ptr=recv_ptrs_inputs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=ptrs_layout)
+    def get_recv_ptrs_tensor(slot_idx: Int, out result: TileTensor[.uint64, type_of(ptrs_layout), ImmAnyOrigin]) raises {imm}:
+        return type_of(result)( ptr=recv_ptrs_inputs.unsafe_ptr().unsafe_offset(slot_idx * n_ranks), layout=ptrs_layout)
 
     @inline(.always)
-    def get_recv_count_ptrs_tensor(slot_idx: Int, out result: TileTensor[.uint64, type_of(ptrs_layout), ImmutAnyOrigin]) raises {imm}:
-        return type_of(result)(ptr=recv_count_ptrs_inputs.unsafe_offset(slot_idx * n_ranks).as_unsafe_any_origin(), layout=ptrs_layout)
+    def get_recv_count_ptrs_tensor(slot_idx: Int, out result: TileTensor[.uint64, type_of(ptrs_layout), ImmAnyOrigin]) raises {imm}:
+        return type_of(result)(ptr=recv_count_ptrs_inputs.unsafe_ptr().unsafe_offset(slot_idx * n_ranks), layout=ptrs_layout)
 
     @inline(.always)
     def get_atomic_counters_tensor( dev_idx: Int, slot_idx: Int, out result: TileTensor[.int32, type_of(counters_layout), MutAnyOrigin]) raises {mut atomic_counters_list, imm}:
@@ -747,11 +743,11 @@ def bench_dispatch_common[
         )
 
     @inline(.always)
-    def get_topk_ids_tensor(dev_idx: Int, slot_idx: Int, out result: TileTensor[.int32, type_of(topk_ids_layout), ImmutAnyOrigin]) raises {imm}:
+    def get_topk_ids_tensor(dev_idx: Int, slot_idx: Int, out result: TileTensor[.int32, type_of(topk_ids_layout), ImmAnyOrigin]) raises {imm}:
         return type_of(result)(ptr=device_topk_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_tokens_per_rank * top_k).as_unsafe_any_origin(), layout=topk_ids_layout)
 
     @inline(.always)
-    def get_input_tokens_tensor(dev_idx: Int, slot_idx: Int, out result: TileTensor[input_type, type_of(input_tokens_layout), ImmutAnyOrigin]) raises {imm}:
+    def get_input_tokens_tensor(dev_idx: Int, slot_idx: Int, out result: TileTensor[input_type, type_of(input_tokens_layout), ImmAnyOrigin]) raises {imm}:
         return type_of(result)(ptr=device_input_bufs_list[dev_idx].unsafe_ptr().unsafe_offset(slot_idx * n_tokens_per_rank * hidden_size).as_unsafe_any_origin(), layout=input_tokens_layout)
 
     @inline(.always)
@@ -893,7 +889,7 @@ def bench_dispatch_common[
     def clean_up(dev_idx: Int) raises {imm}:
         var ctx = list_of_ctx[dev_idx]
         ctx.enqueue_memset(atomic_counters_list[dev_idx], Int32(0))
-        ctx.enqueue_memset(recv_count_bufs_list[dev_idx], UInt64.MAX_FINITE)
+        ctx.enqueue_memset(recv_count_bufs_list[dev_idx], UInt64.max_finite)
 
     # warm up by running once
     for dev_i in range(n_ranks):
@@ -1090,8 +1086,8 @@ def bench_dispatch_common[
     b_final.info_vec.append(results_b[max_loc].copy())
     b_final.dump_report()
 
-    for dev_idx in range(n_ranks):
-        host_topk_ids_list[dev_idx].unsafe_free()
+    # Keep `host_topk_ids_list` alive until its async copies complete.
+    _ = host_topk_ids_list^
 
 
 def bench_dispatch_nvfp4[

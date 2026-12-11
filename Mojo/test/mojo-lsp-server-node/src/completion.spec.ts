@@ -192,9 +192,9 @@ def function(arg: Foo):
         "__deinit__",
         "__init__",
         "__dunder__",
-        "__copy_ctor_is_trivial",
-        "__del__is_trivial",
-        "__move_ctor_is_trivial",
+        "__unsafe_is_trivially_copyable",
+        "__unsafe_is_trivially_deinitable",
+        "__unsafe_is_trivially_movable",
         "___another__",
         "__other",
       ]
@@ -278,6 +278,106 @@ def function(arg: Int):
     assert.ok(
       completions.some(
         (i) => i.label === "_mlir_value" && i.kind! == CompletionItemKind.Field
+      )
+    );
+  });
+
+  // Completion resolves only the declarations enclosing the cursor. These cover
+  // the cases where skipping the rest of the file could lose results.
+  it("should complete self members inside a method", async function () {
+    let doc = new Document(
+      server,
+      "test:///test.mojo",
+      `
+struct Point:
+    var x: Int
+    var y: Int
+
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+
+    def norm(self) -> Int:
+        return self.
+
+def unrelated() -> Int:
+    return 0
+`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(
+      doc.findFirstRange("return self.").end
+    );
+    assert.ok(completions);
+    assert.ok(
+      completions.some(
+        (i) => i.label === "x" && i.kind! == CompletionItemKind.Field
+      )
+    );
+    assert.ok(
+      completions.some(
+        (i) => i.label === "norm" && i.kind! === CompletionItemKind.Function
+      )
+    );
+  });
+
+  it("should complete members of a type declared later", async function () {
+    let doc = new Document(
+      server,
+      "test:///test.mojo",
+      `
+def first():
+    var p = Point(1, 2)
+    p.
+
+struct Point:
+    var x: Int
+    var y: Int
+
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+
+    def norm(self) -> Int:
+        return self.x * self.x + self.y * self.y
+`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("    p.").end);
+    assert.ok(completions);
+    assert.ok(
+      completions.some(
+        (i) => i.label === "x" && i.kind! == CompletionItemKind.Field
+      )
+    );
+    assert.ok(
+      completions.some(
+        (i) => i.label === "norm" && i.kind! === CompletionItemKind.Function
+      )
+    );
+  });
+
+  it("should complete when a later function has errors", async function () {
+    let doc = new Document(
+      server,
+      "test:///test.mojo",
+      `
+def first(arg: Int):
+    arg.
+
+def broken() -> Int:
+    return undefined_name +
+`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("arg.").end);
+    assert.ok(completions);
+    assert.ok(
+      completions.some(
+        (i) => i.label === "__add__" && i.kind! === CompletionItemKind.Function
       )
     );
   });

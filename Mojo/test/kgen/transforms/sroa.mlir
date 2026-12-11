@@ -3,6 +3,13 @@
 // Check sroa runs as expected along side mem-2-reg
 // RUN: kgen-opt -sroa -mem-2-reg -allow-unregistered-dialect %s | FileCheck -check-prefix="MEM2REG" %s
 
+// SROA replaces a whole-aggregate load with one load per element plus a
+// `kgen.struct.create`/`pop.array.create` that puts them back together; only
+// the canonicalizer folds that back to the stored value.
+// `buildFirstOptPipeline` and `buildGenerateLibraryPipeline` canonicalize
+// after every sroa/mem-2-reg pair, so the FOLD run does too.
+// RUN: kgen-opt -sroa -mem-2-reg -canonicalize -allow-unregistered-dialect %s | FileCheck -check-prefix="FOLD" %s
+
 // CHECK-LABEL: @simple_struct
 // MEM2REG-LABEL: @simple_struct
 kgen.func @simple_struct(%arg1: !kgen.struct<(index, index)>) -> !kgen.scalar<index> {
@@ -123,6 +130,29 @@ kgen.func @struct_of_structs(%arg1: !kgen.struct<(struct<(scalar<index>)>, struc
   // MEM2REG-DAG:       pop.div %[[OP1]], %[[OP5]] : !kgen.scalar<index>
 
   hlcf.return
+}
+
+// The leading index of a chain names the alloca the load reads; the rest still
+// extract from that field, so the chain reaches the slot for field (1, 0).
+// CHECK-LABEL: @extract_chain_of_load
+// MEM2REG-LABEL: @extract_chain_of_load
+kgen.func @extract_chain_of_load(
+    %arg1: !kgen.struct<(index, struct<(index, index)>)>) -> index {
+  // CHECK: pop.stack_allocation 1 x index
+  // CHECK-NEXT: %[[MEM10:.*]] = pop.stack_allocation 1 x index
+  // CHECK-NEXT: pop.stack_allocation 1 x index
+  %memory = pop.stack_allocation 1 x !kgen.struct<(index, struct<(index, index)>)>
+  pop.store %arg1, %memory : !kgen.pointer<struct<(index, struct<(index, index)>)>>
+  %load = pop.load %memory : !kgen.pointer<struct<(index, struct<(index, index)>)>>
+
+  // CHECK: %[[VAL:.*]] = pop.load %[[MEM10]] : !kgen.pointer<index>
+  // CHECK-NEXT: hlcf.return %[[VAL]]
+
+  // MEM2REG: %[[INNER:.*]] = kgen.struct.extract %[[ARG0:.*]][1] : <(index, struct<(index, index)>)>
+  // MEM2REG: %[[FIELD:.*]] = kgen.struct.extract %[[INNER]][0] : <(index, index)>
+  // MEM2REG: hlcf.return %[[FIELD]]
+  %0 = kgen.struct.extract %load[1][0] : !kgen.struct<(index, struct<(index, index)>)>
+  hlcf.return %0 : index
 }
 
 // CHECK-LABEL: @stack_of_N
@@ -449,6 +479,28 @@ kgen.func @lifetime_markers() {
   hlcf.return
 }
 
+// A copy of a whole aggregate names no element, so decomposing it only trades
+// the copy for an extract and an insert per element.
+// FOLD-LABEL: kgen.func @whole_struct_copy
+// FOLD-SAME: (%[[ARG0:.*]]: !kgen.struct<(index, index)>)
+kgen.func @whole_struct_copy(%arg0: !kgen.struct<(index, index)>) -> !kgen.struct<(index, index)> {
+  %0 = pop.stack_allocation 1 x !kgen.struct<(index, index)>
+  pop.store %arg0, %0 : !kgen.pointer<struct<(index, index)>>
+  %1 = pop.load %0 : !kgen.pointer<struct<(index, index)>>
+  // FOLD-NEXT: hlcf.return %[[ARG0]]
+  hlcf.return %1 : !kgen.struct<(index, index)>
+}
+
+// FOLD-LABEL: kgen.func @whole_array_copy
+// FOLD-SAME: (%[[ARG0:.*]]: !pop.array<4, index>)
+kgen.func @whole_array_copy(%arg0: !pop.array<4, index>) -> !pop.array<4, index> {
+  %0 = pop.stack_allocation 1 x !pop.array<4, index>
+  pop.store %arg0, %0 : !kgen.pointer<array<4, index>>
+  %1 = pop.load %0 : !kgen.pointer<array<4, index>>
+  // FOLD-NEXT: hlcf.return %[[ARG0]]
+  hlcf.return %1 : !pop.array<4, index>
+}
+
 // CHECK-LABEL: kgen.func @non_integer_index_array
 kgen.func @non_integer_index_array_get() {
   // CHECK: %[[ARRAY_0:.*]] = pop.stack_allocation 1 x scalar<si64> marked
@@ -663,4 +715,22 @@ kgen.func @zero_element_stack_bitcast(%arg0: !kgen.pointer<none>) -> !kgen.point
   pop.store %arg0, %3 : !kgen.pointer<pointer<none>>
   %4 = pop.load %0 : !kgen.pointer<pointer<none>>
   hlcf.return %4 : !kgen.pointer<none>
+}
+
+// A compact gep into a split allocation drops its leading index and keeps
+// walking the field the new allocation holds, so the inner struct splits too
+// and the load lands on a scalar slot.
+// CHECK-LABEL: @nested_gep_into_split_alloc
+kgen.func @nested_gep_into_split_alloc(%v: !kgen.struct<(index, struct<(index, index)>)>) -> index {
+  // CHECK-NOT: kgen.struct.gep
+  // CHECK: pop.stack_allocation 1 x index
+  // CHECK: pop.stack_allocation 1 x index
+  // CHECK: %[[A2:.*]] = pop.stack_allocation 1 x index
+  %alloc = pop.stack_allocation 1 x !kgen.struct<(index, struct<(index, index)>)>
+  pop.store %v, %alloc : !kgen.pointer<struct<(index, struct<(index, index)>)>>
+  // CHECK: %[[L:.*]] = pop.load %[[A2]]
+  // CHECK: hlcf.return %[[L]]
+  %gep = kgen.struct.gep %alloc[1][1] : <struct<(index, struct<(index, index)>)>>
+  %load = pop.load %gep : !kgen.pointer<index>
+  hlcf.return %load : index
 }

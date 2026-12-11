@@ -205,9 +205,10 @@ M_executeModelSync(const M_RuntimeContext *context,
 /// Graph keys identify the captured graph. A single key is broadcast to all
 /// capture devices; multiple keys provide one key per device.
 ///
-/// The returned output tensors are updated in-place when the graph is replayed.
-/// Keep them alive and read from them after each `M_replayModelSync()` call to
-/// get the latest results.
+/// Capture records the device work without running it, so the returned output
+/// tensors hold no results until the first `M_replayModelSync()` call. Each
+/// replay updates them in place. Keep them alive and read from them after each
+/// `M_replayModelSync()` call to get the latest results.
 ///
 /// @param context The runtime context, from `M_newRuntimeContext()`.
 /// @param initializedModel The model to capture, from `M_initModel()`.

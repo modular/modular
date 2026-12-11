@@ -121,7 +121,7 @@ def argmax(
             Layout(Coord(parallel_size), Coord(output_stride))
         )
         for i in range(start, end):
-            var global_val = Scalar[input.dtype].MIN
+            var global_val = Scalar[input.dtype].min
 
             # initialize vector of maximal values
             var global_values: SIMD[input.dtype, simd_width]
@@ -162,7 +162,7 @@ def argmax(
             if not found_min:
                 var matching = global_values.eq(global_val)
                 var min_indices = matching.select(
-                    global_indices, Scalar[output.dtype].MAX
+                    global_indices, Scalar[output.dtype].max
                 )
                 idx = min_indices.reduce_min()
             output_rows.store((i,), idx)

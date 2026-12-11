@@ -2,7 +2,7 @@
 
 load("@rules_cc//cc/common:cc_info.bzl", "CcInfo")
 load("@rules_mojo//mojo:providers.bzl", "MojoInfo")
-load("@rules_mojo//mojo/private:utils.bzl", "MOJO_EXTENSIONS", "collect_mojoinfo", "format_import")  # buildifier: disable=bzl-visibility
+load("@rules_mojo//mojo/private:utils.bzl", "MOJO_EXTENSIONS", "collect_mojoinfo", "env_shim_attrs", "format_import", "shim_args")  # buildifier: disable=bzl-visibility
 
 def _format_include(file):
     return ["-I", file.dirname]
@@ -34,7 +34,8 @@ def _namespace(ctx):
     return ".".join(package_parts[len(package_parts) - up_dirs:])
 
 def _mojo_doc_implementation(ctx):
-    mojo_toolchain = ctx.toolchains["@rules_mojo//:toolchain_type"].mojo_toolchain_info
+    toolchain = ctx.toolchains["@rules_mojo//:toolchain_type"]
+    mojo_toolchain = toolchain.mojo_toolchain_info
 
     import_paths, transitive_mojodeps, _ = collect_mojoinfo(ctx.attr.deps + mojo_toolchain.implicit_deps)
     root_directory = ctx.files.srcs[0].dirname
@@ -50,12 +51,13 @@ def _mojo_doc_implementation(ctx):
 
     mojodoc_output = ctx.actions.declare_file(ctx.label.name + ".mojodoc.json")
     ctx.actions.run(
-        executable = mojo_toolchain.mojo,
+        executable = ctx.executable._env_shim,
         inputs = depset(ctx.files.srcs, transitive = [transitive_mojodeps]),
-        tools = mojo_toolchain.all_tools,
+        tools = mojo_toolchain.precompile_tools,
         outputs = [mojodoc_output],
         mnemonic = "MojoDoc",
         arguments = [
+                        shim_args(ctx, mojo_toolchain.mojo, mojo_toolchain.preprocessed_precompile_env),
                         "doc",
                         "-Werror",
                         "-o",
@@ -162,6 +164,6 @@ mojo_doc = rule(
             cfg = "exec",
             executable = True,
         ),
-    },
+    } | env_shim_attrs(),
     toolchains = ["@rules_mojo//:toolchain_type"],
 )

@@ -40,27 +40,6 @@ private:
   // Helpers for matchAndRewrite
   //===--------------------------------------------------------------------===//
 
-  /// On ARM64, bitcast variadic float args < 64 bits to integer to prevent
-  /// LLVM's float→double promotion. This ensures raw bits are placed in GPRs
-  /// for va_arg struct reads. On x86-64, floats go in XMM registers and
-  /// must NOT be bitcast.
-  void applyARM64VariadicFloatBitcast(SmallVectorImpl<Value> &callArgs,
-                                      const SignatureClassification &sigClass,
-                                      size_t numFixedArgs, Location loc,
-                                      DirectRewriter &rewriter) const {
-    unsigned varStart = sigClass.getLLVMParamIndex(numFixedArgs);
-    for (unsigned i = varStart; i < callArgs.size(); ++i) {
-      if (auto floatTy = dyn_cast<FloatType>(callArgs[i].getType())) {
-        unsigned bitWidth = floatTy.getWidth();
-        if (bitWidth < 64) {
-          Type intType = IntegerType::get(getContext(), bitWidth);
-          callArgs[i] =
-              LLVM::BitcastOp::create(rewriter, loc, intType, callArgs[i]);
-        }
-      }
-    }
-  }
-
   /// Build the final LLVM-level per-parameter argAttrs that we expect on the
   /// declaration: user-provided attrs remapped to LLVM indices, plus the sret
   /// and byval overlays applied by the lowering. Returns null if no attrs
@@ -159,7 +138,6 @@ public:
           "pack operand must be expanded by lower-arg-conventions");
     }
     Location loc = op.getLoc();
-    const llvm::Triple &triple = getTypeConverter()->getTarget().getTriple();
     CABICallHelper cabi(getTypeConverter(), getContext(), op.getOperation());
 
     // Determine number of fixed arguments (for variadic functions).
@@ -223,8 +201,7 @@ public:
       // defined.
       if (isa_and_nonnull<LLVM::LLVMStructType>(llvmReturnType))
         attrs.erase(LLVM::LLVMDialect::getNoUndefAttrName());
-      assert(sigClass.getResultAttrs(getContext()).empty() &&
-             "Not expecting call-side result attrs");
+      attrs.append(sigClass.getResultAttrs(getContext()));
       if (!attrs.empty()) {
         expectedResAttrs =
             rewriter.getArrayAttr({attrs.getDictionary(getContext())});
@@ -266,17 +243,6 @@ public:
       if (memory)
         func.setMemoryEffectsAttr(memory);
       symtab.insert(func);
-    }
-
-    // Darwin ARM64: bitcast variadic floats < 64 bits to integer to prevent
-    // LLVM's float→double promotion. Darwin's flat va_list reads all variadic
-    // args from the GP save area, so float values must be in GPRs (as
-    // integers). Linux AAPCS64 has a separate VR save area; floats stay as
-    // floats and land in SIMD registers where va_arg for HFA structs reads
-    // them.
-    if (isVariadic && triple.isAArch64() && triple.isOSDarwin()) {
-      applyARM64VariadicFloatBitcast(prep.callArgs, sigClass, numFixedArgs, loc,
-                                     rewriter);
     }
 
     // Step 7: Create call and handle the return value

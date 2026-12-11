@@ -81,12 +81,12 @@ static shared memory which is 32k."""
 def block_reduce[
     dtype: DType, max_warps_per_block: Int
 ](val: Scalar[dtype]) -> Scalar[dtype]:
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var m2_shared_storage = Array[Scalar[dtype], max_warps_per_block](
         uninitialized=True
     )
     var m2_shared = m2_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var m2_broadcast_storage = Array[Scalar[dtype], 1](uninitialized=True)
     var m2_broadcast = m2_broadcast_storage.unsafe_ptr()
 
@@ -124,20 +124,20 @@ def block_reduce_dual_sum[
     Scalar[dtype], Scalar[dtype]
 ]:
     """Combined block reduction for two sums using only 2 barriers."""
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var shared0_storage = Array[Scalar[dtype], max_warps_per_block](
         uninitialized=True
     )
     var shared0 = shared0_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var shared1_storage = Array[Scalar[dtype], max_warps_per_block](
         uninitialized=True
     )
     var shared1 = shared1_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var broadcast0_storage = Array[Scalar[dtype], 1](uninitialized=True)
     var broadcast0 = broadcast0_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var broadcast1_storage = Array[Scalar[dtype], 1](uninitialized=True)
     var broadcast1 = broadcast1_storage.unsafe_ptr()
 
@@ -243,26 +243,26 @@ def welford_block_all_reduce[
     mut res_m2: Scalar[dtype],
     mut res_count: Scalar[dtype],
 ):
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var mean_shared_storage = Array[Scalar[dtype], WARP_SIZE](
         uninitialized=True
     )
     var mean_shared = mean_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var m2_shared_storage = Array[Scalar[dtype], WARP_SIZE](uninitialized=True)
     var m2_shared = m2_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var count_shared_storage = Array[Scalar[dtype], WARP_SIZE](
         uninitialized=True
     )
     var count_shared = count_shared_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var mean_broadcast_storage = Array[Scalar[dtype], 1](uninitialized=True)
     var mean_broadcast = mean_broadcast_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var m2_broadcast_storage = Array[Scalar[dtype], 1](uninitialized=True)
     var m2_broadcast = m2_broadcast_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var count_broadcast_storage = Array[Scalar[dtype], 1](uninitialized=True)
     var count_broadcast = count_broadcast_storage.unsafe_ptr()
 
@@ -1014,7 +1014,7 @@ def rms_norm_gpu[
                 origin=gamma.origin,
                 Engine=gamma.Engine,
                 rank=rank,
-                shape_types=type_of(shape).element_types,
+                shape_types=type_of(shape).Ts,
                 eff_simd,
                 max_warps_per_block,
                 chunks,
@@ -1929,8 +1929,8 @@ def group_norm_reshape[
     out result: TileTensor[
         dtype,
         Layout[
-            shape_types=DynamicCoord[.int64, 2].element_types,
-            stride_types=DynamicCoord[.int64, 2].element_types,
+            shape_types=DynamicCoord[.int64, 2].Ts,
+            stride_types=DynamicCoord[.int64, 2].Ts,
         ],
         buf.origin,
         address_space=buf.address_space,
@@ -1951,7 +1951,7 @@ def group_norm_reshape[
     # storage: the group dim strides by one, the row dim by a whole group.
     comptime Shape2D = DynamicCoord[.int64, 2]
     result = {
-        buf.ptr,
+        buf.unsafe_ptr(),
         Layout(
             Shape2D(Int64(prod_all_but_group_dim), Int64(group_size)),
             Shape2D(Int64(group_size), Int64(1)),
@@ -3142,9 +3142,9 @@ def rms_norm_quantize_dynamic_scaled_fp8[
             multiply_before_cast=multiply_before_cast,
         ](
             input_fn,
-            output.address_space_cast[.GENERIC](),
-            scales.address_space_cast[.GENERIC](),
-            gamma.address_space_cast[.GENERIC](),
+            output.address_space_cast[.generic](),
+            scales.address_space_cast[.generic](),
+            gamma.address_space_cast[.generic](),
             epsilon,
             weight_offset,
             scale_ub.cast[scales_dtype](),

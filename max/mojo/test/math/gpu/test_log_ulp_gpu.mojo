@@ -33,11 +33,11 @@ def _ulp_diff[
     got: Scalar[dtype], want: Scalar[dtype]
 ) -> Int where dtype.is_floating_point():
     if isnan(got) or isnan(want):
-        return 0 if isnan(got) and isnan(want) else Int.MAX
+        return 0 if isnan(got) and isnan(want) else Int.max
     if got == want:
         return 0
     if isinf(got) or isinf(want):
-        return Int.MAX
+        return Int.max
     comptime sign_shift = UInt64(bit_width_of[dtype]() - 1)
     var got_bits = got.to_bits().cast[.uint64]()
     var want_bits = want.to_bits().cast[.uint64]()
@@ -46,8 +46,8 @@ def _ulp_diff[
         and want != 0
         and ((got_bits >> sign_shift) != (want_bits >> sign_shift))
     ):
-        return Int.MAX
-    # Same-sign finite magnitudes differ by less than Int.MAX, even for f64.
+        return Int.max
+    # Same-sign finite magnitudes differ by less than Int.max, even for f64.
     comptime magnitude_mask = (UInt64(1) << sign_shift) - 1
     var got_magnitude = got_bits & magnitude_mask
     var want_magnitude = want_bits & magnitude_mask
@@ -61,15 +61,15 @@ def _test_log_ulp_comparator[
 ]() raises where dtype.is_floating_point():
     comptime T = Scalar[dtype]
     assert_equal(_ulp_diff(nan[dtype](), nan[dtype]()), 0)
-    assert_equal(_ulp_diff(nan[dtype](), T(1)), Int.MAX)
-    assert_equal(_ulp_diff(T(1), nan[dtype]()), Int.MAX)
+    assert_equal(_ulp_diff(nan[dtype](), T(1)), Int.max)
+    assert_equal(_ulp_diff(T(1), nan[dtype]()), Int.max)
     assert_equal(_ulp_diff(inf[dtype](), inf[dtype]()), 0)
     assert_equal(_ulp_diff(-inf[dtype](), -inf[dtype]()), 0)
-    assert_equal(_ulp_diff(T.MAX_FINITE, inf[dtype]()), Int.MAX)
-    assert_equal(_ulp_diff(inf[dtype](), T.MAX_FINITE), Int.MAX)
-    assert_equal(_ulp_diff(-T.MAX_FINITE, -inf[dtype]()), Int.MAX)
-    assert_equal(_ulp_diff(inf[dtype](), -inf[dtype]()), Int.MAX)
-    assert_equal(_ulp_diff(T(-1), T(1)), Int.MAX)
+    assert_equal(_ulp_diff(T.max_finite, inf[dtype]()), Int.max)
+    assert_equal(_ulp_diff(inf[dtype](), T.max_finite), Int.max)
+    assert_equal(_ulp_diff(-T.max_finite, -inf[dtype]()), Int.max)
+    assert_equal(_ulp_diff(inf[dtype](), -inf[dtype]()), Int.max)
+    assert_equal(_ulp_diff(T(-1), T(1)), Int.max)
     assert_equal(_ulp_diff(T(0), T(-0.0)), 0)
     assert_equal(_ulp_diff(T(1), T(1)), 0)
     assert_equal(_ulp_diff(T(-1), T(-1)), 0)
@@ -82,13 +82,13 @@ def test_log_ulp_comparator() raises:
     _test_log_ulp_comparator[.bfloat16]()
     var wrong_sign = Float64(from_bits=UInt64(0x3FFF5D4DC0C4548D))
     var reference = Float64(from_bits=UInt64(0xC000A2B23F3BAB73))
-    assert_equal(_ulp_diff(wrong_sign, reference), Int.MAX)
-    assert_equal(_ulp_diff(reference, wrong_sign), Int.MAX)
+    assert_equal(_ulp_diff(wrong_sign, reference), Int.max)
+    assert_equal(_ulp_diff(reference, wrong_sign), Int.max)
     var next_positive = Float64(from_bits=UInt64(0x3FF0000000000001))
     var next_negative = Float64(from_bits=UInt64(0xBFF0000000000001))
     assert_equal(_ulp_diff(next_positive, Float64(1)), 1)
     assert_equal(_ulp_diff(next_negative, Float64(-1)), 1)
-    assert_equal(_ulp_diff(Float64(0), Float64.MAX_FINITE), 0x7FEFFFFFFFFFFFFF)
+    assert_equal(_ulp_diff(Float64(0), Float64.max_finite), 0x7FEFFFFFFFFFFFFF)
     var min_subnormal = Float64(from_bits=UInt64(1))
     assert_equal(_ulp_diff(min_subnormal, Float64(-0.0)), 1)
     assert_equal(_ulp_diff(-min_subnormal, Float64(0)), 1)
@@ -140,8 +140,8 @@ def _inputs[
     xs.append(T(-1))
     xs.append(T(-2))
     xs.append(T(1))
-    xs.append(T.MAX_FINITE)
-    xs.append(T.MIN_FINITE)
+    xs.append(T.max_finite)
+    xs.append(T.min_finite)
     comptime if dtype == .bfloat16 and not _flushes_float32_subnormals:
         xs.append(T(from_bits=UInt16(0x0001)))
         xs.append(T(from_bits=UInt16(0x007F)))
@@ -193,12 +193,12 @@ def _check[
             var gpu = _ulp_diff(out_host[i], want)
             var cpu = _ulp_diff(cpu_val, want)
             if (
-                gpu != Int.MAX
+                gpu != Int.max
                 and abs(Float64(out_host[i]) - Float64(want)) <= abs_tol
             ):
                 gpu = 0
             if (
-                cpu != Int.MAX
+                cpu != Int.max
                 and abs(Float64(cpu_val) - Float64(want)) <= abs_tol
             ):
                 cpu = 0

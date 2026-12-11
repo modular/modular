@@ -50,14 +50,12 @@ from max.graph.weights import SafetensorWeights, WeightData
 from max.nn import _graph_ops as kernels
 from max.nn.ep.init import payload_types
 from max.nn.ep_config import EPConfig
+from max.nn.parallelism import ParallelismMode
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.mimo_v2_modulev3.layers.moe import (
     MiMoV2ExpertParallelMoE,
 )
-from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import (
-    MiMoV2Decoder,
-    ParallelismMode,
-)
+from max.pipelines.architectures.mimo_v2_modulev3.mimo_v2 import MiMoV2Decoder
 from max.pipelines.architectures.mimo_v2_modulev3.model_config import (
     MiMoV2Config,
 )

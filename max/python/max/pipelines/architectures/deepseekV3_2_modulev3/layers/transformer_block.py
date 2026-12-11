@@ -16,11 +16,13 @@ from __future__ import annotations
 
 import functools
 import os
+from collections.abc import Callable
 from typing import Any
 
 from max import functional as F
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.moe_exchange import moe_forward
 from max.nn.common_layers.multi_latent_attention import (
     MLAPrefillMetadata,
 )
@@ -28,15 +30,16 @@ from max.nn.common_layers.quant_linear import (
     QuantizedMLP,
     tensor_parallel_mlp,
 )
+from max.nn.common_layers.quant_moe import QuantizedMoE
 from max.nn.ep import EPBuffers
 from max.nn.ep_config import EPConfig
 from max.nn.norm import RMSNorm
+from max.nn.parallelism import ParallelismMode
 from max.nn.quant_config import QuantFormat
 from max.tensor import Tensor
 
 from ...deepseekV3_modulev3.layers.moe_gate import DeepseekV3TopKRouter
 from ...deepseekV3_modulev3.layers.transformer_block import (
-    ParallelismMode,
     post_attention,
     post_mlp,
     residual_partial_sum,
@@ -68,7 +71,7 @@ def _get_mlp(
     mode: ParallelismMode,
     layer_idx: int,
     ep_config: EPConfig | None = None,
-) -> Module[[Tensor], Tensor]:
+) -> QuantizedMLP | QuantizedMoE:
     """Returns either an MoE or MLP module for the given layer index.
 
     Mirrors the V3 selection, with the V3.2 float32-accumulation variants and
@@ -339,10 +342,17 @@ class DeepseekV3_2TransformerBlock(Module[..., BlockOutput]):
                 self.mode, self.config, residual, attn_out
             )
             norm_h = self.post_attention_layernorm(hidden_states)
+        # Only data-parallel replicas route through moe_forward: the
+        # tensor-parallel modes complete the feed-forward in post_mlp.
+        mlp: Callable[..., Tensor] = (
+            functools.partial(moe_forward, self.mlp)
+            if self.mode is ParallelismMode.DP_EP
+            else self.mlp
+        )
         if isinstance(self.mlp, DeepseekV3_2ExpertParallelMoE):
-            mlp_out = self.mlp(norm_h, ep=ep)
+            mlp_out = mlp(norm_h, ep=ep)
         else:
-            mlp_out = self.mlp(norm_h)
+            mlp_out = mlp(norm_h)
         if next_input_gamma is not None:
             assert self.carry_next_input_norm
             next_norm, hidden_states = F.allgather_rms_norm(

@@ -351,6 +351,34 @@ ErrorOrSuccess Device::enablePeerAccess(const Device &peer) {
 
 // ===-- DeviceBuffer ----------------------------------------------------=== //
 
+namespace {
+// The last event handler holding this unregisters the range.
+struct DeferredUnregister {
+  DeferredUnregister(MojoHALBufferBox *box, DeviceContextRef context)
+      : box(box), context(std::move(context)) {}
+  ~DeferredUnregister() {
+    if (const char *err = MojoHAL_HostRegisterBuffer_release(box)) {
+      llvm::errs() << "warning: failed to unregister host memory: " << err
+                   << "\n";
+      MojoHAL_strfree(err);
+    }
+  }
+
+  MojoHALBufferBox *box;
+  // Keeps the context and its handler queue alive until queued copies finish.
+  DeviceContextRef context;
+};
+
+// With no handler to hold the unregister, drain now so it cannot pass the work.
+void holdUntilDone(DeviceContext &ctx,
+                   const std::shared_ptr<DeferredUnregister> &unregister) {
+  if (!ctx.enqueueEventHandler([unregister]() {}).isError())
+    return;
+  if (ErrorOrSuccess synced = ctx.synchronize(); synced.isError())
+    llvm::errs() << "warning: " << synced.getError() << "\n";
+}
+} // namespace
+
 DeviceBuffer::~DeviceBuffer() {
   // Relinquish first: the custom destructor can drop the memory's real owner
   // (e.g. a graph arena), after which the plugin handle refers to freed memory.
@@ -394,6 +422,16 @@ DeviceBuffer::~DeviceBuffer() {
   case BoxKind::Mmap:
     MojoHAL_MmapBuffer_release(mojoBox_);
     return;
+  case BoxKind::HostRegister: {
+    auto unregister =
+        std::make_shared<DeferredUnregister>(mojoBox_, context_.copy());
+    // Refcount is zero; the lock only publishes `recordUsedOnContext` writes.
+    std::lock_guard<std::mutex> lock(usedContextsMu_);
+    holdUntilDone(*context_, unregister);
+    for (const DeviceContextRef &used : usedContexts_)
+      holdUntilDone(*used, unregister);
+    return;
+  }
   }
 }
 
@@ -414,9 +452,11 @@ ErrorOr<DeviceBufferRef> DeviceBuffer::createSubBuffer(size_t byteOffset,
     return takeError(err);
   // Sub-buffer boxes are plain Mojo DeviceBuffer views regardless of what
   // backs the parent; `parent_` keeps the parent box (and any mapping) alive.
-  return DeviceBufferRef::take(
-      new DeviceBuffer(buf, ptr, byteSize, isHost_, BoxKind::Device,
-                       context_.copy(), DeviceBufferRef::copy(this)));
+  auto *view = new DeviceBuffer(buf, ptr, byteSize, isHost_, BoxKind::Device,
+                                context_.copy(), DeviceBufferRef::copy(this));
+  if (hostPtr_)
+    view->hostPtr_ = static_cast<char *>(hostPtr_) + byteOffset;
+  return DeviceBufferRef::take(view);
 }
 
 void *DeviceBuffer::releasePtr() {
@@ -467,6 +507,21 @@ ErrorOrSuccess DeviceBuffer::synchronize(void *external_stream) {
   // producer's context.
   (void)external_stream;
   return context().synchronize();
+}
+
+void DeviceBuffer::recordUsedOnContext(DeviceContext &ctx) {
+  if (DeviceBuffer *parent = parent_.getPointer()) {
+    parent->recordUsedOnContext(ctx);
+    return;
+  }
+  // The destructor always orders against the owning context.
+  if (kind_ != BoxKind::HostRegister || &ctx == context_.getPointer())
+    return;
+  std::lock_guard<std::mutex> lock(usedContextsMu_);
+  for (const DeviceContextRef &existing : usedContexts_)
+    if (existing.getPointer() == &ctx)
+      return;
+  usedContexts_.push_back(DeviceContextRef::copy(&ctx));
 }
 
 void DeviceBuffer::setContext(DeviceContext &ctx) {
@@ -583,6 +638,12 @@ DeviceBufferRef DeviceContext::createBufferOwning(void *ptr, size_t byteSize,
                                                   bool owning) {
   if (device_->isVirtual())
     return DeviceBufferRef();
+  // A wrap of no memory is an empty device buffer, whose pointer is not null,
+  // as a kernel launch requires of a buffer argument.
+  if (ptr == nullptr && byteSize == 0) {
+    ErrorOr<DeviceBufferRef> empty = enqueueCreateBuffer(0);
+    return empty.isError() ? DeviceBufferRef() : empty.takeValue();
+  }
   // A plugin-owning wrap is only valid at the base of the plugin's own
   // allocation, but callers pass `owning` for interior or foreign pointers and
   // then set a destructor (graph outputs, external buffers). Wrap non-owning
@@ -620,6 +681,27 @@ DeviceContext::createHostBufferOwning(void *ptr, size_t byteSize, bool owning) {
       DeviceContextRef::copy(this)));
 }
 
+ErrorOr<DeviceBufferRef> DeviceContext::wrapHostMemory(void *ptr,
+                                                       size_t byteSize) {
+  if (ptr == nullptr)
+    return Error("wrapHostMemory: pointer is null");
+  if (byteSize == 0)
+    return Error("wrapHostMemory: byteSize is zero");
+  if (device_->isVirtual())
+    return virtualDeviceError("host memory registration");
+  MojoHALBufferBox *buf = nullptr;
+  void *devPtr = nullptr;
+  if (const char *err = MojoHAL_DeviceContext_wrapHostMemory(
+          &buf, &devPtr, mojoCtx_, ptr, byteSize))
+    return takeError(err);
+  // Copies key their direction off `isHost`, so it stays true.
+  auto *wrapped = new DeviceBuffer(buf, devPtr, byteSize, /*isHost=*/true,
+                                   DeviceBuffer::BoxKind::HostRegister,
+                                   DeviceContextRef::copy(this));
+  wrapped->hostPtr_ = ptr;
+  return DeviceBufferRef::take(wrapped);
+}
+
 ErrorOr<DeviceBufferRef>
 DeviceContext::memmapFile(const std::filesystem::path &filename) {
   if (device_->isVirtual())
@@ -654,7 +736,8 @@ ErrorOrSuccess DeviceContext::enqueueCopyDeviceToDevice(DeviceBuffer &dst,
                                                         size_t srcByteOffset,
                                                         size_t srcByteSize,
                                                         bool crossStreamSync) {
-  if (srcByteOffset + srcByteSize > src.byteSize())
+  if (srcByteOffset > src.byteSize() ||
+      srcByteSize > src.byteSize() - srcByteOffset)
     return Error("not enough data in src");
   if (srcByteSize != dst.byteSize())
     return Error("size mismatch with dst");
@@ -673,8 +756,12 @@ ErrorOrSuccess DeviceContext::enqueueCopyDeviceToDevice(DeviceBuffer &dst,
       if (sync.isError())
         return sync;
     }
+    // The copy runs on dst's stream; src must stay registered until it drains.
+    src.recordUsedOnContext(dstCtx);
+    const uint8_t *srcHost =
+        static_cast<const uint8_t *>(src.hostSidePtr()) + srcByteOffset;
     auto copy = [&] {
-      return dstCtx.enqueueCopyToDevice(dst.ptr_, srcAt, srcByteSize);
+      return dstCtx.enqueueCopyToDevice(dst.ptr_, srcHost, srcByteSize);
     };
     if (dstApi == Device::cpuAPI)
       return enqueueOnCpuKeepingAlive(dstCtx, {&src, &dst}, copy);
@@ -686,7 +773,8 @@ ErrorOrSuccess DeviceContext::enqueueCopyDeviceToDevice(DeviceBuffer &dst,
       if (sync.isError())
         return sync;
     }
-    return srcCtx.enqueueCopyFromDevice(dst.ptr_, srcAt, srcByteSize);
+    dst.recordUsedOnContext(srcCtx);
+    return srcCtx.enqueueCopyFromDevice(dst.hostSidePtr(), srcAt, srcByteSize);
   }
   if (srcApi != dstApi)
     return Error(llvm::Twine("device API mismatch copying from \"") + srcApi +
@@ -705,8 +793,10 @@ ErrorOrSuccess DeviceContext::enqueueCopyDeviceToDevice(DeviceBuffer &dst,
     if (wait.isError())
       return wait;
   }
-  if (const char *err = MojoHAL_DeviceContext_enqueueCopy(mojoCtx_, dst.ptr_,
-                                                          srcAt, srcByteSize))
+  // The buffers, not their addresses: a source on another device needs its
+  // own context for the plugin's peer copy.
+  if (const char *err = MojoHAL_DeviceContext_enqueueCopyDeviceToDevice(
+          mojoCtx_, dst.mojoBox_, src.mojoBox_, srcByteOffset, srcByteSize))
     return takeError(err);
   if (!needsSync)
     return {};

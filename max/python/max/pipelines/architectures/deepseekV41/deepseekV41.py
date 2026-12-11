@@ -10,2085 +10,1496 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""The DeepSeek-V4.1 model: decoder blocks, the trunk and the full model.
+"""The DeepSeek-V4.1 trunk, tensor or data parallel over one mesh.
 
-Each decoder block wraps attention and a feed-forward network in
-hyper-connections, which keep several copies of the residual stream and learn
-how to mix them. Some blocks first add an Engram value: an embedding looked up
-from hashed n-grams of the input tokens. Image span positions take their
-embeddings from the vision model and take no part in Engram.
+Image span positions take the vision encoder's rows in place of their token
+embeddings; the router selects their experts with ``gate.bias_vl``, and no
+Engram n-gram spans them.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
-from typing import Any
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, cast
 
 import numpy as np
+from max import functional as F
+from max import tree
 from max.dtype import DType
-from max.graph import (
-    BufferValue,
-    DeviceRef,
-    DimLike,
-    ShardingStrategy,
-    TensorValue,
-    Weight,
-    ops,
-)
-from max.nn._graph_ops import _is_sm10x_gpu, mhc_post, mhc_post_supports
+from max.graph import BufferValue, DeviceRef, TensorValue, ops
+from max.nn import Module
 from max.nn._graph_ops.data_parallel import split_batch_replicated
-from max.nn.legacy.comm.ep import EPBatchManager
-from max.nn.legacy.embedding import Embedding
-from max.nn.legacy.hyper_connection import HyperConnection
-from max.nn.legacy.layer import LayerList, Module
-from max.nn.legacy.linear import Linear
-from max.nn.legacy.norm.rms_norm import RMSNorm
-from max.nn.legacy.transformer import DecoderOutputs, logits_postprocess
-from max.pipelines.lib.vlm_utils import merge_multimodal_embeddings
-from typing_extensions import Self
+from max.nn.common_layers.embedding import VocabParallelEmbedding
+from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
+from max.nn.common_layers.linear import ColumnParallelLinear
+from max.nn.ep import EPBuffers
+from max.nn.ep import init as ep_init
+from max.nn.ep_config import EPConfig
+from max.nn.kv_cache import (
+    KVCacheInputsPerDevice,
+    MultiKVCacheParams,
+    RecurrentLeafInputs,
+    RecurrentStateInputsPerDevice,
+)
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.sequential import ModuleList
+from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.data_parallel import (
+    gather_last_tokens,
+    gather_replica_rows,
+    replica_mapping,
+    replica_rows_mapping,
+)
+from max.pipelines.lib.role_contracts import VisionInputs
+from max.pipelines.lib.utils import (
+    _split_replicated_row_values,
+    split_replicated_batch,
+)
+from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
+from max.pipelines.speculative.driver import slice_requests
+from max.tensor import Tensor, default_device, default_dtype
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
 
-from ..deepseekV4.layers import (
-    DeepseekV4Expert,
-    DeepseekV4Gate,
-    DeepseekV4MoE,
-    DeepseekV4RotaryEmbedding,
-    apply_rope_tail,
-    expand_copies,
-    hc_post,
-    rope_for_layer,
+from .engram_lookback import (
+    read_engram_lookback,
 )
-from ..deepseekV4.layers.quantization import (
-    fp4_qat_quantize,
-    fp8_qat_quantize,
+from .layers.csa2 import (
+    kept_rows_split_record,
 )
-from .layer_resolver import LayerInfo
-from .layer_resolver import resolve as resolve_layers
-from .layers import final_collapse, fused_hc_step
+
+if TYPE_CHECKING:
+    from transformers import AutoConfig
+
+from .history import distributed_history, history_mask, read_history
+from .interface import V41Config, extra_input_names
+from .layer_resolver import resolve
 from .layers.attention import (
-    CSA2Attention,
-    CSA2Cache,
-    PendingCSA2Attention,
-    gather_pending_attention,
-    make_csa2_attn_factory,
-    tail_cache_view,
+    RaggedRows,
+    absolute_positions,
+    mask_padded_positions,
+    row_ids,
 )
-from .layers.dspark_moe import DeepseekV41DSparkMoE
-from .layers.engram import Engram
-from .layers.engram_hash import EngramLayout
-from .layers.engram_lookup import (
-    EngramLookup,
-    EngramOperand,
-    EngramPending,
-    EngramTokens,
-)
-from .layers.hyper_connection import Mxfp8Rows
-from .layers.moe import (
-    IMAGE_SENTINEL_BASE_ID,
-    DeepseekV41MoE,
-    moe_ffn_factory,
-)
-from .layers.ragged import ReplayRows, ReplicaTokens
-from .layers.ragged import V41RaggedRows as RaggedRows
+from .layers.block import DecoderLayer, leaf_values, slot_constants
+from .layers.engram import Engram, join_engram_side_stream
+from .layers.mhc import mhc_final_collapse, mhc_identity_writeback, mhc_post
+from .layers.norm import RMSNorm
+from .layers.rope import RopeParams
 from .model_config import (
     DeepseekV41Config,
-    head_bf16_enabled,
-    mhc_mxfp8_enabled,
+    engram_side_stream_enabled,
     position_capacity,
 )
 
-# Re-exports the V4 layers this model uses unchanged.
-__all__ = [
-    "DeepseekV4Expert",
-    "DeepseekV4Gate",
-    "DeepseekV4MoE",
-    "DeepseekV4RotaryEmbedding",
-    "DeepseekV41",
-    "DeepseekV41Block",
-    "DeepseekV41Trunk",
-    "RaggedRows",
-    "VisionMerge",
-    "apply_rope_tail",
-    "fp4_qat_quantize",
-    "fp8_qat_quantize",
-    "rope_for_layer",
-]
+__all__ = ["Batch", "DeepseekV41", "validate_dspark_taps"]
 
 
-def _adopt_shards(
-    source: Module, replicas: Sequence[Module], devices: list[DeviceRef]
-) -> None:
-    """Points each replica's weights at the matching shard of ``source``'s.
+def validate_dspark_taps(config: DeepseekV41Config) -> tuple[int, ...]:
+    """The tap layer ids to capture, asserted legal for this trunk.
 
-    ``replicas`` are structurally identical to ``source`` and walked in
-    step. A weight with no strategy is replicated; a ``Linear``'s goes
-    through its setter so a block-scaled ``weight_scale`` is sharded with the
-    weight.
-    """
-    n = len(devices)
-    if isinstance(source, Linear) and source.sharding_strategy is None:
-        source.sharding_strategy = ShardingStrategy.replicate(n)
-    for name, value in list(vars(source).items()):
-        if not isinstance(value, Weight):
-            continue
-        if value.sharding_strategy is None:
-            value.sharding_strategy = ShardingStrategy.replicate(n)
-        for replica, shard in zip(replicas, value.shard(devices), strict=True):
-            setattr(replica, name, shard)
-    for name, child in source.sublayers.items():
-        _adopt_shards(
-            child, [replica.sublayers[name] for replica in replicas], devices
-        )
-
-
-@dataclass(frozen=True)
-class VisionMerge:
-    """Image span embeddings and the token rows they replace."""
-
-    embeddings: TensorValue
-    """``[n, d]`` rows from the vision model."""
-
-    indices: TensorValue
-    """``[n]`` int32 token row of each embedding; ``int32`` min is skipped.
-
-    The scatter wraps any other negative index to a row from the end.
-    """
-
-    def for_rows(
-        self, offsets: TensorValue, first: TensorValue, past: TensorValue
-    ) -> VisionMerge:
-        """Keeps the embeddings for the token rows of requests ``[first, past)``.
-
-        Their rows count from the first of those requests' rows; every other
-        row is skipped. ``offsets`` are the batch's ``[B + 1]`` row offsets on
-        the embeddings' device; ``first`` and ``past`` are int64 request
-        indices on CPU, so no host value is copied to the device.
-        """
-        device = self.indices.device
-        off = ops.cast(offsets, DType.int32)
-        start, stop = (
-            ops.rebind(
-                ops.slice_tensor(
-                    off, [(slice(i, i + 1), f"vision_row_bound_{name}")]
-                ),
-                [1],
-            )
-            for i, name in ((first, "start"), (past, "stop"))
-        )
-        inside = ops.logical_and(self.indices >= start, self.indices < stop)
-        return VisionMerge(
-            self.embeddings,
-            ops.where(
-                inside,
-                self.indices - start,
-                ops.constant(np.iinfo(np.int32).min, DType.int32, device),
-            ),
-        )
-
-
-def merge_vision(x: TensorValue, vision: VisionMerge | None) -> TensorValue:
-    """Scatters the image span rows into the ``[1, s, d]`` token embeddings."""
-    if vision is None:
-        return x
-    s, d = x.shape[1], x.shape[2]
-    merged = merge_multimodal_embeddings(
-        ops.reshape(x, [s, d]), vision.embeddings, vision.indices
-    )
-    return ops.reshape(merged, [1, s, d])
-
-
-def is_text_token(tokens: TensorValue) -> TensorValue:
-    """``[s]`` bool, false at image span positions."""
-    return ops.not_equal(ops.reshape(tokens, [-1]), IMAGE_SENTINEL_BASE_ID)
-
-
-def engram_tokens(
-    tokens: TensorValue,
-    rows: RaggedRows,
-    lookback_token_ids: TensorValue | None,
-    depth: int,
-) -> EngramTokens:
-    """Returns one forward's Engram hash inputs, on ``tokens``' device.
-
-    ``lookback_token_ids`` is ``[b, depth]``: column ``j`` holds the token at
-    ``start - 1 - j``, ``-1`` before the sequence start. ``None`` means every
-    request starts at position 0. Image span tokens, in the chunk or its
-    lookback, are dead: no n-gram spans them.
-    """
-    device = tokens.device
-    ids = ops.cast(ops.reshape(tokens, [-1]), DType.int32)
-    num_reqs = rows.batch
-    if lookback_token_ids is None:
-        lookback = ops.broadcast_to(
-            ops.constant(-1, DType.int32, device), [num_reqs, depth]
-        )
-    else:
-        lookback = ops.rebind(
-            ops.cast(lookback_token_ids, DType.int32), [num_reqs, depth]
-        )
-    return EngramTokens(
-        ids=ids,
-        positions=ops.cast(rows.positions, DType.int64),
-        query_start_loc=ops.cast(rows.offsets, DType.int32),
-        dead_mask=ops.equal(ids, IMAGE_SENTINEL_BASE_ID),
-        lookback=lookback,
-        lookback_dead=ops.equal(lookback, IMAGE_SENTINEL_BASE_ID),
-    )
-
-
-def _hyper_connection(
-    config: DeepseekV41Config, device: DeviceRef
-) -> HyperConnection:
-    """Builds the hyper-connection around a block's attention or FFN."""
-    return HyperConnection(
-        config.hidden_size,
-        config.hc_mult,
-        device,
-        DType.float32,
-        hc_sinkhorn_iters=config.hc_sinkhorn_iters,
-        hc_eps=config.hc_eps,
-        rms_norm_eps=config.rms_norm_eps,
-    )
-
-
-def _hc_pre(
-    x: TensorValue, hc: HyperConnection, pre_mix: TensorValue | None
-) -> tuple[TensorValue, TensorValue, TensorValue, TensorValue]:
-    """Merges the ``[1, s, hc, d]`` stream copies into one ``[1, s, d]`` input.
-
-    The copies are merged with the ``pre`` weights computed by the previous
-    sublayer, never with this sublayer's own, so each sublayer's mixing
-    weights are computed once and carried forward (Single-Pass mHC).
-    ``pre_mix=None`` marks the first sublayer of a stack, whose copies are
-    still identical; it selects copy 0.
+    The ``mtp.*`` weights were trained against exactly
+    ``dspark_target_layer_ids``'s entering streams, so any other choice is a
+    different drafter, never a setting. A tap must be a trunk layer, appear
+    once, and sit outside ``engram_layer_ids`` -- an Engram layer's tap
+    would have to follow the Engram step, which happens inside the block.
 
     Returns:
-        The merged stream and this sublayer's ``post``, ``comb`` and ``pre``
-        mixing weights.
+        The tap ids, in ``dspark_target_layer_ids`` order.
+
+    Raises:
+        ValueError: On a repeated, non-trunk, or Engram tap id.
     """
-    b, s = x.shape[0], x.shape[1]
-    if pre_mix is None:
-        folded_pre_mix = ops.constant(
-            np.eye(hc.hc_mult, dtype=np.float32)[0],
-            DType.float32,
-            device=x.device,
+    taps = tuple(config.dspark_target_layer_ids)
+    if len(set(taps)) != len(taps):
+        raise ValueError(f"repeated tap layer ids: {list(taps)}")
+    trunk = set(range(config.num_hidden_layers))
+    if not set(taps) <= trunk:
+        raise ValueError(
+            f"tap layer ids {sorted(set(taps) - trunk)} are not trunk layers"
         )
-    else:
-        folded_pre_mix = ops.reshape(pre_mix, [-1, hc.hc_mult])
-    post, comb, y, pre = hc(
-        ops.reshape(x, [-1, hc.hc_mult, hc.hidden_size]), folded_pre_mix
-    )
-    return (
-        ops.reshape(y, [b, s, hc.hidden_size]),
-        ops.reshape(post, [b, s, hc.hc_mult]),
-        ops.reshape(comb, [b, s, hc.hc_mult, hc.hc_mult]),
-        ops.reshape(pre, [b, s, hc.hc_mult]),
-    )
+    engram = set(config.engram_layer_ids)
+    for tap in taps:
+        if tap in engram:
+            raise ValueError(
+                f"tap layer {tap} is an Engram layer (its tap would have "
+                "to follow the Engram step, which happens inside the block)"
+            )
+    return taps
 
 
-def _hc_mean(x: TensorValue) -> TensorValue:
-    """Averages ``[1, s, hc, d]`` over the copies, accumulating in float32.
-
-    A sum of per-copy slices is one elementwise pass; a reduce over the cast
-    copies materializes a float32 copy of all of them first.
-    """
-    hc_mult = int(x.shape[2])
-    total = ops.cast(x[:, :, 0, :], DType.float32)
+def _hc_mean(stream: Tensor) -> Tensor:
+    """Average copies, never copy 0 alone; a reduce would materialize float32."""
+    hc_mult = int(stream.shape[1])
+    total = stream[:, 0].cast(DType.float32)
     for i in range(1, hc_mult):
-        total = total + ops.cast(x[:, :, i, :], DType.float32)
-    return ops.cast(total * (1.0 / hc_mult), x.dtype)
+        total = total + stream[:, i].cast(DType.float32)
+    return (total * (1.0 / hc_mult)).cast(stream.dtype)
+
+
+def _per_rank_ragged_rows(
+    row_offsets: Tensor,
+    cache_lengths: Tensor,
+    tokens: Tensor,
+    mapping: DeviceMapping,
+) -> RaggedRows:
+    """Ragged rows per rank, from its own rebased offsets and lengths.
+
+    Each rank's cache-lengths shard is its own replica's record (the KV
+    inputs are per-device), so the per-rank rows are the same
+    single-device computation the tensor-parallel trunk runs once.
+    """
+    shards = [
+        RaggedRows(
+            offsets,
+            *row_ids(offsets, shard.shape[0]),
+            absolute_positions(offsets, lengths, shard.shape[0]),
+            F.cast(offsets[1:] - offsets[:-1], DType.int32),
+        )
+        for offsets, lengths, shard in zip(
+            row_offsets.local_shards,
+            cache_lengths.local_shards,
+            tokens.local_shards,
+            strict=True,
+        )
+    ]
+    return RaggedRows(
+        offsets=Tensor.from_shard_values([s.offsets for s in shards], mapping),
+        bid=Tensor.from_shard_values([s.bid for s in shards], mapping),
+        local=Tensor.from_shard_values([s.local for s in shards], mapping),
+        positions=Tensor.from_shard_values(
+            [s.positions for s in shards], mapping
+        ),
+        lengths=Tensor.from_shard_values([s.lengths for s in shards], mapping),
+    )
+
+
+def _tie_shape(
+    t: TensorValue, like: TensorValue, *, offset: int = 0
+) -> TensorValue:
+    """Rebinds ``t``'s shape onto ``like``'s, plus ``offset`` on axis 0.
+
+    Each rank's sliced fields carry independently-created symbolic dims
+    (per-slice labels), so the engram kernel's host-side shape checks --
+    ``lookback_dead`` matching ``lookback``, the row offsets holding
+    ``lookback``'s requests plus one -- see unequal dims where the values
+    agree. The rebind asserts the tie per rank.
+    """
+    target = like.shape if offset == 0 else [like.shape[0] + offset]
+    return ops.rebind(t, target)
+
+
+_tie_shape_op = F.functional(_tie_shape)
+
+
+def _dp_axis_name(mesh: DeviceMesh) -> str:
+    """The single mesh axis's name, ``dp`` under data parallelism."""
+    return mesh.axis_names[0]
+
+
+def _host_total_rows(
+    splits: TensorValue, row_bounds: TensorValue, *, last: int
+) -> TensorValue:
+    """The first ``last`` replicas' token rows as a host 0-d int64 scalar.
+
+    ``splits[last]`` is those replicas' request count (the global count when
+    ``last`` is the DP degree) and ``row_bounds`` holds the cumulative row
+    offsets, so the entry there is the last request's end row: the total
+    their shard rows sum to, without a device read. Both inputs are
+    CPU-resident, which is what makes the grouped-MoE tile-regime estimate
+    host arithmetic the launch reads in place instead of a device-to-host
+    materialization.
+    """
+    return row_bounds[splits[last]]
+
+
+_host_total_rows_op = F.functional(_host_total_rows)
+
+
+def _replay_decoder_start(config: DeepseekV41Config) -> int:
+    """Returns the first layer that runs on the kept rows, after checking it.
+
+    The last KV source projects the decoder's global KV for every row, so the
+    layers after it are the ones that can run on kept rows only.
+
+    Raises:
+        ValueError: If there is no layer after the last KV source, an Engram
+            layer or a DSpark tap sits in the decoder (before it, every row
+            is still live), or the graph returns per-row outputs, which
+            would silently cover the kept rows only.
+    """
+    if not config.kv_source_layer_ids:
+        raise ValueError("decoder replay needs at least one KV source layer")
+    decoder_start = max(config.kv_source_layer_ids) + 1
+    if decoder_start >= config.num_hidden_layers:
+        raise ValueError(
+            f"decoder replay needs a layer after the last KV source "
+            f"({decoder_start - 1}); the trunk has {config.num_hidden_layers}"
+        )
+    if any(layer >= decoder_start for layer in config.engram_layer_ids):
+        raise ValueError(
+            "decoder replay needs every Engram layer before layer "
+            f"{decoder_start}, the first decoder layer"
+        )
+    if any(layer < decoder_start for layer in config.dspark_target_layer_ids):
+        raise ValueError(
+            "decoder replay needs every DSpark tap in the decoder (layer "
+            f">= {decoder_start}); got {config.dspark_target_layer_ids}"
+        )
+    if (
+        config.return_logits == ReturnLogits.ALL
+        or config.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED
+    ):
+        raise ValueError(
+            "decoder replay returns the kept rows only; all-row logits and "
+            "hidden states need every row"
+        )
+    return decoder_start
+
+
+def _host_plan_rows(
+    splits: TensorValue, host_kept: TensorValue, *, last: int
+) -> TensorValue:
+    """The first ``last`` replicas' kept rows as a host int64 scalar.
+
+    ``host_kept`` is the plan's cumulative kept bounds and ``splits[last]``
+    those replicas' request count, so the entry there is their total, read
+    the way :func:`_host_total_rows` reads the batch's rows.
+    """
+    return host_kept[splits[last]]
+
+
+_host_plan_rows_op = F.functional(_host_plan_rows)
+
+
+def _host_kept_rows(*shards: TensorValue) -> TensorValue:
+    """The kept rows' global count as a host int64 scalar, off the shapes.
+
+    Each replica's kept rows arrive on its own device with their own extent,
+    so the total is the extents' sum: host arithmetic, no device read.
+    """
+    total = shards[0].shape[0]
+    for shard in shards[1:]:
+        total = total + shard.shape[0]
+    return ops.reshape(ops.shape_to_tensor([total]), [])
+
+
+_host_kept_rows_op = F.functional(_host_kept_rows)
+
+
+def _host_extent(t: Tensor) -> Tensor:
+    """``t``'s row count as a host ``[1]`` uint32: a value read off a shape.
+
+    An extent-only device input carries a host fact without a host input, so
+    a captured step keys on it like any other shape instead of baking it.
+    """
+    return F.cast(F.shape_to_tensor([t.shape[0]]), DType.uint32)
+
+
+_kept_rows_split_record_op = F.functional(kept_rows_split_record)
 
 
 @dataclass(frozen=True)
-class HCStreams:
-    """The ``[1, s, hc, d]`` stream copies between two sublayers.
+class ReplayRows:
+    """The rows the decoder keeps past the last KV source, host-planned.
 
-    With ``out`` set, the copies are ``residual`` plus the earlier
-    sublayer's ``[1, s, d]`` output, still to be written back through
-    ``post`` and ``comb``; the next sublayer fuses that write-back into its
-    own mixing step. With ``out`` unset, ``residual`` holds the copies.
-    ``pre`` is the collapse weight carried into the next sublayer, ``None``
-    before the first sublayer of a stack.
+    Each request keeps a suffix of its merged rows, so the kept rows stay
+    contiguous per request. Positions and cache slots stay absolute: a
+    skipped row is never recomputed, and the kept rows' leaves read through
+    :attr:`starts`. Under data parallelism every field is per rank, in that
+    rank's own row frame.
     """
 
-    residual: TensorValue
-    pre: TensorValue | None = None
-    out: TensorValue | None = None
-    post: TensorValue | None = None
-    comb: TensorValue | None = None
-
-    def materialize(self) -> TensorValue:
-        """Returns the ``[1, s, hc, d]`` copies with ``out`` written back."""
-        if self.out is None:
-            return self.residual
-        assert self.post is not None and self.comb is not None
-        b, s, hc_mult, d = self.residual.shape
-        if not self.residual.device.is_gpu() or not mhc_post_supports(
-            int(hc_mult), int(d), self.residual.dtype
-        ):
-            return hc_post(self.out, self.residual, self.post, self.comb)
-        written = mhc_post(
-            ops.reshape(self.residual, [-1, hc_mult, d]),
-            ops.reshape(ops.cast(self.out, self.residual.dtype), [-1, d]),
-            ops.reshape(self.post, [-1, hc_mult]),
-            ops.reshape(self.comb, [-1, hc_mult, hc_mult]),
-        )
-        return ops.reshape(written, [b, s, hc_mult, d])
-
-    def collapse(self) -> TensorValue:
-        """Merges the copies with ``pre`` into the final ``[1, s, d]`` state."""
-        assert self.pre is not None  # at least one sublayer always runs
-        return final_collapse(self.materialize(), self.pre)
-
-
-def _per_token(value: np.ndarray, like: TensorValue) -> TensorValue:
-    """Broadcasts the float32 ``value`` to ``[b, s, *value.shape]`` of ``like``."""
-    return ops.broadcast_to(
-        ops.constant(value, DType.float32, device=like.device),
-        [like.shape[0], like.shape[1], *value.shape],
-    )
-
-
-def _identity_write_back(
-    copies: TensorValue, pre: TensorValue, out: TensorValue
-) -> HCStreams:
-    """Holds ``copies`` as ``out`` still to be written back unchanged.
-
-    With ``post = 0`` and ``comb = I`` the write-back leaves the copies as
-    they are, so the next sublayer takes the fused step instead of the
-    unfused gates and collapse. ``out`` is any finite ``[1, s, d]`` tensor.
-    """
-    hc_mult = int(copies.shape[2])
-    return HCStreams(
-        copies,
-        pre=pre,
-        out=out,
-        post=_per_token(np.zeros(hc_mult, dtype=np.float32), copies),
-        comb=_per_token(np.eye(hc_mult, dtype=np.float32), copies),
-    )
-
-
-def first_streams(x: TensorValue, hc_mult: int) -> HCStreams:
-    """Returns the copies of the ``[1, s, d]`` embedding the first block reads.
-
-    The copies are identical, so ``pre`` selects copy 0.
-    """
-    pre = _per_token(np.eye(hc_mult, dtype=np.float32)[0], x)
-    return _identity_write_back(expand_copies(x, hc_mult), pre, x)
-
-
-def _replace_copies(streams: HCStreams, copies: TensorValue) -> HCStreams:
-    """Returns ``copies`` in place of the copies of ``streams``, with its ``pre``."""
-    if streams.out is None or streams.pre is None:
-        return HCStreams(copies, pre=streams.pre)
-    return _identity_write_back(copies, streams.pre, streams.out)
-
-
-def _hc_enter(
-    streams: HCStreams, hc: HyperConnection, norm: RMSNorm
-) -> tuple[TensorValue, HCStreams]:
-    """Mixes the copies into a sublayer's normalized ``[1, s, d]`` input.
-
-    Returns the input and the copies the sublayer reads, with its own
-    ``post``, ``comb`` and ``pre``; set ``out`` on them once it runs.
-    """
-    h, _, read = _hc_enter_quantized(streams, hc, norm, mxfp8=False)
-    return h, read
-
-
-def _hc_enter_quantized(
-    streams: HCStreams, hc: HyperConnection, norm: RMSNorm, *, mxfp8: bool
-) -> tuple[TensorValue, Mxfp8Rows | None, HCStreams]:
-    """:func:`_hc_enter`, plus the input in MXFP8 when ``mxfp8`` is set.
-
-    Only the fused step writes MXFP8, so the first block's attention input
-    never has it.
-    """
-    if streams.out is None:
-        h, post, comb, pre = _hc_pre(streams.residual, hc, streams.pre)
-        return (
-            norm(h),
-            None,
-            HCStreams(streams.residual, pre=pre, post=post, comb=comb),
-        )
-    assert streams.post is not None and streams.comb is not None
-    assert streams.pre is not None
-    h, residual, post, comb, pre, h_mxfp8 = fused_hc_step(
-        streams.out,
-        streams.residual,
-        streams.post,
-        streams.comb,
-        streams.pre,
-        hc,
-        norm,
-        mxfp8=mxfp8,
-    )
-    return h, h_mxfp8, HCStreams(residual, pre=pre, post=post, comb=comb)
-
-
-def _attn_reads_mxfp8(attn: Module) -> bool:
-    """Whether ``attn`` can read its input in MXFP8."""
-    return (
-        mhc_mxfp8_enabled()
-        and isinstance(attn, CSA2Attention)
-        and attn.reads_mxfp8()
-    )
-
-
-def _gather_streams(stream: HCStreams, indices: TensorValue) -> HCStreams:
-    """Gathers the row axis of every tensor of ``stream``."""
-
-    def gather(value: TensorValue | None) -> TensorValue | None:
-        return None if value is None else ops.gather(value, indices, axis=1)
-
-    return HCStreams(
-        ops.gather(stream.residual, indices, axis=1),
-        pre=gather(stream.pre),
-        out=gather(stream.out),
-        post=gather(stream.post),
-        comb=gather(stream.comb),
-    )
-
-
-def _check_replay(
-    config: DeepseekV41Config,
-    layer_infos: Sequence[LayerInfo],
-    tap_layer_ids: Sequence[int],
-) -> None:
-    """Checks the trunk can replay at its cut layer.
-
-    The cut layer writes every row's KV in ``begin``; later layers see only
-    the retained rows. An Engram operand is built for every row, so an Engram
-    layer after the cut would disagree with the retained row count.
-    """
-    cut = max(config.kv_source_layer_ids)
-    if cut not in {info.layer_id for info in layer_infos}:
-        raise ValueError(f"Replay cut layer {cut} is not a trunk layer")
-    if any(tap < cut for tap in tap_layer_ids):
-        raise ValueError("Replay taps must be at or after the cut layer")
-    late = [
-        info.layer_id
-        for info in layer_infos
-        if info.has_engram and info.layer_id > cut
-    ]
-    if late:
-        raise ValueError(
-            f"Replay requires every Engram layer at or before the cut layer "
-            f"{cut}; Engram layers {late} come after it"
-        )
-
-
-def _csa2_end(
-    attn: CSA2Attention,
-    state: PendingCSA2Attention,
-    rows: RaggedRows,
-    cache: object | None,
-    replay: ReplayRows | None,
-    swa_valid_from: TensorValue | None,
-) -> TensorValue:
-    if replay is not None:
-        assert isinstance(cache, CSA2Cache)
-        state = gather_pending_attention(
-            state,
-            replay.indices,
-            replay.rows,
-            tail_cache_view(cache, replay.rows, replay.longest, rows.positions),
-            attn.layer_info,
-        )
-        rows = replay.rows
-    return attn.end(state, rows, swa_valid_from=swa_valid_from)
-
-
-def _attend(
-    attn: Module,
-    h: TensorValue,
-    rows: RaggedRows,
-    cache: object | None,
-    h_mxfp8: Mxfp8Rows | None,
-    *,
-    replay: ReplayRows | None = None,
-    swa_valid_from: TensorValue | None = None,
-) -> TensorValue:
-    if replay is not None or swa_valid_from is not None:
-        if not isinstance(attn, CSA2Attention):
-            raise TypeError("Replay requires CSA2Attention")
-        state = attn.begin(h, rows, cache, h_mxfp8=h_mxfp8)
-        return _csa2_end(attn, state, rows, cache, replay, swa_valid_from)
-    if h_mxfp8 is None:
-        return attn(h, rows, cache)
-    return attn(h, rows, cache, h_mxfp8=h_mxfp8)
-
-
-def _ffn_reads_mxfp8(ffn: Module) -> bool:
-    """Whether ``ffn``'s shared expert can read its input in MXFP8."""
-    return (
-        mhc_mxfp8_enabled()
-        and _is_sm10x_gpu()
-        and isinstance(ffn, (DeepseekV41MoE, DeepseekV41DSparkMoE))
-    )
-
-
-def _with_out(streams: HCStreams, out: TensorValue) -> HCStreams:
-    """Records the sublayer output ``out`` on the copies it read."""
-    return HCStreams(
-        streams.residual,
-        pre=streams.pre,
-        out=out,
-        post=streams.post,
-        comb=streams.comb,
-    )
-
-
-def _apply_engram(
-    x: TensorValue,
-    engram_fn: Engram,
-    kv: TensorValue,
-    token_mask: TensorValue | None,
-) -> TensorValue:
-    """Gates the Engram value ``kv`` into the ``[1, s, hc, d]`` stream.
-
-    Reshapes to ``[s, hc, d]`` for :meth:`Engram.gate` and back.
-    """
-    b, s, hc_mult, hidden_size = (
-        x.shape[0],
-        x.shape[1],
-        x.shape[2],
-        x.shape[3],
-    )
-    y = engram_fn.gate(
-        ops.reshape(x, [-1, hc_mult, hidden_size]), kv, token_mask
-    )
-    return ops.reshape(y, [b, s, hc_mult, hidden_size])
+    rows: RaggedRows
+    """The kept rows' ragged bookkeeping, at the full batch's positions."""
+    indices: Tensor
+    """``[kept]`` int32 source row of each kept row in the full batch."""
+    starts: Tensor
+    """``[batch]`` int32 absolute position of each request's first kept row."""
+    swa_begin: Tensor
+    """``[batch]`` int32 window bound, raised to each trimmed request's start."""
+    longest: Tensor
+    """``[1]`` uint32 host: the exact longest kept row count on this device.
+    An artifact graph reads it off an extent-only device input's shape."""
+    host_offsets: Tensor | None = None
+    """Under data parallelism in a bare-MEF graph, the CPU int64 kept bounds
+    the MoE row count reads. An artifact graph sums the replicas' extents."""
 
 
 @dataclass
-class ReplicaBatch:
-    """A replica-major batch cut into each data-parallel device's requests."""
+class Batch:
+    """One forward's staged inputs, shared by every layer.
 
-    tokens: list[TensorValue]
-    """Per device, its own ``[1, t_i]`` token ids."""
-    batch_tokens: list[TensorValue]
-    """Per device, the whole batch's ``[1, T]`` token ids."""
-    rows: list[RaggedRows]
-    """Per device, its own requests' bookkeeping."""
-    replica_tokens: ReplicaTokens
-    """Where each device's rows sit in the batch."""
-    lookbacks: list[TensorValue | None]
-    """Per device, its requests' Engram lookback rows, or ``None``."""
+    Under data parallelism (``dp > 1``) the per-row and per-request fields
+    hold each rank's own shard: its requests' token rows, rebased row
+    offsets and request-sliced extras. ``ep`` holds the expert-parallel
+    exchange's buffers the MoE dispatch/combine reads, and the ``tokens_full`` /
+    ``row_offsets_full`` pair keeps the pre-split replicated batch the
+    vocab-parallel embedding reads before the split.
 
+    ``draft_width`` is the step's draft rows appended per request, ``None``
+    without a spec decoder. Nothing on the trunk reads it: it rides along for
+    the spec adapter's merged-window arithmetic.
 
-def gather_rows(
-    xs: Sequence[TensorValue],
-    total: DimLike,
-    signal_buffers: Sequence[BufferValue],
-) -> TensorValue:
-    """Gathers each device's ``[1, t_i, d]`` rows into ``[T, d]`` on device 0.
+    ``replay`` holds the decoder's kept rows when the export plans them;
+    ``rows`` always describes the full batch the layers up to the last KV
+    source run on.
 
-    Devices hold consecutive runs of the batch's rows, in device order.
+    ``vision`` holds the image span rows and the batch rows they replace,
+    replicated over the mesh and indexed in the pre-split batch.
     """
-    hidden = int(xs[0].shape[-1])
-    gathered = ops.allgather(
-        [ops.reshape(x, [-1, hidden]) for x in xs], signal_buffers, axis=0
-    )
-    return ops.rebind(gathered[0], [total, hidden])
+
+    tokens: Tensor
+    rows: RaggedRows
+    swa_begin: Tensor
+    global_write_floor: Tensor
+    image_token_mask: Tensor
+    lookback: Tensor
+    lookback_dead: Tensor
+    tables: list[Tensor]
+    kv: dict[str, PagedCacheValues]
+    ep: EPBuffers | None = None
+    tokens_full: Tensor | None = None
+    row_offsets_full: Tensor | None = None
+    data_parallel_splits: Tensor | None = None
+    input_row_offsets_i64: Tensor | None = None
+    draft_width: Tensor | None = None
+    replay: ReplayRows | None = None
+    vision: VisionInputs[Tensor] | None = None
+    live_ends: Tensor | None = None
+    """Each row's live end in this batch's frame, ``None`` when every row
+    ends at its span end.
+
+    A merge whose layout parks filler behind a row's live end must pass
+    it, so a last-row gather reads the live row, not a filler row."""
+
+    @property
+    def row_offsets(self) -> Tensor:
+        """The ragged offsets of the rows the trunk's outputs hold.
+
+        With replay that is the kept rows: the hidden states, taps and logits
+        come out indexed by them, so an output gather must not read ``rows``.
+        """
+        return self.output_rows.offsets
+
+    @property
+    def positions(self) -> Tensor:
+        """Each output row's absolute position, ``[rows]``."""
+        return self.output_rows.positions
+
+    @property
+    def output_rows(self) -> RaggedRows:
+        """The rows the decoder, and so every trunk output, runs on."""
+        return self.rows if self.replay is None else self.replay.rows
 
 
-class DeepseekV41Block(Module):
-    """A decoder block: attention then FFN, each inside a hyper-connection.
+class DeepseekV41(Module[..., ModuleV3Outputs]):
+    """Runs all live rows through the text decoder, over one device mesh.
 
-    The block takes its ``attn`` and ``ffn`` modules and owns the
-    hyper-connection mixing and the optional Engram step. Each call takes the
-    previous sublayer's ``pre`` mixing weights and returns this block's FFN
-    ``pre`` for the next block.
+    With ``data_parallel_degree > 1`` the mesh axis is a data-parallel
+    axis: every rank runs the full attention heads on its own request shard
+    (the token split happens in-graph from ``data_parallel_splits``), the
+    routed experts stay expert-sharded with a P2P dispatch/combine, and no
+    residual-path all-reduce runs anywhere.
     """
 
     def __init__(
         self,
         config: DeepseekV41Config,
-        layer_info: LayerInfo,
-        device: DeviceRef,
+        kv_params: MultiKVCacheParams,
+        mesh: DeviceMesh,
         *,
-        attn: Module,
-        ffn: Module,
-        engram_fn: Engram | None = None,
+        text_config: AutoConfig,
+        token_map: np.ndarray,
+        data_parallel_degree: int = 1,
+        ep_config: EPConfig | None = None,
     ) -> None:
         super().__init__()
-        if layer_info.has_engram and engram_fn is None:
+        self.config = config
+        self.kv_params = kv_params
+        self.mesh = mesh
+        self.dp = data_parallel_degree
+        self.ep_config = ep_config
+        # A mesh of fewer devices than replicas holds the first replicas,
+        # one a device: its graph is their share of the data-parallel step.
+        if self.dp > 1 and mesh.num_devices > self.dp:
             raise ValueError(
-                f"layer {layer_info.layer_id} is an Engram layer "
-                "(has_engram=True) but no engram_fn was given"
+                f"data_parallel_degree {self.dp} needs at most {self.dp}"
+                f" devices, one replica each, got {mesh.num_devices}; DP"
+                " attention runs TP=1 per rank."
             )
-        if not layer_info.has_engram and engram_fn is not None:
+        if self.dp > 1 and ep_config is None:
+            # The routed experts shard over the same DP mesh, so a
+            # tensor-parallel MoE would reduce across ranks that hold
+            # different requests. DP attention is only wired with the
+            # expert-parallel MoE.
             raise ValueError(
-                f"layer {layer_info.layer_id} is not an Engram layer "
-                "(has_engram=False) but an engram_fn was given"
+                "data-parallel attention requires the expert-parallel MoE: "
+                "pass the EP config (ep_size must equal the device count)."
             )
-        self.layer_info = layer_info
-        self.attn = attn
-        self.ffn = ffn
-        self.engram_fn = engram_fn
-        self.attn_norm = RMSNorm(
-            config.hidden_size, DType.float32, config.rms_norm_eps
+        if self.dp > 1 and (
+            config.return_logits != ReturnLogits.LAST_TOKEN
+            or config.return_hidden_states != ReturnHiddenStates.NONE
+        ):
+            # The all-row and variable logit paths (and the hidden-state
+            # paths that read the same gathers) are wired for the
+            # replicated rows of tensor parallelism; under DP they would
+            # silently cover one rank's shard only.
+            raise ValueError(
+                "data parallelism serves next-token logits only; the "
+                "all-row and variable logit outputs and the hidden-state "
+                "outputs stay tensor-parallel."
+            )
+        self.interface_config = V41Config.from_hf(
+            {"text_config": vars(text_config)},
+            artifact_export=config.artifact_export,
         )
-        self.ffn_norm = RMSNorm(
-            config.hidden_size, DType.float32, config.rms_norm_eps
+        self.decoder_replay = self.interface_config.decoder_replay
+        self.decoder_start = (
+            _replay_decoder_start(config) if self.decoder_replay else None
         )
-        self.hc_attn = _hyper_connection(config, device)
-        self.hc_ffn = _hyper_connection(config, device)
+        rope = RopeParams.from_text_config(text_config)
+        with default_device(mesh), default_dtype(DType.bfloat16):
+            # The vocab-sharded embedding and head split their weight over
+            # the mesh axis by name; under DP that axis is ``dp``.
+            self.embed = VocabParallelEmbedding(
+                config.vocab_size,
+                dim=config.hidden_size,
+                tp_axis=_dp_axis_name(mesh) if self.dp > 1 else None,
+            )
+            layers = []
+            # The resolver also resolves the DSpark stages past the trunk
+            # (their rows share the SWA leaf); the trunk runs its own
+            # layers only.
+            for info in resolve(config, include_drafter=False):
+                engram = None
+                if info.layer_id in config.engram_layer_ids:
+                    engram = Engram(
+                        layer_ids=tuple(config.engram_layer_ids),
+                        num_embeddings=tuple(config.engram_num_embeddings),
+                        max_ngram_size=int(text_config.engram_max_ngram_size),
+                        n_heads=int(text_config.engram_n_heads),
+                        head_dim=int(text_config.engram_head_dim),
+                        compressed_vocab_size=int(
+                            text_config.engram_compressed_vocab_size
+                        ),
+                        engram_vocab_size=int(text_config.engram_vocab_size),
+                        hidden_size=config.hidden_size,
+                        hc_mult=config.hc_mult,
+                        pad_token_id=int(text_config.engram_pad_token_id),
+                        rms_norm_eps=config.rms_norm_eps,
+                        device=mesh,
+                        token_map=token_map,
+                    )
+                layers.append(
+                    DecoderLayer(
+                        config,
+                        info,
+                        mesh,
+                        rope=rope,
+                        # The indexer's entry cap and RoPE table cover the
+                        # speculative slack too: a verify row in the slack
+                        # must clamp onto a real entry slot, not past the
+                        # last one.
+                        max_position=position_capacity(config),
+                        candidate_block_size=config.candidate_block_size,
+                        engram=engram,
+                        ep_config=ep_config,
+                        data_parallel=self.dp > 1,
+                    )
+                )
+            self.layers = ModuleList(layers)
+            self.norm = RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+            self.head = ColumnParallelLinear(
+                config.hidden_size,
+                config.vocab_size,
+                bias=False,
+                tp_axis=_dp_axis_name(mesh) if self.dp > 1 else None,
+            )
+            if self.dp > 1 and config.replicate_spec_head:
+                # Replica-local heads read different rows; loading the full
+                # checkpoint weight on each device avoids per-step collectives.
+                self.head.weight = self.head.weight.to(
+                    DeviceMapping.replicated(mesh)
+                )
 
-    @staticmethod
-    def tensor_parallel(
-        blocks: Sequence[DeepseekV41Block],
-        streams: Sequence[HCStreams],
-        rows: Sequence[RaggedRows],
-        token_ids: Sequence[TensorValue],
-        caches: Sequence[object],
-        signal_buffers: Sequence[BufferValue],
+    def batch_from_parts(
+        self,
+        tokens: Tensor,
+        input_row_offsets: Tensor,
+        kv: Mapping[str, PagedCacheValues],
+        extras: Mapping[str, Tensor],
         *,
-        replay: Sequence[ReplayRows] | None = None,
-        swa_valid_from: Sequence[TensorValue] | None = None,
-        engram_operands: Sequence[EngramOperand] | None = None,
-        engram_token_masks: Sequence[TensorValue | None] | None = None,
-    ) -> tuple[list[HCStreams], list[TensorValue]]:
-        """Runs :meth:`__call__` on every device, one replica per device.
+        data_parallel_splits: Tensor | None = None,
+        input_row_offsets_i64: Tensor | None = None,
+        ep: EPBuffers | None = None,
+        draft_width: Tensor | None = None,
+        history: RecurrentLeafInputs[Tensor, Tensor] | None = None,
+        vision: VisionInputs[Tensor] | None = None,
+        live_ends: Tensor | None = None,
+    ) -> Batch:
+        """Stages already-split inputs onto the mesh, as a :class:`Batch`.
 
-        Attention is split by heads, and its output-projection partial sums
-        are all-reduced before the hyper-connection merge; for
-        :class:`CSA2Attention`, indexer scores are also all-reduced before the
-        top-k. The FFN all-reduces its experts' sum. The Engram projection is
-        split by columns and all-gathered before the gate. The gate and both
-        hyper-connections run in full on every device.
+        ``forward`` unflattens the graph's variadic tail into per-leaf
+        caches and named extras and lands here; the DSpark target adapter
+        (:mod:`.spec_adapters`) starts from the
+        driver's per-leaf caches instead and calls this directly, so the
+        two paths cannot drift apart.
 
-        Returns:
-            Each device's output copies and the copies its attention read.
+        Under data parallelism (``self.dp > 1``) the DP split inputs are
+        required and every per-row/per-request field comes out per rank.
+
+        ``live_ends``, when given, splits per rank the same way, so a
+        last-row gather reads each row's last live row even when the
+        merge's layout parks filler behind it.
+
+        Raises:
+            ValueError: If ``self.dp > 1`` and either half of the DP split
+                pair is missing.
         """
-        moes: list[DeepseekV41MoE | DeepseekV41DSparkMoE] = []
-        for block in blocks:
-            assert isinstance(block.ffn, (DeepseekV41MoE, DeepseekV41DSparkMoE))
-            moes.append(block.ffn)
-
-        if blocks[0].engram_fn is not None:
-            if engram_operands is None:
+        mesh = self.mesh
+        tokens = F.distributed_broadcast(tokens, mesh)
+        offsets = F.distributed_broadcast(input_row_offsets, mesh)
+        if live_ends is not None:
+            live_ends = F.distributed_broadcast(live_ends, mesh)
+        swa_begin = F.distributed_broadcast(extras["swa_begin"], mesh)
+        floor = F.distributed_broadcast(extras["global_write_floor"], mesh)
+        image_token_mask = F.distributed_broadcast(
+            extras["image_token_mask"], mesh
+        )
+        lookback_dead = extras["engram_lookback_dead"]
+        if (
+            self.interface_config.engram_lookback_history
+            and self.interface_config.artifact_export
+        ):
+            # A row whose source is nonnegative reads the window the
+            # previous step recorded in its request's recurrent-state row,
+            # because the host does not know that step's accepted drafts
+            # yet; other rows read the host window. The Engram hash reads
+            # the same int32 window either way.
+            if history is None:
+                raise ValueError("Engram history needs its recurrent KV leaf")
+            lookback = extras["engram_lookback_ids"]
+            source = F.distributed_broadcast(
+                extras["engram_lookback_source"], mesh
+            )
+        elif self.interface_config.engram_lookback_history:
+            # A bare MEF keeps its registry contract: the history is a
+            # buffer input whose row the source map names.
+            buffer = extras["engram_lookback_history"].graph_values[0]
+            assert isinstance(buffer, BufferValue)
+            source = extras["engram_lookback_source"]
+            lookback = F.cast(
+                read_engram_lookback(
+                    extras["engram_lookback_ids"], source, buffer
+                ),
+                DType.int32,
+            )
+            if self.config.image_token_id is not None:
+                lookback_dead = F.where(
+                    (source >= 0).unsqueeze(-1),
+                    (lookback == self.config.image_token_id).cast(DType.uint8),
+                    lookback_dead,
+                )
+        else:
+            lookback = extras["engram_lookback"]
+        lookback = F.distributed_broadcast(lookback, mesh)
+        lookback_dead = F.distributed_broadcast(lookback_dead, mesh)
+        tables = [
+            extras[f"engram_table_{i}_{part}"]
+            for i in range(len(self.config.engram_layer_ids))
+            for part in ("weight", "scale")
+        ]
+        if self.dp > 1:
+            if data_parallel_splits is None or input_row_offsets_i64 is None:
                 raise ValueError(
-                    f"layer {blocks[0].layer_info.layer_id} is an Engram "
-                    "layer but no engram_operands was given"
+                    "data parallelism requires the data_parallel_splits and "
+                    "input_row_offsets_i64 graph inputs."
                 )
-            engrams: list[Engram] = []
-            for block in blocks:
-                assert block.engram_fn is not None
-                engrams.append(block.engram_fn)
-            kvs = [
-                engram.project(operand)
-                for engram, operand in zip(
-                    engrams, engram_operands, strict=True
+            shard_mapping = replica_rows_mapping(mesh)
+            tokens_full, offsets_full = tokens, offsets
+            tokens, offsets = split_replicated_batch(
+                tokens,
+                offsets,
+                input_row_offsets_i64,
+                data_parallel_splits,
+                shard_mapping,
+            )
+            if live_ends is not None:
+                live_ends = _split_replicated_row_values(
+                    live_ends,
+                    offsets_full,
+                    data_parallel_splits,
+                    shard_mapping,
                 )
-            ]
-            if len(kvs) > 1:
-                kvs = ops.allgather(kvs, signal_buffers, axis=-1)
-            masks = engram_token_masks or [None] * len(blocks)
-            streams = [
-                _replace_copies(
-                    stream,
-                    _apply_engram(stream.materialize(), engram, kv, mask),
+            # The image mask is per step token (the router reads it per
+            # row), so it splits with the tokens.
+            image_token_mask, _ = split_replicated_batch(
+                image_token_mask,
+                offsets_full,
+                input_row_offsets_i64,
+                data_parallel_splits,
+                shard_mapping,
+            )
+            swa_begin = slice_requests(
+                swa_begin, data_parallel_splits, shard_mapping, "swa_begin"
+            )
+            floor = slice_requests(
+                floor, data_parallel_splits, shard_mapping, "write_floor"
+            )
+            lookback = slice_requests(
+                lookback, data_parallel_splits, shard_mapping, "lookback"
+            )
+            lookback_dead = slice_requests(
+                lookback_dead,
+                data_parallel_splits,
+                shard_mapping,
+                "lookback_dead",
+            )
+            # The engram kernel's shape checks compare symbolic dims, and
+            # each sliced field carries its own; tie the companion's dims
+            # onto ``lookback``'s, per rank (the rule-less tie drops the
+            # placement, so re-claim the row sharding).
+            lookback_dead = _tie_shape_op(
+                lookback_dead, lookback
+            ).rebind_mapping(lookback.mapping)
+            rows = _per_rank_ragged_rows(
+                offsets,
+                kv["swa"].cache_lengths,
+                tokens,
+                shard_mapping,
+            )
+        else:
+            positions = absolute_positions(
+                offsets, kv["swa"].cache_lengths, tokens.shape[0]
+            )
+            bid, local = row_ids(offsets, tokens.shape[0])
+            rows = RaggedRows(
+                offsets,
+                bid,
+                local,
+                positions,
+                F.cast(offsets[1:] - offsets[:-1], DType.int32),
+            )
+        if history is not None:
+            if self.dp > 1:
+                assert data_parallel_splits is not None
+                source = slice_requests(
+                    source,
+                    data_parallel_splits,
+                    shard_mapping,
+                    "lookback_source",
                 )
-                for stream, engram, kv, mask in zip(
-                    streams, engrams, kvs, masks, strict=True
-                )
-            ]
+            lookback = read_history(
+                history.pool, history.live_row_ids, lookback, source
+            ).rebind_mapping(lookback.mapping)
+            if self.config.image_token_id is not None:
+                lookback_dead = history_mask(
+                    source, lookback, lookback_dead, self.config.image_token_id
+                ).rebind_mapping(lookback.mapping)
+            lookback = lookback.cast(DType.int32)
+        replay = (
+            self._replay_rows(
+                rows,
+                swa_begin,
+                kv["swa"].cache_lengths,
+                extras,
+                data_parallel_splits,
+            )
+            if self.decoder_replay
+            else None
+        )
+        return Batch(
+            tokens=tokens,
+            rows=rows,
+            swa_begin=swa_begin,
+            global_write_floor=floor,
+            image_token_mask=image_token_mask,
+            lookback=lookback,
+            lookback_dead=lookback_dead,
+            tables=tables,
+            kv=dict(kv),
+            ep=ep,
+            tokens_full=(tokens_full if self.dp > 1 else None),
+            row_offsets_full=(offsets_full if self.dp > 1 else None),
+            data_parallel_splits=data_parallel_splits,
+            input_row_offsets_i64=input_row_offsets_i64,
+            draft_width=draft_width,
+            replay=replay,
+            vision=vision,
+            live_ends=live_ends,
+        )
 
-        attn_entered = DeepseekV41Block._attn_enter(blocks, streams)
-        if not isinstance(blocks[0].attn, CSA2Attention):
-            if replay is not None or swa_valid_from is not None:
-                raise TypeError("Replay requires CSA2Attention")
-            partials = [
-                block.attn(h, row, cache)
-                for block, (h, _, _), row, cache in zip(
-                    blocks, attn_entered, rows, caches, strict=True
-                )
+    def _rebased(
+        self, skip: Tensor, cache_lengths: Tensor
+    ) -> tuple[Tensor, Tensor]:
+        """Each request's first kept position and its window floor.
+
+        Both derive from the ``cache_lengths`` the full graph positions its
+        rows with, so a kept row sits where the full graph puts it even when
+        the host cannot know that position (a row in flight, whose device
+        position runs ahead of the host's by its accepted drafts). A trimmed
+        request's floor is its own start, since no window KV below it was
+        written this step; an untrimmed request's is its ordinary window
+        visibility.
+        """
+        lengths = F.rebind(
+            F.cast(cache_lengths, DType.int32),
+            [skip.shape[0]],
+            "replay: one cache length per request",
+        )
+        start = lengths + skip
+        floor = F.where(
+            skip > 0,
+            start,
+            F.elementwise_max(lengths - self.config.sliding_window, 0),
+        )
+        return start, floor
+
+    def _replay_rows(
+        self,
+        rows: RaggedRows,
+        swa_begin: Tensor,
+        cache_lengths: Tensor,
+        extras: Mapping[str, Tensor],
+        data_parallel_splits: Tensor | None,
+    ) -> ReplayRows:
+        """Stages the host-planned kept rows onto the mesh.
+
+        The host stages the kept row indices, their cumulative bounds and
+        each request's front skip. Under data parallelism the kept rows are
+        a ragged batch of their own, so each rank cuts its requests' share
+        with the same split the token rows ride; the per-rank selection is
+        host arithmetic and never compiles into the graph.
+        """
+        mesh = self.mesh
+        artifact = self.config.raw_checkpoint_weights
+        skip = F.distributed_broadcast(extras["replay.kept_skip"], mesh)
+        if self.dp == 1:
+            # The artifact names its one replica's inputs like any other's.
+            suffix = ".0" if artifact else ""
+            kept_offsets = F.distributed_broadcast(
+                extras[f"replay.kept_offsets{suffix}"], mesh
+            )
+            indices = F.distributed_broadcast(
+                extras[f"replay.row_indices{suffix}"], mesh
+            )
+            longest = (
+                _host_extent(extras["replay.longest_rows.0"])
+                if artifact
+                else extras["replay.rank_longest"]
+            )
+            start, floor = self._rebased(skip, cache_lengths)
+            kept_off = F.rebind(
+                kept_offsets,
+                [rows.offsets.shape[0]],
+                "replay: one kept bound per request",
+            )
+            bid, local = row_ids(kept_off, indices.shape[0])
+            return ReplayRows(
+                rows=RaggedRows(
+                    offsets=kept_off,
+                    bid=bid,
+                    local=local,
+                    positions=F.gather(rows.positions, indices, axis=0),
+                    lengths=F.cast(kept_off[1:] - kept_off[:-1], DType.int32),
+                ),
+                indices=indices,
+                starts=start,
+                swa_begin=F.elementwise_max(swa_begin, floor),
+                longest=longest,
+            )
+        assert data_parallel_splits is not None
+        mapping = replica_rows_mapping(mesh)
+        skip = slice_requests(
+            skip, data_parallel_splits, mapping, "replay_skip"
+        )
+        host_kept: Tensor | None = None
+        row_shards: Sequence[TensorValue]
+        kept_off_shards: Sequence[TensorValue]
+        rank_longest: list[Tensor]
+        if artifact:
+            # Each replica's share arrives on its own device, so no host
+            # index cuts it and a captured step replays any plan.
+            replicas = range(len(rows.offsets.local_shards))
+            row_shards = [
+                TensorValue(extras[f"replay.row_indices.{r}"]) for r in replicas
+            ]
+            kept_off_shards = [
+                TensorValue(extras[f"replay.kept_offsets.{r}"])
+                for r in replicas
+            ]
+            rank_longest = [
+                _host_extent(extras[f"replay.longest_rows.{r}"])
+                for r in replicas
             ]
         else:
-            partials = DeepseekV41Block._csa2_partials(
-                blocks,
-                [h for h, _, _ in attn_entered],
-                [q for _, q, _ in attn_entered],
-                rows,
-                caches,
-                replay=replay,
-                swa_valid_from=swa_valid_from,
+            longest = extras["replay.rank_longest"]
+            rank_longest = [
+                longest[r : r + 1]
+                for r in range(len(rows.offsets.local_shards))
+            ]
+            host_kept = extras["replay.host_kept_offsets"]
+            kept_offsets = F.distributed_broadcast(
+                extras["replay.kept_offsets"], mesh
             )
-        if replay is not None:
-            attn_entered = [
-                (h, q, _gather_streams(read, rp.indices))
-                for (h, q, read), rp in zip(attn_entered, replay, strict=True)
-            ]
-            token_ids = [
-                ops.gather(tok, rp.indices, axis=1)
-                for tok, rp in zip(token_ids, replay, strict=True)
-            ]
-        attended = ops.allreduce.sum(partials, signal_buffers)
-        streams = [
-            _with_out(read, h)
-            for h, (_, _, read) in zip(attended, attn_entered, strict=True)
-        ]
-        return DeepseekV41Block._ffn_parallel(
-            blocks,
-            streams,
-            lambda normed, quantized: DeepseekV41MoE.tensor_parallel(
-                moes, normed, token_ids, signal_buffers, quantized
-            ),
-        ), [read.residual for _, _, read in attn_entered]
-
-    @staticmethod
-    def data_parallel(
-        blocks: Sequence[DeepseekV41Block],
-        streams: Sequence[HCStreams],
-        rows: Sequence[RaggedRows],
-        batch_token_ids: Sequence[TensorValue],
-        caches: Sequence[object],
-        signal_buffers: Sequence[BufferValue],
-        replica_tokens: ReplicaTokens,
-        *,
-        replay: Sequence[ReplayRows] | None = None,
-        swa_valid_from: Sequence[TensorValue] | None = None,
-        engram_operands: Sequence[EngramOperand] | None = None,
-        engram_token_masks: Sequence[TensorValue | None] | None = None,
-    ) -> tuple[list[HCStreams], list[TensorValue]]:
-        """Runs :meth:`__call__` with each device on its own requests.
-
-        Engram, attention (with its indexer) and both hyper-connections run
-        whole on each device, over its own rows, with no collective. The FFN
-        is expert-parallel over the whole batch
-        (:meth:`DeepseekV41MoE.data_parallel`).
-
-        Args:
-            blocks: One block per device.
-            streams: Per device, its hyper-connection streams.
-            rows: Per device, the rows it owns.
-            batch_token_ids: Per device, the whole batch's ``[1, T]`` token
-                ids, for the MoE gate.
-            caches: Per device, its attention caches.
-            signal_buffers: Per device, the buffers the MoE's all-reduce
-                writes.
-            replica_tokens: Where each device's rows sit in the batch.
-            replay: Per device, the rows it replays into attention, or
-                ``None``.
-            swa_valid_from: Per device, its ``[batch]`` SWA validity
-                boundary, or ``None``.
-            engram_operands: Per device, the operand its Engram layer
-                reads; required on an Engram layer.
-            engram_token_masks: Per device, the token mask its Engram gate
-                applies, or ``None`` for every token.
-
-        Returns:
-            Each device's output copies and the copies its attention read.
-        """
-        moes: list[DeepseekV41MoE | DeepseekV41DSparkMoE] = []
-        for block in blocks:
-            assert isinstance(block.ffn, (DeepseekV41MoE, DeepseekV41DSparkMoE))
-            moes.append(block.ffn)
-
-        if blocks[0].engram_fn is not None:
-            if engram_operands is None:
-                raise ValueError(
-                    f"layer {blocks[0].layer_info.layer_id} is an Engram "
-                    "layer but no engram_operands was given"
-                )
-            engrams: list[Engram] = []
-            for block in blocks:
-                assert block.engram_fn is not None
-                engrams.append(block.engram_fn)
-            masks = engram_token_masks or [None] * len(blocks)
-            streams = [
-                _replace_copies(
-                    stream,
-                    _apply_engram(
-                        stream.materialize(),
-                        engram,
-                        engram.project(operand),
-                        mask,
-                    ),
-                )
-                for stream, engram, operand, mask in zip(
-                    streams, engrams, engram_operands, masks, strict=True
-                )
-            ]
-
-        attn_entered = DeepseekV41Block._attn_enter(blocks, streams)
-        replay_rows: Sequence[ReplayRows | None] = replay or [None] * len(
-            blocks
-        )
-        floors: Sequence[TensorValue | None] = swa_valid_from or [None] * len(
-            blocks
-        )
-        attended = [
-            _attend(
-                block.attn,
-                h,
-                row,
-                cache,
-                q,
-                replay=rp,
-                swa_valid_from=floor,
+            indices = F.distributed_broadcast(
+                extras["replay.row_indices"], mesh
             )
-            for block, (h, q, _), row, cache, rp, floor in zip(
-                blocks,
-                attn_entered,
-                rows,
-                caches,
-                replay_rows,
-                floors,
+            # One split label per extent: the kept rows are fewer than the
+            # token rows, so sharing the token split's labels would bind one
+            # symbol to two different extents.
+            row_shards, kept_off_shards = split_batch_replicated(
+                [DeviceRef.from_device(d) for d in mesh.devices],
+                [TensorValue(shard) for shard in indices.local_shards],
+                [TensorValue(shard) for shard in kept_offsets.local_shards],
+                TensorValue(host_kept),
+                TensorValue(data_parallel_splits),
+                "replay_rows",
+            )
+        # The artifact stages each replica's indices from its own first
+        # merged row; the bare-MEF plan addresses the whole merged batch.
+        bases = (
+            None
+            if artifact
+            else F.distributed_broadcast(extras["replay.rank_bases"], mesh)
+        )
+        kept: list[RaggedRows] = []
+        sources: list[Tensor] = []
+        starts: list[Tensor] = []
+        begins: list[Tensor] = []
+        for r, (
+            off,
+            begin,
+            lengths,
+            skip_shard,
+            rows_shard,
+            kept_shard,
+        ) in enumerate(
+            zip(
+                rows.offsets.local_shards,
+                swa_begin.local_shards,
+                cache_lengths.local_shards,
+                skip.local_shards,
+                row_shards,
+                kept_off_shards,
                 strict=True,
             )
-        ]
-        if replay is not None:
-            attn_entered = [
-                (h, q, _gather_streams(read, rp.indices))
-                for (h, q, read), rp in zip(attn_entered, replay, strict=True)
-            ]
-        streams = [
-            _with_out(read, out)
-            for (_, _, read), out in zip(attn_entered, attended, strict=True)
-        ]
-        return DeepseekV41Block._ffn_parallel(
-            blocks,
-            streams,
-            lambda normed, quantized: DeepseekV41MoE.data_parallel(
-                moes,
-                normed,
-                batch_token_ids,
-                replica_tokens,
-                signal_buffers,
-                quantized,
-            ),
-        ), [read.residual for _, _, read in attn_entered]
-
-    @staticmethod
-    def _csa2_partials(
-        blocks: Sequence[DeepseekV41Block],
-        normed: Sequence[TensorValue],
-        normed_mxfp8: Sequence[Mxfp8Rows | None],
-        rows: Sequence[RaggedRows],
-        caches: Sequence[object],
-        *,
-        replay: Sequence[ReplayRows] | None = None,
-        swa_valid_from: Sequence[TensorValue] | None = None,
-    ) -> list[TensorValue]:
-        """Returns each device's CSA2 output-projection partial sum.
-
-        With ``replay``, every device's rows are gathered between ``begin``
-        and ``end``, so its partial sum covers only the retained rows.
-        """
-        attns: list[CSA2Attention] = []
-        for block in blocks:
-            assert isinstance(block.attn, CSA2Attention)
-            attns.append(block.attn)
-        states = [
-            attn.begin(h, row, cache, h_mxfp8=q)
-            for attn, h, q, row, cache in zip(
-                attns, normed, normed_mxfp8, rows, caches, strict=True
+        ):
+            start, floor = self._rebased(skip_shard, lengths)
+            # Two labels for one request window (the plan's split and the
+            # token split's): tie them so the runtime checks the equality.
+            floor = F.rebind(
+                floor, [begin.shape[0]], "replay: one floor per request"
             )
-        ]
-        replay_rows: Sequence[ReplayRows | None] = replay or [None] * len(
-            blocks
-        )
-        floors: Sequence[TensorValue | None] = swa_valid_from or [None] * len(
-            blocks
-        )
-        return [
-            _csa2_end(attn, state, row, cache, rp, floor)
-            for attn, state, row, cache, rp, floor in zip(
-                attns, states, rows, caches, replay_rows, floors, strict=True
+            kept_off = F.rebind(
+                Tensor.from_graph_value(kept_shard),
+                [off.shape[0]],
+                "replay: one kept bound per request",
             )
-        ]
-
-    @staticmethod
-    def _attn_enter(
-        blocks: Sequence[DeepseekV41Block], streams: Sequence[HCStreams]
-    ) -> list[tuple[TensorValue, Mxfp8Rows | None, HCStreams]]:
-        """Enters every device's attention sublayer."""
-        mxfp8 = all(_attn_reads_mxfp8(block.attn) for block in blocks)
-        return [
-            _hc_enter_quantized(
-                stream, block.hc_attn, block.attn_norm, mxfp8=mxfp8
-            )
-            for block, stream in zip(blocks, streams, strict=True)
-        ]
-
-    @staticmethod
-    def _ffn_parallel(
-        blocks: Sequence[DeepseekV41Block],
-        streams: Sequence[HCStreams],
-        moe: Callable[
-            [list[TensorValue], list[Mxfp8Rows | None]], list[TensorValue]
-        ],
-    ) -> list[HCStreams]:
-        """Runs the FFN half of a multi-device block.
-
-        The attention sublayer's ``pre`` weights merge the FFN's input;
-        ``moe`` maps every device's normed input, and the same input in
-        MXFP8 where the step wrote one, to its FFN output.
-        """
-        mxfp8 = all(_ffn_reads_mxfp8(block.ffn) for block in blocks)
-        ffn_entered = [
-            _hc_enter_quantized(
-                stream, block.hc_ffn, block.ffn_norm, mxfp8=mxfp8
-            )
-            for block, stream in zip(blocks, streams, strict=True)
-        ]
-        moved = moe(
-            [h for h, _, _ in ffn_entered], [q for _, q, _ in ffn_entered]
-        )
-        return [
-            _with_out(read, h)
-            for h, (_, _, read) in zip(moved, ffn_entered, strict=True)
-        ]
-
-    def __call__(
-        self,
-        streams: HCStreams,
-        rows: RaggedRows,
-        token_ids: TensorValue,
-        cache: object | None = None,
-        *,
-        replay: ReplayRows | None = None,
-        swa_valid_from: TensorValue | None = None,
-        engram_operand: EngramOperand | None = None,
-        engram_token_mask: TensorValue | None = None,
-    ) -> tuple[HCStreams, TensorValue]:
-        """Runs the block on the stream copies entering it.
-
-        Args:
-            streams: The copies entering this block, carrying the previous
-                block's FFN ``pre`` and possibly its pending FFN output.
-            rows: Ragged-batch bookkeeping, forwarded to ``attn``.
-            token_ids: Forwarded to ``ffn``.
-            cache: Forwarded to ``attn``; opaque to this block.
-            replay: Gathers the attention's query rows to these rows between
-                ``begin`` and ``end``; the FFN and the returned copies then
-                cover only them. The caller must pass ``rows`` and ``cache``
-                of the retained rows to later layers.
-            swa_valid_from: Forwarded to ``attn.end``; see
-                :meth:`CSA2Attention.end`.
-            engram_operand: This layer's Engram table rows, gathered for
-                these tokens. Required iff ``self.engram_fn is not None``.
-            engram_token_mask: ``[s]`` bool; ``False`` turns Engram off at
-                that position. ``None`` keeps it on everywhere.
-
-        Returns:
-            The block's output copies, carried into the next block or into
-            the final merge after the last block, and the ``[1, s, hc, d]``
-            copies its attention read.
-
-        Raises:
-            ValueError: If this is an Engram layer and ``engram_operand`` is
-                missing.
-        """
-        if self.engram_fn is not None:
-            if engram_operand is None:
-                raise ValueError(
-                    f"layer {self.layer_info.layer_id} is an Engram layer "
-                    "but no engram_operand was given"
-                )
-            streams = _replace_copies(
-                streams,
-                _apply_engram(
-                    streams.materialize(),
-                    self.engram_fn,
-                    self.engram_fn.project(engram_operand),
-                    engram_token_mask,
-                ),
-            )
-
-        h, h_mxfp8, attn_read = _hc_enter_quantized(
-            streams,
-            self.hc_attn,
-            self.attn_norm,
-            mxfp8=_attn_reads_mxfp8(self.attn),
-        )
-        out = _attend(
-            self.attn,
-            h,
-            rows,
-            cache,
-            h_mxfp8,
-            replay=replay,
-            swa_valid_from=swa_valid_from,
-        )
-        if replay is not None:
-            attn_read = _gather_streams(attn_read, replay.indices)
-            token_ids = ops.gather(token_ids, replay.indices, axis=1)
-        streams = _with_out(attn_read, out)
-
-        h, h_mxfp8, ffn_read = _hc_enter_quantized(
-            streams,
-            self.hc_ffn,
-            self.ffn_norm,
-            mxfp8=_ffn_reads_mxfp8(self.ffn),
-        )
-        if h_mxfp8 is None:
-            out = self.ffn(h, token_ids)
-        else:
-            out = self.ffn(h, token_ids, h_mxfp8)
-        return _with_out(ffn_read, out), attn_read.residual
-
-
-class DeepseekV41Trunk(Module):
-    """Embeds tokens, runs the decoder blocks and merges the stream copies.
-
-    Attention, FFN and Engram are built per layer by ``attn_factory``,
-    ``ffn_factory`` and ``engram_factory`` (the last only for ``has_engram``
-    layers). Holds the target model's layers only, not the drafter's.
-    """
-
-    def __init__(
-        self,
-        config: DeepseekV41Config,
-        device: DeviceRef,
-        max_seq_len: int,
-        *,
-        attn_factory: Callable[
-            [DeepseekV41Config, LayerInfo, DeviceRef, int], Module
-        ],
-        ffn_factory: Callable[
-            [DeepseekV41Config, LayerInfo, DeviceRef], Module
-        ],
-        engram_factory: Callable[
-            [DeepseekV41Config, LayerInfo, DeviceRef], Engram
-        ]
-        | None = None,
-    ) -> None:
-        super().__init__()
-        self.config = config
-        # bf16, not `config.dtype` (the packed quantized dtype): the
-        # embedding is stored unquantized.
-        self.embed = Embedding(
-            config.vocab_size,
-            config.hidden_size,
-            dtype=DType.bfloat16,
-            device=device,
-        )
-        self.layer_infos = [
-            row for row in resolve_layers(config) if row.side != "drafter"
-        ]
-        self.layers = LayerList(
-            [
-                DeepseekV41Block(
-                    config,
-                    row,
-                    device,
-                    attn=attn_factory(config, row, device, max_seq_len),
-                    ffn=ffn_factory(config, row, device),
-                    engram_fn=(
-                        engram_factory(config, row, device)
-                        if row.has_engram and engram_factory is not None
-                        else None
+            # The bare-MEF indices address the whole merged batch; this
+            # rank's sit at its own base there.
+            source = Tensor.from_graph_value(rows_shard)
+            if bases is not None:
+                source = source - F.reshape(bases.local_shards[r][r], [1])
+            bid, local = row_ids(kept_off, source.shape[0])
+            kept.append(
+                RaggedRows(
+                    offsets=kept_off,
+                    bid=bid,
+                    local=local,
+                    positions=F.gather(
+                        rows.positions.local_shards[r], source, axis=0
                     ),
+                    lengths=F.cast(kept_off[1:] - kept_off[:-1], DType.int32),
                 )
-                for row in self.layer_infos
-            ]
-        )
-
-    def __call__(
-        self,
-        tokens: TensorValue,
-        rows: RaggedRows,
-        cache: object | None = None,
-        *,
-        engram_operands: Mapping[int, EngramOperand] | None = None,
-        vision: VisionMerge | None = None,
-    ) -> TensorValue:
-        """Runs the trunk and returns the pre-norm ``[1, s, d]`` stream.
-
-        Args:
-            tokens: ``[1, s]`` token ids.
-            rows: Ragged-batch bookkeeping, forwarded to every ``attn``.
-            cache: Forwarded to every ``attn`` unchanged; opaque here.
-            engram_operands: Each Engram layer's table rows gathered for
-                these tokens, keyed by ``layer_id``; required for every
-                ``has_engram`` layer.
-            vision: Image span rows merged into the token embeddings;
-                ``None`` for a batch without images.
-
-        Returns:
-            ``[1, s, d]`` pre-norm hidden states.
-        """
-        x, _ = self.forward_with_taps(
-            tokens,
-            rows,
-            cache,
-            tap_layer_ids=(),
-            engram_operands=engram_operands,
-            vision=vision,
-        )
-        return x
-
-    def forward_with_taps(
-        self,
-        tokens: TensorValue,
-        rows: RaggedRows,
-        cache: object | None = None,
-        *,
-        tap_layer_ids: Sequence[int],
-        replay: ReplayRows | None = None,
-        engram_operands: Mapping[int, EngramOperand] | None = None,
-        vision: VisionMerge | None = None,
-    ) -> tuple[TensorValue, TensorValue | None]:
-        """Runs :meth:`__call__`, also returning hidden states at some layers.
-
-        A tap is the ``[1, s, hc, d]`` stream entering a layer in
-        ``tap_layer_ids``, averaged over its copies. ``tap_layer_ids=()``
-        adds nothing to the graph. Engram is off at image span positions.
-
-        With ``replay``, the layers after the cut layer (the last KV-source
-        layer, which writes every row) run only the retained rows, so the
-        stream and the taps cover only those; every tap must be at or after
-        the cut layer, and every Engram layer at or before it.
-
-        Returns:
-            The pre-norm ``[1, s, d]`` stream, and the taps concatenated in
-            layer order, ``[1, s, d * len(tap_layer_ids)]`` (``None`` for no
-            taps).
-
-        Raises:
-            ValueError: If a tap id is not a trunk layer, repeats, or is an
-                Engram layer (its tap would have to follow the Engram step,
-                which happens inside the block).
-        """
-        cut = max(self.config.kv_source_layer_ids)
-        if replay is not None:
-            _check_replay(self.config, self.layer_infos, tap_layer_ids)
-        tap_ids = set(tap_layer_ids)
-        if len(tap_ids) != len(tap_layer_ids):
-            raise ValueError(f"repeated tap layer ids: {list(tap_layer_ids)}")
-        trunk_ids = {row.layer_id for row in self.layer_infos}
-        if not tap_ids <= trunk_ids:
-            raise ValueError(
-                f"tap layer ids {sorted(tap_ids - trunk_ids)} are not trunk "
-                "layers"
             )
-        taps: list[TensorValue] = []
-        streams = first_streams(
-            merge_vision(self.embed(tokens), vision), self.config.hc_mult
-        )
-        engram_token_mask = is_text_token(tokens)
-        for layer_info, layer in zip(
-            self.layer_infos, self.layers, strict=True
-        ):
-            tapped = layer_info.layer_id in tap_ids
-            if tapped and layer_info.has_engram:
-                raise ValueError(
-                    f"tap layer {layer_info.layer_id} is an Engram layer"
-                )
-            operand = None
-            if layer_info.has_engram:
-                if (
-                    engram_operands is None
-                    or layer_info.layer_id not in engram_operands
-                ):
-                    raise ValueError(
-                        f"layer {layer_info.layer_id} is an Engram layer "
-                        "but engram_operands has no entry for it"
-                    )
-                operand = engram_operands[layer_info.layer_id]
-            streams, entry = layer(
-                streams,
-                rows,
-                tokens,
-                cache,
-                replay=replay if layer_info.layer_id == cut else None,
-                swa_valid_from=replay.swa_valid_from
-                if replay is not None and layer_info.layer_id > cut
-                else None,
-                engram_operand=operand,
-                engram_token_mask=engram_token_mask,
-            )
-            if replay is not None and layer_info.layer_id == cut:
-                tokens = ops.gather(tokens, replay.indices, axis=1)
-                assert isinstance(cache, CSA2Cache)
-                cache = tail_cache_view(
-                    cache, replay.rows, replay.longest, rows.positions
-                )
-                rows = replay.rows
-            if tapped:
-                taps.append(_hc_mean(entry))
-        return streams.collapse(), (ops.concat(taps, axis=-1) if taps else None)
+            sources.append(source)
+            starts.append(start)
+            begins.append(F.elementwise_max(begin, floor))
 
-    @staticmethod
-    def tensor_parallel(
-        trunks: Sequence[DeepseekV41Trunk],
-        tokens: Sequence[TensorValue],
-        rows: Sequence[RaggedRows],
-        caches: Sequence[CSA2Cache],
-        signal_buffers: Sequence[BufferValue],
-        *,
-        engram_operands: Sequence[Mapping[int, EngramOperand]],
-        visions: Sequence[VisionMerge] | None = None,
-    ) -> TensorValue:
-        """Runs :meth:`__call__` over one trunk replica per device.
+        def join(parts: Sequence[Tensor], like: Tensor) -> Tensor:
+            return Tensor.from_shard_values(parts, like.mapping)
 
-        Every argument but ``signal_buffers`` is per device.
+        def join_rows(attr: str) -> Tensor:
+            return join([getattr(k, attr) for k in kept], rows.offsets)
 
-        Returns:
-            Device 0's ``[1, s, d]`` stream; every device holds the same one.
-        """
-        x, _ = DeepseekV41Trunk.tensor_parallel_with_taps(
-            trunks,
-            tokens,
-            rows,
-            caches,
-            signal_buffers,
-            tap_layer_ids=(),
-            engram_operands=engram_operands,
-            visions=visions,
-        )
-        return x
-
-    @staticmethod
-    def tensor_parallel_with_taps(
-        trunks: Sequence[DeepseekV41Trunk],
-        tokens: Sequence[TensorValue],
-        rows: Sequence[RaggedRows],
-        caches: Sequence[CSA2Cache],
-        signal_buffers: Sequence[BufferValue],
-        *,
-        tap_layer_ids: Sequence[int],
-        replay: Sequence[ReplayRows] | None = None,
-        engram_operands: Sequence[Mapping[int, EngramOperand]],
-        visions: Sequence[VisionMerge] | None = None,
-    ) -> tuple[TensorValue, list[TensorValue] | None]:
-        """Runs :meth:`forward_with_taps` over one trunk replica per device.
-
-        Returns:
-            Device 0's ``[1, s, d]`` stream and, per device, the identical
-            ``[1, s, d * len(tap_layer_ids)]`` taps (``None`` for no taps).
-            With ``replay`` they cover only the retained rows; see
-            :meth:`forward_with_taps`.
-        """
-        lead = trunks[0]
-        cut = max(lead.config.kv_source_layer_ids)
-        if replay is not None:
-            _check_replay(lead.config, lead.layer_infos, tap_layer_ids)
-        tap_ids = set(tap_layer_ids)
-        if len(tap_ids) != len(tap_layer_ids):
-            raise ValueError(f"repeated tap layer ids: {list(tap_layer_ids)}")
-        trunk_ids = {row.layer_id for row in lead.layer_infos}
-        if not tap_ids <= trunk_ids:
-            raise ValueError(
-                f"tap layer ids {sorted(tap_ids - trunk_ids)} are not trunk "
-                "layers"
-            )
-        taps: list[list[TensorValue]] = [[] for _ in trunks]
-        per_device: Sequence[VisionMerge | None] = visions or [None] * len(
-            trunks
-        )
-        streams = [
-            first_streams(
-                merge_vision(trunk.embed(tok), vision), lead.config.hc_mult
-            )
-            for trunk, tok, vision in zip(
-                trunks, tokens, per_device, strict=True
-            )
-        ]
-        engram_token_masks = [is_text_token(tok) for tok in tokens]
-        for i, layer_info in enumerate(lead.layer_infos):
-            tapped = layer_info.layer_id in tap_ids
-            if tapped and layer_info.has_engram:
-                raise ValueError(
-                    f"tap layer {layer_info.layer_id} is an Engram layer"
-                )
-            blocks = []
-            for trunk in trunks:
-                block = trunk.layers[i]
-                assert isinstance(block, DeepseekV41Block)
-                blocks.append(block)
-            streams, entries = DeepseekV41Block.tensor_parallel(
-                blocks,
-                streams,
-                rows,
-                tokens,
-                caches,
-                signal_buffers,
-                replay=replay if layer_info.layer_id == cut else None,
-                swa_valid_from=[rp.swa_valid_from for rp in replay]
-                if replay is not None and layer_info.layer_id > cut
-                else None,
-                engram_operands=(
-                    [
-                        operands[layer_info.layer_id]
-                        for operands in engram_operands
-                    ]
-                    if layer_info.has_engram
-                    else None
-                ),
-                engram_token_masks=engram_token_masks,
-            )
-            if replay is not None and layer_info.layer_id == cut:
-                tokens = [
-                    ops.gather(tok, rp.indices, axis=1)
-                    for tok, rp in zip(tokens, replay, strict=True)
-                ]
-                caches = [
-                    tail_cache_view(cache, rp.rows, rp.longest, full.positions)
-                    for cache, rp, full in zip(
-                        caches, replay, rows, strict=True
-                    )
-                ]
-                rows = [rp.rows for rp in replay]
-            if tapped:
-                for per_dev, entry in zip(taps, entries, strict=True):
-                    per_dev.append(_hc_mean(entry))
-        return streams[0].collapse(), (
-            [ops.concat(per_dev, axis=-1) for per_dev in taps]
-            if tap_layer_ids
-            else None
-        )
-
-    @staticmethod
-    def data_parallel_with_taps(
-        trunks: Sequence[DeepseekV41Trunk],
-        tokens: Sequence[TensorValue],
-        batch_tokens: Sequence[TensorValue],
-        rows: Sequence[RaggedRows],
-        caches: Sequence[CSA2Cache],
-        signal_buffers: Sequence[BufferValue],
-        replica_tokens: ReplicaTokens,
-        *,
-        tap_layer_ids: Sequence[int],
-        batch_kept_indices: Sequence[TensorValue] | None = None,
-        kept_replica_tokens: ReplicaTokens | None = None,
-        replay: Sequence[ReplayRows] | None = None,
-        engram_operands: Sequence[Mapping[int, EngramOperand]]
-        | Sequence[EngramPending],
-        visions: Sequence[VisionMerge] | None = None,
-    ) -> tuple[list[TensorValue], list[TensorValue] | None]:
-        """Runs :meth:`forward_with_taps` with each device on its own requests.
-
-        ``tokens``, ``rows``, ``caches``, ``engram_operands`` and ``visions``
-        (:meth:`VisionMerge.for_rows`) cover each device's own rows;
-        ``batch_tokens`` is the whole batch's ``[1, T]`` token ids on every
-        device (:meth:`DeepseekV41Block.data_parallel`). Pending operands
-        (:meth:`DeepseekV41._engram_operands_data_parallel`) are joined on
-        the stream entering the first Engram layer.
-
-        With ``replay``, the layers after the cut layer run only the retained
-        rows (see :meth:`forward_with_taps`). ``batch_kept_indices`` are the
-        retained rows' indices in the whole batch, per device, and
-        ``kept_replica_tokens`` is where each device's retained rows sit in
-        the retained batch; the MoE gate reads ``batch_tokens`` gathered the
-        same way.
-
-        Returns:
-            Per device, its own ``[1, t_i, d]`` stream and its
-            ``[1, t_i, d * len(tap_layer_ids)]`` taps (``None`` for no taps).
-        """
-        lead = trunks[0]
-        cut = max(lead.config.kv_source_layer_ids)
-        kept_batch_tokens: Sequence[TensorValue] = batch_tokens
-        if replay is not None:
-            _check_replay(lead.config, lead.layer_infos, tap_layer_ids)
-            if batch_kept_indices is None or kept_replica_tokens is None:
-                raise ValueError(
-                    "Replay requires batch_kept_indices and kept_replica_tokens"
-                )
-            kept_batch_tokens = [
-                ops.gather(tok, ind, axis=1)
-                for tok, ind in zip(
-                    batch_tokens, batch_kept_indices, strict=True
-                )
-            ]
-        tap_ids = set(tap_layer_ids)
-        if len(tap_ids) != len(tap_layer_ids):
-            raise ValueError(f"repeated tap layer ids: {list(tap_layer_ids)}")
-        trunk_ids = {row.layer_id for row in lead.layer_infos}
-        if not tap_ids <= trunk_ids:
-            raise ValueError(
-                f"tap layer ids {sorted(tap_ids - trunk_ids)} are not trunk "
-                "layers"
-            )
-        taps: list[list[TensorValue]] = [[] for _ in trunks]
-        per_device: Sequence[VisionMerge | None] = visions or [None] * len(
-            trunks
-        )
-        streams = [
-            first_streams(
-                merge_vision(trunk.embed(tok), vision), lead.config.hc_mult
-            )
-            for trunk, tok, vision in zip(
-                trunks, tokens, per_device, strict=True
-            )
-        ]
-        engram_token_masks = [is_text_token(tok) for tok in tokens]
-        pending = [p for p in engram_operands if isinstance(p, EngramPending)]
-        joined: list[Mapping[int, EngramOperand]] = [
-            p for p in engram_operands if not isinstance(p, EngramPending)
-        ]
-        for i, layer_info in enumerate(lead.layer_infos):
-            tapped = layer_info.layer_id in tap_ids
-            if tapped and layer_info.has_engram:
-                raise ValueError(
-                    f"tap layer {layer_info.layer_id} is an Engram layer"
-                )
-            if layer_info.has_engram and pending:
-                # the latest tensor of each device's stream, so the main
-                # stream waits for the lookup only after the layers before
-                joined = [
-                    p.join(
-                        stream.out
-                        if stream.out is not None
-                        else stream.residual
-                    )
-                    for p, stream in zip(pending, streams, strict=True)
-                ]
-                pending = []
-            blocks = []
-            for trunk in trunks:
-                block = trunk.layers[i]
-                assert isinstance(block, DeepseekV41Block)
-                blocks.append(block)
-            at_cut = replay is not None and layer_info.layer_id == cut
-            current_replica_tokens = replica_tokens
-            if at_cut:
-                assert kept_replica_tokens is not None
-                current_replica_tokens = kept_replica_tokens
-            streams, entries = DeepseekV41Block.data_parallel(
-                blocks,
-                streams,
-                rows,
-                kept_batch_tokens if at_cut else batch_tokens,
-                caches,
-                signal_buffers,
-                current_replica_tokens,
-                replay=replay if at_cut else None,
-                swa_valid_from=[rp.swa_valid_from for rp in replay]
-                if replay is not None and layer_info.layer_id > cut
-                else None,
-                engram_operands=(
-                    [operands[layer_info.layer_id] for operands in joined]
-                    if layer_info.has_engram
-                    else None
-                ),
-                engram_token_masks=engram_token_masks,
-            )
-            if replay is not None and layer_info.layer_id == cut:
-                tokens = [
-                    ops.gather(tok, rp.indices, axis=1)
-                    for tok, rp in zip(tokens, replay, strict=True)
-                ]
-                caches = [
-                    tail_cache_view(cache, rp.rows, rp.longest, full.positions)
-                    for cache, rp, full in zip(
-                        caches, replay, rows, strict=True
-                    )
-                ]
-                rows = [rp.rows for rp in replay]
-                batch_tokens = kept_batch_tokens
-                replica_tokens = current_replica_tokens
-            if tapped:
-                for per_dev, entry in zip(taps, entries, strict=True):
-                    per_dev.append(_hc_mean(entry))
-        return [stream.collapse() for stream in streams], (
-            [ops.concat(per_dev, axis=-1) for per_dev in taps]
-            if tap_layer_ids
-            else None
-        )
-
-
-def _engram_factory(
-    config: DeepseekV41Config, layer_info: LayerInfo, device: DeviceRef
-) -> Engram:
-    """Builds one Engram layer.
-
-    The Engram tables are not module weights: they stay in pinned host memory
-    and are gathered once per forward, outside the layer.
-    """
-    del layer_info
-    n_hash_cols = (config.engram_max_ngram_size - 1) * config.engram_n_heads
-    # bf16 compute, not the packed `config.dtype`.
-    return Engram(
-        hidden_size=config.hidden_size,
-        hc_mult=config.hc_mult,
-        n_hash_cols=n_hash_cols,
-        head_dim=config.engram_head_dim,
-        rms_norm_eps=config.rms_norm_eps,
-        device=device,
-        dtype=DType.bfloat16,
-    )
-
-
-def _csa2_num_comp(config: DeepseekV41Config) -> int:
-    """Returns the static ``comp_indices`` width of every CSA2 layer.
-
-    Equals ``config.index_topk``; rows with fewer visible entries are
-    ``-1``-padded by the top-k. Defaults to 512 when the field is unset.
-    """
-    return config.index_topk if config.index_topk is not None else 512
-
-
-class DeepseekV41(Module):
-    """The DeepSeek-V4.1 model: trunk, final norm and LM head.
-
-    ``__call__`` takes ragged-batch bookkeeping (``rows``) because the Engram
-    lookup needs each request's positions; :meth:`serve` builds ``rows`` from
-    the serving inputs.
-    """
-
-    def __init__(
-        self,
-        config: DeepseekV41Config,
-        device: DeviceRef | None = None,
-        *,
-        engram_host_tables: Mapping[int, tuple[TensorValue, TensorValue]],
-        engram_token_map: np.ndarray | None = None,
-    ) -> None:
-        """Builds the model tree.
-
-        Args:
-            config: The resolved model config.
-            device: The device this instance's weights/ops live on; defaults
-                to ``config.devices[0]``.
-            engram_host_tables: This device's pinned, host-resident
-                ``(codes, scales)`` table pair per Engram layer id: the full
-                tables on one device, else this rank's rows. Pass ``{}`` for
-                a config with no Engram layers.
-            engram_token_map: The compressed token map derived from the
-                tokenizer. Required when ``config`` declares Engram layers;
-                ``None`` otherwise.
-        """
-        super().__init__()
-        self.config = config
-        if device is None:
-            device = config.devices[0]
-        self.device = device
-        self.ep_batch_manager: EPBatchManager | None = None
-        """Shared by the data-parallel replicas' routed experts; its graph
-        inputs must be fetched before the forward
-        (:meth:`data_parallel_replicas`)."""
-        self.expert_streaming: Any = None
-        """The routed experts a speculative pairing streams straight to
-        their devices, a :class:`~.model.ExpertStreaming`; ``None`` for a
-        model that doesn't."""
-
-        attn_factory, _ = make_csa2_attn_factory(
-            num_heads=config.num_attention_heads,
-            head_dim=config.head_dim,
-            window=config.sliding_window,
-            num_comp=_csa2_num_comp(config),
-        )
-        self.trunk = DeepseekV41Trunk(
-            config,
-            device,
-            position_capacity(config),
-            attn_factory=attn_factory,
-            ffn_factory=moe_ffn_factory,
-            engram_factory=_engram_factory,
-        )
-        self.norm = RMSNorm(
-            config.hidden_size, DType.float32, config.rms_norm_eps
-        )
-        # bfloat16 by default; ``MAX_DSV41_HEAD_BF16=0`` keeps the head in
-        # float32 (upcast on load).
-        self.head_bf16 = head_bf16_enabled()
-        self.head = Linear(
-            config.hidden_size,
-            config.vocab_size,
-            DType.bfloat16 if self.head_bf16 else DType.float32,
-            device,
-        )
-
-        self._engram_layout = EngramLayout.from_config(config)
-        self._engram_token_map = (
-            engram_token_map if self._engram_layout is not None else None
-        )
-        self._engram_host_tables = engram_host_tables
-        self._engram_lookup_cache: EngramLookup | None = None
-
-    def bind_engram_tables(
-        self, tables: Mapping[int, tuple[TensorValue, TensorValue]]
-    ) -> None:
-        """Binds this device's Engram tables, as in the constructor.
-
-        For a model built before the graph whose inputs they are.
-        """
-        self._engram_host_tables = tables
-
-    def _lm_head(self, x: TensorValue) -> TensorValue:
-        """Returns the head's float32 ``[t, vocab]`` logits.
-
-        With a bfloat16 head (the default) the input is rounded to bfloat16
-        and the bfloat16 logits are widened to float32. Otherwise the matmul
-        runs in float32.
-        """
-        if self.head_bf16:
-            return ops.cast(
-                ops.matmul(
-                    ops.cast(x, DType.bfloat16),
-                    ops.transpose(self.head.weight, 0, 1),
-                ),
-                DType.float32,
-            )
-        return ops.matmul(
-            ops.cast(x, DType.float32),
-            ops.transpose(ops.cast(self.head.weight, DType.float32), 0, 1),
-        )
-
-    def _engram_lookup(self) -> EngramLookup | None:
-        """Returns the Engram ops' builder, or ``None`` without Engram."""
-        if self._engram_layout is None:
-            return None
-        if self._engram_lookup_cache is None:
-            assert self._engram_token_map is not None
-            self._engram_lookup_cache = EngramLookup(
-                self._engram_layout, self._engram_token_map
-            )
-        return self._engram_lookup_cache
-
-    def _engram_tables(self, lookup: EngramLookup) -> list[TensorValue]:
-        """Returns this device's table inputs, layer-major."""
-        return [
-            table
-            for layer_id in lookup.layer_ids
-            for table in self._engram_host_tables[layer_id]
-        ]
-
-    def _engram_operands(
-        self,
-        tokens: TensorValue,
-        rows: RaggedRows,
-        lookback_token_ids: TensorValue | None = None,
-    ) -> Mapping[int, EngramOperand]:
-        """Returns each Engram layer's gathered rows from the full tables.
-
-        ``lookback_token_ids``: see :func:`engram_tokens`.
-        """
-        lookup = self._engram_lookup()
-        if lookup is None:
-            return {}
-        return lookup.full(
-            engram_tokens(
-                tokens, rows, lookback_token_ids, lookup.lookback_depth
+        return ReplayRows(
+            rows=RaggedRows(
+                offsets=join_rows("offsets"),
+                bid=join_rows("bid"),
+                local=join_rows("local"),
+                positions=join_rows("positions"),
+                lengths=join_rows("lengths"),
             ),
-            self._engram_tables(lookup),
-            self.device,
+            indices=join(sources, rows.positions),
+            starts=join(starts, rows.positions),
+            swa_begin=join(begins, swa_begin),
+            # Each rank's own host scalar, so the select ops bound their score
+            # rows off a CPU value.
+            longest=join(rank_longest, rows.positions),
+            host_offsets=host_kept,
         )
 
-    @staticmethod
-    def _engram_operands_data_parallel(
-        replicas: Sequence[DeepseekV41],
-        split: ReplicaBatch,
-    ) -> list[Mapping[int, EngramOperand]] | list[EngramPending]:
-        """Each data-parallel replica's Engram operands, for its own rows.
+    def embed_stream(self, b: Batch) -> tuple[Tensor, Tensor]:
+        """The embedding on ``hc_mult`` copies and the one-hot first ``pre``.
 
-        With the host lookup (``EngramLookup.host_gather``), the lookups run
-        on a side stream and come back pending, for
-        :meth:`DeepseekV41Trunk.data_parallel_with_taps` to join on the
-        stream entering the first Engram layer; the layers before it
-        overlap them.
+        Under DP the embedding runs on the full replicated batch (the
+        vocab-sharded gather all-reduces while every rank still holds the
+        same rows) and the stream and ``pre`` are split afterwards, so the
+        per-rank trunk starts from its own rows. The image span rows merge
+        before the split, as their indices address the full batch.
         """
-        inputs = zip(
-            replicas, split.tokens, split.rows, split.lookbacks, strict=True
-        )
-        lookup = replicas[0]._engram_lookup()
-        if (
-            lookup is None
-            or not lookup.host_gather
-            or replicas[0].trunk.layer_infos[0].has_engram
-        ):
-            return [
-                replica._engram_operands(tok, row, lookback)
-                for replica, tok, row, lookback in inputs
-            ]
-        return [
-            lookup.full_on_side_stream(
-                engram_tokens(tok, row, lookback, lookup.lookback_depth),
-                replica._engram_tables(lookup),
-                replica.device,
+        hc = self.config.hc_mult
+        full = b.tokens_full if b.tokens_full is not None else b.tokens
+        h = self.embed(full)
+        if b.vision is not None:
+            h = F_merge_multimodal_embeddings(
+                h, b.vision.embeddings, b.vision.scatter_indices
             )
-            for replica, tok, row, lookback in inputs
-        ]
-
-    @staticmethod
-    def _engram_operands_tensor_parallel(
-        replicas: Sequence[DeepseekV41],
-        tokens: Sequence[TensorValue],
-        rows: Sequence[RaggedRows],
-        lookback_token_ids: Sequence[TensorValue] | None,
-        signal_buffers: Sequence[BufferValue],
-    ) -> list[Mapping[int, EngramOperand]]:
-        """Runs :meth:`_engram_operands` over replicas holding table shards.
-
-        Each rank gathers its hash columns from its own rows, then the ranks
-        all-gather and assemble the full operands on every device.
-        """
-        lookup = replicas[0]._engram_lookup()
-        if lookup is None:
-            return [{} for _ in replicas]
-        lookbacks: Sequence[TensorValue | None] = (
-            lookback_token_ids
-            if lookback_token_ids is not None
-            else [None] * len(replicas)
+        stream = F.stack([h] * hc, axis=1)
+        rows = h.shape[0]
+        pre = F.concat(
+            [
+                F.full([rows, 1], 1.0, dtype=DType.float32, device=h.mapping),
+                F.full(
+                    [rows, hc - 1], 0.0, dtype=DType.float32, device=h.mapping
+                ),
+            ],
+            axis=1,
         )
-        return list(
-            lookup.sharded(
+        if b.tokens_full is not None:
+            assert (
+                b.row_offsets_full is not None
+                and b.data_parallel_splits is not None
+                and b.input_row_offsets_i64 is not None
+                and self.dp > 1
+            )
+            mapping = replica_rows_mapping(self.mesh)
+            stream, _ = split_replicated_batch(
+                stream,
+                b.row_offsets_full,
+                b.input_row_offsets_i64,
+                b.data_parallel_splits,
+                mapping,
+            )
+            pre, _ = split_replicated_batch(
+                pre,
+                b.row_offsets_full,
+                b.input_row_offsets_i64,
+                b.data_parallel_splits,
+                mapping,
+            )
+        return stream, pre
+
+    def _run_trunk(
+        self,
+        b: Batch,
+        stream: Tensor,
+        pre: Tensor,
+        tap_set: tuple[int, ...],
+    ) -> tuple[Tensor, Tensor, dict[int, Tensor] | None]:
+        """Every layer over the staged batch, optionally capturing taps.
+
+        With replay the layers from :attr:`decoder_start` on run on the kept
+        rows only, so the returned stream holds those rows.
+
+        Returns:
+            ``(stream, pre, taps)``: the written-back stream with its
+            carried ``pre``, and the captured taps keyed by layer id,
+            ``None`` when ``tap_set`` is empty.
+        """
+        rows = self._with_live_positions(b.rows)
+        offsets = rows.offsets
+        positions = rows.positions
+        # The grouped MoE's tile-regime estimate: the token rows of the
+        # replicas the mesh holds, read off the CPU DP pair, so the launch
+        # needs no device-to-host materialization. ``None`` without data
+        # parallelism.
+        total_rows = (
+            None
+            if b.data_parallel_splits is None or b.input_row_offsets_i64 is None
+            else _host_total_rows_op(
+                b.data_parallel_splits,
+                b.input_row_offsets_i64,
+                last=len(offsets.local_shards),
+            )
+        )
+        y, post, comb = mhc_identity_writeback(stream)
+        taps: dict[int, Tensor] | None = {} if tap_set else None
+        hc = self.config.hc_mult
+        selection: dict[str, Tensor] = {}
+        engram_pending: tuple[Tensor, Tensor, Tensor, Tensor] | None = None
+        engram_joined: dict[int, tuple[Tensor, Tensor]] | None = None
+        engram_ids = tuple(self.config.engram_layer_ids)
+
+        def tie_engram_offsets() -> Tensor:
+            if self.dp > 1:
+                # The engram kernel wants the offsets' length tied to
+                # the batch it shares with ``lookback``. Under DP each
+                # rank's sliced fields carry their own dims, so the
+                # tie is per rank -- a global-shape rebind would
+                # misread the row-sharded offsets -- and the rule-less
+                # tie drops the placement, so re-claim the row
+                # sharding.
+                return _tie_shape_op(
+                    offsets, b.lookback, offset=1
+                ).rebind_mapping(b.lookback.mapping)
+            return F.rebind(
+                offsets,
+                [b.lookback.shape[0] + 1],
+                "Engram offsets contain batch+1 entries",
+            )
+
+        if (
+            engram_side_stream_enabled()
+            and len(engram_ids) == 2
+            and engram_ids[0] > 0
+            and b.tables
+        ):
+            first_engram_layer = next(
+                (
+                    candidate
+                    for candidate in self.layers
+                    if candidate.layer_id == engram_ids[0]
+                ),
+                None,
+            )
+            if first_engram_layer is not None and hasattr(
+                first_engram_layer, "engram"
+            ):
+                engram_tied_offsets = tie_engram_offsets()
+                engram_pending = cast(
+                    Engram, first_engram_layer.engram
+                ).launch_side_stream(
+                    b.tokens,
+                    positions.cast(DType.int64),
+                    engram_tied_offsets,
+                    b.tables,
+                    b.lookback,
+                    b.lookback_dead,
+                    b.image_token_mask,
+                )
+        # A hoisted index list names the window leaf's layer-0 slots; each
+        # layer's window records start ``slots["swa"]`` pages further in, so
+        # every consumer adds that byte offset.
+        window_blocks = b.kv["swa"].kv_blocks
+        window_page_bytes = (
+            int(window_blocks.shape[3])
+            * int(window_blocks.shape[4])
+            * int(window_blocks.shape[5])
+        )
+        for index, layer in enumerate(self.layers):
+            if b.replay is not None and index == self.decoder_start:
+                src = b.replay.indices
+                host_offsets = b.replay.host_offsets
+                if total_rows is not None and host_offsets is None:
+                    total_rows = _host_kept_rows_op(
+                        *b.replay.indices.local_shards
+                    )
+                elif total_rows is not None and host_offsets is not None:
+                    assert b.data_parallel_splits is not None
+                    total_rows = _host_plan_rows_op(
+                        b.data_parallel_splits,
+                        TensorValue(host_offsets),
+                        last=len(offsets.local_shards),
+                    )
+                b = self._cut_to_replay(b)
+                rows = self._with_live_positions(b.rows)
+                offsets, positions = rows.offsets, rows.positions
+                stream, pre, y, post, comb = (
+                    self._gather_rows(t, src)
+                    for t in (stream, pre, y, post, comb)
+                )
+                selection = {
+                    k: self._gather_rows(t, src) for k, t in selection.items()
+                }
+            if layer.layer_id in self.config.engram_layer_ids:
+                stream = mhc_post(
+                    y, stream, post, comb.reshape([stream.shape[0], hc, hc]), hc
+                )
+                if engram_pending is not None:
+                    if engram_joined is None:
+                        c0, c1, s0, s1 = engram_pending
+                        js0, js1 = join_engram_side_stream(stream, s0, s1)
+                        engram_joined = {
+                            engram_ids[0]: (c0, js0),
+                            engram_ids[1]: (c1, js1),
+                        }
+                    codes, scales = engram_joined[layer.layer_id]
+                    stream = cast(Engram, layer.engram).apply_operand(
+                        stream, codes, scales, b.image_token_mask
+                    )
+                else:
+                    # A constant per device: broadcasting it would cost a
+                    # cross-GPU launch per Engram layer for a literal.
+                    ordinal = F.constant(
+                        self.config.engram_layer_ids.index(layer.layer_id),
+                        DType.uint32,
+                        device=DeviceMapping.replicated(self.mesh),
+                    )
+                    tied_offsets = tie_engram_offsets()
+                    (stream,) = layer.engram(
+                        [],
+                        b.tables,
+                        [
+                            ordinal,
+                            b.lookback,
+                            b.lookback_dead,
+                            b.image_token_mask,
+                        ],
+                        hidden=stream,
+                        tokens=b.tokens,
+                        positions=positions.cast(DType.int64),
+                        query_start_loc=tied_offsets,
+                    )
+                y, post, comb = mhc_identity_writeback(stream)
+            routed = {
+                "reuse_r2": selection.get("top_k_r2"),
+                "reindex_r1": selection.get("pool"),
+                "reuse_r1": selection.get("top_k_r1"),
+            }.get(layer.group)
+            # A reuse layer reads the list its selection's source built.
+            index_list = (
+                selection.get("index_list")
+                if layer.group in ("reuse_r2", "reuse_r1")
+                else None
+            )
+            stream, pre, y, post, comb, entry, produced = layer(
+                stream,
+                pre,
+                y,
+                post,
+                comb,
+                rows,
+                b.swa_begin,
+                b.global_write_floor,
+                b.image_token_mask,
+                leaf_values(layer.plan, b.kv),
+                slot_constants(layer.plan),
+                [] if routed is None else [routed],
+                [] if index_list is None else [index_list],
+                ops.constant(
+                    [layer.plan.slots["swa"] * window_page_bytes],
+                    DType.int64,
+                    DeviceRef.CPU(),
+                ),
+                b.ep,
+                total_rows,
+            )
+            if taps is not None and layer.layer_id in tap_set:
+                taps[layer.layer_id] = _hc_mean(entry)
+            # A selection's owner also built the group's index list: it is
+            # the last of the layer's produced values.
+            if layer.group in ("full_r2", "full_r1_cand", "reindex_r1"):
+                selection["index_list"] = produced[-1]
+            if layer.group == "full_r2":
+                selection["top_k_r2"] = produced[0]
+            elif layer.group == "full_r1_cand":
+                selection["top_k_r1"], selection["pool"] = produced[:2]
+            elif layer.group == "reindex_r1":
+                selection["top_k_r1"] = produced[0]
+        stream = mhc_post(
+            y, stream, post, comb.reshape([stream.shape[0], hc, hc]), hc
+        )
+        return stream, pre, taps
+
+    def _with_live_positions(self, rows: RaggedRows) -> RaggedRows:
+        if self.dp == 1:
+            live = mask_padded_positions(rows.offsets, rows.positions)
+        else:
+            live = Tensor.from_shard_values(
                 [
-                    engram_tokens(tok, row, lookback, lookup.lookback_depth)
-                    for tok, row, lookback in zip(
-                        tokens, rows, lookbacks, strict=True
+                    mask_padded_positions(offsets, positions)
+                    for offsets, positions in zip(
+                        rows.offsets.local_shards,
+                        rows.positions.local_shards,
+                        strict=True,
                     )
                 ],
-                [replica._engram_tables(lookup) for replica in replicas],
-                [replica.device for replica in replicas],
-                signal_buffers,
+                rows.positions.mapping,
             )
-        )
+        return replace(rows, live_positions=live)
 
-    def __call__(
-        self,
-        tokens: TensorValue,
-        rows: RaggedRows,
-        cache: object | None = None,
-        engram_lookback_ids: TensorValue | None = None,
-        vision: VisionMerge | None = None,
-    ) -> TensorValue:
-        """Runs the trunk and returns the pre-norm ``[1, s, d]`` stream.
+    def _cut_to_replay(self, b: Batch) -> Batch:
+        """The batch the decoder runs: the kept rows at their absolute slots.
 
-        ``engram_lookback_ids``: see :func:`engram_tokens`.
+        The full-batch writes ahead of the cut are untouched. Past it every
+        leaf views its tail: ``cache_lengths`` becomes each request's first
+        kept position, so the kept rows still write and read the same
+        absolute slots the full graph would. ``max_prompt_length`` must be
+        the exact longest kept count, as a host value: the select ops bound
+        their score rows off it, and the prefill bound is not monotone in it. Each leaf's mixed-step split
+        record is recut to the kept rows (:func:`kept_rows_split_record`).
         """
-        operands = self._engram_operands(tokens, rows, engram_lookback_ids)
-        return self.trunk(
-            tokens, rows, cache, engram_operands=operands, vision=vision
+        replay = b.replay
+        assert replay is not None
+        return replace(
+            b,
+            rows=replay.rows,
+            swa_begin=replay.swa_begin,
+            image_token_mask=self._gather_rows(
+                b.image_token_mask, replay.indices
+            ),
+            kv={
+                name: replace(
+                    leaf,
+                    cache_lengths=F.cast(
+                        replay.starts, leaf.cache_lengths.dtype
+                    ),
+                    max_prompt_length=replay.longest,
+                    mixed_step_split=self._kept_record(leaf, b, replay),
+                )
+                for name, leaf in b.kv.items()
+            },
+            replay=None,
         )
 
-    def serve(
-        self,
-        tokens: TensorValue,
-        input_row_offsets: TensorValue,
-        return_n_logits: TensorValue,
-        cache: object,
-        engram_lookback_ids: TensorValue | None = None,
-        vision: VisionMerge | None = None,
-    ) -> DecoderOutputs:
-        """Builds the serving graph body: ragged tokens in, logits out.
+    @staticmethod
+    def _kept_record(
+        leaf: PagedCacheValues, b: Batch, replay: ReplayRows
+    ) -> Tensor | None:
+        """``leaf``'s mixed-step split record recut to the replay's kept rows."""
+        if leaf.mixed_step_split is None:
+            return None
+        return _kept_rows_split_record_op(
+            leaf.mixed_step_split,
+            b.rows.positions,
+            replay.rows.positions,
+            replay.longest,
+        ).rebind_mapping(leaf.mixed_step_split.mapping)
 
-        ``engram_lookback_ids``: see :func:`engram_tokens`.
+    def _gather_rows(self, t: Tensor, src: Tensor) -> Tensor:
+        """``t``'s rows at ``src``, per rank under data parallelism.
+
+        Each rank's ``src`` addresses its own rows and their extents differ,
+        so the gather runs per shard and keeps ``t``'s mapping.
+        """
+        if self.dp == 1 or not t.is_distributed:
+            return F.gather(t, src, axis=0)
+        return Tensor.from_shard_values(
+            [
+                F.gather(shard, rows, axis=0)
+                for shard, rows in zip(
+                    t.local_shards, src.local_shards, strict=True
+                )
+            ],
+            t.mapping,
+        )
+
+    def run_trunk_with_taps(
+        self, b: Batch, stream: Tensor, pre: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor]:
+        """:meth:`_run_trunk`, also returning the DSpark taps.
+
+        Returns:
+            ``(stream, pre, taps)`` with ``taps`` the hc-mean of the stream
+            entering each layer of ``dspark_target_layer_ids``,
+            concatenated in that order: ``[rows, hidden * n_taps]``.
+        """
+        tap_ids = validate_dspark_taps(self.config)
+        stream, pre, taps = self._run_trunk(b, stream, pre, tap_ids)
+        assert taps is not None
+        # The trunk captures in layer order; ``main_proj`` was trained on
+        # the configured order.
+        return stream, pre, F.concat([taps[i] for i in tap_ids], axis=-1)
+
+    def hidden_states(self, stream: Tensor, pre: Tensor) -> Tensor:
+        """The final collapse, normalized: the rows the LM head consumes."""
+        return self.norm(mhc_final_collapse(stream, pre))
+
+    def logits_all_rows(self, hidden: Tensor) -> Tensor:
+        """The LM head over whole hidden rows, gathered across the mesh."""
+        return self._compute_logits(hidden)
+
+    def replicated_head_weight(self) -> Tensor:
+        """Returns a whole LM head on every device that reads local rows.
 
         Raises:
-            TypeError: If ``cache`` is not a :class:`CSA2Cache`.
+            ValueError: If the head shards the vocabulary, as it does
+                unless ``replicate_spec_head`` is set.
         """
-        if not isinstance(cache, CSA2Cache):
-            raise TypeError(
-                f"DeepseekV41.serve requires a CSA2Cache, got {type(cache)!r}"
+        weight = self.head.weight
+        if weight.is_distributed and any(
+            isinstance(placement, Sharded) and placement.axis == 0
+            for placement in weight.placements
+        ):
+            raise ValueError(
+                "replica-local logits need the LM head on every device;"
+                " set replicate_spec_head"
             )
-        t = tokens.shape[0]
-        starts = ops.cast(cache.swa_collection.cache_lengths, DType.int32)
-        rows = RaggedRows.from_offsets(input_row_offsets, t, starts)
-        x = self(
-            ops.reshape(tokens, [1, t]),
-            rows,
-            cache,
-            engram_lookback_ids=engram_lookback_ids,
-            vision=vision,
-        )
-        return logits_postprocess(
-            ops.reshape(x, [t, self.config.hidden_size]),
-            input_row_offsets,
-            return_n_logits,
-            norm=self.norm,
-            lm_head=self._lm_head,
-            return_logits=self.config.return_logits,
-            return_hidden_states=self.config.return_hidden_states,
-        )
+        return weight
 
-    def tensor_parallel_replicas(
+    def logits_per_replica(self, hidden: Tensor) -> Tensor:
+        """Computes each replica's already-normalized rows on that replica."""
+        return (hidden @ self.replicated_head_weight().T).cast(DType.float32)
+
+    def forward(
         self,
-        devices: Sequence[DeviceRef],
-        engram_host_tables: Sequence[
-            Mapping[int, tuple[TensorValue, TensorValue]]
-        ],
-    ) -> list[Self]:
-        """Builds one copy of the model per device, for the multi-device graph.
-
-        Each copy's weights are shards of this model's, which stays the
-        source the weights are loaded into. Attention (with its indexer)
-        splits heads and the MoE splits routed experts. Engram's projection
-        splits columns, and each replica reads only its rank's rows of the
-        host tables, so table traffic splits across ranks. All else is
-        replicated. Call once, after :meth:`load_state_dict`.
-
-        Args:
-            devices: One device per replica.
-            engram_host_tables: One ``engram_host_tables`` mapping (as in
-                the constructor) per device, in ``devices`` order: rank
-                ``i``'s rows of each table.
-
-        Returns:
-            The per-device replicas.
-        """
-        return self._replicas(devices, engram_host_tables, split_attention=True)
-
-    def data_parallel_replicas(
-        self,
-        devices: Sequence[DeviceRef],
-        engram_host_tables: Sequence[
-            Mapping[int, tuple[TensorValue, TensorValue]]
-        ],
-    ) -> list[Self]:
-        """Builds one copy of the model per device for data parallelism.
-
-        Like :meth:`tensor_parallel_replicas`, but only the MoE splits its
-        routed experts. Attention, its indexer and Engram's projection stay
-        whole, since each device runs them on its own requests, and every
-        replica reads the full Engram tables. With ``config.ep_config``,
-        the replicas' routed experts share one :class:`EPBatchManager`
-        (:attr:`ep_batch_manager`). Call once, after :meth:`load_state_dict`.
-
-        Args:
-            devices: One device per replica.
-            engram_host_tables: Per device, in ``devices`` order, the full
-                ``engram_host_tables`` mapping (as in the constructor).
-
-        Returns:
-            The per-device replicas.
-        """
-        return self._replicas(
-            devices, engram_host_tables, split_attention=False
+        tokens: Tensor,
+        return_n_logits: Tensor,
+        input_row_offsets: Tensor,
+        *rest: Tensor,
+        vision: VisionInputs[Tensor] | None = None,
+        ep: EPBuffers | None = None,
+    ) -> ModuleV3Outputs:
+        """Runs the model over its graph inputs, and the batch's image rows."""
+        data_parallel_splits: Tensor | None = None
+        input_row_offsets_i64: Tensor | None = None
+        if self.dp > 1:
+            # The compile ABI puts the DP split pair right after the row
+            # offsets, before the KV leaves (the batch processor inserts
+            # them at the same positions).
+            data_parallel_splits = rest[0]
+            input_row_offsets_i64 = rest[1]
+            rest = rest[2:]
+        n_kv = len(self.kv_params.flattened_kv_inputs())
+        upstream = self.kv_params.unflatten_kv_inputs(
+            iter(kv_input_values(rest[:n_kv]))
         )
-
-    def _replicas(
-        self,
-        devices: Sequence[DeviceRef],
-        engram_host_tables: Sequence[
-            Mapping[int, tuple[TensorValue, TensorValue]]
-        ],
-        *,
-        split_attention: bool,
-    ) -> list[Self]:
-        """Builds the per-device copies, splitting the routed experts.
-
-        ``split_attention`` also splits attention heads (with the indexer's)
-        and Engram's projection columns.
-        """
-        n = len(devices)
-        for block in self.trunk.layers:
-            assert isinstance(block, DeepseekV41Block)
-            assert isinstance(block.attn, CSA2Attention)
-            assert isinstance(block.ffn, DeepseekV41MoE)
-            block.ffn.shard_experts(n)
-            if split_attention:
-                block.attn.shard_heads(n)
-                if block.engram_fn is not None:
-                    block.engram_fn.shard_columns(n)
-        # `type(self)` so subclasses replicate their extra submodules too.
-        replicas = [
-            type(self)(
-                self.config,
-                device,
-                engram_host_tables=tables,
-                engram_token_map=self._engram_token_map,
+        # Replicas serve different requests, so their caches vary; under
+        # tensor parallelism the devices all store the same latent cache.
+        kv_mapping = (
+            replica_mapping(self.mesh)
+            if self.dp > 1
+            else DeviceMapping.replicated(self.mesh)
+        )
+        caches = {
+            name: PagedCacheValues.from_upstream(
+                tree.leaves(upstream[name], leaf=KVCacheInputsPerDevice),
+                kv_mapping,
             )
-            for device, tables in zip(devices, engram_host_tables, strict=True)
-        ]
-        _adopt_shards(self, replicas, list(devices))
-        manager = (
-            EPBatchManager(self.config.ep_config)
-            if not split_attention and self.config.ep_config is not None
-            else None
+            for name in self.kv_params.children
+            if name != "lookback_history"
+        }
+        names = extra_input_names(
+            self.interface_config,
+            self.dp,
+            artifact=self.config.raw_checkpoint_weights,
         )
-        for rank, replica in enumerate(replicas):
-            replica.ep_batch_manager = manager
-            for block in replica.trunk.layers:
-                assert isinstance(block, DeepseekV41Block)
-                assert isinstance(block.attn, CSA2Attention)
-                assert isinstance(block.ffn, DeepseekV41MoE)
-                if split_attention:
-                    block.attn.keep_local_heads(n)
-                block.ffn.keep_local_experts(n, rank)
-                block.ffn.ep_batch_manager = manager
-        return replicas
-
-    @staticmethod
-    def serve_tensor_parallel(
-        replicas: Sequence[DeepseekV41],
-        tokens: Sequence[TensorValue],
-        input_row_offsets: Sequence[TensorValue],
-        return_n_logits: TensorValue,
-        caches: Sequence[CSA2Cache],
-        signal_buffers: Sequence[BufferValue],
-        engram_lookback_ids: Sequence[TensorValue] | None = None,
-        visions: Sequence[VisionMerge] | None = None,
-    ) -> DecoderOutputs:
-        """Runs :meth:`serve` with one replica per device.
-
-        ``tokens``, ``input_row_offsets``, ``caches``,
-        ``engram_lookback_ids`` and ``visions`` are per device; logits come
-        from device 0.
-        """
-        lead = replicas[0]
-        t = tokens[0].shape[0]
-        rows = [
-            RaggedRows.from_offsets(
-                offsets,
-                t,
-                ops.cast(cache.swa_collection.cache_lengths, DType.int32),
+        consumed = n_kv + len(names)
+        extras = dict(zip(names, rest[n_kv:consumed], strict=True))
+        # The pipeline model's graph takes the EP inputs flat after the
+        # extras; the registered decoder passes ``ep``.
+        ep = (
+            ep
+            if ep is not None
+            else ep_init.flat_buffers(
+                self.ep_config, rest[consumed:], self.mesh
             )
-            for offsets, cache in zip(input_row_offsets, caches, strict=True)
-        ]
-        tokens_2d = [ops.reshape(tok, [1, t]) for tok in tokens]
-        x = DeepseekV41Trunk.tensor_parallel(
-            [replica.trunk for replica in replicas],
-            tokens_2d,
-            rows,
-            caches,
-            signal_buffers,
-            engram_operands=DeepseekV41._engram_operands_tensor_parallel(
-                replicas, tokens_2d, rows, engram_lookback_ids, signal_buffers
-            ),
-            visions=visions,
         )
-        return logits_postprocess(
-            ops.reshape(x, [t, lead.config.hidden_size]),
-            input_row_offsets[0],
-            return_n_logits,
-            norm=lead.norm,
-            lm_head=lead._lm_head,
-            return_logits=lead.config.return_logits,
-            return_hidden_states=lead.config.return_hidden_states,
-        )
-
-    @staticmethod
-    def split_replicas(
-        replicas: Sequence[DeepseekV41],
-        tokens: Sequence[TensorValue],
-        input_row_offsets: Sequence[TensorValue],
-        host_input_row_offsets: TensorValue,
-        data_parallel_splits: TensorValue,
-        caches: Sequence[CSA2Cache],
-        engram_lookback_ids: Sequence[TensorValue] | None = None,
-        *,
-        prefix: str = "",
-    ) -> ReplicaBatch:
-        """Cuts a replica-major batch into each device's own requests.
-
-        ``tokens``, ``input_row_offsets`` and ``engram_lookback_ids`` hold the
-        whole batch on every device; ``caches`` are per device, each covering
-        its replica's requests. ``host_input_row_offsets`` (the whole
-        batch's) and ``data_parallel_splits`` (``[n + 1]`` request
-        boundaries of the replicas) are on CPU. ``prefix`` names the split
-        dims, distinct per call within one graph.
-        """
-        n = len(replicas)
-        total = tokens[0].shape[0]
-        host_offsets = ops.cast(host_input_row_offsets, DType.int64)
-        local_tokens, local_offsets = split_batch_replicated(
-            [replica.device for replica in replicas],
-            list(tokens),
-            list(input_row_offsets),
-            host_offsets,
-            data_parallel_splits,
-            prefix=prefix,
-        )
-        rows = [
-            RaggedRows.from_offsets(
-                offsets,
-                tok.shape[0],
-                ops.cast(cache.swa_collection.cache_lengths, DType.int32),
-            )
-            for tok, offsets, cache in zip(
-                local_tokens, local_offsets, caches, strict=True
-            )
-        ]
-        lookbacks: list[TensorValue | None] = [None] * n
-        if engram_lookback_ids is not None:
-            lookbacks = [
-                ops.slice_tensor(
-                    lookback,
-                    [
-                        (
-                            slice(
-                                data_parallel_splits[i],
-                                data_parallel_splits[i + 1],
-                            ),
-                            f"{prefix}_engram_lookback_split_{i}",
-                        ),
-                        slice(None),
-                    ],
-                )
-                for i, lookback in enumerate(engram_lookback_ids)
-            ]
-        return ReplicaBatch(
-            tokens=[
-                ops.reshape(tok, [1, tok.shape[0]]) for tok in local_tokens
-            ],
-            batch_tokens=[ops.reshape(tok, [1, total]) for tok in tokens],
-            rows=rows,
-            replica_tokens=ReplicaTokens.from_splits(
-                host_offsets, data_parallel_splits, total, n
-            ),
-            lookbacks=lookbacks,
-        )
-
-    @staticmethod
-    def serve_data_parallel(
-        replicas: Sequence[DeepseekV41],
-        tokens: Sequence[TensorValue],
-        input_row_offsets: Sequence[TensorValue],
-        host_input_row_offsets: TensorValue,
-        data_parallel_splits: TensorValue,
-        return_n_logits: TensorValue,
-        caches: Sequence[CSA2Cache],
-        signal_buffers: Sequence[BufferValue],
-        engram_lookback_ids: Sequence[TensorValue] | None = None,
-        visions: Sequence[VisionMerge] | None = None,
-    ) -> DecoderOutputs:
-        """Runs :meth:`serve` with each device on its own replica's requests.
-
-        The arguments are as in :meth:`split_replicas`; ``visions`` hold the
-        whole batch's image rows on every device, and each device merges its
-        own. The streams are gathered onto device 0, which computes the
-        logits for the whole batch.
-        """
-        lead = replicas[0]
-        split = DeepseekV41.split_replicas(
-            replicas,
+        b = self.batch_from_parts(
             tokens,
             input_row_offsets,
-            host_input_row_offsets,
-            data_parallel_splits,
             caches,
-            engram_lookback_ids,
-        )
-        xs, _ = DeepseekV41Trunk.data_parallel_with_taps(
-            [replica.trunk for replica in replicas],
-            split.tokens,
-            split.batch_tokens,
-            split.rows,
-            caches,
-            signal_buffers,
-            split.replica_tokens,
-            tap_layer_ids=(),
-            engram_operands=DeepseekV41._engram_operands_data_parallel(
-                replicas, split
-            ),
-            visions=(
-                [
-                    vision.for_rows(
-                        offsets,
-                        data_parallel_splits[i],
-                        data_parallel_splits[i + 1],
-                    )
-                    for i, (vision, offsets) in enumerate(
-                        zip(visions, input_row_offsets, strict=True)
-                    )
-                ]
-                if visions is not None
+            extras,
+            data_parallel_splits=data_parallel_splits,
+            input_row_offsets_i64=input_row_offsets_i64,
+            ep=ep,
+            vision=vision,
+            history=(
+                distributed_history(
+                    tree.leaves(
+                        upstream["lookback_history"],
+                        leaf=RecurrentStateInputsPerDevice,
+                    ),
+                    kv_mapping,
+                )
+                if "lookback_history" in self.kv_params.children
                 else None
             ),
         )
-        return logits_postprocess(
-            gather_rows(xs, split.replica_tokens.total, signal_buffers),
-            input_row_offsets[0],
-            return_n_logits,
-            norm=lead.norm,
-            lm_head=lead._lm_head,
-            return_logits=lead.config.return_logits,
-            return_hidden_states=lead.config.return_hidden_states,
+        stream, pre = self.embed_stream(b)
+        stream, pre, _ = self._run_trunk(b, stream, pre, ())
+        hidden = mhc_final_collapse(stream, pre)
+        return self._outputs(
+            hidden, b.row_offsets, return_n_logits, live_ends=b.live_ends
         )
+
+    def _outputs(
+        self,
+        hidden: Tensor,
+        offsets: Tensor,
+        return_n_logits: Tensor,
+        live_ends: Tensor | None = None,
+    ) -> ModuleV3Outputs:
+        if self.dp > 1:
+            # One request's last row lives on its own rank (the offsets are
+            # rebased per rank), so the gather runs per shard and one
+            # allgather -- in rank order, which is global request order by
+            # construction of the splits -- hands the head every
+            # replica's requests.
+            normalized = self.norm(hidden)
+            last = gather_replica_rows(
+                gather_last_tokens(normalized, offsets, live_ends)
+            )
+            return ModuleV3Outputs(next_token_logits=self._compute_logits(last))
+        # A merge whose layout parks filler behind a row's live end must
+        # pass the live ends, or the gather reads a filler row.
+        last_idx = (live_ends if live_ends is not None else offsets[1:]) - 1
+        last_raw = F.gather(hidden, last_idx, axis=0)
+        hidden = self.norm(hidden)
+        last = F.gather(hidden, last_idx, axis=0)
+        next_logits = self._compute_logits(last)
+        logits = None
+        logit_offsets = None
+        if self.config.return_logits == ReturnLogits.ALL:
+            logits = self._compute_logits(hidden)
+            logit_offsets = (
+                offsets.local_shards[0] if offsets.is_distributed else offsets
+            )
+        elif self.config.return_logits == ReturnLogits.VARIABLE:
+            count = return_n_logits[0]
+            suffix = F.range(
+                count,
+                0,
+                -1,
+                out_dim="return_n_logits_range",
+                device=hidden.mapping,
+                dtype=DType.int64,
+            )
+            indices = (offsets[1:].unsqueeze(-1) - suffix).reshape([-1])
+            logits = self._compute_logits(F.gather(hidden, indices, axis=0))
+            logit_offsets = F.range(
+                0,
+                indices.shape[0] + count,
+                count,
+                out_dim="logit_offsets",
+                device=hidden.mapping,
+                dtype=DType.int64,
+            )
+            if logit_offsets.is_distributed:
+                logit_offsets = logit_offsets.local_shards[0]
+        hidden_states = None
+        if self.config.return_hidden_states == ReturnHiddenStates.LAST:
+            # Pre-final-norm rows, the same contract as the Llama3
+            # ModuleV3 model's ``last_h``; the head consumes the
+            # normalized ones.
+            hidden_states = (
+                last_raw.local_shards[0]
+                if last_raw.is_distributed
+                else last_raw
+            )
+        elif (
+            self.config.return_hidden_states
+            == ReturnHiddenStates.ALL_NORMALIZED
+        ):
+            hidden_states = (
+                hidden.local_shards[0] if hidden.is_distributed else hidden
+            )
+        return ModuleV3Outputs(
+            next_token_logits=next_logits,
+            logits=logits,
+            logit_offsets=logit_offsets,
+            hidden_states=hidden_states,
+        )
+
+    def _compute_logits(self, hidden: Tensor) -> Tensor:
+        logits = self.head(hidden)
+        if logits.is_distributed:
+            if any(
+                isinstance(p, Sharded) and p.axis in (-1, logits.rank - 1)
+                for p in logits.placements
+            ):
+                logits = F.allgather(logits, tensor_axis=-1)
+            logits = logits.local_shards[0]
+        return logits.cast(DType.float32)

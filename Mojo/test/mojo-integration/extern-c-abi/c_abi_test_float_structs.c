@@ -10,18 +10,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C ABI reference implementation for FLOAT struct tests
-// Mojo tests: test_struct_argument_float_*.mojo,
-// test_struct_argument_double_*.mojo, test_struct_argument_mixed_*.mojo These
-// test SSE register classification vs INTEGER classification
 
 #include <stdint.h>
 
-// ============================================================================
-// Pure Float Structs - SSE Register Class
-// ============================================================================
-
-// 4-byte: single float (SSE class)
 struct FloatStruct4 {
   float a;
 };
@@ -31,7 +22,6 @@ struct FloatStruct4 c_func_float_4byte(struct FloatStruct4 s) {
   return s;
 }
 
-// 8-byte: two floats (SSE class)
 struct FloatStruct8 {
   float a;
   float b;
@@ -43,7 +33,6 @@ struct FloatStruct8 c_func_float_8byte(struct FloatStruct8 s) {
   return s;
 }
 
-// 8-byte: single double (SSE class)
 struct DoubleStruct8 {
   double a;
 };
@@ -53,7 +42,6 @@ struct DoubleStruct8 c_func_double_8byte(struct DoubleStruct8 s) {
   return s;
 }
 
-// 12-byte: three floats (SSE class)
 struct FloatStruct12 {
   float a;
   float b;
@@ -67,7 +55,6 @@ struct FloatStruct12 c_func_float_12byte(struct FloatStruct12 s) {
   return s;
 }
 
-// 16-byte: four floats (SSE class)
 struct FloatStruct16 {
   float a;
   float b;
@@ -83,7 +70,6 @@ struct FloatStruct16 c_func_float_16byte(struct FloatStruct16 s) {
   return s;
 }
 
-// 16-byte: two doubles (SSE class)
 struct DoubleStruct16 {
   double a;
   double b;
@@ -95,7 +81,6 @@ struct DoubleStruct16 c_func_double_16byte(struct DoubleStruct16 s) {
   return s;
 }
 
-// 17-byte: four floats + one byte (MEMORY class - too large)
 struct FloatStruct17 {
   float a;
   float b;
@@ -113,7 +98,6 @@ struct FloatStruct17 c_func_float_17byte(struct FloatStruct17 s) {
   return s;
 }
 
-// 33-byte: large float struct (eight Float32 + UInt8, MEMORY class)
 struct FloatStruct33 {
   float f1;
   float f2;
@@ -139,10 +123,6 @@ struct FloatStruct33 c_func_float_33byte(struct FloatStruct33 s) {
   return s;
 }
 
-// ============================================================================
-// Mixed Int/Float Structs - Complex Classification
-// ============================================================================
-
 // 8-byte: int32 + float (first eightbyte has both INTEGER and SSE -> INTEGER
 // wins)
 struct MixedIntFloat8 {
@@ -156,7 +136,6 @@ struct MixedIntFloat8 c_func_mixed_if_8byte(struct MixedIntFloat8 s) {
   return s;
 }
 
-// 12-byte: int32 + double (split across eightbytes)
 struct MixedIntDouble12 {
   int32_t i;
   double d;
@@ -168,7 +147,6 @@ struct MixedIntDouble12 c_func_mixed_id_12byte(struct MixedIntDouble12 s) {
   return s;
 }
 
-// 16-byte: double + int64 (SSE + INTEGER)
 struct MixedDoubleInt16 {
   double d;
   int64_t i;
@@ -180,7 +158,6 @@ struct MixedDoubleInt16 c_func_mixed_di_16byte(struct MixedDoubleInt16 s) {
   return s;
 }
 
-// 16-byte: int64 + double (INTEGER + SSE, order matters)
 struct MixedIntDouble16 {
   int64_t i;
   double d;
@@ -192,7 +169,6 @@ struct MixedIntDouble16 c_func_mixed_id_16byte(struct MixedIntDouble16 s) {
   return s;
 }
 
-// 24-byte: complex mixed (int32, float, double, int32)
 struct MixedComplex24 {
   int32_t i1;
   float f;
@@ -207,10 +183,6 @@ struct MixedComplex24 c_func_mixed_complex_24byte(struct MixedComplex24 s) {
   s.i2 += 1;
   return s;
 }
-
-// ============================================================================
-// Heterogeneous Float Structs - Non-HFA (violate homogeneity requirement)
-// ============================================================================
 
 // 12-byte: float + double (mixed float types, NOT an HFA on ARM64)
 // ARM64 AAPCS: Heterogeneous → use GPR coercion (IntegerPair)
@@ -237,10 +209,6 @@ struct MixedFloat64Float32 c_func_mixed_f64_f32(struct MixedFloat64Float32 s) {
   s.f += 1.0f;
   return s;
 }
-
-// ============================================================================
-// Excessive Field Count - Non-HFA (violate ≤4 field limit)
-// ============================================================================
 
 // 20-byte: five floats (homogeneous but >4 fields, NOT an HFA on ARM64)
 // ARM64 AAPCS: >16 bytes → passed by pointer (MEMORY class)

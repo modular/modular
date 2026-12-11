@@ -801,7 +801,7 @@ FailureOr<SmallVector<MOOutputStorage>> MOOpLoweringState::createOutputStorage(
   SmallVector<Value> results;
   for (auto [idx, res] : llvm::enumerate(opBeingLowered->getResults())) {
     if (!inplaceAllocIndicesSet.contains(idx) &&
-        !isa<MO::ChainType, MO::OpaqueType>(res.getType()))
+        !isa<MO::ChainType>(res.getType()))
       results.push_back(opBeingLowered->getResult(idx));
   }
 
@@ -872,7 +872,7 @@ MOOpLoweringState::createOutputTensorSpecs() {
       continue;
 
     // The kernel lowering handles these separately.
-    if (isa<MO::ChainType, MO::OpaqueType, MOGG::ShapeFuncResultType>(type))
+    if (isa<MO::ChainType, MOGG::ShapeFuncResultType>(type))
       continue;
 
     auto moTensorType = dyn_cast<MO::TensorType>(type);

@@ -17,7 +17,7 @@
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // Checked in full rather than just for the pointer, because this is also
 // the smallest case that pins where each half comes from. `@Ptr`'s argument is
@@ -35,17 +35,66 @@ lit.struct.decl @Node {
 
 // -----
 
+// A stored reference also breaks the cycle, including through a generic
+// wrapper whose parameter is the pointee type.
+lit.struct.decl @Ref<ty: type> register_passable {
+  lit.struct.field address : !lit.ref<!kgen.param<ty>, imm #lit.any.origin>
+} <transparentWrapper>
+
+// CHECK-LABEL: kgen.struct.generator @RefNode
+// CHECK-SAME: pointer<none>
+lit.struct.decl @RefNode {
+  lit.struct.field next : !lit.struct<@Ref<:type !lit.struct<@RefNode>>>
+}
+
+// -----
+
+// A stored reference uses the opaque pointer layout even when the pointee
+// has a concrete, non-recursive layout.
+lit.struct.decl @StoredRef {
+  lit.struct.field address : !lit.ref<!kgen.scalar<si32>, imm #lit.any.origin>
+}
+
+lit.struct.decl @Box<ty: type> {
+  lit.struct.field value : !kgen.param<ty>
+}
+
+// CHECK-LABEL: kgen.struct.generator @Holder
+// CHECK-SAME: [typevalue<#kgen.genref<@StoredRef>>, struct<(pointer<none>) memoryOnly>]
+lit.struct.decl @Holder {
+  lit.struct.field box : !lit.struct<@Box<:type !lit.struct<@StoredRef>>>
+}
+
+// -----
+
+// Closure ABI decomposition needs the pointee type of a borrowed capture.
+lit.struct.decl @"closure$test::__storage" {
+  lit.struct.field capture : !lit.ref<!kgen.scalar<si32>, imm #lit.any.origin>
+}
+
+lit.struct.decl @Box<ty: type> {
+  lit.struct.field value : !kgen.param<ty>
+}
+
+// CHECK-LABEL: kgen.struct.generator @ClosureHolder
+// CHECK-SAME: [typevalue<#kgen.genref<@"closure$test::__storage">>, struct<(pointer<scalar<si32>>) memoryOnly>]
+lit.struct.decl @ClosureHolder {
+  lit.struct.field box : !lit.struct<@Box<:type !lit.struct<@"closure$test::__storage">>>
+}
+
+// -----
+
 //===----------------------------------------------------------------------===//
 // A non-parametric wrapper behind an aggregate.
 //===----------------------------------------------------------------------===//
 
 lit.struct.decl @PtrToNode register_passable {
   lit.struct.field address : !kgen.pointer<:type !lit.struct<@Node>>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Wrap<ty: type> register_passable {
   lit.struct.field x : !kgen.struct<(ty)>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    pointer<none>
@@ -62,11 +111,11 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Box<ty: type> register_passable {
   lit.struct.field val : !kgen.param<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    pointer<none>
@@ -84,7 +133,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    pointer<none>
@@ -100,7 +149,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Box<ty: type> {
   lit.struct.field val : !kgen.param<ty>
@@ -129,7 +178,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Aligned register_passable {
   lit.struct.field a : !kgen.scalar<index>
@@ -179,11 +228,11 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Wrap<ty: type> register_passable {
   lit.struct.field x : !kgen.struct<(ty)>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    , struct<(pointer<none>)>]) memoryOnly>
@@ -203,11 +252,11 @@ lit.trait.decl @AnyType {}
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @Tup<Ts: !kgen.param_list<!lit.trait<@AnyType>>> register_passable {
   lit.struct.field storage : !kgen.struct<:!kgen.param_list<!lit.trait<@AnyType>> Ts>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    , pointer<none>]]>>>, struct<(pointer<none>)>]) memoryOnly>
@@ -227,7 +276,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    (next: variant<pointer<none>, scalar<index>>) memoryOnly>
@@ -244,11 +293,11 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 lit.struct.decl @VarStorage<Ts: !kgen.param_list<!kgen.type>> register_passable {
   lit.struct.field impl : !kgen.variant<[rebind(:!kgen.param_list<!kgen.type> Ts)]>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Node
 // CHECK-SAME:    , variant<pointer<none>>]) memoryOnly>
@@ -266,7 +315,7 @@ lit.struct.decl @Node {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // COM: `(...)` is a layout, so the field's type value keeps only the layout.
 // CHECK-LABEL: kgen.struct.generator @Node =
@@ -306,7 +355,7 @@ lit.struct.decl @NodeValue {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Rec
 // CHECK-SAME:    (next: struct<(pointer<none>)>) memoryOnly>
@@ -328,7 +377,7 @@ lit.struct.decl @Rec<ty: type> {
 
 lit.struct.decl @Ptr<ty: type> register_passable {
   lit.struct.field address : !kgen.pointer<ty>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.struct.generator @Rec
 // CHECK-SAME:    (next: [typevalue<#kgen.genref<@Ptr<:type
@@ -344,4 +393,3 @@ lit.struct.decl @Rec<ty: type> {
 lit.struct.decl @User {
   lit.struct.field r : !lit.struct<@Rec<:type !kgen.scalar<index>>>
 }
-

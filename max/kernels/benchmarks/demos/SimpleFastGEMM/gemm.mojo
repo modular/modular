@@ -14,7 +14,7 @@
 # Meant to be run on an AVX512 system
 
 from std.math import align_up
-from std.memory import Layout as AllocLayout, dealloc
+from std.memory import alloc, Layout as AllocLayout, dealloc
 from std.sys import align_of, prefetch, simd_width_of
 from std.sys.intrinsics import PrefetchOptions
 
@@ -229,10 +229,10 @@ def main() raises:
         c[i] = Scalar[dtype](i)
         c2[i] = Scalar[dtype](i)
 
-    prepack_B(b.ptr, b2.ptr, k, n, kc, nc)
+    prepack_B(b.unsafe_ptr(), b2.unsafe_ptr(), k, n, kc, nc)
 
     gemm_naive(am, bm, cm, m, n, k)
-    gemm(a.ptr, b2.ptr, c2.ptr, m, n, k, mc, nc, kc)
+    gemm(a.unsafe_ptr(), b2.unsafe_ptr(), c2.unsafe_ptr(), m, n, k, mc, nc, kc)
     var errors: Int = 0
     for i in range(m * n):
         if c[i] != c2[i]:
@@ -240,7 +240,17 @@ def main() raises:
     print(t"{errors}/{m * n} errors")
 
     def bench_gemm() {var}:
-        gemm(a.ptr, b2.ptr, c2.ptr, m, n, k, mc, nc, kc)
+        gemm(
+            a.unsafe_ptr(),
+            b2.unsafe_ptr(),
+            c2.unsafe_ptr(),
+            m,
+            n,
+            k,
+            mc,
+            nc,
+            kc,
+        )
 
     var num_warmup: Int = 1
     var time = std.benchmark.run(bench_gemm, num_warmup).mean()

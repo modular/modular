@@ -45,18 +45,10 @@ bazel_dep(name = "buildifier_prebuilt", version = "8.2.1", dev_dependency = True
 
 archive_override(
     module_name = "rules_mojo",
-    integrity = "sha256-hN3p8io1Of4cjK6WuUGyhSc2FZcetc3G/TjZ15ZE5dg=",
-    patch_strip = 1,
-    patches = [
-        # Left as a patch for now since it may not be worth upstreaming.
-        "//bazel/public-patches:rules_mojo_toolchain.patch",
-        # TODO(SDLC-4491): Upstream this to `rules_mojo`.
-        # Lets tools/bazel invalidate the detected GPU set when the host reboots.
-        "//bazel/public-patches:rules_mojo_host_fingerprint.patch",
-    ],
-    strip_prefix = "rules_mojo-11d2897b37811f6e8884a5d573f48b3a48f47272",
+    integrity = "sha256-H163tN1rg1KpU3Fy9Nz2AttarEAzg0C/RzuboQ71tkA=",
+    strip_prefix = "rules_mojo-db4e1aeddee9abe87155caaaa0c62d593eb7b6ab",
     urls = [
-        "https://github.com/modular/rules_mojo/archive/11d2897b37811f6e8884a5d573f48b3a48f47272.tar.gz",
+        "https://github.com/modular/rules_mojo/archive/db4e1aeddee9abe87155caaaa0c62d593eb7b6ab.tar.gz",
     ],
 )
 
@@ -334,6 +326,19 @@ http_archive(
     build_file = "//bazel/public-patches:uccl_prebuilt.BUILD",
     sha256 = "7e0075c406319230c94326a29cbd741d516cc783d61e48480c5c4ac27bb46a3a",
     url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/uccl_prebuilt/341835eb5894a437e785ef56ae0afc4d96e856f4/7e0075c406319230c94326a29cbd741d516cc783d61e48480c5c4ac27bb46a3a/uccl-prebuilt-rocm-linux-x86-64.tar.gz",
+)
+
+# The rocjitsu gfx1250 (MI455X) emulator, for `bazel test`-able CDNA5 runtime
+# checks: there is no gfx1250 hardware, so those run on the emulator with its
+# race detector on. Built by utils/build-rocjitsu.sh at the rocm-systems
+# revision in the URL's version segment, with the local emulator patches in
+# utils/rocjitsu/patches; rebuild, upload with the command it prints, and bump
+# the sha256 + url to update it.
+http_archive(
+    name = "rocjitsu_prebuilt",
+    build_file = "//bazel/public-patches:rocjitsu_prebuilt.BUILD",
+    sha256 = "6b69bf69a033e846ac14b5c55571a883ecffd8b98ff080ed5aaf80b8141d892f",
+    url = "https://modular-bazel-artifacts-public.s3.amazonaws.com/artifacts/rocjitsu_prebuilt/d52cbcd510e462abeccda3d93275996fb7ab1a25/6b69bf69a033e846ac14b5c55571a883ecffd8b98ff080ed5aaf80b8141d892f/rocjitsu-prebuilt-linux-x86-64.tar.gz",
 )
 
 http_archive(
@@ -783,6 +788,15 @@ genrule(
 )
 
 mojo = use_extension("@rules_mojo//mojo:extensions.bzl", "mojo")
+mojo.toolchain(
+    sha256s = {
+        "linux_aarch64": "963141d97bed5d7afc01eea54dcfc12143b345f02ee8ed91a2f08254da24604c",
+        "linux_x86_64": "6a74919264b34f19b5674587e4ef9b8105241897800316f8aa40c545533fca0f",
+        "macos_arm64": "1a24cdd221274ab7c6aa397c329f36c958ab5dd86a575a343e7963908efbb19f",
+        "mojo_compiler_mojo_libs": "32b44ec09bbe092715bc7e0333bdcf089e24ed74196f1ac62ab489c7977049fc",
+    },
+    version = "1.3.0.dev2026111601",
+)
 mojo.gpu_toolchains(
     # nvidia-smi / amd-smi output -> GPU name, empty string to ignore GPU
     gpu_mapping = {
@@ -866,7 +880,12 @@ mojo.gpu_toolchains(
         "metal4": "metal:4",
     },
 )
-use_repo(mojo, "mojo_gpu_toolchains", "mojo_host_platform")
+use_repo(
+    mojo,
+    "mojo_gpu_toolchains",
+    "mojo_host_platform",
+    "mojo_toolchains",
+)
 
 http_archive(
     name = "bazel_clang_tidy",

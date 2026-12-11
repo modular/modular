@@ -144,8 +144,7 @@ case "$TOOL" in
                -//max/kernels/test/gpu/nn:attention/test_fa4_splitk_combine_pdl.mojo.test \
                -//max/kernels/test/gpu/nn:test_mha_fallback_pdl_wait.mojo.test \
                -//max/kernels/test/gpu/nn:test_mla_decode_combine_pdl.mojo.test \
-               -//max/kernels/test/gpu/nn:test_moe_routing_pdl.mojo.test \
-               -//max/kernels/test/gpu/nn:test_rowwise_pdl_race.mojo.test ;;
+               -//max/kernels/test/gpu/nn:test_moe_routing_pdl.mojo.test ;;
   synccheck) EXTRA="" ;;
   redzone)   EXTRA="" ;;
   *) usage ;;

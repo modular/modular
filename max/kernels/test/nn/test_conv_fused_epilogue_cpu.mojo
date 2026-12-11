@@ -79,7 +79,7 @@ def test_conv_nhwc_direct_fused() raises:
 
     # FIXME: The epilogue captures output while the convolution also takes it
     # mutably; each row is read only after convolution writes it.
-    var out_ptr = fused_tt.ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+    var out_ptr = fused_tt.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var col_stride = F
     var row_stride = output_dims[1] * F
     var plane_stride = output_dims[0] * row_stride
@@ -242,7 +242,7 @@ def test_conv_transposed_cpu_fused() raises:
 
     # FIXME: The epilogue captures output while the convolution also takes it
     # mutably; each row is read only after convolution writes it.
-    var out_ptr = fused_tt.ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+    var out_ptr = fused_tt.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
     var col_stride = F
     var row_stride = output_dims[1] * F
     var plane_stride = output_dims[0] * row_stride

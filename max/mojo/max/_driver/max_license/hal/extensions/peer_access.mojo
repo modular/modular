@@ -12,21 +12,24 @@
 # ===----------------------------------------------------------------------=== #
 from std.memory import MaybeUninit
 
-from ..plugin import RawDriver
+from ..plugin import RawDriver, raise_on_error
 from ..plugins import (
     ContextHandle,
     DeviceHandle,
     HALFunction,
+    HALSymbolGroup,
     OutParam,
     PluginResultCode,
-    RawPluginComponent,
 )
-from ..status import STATUS_SUCCESS, HALError
+from ..status import HALError
 from .traits import PeerAccessV1
 
 
-struct RawPluginPeerAccess(PeerAccessV1, RawPluginComponent):
+struct RawPluginPeerAccess(HALSymbolGroup, PeerAccessV1):
     """Peer-access entry points of `M_driver_peer.h`, shared by CUDA and HIP."""
+
+    comptime manifest_group = "peer_access"
+    comptime manifest_required = False
 
     var device_can_access_peer: HALFunction[
         "M_driver_device_can_access_peer",
@@ -34,7 +37,7 @@ struct RawPluginPeerAccess(PeerAccessV1, RawPluginComponent):
             device: DeviceHandle,
             peer: DeviceHandle,
             out_can_access: OutParam[Bool, _],
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
     var context_enable_peer_access: HALFunction[
@@ -42,7 +45,7 @@ struct RawPluginPeerAccess(PeerAccessV1, RawPluginComponent):
         def(
             context: ContextHandle,
             peer: ContextHandle,
-        ) thin abi("C") -> PluginResultCode,
+        ) thin abi(.c) -> PluginResultCode,
         required=True,
     ]
 
@@ -50,24 +53,20 @@ struct RawPluginPeerAccess(PeerAccessV1, RawPluginComponent):
         self, driver: RawDriver, device: DeviceHandle, peer: DeviceHandle
     ) raises HALError -> Bool:
         var value = MaybeUninit[Bool]()
-        var status = self.device_can_access_peer.get()(
-            device, peer, OutParam[Bool](to=value)
+        raise_on_error(
+            driver,
+            self.device_can_access_peer.get()(
+                device, peer, OutParam[Bool](to=value)
+            ),
+            "query peer access",
         )
-        if status != STATUS_SUCCESS:
-            var err = driver.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(t"failed to query peer access: {err.message}"),
-            )
         return value.unsafe_assume_init()
 
     def enable_peer_access(
         self, driver: RawDriver, context: ContextHandle, peer: ContextHandle
     ) raises HALError:
-        var status = self.context_enable_peer_access.get()(context, peer)
-        if status != STATUS_SUCCESS:
-            var err = driver.get_status_message(status)
-            raise HALError(
-                err.status,
-                message=String(t"failed to enable peer access: {err.message}"),
-            )
+        raise_on_error(
+            driver,
+            self.context_enable_peer_access.get()(context, peer),
+            "enable peer access",
+        )

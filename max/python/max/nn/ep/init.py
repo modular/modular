@@ -60,6 +60,7 @@ from max.nn.ep_config import (
     _EP_LOCAL_SYNC_RESERVED_WORDS,
     _EP_P2P_SMALL_WORDS,
     NUM_GROUPS,
+    NVSHMEM_EP_BACKEND,
     EPConfig,
 )
 from max.support.human_readable_formatter import to_human_readable_bytes
@@ -445,8 +446,9 @@ def start(
         The exchange.
 
     Raises:
-        ValueError: If ``eplb`` is given without EPLB or missing with it, or
-            if the devices of this node report different node IDs.
+        ValueError: If ``eplb`` is given without EPLB or missing with it, if
+            the devices of this node report different node IDs, or if
+            ``config`` sets a node ID that its EP backend contradicts.
     """
     if (eplb is not None) != config.eplb_enabled:
         raise ValueError(
@@ -484,12 +486,7 @@ def start(
     ]
     tables = [Buffer.from_numpy(p[:, t]) for t in range(3) for p in per_group]
 
-    node_ids = outputs[n_gpus] // n_gpus
-    if not np.all(node_ids == node_ids[0]):
-        raise ValueError(
-            "All GPUs in the same node must have the same node ID."
-        )
-    node_id = int(node_ids[0])
+    node_id = _resolve_node_id(config, outputs[n_gpus] // n_gpus)
     _logger.info(f"Initialized EP for node {node_id}")
     maps = [*eplb[0], *eplb[1]] if eplb is not None else []
     return EPExchange(
@@ -501,6 +498,38 @@ def start(
         ),
         (*counters, *tables, *maps, *expert_load),
     )
+
+
+def _resolve_node_id(config: EPConfig, node_ids: npt.NDArray[Any]) -> int:
+    """Returns the node ID ``config``'s backend placed this process at.
+
+    ``node_ids`` holds, per device, the backend's rank divided by the GPUs
+    per node. Refuses a node ID the user configured that the backend
+    contradicts, which otherwise loads another node's experts: a per-node
+    launcher gives every node its own single-node world, so the backend
+    numbers them all 0.
+    """
+    if not np.all(node_ids == node_ids[0]):
+        raise ValueError(
+            "All GPUs in the same node must have the same node ID."
+        )
+    node_id = int(node_ids[0])
+    if config.node_id >= 0 and node_id != config.node_id:
+        # Only NVSHMEM reaches its other nodes through MPI, so only its
+        # advice may ask for an MPI world.
+        advice = (
+            f"all {config.n_nodes} nodes must join one MPI world of"
+            f" {config.n_nodes} processes, ordered by node ID"
+            if config.backend == NVSHMEM_EP_BACKEND
+            else f"the backend numbers its {config.n_nodes} nodes across its"
+            " own world, ordered by node ID"
+        )
+        raise ValueError(
+            f"EP node ID {config.node_id} was configured, but the"
+            f" {config.backend!r} backend placed this process's GPUs at node"
+            f" {node_id}; {advice}"
+        )
+    return node_id
 
 
 def _fused_moe_ready(

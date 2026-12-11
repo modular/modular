@@ -40,25 +40,28 @@ struct Route(Copyable, ImplicitlyCopyable, Movable):
     var cluster_x: Int
     var split_k: Int
     var swap: Bool
+    var stages: Int
 
 
 def _bf16_rows[N: Int, K: Int]() -> List[TuningConfigSM100]:
     """The bf16 outlier rows the dispatcher would consider for this (N, K)."""
     return Table(_get_tuning_list_sm100_bf16(), "bf16_heuristic_outliers").find(
-        rule=lambda (x: TuningConfigSM100) -> Bool: x.K == K and x.N == N
+        rule=lambda x: x.K == K and x.N == N
     )
 
 
-def _row_count[N: Int, K: Int]() -> Int:
+def _row_count[N: Int, K: Int](m_below: Int = Int.max) -> Int:
+    """The number of rows for this (N, K) whose band starts below `m_below`."""
     var n = 0
-    comptime for _config in _bf16_rows[N, K]():
-        n += 1
+    comptime for config in _bf16_rows[N, K]():
+        if config.M < m_below:
+            n += 1
     return n
 
 
 def _route[N: Int, K: Int](m: Int) -> Route:
     """The row `_sm100_outlier_configs` would pick for `m`, first match wins."""
-    var out = Route(False, 0, 0, 0, 0, 0, 0, 0, False)
+    var out = Route(False, 0, 0, 0, 0, 0, 0, 0, False, 0)
     comptime for config in _bf16_rows[N, K]():
         if not out.found and m >= config.M and m < config.M_end:
             out = Route(
@@ -71,6 +74,7 @@ def _route[N: Int, K: Int](m: Int) -> Route:
                 config.cluster_shape[0],
                 config.num_split_k,
                 config.swapAB,
+                config.num_pipeline_stages,
             )
     return out
 
@@ -85,6 +89,7 @@ def assert_band[
     cta_group: Int = 2,
     cluster_x: Int = 2,
     split_k: Int = 1,
+    stages: Int = 0,
 ](label: String) raises:
     """Both edges of `[m_start, m_end)` route to the row with these knobs."""
     comptime for m in [m_start, m_end - 1]:
@@ -99,6 +104,7 @@ def assert_band[
         assert_equal(route.cluster_x, cluster_x, String(at, ": cluster_x"))
         assert_equal(route.split_k, split_k, String(at, ": split-K"))
         assert_equal(route.swap, True, String(at, ": swapAB"))
+        assert_equal(route.stages, stages, String(at, ": pipeline stages"))
     print("[PASS] ", label, " M [", m_start, ", ", m_end, ") -> mma ", mma_m)
 
 
@@ -142,3 +148,16 @@ def main() raises:
     assert_equal(_row_count[128, 6144](), 1, "indexer key rows")
     assert_band[128, 6144, 1, 257, 128, 32, 1, 1, 8]("indexer key")
     assert_heuristic[128, 6144]("indexer key", 257)
+
+    # GLM-5.3-Flash's KDA gate up-projections at TP4 (N 2048, K 128): one-CTA
+    # tiles with a two-stage ring, the token tile growing with M. The count
+    # covers decode M only, so rows for prefill M don't change it.
+    assert_equal(
+        _row_count[2048, 128](m_below=193), 5, "KDA gate up decode rows"
+    )
+    assert_band[2048, 128, 1, 33, 64, 8, 1, 1, 1, 2]("KDA gate up")
+    assert_band[2048, 128, 33, 65, 64, 16, 1, 1, 1, 2]("KDA gate up")
+    assert_band[2048, 128, 65, 97, 64, 24, 1, 1, 1, 2]("KDA gate up")
+    assert_band[2048, 128, 97, 129, 64, 32, 1, 1, 1, 2]("KDA gate up")
+    assert_band[2048, 128, 129, 193, 64, 48, 1, 1, 1, 2]("KDA gate up")
+    assert_heuristic[2048, 128]("KDA gate up", 193)

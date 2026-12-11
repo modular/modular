@@ -50,13 +50,6 @@ namespace M::MOGG {
 // MLIR attribute keys (carried on MOGG ops)
 //===----------------------------------------------------------------------===//
 
-/// Module-level map from simple struct names ("MyStruct") to fully-qualified
-/// Mojo names ("foo.bar.MyStruct"). Written by `mogg-import-packages`, read by
-/// `mogg-rewrite-opaque-types`; it travels with the module so callers needn't
-/// re-walk packages.
-constexpr MojoStaticValue kOpaqueTypeMappingAttrName =
-    "mogg.opaque_type_mapping";
-
 /// The built-in kernel packages the registry was built from, under the names
 /// they import as. Written by `mogg-import-packages`, read by `EmitMojo`,
 /// which imports each one so a kernel's fully-qualified path resolves.
@@ -64,6 +57,12 @@ constexpr MojoStaticValue kOpaqueTypeMappingAttrName =
 /// import path rather than a list the compiler carries.
 constexpr MojoStaticValue kBuiltInKernelPackagesAttrName =
     "mogg.builtin_kernel_packages";
+
+/// Marks a module whose kernel decls came from `mogg-import-packages`,
+/// directly or through `copyKernelDecls`. A compile of such a module skips the
+/// import.
+constexpr MojoStaticValue kKernelDeclsSeededAttrName =
+    "mogg.kernel_decls_seeded";
 
 /// The `@register` decorators, owned by KGEN's `LITUtils.h`, which the Mojo
 /// parser also uses. A kernel struct's method names are
@@ -167,7 +166,7 @@ constexpr MojoStaticValue kMojoInternalDpsUintTypeName = "std::UInt";
 constexpr MojoStaticValue kMojoInternalDpsBoolTypeName = "std::Bool";
 constexpr MojoStaticValue kMojoInternalDpsIndexListTypeName = "std::IndexList";
 
-/// In `buildOpaqueSymbol`'s dotted form, for `isOpaqueWithTypeName`.
+/// In `buildStructTypeName`'s dotted form, for `isUnsupportedStructNamed`.
 constexpr MojoStaticValue kMojoInternalDpsCoordTypeQualifiedName =
     "std.utils.coord.Coord";
 constexpr MojoStaticValue kMojoInternalDpsIndexListTypeQualifiedName =
@@ -284,7 +283,7 @@ constexpr MojoStaticValue kFnTypeOf = "type_of";
 // Mojo enum values
 //===----------------------------------------------------------------------===//
 
-constexpr MojoStaticValue kEnumAddressSpaceGeneric = "GENERIC";
+constexpr MojoStaticValue kEnumAddressSpaceGeneric = "generic";
 constexpr MojoStaticValue kEnumIoInput = "extensibility.IO.Input";
 constexpr MojoStaticValue kEnumTraceLevelOp =
     "max.runtime.tracing.TraceLevel.OP";
@@ -390,7 +389,7 @@ constexpr MojoStaticValue kDecoratorNoInline = "@inline(.never)";
 //===----------------------------------------------------------------------===//
 
 constexpr MojoStaticValue kComptimeOpaquePointer =
-    "OpaquePointer[MutAnyOrigin]";
+    "std.memory.OpaquePointer[MutAnyOrigin]";
 constexpr MojoStaticValue kComptimeInputTensor = "extensibility.InputTensor";
 constexpr MojoStaticValue kComptimeOutputTensor = "extensibility.OutputTensor";
 constexpr MojoStaticValue kComptimeMutableInputTensor =
@@ -769,7 +768,7 @@ public:
   /// `*.elementwise` overload expects. The pointer is cast before wrapping so
   /// `linear_idx_type` is recomputed for GENERIC; casting the whole tile would
   /// keep the dst-space type and fail to match:
-  ///   `TileTensor(storage.unsafe_address_space_cast[AddressSpace.GENERIC]()
+  ///   `TileTensor(storage.unsafe_address_space_cast[AddressSpace.generic]()
   ///               .unsafe_origin_cast[MutAnyOrigin](), layout)`
   static MojoValue fromGenericStorage(const MojoValue &storage,
                                       const MojoValue &layout) {

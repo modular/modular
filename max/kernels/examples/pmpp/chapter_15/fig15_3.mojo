@@ -18,7 +18,6 @@ from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 comptime bM = 64
 comptime bN = 64
@@ -34,7 +33,7 @@ def loadTile(
     lda: Int,
     maxRow: Int,
     maxCol: Int,
-    T_s: MutPointer[Float32, _, address_space=.SHARED],
+    T_s: MutPointer[Float32, _, address_space=.shared],
     ldas: Int,
     height: Int,
     width: Int,
@@ -100,10 +99,10 @@ def mm_tiled_kernel(
     var Cr = SIMD[.float32, tM * tN](0.0)
 
     # Allocate shared memory
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var A_s_storage = Array[Float32, bM * bK](uninitialized=True)
     var A_s = A_s_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var B_s_storage = Array[Float32, bK * bN](uninitialized=True)
     var B_s = B_s_storage.unsafe_ptr()
 
@@ -189,17 +188,13 @@ def main() raises:
     )
 
     # Allocate host memory
-    var h_A = unsafe_alloc[Float32](M * K)
-    var h_B = unsafe_alloc[Float32](K * N)
-    var h_C_gpu = unsafe_alloc[Float32](M * N)
-    var h_C_cpu = unsafe_alloc[Float32](M * N)
+    var h_C_gpu = List(length=M * N, fill=Float32(0))
+    var h_C_cpu = List(length=M * N, fill=Float32(0))
 
     # Initialize matrices
     print("Initializing matrices...")
-    for i in range(M * K):
-        h_A[i] = Float32(i + 1)
-    for i in range(K * N):
-        h_B[i] = Float32(i + 1)
+    var h_A = List[Float32](length=M * K, fill_with=lambda i: Float32(i + 1))
+    var h_B = List[Float32](length=K * N, fill_with=lambda i: Float32(i + 1))
 
     # GPU computation
     with DeviceContext() as ctx:
@@ -246,7 +241,7 @@ def main() raises:
 
     # CPU verification
     print("Running CPU verification...")
-    cpu_mm(h_A, h_B, h_C_cpu, M, N, K)
+    cpu_mm(h_A.unsafe_ptr(), h_B.unsafe_ptr(), h_C_cpu.unsafe_ptr(), M, N, K)
     print("CPU computation complete")
 
     # Verify results
@@ -296,9 +291,3 @@ def main() raises:
         print("✓ SUCCESS: All results match within tolerance!")
     else:
         print("✗ FAILED: Results do not match!")
-
-    # Cleanup
-    h_A.unsafe_free()
-    h_B.unsafe_free()
-    h_C_gpu.unsafe_free()
-    h_C_cpu.unsafe_free()

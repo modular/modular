@@ -88,6 +88,9 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     longrope_scaling_params: LongRoPEScalingParams | None = None
     logits_scaling: float = 1.0
     return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    target_layer_ids: list[int] | None = None
+    """For ``ReturnHiddenStates.SELECTED_LAYERS``, the layers whose outputs
+    (post-residual, before the final norm) are returned, in layer order."""
     quantization_encoding: SupportedEncoding | None = None
 
     @classmethod
@@ -344,6 +347,8 @@ class Llama3DecoderConfig(Llama3Config):
     ) -> None:
         """Completes the config in place with checkpoint-dependent fields."""
         if isinstance(return_logits, ModelOutputConfig):
+            if return_logits.target_layer_ids:
+                self.target_layer_ids = list(return_logits.target_layer_ids)
             return_hidden_states = return_logits.return_hidden_states
             return_logits = return_logits.return_logits
         super().finalize(

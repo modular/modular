@@ -108,7 +108,7 @@ def _accum_bf16_to_fp32_kernel[
     first_slice: Bool,
 ](
     accum_fp32_ptr: MutPointer[Float32, MutAnyOrigin],
-    src_bf16_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_bf16_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     per_batch_elems: Int32,
 ):
     """Elementwise `accum_fp32[i] (+)= src_bf16[i].cast[fp32]()`.
@@ -153,7 +153,7 @@ def _fp32_to_dtype_plain_kernel[
     output_simd_width: Int,
 ](
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src_fp32_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+    src_fp32_ptr: ImmPointer[Float32, ImmAnyOrigin],
     output_elems: Int32,
 ):
     """Elementwise cast fp32 → `dtype` with no epilogue."""
@@ -181,7 +181,7 @@ def _fp32_to_dtype_epilogue_kernel[
     EpilogueFnType: ConvSimdEpilogueFn,
     output_simd_width: Int,
 ](
-    src_fp32_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+    src_fp32_ptr: ImmPointer[Float32, ImmAnyOrigin],
     batch: Int32,
     D_out: Int32,
     H_out: Int32,
@@ -228,7 +228,7 @@ def _fp32_to_dtype_compute_kernel[
     output_simd_width: Int,
 ](
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    src_fp32_ptr: ImmPointer[Float32, ImmutAnyOrigin],
+    src_fp32_ptr: ImmPointer[Float32, ImmAnyOrigin],
     batch: Int32,
     D_out: Int32,
     H_out: Int32,
@@ -286,7 +286,7 @@ def dispatch_qslice_conv3d_sm100[
     has_epilogue_fn: Bool = False,
     has_compute_fn: Bool = False,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
     filter: TileTensor[filter_type, ...],
     output: TileTensor[mut=True, output_type, ...],
     stride: Coord[Int, Int, Int],
@@ -514,7 +514,7 @@ def dispatch_qslice_conv3d_sm100[
             output_type, C_out, ComputeFnType, output_simd_width
         ]
         ctx.enqueue_function[output_kernel](
-            output.ptr,
+            output.unsafe_ptr(),
             accum_fp32_ptr,
             Int32(batch),
             Int32(D_out),
@@ -533,7 +533,7 @@ def dispatch_qslice_conv3d_sm100[
             output_type, output_simd_width
         ]
         ctx.enqueue_function[output_kernel](
-            output.ptr,
+            output.unsafe_ptr(),
             accum_fp32_ptr,
             Int32(output_elems),
             execution_config=GridBlockAttributeLaunchConfig(

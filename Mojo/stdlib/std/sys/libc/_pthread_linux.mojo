@@ -22,7 +22,7 @@ from std.sys.info import align_of, bit_width_of, CompilationTarget
 
 
 @fieldwise_init
-struct _pthread_sizes:
+struct _PthreadSizes:
     var pthread_t: Int
     var attr_t: Int
     var mutexattr_t: Int
@@ -34,9 +34,9 @@ struct _pthread_sizes:
     var rwlockattr_t: Int
 
 
-def _linux_nptl_pthread_sizes() -> _pthread_sizes:
+def _linux_nptl_pthread_sizes() -> _PthreadSizes:
     comptime if CompilationTarget._is_triple_arch["aarch64"]():
-        return _pthread_sizes(
+        return _PthreadSizes(
             pthread_t=8,
             attr_t=64,
             mutexattr_t=8,
@@ -51,7 +51,7 @@ def _linux_nptl_pthread_sizes() -> _pthread_sizes:
         # TODO: This is for x86_64-linux-gnu
         # x86_64-linux-gnux32 is DIFFERENT and has different sizes
         # it's also different from regular i686-linux-gnu
-        return _pthread_sizes(
+        return _PthreadSizes(
             pthread_t=8,
             attr_t=56,
             mutexattr_t=4,
@@ -66,6 +66,11 @@ def _linux_nptl_pthread_sizes() -> _pthread_sizes:
         comptime assert False
 
 
+comptime PTHREAD_MUTEX_TIMED_NP = 0
+comptime PTHREAD_MUTEX_NORMAL = PTHREAD_MUTEX_TIMED_NP
+comptime PTHREAD_MUTEX_DEFAULT = PTHREAD_MUTEX_NORMAL
+
+
 @align(align_of[c_long_long]())
 struct pthread_cond_t:
     var __size: Array[Byte, _linux_nptl_pthread_sizes().cond_t]
@@ -77,8 +82,18 @@ struct pthread_condattr_t:
 
 
 @align(align_of[c_long]())
-struct pthread_mutex_t:
+struct pthread_mutex_t(Defaultable):
     var __size: Array[Byte, _linux_nptl_pthread_sizes().mtx_t]
+
+    def __init__(out self):
+        # because the default kind is TIMED_NP, which is zero,
+        # we don't have to do anything here w.r.t. the "kind" field.
+
+        # Note however that zero initializing like this is NOT THE SAME
+        # as calling pthread_mutex_init with the TIMED_NP mutex kind.
+        # this is due to lock elision support.
+        # recursive locking may NOT deadlock or produce an error!
+        self.__size = Array[Byte, _linux_nptl_pthread_sizes().mtx_t]()
 
 
 @align(align_of[c_int]())

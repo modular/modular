@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 # RUN: not %mojo-no-debug --target-accelerator=amdgpu:gfx950 %s 2>&1 | FileCheck %s
 
+from std.sys.info import CompilationTarget
 from max._driver import Driver
-from max._driver.max_license.hal.device import DeviceSpec
 from max._driver.max_license.hal.queue import Queue
 from max.gpu.host import Dim, GridBlockExecutionConfig, LaunchAttribute
 from max.gpu.host.nvidia import LaunchAttributeHolderExecutionConfig
@@ -43,11 +43,11 @@ def scale(x: Float32, result: MutPointer[Float32, MutUntrackedOrigin]):
     result[] = 2 * x
 
 
-def launch[spec: DeviceSpec](queue: Queue[spec]) raises:
+def launch[target: CompilationTarget](queue: Queue[target]) raises:
     # The AMD launcher reads only grid/block fields, so it would drop the
     # attributes.
     # CHECK: this target does not support launch attributes
-    queue.execute[scale](
+    queue.compile_and_execute[scale](
         Float32(1),
         MutPointer[Float32, MutUntrackedOrigin](unsafe_from_address=8),
         execution_config=AttributeConfig(),
@@ -59,4 +59,4 @@ def main() raises:
     var device = driver[].get_device[0]()
     var ctx = device[].get_context()
     var queue = ctx[].create_queue()
-    launch(queue[])
+    launch(queue)

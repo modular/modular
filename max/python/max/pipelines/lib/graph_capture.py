@@ -383,11 +383,12 @@ class ServeGraphCaptureRunner:
         children["verify"] = self._kv_params.resolve_attn_key(
             batch_size, q_max_seq_len, cache_length
         )
-        if self._is_spec_decode:
+        if self._is_spec_decode and self._draft_q_at_capture > 0:
             # Block drafts (DFlash) run the draft at q=num_draft_tokens_per_step;
             # autoregressive drafts (eagle/mtp) run at q=1. Resolve the draft
             # dispatch key at that width so the captured-graph identity matches
-            # the shape actually executed.
+            # the shape actually executed. A cache that stages no draft
+            # dispatch reports a width of 0 and has no draft key.
             children["draft"] = self._kv_params.resolve_attn_key(
                 batch_size, self._draft_q_at_capture, cache_length
             )

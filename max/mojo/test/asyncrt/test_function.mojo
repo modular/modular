@@ -13,6 +13,7 @@
 
 from asyncrt_test_utils import create_test_device_context
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext, default_accelerator
 from std.testing import TestSuite, assert_equal
@@ -52,8 +53,8 @@ struct OneS(DevicePassable):
 
 
 def vec_func(
-    in0: Pointer[S, ImmutAnyOrigin],
-    in1: Pointer[S, ImmutAnyOrigin],
+    in0: Pointer[S, ImmAnyOrigin],
+    in1: Pointer[S, ImmAnyOrigin],
     output: Pointer[S, MutAnyOrigin],
     s: TwoS,
     len_dev: Int32,

@@ -145,23 +145,21 @@ def _verify_results[
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
     comptime InTensorType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        fill_with=lambda i: TileTensor(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
             row_major(Coord(num_rows, num_cols)),
         )
     )
     var out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref ar_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref ar_out_dev, imm num_rows}: TileTensor(
             ar_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         ).as_unsafe_any_origin()
@@ -367,25 +365,21 @@ def _verify_add_results[
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
     comptime InTensorType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref cb_inputs, imm num_rows
-        } -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        fill_with=lambda i {ref cb_inputs, imm num_rows}: TileTensor(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
             row_major(Coord(num_rows, num_cols)),
         )
     )
     var out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref ar_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref ar_out_dev, imm num_rows}: TileTensor(
             ar_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         )
@@ -616,23 +610,21 @@ def _verify_noquant_results[
     var gamma_tensor = TileTensor(gamma_dev, row_major(Coord(num_cols)))
 
     comptime InTensorType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        fill_with=lambda i: TileTensor(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].offset_ptr(0)
             ),
             row_major(Coord(num_rows, num_cols)),
         )
     )
     var out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref ar_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref ar_out_dev, imm num_rows}: TileTensor(
             ar_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         ).as_unsafe_any_origin()
@@ -831,31 +823,27 @@ def bench_allreduce_rmsnorm_fp8[
         )
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # TileTensor views for allreduce.
     comptime InTensorType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime OutTensorType = TileTensor[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        fill_with=lambda i: TileTensor(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 cb_inputs[i].unsafe_ptr()
             ),
             row_major(Coord(num_rows, num_cols)),
         )
     )
     var ar_out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref ar_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref ar_out_dev, imm num_rows}: TileTensor(
             ar_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         )
@@ -963,44 +951,28 @@ def bench_allreduce_rmsnorm_fp8[
         return buffer.unsafe_ptr().as_unsafe_any_origin()
 
     var fused_fp8_out_ptrs = Array[Fp8PtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> Fp8PtrType: dbuffer_ptr(
-            fused_fp8_out_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fused_fp8_out_dev[i])
     )
     var fused_scales_ptrs = Array[ScalePtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> ScalePtrType: dbuffer_ptr(
-            fused_scales_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fused_scales_dev[i])
     )
     var fully_fused_fp8_out_ptrs = Array[Fp8PtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> Fp8PtrType: dbuffer_ptr(
-            fully_fused_fp8_out_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fully_fused_fp8_out_dev[i])
     )
     var fully_fused_scales_ptrs = Array[ScalePtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> ScalePtrType: dbuffer_ptr(
-            fully_fused_scales_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fully_fused_scales_dev[i])
     )
     var fused_add_fp8_out_ptrs = Array[Fp8PtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> Fp8PtrType: dbuffer_ptr(
-            fused_add_fp8_out_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fused_add_fp8_out_dev[i])
     )
     var fused_add_scales_ptrs = Array[ScalePtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> ScalePtrType: dbuffer_ptr(
-            fused_add_scales_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(fused_add_scales_dev[i])
     )
     var residual_output_ptrs = Array[ResPtrType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> ResPtrType: dbuffer_ptr(
-            residual_out_dev[i]
-        )
+        fill_with=lambda i {ref}: dbuffer_ptr(residual_out_dev[i])
     )
     var norm_out_tensors = Array[OutTensorType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref norm_out_dev, imm num_rows
-        } -> OutTensorType: TileTensor(
+        fill_with=lambda i {ref norm_out_dev, imm num_rows}: TileTensor(
             norm_out_dev[i],
             row_major(Coord(num_rows, num_cols)),
         )
@@ -1019,7 +991,7 @@ def bench_allreduce_rmsnorm_fp8[
         ) raises {mut in_tensors, imm}:
             comptime for _j in range(ngpus):
                 in_tensors[_j] = TileTensor(
-                    rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                         cb_inputs[_j].offset_ptr(cache_iter)
                     ),
                     row_major(Coord(num_rows, num_cols)),
@@ -1055,7 +1027,7 @@ def bench_allreduce_rmsnorm_fp8[
             ) raises {mut in_tensors, imm}:
                 comptime for _j in range(ngpus):
                     in_tensors[_j] = TileTensor(
-                        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                             cb_inputs[_j].offset_ptr(cache_iter)
                         ),
                         row_major(Coord(num_rows, num_cols)),
@@ -1129,7 +1101,7 @@ def bench_allreduce_rmsnorm_fp8[
             ) raises {mut in_tensors, imm}:
                 comptime for _j in range(ngpus):
                     in_tensors[_j] = TileTensor(
-                        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                             cb_inputs[_j].offset_ptr(cache_iter)
                         ),
                         row_major(Coord(num_rows, num_cols)),
@@ -1175,7 +1147,7 @@ def bench_allreduce_rmsnorm_fp8[
         ) raises {mut in_tensors, imm}:
             comptime for _j in range(ngpus):
                 in_tensors[_j] = TileTensor(
-                    rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                         cb_inputs[_j].offset_ptr(cache_iter)
                     ),
                     row_major(Coord(num_rows, num_cols)),
@@ -1230,7 +1202,7 @@ def bench_allreduce_rmsnorm_fp8[
             ) raises {mut in_tensors, mut ar_out_dev, imm}:
                 comptime for _j in range(ngpus):
                     in_tensors[_j] = TileTensor(
-                        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                             cb_inputs[_j].offset_ptr(cache_iter)
                         ),
                         row_major(Coord(num_rows, num_cols)),
@@ -1326,7 +1298,7 @@ def bench_allreduce_rmsnorm_fp8[
         ) raises {mut in_tensors, imm}:
             comptime for _j in range(ngpus):
                 in_tensors[_j] = TileTensor(
-                    rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                         cb_inputs[_j].offset_ptr(cache_iter)
                     ),
                     row_major(Coord(num_rows, num_cols)),

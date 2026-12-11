@@ -291,8 +291,7 @@ class StackedMoE(Module, Shardable):
             quantized to MXFP8 per expert, with the routed-row gather fused
             into the quantize, for the SM100 block-scaled grouped matmul.
             The weight scales are then declared in that kernel's interleaved
-            layout, ``[num_experts, N / 128, K / 128, 32, 4, 4]`` (see
-            :func:`~max.nn.legacy.moe.interleaved_block_scales_shape`), and tensor
+            layout, ``[num_experts, N / 128, K / 128, 32, 4, 4]``, and tensor
             parallelism splits every expert into whole scale granules.
             Requires an MXFP4 ``quant_config``. Defaults to ``False``.
         is_sharding: Whether this instance is being created for sharding.

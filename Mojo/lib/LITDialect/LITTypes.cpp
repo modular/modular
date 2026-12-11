@@ -21,6 +21,7 @@
 #include "Mojo/LITDialect/LITDialect.h"
 #include "Mojo/LITDialect/LITOps.h"
 #include "Mojo/LITDialect/LITUtils.h"
+#include "Mojo/LITDialect/OriginTrackable.h"
 #include "Mojo/POPDialect/POPAttrs.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/DialectImplementation.h"
@@ -55,10 +56,10 @@ void LITDialect::registerTypes() {
   // leaves and are not registered. Neither is LITStructAttr: it is usually a
   // small constant such as `DType.int` or `1` in `SIMD[DType.int, 1]`, where a
   // label costs more than it saves. Any operator nested inside one is still
-  // labeled at its own level. Field references (OriginFieldAttr,
-  // StructExtractAttr) are excluded like other references, and
-  // OriginMutCastAttr is elided by the pretty printer, so a label on it would
-  // mark nothing visible.
+  // labeled at its own level. Field and element references (OriginFieldAttr,
+  // OriginElementAttr, and StructExtractAttr) are excluded like other
+  // references. OriginMutCastAttr is elided by the pretty printer, so a label
+  // on it would mark nothing visible.
   dialect->registerNonTrivialParamAttrs<
       UnpackedAttr, OriginUnionAttr, OriginEqAttr, InteriorOriginAttr,
       OriginSubtreeAttr, OriginSetAttr, OriginSetUnionAttr, RefPackAttr>();
@@ -438,7 +439,7 @@ LIT::StructType::canElideSugarFor(TypedAttr attr) const {
 
     // Aggressively desugar address spaces with known values.
     if (typeName == "AddressSpace") {
-      // We never need to sugar AddressSpace.GENERIC since AstPrinter knows
+      // We never need to sugar AddressSpace.generic since AstPrinter knows
       // about this.  We special case this because it is so common and would
       // otherwise massively bloat the IR of all pointers and references.
       if (auto addrElt =
@@ -838,6 +839,14 @@ OptionalParseResult OriginType::parseValue(AsmParser &p,
         continue;
       }
       if (succeeded(p.parseOptionalLSquare())) {
+        if (succeeded(p.parseOptionalKeyword("idx"))) {
+          TypedAttr index;
+          if (parseParamValue(p, index, p.getBuilder().getIndexType()) ||
+              p.parseRSquare())
+            return failure();
+          result = OriginElementAttr::get(result, index);
+          continue;
+        }
         TypedAttr userName;
         if (failed(parseStringParam(p, userName)) || p.parseRSquare())
           return failure();
@@ -980,6 +989,16 @@ LogicalResult OriginType::printValue(AsmPrinter &p, TypedAttr value,
     return success();
   }
 
+  // Print element access with x[idx <index-param>] notation.
+  if (auto element = ::dyn_cast<OriginElementAttr>(value)) {
+    if (failed(printValue(p, element.getBase(), printer)))
+      return failure();
+    p << "[idx ";
+    printer.printParamValue(p, element.getIndex());
+    p << "]";
+    return success();
+  }
+
   // Print interior access with x[<string-param>] notation.
   if (auto interior = ::dyn_cast<InteriorOriginAttr>(value)) {
     if (failed(printValue(p, interior.getBase(), printer)))
@@ -1039,10 +1058,23 @@ TypedAttr OriginType::stripMutCastAndRebind(TypedAttr origin) {
   return origin;
 }
 
+/// Return the base of a field or element projection.
+TypedAttr OriginType::getProjectionBase(TypedAttr origin) {
+  if (auto field = dyn_cast<OriginFieldAttr>(origin))
+    return field.getBase();
+  if (auto element = dyn_cast<OriginElementAttr>(origin))
+    return element.getBase();
+  return {};
+}
+
 /// Returns true when `wider` is at least as wide as `narrower`, i.e.
 /// `union(wider, mutcast(narrower, wider's mutability))` collapses to
 /// `wider`; this compares origin sets, not mutability.
 bool OriginType::covers(TypedAttr wider, TypedAttr narrower) {
+  // An enclosing origin covers projections derived from it.
+  if (isSpecializedOriginWithin(narrower, wider))
+    return true;
+
   // A member of a union is covered by it. Check this before canonicalizing,
   // which walks the whole union and is O(N^2) across the N upcasts of a large
   // variadic call.
@@ -1297,10 +1329,11 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
   }
   bool definesInteriorOrigins =
       succeeded(p.parseOptionalKeyword("defines_interior_origins"));
-  bool isUnsafeNestedOriginsReadOnly =
-      succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity"));
-  bool isEnforcedNestedOriginsReadOnly =
-      succeeded(p.parseOptionalKeyword("nested_origins_read_only"));
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
+  if (succeeded(p.parseOptionalKeyword("no_nested_origin_exclusivity")))
+    nestedOriginAccess = NestedOriginAccess::ReadOnly;
+  else if (succeeded(p.parseOptionalKeyword("no_nested_origin_access")))
+    nestedOriginAccess = NestedOriginAccess::ReadNone;
 
   SmallVector<StringAttr> argNames;
   SmallVector<TypedAttr> defaultValues;
@@ -1358,10 +1391,9 @@ static OptionalParseResult parseOptionalLITFuncType(AsmParser &p,
   auto pogList = PogListAttr::get(ctx, argNames, argPassingKinds, argVariadics,
                                   defaultValues, origVariadicConvention,
                                   /*bodyConstraints=*/{});
-  auto metadata = FnOriginMetadataAttr::get(
-      ctx, numOriginDecls, captureOrigins, definesInteriorOrigins,
-      isUnsafeNestedOriginsReadOnly, isEnforcedNestedOriginsReadOnly,
-      accessSets);
+  auto metadata = FnOriginMetadataAttr::get(ctx, numOriginDecls, captureOrigins,
+                                            definesInteriorOrigins,
+                                            nestedOriginAccess, accessSets);
   signature =
       FuncType::getChecked([&] { return p.emitError(startLoc); }, functionType,
                            argConventions, effects, metadata, pogList);
@@ -1441,17 +1473,6 @@ TypedAttr FuncType::getCaptureOrigins() {
   return ::cast<FnOriginMetadataAttr>(getMetadata()).getCaptureOrigins();
 }
 
-bool FuncType::getIsNestedOriginsReadOnly() {
-  return ::cast<FnOriginMetadataAttr>(getMetadata())
-      .getIsNestedOriginsReadOnly();
-}
-
-/// Return whether the checked nested-origin read-only promise is present.
-bool FuncType::getIsEnforcedNestedOriginsReadOnly() {
-  return ::cast<FnOriginMetadataAttr>(getMetadata())
-      .getIsEnforcedNestedOriginsReadOnly();
-}
-
 bool FuncType::getDefinesInteriorOrigins() {
   return ::cast<FnOriginMetadataAttr>(getMetadata())
       .getDefinesInteriorOrigins();
@@ -1474,12 +1495,15 @@ Type FuncType::getUserResultType() {
 }
 
 Type FuncType::getUserThrownType() {
-  if (!isThrows())
+  if (!isThrows() && !getFnEffects().isUnresolved())
     return {};
   auto numArgs = getArgConventions().size();
   assert(getArgConventions()[numArgs - 2] == ArgConvention::ByRefError &&
          "byref_error must be the second to last argument");
-  return ::cast<RefType>(getArguments()[numArgs - 2]).getElementType();
+
+  auto errRefType = ::dyn_cast<RefType>(getArguments()[numArgs - 2]);
+  return errRefType ? errRefType.getElementType()
+                    : cast<UnresolvedType>(getArguments()[numArgs - 2]);
 }
 
 FunctionType FuncType::substituteImplicitOriginsIntoValues(
@@ -1522,8 +1546,7 @@ FuncType FuncType::getWithCaptureOrigins(TypedAttr origins) {
   return getWithMetadata(
       FnOriginMetadataAttr::get(getContext(), getNumImplicitOriginDecls(),
                                 origins, getDefinesInteriorOrigins(),
-                                metadata.getIsUnsafeNestedOriginsReadOnly(),
-                                getIsEnforcedNestedOriginsReadOnly(),
+                                metadata.getNestedOriginAccess(),
                                 metadata.getAccessSets()),
       getArgListAttrs());
 }

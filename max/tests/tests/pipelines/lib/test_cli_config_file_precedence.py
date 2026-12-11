@@ -412,20 +412,35 @@ def test_kv_cache_flag_via_cli_preserves_config_file_fields(
     assert result.output.strip() == "rust_tiered|0.8|False"
 
 
-def test_the_hisparse_export_flag_is_not_exposed() -> None:
-    """``--sparse-offload`` must not be a pipeline flag.
-
-    Only gen-mef's ``--hisparse`` sets it: the graph it builds takes host
-    and hot tables MAX's pipeline never fills, so a request would fail at
-    its first execute.
-    """
+def test_hisparse_offload_is_a_kv_cache_flag(tmp_path: Path) -> None:
+    """``--hisparse-offload`` is generated with the other KV-cache flags,
+    and a config file's ``kv_cache.hisparse_offload`` survives when the
+    flag is left unset. max serve and max generate refuse it at runtime."""
     flags = {
         option
         for param in _make_pipeline_cli().params
         for option in (*param.opts, *param.secondary_opts)
     }
-    assert "--kv-cache-page-size" in flags
-    assert "--sparse-offload" not in flags
+    assert {"--kv-cache-page-size", "--hisparse-offload"} <= flags
+
+    config_path = tmp_path / "recipe.yaml"
+    config_path.write_text(
+        "model:\n"
+        "  model_path: fake/model\n"
+        "  kv_cache:\n"
+        "    hisparse_offload: true\n",
+        encoding="utf-8",
+    )
+
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs: Any) -> None:
+        args = PipelineArgs.from_flat_kwargs(**kwargs)
+        click.echo(str(args.kv_cache.hisparse_offload))
+
+    result = CliRunner().invoke(cli, ["--config-file", str(config_path)])
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "True"
 
 
 def test_speculative_flag_preserves_yaml_recipe_speculative_fields(

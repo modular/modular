@@ -9,12 +9,14 @@ package(default_visibility = [
 modular_py_test(
     name = "kv_cache",
     srcs = glob(["*.py"]),
+    data = ["//max/tests/tests/kv_cache/testdata:static_kv_pages.json"],
     per_test_tags = {
         # Relies on ambient environment, not really hermetic.
         "test_ucx_env.py": ["skip-external-ci"],
     },
     deps = [
         "//max/python/max:_core",
+        "//max/python/max/_artifact:export",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
@@ -24,11 +26,13 @@ modular_py_test(
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures/gpt_oss",
+        "//max/python/max/pipelines/context",
         "//max/python/max/pipelines/kv_cache",
         "//max/python/max/pipelines/kv_cache:nixl_backend",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
         "//max/python/max/support",
         requirement("msgspec"),
+        requirement("numpy"),
     ],
 )

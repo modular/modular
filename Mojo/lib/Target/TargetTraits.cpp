@@ -67,10 +67,10 @@ void printSupportedEmissionKinds(llvm::raw_ostream &os, unsigned indent) {
   // Deduplicate across targets: one row per (kind, description), listing the
   // targets that share it.
   llvm::SmallVector<const TargetTraits *> targets;
-  for (const std::unique_ptr<TargetTraits> &traits :
-       TargetTraitsRegistry::get().targets())
+  for (const TargetTraits *traits : TargetTraitsRegistry::get().targets()) {
     if (!traits->supportedEmissionKinds().empty())
-      targets.push_back(traits.get());
+      targets.push_back(traits);
+  }
   llvm::sort(targets, [](const TargetTraits *lhs, const TargetTraits *rhs) {
     return lhs->name() < rhs->name();
   });
@@ -150,24 +150,24 @@ ErrorOr<EmitAs> TargetTraits::emitAsForKind(llvm::StringRef kind) const {
 }
 
 bool isKnownEmissionKind(llvm::StringRef kind) {
-  for (const std::unique_ptr<TargetTraits> &traits :
-       TargetTraitsRegistry::get().targets())
+  for (const TargetTraits *traits : TargetTraitsRegistry::get().targets()) {
     for (const TargetTraits::EmissionKind &emissionKind :
          traits->supportedEmissionKinds())
       if (emissionKind.kind == kind)
         return true;
+  }
   return false;
 }
 
 const TargetTraits *traitsForAcceleratorArch(llvm::StringRef arch) {
   if (arch.empty())
     return nullptr;
-  for (const std::unique_ptr<TargetTraits> &traits :
-       TargetTraitsRegistry::get().targets())
+  for (const TargetTraits *traits : TargetTraitsRegistry::get().targets()) {
     for (const TargetTraits::AcceleratorArch &accel :
          traits->supportedAcceleratorArchs())
       if (accel.arch == arch)
-        return traits.get();
+        return traits;
+  }
   return nullptr;
 }
 
@@ -176,7 +176,12 @@ static llvm::ManagedStatic<TargetTraitsRegistry> theTraitsRegistry;
 TargetTraitsRegistry &TargetTraitsRegistry::get() { return *theTraitsRegistry; }
 
 void TargetTraitsRegistry::add(std::unique_ptr<TargetTraits> traits) {
-  Targets.push_back(std::move(traits));
+  Targets.push_back(traits.get());
+  OwnedTargets.push_back(std::move(traits));
+}
+
+void TargetTraitsRegistry::addExternal(const TargetTraits *traits) {
+  Targets.push_back(traits);
 }
 
 ErrorOr<const TargetTraits *>
@@ -185,11 +190,11 @@ TargetTraitsRegistry::lookup(const llvm::Triple &triple) const {
   // a direct self-match.
   const TargetTraits *result = [&]() -> const TargetTraits * {
     const TargetTraits *directMatch = nullptr;
-    for (const std::unique_ptr<TargetTraits> &traits : Targets) {
+    for (const TargetTraits *traits : Targets) {
       const TargetTraits *resolved = traits->resolve(triple);
       if (!resolved)
         continue;
-      if (resolved != traits.get())
+      if (resolved != traits)
         return resolved;
       if (!directMatch)
         directMatch = resolved;
@@ -207,9 +212,10 @@ TargetTraitsRegistry::lookup(const llvm::Triple &triple) const {
 
 const TargetTraits *
 TargetTraitsRegistry::traitsForDialect(llvm::StringRef dialectNamespace) const {
-  for (const std::unique_ptr<TargetTraits> &traits : Targets)
+  for (const TargetTraits *traits : targets()) {
     if (traits->implementsDialect(dialectNamespace))
-      return traits.get();
+      return traits;
+  }
   return nullptr;
 }
 
@@ -222,29 +228,29 @@ bool TargetTraitsRegistry::isKnownDialect(
 
 void TargetTraitsRegistry::registerAllDialects(
     mlir::DialectRegistry &registry) const {
-  for (const std::unique_ptr<TargetTraits> &traits : Targets)
+  for (const TargetTraits *traits : targets())
     traits->registerDialects(registry);
 }
 
 void TargetTraitsRegistry::configureContext(mlir::MLIRContext *ctx) const {
-  for (const std::unique_ptr<TargetTraits> &traits : Targets)
+  for (const TargetTraits *traits : targets())
     traits->configureContext(ctx);
 }
 
 void TargetTraitsRegistry::loadAllDialects(mlir::MLIRContext *ctx) const {
-  for (const std::unique_ptr<TargetTraits> &traits : Targets)
+  for (const TargetTraits *traits : targets())
     traits->loadDialects(ctx);
 }
 
 void TargetTraitsRegistry::registerAllPasses() const {
-  for (const std::unique_ptr<TargetTraits> &traits : Targets)
+  for (const TargetTraits *traits : targets())
     traits->registerPasses();
 }
 
 void TargetTraitsRegistry::appendHostLinkArgs(
     llvm::StringRef accelerator,
     llvm::SmallVectorImpl<std::string> &args) const {
-  for (const std::unique_ptr<TargetTraits> &traits : Targets)
+  for (const TargetTraits *traits : targets())
     traits->appendHostLinkArgs(accelerator, args);
 }
 

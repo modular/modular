@@ -24,7 +24,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 from max import functional as F
@@ -33,6 +33,7 @@ from max.driver import Buffer, Device
 from max.dtype import DType
 from max.graph import BufferType, TensorType, TensorValue, ops
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.legacy.graph_groups import MRoPEPositions
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.context import TextContext
@@ -125,7 +126,13 @@ class HYV4VLBlockTarget:
         )
         mla, indexer = _caches(
             batch.kv_collections,
-            batch.passthrough_kv[INDEXER_TARGET_KV],
+            # The passthrough field's union is wider than the paged leaves
+            # the indexer cache stores; the cast names the leaf type the
+            # _caches call above reads.
+            cast(
+                "list[KVCacheInputsPerDevice[Any, Any]]",
+                batch.passthrough_kv[INDEXER_TARGET_KV],
+            ),
             tokens.mapping,
         )
         streams, topk = self.target.tapped_streams(

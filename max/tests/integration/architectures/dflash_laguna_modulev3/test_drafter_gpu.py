@@ -42,8 +42,8 @@ from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.nn import Module
 from max.nn.kv_cache import KVCacheInputsPerDevice, MHAKVCacheParams
-from max.pipelines.architectures.dflash_laguna_modulev3 import (
-    DFlashLaguna,
+from max.pipelines.architectures.laguna_modulev3.dflash import DFlashLaguna
+from max.pipelines.architectures.laguna_modulev3.dflash_config import (
     DFlashLagunaConfig,
 )
 from max.pipelines.lib.module_registration import device_mesh

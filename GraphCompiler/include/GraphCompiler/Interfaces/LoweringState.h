@@ -70,19 +70,6 @@ public:
           return getTypeBuilder(MO::getDeviceOrDefault(type))
               .tensorType(MGP::createTensorSpecType(type), /*mut=*/true);
         });
-    typeConverter.addConversion([this](
-                                    MO::ListType type) -> std::optional<Type> {
-      auto tensorTy = dyn_cast<MO::TensorType>(type.getElementType());
-      // TODO(#29947): Support other element types
-      ASSERT_STREAM(tensorTy, << "only support lowering list of tensors");
-
-      MLIRContext *ctx = type.getContext();
-      MGP::TensorSpecType tensorSpecTy = MGP::createTensorSpecType(tensorTy);
-      DeviceRefAttr tensorDeviceRef = MO::getDeviceOrDefault(tensorTy);
-      auto mgpTensorTy =
-          getTypeBuilder(tensorDeviceRef).tensorType(tensorSpecTy);
-      return MGP::ListType::get(ctx, mgpTensorTy);
-    });
     typeConverter.addConversion([](MO::ScalarType type) -> std::optional<Type> {
       auto errOrDtype = MO::toMLIRType(type.getContext(), type.getDtype());
 
@@ -91,10 +78,6 @@ public:
       }
 
       return *errOrDtype;
-    });
-
-    typeConverter.addConversion([](MO::OpaqueType type) -> std::optional<Type> {
-      return OpaqueType::get(type.getContext(), type.getSymbol(), std::nullopt);
     });
 
     typeConverter.addConversion([](MO::ChainType type) -> std::optional<Type> {

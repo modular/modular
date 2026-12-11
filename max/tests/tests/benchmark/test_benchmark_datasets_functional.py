@@ -16,13 +16,14 @@
 import warnings
 
 import pytest
-from max.benchmark.benchmark_shared.datasets import BenchmarkDataset
+from max.benchmark.benchmark_shared.datasets import random as random_dataset
 from max.benchmark.benchmark_shared.datasets._tokenizer_pool import (
     TokenizerPool,
 )
 from max.benchmark.benchmark_shared.datasets.multiturn_distribution_fit import (
     _replacement_token_id,
 )
+from max.benchmark.benchmark_shared.seeds import Seeds
 from max.pipelines.lib import generate_local_model_path
 from transformers import AutoTokenizer, PreTrainedTokenizerBase
 
@@ -106,11 +107,9 @@ def test_random_dataset_sys_prompt_ratio_matches_requested(
     expected behavior and still indicates high consistency.
     """
     tokenizer = smollm_tokenizer
-    dataset = BenchmarkDataset.from_flags(dataset_name="random")
-
     with TokenizerPool(tokenizer) as pool:
         for sys_prompt_ratio in (0.0, 0.25, 0.5, 0.75):
-            samples = dataset.sample_requests(
+            samples = random_dataset.sample_requests(
                 num_requests=10,
                 tokenizer=tokenizer,
                 pool=pool,
@@ -118,7 +117,7 @@ def test_random_dataset_sys_prompt_ratio_matches_requested(
                 output_len="10",
                 sys_prompt_ratio=sys_prompt_ratio,
                 max_num_unique_sys_prompt=1,
-                shuffle=False,
+                seeds=Seeds(0),
             )
             assert len(samples.requests) == 10, "Expected 10 requests"
 

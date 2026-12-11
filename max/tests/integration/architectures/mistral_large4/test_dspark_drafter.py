@@ -60,8 +60,6 @@ from max.pipelines.architectures.mistral_large4_modulev3.dspark import (
     DSparkDrafter,
     DSparkDrafterConfig,
     build_dspark_kv_params,
-    convert_dspark_state_dict,
-    dspark_tensor_names,
     window_start,
 )
 from max.pipelines.architectures.mistral_large4_modulev3.layers.dspark import (
@@ -763,22 +761,6 @@ def test_the_drafter_cache_is_one_plane_of_latents() -> None:
     assert leaf.n_kv_heads_per_device == 1
     # One plane per slot -- no separate value half -- of 576-wide latents.
     assert leaf.shape_per_block == [1, 1, 128, 1, LATENT + ROPE]
-
-
-def test_the_weight_names_are_the_checkpoints_own() -> None:
-    """The module's parameter names are the checkpoint block minus its prefix."""
-    names = dspark_tensor_names(3)
-    assert len(names) == 3 * 10 + 8
-    assert "mtp_dspark.backbone.layers.2.feed_forward.w2.weight" in names
-    assert "mtp_dspark.backbone.mask_embedding" in names
-    assert "mtp_dspark.autoregressive_head.joint_proj.bias" in names
-    converted = convert_dspark_state_dict(
-        {name: np.zeros(1, dtype=np.float32) for name in names}, 3
-    )
-    assert len(converted) == len(names)
-    assert "backbone.layers.0.attention.wq.weight" in converted
-    with pytest.raises(ValueError, match="missing"):
-        convert_dspark_state_dict({names[0]: np.zeros(1, dtype=np.float32)}, 3)
 
 
 def test_an_anchor_outside_the_vocabulary_embeds_to_zero(

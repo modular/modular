@@ -29,7 +29,7 @@ from max.gpu.memory import (
     smem_edge_masked_load,
 )
 from std.math import divmod
-from std.memory import AddressSpace
+from std.memory import AddressSpace, MutOpaquePointer
 from std.sys.info import align_of
 
 from layout import Coord, TileTensor
@@ -48,7 +48,7 @@ def _edge_masked_load4[
     threadgroup operand (e.g. the FP4 kernel's dequantized SMEM B tile) must
     use the threadgroup form or the load reads the wrong address space.
     """
-    comptime if address_space == AddressSpace.SHARED:
+    comptime if address_space == AddressSpace.shared:
         return smem_edge_masked_load[4](ptr, mask)
     else:
         return gmem_edge_masked_load[4](ptr, mask)
@@ -321,8 +321,12 @@ struct MmaOpApple[
         )
         var lo_mask = col_mask if self.rb < valid_rows else Int16(0)
         var hi_mask = col_mask if self.rb + 8 < valid_rows else Int16(0)
-        var lo = _edge_masked_load4(tile.ptr.unsafe_offset(lo_off), lo_mask)
-        var hi = _edge_masked_load4(tile.ptr.unsafe_offset(hi_off), hi_mask)
+        var lo = _edge_masked_load4(
+            tile.unsafe_ptr().unsafe_offset(lo_off), lo_mask
+        )
+        var hi = _edge_masked_load4(
+            tile.unsafe_ptr().unsafe_offset(hi_off), hi_mask
+        )
         return lo.join(hi)
 
     @inline(.always)
@@ -551,13 +555,19 @@ struct MmaOpApple[
             var lo_mask_b = mask_b if self.rb < valid_rows else Int16(0)
             var hi_mask_a = mask_a if self.rb + 8 < valid_rows else Int16(0)
             var hi_mask_b = mask_b if self.rb + 8 < valid_rows else Int16(0)
-            lo_a = _edge_masked_load4(tile.ptr.unsafe_offset(lo_off), lo_mask_a)
-            lo_b = _edge_masked_load4(
-                tile.ptr.unsafe_offset(lo_off).unsafe_offset(4), lo_mask_b
+            lo_a = _edge_masked_load4(
+                tile.unsafe_ptr().unsafe_offset(lo_off), lo_mask_a
             )
-            hi_a = _edge_masked_load4(tile.ptr.unsafe_offset(hi_off), hi_mask_a)
+            lo_b = _edge_masked_load4(
+                tile.unsafe_ptr().unsafe_offset(lo_off).unsafe_offset(4),
+                lo_mask_b,
+            )
+            hi_a = _edge_masked_load4(
+                tile.unsafe_ptr().unsafe_offset(hi_off), hi_mask_a
+            )
             hi_b = _edge_masked_load4(
-                tile.ptr.unsafe_offset(hi_off).unsafe_offset(4), hi_mask_b
+                tile.unsafe_ptr().unsafe_offset(hi_off).unsafe_offset(4),
+                hi_mask_b,
             )
         else:
             lo_a = tile.load[width=4, alignment=align](

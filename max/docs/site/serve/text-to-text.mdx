@@ -100,7 +100,7 @@ object reporting prompt, completion, and total token counts.
 
 ## Quickstart
 
-Get started quickly serving `google/gemma-4-31B-it` locally with the `max` CLI
+Get started quickly serving `Qwen/Qwen3.8-27B` locally with the `max` CLI
 and interact with it through the MAX REST and Python APIs. You'll learn to
 configure the server and make requests using the OpenAI client libraries as a
 drop-in replacement.
@@ -119,27 +119,24 @@ Create a Python project to install our APIs and CLI tools:
 ### Serve your model
 
 Use the [`max serve`](/cli/serve) command to start a local server with
-the Gemma 4 model:
+the `Qwen/Qwen3.8-27B` model:
 
 ```bash
-max serve --model google/gemma-4-31B-it
+max serve --model Qwen/Qwen3.8-27B
 ```
 
-This creates a server running the `google/gemma-4-31B-it` large language
+This creates a server running the `Qwen/Qwen3.8-27B` large language
 model on `http://localhost:8000/v1/chat/completions`, an [OpenAI compatible
 endpoint](https://platform.openai.com/docs/api-reference/chat).
 
-While this example uses the Gemma 4 model, you can replace it with any of the
+To serve a different model, replace `Qwen/Qwen3.8-27B` with any of the
 models listed in our [supported models](/models/). Make sure that the model
 you choose can fit into the memory of your machine.
 
 :::note
 
-This quickstart uses `google/gemma-4-31B-it` with a `/chat/completions`
-endpoint because the model is instruction-tuned for chat purposes.
-
-If you want to use the `/completions` endpoint, use `google/gemma-4-31B`,
-which is not instruction-tuned.
+This quickstart uses `Qwen/Qwen3.8-27B` with a `/chat/completions`
+endpoint because the model is post-trained for chat.
 
 :::
 
@@ -176,30 +173,30 @@ client = OpenAI(
 )
 
 response = client.chat.completions.create(
-  model="google/gemma-4-31B-it",
+  model="Qwen/Qwen3.8-27B",
   messages=[
     {"role": "system", "content": "You are a helpful assistant."},
     {"role": "user", "content": "Who won the world series in 2020?"},
     {"role": "assistant", "content": "The LA Dodgers won in 2020."},
     {"role": "user", "content": "Where was it played?"}
-  ]
+  ],
+  extra_body={"reasoning": {"enabled": False}},
 )
 print(response.choices[0].message.content)
 ```
+
+Qwen3.8 reasons before it answers unless the request turns reasoning off, as
+this one does with `extra_body`. To read the model's reasoning, see
+[Reasoning](/serve/reasoning).
 
 In this example, you're using the OpenAI Python client to interact with the MAX
 endpoint running on local host `8000`. The `client` object is initialized with
 the base URL `http://0.0.0.0:8000/v1` and the API key is ignored.
 
-When you run this code, the model should respond with information about the 2020
-World Series location:
+Run the script to print the model's reply:
 
 ```sh
 python generate-text.py
-```
-
-```output
-The 2020 World Series was played at Globe Life Field in Arlington, Texas. It was a neutral site due to the COVID-19 pandemic.
 ```
 
 </TabItem>
@@ -212,7 +209,7 @@ completions endpoint:
 curl http://0.0.0.0:8000/v1/chat/completions \
     -H "Content-Type: application/json" \
     -d '{
-        "model": "google/gemma-4-31B-it",
+        "model": "Qwen/Qwen3.8-27B",
         "messages": [
             {
             "role": "system",
@@ -223,47 +220,14 @@ curl http://0.0.0.0:8000/v1/chat/completions \
             "content": "Hello, how are you?"
             }
         ],
-        "max_completion_tokens": 100
+        "max_completion_tokens": 100,
+        "reasoning": {"enabled": false}
     }'
 ```
 
-You should receive a response similar to this:
-
-```json
-{
-  "id": "18b0abd2d2fd463ea43efe2c147bcac0",
-  "choices": [
-    {
-      "finish_reason": "stop",
-      "index": 0,
-      "message": {
-        "content": " I'm doing well, thank you for asking. How can I assist you today?",
-        "refusal": "",
-        "tool_calls": null,
-        "role": "assistant",
-        "function_call": null
-      },
-      "logprobs": {
-        "content": [],
-        "refusal": []
-      }
-    }
-  ],
-  "created": 1743543698,
-  "model": "google/gemma-4-31B-it",
-  "service_tier": null,
-  "system_fingerprint": null,
-  "object": "chat.completion",
-  "usage": {
-    "completion_tokens": 17,
-    "prompt_tokens": null,
-    "total_tokens": 17,
-    "completion_tokens_details": {
-      "reasoning_tokens": 0
-    }
-  }
-}
-```
+The server returns a chat completion object as JSON. The reply text is in
+`choices[0].message.content`, and the `usage` object reports the prompt,
+completion, and total token counts.
 
 For reasoning models, `usage.completion_tokens_details.reasoning_tokens` reports
 how many of the completion tokens were spent on reasoning (it's `0` otherwise).

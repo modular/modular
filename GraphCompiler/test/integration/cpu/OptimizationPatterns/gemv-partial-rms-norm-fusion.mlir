@@ -1,6 +1,11 @@
 // COM: Test GEMV + Partial RMS Norm fusion pattern.
 // RUN: mo-opt %s --mo-infer-layouts --mo-pattern-fusion | FileCheck %s
 
+// The fusion needs a kernel for the composite on the GPU.
+!pred = !kgen.generator<!lit.generator<<"label": string, "api": string, "arch": string, "model": string>scalar<bool>>>
+#kf = #mogg.kernel_function<!lit.generator<() -> i1>, [], [], []>
+mogg.kernel.decl @matmul_fused_partial_rms_norm registration = "mo.composite.matmul_fused_partial_rms_norm" platform_predicate = #kgen.gen<identical(:string *(0,0), "gpu")> : !pred execute = #kf struct_params = [] is_user_defined = false
+
 // ============================================================
 // Positive tests - pattern should fire
 // ============================================================

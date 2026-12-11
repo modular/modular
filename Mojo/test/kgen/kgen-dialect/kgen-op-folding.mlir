@@ -271,6 +271,31 @@ kgen.func @float_literal_convert()
     : !kgen.scalar<f64>, !kgen.scalar<f64>, !kgen.scalar<f64>, !kgen.scalar<f64>, !kgen.scalar<f64>, !kgen.scalar<f64>, !kgen.scalar<f64>, !kgen.scalar<f64>
 }
 
+// CHECK-LABEL: @float_literal_convert_subnormal
+kgen.func @float_literal_convert_subnormal()
+  -> (!kgen.scalar<f64>, !kgen.scalar<f32>, !kgen.scalar<f32>, !kgen.scalar<f32>, !kgen.scalar<f16>, !kgen.scalar<bf16>, !kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>) {
+  // Literals above half the smallest subnormal round up to it.
+  // CHECK: kgen.param.constant: scalar<f64> = <"4.9406564584124654E-324">
+  %r1 = kgen.param.constant: scalar<f64> = <#pop<float_literal_convert<#pop.float_literal<49|10000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000>>>>
+  // CHECK: kgen.param.constant: scalar<f32> = <"1.40129846E-45">
+  %r2 = kgen.param.constant: scalar<f32> = <#pop<float_literal_convert<#pop.float_literal<1|1000000000000000000000000000000000000000000000>>>>
+  // CHECK: kgen.param.constant: scalar<f32> = <"-1.40129846E-45">
+  %r3 = kgen.param.constant: scalar<f32> = <#pop<float_literal_convert<#pop.float_literal<-1|1000000000000000000000000000000000000000000000>>>>
+  // Exactly half the smallest subnormal is a tie and rounds to zero.
+  // CHECK: kgen.param.constant: scalar<f32> = <"0">
+  %r4 = kgen.param.constant: scalar<f32> = <#pop<float_literal_convert<#pop.float_literal<1|1427247692705959881058285969449495136382746624>>>>
+  // CHECK: kgen.param.constant: scalar<f16> = <"5.9605E-8">
+  %r5 = kgen.param.constant: scalar<f16> = <#pop<float_literal_convert<#pop.float_literal<59|1000000000>>>>
+  // CHECK: kgen.param.constant: scalar<bf16> = <"9.184E-41">
+  %r6 = kgen.param.constant: scalar<bf16> = <#pop<float_literal_convert<#pop.float_literal<18367|200000000000000000000000000000000000000000000>>>>
+  // CHECK: kgen.param.constant: scalar<f8e4m3fn> = <"0.00195">
+  %r7 = kgen.param.constant: scalar<f8e4m3fn> = <#pop<float_literal_convert<#pop.float_literal<3|2000>>>>
+  // CHECK: kgen.param.constant: scalar<f8e4m3fn> = <"-0.00195">
+  %r8 = kgen.param.constant: scalar<f8e4m3fn> = <#pop<float_literal_convert<#pop.float_literal<-3|2000>>>>
+  hlcf.return %r1, %r2, %r3, %r4, %r5, %r6, %r7, %r8
+    : !kgen.scalar<f64>, !kgen.scalar<f32>, !kgen.scalar<f32>, !kgen.scalar<f32>, !kgen.scalar<f16>, !kgen.scalar<bf16>, !kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>
+}
+
 // CHECK-LABEL: @float_e4m3_literal_convert
 kgen.func @float_e4m3_literal_convert()
   -> (!kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>, !kgen.scalar<f8e4m3fn>) {
@@ -335,7 +360,7 @@ kgen.func @cast_to_builtin_sugar_identity() -> f32 {
 // CHECK-LABEL: @cast_from_builtin_sugar_identity
 kgen.generator @cast_from_builtin_sugar_identity<simd_param: !kgen.scalar<si32>>() -> !kgen.scalar<si32> {
   %r = kgen.param.constant: !kgen.scalar<si32> = <#kgen.cast_from_builtin<#kgen<sugar alias, si32, *?, #kgen.cast_to_builtin< #kgen.param.decl.ref<"simd_param"> : !kgen.scalar<si32> >>>>
-  // CHECK: kgen.param.constant: scalar<si32> = <sugar_preserved(from_builtin(:si32 *?), simd_param)> loc(#loc55)
+  // CHECK: kgen.param.constant: scalar<si32> = <sugar_preserved(from_builtin(:si32 *?), simd_param)>
   hlcf.return %r : !kgen.scalar<si32>
 }
 

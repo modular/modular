@@ -97,7 +97,6 @@ from .matmul.gpu.sm100.matmul import WarpRole, consumer_main_loop, stsm_helper
 from .matmul.gpu.sm100.pipeline import ProducerConsumerPipeline
 from structured_kernels.tile_types import (
     SMemTileArray2D,
-    swizzle_mode_to_bytes,
 )
 from .grouped_matmul_tile_scheduler import TileScheduler
 from .utils import ElementwiseEpilogueFn, no_epilogue_fn
@@ -181,11 +180,11 @@ def matmul_sm100_grouped_blockwise_scaled_fp8_1d2d_kernel[
 ](
     a_tma_op: TMATensorTile[a_type, a_tile_shape, a_desc_shape],
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
-    a_offsets: TileTensor[.uint32, a_offsets_layout, ImmutAnyOrigin],
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    a_offsets: TileTensor[.uint32, a_offsets_layout, ImmAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     c: TileTensor[c_type, c_layout, MutAnyOrigin],
-    a_scales: TileTensor[a_scales_type, a_scales_layout, ImmutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmutAnyOrigin],
+    a_scales: TileTensor[a_scales_type, a_scales_layout, ImmAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmAnyOrigin],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,
 ):
@@ -269,11 +268,11 @@ def matmul_sm100_grouped_blockwise_scaled_fp8_1d2d_kernel[
     ]
 
     var a_smem = rebind[
-        MutPointer[Scalar[a_type], MutAnyOrigin, address_space=.SHARED]
+        MutPointer[Scalar[a_type], MutAnyOrigin, address_space=.shared]
     ](
         external_memory[
             Scalar[a_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="tmem_test_dynamic_shared_memory",
         ]()
@@ -401,7 +400,7 @@ def matmul_sm100_grouped_blockwise_scaled_fp8_1d2d_kernel[
                 )
             )
             var c_frag_temp = stack_allocation[
-                dtype=accum_type, address_space=.LOCAL
+                dtype=accum_type, address_space=.local
             ](FragRegs)
             c_frag_temp.copy_from(frag_view)
 
@@ -540,16 +539,16 @@ def grouped_matmul_sm100_blockwise_scaled_fp8[
     *,
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[mut=False, a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[mut=False, b_scales_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    a_scales: TileTensor[mut=False, a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[mut=False, b_scales_type, address_space=.generic, ...],
     a_offsets: TileTensor[
-        mut=False, a_offsets_type, address_space=.GENERIC, ...
+        mut=False, a_offsets_type, address_space=.generic, ...
     ],
     expert_ids: TileTensor[
-        mut=False, expert_ids_type, address_space=.GENERIC, ...
+        mut=False, expert_ids_type, address_space=.generic, ...
     ],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
@@ -627,16 +626,16 @@ def grouped_matmul_sm100_blockwise_scaled_fp8[
     *,
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[mut=False, a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[mut=False, b_scales_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    a_scales: TileTensor[mut=False, a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[mut=False, b_scales_type, address_space=.generic, ...],
     a_offsets: TileTensor[
-        mut=False, a_offsets_type, address_space=.GENERIC, ...
+        mut=False, a_offsets_type, address_space=.generic, ...
     ],
     expert_ids: TileTensor[
-        mut=False, expert_ids_type, address_space=.GENERIC, ...
+        mut=False, expert_ids_type, address_space=.generic, ...
     ],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
@@ -706,16 +705,16 @@ def _grouped_matmul_sm100_blockwise_scaled_fp8_impl[
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
     has_epilogue_fn: Bool,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[mut=False, a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[mut=False, b_scales_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    a_scales: TileTensor[mut=False, a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[mut=False, b_scales_type, address_space=.generic, ...],
     a_offsets: TileTensor[
-        mut=False, a_offsets_type, address_space=.GENERIC, ...
+        mut=False, a_offsets_type, address_space=.generic, ...
     ],
     expert_ids: TileTensor[
-        mut=False, expert_ids_type, address_space=.GENERIC, ...
+        mut=False, expert_ids_type, address_space=.generic, ...
     ],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
@@ -927,15 +926,15 @@ def _copy_a_scales_strip_from_gmem[
     BM: Int,
 ](
     a_scales_gmem: TileTensor[
-        a_scales_type, a_scales_gmem_layout, ImmutAnyOrigin
+        a_scales_type, a_scales_gmem_layout, ImmAnyOrigin
     ],
     a_scales_smem_tile: TileTensor[
-        mut=True, a_scales_type, address_space=.SHARED, ...
+        mut=True, a_scales_type, address_space=.shared, ...
     ],
     expert_end_row: Int,
     m_tile_global_start: Int,
     iter_idx: Int,
-    stage_mbar: MutPointer[Int64, _, address_space=.SHARED],
+    stage_mbar: MutPointer[Int64, _, address_space=.shared],
 ):
     """Warp copy of the BM-entry `a_scales` strip of one K block into SMEM.
     Rows at or past the current expert's end are zeroed. All lanes of the
@@ -956,7 +955,7 @@ def _copy_a_scales_strip_from_gmem[
                 async_copy[4, fill=Scalar[a_scales_type](0)](
                     a_scales_gmem.ptr_at_offset(
                         Coord(iter_idx, min(g_row, expert_end_row - 1))
-                    ).unsafe_address_space_cast[.GLOBAL](),
+                    ).unsafe_address_space_cast[.global](),
                     a_scales_smem_tile.ptr_at_offset(Coord(0, row)),
                     src_size=Int32(4) if in_expert else 0,
                 )
@@ -1002,10 +1001,10 @@ def load_AB[
         a_scales_tile_shape,
         a_scales_desc_shape,
     ],
-    a_smem_base: MutPointer[Scalar[a_type], _, address_space=.SHARED],
-    b_smem_base: MutPointer[Scalar[b_type], _, address_space=.SHARED],
+    a_smem_base: MutPointer[Scalar[a_type], _, address_space=.shared],
+    b_smem_base: MutPointer[Scalar[b_type], _, address_space=.shared],
     a_scales_smem_base: MutPointer[
-        Scalar[a_scales_type], _, address_space=.SHARED
+        Scalar[a_scales_type], _, address_space=.shared
     ],
     load_mma_pipeline: ProducerConsumerPipeline[num_pipeline_stages],
     peer_cta_coord: Tuple[Int, Int, Int],
@@ -1015,9 +1014,9 @@ def load_AB[
     iter_idx: Int,
     elect_one_cta: Bool,
     scheduler: TileScheduler,
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     a_scales_gmem: TileTensor[
-        a_scales_type, a_scales_gmem_layout, ImmutAnyOrigin
+        a_scales_type, a_scales_gmem_layout, ImmAnyOrigin
     ],
     scales_by_warp: Bool,
     expert_end_row: Int,
@@ -1117,8 +1116,8 @@ def load_AB[
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
     comptime a_scales_tma_load_size = _idx_product[a_scales_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = load_mma_pipeline.producer_stage()
 
@@ -1234,10 +1233,10 @@ def multi_stage_reg_epilogue[
     num_output_warps: Int,
     c_swizzle: TensorMapSwizzle,
 ](
-    c_upper_main_tile: TileTensor[accum_type, _, _, address_space=.LOCAL, ...],
-    c_lower_main_tile: TileTensor[accum_type, _, _, address_space=.LOCAL, ...],
+    c_upper_main_tile: TileTensor[accum_type, _, _, address_space=.local, ...],
+    c_lower_main_tile: TileTensor[accum_type, _, _, address_space=.local, ...],
     c_smem_base: MutPointer[
-        Scalar[c_type], MutAnyOrigin, address_space=.SHARED
+        Scalar[c_type], MutAnyOrigin, address_space=.shared
     ],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
     c: TileTensor[mut=True, c_type, ...],
@@ -1505,10 +1504,10 @@ def _promote_and_store_swapped[
     a_scales_stage_stride: Int,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin],
-    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmutAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmAnyOrigin],
     b_scales_n: Int,
     a_scales_smem_base: MutPointer[
-        Scalar[a_scales_type], _, address_space=.SHARED
+        Scalar[a_scales_type], _, address_space=.shared
     ],
     mut mma_output_pipeline: ProducerConsumerPipeline[
         num_accum_pipeline_stages
@@ -1517,7 +1516,7 @@ def _promote_and_store_swapped[
     mut load_mma_pipeline: ProducerConsumerPipeline[pipeline_stages],
     work_tile_coord: Tuple[Int, Int],
     num_k_iters: Int,
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     scheduler: TileScheduler,
 ):
     """Accumulates one swapped-AB tile over K and stores its rows of C.
@@ -1671,16 +1670,16 @@ def promote_accumulators[
     num_output_warps: Int,
     stage_stride_cols: Int,
 ](
-    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmutAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmAnyOrigin],
     b_scales_n: Int,
     a_scales_smem_base: MutPointer[
-        Scalar[a_scales_type], _, address_space=.SHARED
+        Scalar[a_scales_type], _, address_space=.shared
     ],
     c_upper_main_tile: TileTensor[
-        mut=True, accum_type, _, _, address_space=.LOCAL, ...
+        mut=True, accum_type, _, _, address_space=.local, ...
     ],
     c_lower_main_tile: TileTensor[
-        mut=True, accum_type, _, _, address_space=.LOCAL, ...
+        mut=True, accum_type, _, _, address_space=.local, ...
     ],
     mma_output_pipeline: ProducerConsumerPipeline[num_accum_pipeline_stages],
     tmem_addr: UInt32,
@@ -1689,7 +1688,7 @@ def promote_accumulators[
     elect_one_warp: Bool,
     k_iter: Int,
     problem_shape: StaticTuple[Int32, 3],
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     scheduler: TileScheduler,
 ):
     """Loads MMA outputs from TMEM and accumulates them into register C fragments with blockwise FP8 scaling.
@@ -1942,10 +1941,10 @@ def promote_accumulators[
 
     comptime for stage in range(num_stages):
         var upper_frag = stack_allocation[
-            dtype=accum_type, address_space=.LOCAL
+            dtype=accum_type, address_space=.local
         ](FragRegs)
         var lower_frag = stack_allocation[
-            dtype=accum_type, address_space=.LOCAL
+            dtype=accum_type, address_space=.local
         ](FragRegs)
         tmem_copy_async(
             upper_frag,
@@ -2057,13 +2056,13 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
         a_scales_tile_shape,
         a_scales_desc_shape,
     ],
-    a_offsets: ImmTileTensor[.uint32, OffsetsLayoutType, ImmutAnyOrigin],
+    a_offsets: ImmTileTensor[.uint32, OffsetsLayoutType, ImmAnyOrigin],
     num_iters: Int32,
-    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmutAnyOrigin],
-    expert_ids: TileTensor[.int32, expert_ids_layout, ImmutAnyOrigin],
+    b_scales: TileTensor[b_scales_type, b_scales_layout, ImmAnyOrigin],
+    expert_ids: TileTensor[.int32, expert_ids_layout, ImmAnyOrigin],
     problem_shape: StaticTuple[Int32, 3],
     a_scales_gmem: TileTensor[
-        a_scales_type, a_scales_gmem_layout, ImmutAnyOrigin
+        a_scales_type, a_scales_gmem_layout, ImmAnyOrigin
     ],
 ):
     comptime assert a_scales_gmem.rank == b_scales.rank == 2
@@ -2123,8 +2122,8 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     # keep the physical SMEM buffer BM x MMA_N
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, swizzle_mode=config.a_swizzle
@@ -2141,7 +2140,7 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
 
     var base_ptr_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
 
@@ -2170,14 +2169,14 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
         BM,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.a_swizzle],
+        config.a_swizzle.bytes(),
     ](a_smem_base)
     var b_smem_tt = SMemTileArray2D[
         b_type,
         BN,
         BK,
         num_pipeline_stages,
-        swizzle_mode_to_bytes[config.b_swizzle],
+        config.b_swizzle.bytes(),
     ](b_smem_base)
     var load_mma_mbar_ptr = (
         a_scales_smem_base.unsafe_offset(a_scales_smem_size)
@@ -2563,11 +2562,11 @@ def blackwell_gmm_tma_umma_warp_specialized_blockwise_fp8_kernel[
             )
             # final results accumulator regs for C
             var c_upper_main_tile = stack_allocation[
-                dtype=accum_type, address_space=.LOCAL
+                dtype=accum_type, address_space=.local
             ](row_major[reg_info[0], reg_info[1]]())
 
             var c_lower_main_tile = stack_allocation[
-                dtype=accum_type, address_space=.LOCAL
+                dtype=accum_type, address_space=.local
             ](row_major[reg_info[0], reg_info[1]]())
 
             _ = c_upper_main_tile.fill(0.0)
@@ -2656,16 +2655,16 @@ def grouped_matmul_sm100_blockwise_scaled_fp8_persistent[
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
     swap_ab: Bool = False,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[mut=False, a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[mut=False, b_scales_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    a_scales: TileTensor[mut=False, a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[mut=False, b_scales_type, address_space=.generic, ...],
     a_offsets: TileTensor[
-        mut=False, a_offsets_type, address_space=.GENERIC, ...
+        mut=False, a_offsets_type, address_space=.generic, ...
     ],
     expert_ids: TileTensor[
-        mut=False, expert_ids_type, address_space=.GENERIC, ...
+        mut=False, expert_ids_type, address_space=.generic, ...
     ],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,
@@ -3031,16 +3030,16 @@ def grouped_matmul_dynamic_scaled_fp8[
     transpose_b: Bool = False,
     static_grid_z: Bool = False,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[mut=False, a_type, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, b_type, address_space=.GENERIC, ...],
-    a_scales: TileTensor[mut=False, a_scales_type, address_space=.GENERIC, ...],
-    b_scales: TileTensor[mut=False, b_scales_type, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[mut=False, a_type, address_space=.generic, ...],
+    b: TileTensor[mut=False, b_type, address_space=.generic, ...],
+    a_scales: TileTensor[mut=False, a_scales_type, address_space=.generic, ...],
+    b_scales: TileTensor[mut=False, b_scales_type, address_space=.generic, ...],
     a_offsets: TileTensor[
-        mut=False, a_offsets_type, address_space=.GENERIC, ...
+        mut=False, a_offsets_type, address_space=.generic, ...
     ],
     expert_ids: TileTensor[
-        mut=False, expert_ids_type, address_space=.GENERIC, ...
+        mut=False, expert_ids_type, address_space=.generic, ...
     ],
     max_num_tokens_per_expert: Int,
     num_active_experts: Int,

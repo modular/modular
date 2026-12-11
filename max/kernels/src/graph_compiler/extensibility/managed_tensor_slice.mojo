@@ -32,7 +32,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 from max.gpu.host.info import is_cpu
 from max.gpu.host.info import is_gpu as _is_gpu
 from std.math import ceil, fma
-from std.memory import AddressSpace
+from std.memory import AddressSpace, MutOpaquePointer
 from std.reflection import reflect
 from std.sys import align_of, simd_width_of, size_of
 from std.sys.info import CompilationTarget, is_gpu
@@ -50,6 +50,7 @@ from layout.coord import (
     ComptimeInt,
     _IntToComptimeInt,
     crd2idx,
+    DynamicCoord,
 )
 from layout.tile_io import TileCopier
 from layout.layout import Layout, TensorLayout, _RowMajor
@@ -150,8 +151,8 @@ def _dot_prod[rank: Int](x: IndexList[rank], y: IndexList[rank]) -> Int:
 # Layout helper aliases
 # ===----------------------------------------------------------------------=== #
 
-comptime _AllScalar[rank: Int] = TypeList.splat[
-    Trait=CoordLike, count=rank, type=Int
+comptime _AllScalar[rank: Int] = TypeList.Splat[
+    Trait=CoordLike, count=rank, T=Int
 ]()
 """A variadic of `rank` Scalar types."""
 
@@ -179,7 +180,7 @@ comptime _IndexListToCoordLikeTabulator[
 Negative values (-1 = dynamic) become Scalar, others become ComptimeInt."""
 
 
-comptime _IndexListToCoordLike[list: IndexList] = TypeList.tabulate[
+comptime _IndexListToCoordLike[list: IndexList] = TypeList.Tabulate[
     list.size, _IndexListToCoordLikeTabulator[list, _]
 ]()
 """Converts a compile-time IndexList to a variadic of CoordLike types.
@@ -196,14 +197,14 @@ Negative values (-1) become Scalar, non-negative become ComptimeInt."""
 
 comptime _RowMajorCoordTileLayout[
     shape: Coord,
-] = _RowMajorTileLayout[shape.element_types]
+] = _RowMajorTileLayout[shape.Ts]
 """A Layout with row-major strides derived from a Coord shape."""
 
 
 comptime _CoordShapeIndexListStridesToTileLayout[
     shape: Coord, strides: IndexList
 ] = Layout[
-    shape_types=shape.element_types,
+    shape_types=shape.Ts,
     stride_types=_IndexListToCoordLike[strides],
 ]
 """Convert a Coord shape and IndexList strides to a Layout."""
@@ -225,7 +226,7 @@ def get_row_major_tensor_spec_static[
         rank: The tensor rank (must match `len(shape_dims)`).
         shape_dims: Compile-time integer dimensions of the tensor shape.
     """
-    return {align_of[dtype](), .GENERIC}
+    return {align_of[dtype](), .generic}
 
 
 def _get_unknown_tensor_spec[
@@ -235,7 +236,7 @@ def _get_unknown_tensor_spec[
     Returns a StaticTensorSpec with the specified type and rank with all
     fields dynamic or defaulted.
     """
-    return {1, .GENERIC}
+    return {1, .generic}
 
 
 # ===----------------------------------------------------------------------=== #
@@ -371,7 +372,7 @@ trait ComputeOutputFusionTile(TrivialRegisterPassable):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         val: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
@@ -401,7 +402,7 @@ trait OutputFusionTile(TrivialRegisterPassable):
         StoreCopier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         store_copier: StoreCopier,
         val: TileTensor[dtype, LayoutType, MutAnyOrigin],
@@ -424,7 +425,7 @@ trait ElementwiseFusionTile(TrivialRegisterPassable):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
@@ -766,7 +767,9 @@ def _simd_store_at_flat_index[
     def store_stride1() {imm}:
         comptime if dtype == .bool:
             var v = value.cast[.uint8]()
-            tensor._ptr.unsafe_bitcast[UInt8]().unsafe_store(flat_index, v)
+            tensor._ptr.unsafe_bitcast[UInt8]().unsafe_store[
+                alignment=max_alignment
+            ](flat_index, v)
         else:
             tensor._ptr.unsafe_store[alignment=max_alignment](flat_index, value)
 
@@ -948,7 +951,7 @@ def simd_load_from_tensor_pointer[
 
 
 def _strided_lanes_mask[width: Int, stride: Int]() -> Array[SIMDLength, width]:
-    return {fill_with = lambda (i: Int) -> SIMDLength: i * stride}
+    return {fill_with = lambda i: i * stride}
 
 
 @doc_hidden
@@ -981,8 +984,13 @@ def _simd_load_at_flat_index[
     @inline(.always)
     def load_stride1() {imm} -> SIMD[dtype, simd_width]:
         comptime if dtype == .bool:
+            # Pass the known alignment: a 1-byte load at the default
+            # alignment of 1 takes the NVIDIA lane-by-lane fallback in
+            # `unsafe_load`, a runtime-indexed insert that goes through local
+            # memory for every lane.
             var v = tensor._ptr.unsafe_bitcast[UInt8]().unsafe_load[
                 width=simd_width,
+                alignment=max_alignment,
                 invariant=invariant,
             ](flat_index)
             return v.cast[dtype]()
@@ -1155,9 +1163,9 @@ def _index_list_to_static_coord[
     var result = Coord[*element_types]()
 
     comptime for i in range(element_types.length):
-        comptime if not result.element_types[i].is_static_value:
-            result[i] = rebind[result.element_types[i]](
-                Scalar[result.element_types[i].DTYPE](values[i])
+        comptime if not result.Ts[i].is_static_value:
+            result[i] = rebind[result.Ts[i]](
+                Scalar[result.Ts[i].DTYPE](values[i])
             )
 
     return result
@@ -1766,9 +1774,9 @@ struct ManagedTensorSlice[
         # Special case for NVidia GPU on shared memory.
         # We can do the offset computation in int32 instead.
         comptime if is_gpu() and Self.address_space in (
-            AddressSpace.SHARED,
-            AddressSpace.LOCAL,
-            AddressSpace.CONSTANT,
+            AddressSpace.shared,
+            AddressSpace.local,
+            AddressSpace.constant,
         ):
             var offset: Int32 = 0
 
@@ -1802,9 +1810,9 @@ struct ManagedTensorSlice[
         var strides = self.strides_coord()
 
         comptime if is_gpu() and Self.address_space in (
-            AddressSpace.SHARED,
-            AddressSpace.LOCAL,
-            AddressSpace.CONSTANT,
+            AddressSpace.shared,
+            AddressSpace.local,
+            AddressSpace.constant,
         ):
             return Int(crd2idx[out_type=.int32](index, shape, strides))
 
@@ -2202,11 +2210,9 @@ struct StaticTensorSpecList[
     dtype: DType,
     rank: Int,
     //,
-    internals_list: ParameterList[
-        type=StaticTensorSpecInternal[dtype, rank], ...
-    ],
-    shapes_list: ParameterList[type=IndexList[rank], ...],
-    strides_list: ParameterList[type=IndexList[rank], ...],
+    internals_list: ParameterList[T=StaticTensorSpecInternal[dtype, rank], ...],
+    shapes_list: ParameterList[T=IndexList[rank], ...],
+    strides_list: ParameterList[T=IndexList[rank], ...],
 ]:
     """A statically indexable list of data that can be assembled into a
     StaticTensorSpecList on demand. This handles the complexities that arise
@@ -2308,6 +2314,7 @@ struct VariadicTensors[
 # ===----------------------------------------------------------------------=== #
 
 
+@__transparent_wrapper
 struct _FusionPack[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
     """TrivialRegisterPassable heterogeneous pack for fusion structs.
 
@@ -2326,9 +2333,9 @@ struct _FusionPack[*Ts: TrivialRegisterPassable](TrivialRegisterPassable):
 
     @inline(.nodebug)
     def __getitem_param__[i: Int](self) -> Self.Ts[i]:
-        return __mlir_op.`kgen.struct.extract`[index=i.__mlir_index__()](
-            self._mlir_value
-        )
+        return __mlir_op.`kgen.struct.extract`[
+            indices=__mlir_attr[`[`, i.__mlir_index__(), `]`]
+        ](self._mlir_value)
 
 
 struct _FusedInputVariadicTensors[

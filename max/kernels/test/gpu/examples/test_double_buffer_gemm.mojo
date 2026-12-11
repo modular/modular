@@ -105,7 +105,7 @@ def sgemm_double_buffer[
     # Double buffer in shared memory. A is stored transposed, [BK, BM], with a
     # padded row stride.
     var a_smem = stack_allocation[
-        a_type, address_space=.SHARED, alignment=alignment
+        a_type, address_space=.shared, alignment=alignment
     ](row_major[2 * BK, BM_padded]())
     comptime a_smem_layout = MixedLayout(
         Coord(Idx[BK], Idx[BM]), Coord(Idx[BM_padded], Idx[1])
@@ -115,28 +115,32 @@ def sgemm_double_buffer[
             a_type,
             type_of(a_smem_layout),
             MutUntrackedOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         2,
     ] = [
-        TileTensor(a_smem.ptr, a_smem_layout),
-        TileTensor(a_smem.ptr.unsafe_offset(BK * BM_padded), a_smem_layout),
+        TileTensor(a_smem.unsafe_ptr(), a_smem_layout),
+        TileTensor(
+            a_smem.unsafe_ptr().unsafe_offset(BK * BM_padded), a_smem_layout
+        ),
     ]
 
     var b_smem = stack_allocation[
-        b_type, address_space=.SHARED, alignment=alignment
+        b_type, address_space=.shared, alignment=alignment
     ](row_major[2 * BK, BN]())
     var b_smem_tiles: Array[
         TileTensor[
             b_type,
             type_of(row_major[BK, BN]()),
             MutUntrackedOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         2,
     ] = [
-        TileTensor(b_smem.ptr, row_major[BK, BN]()),
-        TileTensor(b_smem.ptr.unsafe_offset(BK * BN), row_major[BK, BN]()),
+        TileTensor(b_smem.unsafe_ptr(), row_major[BK, BN]()),
+        TileTensor(
+            b_smem.unsafe_ptr().unsafe_offset(BK * BN), row_major[BK, BN]()
+        ),
     ]
 
     # Row major thread layout over the [BM, BK] global tile for coalesced
@@ -171,14 +175,14 @@ def sgemm_double_buffer[
             a_type,
             type_of(row_major[TM]()),
             MutUntrackedOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
         ],
         2,
     ] = [
-        stack_allocation[a_type, address_space=.LOCAL, alignment=alignment](
+        stack_allocation[a_type, address_space=.local, alignment=alignment](
             row_major[TM]()
         ),
-        stack_allocation[a_type, address_space=.LOCAL, alignment=alignment](
+        stack_allocation[a_type, address_space=.local, alignment=alignment](
             row_major[TM]()
         ),
     ]
@@ -187,19 +191,19 @@ def sgemm_double_buffer[
             b_type,
             type_of(row_major[TN]()),
             MutUntrackedOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
         ],
         2,
     ] = [
-        stack_allocation[b_type, address_space=.LOCAL, alignment=alignment](
+        stack_allocation[b_type, address_space=.local, alignment=alignment](
             row_major[TN]()
         ),
-        stack_allocation[b_type, address_space=.LOCAL, alignment=alignment](
+        stack_allocation[b_type, address_space=.local, alignment=alignment](
             row_major[TN]()
         ),
     ]
     var c_reg = stack_allocation[
-        c_type, address_space=.LOCAL, alignment=alignment
+        c_type, address_space=.local, alignment=alignment
     ](row_major[TM, TN]()).fill(0)
 
     # Loads row `k` of the warp's [BK, WM] shared A tile into a fragment

@@ -143,7 +143,7 @@ def test_tile_eg4() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[2, 2, 2]())
 
@@ -188,7 +188,7 @@ def test_tile_eg5() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[2, 2, 2]())
 
@@ -227,7 +227,7 @@ def test_tile_eg6() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i + 1)
+        fill_with=lambda i: Scalar[type](i + 1)
     )
     var input = TileTensor(input_stack, row_major[2, 2]())
 
@@ -266,7 +266,7 @@ def test_tile_eg7() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i + 1)
+        fill_with=lambda i: Scalar[type](i + 1)
     )
     var input = TileTensor(input_stack, row_major[2, 2]())
 
@@ -354,7 +354,7 @@ def test_tile_eg9() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[2, 2, 2]())
 
@@ -415,7 +415,7 @@ def test_tile_eg10() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[2, 2, 2]())
 
@@ -488,7 +488,7 @@ def test_tile_eg11() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 3 * 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[3, 2, 2]())
 
@@ -533,7 +533,7 @@ def test_tile_eg12() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[1, 1, 2, 2]())
 
@@ -593,7 +593,7 @@ def test_tile_eg13() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2 * 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[2, 2, 2, 2]())
 
@@ -669,7 +669,7 @@ def test_tile_eg14() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2 * 2 * 2](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[2, 2, 2, 2]())
 
@@ -725,7 +725,7 @@ def test_tile_eg15() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2 * 2 * 1 * 1](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[2, 2, 2, 1, 1]())
 
@@ -790,7 +790,7 @@ def test_tile_eg16() raises:
     comptime type = DType.float32
 
     var input_stack = Array[Scalar[type], 2 * 2 * 2 * 1 * 1 * 1](
-        fill_with=lambda (i: Int) -> Scalar[type]: Scalar[type](i)
+        fill_with=lambda i: Scalar[type](i)
     )
     var input = TileTensor(input_stack, row_major[2, 2, 2, 1, 1, 1]())
 

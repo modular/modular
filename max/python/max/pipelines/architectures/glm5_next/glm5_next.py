@@ -16,18 +16,24 @@ The period-4 hybrid schedule -- three KDA layers, then one sparse-MLA layer --
 over a residual widened to ``hc_mult`` streams. The streams are created once
 after the embedding and collapsed by an unweighted mean before the final norm;
 GLM's collapse is not learned, unlike DeepSeek-V4's.
+
+Cut into pipeline stages, a stage builds only its own layers under their
+global names, and hands the next stage its residual streams as one
+``[tokens, hc_mult * hidden]`` tensor, with the last layer's feed-forward
+output already written back. Only the first stage embeds and only the last
+scores.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Sequence
 
 from max import functional as F
 from max import tree
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import BufferValue, TensorValue
-from max.nn import Module, as_subgraph
+from max.nn import Module, ModuleDict, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
@@ -40,19 +46,22 @@ from max.nn.kv_cache import (
     KVCacheParamInterface,
     RecurrentStateInputsPerDevice,
 )
-from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
+from max.pipelines.lib.data_parallel import (
+    DataParallelBatch,
+    gather_last_tokens,
+    gather_replica_rows,
+    is_data_parallel,
+    replica_mapping,
+    split_replicas,
+)
 from max.pipelines.lib.role_contracts import VisionInputs
-from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
 from max.tensor import Tensor
 from max.tensor.sharding import (
     DeviceMapping,
     DeviceMesh,
     NamedMapping,
-    Replicated,
-    Sharded,
-    Unknown,
 )
 
 from .hybrid_layout import SPARSE_ATTENTION
@@ -62,7 +71,7 @@ from .layers.kda import KdaStateAccess, KimiDeltaAttention
 from .layers.mlp import build_mlp
 from .layers.norm import MultiplyBeforeCastRMSNorm
 from .layers.sparse_mla import Glm5NextSparseMLA
-from .logits import gather_last_tokens, project_to_logits
+from .logits import project_to_logits
 from .model_config import Glm5NextConfig
 from .state_cache import (
     CONV_LEAF_ID,
@@ -82,27 +91,6 @@ __all__ = [
     "replicate",
     "state_leaf",
 ]
-
-
-def is_data_parallel(mesh: DeviceMesh) -> bool:
-    """Returns whether ``mesh`` runs one attention replica per device."""
-    return DP in mesh.axis_names
-
-
-def replica_mapping(mesh: DeviceMesh) -> DeviceMapping:
-    """Returns the mapping of per-request device state on ``mesh``.
-
-    Data-parallel replicas serve different requests, so their caches, state
-    pools and row tables vary by device; tensor-parallel devices all hold
-    the same rows.
-    """
-    return DeviceMapping(
-        mesh,
-        tuple(
-            Unknown() if name == DP else Replicated()
-            for name in mesh.axis_names
-        ),
-    )
 
 
 def cast_per_device(value: Tensor, dtype: DType) -> Tensor:
@@ -159,16 +147,6 @@ def state_leaf(
     return pool, rows
 
 
-@dataclass(frozen=True)
-class DataParallelBatch:
-    """The inputs that split a batch into its data-parallel replicas."""
-
-    host_input_row_offsets: Tensor
-    """The batch's row offsets, int64, on the host."""
-    splits: Tensor
-    """The first request of each replica, then the batch size, on the host."""
-
-
 def _check_data_parallel_experts(
     config: Glm5NextConfig, ep_config: EPConfig | None
 ) -> None:
@@ -194,7 +172,7 @@ def _check_data_parallel_experts(
         )
 
 
-class Glm5NextTextModel(Module[..., Tensor]):
+class Glm5NextTextModel(Module[..., Tensor | tuple[Tensor, ...]]):
     """Embedding, the hybrid layer stack and the head."""
 
     def __init__(
@@ -210,24 +188,37 @@ class Glm5NextTextModel(Module[..., Tensor]):
         self.data_parallel = config.data_parallel_degree > 1
         if self.data_parallel:
             _check_data_parallel_experts(config, ep_config)
+        # A pipeline stage builds only its layers, under their global names;
+        # only the first embeds and only the last scores. A last stage whose
+        # MTP layer drafts also embeds, for the draft.
+        ids = config.built_layers
+        self.first = ids.start == 0
+        self.last = ids.stop == config.num_hidden_layers
+        if not (self.first and self.last) and ep_config is not None:
+            raise ValueError(
+                "A GLM-5.3-Flash pipeline stage runs its experts on its own"
+                " device, not expert-parallel."
+            )
         # Under data parallelism the attention weights hold whole heads on
         # every device (their ``tp`` specs resolve to replicated on a ``dp``
         # mesh); the vocabulary shards over the ``dp`` axis instead, as
         # DeepSeek-V3.2's does, so the embedding and head are not copied
         # eight times.
         vocab_axis = DP if self.data_parallel else None
-        self.embed_tokens = VocabParallelEmbedding(
-            config.vocab_size, dim=config.hidden_size, tp_axis=vocab_axis
-        )
-        self.norm = MultiplyBeforeCastRMSNorm(
-            dim=config.hidden_size, eps=config.rms_norm_eps
-        )
-        self.lm_head = ColumnParallelLinear(
-            in_dim=config.hidden_size,
-            out_dim=config.vocab_size,
-            bias=False,
-            tp_axis=vocab_axis,
-        )
+        if self.first or (self.last and config.last_stage_embeds):
+            self.embed_tokens = VocabParallelEmbedding(
+                config.vocab_size, dim=config.hidden_size, tp_axis=vocab_axis
+            )
+        if self.last:
+            self.norm = MultiplyBeforeCastRMSNorm(
+                dim=config.hidden_size, eps=config.rms_norm_eps
+            )
+            self.lm_head = ColumnParallelLinear(
+                in_dim=config.hidden_size,
+                out_dim=config.vocab_size,
+                bias=False,
+                tp_axis=vocab_axis,
+            )
         # The padded MLA kernels read the rotary width off this table's shape.
         # Its values are never used -- every column it rotates is zero -- so
         # one table serves every sparse layer.
@@ -248,23 +239,25 @@ class Glm5NextTextModel(Module[..., Tensor]):
                 "GLM-5.3-Flash needs a resolved quant scheme: its precision "
                 "map is read off the checkpoint's weight scales."
             )
-        layers = []
-        for layer_idx, layer_type in enumerate(config.layer_types):
-            self_attn: Module[..., Tensor]
-            if layer_type == SPARSE_ATTENTION:
-                self_attn = Glm5NextSparseMLA(
-                    config, layer_idx, quant_scheme.attn_config(layer_idx)
-                )
-            else:
-                self_attn = KimiDeltaAttention(config)
-            layers.append(
-                Glm5NextDecoderLayer(
+        # Keyed by global layer id, so a stage's weights keep their names.
+        self.layers = ModuleDict(
+            {
+                str(layer_idx): Glm5NextDecoderLayer(
                     config,
-                    self_attn=self_attn,
+                    self_attn=(
+                        Glm5NextSparseMLA(
+                            config,
+                            layer_idx,
+                            quant_scheme.attn_config(layer_idx),
+                        )
+                        if config.layer_types[layer_idx] == SPARSE_ATTENTION
+                        else KimiDeltaAttention(config)
+                    ),
                     mlp=build_mlp(config, layer_idx, ep_config),
                 )
-            )
-        self.layers = ModuleList[Glm5NextDecoderLayer](layers)
+                for layer_idx in ids
+            }
+        )
 
     def forward(
         self,
@@ -276,21 +269,34 @@ class Glm5NextTextModel(Module[..., Tensor]):
         ep: EPBuffers | None,
         vision: VisionInputs[Tensor] | None = None,
         data_parallel: DataParallelBatch | None = None,
-    ) -> Tensor:
+        boundary: Sequence[Tensor] | None = None,
+    ) -> Tensor | tuple[Tensor, ...]:
         """Returns the logits at each request's last token.
 
         Under data parallelism the logits come back in batch order: the
         replicas' rows in replica order, as the batch lists them.
+
+        A pipeline stage after the first starts from ``boundary``, the
+        residual streams the previous stage hands it, instead of embedding
+        its tokens. A stage before the last returns its own streams in the
+        same form, in place of the logits.
         """
-        h, input_row_offsets = self.embed(
-            tokens, input_row_offsets, vision, data_parallel
+        h: Tensor | None = None
+        if boundary is None:
+            h, input_row_offsets = self.embed(
+                tokens, input_row_offsets, vision, data_parallel
+            )
+        streams = self.run_stack(
+            h, input_row_offsets, mla, indexer, state, ep, boundary=boundary
         )
-        h = self.run_layers(h, input_row_offsets, mla, indexer, state, ep)
+        if not self.last:
+            return self.boundary_output(streams)
+        h = self.collapse(streams)
         last = gather_last_tokens(h, input_row_offsets)
         if self.data_parallel:
             # The vocab-sharded head needs every replica's rows on every
             # device.
-            last = F.allgather(last, mesh_axis=DP)
+            last = gather_replica_rows(last)
         return project_to_logits(
             last,
             self.norm,
@@ -327,20 +333,42 @@ class Glm5NextTextModel(Module[..., Tensor]):
                 "A data-parallel GLM-5.3-Flash graph needs the batch's "
                 "data_parallel_splits and host row offsets."
             )
-        mesh = h.mesh
-        return split_replicated_batch(
-            h,
-            input_row_offsets,
-            data_parallel.host_input_row_offsets,
-            data_parallel.splits,
-            DeviceMapping(
-                mesh,
-                tuple(
-                    Sharded(0) if name == DP else Replicated()
-                    for name in mesh.axis_names
-                ),
-            ),
+        return split_replicas(h, input_row_offsets, data_parallel)
+
+    def widen(self, h: Tensor) -> Tensor:
+        """Returns the embedded rows ``h`` as ``hc_mult`` identical streams."""
+        return h.unsqueeze(1).broadcast_to(
+            [h.shape[0], self.config.hc_mult, h.shape[1]]
         )
+
+    def collapse(self, streams: Tensor) -> Tensor:
+        """Returns the streams' unweighted mean, the residual the head reads."""
+        return F.mean(streams, axis=1).squeeze(1)
+
+    def boundary_streams(self, boundary: Sequence[Tensor]) -> Tensor:
+        """Returns the streams a previous stage handed this one.
+
+        Each device's ``[tokens, hc_mult * hidden]`` tensor, flattened by
+        :meth:`boundary_output`.
+        """
+        assert self.mesh is not None
+        flat = Tensor.from_shard_values(
+            list(boundary), DeviceMapping.replicated(self.mesh)
+        )
+        config = self.config
+        return flat.reshape([flat.shape[0], config.hc_mult, config.hidden_size])
+
+    def boundary_output(self, streams: Tensor) -> tuple[Tensor, ...]:
+        """Returns the streams a stage hands the next, one tensor per device.
+
+        The streams are flattened to ``[tokens, hc_mult * hidden]``, since a
+        cut carries two-dimensional tensors.
+        """
+        config = self.config
+        flat = streams.reshape(
+            [streams.shape[0], config.hc_mult * config.hidden_size]
+        )
+        return tuple(flat.local_shards)
 
     def run_layers(
         self,
@@ -352,10 +380,46 @@ class Glm5NextTextModel(Module[..., Tensor]):
         ep: EPBuffers | None,
         *,
         subgraphs: bool = True,
+        boundary: Sequence[Tensor] | None = None,
     ) -> Tensor:
         """Runs the layer stack over the embedded rows ``h``.
 
-        Returns every row's collapsed residual, before the final norm.
+        Returns every row's collapsed residual, before the final norm. A
+        pipeline stage after the first starts from ``boundary``, the streams
+        the previous stage handed it, in place of ``h``.
+        """
+        return self.collapse(
+            self.run_stack(
+                h,
+                input_row_offsets,
+                mla,
+                indexer,
+                state,
+                ep,
+                subgraphs=subgraphs,
+                boundary=boundary,
+            )
+        )
+
+    def run_stack(
+        self,
+        h: Tensor | None,
+        input_row_offsets: Tensor,
+        mla: PagedCacheValues,
+        indexer: PagedCacheValues,
+        state: list[RecurrentStateInputsPerDevice[TensorValue, BufferValue]],
+        ep: EPBuffers | None,
+        *,
+        subgraphs: bool = True,
+        boundary: Sequence[Tensor] | None = None,
+    ) -> Tensor:
+        """Runs this config's layers over the embedded rows ``h``.
+
+        A pipeline stage after the first runs them over ``boundary``, the
+        streams the previous stage handed it, in place of ``h``.
+        Returns the streams with the last layer's feed-forward output written
+        back. Cache and state slots count from this config's first layer of
+        each kind: a stage's caches hold only its own layers.
         """
         config = self.config
         assert self.mesh is not None
@@ -378,19 +442,25 @@ class Glm5NextTextModel(Module[..., Tensor]):
         tail_pool, tail_rows = state_leaf(
             state, TAIL_RING_LEAF_ID, mapping, head_sharded=False
         )
-        freqs_cis = self.rope.freqs_cis.cast(h.dtype).to(
+        dtype = h.dtype if h is not None else self.config.dtype
+        freqs_cis = self.rope.freqs_cis.cast(dtype).to(
             DeviceMapping.replicated(self.mesh)
         )
+        # The streams take shape after the pools and tables, as they did
+        # before the stage boundary existed: the graph's op order is compared
+        # against a rank-local build of this model.
+        if boundary is None:
+            assert h is not None
+            streams = self.widen(h)
+        else:
+            streams = self.boundary_streams(boundary)
 
-        streams = h.unsqueeze(1).broadcast_to(
-            [h.shape[0], config.hc_mult, h.shape[1]]
-        )
         kda_position = 0
         sparse_position = 0
         pending: Pending | None = None
-        for layer_idx, (layer_type, layer) in enumerate(
-            zip(config.layer_types, self.layers, strict=True)
-        ):
+        for key, layer in self.layers.items():
+            layer_idx = int(key)
+            layer_type = config.layer_types[layer_idx]
             attn_args: tuple[object, ...]
             if layer_type == SPARSE_ATTENTION:
                 # The cache index, not the model index: only the sparse
@@ -440,11 +510,10 @@ class Glm5NextTextModel(Module[..., Tensor]):
             streams, pending = call(streams, attn_args, ep, pending)
 
         assert pending is not None
-        streams = write_back(streams, *pending)
-        return F.mean(streams, axis=1).squeeze(1)
+        return write_back(streams, *pending)
 
 
-class Glm5Next(Module[..., ModuleV3Outputs]):
+class Glm5Next(Module[..., ModuleV3Outputs | tuple[Tensor, ...]]):
     """GLM-5.3-Flash with the flattened cache inputs unpacked."""
 
     def __init__(
@@ -469,11 +538,14 @@ class Glm5Next(Module[..., ModuleV3Outputs]):
         ep: EPBuffers | None = None,
         host_input_row_offsets: Tensor | None = None,
         data_parallel_splits: Tensor | None = None,
-    ) -> ModuleV3Outputs:
+        boundary: Sequence[Tensor] | None = None,
+    ) -> ModuleV3Outputs | tuple[Tensor, ...]:
         """Runs the language graph over the batch's tokens and images.
 
         Under data parallelism it also takes the batch's host row offsets
         and the first request of each replica (``data_parallel_splits``).
+        A pipeline stage after the first starts from ``boundary``; a stage
+        before the last returns its own streams in place of the outputs.
         """
         del return_n_logits
         mesh = self.config.mesh
@@ -512,7 +584,7 @@ class Glm5Next(Module[..., ModuleV3Outputs]):
         state = tree.leaves(
             kv_tree[STATE_CACHE_KEY], leaf=RecurrentStateInputsPerDevice
         )
-        logits = self.language_model(
+        outputs = self.language_model(
             tokens,
             input_row_offsets,
             collection(MLA_CACHE_KEY),
@@ -521,5 +593,10 @@ class Glm5Next(Module[..., ModuleV3Outputs]):
             ep,
             vision,
             data_parallel,
+            boundary=boundary,
         )
-        return ModuleV3Outputs(next_token_logits=logits)
+        if not self.language_model.last:
+            assert isinstance(outputs, tuple)
+            return outputs
+        assert isinstance(outputs, Tensor)
+        return ModuleV3Outputs(next_token_logits=outputs)

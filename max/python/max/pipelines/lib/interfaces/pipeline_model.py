@@ -33,7 +33,11 @@ from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, Value
 from max.graph.weights import WeightData, Weights, WeightsAdapter
-from max.nn._weight_utils import _SAFE_CAST_DTYPES, log_casts
+from max.nn._weight_utils import (
+    _SAFE_CAST_DTYPES,
+    declaring_parameters,
+    log_casts,
+)
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import (
     CacheLeafParamInterface,
@@ -61,6 +65,8 @@ from max.pipelines.lib.graph_specs import (
     _EagerCallable,
     compile_and_init_graphs,
 )
+from max.pipelines.lib.interfaces.arch_config import ArchConfig
+from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.utils import (
     CompilationTimer,
     parse_state_dict_from_weights,
@@ -664,6 +670,9 @@ class ModelLoadContext:
     weight_loads: list[WeightLoad] | None = None
     """The queue :meth:`defer_weight_load` adds to, for a caller that runs
     host-side weight loads once the module's graph is built."""
+    target_config: ArchConfig | None = None
+    """The finalized config of the target that a draft runs beside. A draft that
+    takes its layer settings from its target reads it."""
 
     @classmethod
     def from_pipeline_model(cls, model: PipelineModel[Any]) -> ModelLoadContext:
@@ -771,6 +780,9 @@ class PipelineModel(
     #: The entries that name each graph's weights, by role. Empty for a
     #: model whose naming isn't rules, which exports no ``weight_loader``.
     weight_naming: Mapping[str, Sequence[WeightEntry]] = MappingProxyType({})
+    #: The steps this model's graphs run, for graphs that pad to static
+    #: shapes. ``None`` for graphs that run any step within the batch limits.
+    step_limits: StepLimits | None = None
 
     def __init__(
         self,
@@ -1744,7 +1756,14 @@ class ModuleV3PipelineModelWithKVCache(
         module_default_dtype = self._module_default_dtype(
             state_dict, model_config
         )
-        with F.lazy(), default_dtype(module_default_dtype):
+        # ``construct_module`` declares the module's own parameters. This
+        # covers the layers built on top of it here, which quantizing a
+        # checkpoint on load and wrapping for LoRA both add.
+        with (
+            F.lazy(),
+            declaring_parameters(),
+            default_dtype(module_default_dtype),
+        ):
             nn_model = self._instantiate_module(model_config)
             if isinstance(self._lora_manager, LoRAManagerV3):
                 nn_model = self._lora_manager.wrap(nn_model)

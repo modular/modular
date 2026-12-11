@@ -16,7 +16,8 @@
 # Test error cases for @stable decorator.
 #
 # Note: Tests for "@stable member in unstable struct/trait" are located in
-# test_std_mock/__init__.mojo since those errors only apply in opted-in packages.
+# errors_stable_in_unstable.mojo since those errors only apply in opted-in
+# packages.
 
 # Error: @stable with a positional (non-keyword) argument is not supported.
 # expected-error @+1 {{@stable requires a keyword argument ('since' or 'recursive'), not a positional argument}}

@@ -156,17 +156,6 @@ _TARGETS: dict[str, FuzzTarget] = {
         description="softmax _softmax_gpu boundary fuzz (memory-safety oracle)",
         default_oracle="memcheck",
     ),
-    "reductions": FuzzTarget(
-        name="reductions",
-        bazel_target="//max/kernels/test/gpu/fuzz:fuzz_reductions.mojo.test",
-        binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_reductions.mojo.test",
-        description=(
-            "builtin_kernels.rowwise_reductions argmax/argmin over the"
-            " rowwise GPU scaffolder; reduced axis drawn from 0, outputs"
-            " sentinel-checked for a missing write (ref oracle)"
-        ),
-        default_oracle="ref",
-    ),
     "gated_group_rmsnorm": FuzzTarget(
         name="gated_group_rmsnorm",
         bazel_target=(
@@ -188,15 +177,6 @@ _TARGETS: dict[str, FuzzTarget] = {
         bazel_target="//max/kernels/test/gpu/fuzz:fuzz_rms_norm.mojo.test",
         binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_rms_norm.mojo.test",
         description="rms_norm rms_norm_gpu boundary fuzz (memory-safety oracle)",
-        default_oracle="memcheck",
-    ),
-    "layer_norm": FuzzTarget(
-        name="layer_norm",
-        bazel_target="//max/kernels/test/gpu/fuzz:fuzz_layer_norm.mojo.test",
-        binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_layer_norm.mojo.test",
-        description=(
-            "layer_norm layer_norm boundary fuzz (memory-safety + ref)"
-        ),
         default_oracle="memcheck",
     ),
     "matmul": FuzzTarget(

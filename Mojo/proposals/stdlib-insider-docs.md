@@ -99,8 +99,42 @@ object as being constructed.
 
 ### `lit.ref.from_pointer`
 
-Documenting the soundness preconditions would help anyone writing smart
-pointers or certain types of collections to use this correctly.
+The internal builtins `__get_address_as_owned_value()` and
+`__get_address_as_uninit_lvalue()` take a raw `!kgen.pointer<T>` and use
+`lit.ref.from_pointer` to introduce a tracked value at that address. They do
+not allocate or free storage.
+
+- Use `__get_address_as_owned_value()` only on a fully initialized `T` whose
+  ownership you can take. The result is an owned value. Moving it out or
+  destroying it leaves the original slot uninitialized. Do not read or
+  destroy the pointee again unless you first initialize the slot.
+- Use `__get_address_as_uninit_lvalue()` only on uninitialized storage for a
+  `T`. Assign through the result to initialize the slot. This does not
+  destroy a previous value, so using it to overwrite a live `T` can skip
+  that value's destructor. The caller must arrange for the new value to be
+  moved or destroyed later.
+
+The pointer must be non-null, correctly aligned, and backed by valid storage
+for `T` for as long as the compiler can access the pointee, including during
+destruction. If a Mojo value owns the storage, keep that owner live through
+the last access; lexical scope alone does not keep it alive. Ensure there are
+no outstanding borrows that conflict with initializing, moving, or destroying
+the pointee.
+
+> [!WARNING]
+> A fresh origin identifies a new tracked lifetime, not a distinct address.
+> The compiler does not relate it to other references or pointers to the
+> same storage. For example, taking ownership twice through the same raw
+> pointer can compile and destroy the same value twice. Likewise, taking
+> ownership can invalidate a borrow that the compiler still considers live.
+
+For a borrowed projection, use `lit.ref.from_kgen_ptr` with the existing
+origin instead. It does not introduce a new tracked owner.
+
+Prefer the corresponding `Pointer` methods, such as `unsafe_take_pointee()`,
+`unsafe_deinit_pointee()`, or `unsafe_write()`, when implementing code that
+does not need to operate on raw pointers. The same initialization and
+aliasing preconditions apply to those methods.
 
 ### `pop.call_llvm_intrinsic`/`sys.intrinsics.llvm_intrinsic`
 
@@ -125,13 +159,14 @@ return from the current function?).
 This is used in Coroutines (presumably to store capture origins), but it looks
 like it may be useful for storing collections of references.
 
-### Nested-origin read-only decorators
+### Nested-origin access decorators
 
-`@__nested_origins_read_only` and
-`@__unsafe_nested_origins_read_only` promise that a function does not mutate
-origins nested inside its arguments or captured values. For example, a
-`Pointer[Int, origin]` passed by value contains `origin`; the pointer value is
-the argument, while its pointee is reached through a nested origin.
+`@__unsafe_nested_origins_read_only` promises that a function does not mutate
+origins nested inside its arguments or captured values.
+`@__unsafe_nested_origins_read_none` promises that the function does not even
+read through those origins. For example, a `Pointer[Int, origin]` passed by
+value contains `origin`; the pointer value is the argument, while its pointee
+is reached through a nested origin.
 
 The promise is part of the function type. At a call, the compiler treats these
 nested origins as read-only for exclusivity checking and does not invalidate
@@ -139,71 +174,26 @@ interior references merely because the call receives a value that contains
 their origin. The function can still read through such an origin:
 
 ```mojo
-@__nested_origins_read_only
+@__unsafe_nested_origins_read_only
 def load[origin: Origin](ptr: Pointer[Int, origin]) -> Int:
     return ptr[]
 ```
 
-The checked decorator verifies the function body, including transitive effects
-from functions it calls. It rejects mutation through the pointer:
+The compiler does not verify the function body. The decorator exists for
+compiler builtins and implementation patterns that cannot yet express their
+effects with precise `__accesses` clauses.
+
+The no-access form is useful when a function only manipulates a pointer or
+other reference-carrying value:
 
 ```mojo
-@__nested_origins_read_only
-def invalid_store[origin: MutOrigin](ptr: Pointer[Int, origin]):
-    ptr[] = 0  # Error: mutable access to a nested origin.
-
-@__nested_origins_read_only
-def also_invalid[origin: MutOrigin](ptr: Pointer[Int, origin]):
-    mutate_through_pointer(ptr)  # Error if the callee may mutate `origin`.
+@__unsafe_nested_origins_read_none
+def address[origin: Origin](ptr: Pointer[Int, origin]) -> Int:
+    return Int(ptr)
 ```
-
-The decorator does not make the entire function read-only. Direct mutation
-allowed by an argument convention remains allowed. This includes a `mut`
-argument, a `ref` whose origin is statically mutable, and result storage.
-Owned arguments and local variables can also be mutated because they are local
-to the call:
-
-```mojo
-@__nested_origins_read_only
-def reset(mut value: Int):
-    value = 0  # Allowed: this is direct access through `mut`.
-
-@__nested_origins_read_only
-def update_local(var value: Int) -> Int:
-    value += 1  # Allowed: `value` is owned by this call.
-    return value
-```
-
-Closure captures follow the same distinction. A capture declared `mut` grants
-direct mutable access to the captured value. Origins inside that value remain
-read-only:
-
-```mojo
-def mutate_capture():
-    var value = 0
-
-    @__nested_origins_read_only
-    def inner() {mut value}:
-        value = 1  # Allowed: direct access through a `mut` capture.
-
-    inner()
-
-
-def capture_pointer[origin: MutOrigin](ptr: Pointer[Int, origin]):
-    @__nested_origins_read_only
-    def inner() {ptr}:
-        ptr[] = 1  # Error: mutation through a nested captured origin.
-
-    inner()
-```
-
-`@__unsafe_nested_origins_read_only` makes the same call-site promise but does
-not verify the body. It exists for compiler builtins and implementation
-patterns that the current effect analysis cannot prove. Use the checked
-decorator whenever verification succeeds.
 
 > [!WARNING]
-> The unsafe decorator is a contract, not an escape from origin checking.
+> The unsafe decorators are contracts, not an escape from origin checking.
 > Breaking the promise can let the caller retain aliases or interior
 > references across a mutation that should have invalidated them.
 
@@ -216,7 +206,7 @@ def invalid_promise[origin: MutOrigin](ptr: Pointer[Int, origin]):
     ptr[] = 0  # The compiler trusts the false read-only promise.
 ```
 
-Neither decorator means that the function is pure, that it performs no writes,
+The decorators do not mean that a function is pure, that it performs no writes,
 or that every value reachable by unsafe or untracked means becomes immutable.
 They refine only the modeled accesses to nested origins and parametric `ref`
 arguments. They do not narrow direct `mut` access, direct mutable captures,

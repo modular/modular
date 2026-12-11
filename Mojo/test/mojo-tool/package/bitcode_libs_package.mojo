@@ -39,5 +39,5 @@
 
 
 @export("my_add_one")
-def my_add_one(x: Int32) abi("Mojo") -> Int32:
+def my_add_one(x: Int32) abi(.mojo) -> Int32:
     return x + 1

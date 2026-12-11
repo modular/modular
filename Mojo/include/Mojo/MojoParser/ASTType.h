@@ -131,8 +131,8 @@ public:
                                    SharedState &shared, ASTDecl &scope) const;
 
   /// Return true if this type is provably implicitly 'trivially' copyable, as
-  /// defined by its '__copy_ctor_is_trivial' member and whether or not it
-  /// adheres to the ImplicitlyCopyable trait. `scope` is required for the
+  /// defined by its '__unsafe_is_trivially_copyable' member and whether or not
+  /// it adheres to the ImplicitlyCopyable trait. `scope` is required for the
   /// same reason as `isImplicitlyCopyable`'s.
   bool isProvablyImplicitlyTriviallyCopyable(llvm::SMLoc loc,
                                              SharedState &shared,
@@ -363,8 +363,10 @@ struct ASTTypePrinterContext {
   /// prints `Self` in place of the fully-expanded form.
   ASTType selfType = {};
 
-  /// Set to true when printing a closure trait signature.
-  bool isClosureSignature = false;
+  /// When printing a closure trait signature, the `self` convention the trait
+  /// selects. Null for a `thin` or plain function type, so its presence also
+  /// marks the signature as a closure's.
+  std::optional<KGEN::ArgConvention> closureConvention;
 
   /// When non-null, parameter expressions are deduplicated into this context
   /// while printing.

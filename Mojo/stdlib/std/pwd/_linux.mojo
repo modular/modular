@@ -20,7 +20,7 @@ comptime gid_t = Int32
 comptime char = Pointer[c_char, MutUntrackedOrigin]
 
 
-struct _C_Passwd(TrivialRegisterPassable):
+struct _CPasswd(TrivialRegisterPassable):
     var pw_name: char
     var pw_passwd: char
     var pw_uid: uid_t
@@ -30,7 +30,7 @@ struct _C_Passwd(TrivialRegisterPassable):
     var pw_shell: char
 
 
-def _build_pw_struct(passwd_ptr: ImmPointer[_C_Passwd, _]) -> Passwd:
+def _build_pw_struct(passwd_ptr: ImmPointer[_CPasswd, _]) -> Passwd:
     var c_pwuid = passwd_ptr[]
     return Passwd(
         pw_name=String(unsafe_from_utf8_ptr=c_pwuid.pw_name),
@@ -45,7 +45,7 @@ def _build_pw_struct(passwd_ptr: ImmPointer[_C_Passwd, _]) -> Passwd:
 
 def _getpw_linux(uid: UInt32) raises -> Passwd:
     var passwd_ptr = external_call[
-        "getpwuid", Optional[Pointer[_C_Passwd, UntrackedOrigin[mut=True]]]
+        "getpwuid", Optional[Pointer[_CPasswd, UntrackedOrigin[mut=True]]]
     ](uid)
     try:
         return _build_pw_struct(passwd_ptr[])
@@ -55,7 +55,7 @@ def _getpw_linux(uid: UInt32) raises -> Passwd:
 
 def _getpw_linux(var name: String) raises -> Passwd:
     var passwd_ptr = external_call[
-        "getpwnam", Optional[Pointer[_C_Passwd, UntrackedOrigin[mut=True]]]
+        "getpwnam", Optional[Pointer[_CPasswd, UntrackedOrigin[mut=True]]]
     ](name.as_c_string_span())
     try:
         return _build_pw_struct(passwd_ptr[])

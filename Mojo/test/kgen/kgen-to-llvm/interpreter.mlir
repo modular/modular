@@ -11,6 +11,7 @@
 #bar1 = #interp.memory_handle<32, "0x00000000">
 #large = #interp.memory_handle<16, "0x000102030405060708090001020304050607080900">
 #variadic = #interp.memory_handle<8, "0xDEAD">
+#self = #interp.memory_handle<8, "0x00000000000000000102030405060708">
 
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=64>} {
 
@@ -31,8 +32,8 @@ kgen.func @heap() -> !kgen.pointer<i16> {
 
 // CHECK-LABEL: llvm.func internal @stack
 kgen.func @stack() {
-  // CHECK: %[[ALLOC:.*]] = pop.stack_allocation 2 x i8 align 32
-  // CHECK-NEXT: builtin.unrealized_conversion_cast %[[ALLOC]]
+  // CHECK-NOT: pop.stack_allocation
+  // CHECK: llvm.mlir.addressof @[[STACK:materialized_blob[_0-9]*]] : !llvm.ptr
   %0 = kgen.param.materialize: !kgen.pointer<i16> = <#interp.memref<{[(#mem_stack, stack, [], [])], []}, 0, 0>>
   hlcf.return
 }
@@ -46,7 +47,7 @@ kgen.func @persistent() {
 
 // CHECK-LABEL: llvm.func internal @stack_shared
 kgen.func @stack_shared() {
-  // CHECK: %[[ALLOC:.*]] = pop.stack_allocation 2 x i8 align 32
+  // CHECK: llvm.mlir.addressof @[[STACK_SHARED:materialized_blob[_0-9]*]] : !llvm.ptr
   %0 = kgen.param.materialize: !kgen.pointer<i16> = <#interp.memref<{[(#mem_stack, stack, [], [])], []}, 0, 0>>
   hlcf.return
 }
@@ -85,21 +86,11 @@ kgen.func @one_heap_use_only() {
 
 // CHECK-LABEL: llvm.func internal @pointer_to_pointer
 kgen.func @pointer_to_pointer() {
-  // CHECK: %[[ALLOC1:.*]] = pop.stack_allocation 9 x i8 align 16
-  // CHECK: %[[PTR1_TYPED:.*]] = builtin.unrealized_conversion_cast %[[ALLOC1]]
-  // CHECK: %[[PTR1:.*]] = llvm.bitcast %[[PTR1_TYPED]]
-
-  // CHECK: %[[ALLOC2:.*]] = pop.aligned_alloc %{{.*}}, %{{.*}}
-  // CHECK: %[[PTR2_TYPED:.*]] = builtin.unrealized_conversion_cast %[[ALLOC2]]
-  // CHECK: %[[PTR2:.*]] = llvm.bitcast %[[PTR2_TYPED]]
-
-  // CHECK: %[[PTR_REGION:.*]] = llvm.getelementptr inbounds %[[PTR1]][0]
-  // CHECK: %[[PTEE:.*]] = llvm.getelementptr inbounds %[[PTR2]][0]
-  // CHECK: llvm.store %[[PTEE]], %[[PTR_REGION]]
-
-  // CHECK: %[[TAIL:.*]] = llvm.getelementptr inbounds %[[PTR1]][8]
-  // CHECK: %[[C8:.*]] = llvm.mlir.constant(8 :
-  // CHECK: llvm.store %[[C8]], %[[TAIL]]
+  // COM: The heap blob is reached only through the stack blob, so it is
+  // COM: static too.
+  // CHECK-NOT: pop.stack_allocation
+  // CHECK-NOT: pop.aligned_alloc
+  // CHECK: llvm.mlir.addressof @[[PTR_ROOT:materialized_blob[_0-9]*]] : !llvm.ptr
   %0 = kgen.param.materialize: !kgen.pointer<pointer<i16>> = <#interp.memref<{[
     (#foo, stack, [(0, 1, 0)], []),
     (#bar, heap, [], [])
@@ -130,7 +121,7 @@ kgen.func @long() {
   // CHECK: %[[P2:.*]] = llvm.getelementptr inbounds %[[BASEPTR]][16]
   // CHECK: %[[V2:.*]] = llvm.mlir.constant(#M.dense_array<6, 7, 8, 9> : vector<4xi8>)
   // CHECK: llvm.store %[[V2]], %[[P2]]
-  %0 = kgen.param.materialize: !kgen.pointer<i8> = <#interp.memref<{[(#large, stack, [], [])], []}, 0, 0>>
+  %0 = kgen.param.materialize: !kgen.pointer<i8> = <#interp.memref<{[(#large, heap, [], [])], []}, 0, 0>>
 
   // CHECK: %[[P3:.*]] = llvm.getelementptr inbounds %[[BASEPTR]][20]
   // CHECK: %[[V3:.*]] = llvm.mlir.constant(0 : i8)
@@ -167,14 +158,50 @@ kgen.func @ptr_inside_blob() {
   // CHECK: llvm.store %[[V5]], %[[P5]] <alignment = 4>
 
   %0 = kgen.param.materialize: !kgen.pointer<i8> = <#interp.memref<{[
-    (#large, stack, [(6, 1, 1)], []),
+    (#large, heap, [(6, 1, 1)], []),
     (#bar, heap, [], [])
   ], []}, 0, 0>>
   hlcf.return
 }
 
+// CHECK-LABEL: llvm.func internal @stack_to_stack
+kgen.func @stack_to_stack() {
+  // CHECK-NOT: pop.stack_allocation
+  // CHECK: llvm.mlir.addressof @[[S2S_ROOT:materialized_blob[_0-9]*]] : !llvm.ptr
+  %0 = kgen.param.materialize: !kgen.pointer<i8> = <#interp.memref<{[
+    (#large, stack, [(6, 1, 1)], []),
+    (#bar, stack, [], [])
+  ], []}, 0, 0>>
+  hlcf.return
+}
+
+// CHECK-LABEL: llvm.func internal @stack_self_ref
+kgen.func @stack_self_ref() {
+  // CHECK: llvm.mlir.addressof @[[SELF:materialized_blob[_0-9]*]] : !llvm.ptr
+  %0 = kgen.param.materialize: !kgen.pointer<i8> = <#interp.memref<{[
+    (#self, stack, [(0, 0, 8)], [])
+  ], []}, 0, 0>>
+  hlcf.return
+}
+
+// CHECK: llvm.mlir.global internal @[[STACK]]() {addr_space = 0 : i32, alignment = 32 : i64} : !llvm.array<2 x i8> {
+// CHECK-NEXT: llvm.mlir.constant("\AD\DE") : !llvm.array<2 x i8>
+// CHECK: llvm.mlir.global internal @[[STACK_SHARED]]() {addr_space = 0 : i32, alignment = 32 : i64} : !llvm.array<2 x i8>
 // CHECK: llvm.mlir.global internal constant [[MEM_GLOBAL]](#M.dense_array<1, 2, 3, 4> : !M.array<4xi8>) {addr_space = 0 : i32, alignment = 32 : i64} : !llvm.array<4 x i8>
+// CHECK: llvm.mlir.global internal @[[PTR_ROOT]]() {{.*}} : !llvm.struct<packed (ptr, array<1 x i8>)> {
+// CHECK: llvm.mlir.addressof @[[PTR_TARGET:materialized_blob[_0-9]*]] : !llvm.ptr
+// CHECK: llvm.insertvalue %{{.*}}[0]
+// CHECK: llvm.mlir.constant("\08") : !llvm.array<1 x i8>
+// CHECK: llvm.insertvalue %{{.*}}[1]
+// CHECK: llvm.mlir.global internal @[[PTR_TARGET]]() {{.*}} : !llvm.array<2 x i8>
 // CHECK: llvm.mlir.global internal constant [[MEM_STRING]]("hello world")
+// CHECK: llvm.mlir.global internal @[[S2S_ROOT]]() {{.*}} : !llvm.struct<packed (array<6 x i8>, ptr, array<7 x i8>)> {
+// CHECK: llvm.mlir.addressof @[[S2S_TARGET:materialized_blob[_0-9]*]] : !llvm.ptr
+// CHECK: llvm.getelementptr inbounds %{{.*}}[1]
+// CHECK: llvm.mlir.global internal @[[S2S_TARGET]]() {{.*}} : !llvm.array<2 x i8>
+// CHECK: llvm.mlir.global internal @[[SELF]]() {{.*}} : !llvm.struct<packed (ptr, array<8 x i8>)> {
+// CHECK: llvm.mlir.addressof @[[SELF]] : !llvm.ptr
+// CHECK: llvm.getelementptr inbounds %{{.*}}[8]
 
 }
 
@@ -187,7 +214,7 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 kgen.func @indirect_stack_ref() {
   // expected-error@+1 {{indirect access to interpreter stack memory}}
   %0 = kgen.param.materialize: !kgen.pointer<i8> = <#interp.memref<{[
-    (#large2, stack, [(6, 1, 1)], []),
+    (#large2, heap, [(6, 1, 1)], []),
     (#bar2, stack, [], [])
   ], []}, 0, 0>>
   hlcf.return

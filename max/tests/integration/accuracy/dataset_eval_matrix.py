@@ -44,13 +44,6 @@ PIPELINES: list[PipelineEntry] = [
         timeout=120,  # 2 hours
     ),
     PipelineEntry(
-        pipeline="RedHatAI/gemma-3-27b-it-FP8-dynamic",
-        runner="modrunner-b200",
-        gpu_flag="--devices gpu:0",
-        instance_type="bm.gpu.b200.1",
-        timeout=120,  # 2 hours
-    ),
-    PipelineEntry(
         pipeline="google/gemma-4-26B-A4B-it",
         runner="modrunner-b200",
         gpu_flag="--devices gpu:0",
@@ -80,13 +73,6 @@ PIPELINES: list[PipelineEntry] = [
     ),
     PipelineEntry(
         pipeline="RedHatAI/Meta-Llama-3.1-405B-Instruct-FP8-dynamic",
-        runner="modrunner-b200-4x",
-        gpu_flag="--devices gpu:0,1,2,3",
-        instance_type="bm.gpu.b200.4",
-        timeout=120,  # 2 hours
-    ),
-    PipelineEntry(
-        pipeline="nvidia/DeepSeek-V4.1-Flash-NVFP4",
         runner="modrunner-b200-4x",
         gpu_flag="--devices gpu:0,1,2,3",
         instance_type="bm.gpu.b200.4",

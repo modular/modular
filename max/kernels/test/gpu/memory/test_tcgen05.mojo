@@ -35,7 +35,7 @@ def tcgen05_st_ld_roundtrip_kernel[
     var elect_one_warp = warp_id() == 0
 
     var ptr_tmem_addr = unsafe_stack_allocation[
-        1, UInt32, address_space=.SHARED, alignment=16
+        1, UInt32, address_space=.shared, alignment=16
     ]()
 
     comptime width = N
@@ -48,8 +48,8 @@ def tcgen05_st_ld_roundtrip_kernel[
 
     var tmem_addr = ptr_tmem_addr[0]
 
-    var data_st = Array[_, width](
-        fill_with=lambda (n: Int) -> Float32: Float32(thread_idx.x * N + n)
+    var data_st = Array[Float32, width](
+        fill_with=lambda n: Float32(thread_idx.x * N + n)
     )
 
     tcgen05_st[
@@ -121,7 +121,7 @@ def tcgen05_cp_ld_roundtrip_kernel[
 
     var smem_tile = TileTensor(
         unsafe_stack_allocation[
-            M_smem * N_smem, Float32, address_space=.SHARED, alignment=128
+            M_smem * N_smem, Float32, address_space=.shared, alignment=128
         ](),
         row_major[M_smem, N_smem](),
     )
@@ -198,7 +198,7 @@ def tcgen05_cp_ld_roundtrip_kernel[
     var elect_one_warp = warp_id() == 0
 
     var ptr_tmem_addr = unsafe_stack_allocation[
-        1, UInt32, address_space=.SHARED, alignment=16
+        1, UInt32, address_space=.shared, alignment=16
     ]()
 
     comptime width = N

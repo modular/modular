@@ -846,6 +846,111 @@ def _call_mega_ffn_ep_combine_send(
     )
 
 
+def _call_mega_ffn_w4a8_combine_send(
+    arrival_count: BufferValue,
+    atomic_counter: BufferValue,
+    hidden_states: TensorValue,
+    gate_up_weight: TensorValue,
+    gate_up_a_scales: TensorValue,
+    gate_up_b_scales: TensorValue,
+    down_weight: TensorValue,
+    down_b_scales: TensorValue,
+    expert_start_indices: TensorValue,
+    expert_ids: TensorValue,
+    a_scale_offsets: TensorValue,
+    gate_up_expert_scales: TensorValue,
+    down_expert_scales: TensorValue,
+    src_info: TensorValue,
+    recv_buf_ptrs: TensorValue,
+    recv_count_ptrs: TensorValue,
+    estimated_total_m: TensorValue,
+    num_active_experts: TensorValue,
+    config: EPConfig,
+    activation: GatedActivation | None = None,
+    ep_signal_rank_level: bool = False,
+) -> None:
+    """Runs the W4A8 MoE FFN with the EP combine send fused into its epilogue.
+
+    The DeepSeek-V4.1 sibling of :func:`_call_mega_ffn_ep_combine_send`: the
+    down projection scatters each finished row straight into the owning
+    rank's receive buffer and releases the combine's per-`(expert, source
+    rank)` arrival, so the caller runs :func:`call_ep_combine_wait` alone.
+
+    W4A8 takes the send although it cannot take the NVFP4 fusion: the send
+    carries no scale (`P3PeerSendConfig` has none), while the fused L1
+    re-quant would need a per-expert input scale that E8M0 cannot hold.
+
+    This op has no result: the send is the only writer of the output, so the
+    down projection's `(max_recv_tokens, hidden_size)` staging buffer is
+    never allocated.
+
+    Args:
+        arrival_count: The DSV4.1 kernel's own pool-slot counter workspace
+            (``MEGAFFN_DSV41_COUNTER_WORDS`` uint32 words), zeroed once at
+            init and never per launch: the launch generation rotates every
+            word it uses.
+        atomic_counter: EP sync counters for this device. The send reads the
+            combine-async region for its destination resolve.
+        hidden_states: Dispatched rows, E4M3.
+        gate_up_weight: Pre-permuted packed E2M1 gate/up weights.
+        gate_up_a_scales: Token A-scale tile for the gate/up matmul.
+        gate_up_b_scales: Pre-permuted gate/up weight scale tile.
+        down_weight: Packed E2M1 down-projection weights.
+        down_b_scales: Down-projection weight scale tile.
+        expert_start_indices: Per-expert prefix-sum row offsets.
+        expert_ids: Active local expert IDs.
+        a_scale_offsets: Per-expert scale-block offsets.
+        gate_up_expert_scales: Per-expert output scaling for the gate/up leg.
+        down_expert_scales: Per-expert output scaling for the down leg.
+        src_info: Per-row dispatch metadata the send resolves destinations
+            from.
+        recv_buf_ptrs: Peer combine receive-buffer addresses, one per GPU.
+        recv_count_ptrs: Peer receive-count addresses the arrival signal
+            releases, one per GPU.
+        estimated_total_m: Estimated routed rows per device; the launch
+            variant's numerator.
+        num_active_experts: Active expert slots.
+        config: EP configuration.
+        activation: The gated activation applied to each ``(gate, up)`` pair.
+            Defaults to plain SiLU.
+        ep_signal_rank_level: Whether the send publishes the rank-level
+            arrival the wait's ``has_rank_flag`` spins on.
+    """
+    parameters = {
+        **_ep_common_parameters(config),
+        **(activation or GatedActivation()).kernel_parameters(),
+        "ep_signal_rank_level": ep_signal_rank_level,
+        "ep_wide_send": True,
+    }
+
+    ops.inplace_custom(
+        "mega_ffn.w4a8_ep_combine_send",
+        device=hidden_states.device,
+        values=[
+            arrival_count,
+            atomic_counter,
+            hidden_states,
+            gate_up_weight,
+            gate_up_a_scales,
+            gate_up_b_scales,
+            down_weight,
+            down_b_scales,
+            expert_start_indices,
+            expert_ids,
+            a_scale_offsets,
+            gate_up_expert_scales,
+            down_expert_scales,
+            src_info,
+            recv_buf_ptrs,
+            recv_count_ptrs,
+            estimated_total_m,
+            num_active_experts,
+        ],
+        out_types=[],
+        parameters=parameters,
+    )
+
+
 _FUSED_EP_REFUSAL_BYTES = 256
 """Bytes of the refusal text the fused MoE init and plan ops return."""
 
@@ -1062,6 +1167,7 @@ def call_ep_combine_wait(
     num_tokens: Dim,
     router_weights: TensorValue,
     total_tokens: TensorValue | None = None,
+    has_rank_flag: bool = False,
 ) -> TensorValue:
     """Wait for Expert Parallelism token combine and return final outputs.
 
@@ -1086,6 +1192,8 @@ def call_ep_combine_wait(
             Shape: (num_tokens, top_k)
         total_tokens: The same host scalar :func:`call_ep_combine_async` got.
             Required when ``config.combine_mx_min_tokens`` is set.
+        has_rank_flag: Whether the send published the rank-level arrival,
+            so the wait spins on it.
 
     Returns:
         output_tokens: Final output tensor with expert results.
@@ -1111,6 +1219,8 @@ def call_ep_combine_wait(
         op_name += ".mx"
         parameters["mx_min_tokens"] = config.combine_mx_min_tokens
         mx_values.append(total_tokens)
+    elif has_rank_flag:
+        parameters["has_rank_flag"] = True
 
     result = ops.inplace_custom(
         op_name,
@@ -1575,31 +1685,39 @@ def fused_silu(
     activation: GatedActivation | None = None,
     interleaved: bool = False,
 ) -> TensorValue:
-    """Performs the fused SILU operation for the EP MoE module's MLPs.
+    """Applies a gated activation to the tokens an EP dispatch received.
 
-    After the EP dispatch phase, the host does not know how many tokens
-    were actually received, so this op reads the row offsets to determine
-    the received token count and applies the SILU operation only to the
-    received tokens.
+    An expert-parallel (EP) dispatch sends each token to the device that
+    holds its routed expert. Each row of ``input`` holds a token's gate
+    values and up values. The op applies the gated activation to each
+    ``(gate, up)`` pair, which is ``silu(gate) * up`` by default, and
+    returns half as many columns.
+
+    The op reads the received token count from ``row_offsets[-1]`` on the
+    device. It writes the output rows below that count and leaves the rest
+    unwritten. The op requires a GPU.
 
     Args:
-        input: The input tokens to apply the SILU operation to. Shape:
-            ``[max_recv_tokens, hidden_size]``.
-        row_offsets: The row offsets that determine the actual number of
-            received tokens in the input tensor. Shape:
-            ``[n_local_experts + 1]``.
-        activation: The gated activation applied to each ``(gate, up)``
-            pair: :class:`~max.nn.legacy.activation.GatedActivation`'s
-            ``fused_activation`` with its ``alpha`` and ``limit``. Defaults to
-            plain SiLU. It must not set ``gated_activation_fn``, which no
-            kernel fuses.
-        interleaved: Whether each ``input`` row holds the pairs interleaved,
-            ``[gate_0, up_0, gate_1, up_1, ...]``, rather than as
+        input: The received tokens, ``[max_recv_tokens, hidden_size]``, with
+            a static ``hidden_size``.
+        row_offsets: The uint32 row offsets of each local expert's tokens,
+            ``[n_local_experts + 1]``. The last entry is the received token
+            count.
+        activation: The gated activation to apply: the ``fused_activation``
+            of a ``GatedActivation`` and its parameters. Defaults to
+            ``None``, which applies SiLU.
+        interleaved: Whether each ``input`` row interleaves the pairs,
+            ``[gate_0, up_0, gate_1, up_1, ...]``. When ``False``, each row is
             ``[gate | up]``. Defaults to ``False``.
 
     Returns:
-        The output tokens after the SILU operation. Shape:
-        ``[max_recv_tokens, hidden_size // 2]``.
+        The activated tokens, ``[max_recv_tokens, hidden_size // 2]``, in
+        the dtype of ``input``.
+
+    Raises:
+        ValueError: If ``input`` is not rank 2.
+        ValueError: If the second dimension of ``input`` is not static.
+        ValueError: If ``activation`` sets ``gated_activation_fn``.
 
     The following example applies the fused SILU on a GPU to a buffer of
     eight token slots, of which two local experts received five tokens:
@@ -1718,47 +1836,69 @@ def fused_silu_quantized(
     max_padded_M: int = 0,
     activation: GatedActivation | None = None,
 ) -> tuple[TensorValue, TensorValue]:
-    """Perform fused SILU operation for all the MLPs in the EP MoE module.
+    """Applies a gated activation to EP tokens and quantizes the result.
 
-    We need to manually implement the custom operation here is because after
-    the EP dispatch phase, the actual number of received tokens is not known to
-    the host. This kernel will read the row offsets to determine the actual
-    number of received tokens in the input tensor, and then only perform the
-    SILU operation on the received tokens. Once the SILU operation is performed,
-    the output will be quantized to the NVFP4, MXFP4, MXFP6 or MXFP8 format.
-    Block-scaled FP8 (group size 128) has no kernel here: apply the gated
-    activation and call :func:`~max.nn._graph_ops.quantize_dynamic_scaled_float8`
-    with ``row_offsets``, which the graph compiler fuses into one kernel.
+    Like :func:`fused_silu`, but returns the activated tokens in a
+    block-scaled format: NVFP4, MXFP4, MXFP6, or MXFP8. ``quant_config``
+    selects the format. The op reads the received token count from
+    ``row_offsets[-1]`` on the device and processes only the rows below it.
+    The op requires a GPU.
+
+    For block-scaled FP8 with 128-element groups, apply the activation with
+    :func:`fused_silu`, then quantize with
+    :func:`quantize_dynamic_scaled_float8` and its ``row_offsets``
+    argument.
 
     Args:
-        input: Input tokens to perform the SILU operation.
-            Shape: (max_recv_tokens, hidden_size)
-        row_offsets: Row offsets to determine the actual number of received
-            tokens in the input tensor.
-            Shape: (n_local_experts + 1,)
-        quant_config: Quantization configuration.
-        out_type: Output dtype.
-        input_scales: Optional input scales tensor. Needed by NVFP4.
-        scales_offsets: Optional scales offsets tensor. Needed by NVFP4.
-        max_padded_M: Per-expert slot stride in rows, required for the MX
-            formats, whose kernels write the E8M0 activation scale directly
-            into the grouped-matmul per-expert slot layout. A positive multiple
-            of 32, at least ``align_up(max_recv_tokens_per_expert, 32)``, and
-            the stride the matmul reads with (``a_scales_max_padded_m``). The
-            output scales tensor then has shape
-            ``[n_local_experts * max_padded_M, K_SCALES]``.
-        activation: The gated activation applied to each ``(gate, up)``
-            pair: :class:`~max.nn.legacy.activation.GatedActivation`'s
-            ``fused_activation`` with its ``alpha`` and ``limit``. Defaults to
-            plain SiLU. It must not set ``gated_activation_fn``, which no
-            kernel fuses.
+        input: The received tokens, ``[max_recv_tokens, hidden_size]``, with
+            a static ``hidden_size``. Each row holds gate values and up
+            values.
+        row_offsets: The uint32 row offsets of each local expert's tokens,
+            ``[n_local_experts + 1]``. The last entry is the received token
+            count.
+        quant_config: The quantization configuration, whose format selects
+            the output format.
+        out_type: The dtype of the quantized tokens.
+        input_scales: The float32 input scales, required for NVFP4. Defaults
+            to ``None``.
+        scales_offsets: The uint32 offsets of each expert into the padded
+            scales, required for NVFP4. Defaults to ``None``.
+        max_padded_M: The row stride of each expert's slot in the output
+            scales, required for the MX formats. It must be a positive
+            multiple of 32 and at least
+            ``align_up(max_recv_tokens_per_expert, 32)``. It must equal the
+            ``a_scales_max_padded_m`` the grouped matmul reads the scales
+            with. Defaults to ``0``.
+        activation: The gated activation to apply: the ``fused_activation``
+            of a ``GatedActivation`` and its parameters. Defaults to
+            ``None``, which applies SiLU.
 
     Returns:
-        A tuple containing:
-        - output_tokens: Output tokens after the SILU operation.
-            Shape: (max_recv_tokens, hidden_size)
-        - output_scales: Output scales after the SILU operation. Shape depends
-            on the quantization format.
+        A tuple of the following tensors, where ``D`` is
+        ``hidden_size // 2``:
+
+        - output_tokens: The quantized tokens in ``out_type``,
+          ``[max_recv_tokens, D // 2]`` for NVFP4 and MXFP4,
+          ``[max_recv_tokens, D * 3 // 4]`` for MXFP6, and
+          ``[max_recv_tokens, D]`` for MXFP8.
+        - output_scales: The block scales. For NVFP4, a rank-5
+          ``float8_e4m3fn`` tensor over ``max_recv_tokens + 128 *
+          n_local_experts`` padded rows. For the MX formats,
+          ``float8_e8m0fnu`` scales, one per 32-element block, over
+          ``n_local_experts * max_padded_M`` rows.
+
+    Raises:
+        ValueError: If ``input`` is not rank 2.
+        ValueError: If the second dimension of ``input`` is not static.
+        ValueError: If ``quant_config`` names a format other than NVFP4,
+            MXFP4, MXFP6, or MXFP8.
+        ValueError: If ``max_padded_M`` is not a positive multiple of 32 for
+            an MX format.
+        ValueError: If the host's accelerator API has no scale layout for
+            the format.
+        ValueError: If ``activation`` sets ``gated_activation_fn``.
+        AssertionError: If NVFP4 arrives without ``input_scales`` or
+            ``scales_offsets``.
     """
     if input.rank != 2:
         raise ValueError("input_tokens must be rank 2 tensor")

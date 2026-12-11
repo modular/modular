@@ -24,6 +24,7 @@ module :class:`~max.graph.TensorValue` fields.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Generic
 
 from max import tree
@@ -38,6 +39,7 @@ __all__ = [
     "BlockDiffusionOutputs",
     "DecoderInputs",
     "DecoderOutputs",
+    "StageOutputs",
     "VisionInputs",
 ]
 
@@ -120,7 +122,8 @@ class DecoderInputs(Generic[TensorT, _SignalT]):
     """
 
     kv: Any
-    """The KV cache inputs, in the tree the config's KV params declare."""
+    """The KV cache inputs, in the tree the config's KV params declare with
+    ``get_symbolic_inputs()``."""
 
     batch_context_lengths: tuple[TensorT, ...] | None = None
     """Each data-parallel replica's page-aligned KV context length, a CPU
@@ -173,7 +176,8 @@ class DecoderInputs(Generic[TensorT, _SignalT]):
     returned it, on a stage after the first (see
     :attr:`~max.pipelines.lib.pipeline_stage.PipelineStage.boundary_types`).
     A stage before the last returns such a tree in place of
-    :class:`DecoderOutputs`."""
+    :class:`DecoderOutputs`. A stage that also returns captures returns this
+    tree in a :class:`StageOutputs`."""
 
 
 DecoderOutputs = ModuleV3Outputs
@@ -183,6 +187,22 @@ Generic over the same tensor type as :class:`DecoderInputs`.
 """
 
 
+@dataclass(frozen=True, kw_only=True)
+class StageOutputs(Generic[TensorT]):
+    """The outputs of a ``DECODER`` on a pipeline stage before the last.
+
+    A decoder returns them when it also returns the captures of its
+    ``SELECTED_LAYERS``. The captures are never a graph output.
+    """
+
+    handoff: tree.Tree[TensorT]
+    """What the stage gives the next stage, as its
+    :attr:`DecoderInputs.stage_boundary`."""
+
+    captures: TensorT
+    """The captures of the selected layers that the stage holds."""
+
+
 @tree.dataclass(frozen=True, kw_only=True)
 class BlockDiffusionInputs(Generic[TensorT]):
     """The inputs of a ``BLOCK_DIFFUSION`` module's ``forward``.
@@ -190,32 +210,35 @@ class BlockDiffusionInputs(Generic[TensorT]):
     One denoise step over the batch's canvases. The framework builds every
     field, and the graph takes them in this order, named by a
     :class:`~max.nn.legacy.graph_groups.BlockDiffusionGraphInputs`. The
-    ``DECODER`` has
-    already committed each request's context into the KV cache; the step
-    reads it and writes the canvas's keys and values into the slots after
-    it, without committing them.
+    ``DECODER`` has already committed each request's context into the KV
+    cache. The step reads that context and writes the canvas's keys and
+    values into the slots after it, without advancing the committed length.
     """
 
     tokens: TensorT
-    """The canvases' token ids, shape ``[total_seq_len]``, in batch order."""
+    """The canvases' token ids, shape ``[total_seq_len]``, concatenated in
+    batch order."""
 
     input_row_offsets: TensorT
     """Each canvas's start in :attr:`tokens`, shape ``[batch_size + 1]``."""
 
     sc_logits: TensorT
-    """The previous step's processed logits, shape
-    ``[total_seq_len, vocab_size]``: the self-conditioning signal."""
+    """The self-conditioning signal: the previous step's
+    :attr:`BlockDiffusionOutputs.logits`, a ``bfloat16`` tensor of shape
+    ``[total_seq_len, vocab_size]``."""
 
     sc_enabled: TensorT
-    """Whether :attr:`sc_logits` holds a previous step, a ``float32`` tensor
-    of shape ``[1]``: zero on a canvas's first step, one after."""
+    """Whether :attr:`sc_logits` holds a previous step's logits, a
+    ``float32`` tensor of shape ``[1]`` shared by the whole batch: zero on
+    the batch's first denoise step and one on every later step."""
 
     temperature: TensorT
     """The step's sampling temperature, a ``float32`` tensor of shape
-    ``[1]``."""
+    ``[1]`` that the denoiser divides the logits by."""
 
     kv: Any
-    """The KV cache inputs, in the tree the config's KV params declare."""
+    """The KV cache inputs, in the tree the config's KV params declare with
+    ``get_symbolic_inputs()``."""
 
 
 @tree.kind("block_diffusion_outputs")
@@ -223,27 +246,30 @@ class BlockDiffusionInputs(Generic[TensorT]):
 class BlockDiffusionOutputs(Generic[TensorT]):
     """The outputs of a ``BLOCK_DIFFUSION`` module's ``forward``.
 
-    The graph returns them in this order. The processed logits feed the
-    next step's
-    :attr:`BlockDiffusionInputs.sc_logits`; the rest are the sampling
-    statistics the block-diffusion pipeline accepts and renoises from.
+    The graph returns them in this order. :attr:`logits` feeds the next
+    step's :attr:`BlockDiffusionInputs.sc_logits`. The block-diffusion
+    pipeline samples each token from :attr:`top_k_probs` and
+    :attr:`top_k_indices`, accepts tokens by :attr:`entropy`, and stops a
+    canvas once :attr:`argmax` is stable and its mean entropy is low.
     """
 
     logits: TensorT
-    """The temperature-scaled logits, ``bfloat16`` of shape
-    ``[total_seq_len, vocab_size]``."""
+    """The logits divided by :attr:`BlockDiffusionInputs.temperature`,
+    ``bfloat16`` of shape ``[total_seq_len, vocab_size]``."""
 
     argmax: TensorT
-    """Each token's most likely id, ``int64`` of shape ``[total_seq_len]``."""
+    """Each token's highest-scoring id under :attr:`logits`, ``int64`` of
+    shape ``[total_seq_len]``."""
 
     top_k_probs: TensorT
-    """Each token's largest probabilities, ``float32`` of shape
-    ``[total_seq_len, k]``."""
+    """Each token's ``k`` largest probabilities under the softmax of
+    :attr:`logits`, ``float32`` of shape ``[total_seq_len, k]``, where the
+    module sets ``k``."""
 
     top_k_indices: TensorT
     """The ids of :attr:`top_k_probs`, ``int64`` of shape
     ``[total_seq_len, k]``."""
 
     entropy: TensorT
-    """Each token's entropy over the full vocabulary, ``float32`` of shape
-    ``[total_seq_len]``."""
+    """Each token's entropy over the full vocabulary under the softmax of
+    :attr:`logits`, ``float32`` of shape ``[total_seq_len]``."""

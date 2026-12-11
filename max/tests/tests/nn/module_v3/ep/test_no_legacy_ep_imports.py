@@ -17,7 +17,7 @@ and so do the ``pipelines/lib`` files that set it up for them. Everything
 else this test scans must not import it: the ModuleV3 architectures,
 ``max.nn`` outside ``max.nn.legacy``, ``max.pipelines.lib`` and the tests
 and fixtures of the ModuleV3 expert-parallel families. The ``internal``
-package scans ``mach/tools/gen-mef``, which is not public. The MiniMax-M3
+package scans ``max/mach/tools/gen-mef``, which is not public. The MiniMax-M3
 ModuleV3 model in ``max_private`` stays on the legacy exchange by decision,
 so no test scans it.
 """
@@ -37,19 +37,17 @@ _MODULEV2_ARCHITECTURES = frozenset(
         "deepseekV3_2",
         "deepseekV3_2_nextn",
         "deepseekV3_nextn",
-        "deepseekV41",
         "hy_v3",
         "kimik2_5",
         "laguna",
         "llama3",
         "minimax_m2",
-        "qwen3",
         "step3p5",
     }
 )
 """The architecture packages that build ModuleV2 models, which stay on the
 legacy exchange. Every other architecture package is scanned, and each of
-these must still import the legacy exchange."""
+these must still import the legacy exchange, in whichever tree it lives."""
 
 _MODULEV2_LIB_FILES = frozenset(
     {
@@ -65,7 +63,7 @@ _FAMILY_TEST_DIRS = (
     "beam_modulev3",
     "deepseekV3",
     "deepseekV3_2",
-    "deepseekV41_modulev3",
+    "deepseekV41",
     "dflash2_beam_modulev3",
     "dflash_mimo_v2_modulev3",
     "glm5_1",
@@ -85,6 +83,14 @@ Python files exports them as ``py_srcs`` for this test."""
 _NN = pathlib.Path(max.nn.ep.__file__).parents[1]
 _PIPELINES = pathlib.Path(max.pipelines.lib.__file__).parents[1]
 _ARCHITECTURES = _PIPELINES / "architectures"
+_CONTRIB_ARCHITECTURES = (
+    pathlib.Path(__file__).parents[5]
+    / "contrib"
+    / "python"
+    / "max_contrib"
+    / "architectures"
+)
+_ARCHITECTURE_ROOTS = (_ARCHITECTURES, _CONTRIB_ARCHITECTURES)
 _FAMILY_TESTS = (
     pathlib.Path(__file__).parents[4] / "integration" / "architectures"
 )
@@ -93,16 +99,31 @@ _FAMILY_TESTS = (
 # counts, assume a tree is missing and fail rather than pass on an empty
 # walk.
 _MIN_ARCHITECTURE_FILES = 800
+_MIN_CONTRIB_ARCHITECTURE_FILES = 4
 _MIN_LIB_FILES = 50
 _MIN_NN_FILES = 60
+
+
+def _package_files(name: str) -> list[pathlib.Path]:
+    """Returns ``name``'s Python files from every tree it lives in.
+
+    A ModuleV2 architecture may have moved to ``max[contrib]`` -- Qwen3 did --
+    while the exemption still has to cover the code that uses the legacy
+    exchange.
+    """
+    return sorted(
+        path
+        for root in _ARCHITECTURE_ROOTS
+        for path in (root / name).rglob("*.py")
+    )
 
 
 def _architecture_files() -> list[pathlib.Path]:
     return [
         path
-        for path in sorted(_ARCHITECTURES.rglob("*.py"))
-        if path.relative_to(_ARCHITECTURES).parts[0]
-        not in _MODULEV2_ARCHITECTURES
+        for root in _ARCHITECTURE_ROOTS
+        for path in sorted(root.rglob("*.py"))
+        if path.relative_to(root).parts[0] not in _MODULEV2_ARCHITECTURES
     ]
 
 
@@ -148,9 +169,9 @@ def test_ignores_what_is_not_a_legacy_ep_import(statement: str) -> None:
 @pytest.mark.parametrize("name", sorted(_MODULEV2_ARCHITECTURES))
 def test_exempt_architectures_still_import_legacy_ep(name: str) -> None:
     """An exemption that covers no legacy import would hide new code."""
-    package = _ARCHITECTURES / name
-    assert package.is_dir(), f"exempt architecture {name} does not exist"
-    assert scan(sorted(package.rglob("*.py"))), (
+    paths = _package_files(name)
+    assert paths, f"exempt architecture {name} does not exist"
+    assert scan(paths), (
         f"exempt architecture {name} no longer imports the legacy EP"
         " exchange: drop it from _MODULEV2_ARCHITECTURES"
     )
@@ -169,9 +190,15 @@ def test_exempt_lib_files_still_import_legacy_ep(name: str) -> None:
 
 def test_modulev3_architectures_do_not_import_legacy_ep() -> None:
     paths = _architecture_files()
-    assert len(paths) >= _MIN_ARCHITECTURE_FILES, (
-        f"only {len(paths)} architecture files were scanned; the"
+    built_in = sum(1 for path in paths if path.is_relative_to(_ARCHITECTURES))
+    contrib = len(paths) - built_in
+    assert built_in >= _MIN_ARCHITECTURE_FILES, (
+        f"only {built_in} built-in architecture files were scanned; the"
         " architectures are not in runfiles"
+    )
+    assert contrib >= _MIN_CONTRIB_ARCHITECTURE_FILES, (
+        f"only {contrib} community architecture files were scanned; the"
+        " contrib architectures are not in runfiles"
     )
     assert not scan(paths)
 

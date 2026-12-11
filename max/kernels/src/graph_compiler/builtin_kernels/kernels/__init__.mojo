@@ -45,7 +45,6 @@ from builtin_kernels.conv_filter_layout import (
     layout_transform_conv_transpose_filter_common,
 )
 
-from extensibility import StaticTensorSpec
 from max.gpu.host import (
     CompletionFlag,
     DeviceBuffer,
@@ -72,6 +71,8 @@ from nn.argmaxmin import argmax
 from nn.conv.conv_transpose import (
     pack_filter_shape as pack_filter_shape_conv_transpose,
 )
+from nn.dspine_draft_head import batched_dot_fp32
+from nn.topk_per_row import topk_row_ids_gpu
 from nn.fold import fold, fold_shape
 from nn.gather_scatter import apply_packed_bitmask, normalize_neg_index
 from nn.irfft import irfft
@@ -92,6 +93,7 @@ from nn.kv_cache_ragged import (
     generic_fused_qkv_matmul_kv_cache_paged_ragged_bias,
 )
 from nn.ihc import ihc_collapse_rms_norm, ihc_mix_gemv
+from nn.ihc_fused import ihc_fused_pre
 from nn.mhc import (
     hyper_connection_gates,
     mhc_post,
@@ -99,6 +101,10 @@ from nn.mhc import (
     mhc_pre,
 )
 from nn.moe_indices_packed import PackedIndicesArgs, moe_indices_packed
+from nn.moe_routed_experts_tp import (
+    RoutedTpWorkspace,
+    routed_experts_tp,
+)
 from nn.moe import (
     eplb_remap,
     moe_create_indices,
@@ -145,8 +151,10 @@ from state_space.gated_delta_conv1d import (
     gated_delta_conv1d_fwd_gpu,
 )
 from state_space.gated_delta import (
+    gated_delta_conv_replay_gpu,
     gated_delta_recurrence_fwd_gpu,
     gated_delta_recurrence_verify_ring_gpu,
+    gated_delta_recurrence_verify_ring_v2_gpu,
     gated_delta_ring_record_elements,
     gated_delta_state_fold_gpu,
 )
@@ -176,7 +184,6 @@ from max.runtime.tracing import trace_arg
 from extensibility import (
     Fused,
     Input,
-    InputTensor,
     InputVariadicTensors,
     LoadAccess,
     Loadable,
@@ -201,14 +208,12 @@ from extensibility import (
 from extensibility import (
     _MutableInputVariadicTensors as MutableInputVariadicTensors,
 )
-from std.memory import unsafe_memcpy
+from std.memory import OpaquePointer, unsafe_memcpy
 from std.time import sleep
 from std.logger import Logger
 
 comptime logger = Logger()
 
-from std.utils import IndexList
-from std.utils.index import Index
 from std.utils.static_tuple import StaticTuple
 from nn.learnable_2d_interp_pos_emb import learnable_2d_interp_pos_emb
 from nn.spatial_merge import spatial_merge
@@ -219,7 +224,7 @@ from nn.tpool_patch_merger import (
 
 # TODO(MOCO-1413): remove this need to keep imported exported funcs alive.
 @export
-def export() abi("Mojo"):
+def export() abi(.mojo):
     """Keeps the managed-tensor-slice load/store entry points alive for export when this package is linked.
     """
     comptime _simd_load_from_managed_tensor_slice = simd_load_from_managed_tensor_slice
@@ -277,7 +282,7 @@ def range_shape[
     start: Scalar[dtype],
     stop: Scalar[dtype],
     step: Scalar[dtype],
-) raises -> IndexList[1]:
+) raises -> DynamicCoord[.int, 1]:
     """Computes the output shape for the `mo.range` graph op.
 
     Parameters:
@@ -291,7 +296,7 @@ def range_shape[
     Returns:
         The output shape `[num_elements]` for the range tensor.
     """
-    return IndexList[1](arange_shape(start, stop, step))
+    return DynamicCoord[.int, 1](arange_shape(start, stop, step))
 
 
 # ===-----------------------------------------------------------------------===#
@@ -450,7 +455,7 @@ def max_pool_shape(
     strides: Some[TileTensorable],
     dilations: Some[TileTensorable],
     paddings: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.max_pool` graph op.
 
     Args:
@@ -478,15 +483,13 @@ def max_pool_shape(
         and type_of(dilations).dtype == type_of(filter).dtype
         and type_of(paddings).dtype == type_of(filter).dtype
     ), "filter, strides, dilations, and paddings must share a dtype"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            pool_shape(
-                input.to_tile_tensor(),
-                filter.to_tile_tensor(),
-                strides.to_tile_tensor(),
-                dilations.to_tile_tensor(),
-                paddings.to_tile_tensor(),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        pool_shape(
+            input.to_tile_tensor(),
+            filter.to_tile_tensor(),
+            strides.to_tile_tensor(),
+            dilations.to_tile_tensor(),
+            paddings.to_tile_tensor(),
         )
     )
 
@@ -535,7 +538,7 @@ def max_pool_ceil_mode_true_shape(
     strides: Some[TileTensorable],
     dilations: Some[TileTensorable],
     paddings: Some[TileTensorable],
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.max_pool_ceil_mode_true` graph op.
 
     Args:
@@ -563,15 +566,13 @@ def max_pool_ceil_mode_true_shape(
         and type_of(dilations).dtype == type_of(filter).dtype
         and type_of(paddings).dtype == type_of(filter).dtype
     ), "filter, strides, dilations, and paddings must share a dtype"
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            pool_shape_ceil(
-                input.to_tile_tensor(),
-                filter.to_tile_tensor(),
-                strides.to_tile_tensor(),
-                dilations.to_tile_tensor(),
-                paddings.to_tile_tensor(),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        pool_shape_ceil(
+            input.to_tile_tensor(),
+            filter.to_tile_tensor(),
+            strides.to_tile_tensor(),
+            dilations.to_tile_tensor(),
+            paddings.to_tile_tensor(),
         )
     )
 
@@ -625,7 +626,7 @@ def non_maximum_suppression_shape(
     max_output_boxes_per_class: Int64,
     iou_threshold: Float32,
     score_threshold: Float32,
-) -> IndexList[2]:
+) -> Coord[Int, Int]:
     """Computes the output shape for the `mo.non_maximum_suppression` graph op.
 
     Args:
@@ -642,7 +643,7 @@ def non_maximum_suppression_shape(
             with score below this value are filtered out.
 
     Returns:
-        Two-element `IndexList` of shape `(num_selected_boxes, 3)`.
+        Two-element `Coord` of shape `(num_selected_boxes, 3)`.
     """
     comptime assert type_of(boxes).rank == 3, "boxes must be rank 3"
     comptime assert type_of(scores).rank == 3, "scores must be rank 3"
@@ -653,14 +654,12 @@ def non_maximum_suppression_shape(
     var iou_threshold_float = iou_threshold
     var score_threshold_float = score_threshold
 
-    return coord_to_index_list(
-        non_max_suppression_shape_func(
-            boxes.to_tile_tensor(),
-            scores.to_tile_tensor().bitcast[type_of(boxes).dtype](),
-            max_output_boxes_int,
-            iou_threshold_float,
-            score_threshold_float,
-        )
+    return non_max_suppression_shape_func(
+        boxes.to_tile_tensor(),
+        scores.to_tile_tensor().bitcast[type_of(boxes).dtype](),
+        max_output_boxes_int,
+        iou_threshold_float,
+        score_threshold_float,
     )
 
 
@@ -731,7 +730,7 @@ def roi_align_shape(
     output_width: Int64,
     spatial_scale: Scalar,
     sampling_ratio: Scalar,
-) -> IndexList[4]:
+) -> DynamicCoord[.int, 4]:
     """Computes the output shape for the `mo.roi_align` graph op.
 
     Args:
@@ -751,17 +750,17 @@ def roi_align_shape(
     """
     comptime assert type_of(input).rank == 4, "input must be rank 4"
     comptime assert type_of(rois).rank == 2, "rois must be rank 2"
-    var input_shape = coord_to_index_list(input.shape())
-    var rois_shape = coord_to_index_list(rois.shape())
+    var input_shape = input.shape()
+    var rois_shape = rois.shape()
 
-    var shape = IndexList[4]()
+    var shape = DynamicCoord[.int, 4]()
     # input shape is [N, H, W, C]
     # rois shape is [M, 5]
     # output shape is [M, output_height, output_width, C]
-    shape[0] = rois_shape[0]
+    shape[0] = Int(rois_shape[0])
     shape[1] = Int(output_height)
     shape[2] = Int(output_width)
-    shape[3] = input_shape[3]
+    shape[3] = Int(input_shape[3])
 
     return shape
 
@@ -805,7 +804,7 @@ struct RepeatInterleave:
 @extensibility.register_shape_function("repeat_interleave")
 def repeat_interleave_kernel_shape(
     input: Some[Tensor], repeats: Some[TileTensorable], axis: Scalar
-) raises -> IndexList[type_of(input).rank]:
+) raises -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `repeat_interleave` graph op.
 
     Args:
@@ -822,13 +821,11 @@ def repeat_interleave_kernel_shape(
     comptime assert axis.dtype.is_integral(), "axis value must be integer type"
     comptime assert type_of(repeats).rank == 1, "repeats must be rank 1"
 
-    return rebind[IndexList[type_of(input).rank]](
-        coord_to_index_list(
-            repeat_interleave_shape(
-                input.shape(),
-                repeats.to_tile_tensor(),
-                Int(normalize_neg_index(axis, type_of(input).rank)),
-            )
+    return rebind[DynamicCoord[.int, type_of(input).rank]](
+        repeat_interleave_shape(
+            input.shape(),
+            repeats.to_tile_tensor(),
+            Int(normalize_neg_index(axis, type_of(input).rank)),
         )
     )
 
@@ -878,7 +875,8 @@ struct RandomNormal:
             variance,
             seed_value.to_tile_tensor[.uint64]()
             .as_imm()
-            .ptr.unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_ptr()
+            .unsafe_origin_cast[ImmAnyOrigin](),
             ctx,
             output_fn,
         )
@@ -892,7 +890,7 @@ def random_normal_shape[
     mean: Scalar,
     variance: Scalar,
     seed_value: Some[Tensor],
-) -> IndexList[output_rank]:
+) -> DynamicCoord[.int, output_rank]:
     """Computes the output shape for the `mo.random.normal` graph op.
 
     Parameters:
@@ -918,9 +916,9 @@ def random_normal_shape[
         type_of(seed_value).dtype == .uint64
     ), "seed_value dtype must be uint64"
     var shape_tt = shape.to_tile_tensor()
-    var unrolled_shape = IndexList[output_rank]()
-    for i in range(output_rank):
-        unrolled_shape[i] = Int(shape_tt[i])
+    var unrolled_shape = DynamicCoord[.int, output_rank]()
+    comptime for i in range(output_rank):
+        unrolled_shape.replace_dynamic[i](Scalar[DType.int](Int(shape_tt[i])))
 
     return unrolled_shape
 
@@ -967,7 +965,8 @@ struct RandomUniform:
             upper_bound,
             seed_value.to_tile_tensor[.uint64]()
             .as_imm()
-            .ptr.unsafe_origin_cast[ImmutAnyOrigin](),
+            .unsafe_ptr()
+            .unsafe_origin_cast[ImmAnyOrigin](),
             ctx,
             output_fn,
         )
@@ -981,7 +980,7 @@ def random_uniform_shape[
     mean: Scalar,
     variance: Scalar,
     seed_value: Some[Tensor],
-) -> IndexList[output_rank]:
+) -> DynamicCoord[.int, output_rank]:
     """Computes the output shape for the `mo.random.uniform` graph op.
 
     Parameters:
@@ -1009,9 +1008,9 @@ def random_uniform_shape[
     var shape_tt = shape.to_tile_tensor()
     assert Int(shape_tt.dim(0)) == output_rank
 
-    var unrolled_shape = IndexList[output_rank]()
-    for i in range(output_rank):
-        unrolled_shape[i] = Int(shape_tt[i])
+    var unrolled_shape = DynamicCoord[.int, output_rank]()
+    comptime for i in range(output_rank):
+        unrolled_shape.replace_dynamic[i](Scalar[DType.int](Int(shape_tt[i])))
 
     return unrolled_shape
 
@@ -1019,62 +1018,6 @@ def random_uniform_shape[
 # ===-----------------------------------------------------------------------===#
 # Concat kernels
 # ===-----------------------------------------------------------------------===#
-
-
-# NOTE: there are a lot of similarities between this and the shape func
-# for mo.concat.
-def concat_from_list_shape_impl[
-    dtype: DType, rank: Int
-](
-    axis0: Int,
-    inputs: List[
-        InputTensor[
-            static_spec=StaticTensorSpec[dtype, rank, ...].get_unknown(),
-        ]
-    ],
-) raises -> IndexList[rank]:
-    """Computes the concatenated output shape for a variadic list of input tensors.
-
-    Parameters:
-        dtype: Element type of the input tensors.
-        rank: Number of dimensions in each input tensor.
-
-    Args:
-        axis0: Axis along which to concatenate; negative values index
-            from the last dimension.
-        inputs: List of input tensors to concatenate, all matching in
-            shape except along the concat axis.
-
-    Returns:
-        The output shape with the concat axis dimension summed across
-        all inputs.
-    """
-    var axis = normalize_neg_index(axis0, rank)
-
-    @inline(.always)
-    def shape_equal_ignore_axis(
-        s1: IndexList[rank], s2: IndexList[rank]
-    ) {imm} -> Bool:
-        for i in range(rank):
-            if i != axis and s1[i] != s2[i]:
-                return False
-        return True
-
-    var concat_axis_dim_sum = 0
-    for i in range(len(inputs)):
-        concat_axis_dim_sum += inputs[i].dim_size(axis)
-        if not shape_equal_ignore_axis(
-            inputs[0].shape(),
-            inputs[i].shape(),
-        ):
-            raise Error(
-                "[concat] input shapes must match except at concat axis"
-            )
-
-    # compute and return the output shape
-    var output_shape = inputs[0].shape()
-    output_shape[axis] = concat_axis_dim_sum
-    return output_shape
 
 
 # ===-----------------------------------------------------------------------===#
@@ -1128,8 +1071,8 @@ struct Fold:
         # `output_size`/`kernel_size` are indexed directly as flat pointers
         # rather than as tensors; a non-pointer storage policy aborts here at
         # run time.
-        var output_size_ptr = output_size.to_tile_tensor().ptr
-        var kernel_size_ptr = kernel_size.to_tile_tensor().ptr
+        var output_size_ptr = output_size.to_tile_tensor().unsafe_ptr()
+        var kernel_size_ptr = kernel_size.to_tile_tensor().unsafe_ptr()
         var output_size_tuple = (
             Int(output_size_ptr[0]),
             Int(output_size_ptr[1]),
@@ -1166,7 +1109,7 @@ def fold_kernel_shape[
     input: Some[Tensor],
     output_size: Some[TileTensorable],
     kernel_size: Some[TileTensorable],
-) raises -> IndexList[4]:
+) raises -> Coord[Int, Int, Int, Int]:
     """Computes the output shape for the `fold` graph op.
 
     Parameters:
@@ -1199,14 +1142,10 @@ def fold_kernel_shape[
     var kernel_size_tt = kernel_size.to_tile_tensor()
     var output_size_tuple = (Int(output_size_tt[0]), Int(output_size_tt[1]))
     var kernel_size_tuple = (Int(kernel_size_tt[0]), Int(kernel_size_tt[1]))
-    return coord_to_index_list(
-        fold_shape(
-            rebind[DynamicCoord[.int64, 3]](
-                input.shape().make_dynamic[.int64]()
-            ),
-            output_size_tuple,
-            kernel_size_tuple,
-        )
+    return fold_shape(
+        rebind[DynamicCoord[.int64, 3]](input.shape().make_dynamic[.int64]()),
+        output_size_tuple,
+        kernel_size_tuple,
     )
 
 
@@ -1675,7 +1614,7 @@ struct Struct_rope_split_store_ragged_paged_with_position_id[interleaved: Bool]:
             comptime mrope = _unsafe_str_to_coord[mrope_section]()
             return rope_split_store_paged_ragged_with_position_ids[
                 interleaved=Self.interleaved,
-                mrope_types=mrope.element_types,
+                mrope_types=mrope.Ts,
                 mrope_section=mrope,
             ](
                 qkv.to_tile_tensor(),
@@ -2467,7 +2406,7 @@ struct Struct_moe_create_indices_with_scales_offset:
             context,
             scales_offset_p=scales_offset.to_tile_tensor[.uint32]()
             .as_unsafe_any_origin()
-            .ptr,
+            .unsafe_ptr(),
         )
 
 
@@ -2532,14 +2471,21 @@ struct Struct_moe_create_indices_with_slots:
             restore_token_order.to_tile_tensor[.int32](),
             expert_ids.to_tile_tensor[.int32](),
             expert_usage_stats.to_tile_tensor[.uint32](),
-            scales_offset.to_tile_tensor[.uint32]().as_unsafe_any_origin().ptr,
-            slot_token.to_tile_tensor[.int32]().as_unsafe_any_origin().ptr,
-            slot_weight.to_tile_tensor[.float32]().as_unsafe_any_origin().ptr,
-            scale_slot_tile.as_unsafe_any_origin().ptr,
+            scales_offset.to_tile_tensor[.uint32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            slot_token.to_tile_tensor[.int32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            slot_weight.to_tile_tensor[.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            scale_slot_tile.as_unsafe_any_origin().unsafe_ptr(),
             Int(scale_slot_tile.dim[0]()),
             topk_ids.to_tile_tensor[.int32, mut=False](),
             slot_weights.to_tile_tensor[.float32, mut=False]()
-            .ptr.unsafe_mut_cast[True]()
+            .unsafe_ptr()
+            .unsafe_mut_cast[True]()
             .unsafe_origin_cast[MutAnyOrigin](),
             expert_offset,
             local_experts,
@@ -2595,33 +2541,99 @@ struct Struct_moe_create_indices_packed:
         moe_indices_packed[top_k, local_experts](
             PackedIndicesArgs(
                 routing.to_tile_tensor[.float32]()
-                .ptr.unsafe_mut_cast[False]()
+                .unsafe_ptr()
+                .unsafe_mut_cast[False]()
                 .unsafe_origin_cast[ImmUntrackedOrigin](),
-                token_expert_order.to_tile_tensor[
-                    .uint32
-                ]().ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-                expert_start_indices.to_tile_tensor[
-                    .uint32
-                ]().ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-                restore_token_order.to_tile_tensor[
-                    .uint32
-                ]().ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-                expert_ids.to_tile_tensor[.int32]().ptr.unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
-                expert_usage_stats.to_tile_tensor[
-                    .uint32
-                ]().ptr.unsafe_origin_cast[MutUntrackedOrigin](),
-                scales_offset.to_tile_tensor[.uint32]().ptr.unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
-                weights.to_tile_tensor[.float32]().ptr.unsafe_origin_cast[
-                    MutUntrackedOrigin
-                ](),
+                token_expert_order.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                expert_start_indices.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                restore_token_order.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                expert_ids.to_tile_tensor[.int32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                expert_usage_stats.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                scales_offset.to_tile_tensor[.uint32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
+                weights.to_tile_tensor[.float32]()
+                .unsafe_ptr()
+                .unsafe_origin_cast[MutUntrackedOrigin](),
                 Int64(routing.shape()[0].value()),
                 Int64(expert_offset),
             ),
             context,
+        )
+
+
+@extensibility.register("moe.routed_experts_tp")
+struct Struct_moe_routed_experts_tp:
+    """Registers the `moe.routed_experts_tp` graph op with the graph compiler:
+    one tensor-parallel rank's routed experts at decode,
+    `nn.moe_routed_experts_tp`."""
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        num_experts: Int,
+        top_k: Int,
+        hidden: Int,
+        inter: Int,
+        max_tokens: Int,
+    ](
+        y: Some[Output & Tensor],
+        x: Some[Input & Tensor],
+        topk_ids: Some[Input & Tensor],
+        w_gate_up: Some[Input & Tensor],
+        w_down: Some[Input & Tensor],
+        workspace: Some[MutableInput & Tensor],
+        swiglu_limit: Float32,
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(y), TileTensorable)
+        comptime assert conforms_to(type_of(x), TileTensorable)
+        comptime assert conforms_to(type_of(topk_ids), TileTensorable)
+        comptime assert conforms_to(type_of(w_gate_up), TileTensorable)
+        comptime assert conforms_to(type_of(w_down), TileTensorable)
+        comptime assert conforms_to(type_of(workspace), TileTensorable)
+        comptime assert type_of(y).rank == 2
+        comptime assert type_of(x).rank == 2
+        comptime assert type_of(topk_ids).rank == 2
+        comptime assert type_of(w_gate_up).rank == 3
+        comptime assert type_of(w_down).rank == 3
+        comptime assert type_of(workspace).rank == 1
+        comptime assert (
+            context.target.is_gpu()
+        ), "moe.routed_experts_tp is GPU only"
+        comptime WS = RoutedTpWorkspace[num_experts, top_k, inter]
+        var tokens = Int(x.shape()[0].value())
+        if Int(workspace.shape()[0].value()) < WS.bytes(max_tokens):
+            raise Error(
+                "moe.routed_experts_tp: the workspace holds ",
+                workspace.shape()[0].value(),
+                " bytes, ",
+                WS.bytes(max_tokens),
+                " are needed for ",
+                max_tokens,
+                " tokens",
+            )
+        routed_experts_tp[num_experts, top_k, hidden, inter](
+            context,
+            Int(y.to_tile_tensor[.bfloat16]().unsafe_ptr()),
+            Int(x.to_tile_tensor[.bfloat16, mut=False]().unsafe_ptr()),
+            Int(topk_ids.to_tile_tensor[.int32, mut=False]().unsafe_ptr()),
+            tokens,
+            Int(w_gate_up.to_tile_tensor[.bfloat16, mut=False]().unsafe_ptr()),
+            Int(w_down.to_tile_tensor[.bfloat16, mut=False]().unsafe_ptr()),
+            Int(workspace.to_tile_tensor[.uint8]().unsafe_ptr()),
+            max_tokens,
+            swiglu_limit,
         )
 
 
@@ -2834,7 +2846,9 @@ struct Struct_moe_single_group_router_packed:
             expert_bias.to_tile_tensor().as_imm(),
             routed_scaling_factor,
             context,
-            packed.to_tile_tensor[scores_type]().as_unsafe_any_origin().ptr,
+            packed.to_tile_tensor[scores_type]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
         )
 
 
@@ -3015,9 +3029,9 @@ struct Struct_moe_sigmoid_gemv_group_limited_router_packed:
             expert_bias.to_tile_tensor[mut=False](),
             routed_scaling_factor,
             context,
-            packed.to_tile_tensor[weight_type]().ptr.unsafe_origin_cast[
-                MutUntrackedOrigin
-            ](),
+            packed.to_tile_tensor[weight_type]()
+            .unsafe_ptr()
+            .unsafe_origin_cast[MutUntrackedOrigin](),
         )
 
 
@@ -3260,6 +3274,132 @@ struct Struct_ihc_collapse_rms_norm:
         )
 
 
+@extensibility.register("hyper_connection.ihc.pre_fused")
+struct Struct_ihc_pre_fused:
+    """Registers the `hyper_connection.ihc.pre_fused` graph op with the graph
+    compiler: an iHC pre site in one launch, `nn.ihc_fused`."""
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        hidden: Int,
+        num_mix: Int,
+    ](
+        normed: Some[Output & Tensor],
+        gates: Some[Output & Tensor],
+        streams: Some[Input & Tensor],
+        weight: Some[Input & Tensor],
+        base: Some[Input & Tensor],
+        scale: Some[Input & Tensor],
+        gamma: Some[Input & Tensor],
+        hc_magnitude: Float32,
+        hc_eps: Float32,
+        rms_eps: Float32,
+        norm_eps: Float32,
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(normed), TileTensorable)
+        comptime assert conforms_to(type_of(gates), TileTensorable)
+        comptime assert conforms_to(type_of(streams), TileTensorable)
+        comptime assert conforms_to(type_of(weight), TileTensorable)
+        comptime assert conforms_to(type_of(base), TileTensorable)
+        comptime assert conforms_to(type_of(scale), TileTensorable)
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime assert type_of(normed).rank == 2
+        comptime assert type_of(gates).rank == 2
+        comptime assert type_of(streams).rank == 3
+        comptime assert type_of(weight).rank == 2
+        comptime assert type_of(base).rank == 1
+        comptime assert type_of(scale).rank == 1
+        comptime assert type_of(gamma).rank == 1
+        # Without the write-back the kernel reads none of `y`, `prev_gates`
+        # and `new_streams`; operands of the right types stand in.
+        ihc_fused_pre[hidden, num_mix, False](
+            normed.to_tile_tensor[.bfloat16](),
+            normed.to_tile_tensor[.bfloat16](),
+            gates.to_tile_tensor[.float32](),
+            streams.to_tile_tensor[.bfloat16, mut=False](),
+            streams.to_tile_tensor[.bfloat16, mut=False](),
+            weight.to_tile_tensor[.float32, mut=False](),
+            weight.to_tile_tensor[.float32, mut=False](),
+            base.to_tile_tensor[.float32, mut=False](),
+            scale.to_tile_tensor[.float32, mut=False](),
+            gamma.to_tile_tensor[.bfloat16, mut=False](),
+            hc_magnitude,
+            hc_eps,
+            rms_eps,
+            norm_eps,
+            context,
+        )
+
+
+@extensibility.register("hyper_connection.ihc.pre_write_back")
+struct Struct_ihc_pre_write_back:
+    """Registers the `hyper_connection.ihc.pre_write_back` graph op with the
+    graph compiler: the previous site's write-back and an iHC pre site in one
+    launch, `nn.ihc_fused`."""
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        hidden: Int,
+        num_mix: Int,
+    ](
+        new_streams: Some[Output & Tensor],
+        normed: Some[Output & Tensor],
+        gates: Some[Output & Tensor],
+        streams: Some[Input & Tensor],
+        y: Some[Input & Tensor],
+        prev_gates: Some[Input & Tensor],
+        weight: Some[Input & Tensor],
+        base: Some[Input & Tensor],
+        scale: Some[Input & Tensor],
+        gamma: Some[Input & Tensor],
+        hc_magnitude: Float32,
+        hc_eps: Float32,
+        rms_eps: Float32,
+        norm_eps: Float32,
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(new_streams), TileTensorable)
+        comptime assert conforms_to(type_of(normed), TileTensorable)
+        comptime assert conforms_to(type_of(gates), TileTensorable)
+        comptime assert conforms_to(type_of(streams), TileTensorable)
+        comptime assert conforms_to(type_of(y), TileTensorable)
+        comptime assert conforms_to(type_of(prev_gates), TileTensorable)
+        comptime assert conforms_to(type_of(weight), TileTensorable)
+        comptime assert conforms_to(type_of(base), TileTensorable)
+        comptime assert conforms_to(type_of(scale), TileTensorable)
+        comptime assert conforms_to(type_of(gamma), TileTensorable)
+        comptime assert type_of(new_streams).rank == 3
+        comptime assert type_of(normed).rank == 2
+        comptime assert type_of(gates).rank == 2
+        comptime assert type_of(streams).rank == 3
+        comptime assert type_of(y).rank == 2
+        comptime assert type_of(prev_gates).rank == 2
+        comptime assert type_of(weight).rank == 2
+        comptime assert type_of(base).rank == 1
+        comptime assert type_of(scale).rank == 1
+        comptime assert type_of(gamma).rank == 1
+        ihc_fused_pre[hidden, num_mix, True](
+            new_streams.to_tile_tensor[.bfloat16](),
+            normed.to_tile_tensor[.bfloat16](),
+            gates.to_tile_tensor[.float32](),
+            streams.to_tile_tensor[.bfloat16, mut=False](),
+            y.to_tile_tensor[.bfloat16, mut=False](),
+            prev_gates.to_tile_tensor[.float32, mut=False](),
+            weight.to_tile_tensor[.float32, mut=False](),
+            base.to_tile_tensor[.float32, mut=False](),
+            scale.to_tile_tensor[.float32, mut=False](),
+            gamma.to_tile_tensor[.bfloat16, mut=False](),
+            hc_magnitude,
+            hc_eps,
+            rms_eps,
+            norm_eps,
+            context,
+        )
+
+
 @extensibility.register("hyper_connection.mhc.pre")
 struct Struct_mhc_pre:
     """Registers the `hyper_connection.mhc.pre` graph op with the graph compiler.
@@ -3409,17 +3549,15 @@ struct PackConvTransposeFilterShape:
 @extensibility.register_shape_function("pack_conv_transpose_filter_shape")
 def pack_conv_transpose_filter_shape_shape(
     filter_buf: Some[TileTensorable],
-) -> IndexList[type_of(filter_buf).rank + 1]:
+) -> DynamicCoord[.int, type_of(filter_buf).rank + 1]:
     """Computes the output shape for the `pack_conv_transpose_filter_shape` graph op.
 
     Args:
         filter_buf: Input transposed-convolution filter tensor whose packed
             output shape is computed.
     """
-    return rebind[IndexList[type_of(filter_buf).rank + 1]](
-        coord_to_index_list(
-            pack_filter_shape_conv_transpose(filter_buf.to_tile_tensor(), 1)
-        )
+    return rebind[DynamicCoord[.int, type_of(filter_buf).rank + 1]](
+        pack_filter_shape_conv_transpose(filter_buf.to_tile_tensor(), 1)
     )
 
 
@@ -4019,9 +4157,9 @@ struct Struct_min_p_sampling:
             min_p_sampling_cpu(
                 min_ps.to_tile_tensor[dtype](),
                 TileTensor(
-                    ptr=input_tile.ptr.unsafe_mut_cast[
-                        True
-                    ]().unsafe_origin_cast[MutUntrackedOrigin](),
+                    ptr=input_tile.unsafe_ptr()
+                    .unsafe_mut_cast[True]()
+                    .unsafe_origin_cast[MutUntrackedOrigin](),
                     layout=input_tile.layout,
                 ),
                 out_token_ids.to_tile_tensor(),
@@ -4337,7 +4475,7 @@ def tpool_patch_merger_shape(
     _max_h: Int32,
     _max_w: Int32,
     total_output_patches: Int32,
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `tpool_patch_merger` graph op.
 
     Args:
@@ -4359,8 +4497,8 @@ def tpool_patch_merger_shape(
     comptime assert (
         type_of(_grid_thws).dtype == .int64
     ), "_grid_thws dtype must be int64"
-    var input_shape = coord_to_index_list(input.shape())
-    return IndexList[2](Int(total_output_patches), Int(input_shape[1]))
+    var input_shape = input.shape()
+    return DynamicCoord[.int, 2](Int(total_output_patches), Int(input_shape[1]))
 
 
 # ===-----------------------------------------------------------------------===#
@@ -4537,7 +4675,7 @@ struct GatedDeltaConv1dFwd[write_state: Bool = True, silu: Bool = False]:
             ) + (conv_dim - 1) * Int(qkv_window.dynamic_stride(1))
         if max(
             max(max_input_offset, max_output_offset), max_window_offset
-        ) > Int(UInt32.MAX):
+        ) > Int(UInt32.max):
             raise Error(
                 t"gated_delta_conv1d_fwd: ragged input, output and copy linear"
                 t" offsets must be below 2**32 elements, got"
@@ -4739,6 +4877,159 @@ struct GatedDeltaConv1dVerifyFwd[rollback: Bool, silu: Bool = False]:
                 num_draft_tokens,
                 ctx,
             )
+
+
+@extensibility.register("gated_delta_conv_replay")
+struct GatedDeltaConvReplay:
+    """Lands every layer's conv window at the accepted length, in one launch.
+
+    The verify's forward launch keeps a copy of each layer's conv input,
+    one verify-window slot per row. This op rewrites each request's pool
+    window from the accepted rows of those copies, carrying the stored
+    window when the accepted prefix is shorter, exactly the write the
+    per-layer rollback loop made. A row the verify committed itself
+    replays nothing, and nothing runs at a verify width of zero.
+
+    The row table must hold a distinct pool row per (layer, request):
+    blocks launch in parallel, so two layers sharing a row would race.
+
+    The verify width is read only to skip the launch at zero. The
+    window's row count is the plan's geometry and need not match the
+    width: a rollback left enabled at a width other than the forward's
+    replays the plan the caller built.
+
+    Tensor Shapes:
+        - conv_pool         : [max_slots, conv_dim, kernel_size - 1] (MUT)
+        - conv_rows         : [num_layers, batch_size]              uint32
+        - row_indices       : [plan_rows]                          uint32
+        - replay_offsets    : [batch_size + 1]                     uint32
+        - verify_width      : [K]                                  int64
+        - windows           : num_layers tensors, each
+                              [window_rows, conv_dim]
+    """
+
+    @staticmethod
+    def execute[
+        Windows: TypeList[Trait=Input & Tensor, ...],
+        //,
+    ](
+        conv_pool: Some[MutableInput & Tensor],
+        conv_rows: Some[Input & Tensor],
+        row_indices: Some[Input & Tensor],
+        replay_offsets: Some[Input & Tensor],
+        verify_width: Some[Input & Tensor],
+        windows: TensorTuple[*Windows],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(conv_pool), TileTensorable)
+        comptime assert conforms_to(type_of(conv_rows), TileTensorable)
+        comptime assert conforms_to(type_of(row_indices), TileTensorable)
+        comptime assert conforms_to(type_of(replay_offsets), TileTensorable)
+        comptime assert conforms_to(type_of(verify_width), TileTensorable)
+        comptime assert type_of(conv_pool).rank == 3
+        comptime assert type_of(conv_rows).rank == 2
+        comptime assert type_of(row_indices).rank == 1
+        comptime assert type_of(replay_offsets).rank == 1
+        comptime assert type_of(verify_width).rank == 1
+        comptime assert type_of(verify_width).dtype == DType.int64
+        comptime assert (
+            len(Windows) > 0
+        ), "gated_delta_conv_replay needs one window per layer"
+        comptime work_dtype = Windows[0].dtype
+        comptime state_dtype = type_of(conv_pool).dtype
+        comptime NUM_LAYERS = len(Windows)
+        comptime for i in range(len(Windows)):
+            comptime assert Windows[i].rank == 2
+            comptime assert Windows[i].dtype == work_dtype
+        comptime assert (
+            ctx.target.is_gpu()
+        ), "gated_delta_conv_replay is only supported on GPU."
+        if Int(verify_width.shape()[0].value()) == 0:
+            return
+        var batch_size = Int(conv_rows.shape()[1].value())
+        if batch_size == 0:
+            return
+        var conv_dim = Int(conv_pool.shape()[1].value())
+        var state_len = Int(conv_pool.shape()[2].value())
+        var window_rows = Int(windows[0].shape()[0].value())
+        if (
+            Int(conv_rows.shape()[0].value()) != NUM_LAYERS
+            or window_rows % batch_size != 0
+        ):
+            raise Error(
+                "gated_delta_conv_replay: the conv row table must hold one"
+                " row per layer and every window must hold one slot per"
+                " request"
+            )
+        if state_len != 3:
+            raise Error(
+                t"gated_delta_conv_replay: only kernel_size=4 windows are"
+                t" compiled, got {state_len + 1}"
+            )
+        # The plan carries every row the launch reads, so the window's
+        # row count is the plan's geometry, not the verify width's: a
+        # rollback left enabled at a width the forward did not run at
+        # must replay the plan the caller built, not be refused here.
+        if (
+            Int(replay_offsets.shape()[0].value()) != batch_size + 1
+            or Int(row_indices.shape()[0].value()) != window_rows
+        ):
+            raise Error(
+                "gated_delta_conv_replay: replay_offsets must hold one"
+                " offset per request plus one and row_indices one row per"
+                " window row"
+            )
+
+        comptime Ptr = ImmPointer[Scalar[work_dtype], ImmAnyOrigin]
+        var window_ptrs = StaticTuple[Ptr, NUM_LAYERS]()
+        comptime for i in range(NUM_LAYERS):
+            comptime assert conforms_to(type_of(windows[i]), TileTensorable)
+            var window_tt = windows[i].to_tile_tensor[work_dtype]().as_imm()
+            if (
+                Int(windows[i].shape()[1].value()) != conv_dim
+                or Int(window_tt.layout.stride[0]().value()) != conv_dim
+                or Int(window_tt.layout.stride[1]().value()) != 1
+            ):
+                raise Error(
+                    "gated_delta_conv_replay: every window must be"
+                    " [rows, conv_dim] with the pool's conv_dim"
+                )
+            window_ptrs[i] = window_tt.unsafe_ptr().as_unsafe_any_origin()
+
+        var conv_pool_tt = conv_pool.to_tile_tensor()
+        var conv_rows_tt = conv_rows.to_tile_tensor[.uint32]()
+        var row_indices_tt = row_indices.to_tile_tensor[.uint32]()
+        var replay_offsets_tt = replay_offsets.to_tile_tensor[.uint32]()
+        comptime CONV_REPLAY_BLOCK_DIM = 128
+        ctx.enqueue_function[
+            gated_delta_conv_replay_gpu[
+                work_dtype,
+                state_dtype,
+                NUM_LAYERS,
+                3,
+                CONV_REPLAY_BLOCK_DIM,
+                conv_pool_tt.LayoutType,
+                conv_rows_tt.LayoutType,
+                row_indices_tt.LayoutType,
+                replay_offsets_tt.LayoutType,
+                conv_pool_tt.Engine,
+            ]
+        ](
+            Int32(batch_size),
+            Int32(conv_dim),
+            Int32(Int(row_indices.shape()[0].value())),
+            window_ptrs,
+            conv_pool_tt,
+            conv_rows_tt,
+            row_indices_tt,
+            replay_offsets_tt,
+            grid_dim=(
+                batch_size * NUM_LAYERS,
+                ceildiv(conv_dim, CONV_REPLAY_BLOCK_DIM),
+            ),
+            block_dim=(CONV_REPLAY_BLOCK_DIM,),
+            attributes=pdl_launch_attributes(PDLLevel.ON),
+        )
 
 
 @fieldwise_init
@@ -4996,7 +5287,7 @@ def gated_delta_recurrence_fwd_shape(
     recurrent_state: Some[Tensor],
     slot_idx: Some[Tensor],
     input_row_offsets: Some[Tensor],
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `gated_delta_recurrence_fwd` graph op.
 
     Args:
@@ -5040,14 +5331,22 @@ def gated_delta_recurrence_fwd_shape(
         type_of(input_row_offsets).dtype == .uint32
     ), "input_row_offsets dtype must be uint32"
     # recurrence_output: [total_seq_len, value_dim]
-    var qkv_conv_output_shape = coord_to_index_list(qkv_conv_output.shape())
-    var decay_per_token_shape = coord_to_index_list(decay_per_token.shape())
-    var recurrent_state_shape = coord_to_index_list(recurrent_state.shape())
-    var total_seq_len = qkv_conv_output_shape[0]
-    var num_value_heads = decay_per_token_shape[1]
-    var value_head_dim = recurrent_state_shape[3]
+    var qkv_conv_output_shape = qkv_conv_output.shape()
+    var decay_per_token_shape = decay_per_token.shape()
+    var recurrent_state_shape = recurrent_state.shape()
+    var total_seq_len = Int(qkv_conv_output_shape[0])
+    var num_value_heads = Int(decay_per_token_shape[1])
+    var value_head_dim = Int(recurrent_state_shape[3])
     var value_dim = num_value_heads * value_head_dim
-    return IndexList[2](total_seq_len, value_dim)
+    return DynamicCoord[.int, 2](total_seq_len, value_dim)
+
+
+def _gated_delta_ring_lengths(static_len: Int) -> List[Int]:
+    var lengths = List[Int]()
+    comptime for ring_len in [2, 4, 8, 16]:
+        if static_len < 0 or ring_len == static_len:
+            lengths.append(ring_len)
+    return lengths^
 
 
 @extensibility.register("gated_delta_recurrence_verify_ring_fwd")
@@ -5067,7 +5366,9 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
     into a verify batch, records nothing and commits its state at its last
     real token, so the graph folds it with zero. With `skip_long_rows` such
     a row writes zeros over its outputs and leaves the state to the
-    caller's chunked forward.
+    caller's chunked forward. With `ragged_rows`, rows may hold fewer than
+    `K + 1` tokens, so the launch never infers from the token count that no
+    row is long.
 
     Tensor Shapes:
         - recurrence_output  : [total_seq_len, value_dim]                 (OUT)
@@ -5086,6 +5387,7 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
     @staticmethod
     def execute[
         skip_long_rows: Bool = False,
+        ragged_rows: Bool = False,
     ](
         recurrence_output: Some[Output & Tensor],
         qkv_conv_output: Some[Input & Tensor],
@@ -5187,11 +5489,11 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
             ctx.target.is_gpu()
         ), "gated_delta_recurrence_verify_ring_fwd is only supported on GPU."
 
-        # Every verify row holds at least one token and its drafts, so a
-        # window of exactly that many tokens per row has no long row.
+        # A step of exactly one token and its drafts per row has no long row,
+        # unless rows can be narrower than that, where the sum proves nothing.
         var total_seq_len = Int(qkv_conv_output_tt.dim[0]())
-        var records_only = total_seq_len == shape.batch_size * (
-            num_draft_tokens + 1
+        var records_only = not ragged_rows and (
+            total_seq_len == shape.batch_size * (num_draft_tokens + 1)
         )
         var dispatched = False
         if shape.key_head_dim == 128 and shape.value_head_dim == 128:
@@ -5200,9 +5502,10 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
                 Int(ring.shape()[3].value()),
                 shape.num_value_heads // shape.num_key_heads,
             )
-            comptime for shift in range(1, 4):
-                comptime kRING_LEN = 1 << shift
-                # The three named variants; (False, False) is the plain
+            comptime for kRING_LEN in _gated_delta_ring_lengths(
+                type_of(ring_tt).static_shape[2]
+            ):
+                # The three flag variants; (False, False) is the plain
                 # verify, which a mixed batch with skip off still takes.
                 comptime for kRECORDS_ONLY, kSKIP in [
                     (True, False),
@@ -5217,8 +5520,16 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
                         and (skip_long_rows and not records_only) == kSKIP
                     ):
                         dispatched = True
+                        # v2 is bit-identical to v1 on sm_100 only; AMD
+                        # lowers the chains differently. B200 is sm_100a.
+                        comptime RingKernel = (
+                            gated_delta_recurrence_verify_ring_v2_gpu if (
+                                ctx.target.is_nvidia_gpu["sm_100"]()
+                                or ctx.target.is_nvidia_gpu["sm_100a"]()
+                            ) else gated_delta_recurrence_verify_ring_gpu
+                        )
                         ctx.enqueue_function[
-                            gated_delta_recurrence_verify_ring_gpu[
+                            RingKernel[
                                 work_dtype,
                                 state_dtype,
                                 ring_dtype,
@@ -5268,7 +5579,7 @@ struct GatedDeltaRecurrenceVerifyRingFwd:
                 shape.value_head_dim,
                 ", ",
                 ring_len,
-                "). Only (128, 128) at ring_len in {2, 4, 8} is compiled.",
+                "). Only (128, 128) at ring_len in {2, 4, 8, 16} is compiled.",
             )
 
 
@@ -5283,7 +5594,7 @@ def gated_delta_recurrence_verify_ring_fwd_shape(
     ring_slot_idx: Some[Tensor],
     input_row_offsets: Some[Tensor],
     verify_width: Some[Tensor],
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for `gated_delta_recurrence_verify_ring_fwd`.
 
     The output is `[total_seq_len, value_dim]`. The ring is written in place.
@@ -5415,8 +5726,9 @@ struct GatedDeltaStateFold:
                 Int(ring.shape()[3].value()),
                 num_value_heads // num_key_heads,
             )
-            comptime for shift in range(1, 4):
-                comptime kRING_LEN = 1 << shift
+            comptime for kRING_LEN in _gated_delta_ring_lengths(
+                type_of(ring_tt).static_shape[2]
+            ):
                 if ring_len == kRING_LEN:
                     dispatched = True
                     ctx.enqueue_function[
@@ -5432,6 +5744,7 @@ struct GatedDeltaStateFold:
                             ring_row_ids_tt.LayoutType,
                             num_accepted_tt.LayoutType,
                             recurrent_state_tt.Engine,
+                            KEY_DIM_TILE=16,
                         ]
                     ](
                         Int32(batch_size),
@@ -5456,7 +5769,7 @@ struct GatedDeltaStateFold:
                 value_head_dim,
                 ", ",
                 ring_len,
-                "). Only (128, 128) at ring_len in {2, 4, 8} is compiled.",
+                "). Only (128, 128) at ring_len in {2, 4, 8, 16} is compiled.",
             )
 
 
@@ -6320,7 +6633,7 @@ struct Mamba2ReplayFold[dt_softplus: Bool = True]:
                 .value()
             )
 
-            comptime Ptr = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+            comptime Ptr = ImmPointer[Scalar[dtype], ImmAnyOrigin]
             var projected = StaticTuple[Ptr, NUM_LAYERS]()
             var convolved = StaticTuple[Ptr, NUM_LAYERS]()
             var A = StaticTuple[Ptr, NUM_LAYERS]()
@@ -7254,5 +7567,133 @@ struct WaitHostValueWithDep:
 
 
 # ===-----------------------------------------------------------------------===#
-# Expert Parallelism Utils
+# DSpine Draft Head (dspine_modulev3)
 # ===-----------------------------------------------------------------------===#
+
+
+@extensibility.register("reduction.top_k.row_ids")
+struct TopkRowIds:
+    """Selects each row's top-k columns over a wide vocabulary in one launch.
+
+    The staged path chunks the row into tie-span stages, one warp kernel
+    per row-chunk. This op runs the block-level histogram select over
+    the whole row: one launch, one block per row, descending score with
+    ties to the lower column. NaN scores must already be mapped to
+    `-inf` by the caller; the select's key transform orders NaN above
+    `+inf`, the opposite of the staged contract.
+
+    Tensor Shapes:
+        - indices : [rows, k] int64                       (OUT)
+        - logits  : [rows, n] float32
+    """
+
+    @staticmethod
+    def execute[
+        k: Int,
+    ](
+        indices: Some[Output & Tensor],
+        logits: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(indices), TileTensorable)
+        comptime assert conforms_to(type_of(logits), TileTensorable)
+        comptime assert type_of(indices).rank == 2
+        comptime assert type_of(logits).rank == 2
+        comptime assert (
+            type_of(indices).dtype == DType.int64
+        ), "reduction.top_k.row_ids indices must be int64"
+        comptime assert (
+            type_of(logits).dtype == DType.float32
+        ), "reduction.top_k.row_ids logits must be float32"
+        comptime assert (
+            ctx.target.is_gpu()
+        ), "reduction.top_k.row_ids is GPU only"
+        var rows = Int(logits.shape()[0].value())
+        var n = Int(logits.shape()[1].value())
+        topk_row_ids_gpu(
+            ctx,
+            logits.to_tile_tensor[DType.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .as_imm(),
+            indices.to_tile_tensor[DType.int64]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            rows,
+            n,
+            k,
+        )
+
+
+@extensibility.register("batched_dot_fp32")
+struct BatchedDotFp32:
+    """Computes one fp32 batched product per launch, bit-identically.
+
+    The staged path dispatches the refinement's small-M batched
+    matmuls to a naive 16x16-thread kernel that leaves most threads
+    idle. This op runs one block per batch element, keeping the naive
+    path's serial-K accumulation order. B is taken in its natural
+    `[batch, n, k]` layout, so the transposed operand the caller holds
+    is read in place, never copied to a contiguous `[batch, k, n]`
+    buffer.
+
+    Tensor Shapes:
+        - c : [batch, m, n] float32                     (OUT)
+        - a : [batch, m, k] float32
+        - b : [batch, n, k] float32
+    """
+
+    @staticmethod
+    def execute(
+        c: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        b: Some[Input & Tensor],
+        ctx: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(c), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime assert type_of(c).rank == 3
+        comptime assert type_of(a).rank == 3
+        comptime assert type_of(b).rank == 3
+        comptime assert (
+            type_of(c).dtype == DType.float32
+        ), "batched_dot_fp32 is fp32 only"
+        comptime assert (
+            type_of(a).dtype == DType.float32
+        ), "batched_dot_fp32 is fp32 only"
+        comptime assert (
+            type_of(b).dtype == DType.float32
+        ), "batched_dot_fp32 is fp32 only"
+        comptime assert ctx.target.is_gpu(), "batched_dot_fp32 is GPU only"
+        var batch = Int(c.shape()[0].value())
+        var m = Int(c.shape()[1].value())
+        var n = Int(c.shape()[2].value())
+        var k = Int(a.shape()[2].value())
+        if (
+            Int(b.shape()[0].value()) != batch
+            or Int(b.shape()[1].value()) != n
+            or Int(b.shape()[2].value()) != k
+        ):
+            raise Error(
+                "batched_dot_fp32: b must be [batch, n, k] with c's batch"
+                " and n and a's k"
+            )
+        batched_dot_fp32(
+            ctx,
+            a.to_tile_tensor[DType.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .as_imm(),
+            b.to_tile_tensor[DType.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr()
+            .as_imm(),
+            c.to_tile_tensor[DType.float32]()
+            .as_unsafe_any_origin()
+            .unsafe_ptr(),
+            batch,
+            m,
+            n,
+            k,
+        )

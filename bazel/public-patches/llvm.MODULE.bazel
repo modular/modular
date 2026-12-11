@@ -22,14 +22,23 @@ llvm_source.configure(
         # be bridged, so wholesale AGPR reclassification would be illegal.
         # Tracking: MOCO-4155.
         "//bazel/public-patches:llvm-mfma-allow-non-mai-users.patch",
-        # Fix Hexagon qfloat conversions: https://github.com/llvm/llvm-project/pull/240791
-        "//bazel/public-patches:llvm-hexagon-qfp-pair-refill.patch",
         # Don't merge stores into HVX vectors without auto-HVX:
         # https://github.com/llvm/llvm-project/pull/242323
         "//bazel/public-patches:llvm-hexagon-store-merge-no-autohvx.patch",
+        # Don't fold to a floating-point vector constant of illegal scalars
+        # once types are legal:
+        # https://github.com/llvm/llvm-project/pull/247214
+        "//bazel/public-patches:llvm-hexagon-fp-const-illegal-scalar.patch",
+        # Convert a qf value that reaches a spill through a phi:
+        # https://github.com/llvm/llvm-project/pull/251040
+        "//bazel/public-patches:llvm-hexagon-qfp-phi-spill.patch",
         # Adds optional_targets (below): backends whose libraries exist but
         # stay out of the default aggregates, libLLVM and Targets.def.
         "//bazel/public-patches:llvm-optional-targets.patch",
+        # Restores llc-driver for the OpenCL hardware plugin's spirv-llc.
+        # Temporary: upstream removed it in
+        # https://github.com/llvm/llvm-project/pull/244971
+        "//bazel/public-patches:llvm-llc-driver.patch",
     ],
 )
 

@@ -25,7 +25,6 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Callable, Iterable, Sequence
-from enum import Enum, auto
 from pathlib import Path
 from typing import Any
 
@@ -74,28 +73,13 @@ from max.nn.legacy.transformer.distributed_transformer import (
     forward_sharded_layers,
 )
 from max.nn.outputs import ReturnHiddenStates
+from max.nn.parallelism import ParallelismMode
 from max.nn.rope_scaling import Llama3RopeScalingParams
 from max.tree import Tree
 
 from .layers.attention import Step3p5Attention
 from .layers.moe_gate import Step3p5MoEGate
 from .model_config import Step3p5Config
-
-
-class ParallelismMode(Enum):
-    """Parallelism strategies supported by Step-3.5-Flash.
-
-    - ``TP_TP``: tensor-parallel attention + tensor-parallel MoE (no EP).
-      Allreduce after attention and after MoE.
-    - ``TP_EP``: tensor-parallel attention + expert-parallel MoE.
-      Allreduce after attention; EP combine handles post-MoE reduction.
-    - ``DP_EP``: data-parallel (replicated) attention + expert-parallel MoE.
-      No attention allreduce; EP combine handles post-MoE reduction.
-    """
-
-    TP_TP = auto()
-    TP_EP = auto()
-    DP_EP = auto()
 
 
 def _select_parallelism_mode(

@@ -212,15 +212,20 @@ mo.graph @swap_rows_of_scaled(%x: !mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 16
 
 // Rotate-half of a value the rowwise kernel stores per element, x / sum(x),
 // also a graph output: the select's regions read that output at the partner
-// element, which isn't the stored one, so the consumer stays a kernel of its
-// own.
+// element, so they compute it again there, from x and the row's sum, and the
+// consumer joins the kernel. The stored value is still written.
 // CHECK-LABEL: mo.graph @rotate_half_of_stored
-// CHECK:       %[[R:.*]] = map.iter.rowwise<[4, 16], axis = 1>
-// CHECK-NOT:   map.index.concat.select
-// CHECK:       map.iter.elementwise<[4, 16]>
-// CHECK-NEXT:  inputs (%[[R]]
-// CHECK:       map.index.concat.select<#map.index.concat.spec<[4, 8], [4, 8] -> [4, 16], axis = 1>>
-// CHECK:       mo.output
+// CHECK:       %[[R:.*]]:2 = map.iter.rowwise<[4, 16], axis = 1>
+// CHECK:         %[[ACC:.*]] = map.iter.reduce
+// CHECK:         map.iter.map index (%[[J:.*]]: !map.index<2>) {
+// CHECK:           %[[Y:.*]] = map.call.elementwise @builtin_kernels.elementwise.Div(%[[J]], %{{.*}}, %[[ACC]])
+// CHECK:           map.store %{{.*}}[%[[J]]] = %[[Y]]
+// CHECK:           map.index.concat.select<#map.index.concat.spec<[4, 8], [4, 8] -> [4, 16], axis = 1>> (%[[J]])
+// CHECK:             %[[P:.*]] = map.index.slice{{.*}}starts = [0, 8]
+// CHECK:             %[[XP:.*]] = map.load %{{.*}}[%[[P]]]
+// CHECK:             map.call.elementwise @builtin_kernels.elementwise.Div(%[[P]], %[[XP]], %[[ACC]])
+// CHECK-NOT:   map.iter.elementwise
+// CHECK:       mo.output %[[R]]#0, %[[R]]#1
 mo.graph @rotate_half_of_stored(%x: !mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4, 16], f32>, !mo.tensor<[4, 16], f32>) {
   %s = mo.reduce.add(%x) : (!mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 1], f32>
   %sb = mo.static.broadcast_to(%s) : !mo.tensor<[4, 1], f32> -> !mo.tensor<[4, 16], f32>
@@ -235,4 +240,32 @@ mo.graph @rotate_half_of_stored(%x: !mo.tensor<[4, 16], f32>) -> (!mo.tensor<[4,
   %ny2 = mo.negative(%y2) : !mo.tensor<[4, 8], f32>
   %r = mo.concat[1] (%ny2, %y1) : (!mo.tensor<[4, 8], f32>, !mo.tensor<[4, 8], f32>) -> !mo.tensor<[4, 16], f32>
   mo.output %y, %r : !mo.tensor<[4, 16], f32>, !mo.tensor<[4, 16], f32>
+}
+
+// Rotate-half of a stored value that holds a concat select itself: computing
+// it again at the partner element would need its select there too, so the
+// second rotation stays a kernel of its own.
+// CHECK-LABEL: mo.graph @rotate_half_of_stored_select
+// CHECK:       %[[R:.*]] = map.iter.rowwise<[4, 16], axis = 1>
+// CHECK:       map.iter.elementwise<[4, 16]>
+// CHECK-NEXT:  inputs (%[[R]]
+// CHECK:       mo.output
+mo.graph @rotate_half_of_stored_select(%x: !mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 16], f32> {
+  %s = mo.reduce.add(%x) : (!mo.tensor<[4, 16], f32>) -> !mo.tensor<[4, 1], f32>
+  %sb = mo.static.broadcast_to(%s) : !mo.tensor<[4, 1], f32> -> !mo.tensor<[4, 16], f32>
+  %y = mo.div(%x, %sb) : !mo.tensor<[4, 16], f32>
+  %start1 = mo.constant <#M.dense_array<0, 0> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %start2 = mo.constant <#M.dense_array<0, 8> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop1 = mo.constant <#M.dense_array<4, 8> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %stop2 = mo.constant <#M.dense_array<4, 16> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %step = mo.constant <#M.dense_array<1, 1> : tensor<2xsi64>> : !mo.tensor<[2], si64>
+  %y1 = mo.slice(%y, %start1, %stop1, %step) : (!mo.tensor<[4, 16], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 8], f32>
+  %y2 = mo.slice(%y, %start2, %stop2, %step) : (!mo.tensor<[4, 16], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 8], f32>
+  %ny2 = mo.negative(%y2) : !mo.tensor<[4, 8], f32>
+  %r = mo.concat[1] (%ny2, %y1) : (!mo.tensor<[4, 8], f32>, !mo.tensor<[4, 8], f32>) -> !mo.tensor<[4, 16], f32>
+  %r1 = mo.slice(%r, %start1, %stop1, %step) : (!mo.tensor<[4, 16], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 8], f32>
+  %r2 = mo.slice(%r, %start2, %stop2, %step) : (!mo.tensor<[4, 16], f32>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>, !mo.tensor<[2], si64>) -> !mo.tensor<[4, 8], f32>
+  %nr2 = mo.negative(%r2) : !mo.tensor<[4, 8], f32>
+  %z = mo.concat[1] (%nr2, %r1) : (!mo.tensor<[4, 8], f32>, !mo.tensor<[4, 8], f32>) -> !mo.tensor<[4, 16], f32>
+  mo.output %z : !mo.tensor<[4, 16], f32>
 }

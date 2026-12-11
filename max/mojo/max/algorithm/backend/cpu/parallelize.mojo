@@ -75,7 +75,7 @@ def sync_parallelize[
 
     try:
         var cpu_ctx: DeviceContext.CPU
-        if case .Some(given) = ctx:
+        if case .some(given) = ctx:
             cpu_ctx = given
         else:
             cpu_ctx = DeviceContext.cpu()

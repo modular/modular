@@ -211,12 +211,12 @@ kgen.func @invoke_noreturn() {
 // -----
 
 kgen.func @wrap_source_loc_0() always_inline {
-  %line, %col, %fileName = kgen.source_loc[0]
+  %line, %col, %fileName, %fileSize1 = kgen.source_loc[0]
   hlcf.return
 }
 
 kgen.func @wrap_source_loc_1() always_inline {
-  %line, %col, %fileName = kgen.source_loc[1]
+  %line, %col, %fileName, %fileSize2 = kgen.source_loc[1]
   hlcf.return
 }
 

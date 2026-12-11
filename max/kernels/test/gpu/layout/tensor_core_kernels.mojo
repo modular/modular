@@ -51,7 +51,7 @@ def mma_load_and_multiply[
     var b_reg_tile = mma.load_b(rhs)
     var b_frags = load_to_simd(b_reg_tile).cast[.float64]()
 
-    var c_reg_tile = stack_allocation[dst_dtype, address_space=.LOCAL](
+    var c_reg_tile = stack_allocation[dst_dtype, address_space=.local](
         mma.c_fragment_layout
     ).fill(1.0)
     var d_reg_tile = mma.mma_op(a_reg_tile, b_reg_tile, c_reg_tile)
@@ -153,7 +153,7 @@ def mma_write_operand_kernel[
     output_origin: MutOrigin,
 ](output: TileTensor[dst_dtype, layout, output_origin]):
     var mma = TensorCore[dst_dtype, dtype, inst_shape]()
-    var thread_reg_tile = stack_allocation[dst_dtype, address_space=.LOCAL](
+    var thread_reg_tile = stack_allocation[dst_dtype, address_space=.local](
         mma.c_fragment_layout
     )
     var thread_reg_tile_v = thread_reg_tile.vectorize[
@@ -237,7 +237,7 @@ def test_write_res_operand[
 def _copy_tile_to_smem[
     dtype: DType
 ](
-    dst: TileTensor[mut=True, dtype, address_space=.SHARED, ...],
+    dst: TileTensor[mut=True, dtype, address_space=.shared, ...],
     src: TileTensor[dtype, ...],
 ):
     """Copies a tile into shared memory one scalar per warp lane per step.
@@ -266,9 +266,9 @@ def mma_load_and_print_operands_kernel_ldmatrix[
     rhs: TileTensor[dtype, rhs_layout, rhs_origin],
 ) where (lhs_layout.all_dims_known and rhs_layout.all_dims_known):
     var mma = TensorCore[dst_dtype, dtype, inst_shape, transpose_b]()
-    var a_smem = stack_allocation[dtype, address_space=.SHARED](lhs.layout)
+    var a_smem = stack_allocation[dtype, address_space=.shared](lhs.layout)
 
-    var b_smem = stack_allocation[dtype, address_space=.SHARED](rhs.layout)
+    var b_smem = stack_allocation[dtype, address_space=.shared](rhs.layout)
 
     _copy_tile_to_smem(a_smem, lhs)
     _copy_tile_to_smem(b_smem, rhs)
@@ -276,10 +276,10 @@ def mma_load_and_print_operands_kernel_ldmatrix[
 
     comptime a_simd_width = mma.a_reg_type.length
     comptime b_simd_width = mma.b_reg_type.length
-    var a_reg_tile = stack_allocation[dtype, address_space=.LOCAL](
+    var a_reg_tile = stack_allocation[dtype, address_space=.local](
         row_major[1, a_simd_width]()
     )
-    var b_reg_tile = stack_allocation[dtype, address_space=.LOCAL](
+    var b_reg_tile = stack_allocation[dtype, address_space=.local](
         row_major[1, b_simd_width]()
     )
 

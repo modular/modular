@@ -609,7 +609,7 @@ struct TileScheduler[
         accum_type,
         Self.WorkspaceTileLayout,
         MutAnyOrigin,
-        Engine=workspace_engine.OffsetResultType[TypeList.of[Int]()],
+        Engine=workspace_engine.OffsetResultType[TypeList.Of[Int]()],
     ]:
         var offset = reduction_tile_idx * UInt32(Self.BM) * UInt32(Self.MMA_N)
         return {
@@ -667,7 +667,7 @@ struct TileScheduler[
             tile_layout.static_stride[0],
         ],
         MutAnyOrigin,
-        Engine=tile_engine.OffsetResultType[TypeList.of[Int]()],
+        Engine=tile_engine.OffsetResultType[TypeList.Of[Int]()],
     ]:
         def _get_current_width(widths: Array[Int, 4], curr_stage: Int) -> Int:
             var width = 0
@@ -1117,7 +1117,7 @@ comptime SPLITK_SLOT_WORDS = SPLITK_TILE_COUNTERS * SPLITK_COUNTER_STRIDE
 """Words in one counter slot."""
 
 comptime SplitKTileCounters = MutPointer[
-    UInt32, MutUntrackedOrigin, address_space=AddressSpace.GLOBAL
+    UInt32, MutUntrackedOrigin, address_space=AddressSpace.global
 ]
 """Pointer to a kernel's tile counters (see `splitk_tile_counters`)."""
 
@@ -1139,10 +1139,10 @@ def splitk_tile_counters() -> SplitKTileCounters:
         words, one counter every `SPLITK_COUNTER_STRIDE` words.
     """
     return {
-        _mlir_value = __mlir_op.`pop.global_alloc`[
+        kgen_pointer = __mlir_op.`pop.global_alloc`[
             name=_get_kgen_string["splitk_tile_counters"](),
             count=(SPLITK_COUNTER_SLOTS * SPLITK_SLOT_WORDS).__mlir_index__(),
-            _type=SplitKTileCounters._mlir_type,
+            _type=SplitKTileCounters._mlir_kgen_pointer_type,
             alignment=Int(128).__mlir_index__(),
         ]()
     }

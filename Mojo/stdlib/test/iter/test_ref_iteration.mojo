@@ -64,12 +64,12 @@ struct _RefIter[
             if self.index >= self.length:
                 raise StopIteration()
             self.index += 1
-            return self.data[unsafe_offset=self.index - 1]
+            return self.data.unsafe_offset(self.index - 1)[]
         else:
             if self.index <= 0:
                 raise StopIteration()
             self.index -= 1
-            return self.data[unsafe_offset=self.index]
+            return self.data.unsafe_offset(self.index)[]
 
 
 # ===-----------------------------------------------------------------------===#
@@ -126,7 +126,7 @@ struct MoveOnlyList[T: Movable & Deinitable]:
         self._len += 1
 
     def __getitem__(ref self, idx: Int) -> ref[self] Self.T:
-        return self._data[unsafe_offset=idx]
+        return self._data.unsafe_offset(idx)[]
 
     def unsafe_ptr[
         origin: Origin, //

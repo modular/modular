@@ -27,8 +27,8 @@ from max.nn import Module
 from max.pipelines.architectures.flux2.flux2_executor import (
     Flux2ExecutorOutputs,
 )
-from max.pipelines.architectures.flux_modulev3 import Vae
 from max.pipelines.context import PixelContext
+from max.pipelines.diffusion.vae import Vae
 from max.pipelines.lib import float32_array_to_buffer
 from max.pipelines.lib.config.model_config import (
     _resolve_component_encoding_and_weights,
@@ -527,7 +527,7 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
 
         The ``vae.*`` role lands directly on :attr:`FLUXModule.vae`
         without alias surgery: a single
-        :class:`~max.pipelines.architectures.flux_modulev3.vae.Vae`
+        :class:`~max.pipelines.diffusion.vae.Vae`
         Module owns both encoder and decoder, with the shared BN
         parameters shared by construction rather than duplicated across
         sibling Modules.

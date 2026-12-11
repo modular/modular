@@ -15,7 +15,7 @@
 
 import os
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Literal
 
 from max.driver import (
     accelerator_api,
@@ -200,12 +200,6 @@ class EPConfig:
     max_replicas: int = 1
     """Largest replica count across all (layer, logical) cells. Also the trailing dim of log2phy."""
 
-    eplb_router_folded: bool = False
-    """When true, the router's expert-indexed weights are stored in physical
-    slot order, so the router emits physical expert ids and dispatch skips
-    the EPLB remap. Only valid for a placement that is a pure permutation
-    (``max_replicas == 1``)."""
-
     eplb_count_expert_load: bool = False
     """When true, the exchange's graph inputs include one ``[num_moe_layers,
     n_local_experts]`` uint64 tally per GPU
@@ -214,14 +208,6 @@ class EPConfig:
     tally is a running total the engine reads and differences on the host.
     Independent of ``eplb_enabled``: a static placement can be profiled
     too."""
-
-    eplb_phy2log_plan: Any = None
-    """Optional pre-computed EPLB plan (phy2log numpy array, shape
-    [num_moe_layers, num_phy]). Only ModuleV2 models read it: when non-None,
-    the legacy ``EPBatchManager`` picks it up at construction time so that
-    MoE.shard sees the plan during the model's first __init__ pass (no
-    re-shard needed). :mod:`max.nn.ep` does not read it.
-    """
 
     # In EPConfig, alongside n_experts / num_moe_layers / max_replicas:
 
@@ -235,17 +221,37 @@ class EPConfig:
     def uses_p2p_small_path(self) -> bool:
         """Whether the EP buffers carry the P2P small path's flags and words.
 
-        The EP kernels take the small path for decode-sized steps only on AMD
-        GPUs, on a single node, without allreduce and with a fused shared
-        expert, and only when the sync-counter buffers end in its words. Every
-        other configuration keeps the buffers it had without the small path.
-        The GPU vendor is the graph's target (see :func:`_ep_targets_amd`), not
-        the host's. It also needs :attr:`tokens_split_evenly`, and a dispatch
-        format other than NVFP4, whose dispatch the small kernel cannot serve.
-        The remaining terms mirror the bounds of ``ep_p2p_small_on`` in
-        ``ep.mojo``, so the buffers are sized for the small path only when the
-        kernels will take it.
+        The EP kernels take the small path for decode-sized steps on a single
+        node without allreduce: on AMD with a fused shared expert, evenly split
+        tokens and a dispatch format other than NVFP4; on NVIDIA only when
+        ``MAX_DSV41_EP_P2P_SMALL=1`` opts in, without a fused shared expert and
+        with an MX dispatch format other than NVFP4. The GPU vendor is the
+        graph's target (see :func:`_ep_targets_amd`), not the host's. The
+        remaining terms mirror ``ep_p2p_small_on`` and ``ep_p2p_small_nv_on``
+        in ``ep.mojo``, so the buffers are sized for the small path only when
+        the kernels will take it.
         """
+        if _ep_p2p_small_nv_selected():
+            return (
+                not self.fused_shared_expert
+                and not self.use_allreduce
+                and self.n_nodes == 1
+                and self.n_gpus_per_node <= _EP_MAX_GPUS_PER_NODE
+                and self.max_tokens_per_rank >= 2 * _EP_P2P_SMALL_NV_MAX_TOKENS
+                and self.n_experts // self.n_gpus_per_node <= 256
+                and self.top_k <= 12
+                and (
+                    self.n_gpus_per_node
+                    * _EP_P2P_SMALL_NV_MAX_TOKENS
+                    * self.top_k
+                    * 4
+                    <= 28672
+                )
+                and self.hidden_size % 512 == 0
+                and self.dispatch_quant_config is not None
+                and self.dispatch_quant_config.is_mx
+                and not self.dispatch_quant_config.is_nvfp4
+            )
         return (
             self.fused_shared_expert
             and self.tokens_split_evenly
@@ -593,6 +599,22 @@ _EP_P2P_SMALL_DISPATCH_BYTES = 4096
 _EP_P2P_SMALL_COMBINE_BYTES = 4096
 """Mirrors ``EP_P2P_SMALL_COMBINE_BYTES`` in ``ep_comm.mojo``."""
 
+_EP_P2P_SMALL_NV_MAX_TOKENS = 144
+"""Mirrors ``EP_P2P_SMALL_NV_MAX_TOKENS`` in ``ep_comm.mojo``."""
+
+_EP_P2P_SMALL_NV_DISPATCH_BYTES = 65536
+"""Mirrors ``EP_P2P_SMALL_NV_DISPATCH_BYTES`` in ``ep_comm.mojo``."""
+
+
+def _ep_p2p_small_nv_selected() -> bool:
+    """Returns whether ``MAX_DSV41_EP_P2P_SMALL=1`` is set for NVIDIA."""
+    requested = os.environ.get("MAX_DSV41_EP_P2P_SMALL", "0").lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+    return requested and not _ep_targets_amd()
+
 
 _EP_P2P_SMALL_HIDDEN_MULTIPLE = 64 * 16
 """Mirrors ``EP_P2P_SMALL_HIDDEN_MULTIPLE`` in ``ep_comm.mojo``."""
@@ -607,6 +629,8 @@ def _ep_p2p_header_bytes(
     ``ep_p2p_combine_header_bytes`` in ``ep_comm.mojo``: the small path's
     flags, and the prefill scratch when ``ep_p2p_prefill_on`` holds.
     """
+    if _ep_p2p_small_nv_selected():
+        return _EP_P2P_SMALL_NV_DISPATCH_BYTES, 0
     dispatch = _EP_P2P_SMALL_DISPATCH_BYTES
     combine = _EP_P2P_SMALL_COMBINE_BYTES
     prefill_on = (

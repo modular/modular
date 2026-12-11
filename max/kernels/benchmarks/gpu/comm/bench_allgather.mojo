@@ -190,15 +190,13 @@ def bench_allgather[
         )
         list_of_ctx[gpu_idx].enqueue_memset[.uint8](signal_buffers[gpu_idx], 0)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Build TileTensor arrays for allgather.
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(lengths[0])), ImmutAnyOrigin
+        dtype, type_of(row_major(lengths[0])), ImmAnyOrigin
     ]
     var tt_in = Array[InTileType, ngpus](uninitialized=True)
 

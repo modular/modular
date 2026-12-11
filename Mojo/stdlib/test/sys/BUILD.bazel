@@ -34,10 +34,13 @@ _LIT_TESTS = [
 
 _PLATFORM_CONSTRAINTS = {
     "test_aarch64_target.mojo": ["@platforms//os:macos"],  # TODO (17471): Not all aarch64 have neon, so we need to guard against that, for now just require Apple Silicon.
+    "test_epoll.mojo": ["@platforms//os:linux"],
+    "test_eventfd.mojo": ["@platforms//os:linux"],
     "test_io_uring.mojo": ["@platforms//os:linux"],
     "test_kqueue_macos.mojo": ["@platforms//os:macos"],
     "test_linux_target.mojo": ["@platforms//os:linux"],
     "test_macos_target.mojo": ["@platforms//os:macos"],
+    "test_timerfd.mojo": ["@platforms//os:linux"],
     # TODO(MSTDL-1965): Fix this ASAN issue.
     "test_compile_debug.mojo": select({
         "//:asan": ["@platforms//:incompatible"],
@@ -102,6 +105,27 @@ _EXPECT_FAIL = [
         exclude = _FILECHECK_TESTS + _LIT_TESTS,
     )
 ]
+
+# The masked and strided intrinsics require constant alignment operands. At -O0
+# no fold recovers a constant that lowering hides, so run these tests there too.
+mojo_test(
+    name = "test_intrinsics_O0",
+    srcs = ["test_intrinsics.mojo"],
+    copts = [
+        "--debug-level",
+        "full",
+        "-O0",
+    ],
+    # TODO(MSTDL-1965): Fix this ASAN timeout.
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "@mojo//:std",
+        "@mojo//:test_utils",
+    ],
+)
 
 modular_versioned_expand_template(
     name = "test_mojo_version_generated",

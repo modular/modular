@@ -473,7 +473,7 @@ struct BlockwiseFP8TileWriter[
             MutAnyOrigin,
             # Shared memory is raw-pointer addressed so pin DefaultEngine.
             Engine=DefaultEngine[element_width=1],
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         c_tensor: TileTensor[
             mut=True, Self.c_type, LayoutType=c_tensor_layout, ...
@@ -515,11 +515,11 @@ struct BlockwiseFP8TileWriter[
             shape_types=Coord[
                 ComptimeInt[TMA_BM],
                 ComptimeInt[Self.stageN],
-            ].element_types,
+            ].Ts,
             stride_types=Coord[
                 ComptimeInt[Self.c_smem_dim1],
                 ComptimeInt[1],
-            ].element_types,
+            ].Ts,
         ]
 
         # Iterate over SMEM chunks
@@ -531,9 +531,7 @@ struct BlockwiseFP8TileWriter[
             ]()
             comptime split_layout_new = row_major[TMA_BM, Self.stageN]()
 
-            comptime for j in range(
-                zipped.shape_types[1].element_types[0].static_value
-            ):
+            comptime for j in range(zipped.shape_types[1].Ts[0].static_value):
                 var input_crd = Coord(UInt32(thread_idx.x), Idx[j])
                 var linear_idx = zipped[linear_idx_type=DType.uint32](
                     input_crd

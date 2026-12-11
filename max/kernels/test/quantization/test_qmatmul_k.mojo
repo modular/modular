@@ -13,7 +13,6 @@
 
 from std.math import ceildiv, isclose
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.random import rand, random_float64
 from std.sys import size_of
 
@@ -84,9 +83,7 @@ trait QuantizedGemm:
         ...
 
     @staticmethod
-    def build_b_buffer(
-        N: Int, K: Int
-    ) -> TileTensor[.uint8, MatrixLayout, MutUntrackedOrigin]:
+    def build_b_buffer(N: Int, K: Int) -> List[UInt8]:
         ...
 
     @staticmethod
@@ -128,12 +125,12 @@ struct qgemm_Q4_0(QuantizedGemm):
         return _block_Q4_0.group_size
 
     @staticmethod
-    def build_b_buffer(
-        N: Int, K: Int
-    ) -> TileTensor[.uint8, MatrixLayout, MutUntrackedOrigin]:
+    def build_b_buffer(N: Int, K: Int) -> List[UInt8]:
         var k_groups = ceildiv(K, Self.k_group_size())
-        var b_ptr = unsafe_alloc[UInt8](N * k_groups * size_of[_block_Q4_0]())
-        var block_ptr = b_ptr.unsafe_bitcast[_block_Q4_0]()
+        var b = List(
+            length=N * k_groups * size_of[_block_Q4_0](), fill=UInt8(0)
+        )
+        var block_ptr = b.unsafe_ptr().unsafe_bitcast[_block_Q4_0]()
 
         for _n in range(N):
             for _k in range(k_groups):
@@ -141,9 +138,7 @@ struct qgemm_Q4_0(QuantizedGemm):
                 fill_random(block_ptr[].q_bits)
                 block_ptr = block_ptr.unsafe_offset(1)
 
-        return TileTensor(
-            b_ptr, row_major(N, k_groups * size_of[_block_Q4_0]())
-        )
+        return b^
 
     @staticmethod
     def pack_b_buffer(
@@ -223,12 +218,12 @@ struct qgemm_Q4_K(QuantizedGemm):
         return _block_QK_K.quantized_k
 
     @staticmethod
-    def build_b_buffer(
-        N: Int, K: Int
-    ) -> TileTensor[.uint8, MatrixLayout, MutUntrackedOrigin]:
+    def build_b_buffer(N: Int, K: Int) -> List[UInt8]:
         var k_groups = ceildiv(K, Self.k_group_size())
-        var b_ptr = unsafe_alloc[UInt8](N * k_groups * size_of[_block_Q4_K]())
-        var block_ptr = b_ptr.unsafe_bitcast[_block_Q4_K]()
+        var b = List(
+            length=N * k_groups * size_of[_block_Q4_K](), fill=UInt8(0)
+        )
+        var block_ptr = b.unsafe_ptr().unsafe_bitcast[_block_Q4_K]()
 
         for _n in range(N):
             for _k in range(k_groups):
@@ -238,9 +233,7 @@ struct qgemm_Q4_K(QuantizedGemm):
                 fill_random(block_ptr[].q_bits)
                 block_ptr = block_ptr.unsafe_offset(1)
 
-        return TileTensor(
-            b_ptr, row_major(N, k_groups * size_of[_block_Q4_K]())
-        )
+        return b^
 
     @staticmethod
     def pack_b_buffer(
@@ -281,7 +274,7 @@ struct qgemm_Q4_K(QuantizedGemm):
             Int8, origin_of(a_quant_data)
         ] = a_quant_data.unsafe_ptr()
         var a_block_sums = Array[Int32, _block_Q4_K.group_count](
-            fill_with=lambda (i: Int) -> Int32: (
+            fill_with=lambda i: (
                 a_quant_data_ptr.unsafe_load[width=_block_Q4_K.group_size](
                     i * _block_Q4_K.group_size
                 )
@@ -353,12 +346,12 @@ struct qgemm_Q6_K(QuantizedGemm):
         return _block_QK_K.quantized_k
 
     @staticmethod
-    def build_b_buffer(
-        N: Int, K: Int
-    ) -> TileTensor[.uint8, MatrixLayout, MutUntrackedOrigin]:
+    def build_b_buffer(N: Int, K: Int) -> List[UInt8]:
         var k_groups = ceildiv(K, Self.k_group_size())
-        var b_ptr = unsafe_alloc[UInt8](N * k_groups * size_of[_block_Q6_K]())
-        var block_ptr = b_ptr.unsafe_bitcast[_block_Q6_K]()
+        var b = List(
+            length=N * k_groups * size_of[_block_Q6_K](), fill=UInt8(0)
+        )
+        var block_ptr = b.unsafe_ptr().unsafe_bitcast[_block_Q6_K]()
 
         for _n in range(N):
             for _k in range(k_groups):
@@ -368,9 +361,7 @@ struct qgemm_Q6_K(QuantizedGemm):
                 block_ptr[].base_scale = random_float16(max=0.001)
                 block_ptr = block_ptr.unsafe_offset(1)
 
-        return TileTensor(
-            b_ptr, row_major(N, k_groups * size_of[_block_Q6_K]())
-        )
+        return b^
 
     @staticmethod
     def pack_b_buffer(
@@ -485,54 +476,72 @@ def reference_gemm[
     sync_parallelize(task_func, num_workers)
 
 
-struct GemmContext[qgemm: QuantizedGemm]:
-    var a: TileTensor[.float32, MatrixLayout, MutUntrackedOrigin]
+def build_float_buffer(length: Int) -> List[Float32]:
+    var buffer = List(length=length, fill=Float32(0))
+    for i in range(length):
+        buffer[i] = random_float64(min=-1.0, max=+1.0).cast[.float32]()
+    return buffer^
 
-    var b: TileTensor[.uint8, MatrixLayout, MutUntrackedOrigin]
 
-    var b_packed: TileTensor[.uint8, MatrixLayout, MutUntrackedOrigin]
+struct GemmContext[qgemm: QuantizedGemm](Movable):
+    var m: Int
+    var n: Int
+    var k: Int
+    var a_buffer: List[Float32]
+    var b_buffer: List[UInt8]
+    var b_packed_buffer: List[UInt8]
+    var c_buffer: List[Float32]
+    var c_golden_buffer: List[Float32]
 
-    var c: TileTensor[.float32, MatrixLayout, MutUntrackedOrigin]
+    def __init__(out self, m: Int, n: Int, k: Int) raises:
+        self.m = m
+        self.n = n
+        self.k = k
+        self.a_buffer = build_float_buffer(m * k)
+        self.b_buffer = Self.qgemm.build_b_buffer(n, k)
+        self.b_packed_buffer = List(length=len(self.b_buffer), fill=UInt8(0))
+        self.c_buffer = build_float_buffer(m * n)
+        self.c_golden_buffer = build_float_buffer(m * n)
+        Self.qgemm.pack_b_buffer(self.b(), self.b_packed())
 
-    var c_golden: TileTensor[.float32, MatrixLayout, MutUntrackedOrigin]
+    def a(
+        ref self,
+    ) -> TileTensor[
+        .float32, MatrixLayout, type_of(Span(self.a_buffer)).origin
+    ]:
+        return TileTensor(Span(self.a_buffer), row_major(self.m, self.k))
 
-    @staticmethod
-    def _build_float_buffer(
-        M: Int, N: Int
-    ) raises -> TileTensor[.float32, MatrixLayout, MutUntrackedOrigin]:
-        var ptr = unsafe_alloc[Float32](M * N)
-        for i in range(M * N):
-            ptr[i] = random_float64(min=-1.0, max=+1.0).cast[.float32]()
-        return TileTensor(ptr, row_major(M, N))
+    def b(
+        ref self,
+    ) -> TileTensor[.uint8, MatrixLayout, type_of(Span(self.b_buffer)).origin]:
+        return TileTensor(
+            Span(self.b_buffer),
+            row_major(self.n, len(self.b_buffer) // self.n),
+        )
 
-    @staticmethod
-    def _build_b_buffer(
-        N: Int, K: Int
-    ) raises -> TileTensor[.uint8, MatrixLayout, MutUntrackedOrigin]:
-        return Self.qgemm.build_b_buffer(N, K)
+    def b_packed(
+        ref self,
+    ) -> TileTensor[
+        .uint8, MatrixLayout, type_of(Span(self.b_packed_buffer)).origin
+    ]:
+        return TileTensor(
+            Span(self.b_packed_buffer),
+            row_major(self.n, len(self.b_packed_buffer) // self.n),
+        )
 
-    @staticmethod
-    def _pack_b_buffer(
-        b: TileTensor[mut=True, .uint8, MatrixLayout, _]
-    ) raises -> TileTensor[.uint8, MatrixLayout, MutUntrackedOrigin]:
-        var b_packed_buffer = unsafe_alloc[UInt8](b.num_elements())
-        var b_packed = TileTensor(b_packed_buffer, b.layout)
-        Self.qgemm.pack_b_buffer(b, b_packed)
-        return b_packed
+    def c(
+        ref self,
+    ) -> TileTensor[
+        .float32, MatrixLayout, type_of(Span(self.c_buffer)).origin
+    ]:
+        return TileTensor(Span(self.c_buffer), row_major(self.m, self.n))
 
-    def __init__(out self, M: Int, N: Int, K: Int) raises:
-        self.a = Self._build_float_buffer(M, K)
-        self.b = Self._build_b_buffer(N, K)
-        self.b_packed = Self._pack_b_buffer(self.b)
-        self.c = Self._build_float_buffer(M, N)
-        self.c_golden = Self._build_float_buffer(M, N)
-
-    def free(mut self) raises:
-        self.a.ptr.unsafe_free()
-        self.b.ptr.unsafe_free()
-        self.b_packed.ptr.unsafe_free()
-        self.c.ptr.unsafe_free()
-        self.c_golden.ptr.unsafe_free()
+    def c_golden(
+        ref self,
+    ) -> TileTensor[
+        .float32, MatrixLayout, type_of(Span(self.c_golden_buffer)).origin
+    ]:
+        return TileTensor(Span(self.c_golden_buffer), row_major(self.m, self.n))
 
 
 def test_case[qgemm: QuantizedGemm](M: Int, N: Int, K: Int) raises:
@@ -541,24 +550,22 @@ def test_case[qgemm: QuantizedGemm](M: Int, N: Int, K: Int) raises:
     if K % qgemm.k_group_size() != 0:
         raise ("K must be a multiple of qgemm.k_group_size()")
 
-    reference_gemm[qgemm](ctx.a, ctx.b, ctx.c_golden)
-    qgemm.kernel(ctx.a, ctx.b_packed, ctx.c)
+    var c = ctx.c()
+    var c_golden = ctx.c_golden()
+    reference_gemm[qgemm](ctx.a(), ctx.b(), c_golden)
+    qgemm.kernel(ctx.a(), ctx.b_packed(), c)
 
     var mismatch = False
     for m in range(M):
         for n in range(N):
-            if not isclose(
-                ctx.c[m, n], ctx.c_golden[m, n], atol=1e-4, rtol=1e-4
-            ):
-                print("MISMATCH", m, n, ctx.c[m, n], ctx.c_golden[m, n])
+            if not isclose(c[m, n], c_golden[m, n], atol=1e-4, rtol=1e-4):
+                print("MISMATCH", m, n, c[m, n], c_golden[m, n])
                 mismatch = True
                 break
         if mismatch:
             break
     if mismatch:
         raise Error("found mismatch")
-
-    ctx.free()
 
 
 def test_cases[qgemm: QuantizedGemm]() raises:

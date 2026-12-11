@@ -20,6 +20,7 @@ from layout import (
     UNKNOWN_VALUE,
     row_major,
 )
+from std.builtin._enum import EnumLike
 from std.collections.string.string_span import get_static_string
 from std.math import align_down, ceildiv, iota
 from std.sys import align_of, bit_width_of, simd_width_of, size_of
@@ -1101,12 +1102,12 @@ struct ScatterOobIndexStrategy(
     """Users may pass in indices outside of the range [-dim_size, dim_size). In
     which case the corresponding update will be skipped."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "UNDEFINED".value,
         "SKIP".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -1224,10 +1225,10 @@ def scatter_nd_generator[
     *,
     _trace_description: StaticString = "scatter_nd",
 ](
-    data: TileTensor[mut=False, output_type, address_space=.GENERIC, ...],
-    indices: TileTensor[mut=False, indices_type, address_space=.GENERIC, ...],
-    updates: TileTensor[mut=False, output_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    data: TileTensor[mut=False, output_type, address_space=.generic, ...],
+    indices: TileTensor[mut=False, indices_type, address_space=.generic, ...],
+    updates: TileTensor[mut=False, output_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """
@@ -1294,8 +1295,8 @@ def scatter_nd_generator[
 
         comptime if context.target.is_cpu():
             unsafe_memcpy(
-                dest=output_flat.ptr,
-                src=data_flat.ptr,
+                dest=output_flat.unsafe_ptr(),
+                src=data_flat.unsafe_ptr(),
                 count=output_flat.num_elements(),
             )
 
@@ -1304,7 +1305,7 @@ def scatter_nd_generator[
             return
 
         var updates_flat = TileTensor(
-            updates.ptr, row_major(updates.num_elements())
+            updates.unsafe_ptr(), row_major(updates.num_elements())
         )
 
         var data_shape = DynamicCoord[.int64, data.rank]()
@@ -1409,10 +1410,12 @@ def scatter_nd_generator[
                     output_strides, i
                 ) * _coord_get(output_index_tensor, i)
 
-            comptime if case .Some(atomic_update) = atomic_update_fn:
+            comptime if case .some(atomic_update) = atomic_update_fn:
                 for i in range(count_copy):
                     atomic_update(
-                        output_flat.ptr.unsafe_offset(output_offset + i),
+                        output_flat.unsafe_ptr().unsafe_offset(
+                            output_offset + i
+                        ),
                         updates_flat.load((updates_offset + i,)),
                     )
 
@@ -1505,10 +1508,10 @@ def scatter_nd_generator[
                 width=simd_width, alignment=access_alignment
             ]((updates_base + elem,))
 
-            comptime if case .Some(atomic_update) = atomic_update_fn:
+            comptime if case .some(atomic_update) = atomic_update_fn:
                 comptime for lane in range(simd_width):
                     atomic_update(
-                        output_flat.ptr.unsafe_offset(
+                        output_flat.unsafe_ptr().unsafe_offset(
                             output_base + elem + lane
                         ),
                         update_vec[lane],
@@ -1551,8 +1554,8 @@ def scatter_nd_generator[
 
             var vector_safe = (
                 slice_elems % pack == 0
-                and Int(output.ptr) % vector_alignment == 0
-                and Int(updates.ptr) % vector_alignment == 0
+                and Int(output.unsafe_ptr()) % vector_alignment == 0
+                and Int(updates.unsafe_ptr()) % vector_alignment == 0
             )
             for dim in range(last_shape_of_indices):
                 vector_safe = vector_safe and (
@@ -1592,10 +1595,10 @@ def scatter_nd[
     indices_type: DType,
     //,
 ](
-    data: TileTensor[mut=False, output_type, address_space=.GENERIC, ...],
-    indices: TileTensor[mut=False, indices_type, address_space=.GENERIC, ...],
-    updates: TileTensor[mut=False, output_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    data: TileTensor[mut=False, output_type, address_space=.generic, ...],
+    indices: TileTensor[mut=False, indices_type, address_space=.generic, ...],
+    updates: TileTensor[mut=False, output_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     context: DeviceContext,
 ) raises:
     """Scatter_nd operation without any reduction.
@@ -1768,11 +1771,11 @@ def scatter_elements[
     *,
     atomic_update_fn: OptionalReg[_AtomicUpdateFn] = None,
 ](
-    input: TileTensor[input_type, address_space=.GENERIC, ...],
+    input: TileTensor[input_type, address_space=.generic, ...],
     indices: TileTensor[indices_type, ...],
     updates: TileTensor[input_type, ...],
     _axis: Int,
-    output: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, input_type, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """
@@ -1824,11 +1827,15 @@ def scatter_elements[
     var axis = _axis if _axis >= 0 else _axis + rank
 
     comptime if ctx.target.is_gpu():
-        ctx.enqueue_copy(output.ptr, input.as_imm().ptr, output.num_elements())
+        ctx.enqueue_copy(
+            output.unsafe_ptr(),
+            input.as_imm().unsafe_ptr(),
+            output.num_elements(),
+        )
     else:
         unsafe_parallel_memcpy(
-            dest=output.ptr,
-            src=input.as_imm().ptr,
+            dest=output.unsafe_ptr(),
+            src=input.as_imm().unsafe_ptr(),
             count=output.num_elements(),
         )
 
@@ -1854,13 +1861,15 @@ def scatter_elements[
                 output_coords.replace_dynamic[i](Int64(normalized))
         var update_val = updates.load[width=1](indices_coords)
 
-        comptime if case .Some(atomic_update) = atomic_update_fn:
+        comptime if case .some(atomic_update) = atomic_update_fn:
             var output_offset = 0
             for i in range(rank):
                 output_offset += Int(output.dynamic_stride(i)) * _coord_get(
                     output_coords, i
                 )
-            atomic_update(output.ptr.unsafe_offset(output_offset), update_val)
+            atomic_update(
+                output.unsafe_ptr().unsafe_offset(output_offset), update_val
+            )
         else:
             output.store[width=1](output_coords, update_val)
 

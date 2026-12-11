@@ -36,13 +36,13 @@ from max.nn.legacy.embedding import Embedding
 from max.nn.legacy.layer import LayerList, Module
 from max.nn.legacy.linear import MLP, Linear
 
-from ..gemma3.model_config import _HIDDEN_ACTIVATION_MAP
 from ..gemma4.layers.attention import Gemma4Attention
 from ..gemma4.layers.rms_norm import Gemma4RMSNorm
 from ..gemma4.layers.rotary_embedding import (
     ProportionalRotaryEmbedding,
     ProportionalScalingParams,
 )
+from ..gemma_common.model_config import _HIDDEN_ACTIVATION_MAP
 
 
 def _get(obj: Any, name: str, default: Any = None) -> Any:

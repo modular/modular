@@ -3,10 +3,11 @@
 A document management system that uses embeddings and clustering to organize and
 search through documents semantically.
 
-1. Start the embeddings endpoint:
+1. Start the embeddings endpoint on a machine with a [compatible
+   GPU](https://max.modular.com/system-requirements/#gpu-compatibility):
 
     ```bash
-    max serve --model sentence-transformers/all-mpnet-base-v2
+    max serve --model Qwen/Qwen3-Embedding-0.6B --task embeddings_generation
     ```
 
 1. Run the system:
@@ -15,6 +16,5 @@ search through documents semantically.
     python -m embeddings.kb_system
     ```
 
-For a complete walkthrough, see the tutorial to [Create a knowledge base with a
-text embedding
-model](https://max.modular.com/develop/run-embeddings-with-max-serve)
+For more about the embeddings endpoint, see
+[Embeddings](https://max.modular.com/serve/embeddings/).

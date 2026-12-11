@@ -25,7 +25,7 @@ from nn._ragged_utils import get_batch_from_row_offsets
 from extensibility import Input, Output, Tensor, TileTensorable
 from layout import Coord, TileTensor
 
-from std.utils.index import IndexList
+from std.utils.coord import DynamicCoord
 
 
 struct FixedHeightMinHeap[k_dtype: DType, v_dtype: DType, levels: Int]:
@@ -376,7 +376,7 @@ def compute_log_probabilities_ragged_shape[
     token_row_offsets: Some[Tensor],
     lp_output_offsets: Some[Tensor],
     lp_output_offsets_host: Some[TileTensorable],
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     """Computes the output shapes for the ragged log-probabilities op.
 
     Parameters:
@@ -437,7 +437,7 @@ def compute_log_probabilities_ragged_shape[
         type_of(lp_output_offsets_host).rank == 1
     ), "lp_output_offsets_host must be rank 1"
     var num_offsets = Int(lp_output_offsets_host.shape().product())
-    return IndexList[2](
+    return DynamicCoord[.int, 2](
         Int(lp_output_offsets_host.to_tile_tensor()[num_offsets - 1]),
         2**levels,
     )

@@ -25,6 +25,7 @@ Contains:
   - derive_prologue_from_program
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .config import PipelineConfig, ScheduleConfig
@@ -55,13 +56,13 @@ struct PhaseAction(EnumLike, ImplicitlyCopyable, Movable):
     comptime BARRIER = Self(1)  # Emit s_barrier
     comptime FENCE = Self(2)  # Emit schedule_barrier fence
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "EMIT".value,
         "BARRIER".value,
         "FENCE".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

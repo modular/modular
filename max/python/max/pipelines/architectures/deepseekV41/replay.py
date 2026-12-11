@@ -14,68 +14,13 @@
 
 from __future__ import annotations
 
-import logging
-import os
 from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import pairwise
 
 import numpy as np
 import numpy.typing as npt
-from max.nn.kv_cache import KVCacheParamInterface
 from max.pipelines.context import TextContext
-
-from .model_config import DeepseekV41Config
-
-REPLAY_MIN_TOKENS_ENV = "MODULAR_DEEPSEEK_V41_REPLAY_MIN_TOKENS"
-
-
-def requested_min_tokens() -> int:
-    """Returns the replay threshold the environment asks for; 0 is off."""
-    value = int(os.environ.get(REPLAY_MIN_TOKENS_ENV, "0"))
-    if value < 0:
-        raise ValueError(f"{REPLAY_MIN_TOKENS_ENV} must be nonnegative")
-    return value
-
-
-def replay_min_tokens(
-    config: DeepseekV41Config, device_graph_capture: object
-) -> tuple[int, str | None]:
-    """Returns the replay threshold and why replay is off, if it was asked for.
-
-    The threshold is 0 when replay is off. Replay needs every DSpark tap
-    after the cut layer (the last KV-source layer), so the verify can hand
-    the drafter retained rows, no Engram layer after it, whose operands cover
-    every row, and certified KV write coverage, which is tracked only once
-    device graph capture is resolved to on or off.
-    """
-    value = requested_min_tokens()
-    if value == 0:
-        return 0, None
-    taps = config.dspark_target_layer_ids
-    if (
-        not taps
-        or min(taps) <= max(config.kv_source_layer_ids)
-        or max(taps) >= config.num_hidden_layers
-    ):
-        return 0, "dspark_target_layer_ids are not after the KV source layers"
-    cut = max(config.kv_source_layer_ids)
-    if any(layer > cut for layer in config.engram_layer_ids):
-        return 0, "an Engram layer comes after the KV source layers"
-    if device_graph_capture is not True and device_graph_capture is not False:
-        return 0, "device graph capture is unresolved"
-    return value, None
-
-
-def sliding_window_leaf_id(kv_params: KVCacheParamInterface) -> str:
-    """Returns the id the block manager registers the window leaf under."""
-    leaf_ids = [
-        leaf_id
-        for leaf_id, leaf in kv_params.leaves().items()
-        if leaf.group_id.is_sliding_window()
-    ]
-    assert len(leaf_ids) == 1, leaf_ids
-    return leaf_ids[0]
 
 
 @dataclass(frozen=True)
@@ -205,23 +150,3 @@ def build_replay_plan_with_reason(
         verify_width=verify_width,
     )
     return plan, None
-
-
-def log_replay_not_built(
-    logger: logging.Logger, reason: str, contexts: Sequence[TextContext]
-) -> None:
-    """Logs a skipped plan for a step that has prompt rows; decode is silent."""
-    initial = sum(ctx.is_initial_prompt for ctx in contexts)
-    if not initial:
-        return
-    active = [ctx.tokens.active_length for ctx in contexts]
-    logger.info(
-        "DSV41 decoder replay plan not built: reason=%s requests=%d "
-        "initial=%d decode=%d max_active=%d total_rows=%d",
-        reason,
-        len(contexts),
-        initial,
-        len(contexts) - initial,
-        max(active),
-        sum(active),
-    )

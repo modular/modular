@@ -18,17 +18,14 @@ import queue
 from dataclasses import dataclass
 
 import numpy as np
-from max.driver import CPU, Accelerator, Device
+from max.driver import CPU, Device
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
 from max.nn.kv_cache import (
     KVCacheParamInterface,
-    KVCacheParams,
     KVCacheQuantizationConfig,
     MHAKVCacheParams,
-    MLAKVCacheParams,
-    MultiKVCacheParams,
     NullKVConnectorConfig,
 )
 from max.pipelines.context import (
@@ -88,91 +85,22 @@ def _make_kv_params(
     dp: int = 1,
     device: Device = CPU(),  # noqa: B008
     num_speculative_tokens: int = 0,
-    is_mla: bool = False,
-    tp_per_replica: int = 1,
-    multi_kv: bool = False,
 ) -> tuple[KVCacheParamInterface, list[Device]]:
-    """Builds the KV params and session devices shared by both managers.
-
-    Args:
-        multi_kv: Build a ``MultiKVCacheParams`` tree with ``target`` and
-            ``draft`` children instead of a flat leaf, mirroring production
-            speculative decoding. The children are deliberately
-            different-shaped so the per-child NIXL grouping in
-            ``KVTransferEngine.from_paged_kv_cache`` is exercised.
-    """
-    dtype = DType.float32
-
-    if tp_per_replica > 1:
-        # Simulate multiple TP shards per replica by allocating distinct
-        # device ids (used to exercise the MLA flatten path).
-        n_devices = dp * tp_per_replica
-        if isinstance(device, CPU):
-            session_devices: list[Device] = [
-                CPU(id=i) for i in range(n_devices)
-            ]
-        elif isinstance(device, Accelerator):
-            session_devices = [Accelerator(id=i) for i in range(n_devices)]
-        else:
-            raise TypeError(
-                f"tp_per_replica > 1 not supported for {type(device).__name__}"
-            )
-        device_refs = [DeviceRef.from_device(d) for d in session_devices]
-    else:
-        device_refs = [DeviceRef.from_device(device) for _ in range(dp)]
-        session_devices = [device]
-
-    kv_connector_config = kv_connector_config or KVConnectorConfig()
-
-    def make_leaf_params(num_layers: int, head_dim: int) -> KVCacheParams:
-        if is_mla:
-            return MLAKVCacheParams(
-                dtype=dtype,
-                num_layers=num_layers,
-                head_dim=head_dim,
-                page_size=page_size,
-                enable_prefix_caching=enable_prefix_caching,
-                kv_connector_config=kv_connector_config,
-                data_parallel_degree=dp,
-                devices=device_refs,
-                speculative_method="eagle"
-                if num_speculative_tokens > 0
-                else None,
-                num_draft_tokens=num_speculative_tokens,
-                # num_q_heads must be divisible by the per-replica device count
-                # (TP shards) when MLA is enabled.
-                num_q_heads=tp_per_replica,
-            )
-        return MHAKVCacheParams(
-            dtype=dtype,
-            num_layers=num_layers,
-            n_kv_heads=1,
-            head_dim=head_dim,
-            page_size=page_size,
-            enable_prefix_caching=enable_prefix_caching,
-            kv_connector_config=kv_connector_config,
-            data_parallel_degree=dp,
-            devices=device_refs,
-            speculative_method="eagle" if num_speculative_tokens > 0 else None,
-            num_draft_tokens=num_speculative_tokens,
-        )
-
-    kv_params: KVCacheParamInterface
-    if multi_kv:
-        # Production spec decode pairs a deep target cache with a shallow
-        # (typically 1-layer Eagle) draft. Differing num_layers/head_dim keeps
-        # the two NIXL groups shape-heterogeneous, which is the property the
-        # transfer engine's per-child grouping has to get right.
-        kv_params = MultiKVCacheParams.from_params(
-            {
-                "target": make_leaf_params(num_layers=2, head_dim=2),
-                "draft": make_leaf_params(num_layers=1, head_dim=1),
-            }
-        )
-    else:
-        kv_params = make_leaf_params(num_layers=1, head_dim=1)
-
-    return kv_params, session_devices
+    """Builds the KV params and session devices shared by both managers."""
+    kv_params = MHAKVCacheParams(
+        dtype=DType.float32,
+        num_layers=1,
+        n_kv_heads=1,
+        head_dim=1,
+        page_size=page_size,
+        enable_prefix_caching=enable_prefix_caching,
+        kv_connector_config=kv_connector_config or KVConnectorConfig(),
+        data_parallel_degree=dp,
+        devices=[DeviceRef.from_device(device) for _ in range(dp)],
+        speculative_method="eagle" if num_speculative_tokens > 0 else None,
+        num_draft_tokens=num_speculative_tokens,
+    )
+    return kv_params, [device]
 
 
 def create_kv_cache(
@@ -184,9 +112,6 @@ def create_kv_cache(
     dp: int = 1,
     device: Device = CPU(),  # noqa: B008
     num_speculative_tokens: int = 0,
-    is_mla: bool = False,
-    tp_per_replica: int = 1,
-    multi_kv: bool = False,
 ) -> PagedKVCacheManager:
     """Builds a legacy ``PagedKVCacheManager`` for scheduler tests."""
     kv_params, session_devices = _make_kv_params(
@@ -195,9 +120,6 @@ def create_kv_cache(
         dp=dp,
         device=device,
         num_speculative_tokens=num_speculative_tokens,
-        is_mla=is_mla,
-        tp_per_replica=tp_per_replica,
-        multi_kv=multi_kv,
     )
     session = InferenceSession(devices=session_devices)
 
@@ -226,9 +148,6 @@ def create_jenga_kv_cache(
     dp: int = 1,
     device: Device = CPU(),  # noqa: B008
     num_speculative_tokens: int = 0,
-    is_mla: bool = False,
-    tp_per_replica: int = 1,
-    multi_kv: bool = False,
 ) -> JengaKVCacheManager:
     """Builds a ``JengaKVCacheManager`` holding ``num_blocks`` huge blocks.
 
@@ -241,9 +160,6 @@ def create_jenga_kv_cache(
         dp=dp,
         device=device,
         num_speculative_tokens=num_speculative_tokens,
-        is_mla=is_mla,
-        tp_per_replica=tp_per_replica,
-        multi_kv=multi_kv,
     )
     page_bytes = [leaf.bytes_per_page for leaf in kv_params.leaves().values()]
     return JengaKVCacheManager.create(

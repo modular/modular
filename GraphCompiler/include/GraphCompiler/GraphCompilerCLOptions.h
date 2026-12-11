@@ -38,8 +38,6 @@ public:
 
   size_t nanCheckStride{20};
 
-  size_t softFusionNonHostKernelLimit{3};
-
   bool cacheBuffersAcrossExecutes{false};
 
   llvm::SmallVector<std::string> kernelLibraryPaths{};
@@ -55,8 +53,6 @@ public:
     gcPipelineOptions.debugPrintAllTensors = debugPrintAllTensors;
     gcPipelineOptions.nanCheck = nanCheck;
     gcPipelineOptions.nanCheckStride = nanCheckStride;
-    gcPipelineOptions.softFusionNonHostKernelLimit =
-        softFusionNonHostKernelLimit;
     gcPipelineOptions.kernelLibraryPaths = kernelLibraryPaths;
     gcPipelineOptions.debugKGENStubs = debugKGENStubs;
   }
@@ -125,14 +121,6 @@ private:
                "trade diagnostic precision for compile time on models with "
                "hundreds of float kernel outputs."),
       llvm::cl::location(options.nanCheckStride),
-      llvm::cl::cat(GraphCompilerCLOptionsCategory)};
-
-  M::cl::MOpt<size_t, true> softFusionNonHostKernelLimit{
-      "soft-fusion-non-host-kernel-limit",
-      cl::desc(
-          "Maximum number of non-host kernels to place in a single soft fused "
-          "kernel."),
-      llvm::cl::location(options.softFusionNonHostKernelLimit),
       llvm::cl::cat(GraphCompilerCLOptionsCategory)};
 
   M::cl::MListOpt<std::string, llvm::SmallVector<std::string>>

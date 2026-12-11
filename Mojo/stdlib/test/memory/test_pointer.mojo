@@ -62,7 +62,7 @@ def test_write_repr_to() raises:
         Pointer(to=n),
         contains=(
             "Pointer[mut=True, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.GENERIC](0x"
+            " address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -70,7 +70,7 @@ def test_write_repr_to() raises:
         Pointer(to=n).as_imm(),
         contains=(
             "Pointer[mut=False, SIMD[DType.int, 1],"
-            " address_space=AddressSpace.GENERIC](0x"
+            " address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -79,7 +79,7 @@ def test_write_repr_to() raises:
     check_write_to(
         Pointer(to=s),
         contains=(
-            "Pointer[mut=True, String, address_space=AddressSpace.GENERIC](0x"
+            "Pointer[mut=True, String, address_space=AddressSpace.generic](0x"
         ),
         is_repr=True,
     )
@@ -88,6 +88,25 @@ def test_write_repr_to() raises:
 def test_pointer_to() raises:
     var local = 1
     assert_not_equal(0, Pointer(to=local)[])
+
+
+@fieldwise_init
+struct _PointerNode(Movable):
+    var value: Int
+    var next: Optional[Pointer[Self, UntrackedOrigin[mut=False]]]
+
+
+def test_recursive_pointee() raises:
+    var tail = _PointerNode(7, None)
+    var head = _PointerNode(
+        3,
+        Pointer(to=tail)
+        .as_imm()
+        .unsafe_origin_cast[UntrackedOrigin[mut=False]](),
+    )
+    assert_equal(head.next.value()[].value, 7)
+    # The untracked link does not keep the tail alive.
+    assert_equal(tail.value, 7)
 
 
 # Test pointer merging with ternary operation.

@@ -119,7 +119,7 @@ def py_count_primes(limit: PythonObject) raises -> PythonObject:
 
 # Python-facing module
 @export
-def PyInit_fast_primes() abi("C") -> PythonObject:
+def PyInit_fast_primes() abi(.c) -> PythonObject:
     try:
         var module = PythonModuleBuilder("fast_primes")
         module.def_function[py_count_primes]("count_primes")
@@ -161,8 +161,8 @@ as a C-ABI symbol.
 Since Python calls the entry point through the
 [C ABI](/docs/manual/interop/#the-shared-c-abi-agreement), it requires
 the [`@export`](/docs/reference/decorators/export/) decorator and
-the [`abi("C")`](/docs/reference/function-declarations#abi-c) effect.
-Because an `abi("C")` function can't raise, the entry point catches
+the [`abi(.c)`](/docs/reference/function-declarations#abi-c) effect.
+Because an `abi(.c)` function can't raise, the entry point catches
 errors and calls [`abort()`](/docs/std/os/os/abort/) instead.
 
 Registered functions such as `py_count_primes()` don't need these
@@ -376,7 +376,7 @@ def py_from_values(values: PythonObject) raises -> PythonObject:
     return PythonObject(alloc=stats^)
 
 @export
-def PyInit_fast_stats() abi("C") -> PythonObject:
+def PyInit_fast_stats() abi(.c) -> PythonObject:
     try:
         var module = PythonModuleBuilder("fast_stats")
         _ = (
@@ -424,7 +424,7 @@ Each chained call adds one thing Python can do with the type:
   it the same way. The downcast checks the type, so passing a list raises
   an error that names the expected type. Mojo doesn't track aliasing
   through a downcast pointer, so see [Interop
-  safety](/docs/manual/interop/safety#silently-wrong-at-runtime) before
+  safety](/docs/manual/interop/safety/) before
   you mutate through two of them.
 - **Return new objects.**
   [`def_staticmethod()`](/docs/std/python/bindings/PythonTypeBuilder/#def_staticmethod)
@@ -492,7 +492,7 @@ and [`PythonTypeBuilder`](/docs/std/python/bindings/PythonTypeBuilder/).
   `ValueError`, whatever caused it. To raise a specific Python exception type,
   use
   [`raise_python_exception()`](/docs/std/python/bindings/raise_python_exception/).
-  See [Interop safety](/docs/manual/interop/safety#limitations).
+  See [Interop safety](/docs/manual/interop/safety/).
 
 ## Build and ship
 
@@ -513,7 +513,7 @@ imports `fast_primes.so` like any other extension module, without
 `mojo.importer`. Ship the `.so` file with your Python package.
 
 For Python version support and the runtime libraries a prebuilt module
-needs, see [Interop safety](/docs/manual/interop/safety).
+needs, see [Interop safety](/docs/manual/interop/safety/).
 
 ## Worth knowing
 

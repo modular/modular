@@ -11,15 +11,17 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import re
 from collections.abc import Sequence
 
 import numpy as np
 import pytest
 import torch
+from fusion_utils import execute, load_and_verify_fusion
 from max.driver import Buffer, accelerator_count
 from max.dtype import DType
 from max.engine import InferenceSession, Model
-from max.graph import DeviceRef, Graph, TensorType
+from max.graph import DeviceRef, Graph, TensorType, ops
 from max.graph.ops import cast, gather
 
 
@@ -195,3 +197,242 @@ def test_gather_last_axis_invalid_indices(session: InferenceSession) -> None:
             index[bad_lane] = bad_index
             with pytest.raises(ValueError, match="out of bounds"):
                 _run_gather(model, data, index)
+
+
+def test_gather_every_axis_uint32_indices(session: InferenceSession) -> None:
+    """Gathering each axis of a rank-4 input on CPU, the middle axes
+    included, with rank-1 and rank-3 `uint32` indices matches `np.take`.
+    """
+    data_shape = (4, 8, 2, 2)
+    cases = [
+        (axis, index_shape)
+        for axis in range(len(data_shape))
+        for index_shape in [(128,), (2, 5, 4)]
+    ]
+    device = DeviceRef.CPU()
+    with Graph(
+        "gather_every_axis_uint32",
+        input_types=[
+            TensorType(DType.float32, data_shape, device=device),
+            *(
+                TensorType(DType.uint32, index_shape, device=device)
+                for _, index_shape in cases
+            ),
+        ],
+    ) as graph:
+        data, *indices = (v.tensor for v in graph.inputs)
+        graph.output(
+            *(
+                gather(data, index, axis=axis)
+                for (axis, _), index in zip(cases, indices, strict=True)
+            )
+        )
+    model = session.load(graph)
+
+    rng = np.random.default_rng(2)
+    data_np = np.arange(np.prod(data_shape), dtype=np.float32).reshape(
+        data_shape
+    )
+    indices_np = [
+        rng.integers(0, data_shape[axis], index_shape).astype(np.uint32)
+        for axis, index_shape in cases
+    ]
+    results = execute(model, data_np, *indices_np)
+    for (axis, _), index, result in zip(
+        cases, indices_np, results, strict=True
+    ):
+        np.testing.assert_array_equal(
+            result, np.take(data_np, index, axis=axis)
+        )
+
+
+def test_gather_epilogue_with_transposed_operand(
+    session: InferenceSession,
+) -> None:
+    """A CPU gather on each axis, with `uint32` indices, an elementwise
+    prologue, and an epilogue that scales by a broadcast scalar and adds a
+    transposed operand, runs as one kernel per axis and matches numpy.
+
+    Each axis reads its own prologue: one shared by every gather would be
+    materialized instead of fused.
+    """
+    data_shape = (3, 4, 1, 2)
+    index_shape = (2, 5, 4)
+    axes = range(len(data_shape))
+    out_shapes = [
+        (*data_shape[:axis], *index_shape, *data_shape[axis + 1 :])
+        for axis in axes
+    ]
+    device = DeviceRef.CPU()
+    data_np = np.arange(np.prod(data_shape), dtype=np.float32).reshape(
+        data_shape
+    )
+    with Graph(
+        "gather_epilogue_transposed_operand",
+        input_types=[
+            *(
+                TensorType(DType.float32, data_shape, device=device)
+                for _ in axes
+            ),
+            *(
+                TensorType(DType.uint32, index_shape, device=device)
+                for _ in axes
+            ),
+            *(
+                TensorType(DType.float32, out_shape[::-1], device=device)
+                for out_shape in out_shapes
+            ),
+        ],
+    ) as graph:
+        operands = [v.tensor for v in graph.inputs]
+        zeros = operands[: len(axes)]
+        indices = operands[len(axes) : 2 * len(axes)]
+        addends = operands[2 * len(axes) :]
+        data = ops.constant(data_np, DType.float32, device=device)
+        graph.output(
+            *(
+                gather(zero + data, index, axis=axis) * 0.25
+                + ops.permute(addend, list(reversed(range(addend.rank))))
+                for axis, zero, index, addend in zip(
+                    axes, zeros, indices, addends, strict=True
+                )
+            )
+        )
+    model = session.load(graph)
+    fused = [
+        summary
+        for summary in model.kernel_summaries
+        if re.search(
+            r"mo\.add.*mo\.gather.*mo\.transpose.*mo\.mul.*mo\.add", summary
+        )
+    ]
+    assert len(fused) == len(axes), model.kernel_summaries
+
+    rng = np.random.default_rng(3)
+    indices_np = [
+        rng.integers(0, data_shape[axis], index_shape).astype(np.uint32)
+        for axis in axes
+    ]
+    addends_np = [
+        np.arange(np.prod(out_shape), dtype=np.float32).reshape(out_shape[::-1])
+        - float(np.prod(out_shape)) / 2
+        for out_shape in out_shapes
+    ]
+    results = execute(
+        model,
+        *(np.zeros(data_shape, np.float32) for _ in axes),
+        *indices_np,
+        *addends_np,
+    )
+    for axis, index, addend, result in zip(
+        axes, indices_np, addends_np, results, strict=True
+    ):
+        np.testing.assert_array_equal(
+            result, np.take(data_np, index, axis=axis) * 0.25 + addend.T
+        )
+
+
+def test_gather_permuted_rank5_input(session: InferenceSession) -> None:
+    """A CPU gather on each axis of a permuted rank-5 `int32` input, with
+    rank-1 and rank-3 `uint32` indices, matches `np.take`, and a cast to
+    `int64` fuses into the gather as an epilogue that changes the output
+    dtype.
+    """
+    input_shape = (3, 4, 2, 1, 2)
+    perm = [4, 2, 3, 0, 1]
+    permuted_shape = tuple(input_shape[p] for p in perm)
+    cases = [
+        (axis, index_shape)
+        for axis in range(len(permuted_shape))
+        for index_shape in [(12,), (2, 3, 4)]
+    ]
+    cast_index_shape = (2, 3, 4)
+    device = DeviceRef.CPU()
+    with Graph(
+        "gather_permuted_rank5",
+        input_types=[
+            TensorType(DType.int32, input_shape, device=device),
+            *(
+                TensorType(DType.uint32, index_shape, device=device)
+                for _, index_shape in cases
+            ),
+            TensorType(DType.uint32, cast_index_shape, device=device),
+        ],
+    ) as graph:
+        x, *indices, cast_index = (v.tensor for v in graph.inputs)
+        permuted = ops.permute(x, perm)
+        graph.output(
+            *(
+                gather(permuted, index, axis=axis)
+                for (axis, _), index in zip(cases, indices, strict=True)
+            ),
+            # Its own index input keeps this gather's only consumer the cast.
+            cast(gather(permuted, cast_index, axis=4), DType.int64),
+        )
+    model = load_and_verify_fusion(
+        session, graph, fused=r"mo\.gather.*mo\.cast"
+    )
+
+    rng = np.random.default_rng(4)
+    x_np = np.arange(-24, 24, dtype=np.int32).reshape(input_shape)
+    permuted_np = x_np.transpose(perm)
+    indices_np = [
+        rng.integers(0, permuted_shape[axis], index_shape).astype(np.uint32)
+        for axis, index_shape in cases
+    ]
+    cast_index_np = rng.integers(0, permuted_shape[4], cast_index_shape).astype(
+        np.uint32
+    )
+    *results, cast_result = execute(model, x_np, *indices_np, cast_index_np)
+    for (axis, _), index, result in zip(
+        cases, indices_np, results, strict=True
+    ):
+        np.testing.assert_array_equal(
+            result, np.take(permuted_np, index, axis=axis)
+        )
+    assert cast_result.dtype == np.int64
+    np.testing.assert_array_equal(
+        cast_result, np.take(permuted_np, cast_index_np, axis=4)
+    )
+
+
+def test_gather_nd(session: InferenceSession) -> None:
+    """`gather_nd` on CPU selects scalars and rows, with and without a batch
+    dimension.
+    """
+    device = DeviceRef.CPU()
+    with Graph(
+        "gather_nd",
+        input_types=[
+            TensorType(DType.int64, [2, 2, 4], device=device),
+            TensorType(DType.int64, [2, 2, 2], device=device),
+            TensorType(DType.int64, [3], device=device),
+            TensorType(DType.int64, [4, 3], device=device),
+            TensorType(DType.int64, [2, 2], device=device),
+            TensorType(DType.int64, [2, 1], device=device),
+        ],
+    ) as graph:
+        data, rows, one_index, scalar_indices, batch_indices, row_indices = (
+            v.tensor for v in graph.inputs
+        )
+        graph.output(
+            ops.gather_nd(data, one_index),
+            ops.gather_nd(data, scalar_indices),
+            ops.gather_nd(data, batch_indices, batch_dims=1),
+            ops.gather_nd(rows, row_indices, batch_dims=1),
+        )
+    model = session.load(graph)
+
+    scalar, scalars, batch, batch_rows = execute(
+        model,
+        np.arange(16, dtype=np.int64).reshape(2, 2, 4),
+        np.arange(8, dtype=np.int64).reshape(2, 2, 2),
+        np.array([0, 0, 0], np.int64),
+        np.array([[0, 0, 0], [0, 0, 1], [0, 1, 2], [1, 1, 3]], np.int64),
+        np.zeros([2, 2], np.int64),
+        np.array([[1], [0]], np.int64),
+    )
+    np.testing.assert_array_equal(scalar, np.array(0, np.int64))
+    np.testing.assert_array_equal(scalars, [0, 1, 6, 15])
+    np.testing.assert_array_equal(batch, [0, 8])
+    np.testing.assert_array_equal(batch_rows, [[2, 3], [4, 5]])

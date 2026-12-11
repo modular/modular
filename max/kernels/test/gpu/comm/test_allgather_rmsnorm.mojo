@@ -107,11 +107,9 @@ def _rms_norm_full[
         row_major(Coord(Index(rows, num_cols))),
     )
     var gamma_view = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ](
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
-            gamma.unsafe_ptr()
-        ),
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](gamma.unsafe_ptr()),
         row_major(Coord(Index(num_cols))),
     )
 
@@ -180,11 +178,11 @@ def _run_case[
     var ag_ref = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -223,10 +221,8 @@ def _run_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -237,7 +233,7 @@ def _run_case[
     # Peer-shard array (all `ngpus` shards, P2P-accessible) -- identical on every
     # GPU; full `[num_rows, num_cols]` output views.
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -246,11 +242,11 @@ def _run_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
-    var in_shards = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+    var in_shards = Array[ShardType, ngpus](
+        fill_with=lambda i: ShardType(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(config.rank_units(i), num_cols))),
@@ -269,7 +265,7 @@ def _run_case[
             row_major(Coord(Index(num_rows, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -489,7 +485,7 @@ def _allgather_full[
         TileTensor[
             in_dtype,
             type_of(row_major(Coord(Index(0, num_cols)))),
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
         ],
         ngpus,
     ],
@@ -594,11 +590,11 @@ def _run_prod_oracle_case[
     var prod = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -638,10 +634,8 @@ def _run_prod_oracle_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -650,7 +644,7 @@ def _run_prod_oracle_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -659,15 +653,15 @@ def _run_prod_oracle_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
     # World-view input array `_dispatch_ag_norm` expects (indexed by GLOBAL
     # device rank); it does its own group-local slicing internally from
     # `group_size` + `my_rank`. `rank_sigs` is already world-view above.
     var world_shards = Array[ShardType, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        fill_with=lambda i: ShardType(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(
@@ -689,7 +683,7 @@ def _run_prod_oracle_case[
             row_major(Coord(Index(num_rows, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -926,11 +920,11 @@ def _run_interleaved_barrier_case[
     var world_out = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -970,10 +964,8 @@ def _run_interleaved_barrier_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # ONE init for the whole run: continuously advancing shared counters are
@@ -984,7 +976,7 @@ def _run_interleaved_barrier_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -993,12 +985,12 @@ def _run_interleaved_barrier_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
-    var world_shards = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+    var world_shards = Array[ShardType, ngpus](
+        fill_with=lambda i: ShardType(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(rows_per_dev, num_cols))),
@@ -1017,7 +1009,7 @@ def _run_interleaved_barrier_case[
                 row_major(Coord(Index(grp_rows, num_cols))),
             )
             var gamma_view = GammaType(
-                rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 row_major(Coord(Index(num_cols))),
@@ -1174,11 +1166,11 @@ def _run_asymmetric_fuse_gate_case[
     var scale_dev = List[DeviceBuffer[.float8_e8m0fnu]](capacity=ngpus)
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(
+    var gamma_host = List[Scalar[in_dtype]](
         length=num_cols,
-        fill_with=lambda (c: Int) -> Scalar[in_dtype]: (
-            Float64(c + num_cols) / Float64(num_cols)
-        ).cast[in_dtype](),
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
+            in_dtype
+        ](),
     )
 
     for i in range(ngpus):
@@ -1219,10 +1211,8 @@ def _run_asymmetric_fuse_gate_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -1231,7 +1221,7 @@ def _run_asymmetric_fuse_gate_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -1240,7 +1230,7 @@ def _run_asymmetric_fuse_gate_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
     comptime QuantType = TileTensor[
         mut=True,
@@ -1255,9 +1245,9 @@ def _run_asymmetric_fuse_gate_case[
         MutAnyOrigin,
     ]
 
-    var world_shards = Array[_, ngpus](
-        fill_with=lambda (i: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+    var world_shards = Array[ShardType, ngpus](
+        fill_with=lambda i: ShardType(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(rows_of(i), num_cols))),
@@ -1277,7 +1267,7 @@ def _run_asymmetric_fuse_gate_case[
             row_major(Coord(Index(gathered, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
@@ -1460,10 +1450,8 @@ def _run_rank_validation_case[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var sigs = Array[_, group_size](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var sigs = Array[MutPointer[Signal, MutAnyOrigin], group_size](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     var gamma_dev = list_of_ctx[0].enqueue_create_buffer[in_dtype](num_cols)
@@ -1478,7 +1466,7 @@ def _run_rank_validation_case[
     list_of_ctx[0].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -1487,19 +1475,19 @@ def _run_rank_validation_case[
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
-    var shards = Array[_, group_size](
-        fill_with=lambda (k: Int) -> ShardType: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+    var shards = Array[ShardType, group_size](
+        fill_with=lambda k: ShardType(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[k].unsafe_ptr()
             ),
             row_major(Coord(Index(rows_per_dev, num_cols))),
         )
     )
     var gamma_view = GammaType(
-        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
             gamma_dev.unsafe_ptr()
         ),
         row_major(Coord(Index(num_cols))),

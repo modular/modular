@@ -126,7 +126,7 @@ struct MatmulTileWriter[
         LayoutType=Self.tensor_layout,
         origin=MutAnyOrigin,
         Engine=Self.output_engine,
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.linear_idx_type,
     ]
     comptime lambda_type = def[
@@ -145,7 +145,7 @@ struct MatmulTileWriter[
         origin=MutAnyOrigin,
         # Shared memory is raw-pointer addressed so pin DefaultEngine.
         Engine=DefaultEngine[element_width=1],
-        address_space=.SHARED,
+        address_space=.shared,
     ]
     var warp_group_thread_idx: Int
     var local_warp_group_idx: Int
@@ -164,7 +164,7 @@ struct MatmulTileWriter[
             origin=MutAnyOrigin,
             # Shared memory is raw-pointer addressed so pin DefaultEngine.
             Engine=DefaultEngine[element_width=1],
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         warp_group_thread_idx: Int,
         local_warp_group_idx: Int,
@@ -264,7 +264,7 @@ struct MatmulTileWriter[
     ](
         self,
         reg_tile: TileTensor[
-            accum_type, reg_tile_layout, address_space=.LOCAL, ...
+            accum_type, reg_tile_layout, address_space=.local, ...
         ],
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -345,7 +345,7 @@ struct MatmulTileWriter[
         self,
         tma_op: TMATensorTile[Self.dtype, tma_tile_shape, tma_desc_shape],
         reg_tile: TileTensor[
-            accum_type, reg_tile_layout, address_space=.LOCAL, ...
+            accum_type, reg_tile_layout, address_space=.local, ...
         ],
         output_tile: TileTensor[mut=True, Self.dtype, ...],
         tile_origin: Coord,
@@ -356,13 +356,13 @@ struct MatmulTileWriter[
         var max_row, max_col = self._calculate_output_bounds()
 
         comptime TMA_BN_regular = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 1
             ].static_value if Self.use_tma_store else Self.WG_BN
         )
 
         comptime TMA_BN_swapAB = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 0
             ].static_value if Self.use_tma_store else Self.WG_BM
         )
@@ -489,8 +489,8 @@ struct MatmulTileWriter[
                             Self.WG_BM * TMA_BN * self.local_thread_idx
                         )
                         comptime tma_smem_layout = row_major[
-                            tma_tile_shape.element_types[0].static_value,
-                            tma_tile_shape.element_types[1].static_value,
+                            tma_tile_shape.Ts[0].static_value,
+                            tma_tile_shape.Ts[1].static_value,
                         ]()
                         var tma_tile = TileTensor[
                             mut=True,
@@ -500,7 +500,7 @@ struct MatmulTileWriter[
                             # Shared memory is raw-pointer addressed so pin
                             # DefaultEngine.
                             Engine=DefaultEngine[element_width=1],
-                            address_space=.SHARED,
+                            address_space=.shared,
                         ](smem_offset, tma_smem_layout)
 
                         var tma_coords = (
@@ -524,7 +524,7 @@ struct MatmulTileWriter[
                         half_tile=is_partial_tile,
                         swapAB=Self.swapAB,
                     ](
-                        workgroup_tile.address_space_cast[.GENERIC](),
+                        workgroup_tile.address_space_cast[.generic](),
                         self.local_thread_idx,
                     )
 
@@ -548,7 +548,7 @@ struct MatmulTileWriter[
         self,
         tma_op: TMATensorTile[Self.dtype, tma_tile_shape, tma_desc_shape],
         reg_tile: TileTensor[
-            accum_type, reg_tile_layout, address_space=.LOCAL, ...
+            accum_type, reg_tile_layout, address_space=.local, ...
         ],
         epilogue_fn: EpilogueFnType = no_epilogue_fn,
         compute_fn: ComputeFnType = no_compute_fn,
@@ -592,7 +592,7 @@ struct MatmulTileWriter[
         ](Coord(block_row, block_col))
 
         comptime TMA_BN = (
-            tma_tile_shape.element_types[
+            tma_tile_shape.Ts[
                 1
             ].static_value if Self.use_tma_store else Self.WG_BN
         )

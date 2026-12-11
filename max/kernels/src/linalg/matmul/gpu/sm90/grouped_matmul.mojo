@@ -95,12 +95,12 @@ def grouped_matmul_sm90[
     has_epilogue_fn: Bool = False,
     has_compute_fn: Bool = False,
 ](
-    c: TileTensor[mut=True, c_type, address_space=.GENERIC, ...],
-    a: TileTensor[a_type, address_space=.GENERIC, ...],
-    a_offsets: TileTensor[mut=False, .uint32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, c_type, address_space=.generic, ...],
+    a: TileTensor[a_type, address_space=.generic, ...],
+    a_offsets: TileTensor[mut=False, .uint32, address_space=.generic, ...],
     max_num_tokens_per_expert: Int,
-    b: TileTensor[b_type, address_space=.GENERIC, ...],
-    expert_ids: TileTensor[mut=False, .int32, address_space=.GENERIC, ...],
+    b: TileTensor[b_type, address_space=.generic, ...],
+    expert_ids: TileTensor[mut=False, .int32, address_space=.generic, ...],
     num_active_experts: Int,
     ctx: DeviceContext,
     epilogue_fn: EpilogueFnType = no_epilogue_fn,
@@ -182,7 +182,7 @@ def grouped_matmul_sm90[
     # (its extent is never read), as the SM100 kernel does.
     comptime epilogue_owns_stores = has_epilogue_fn
     var c_desc_scratch = Optional[DeviceBuffer[c_type]](None)
-    var c_desc_ptr = c.ptr.as_unsafe_any_origin()
+    var c_desc_ptr = c.unsafe_ptr().as_unsafe_any_origin()
     comptime if epilogue_owns_stores:
         var scratch = ctx.enqueue_create_buffer[c_type](1)
         c_desc_ptr = scratch.unsafe_ptr().as_unsafe_any_origin()

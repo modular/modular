@@ -23,6 +23,7 @@ from std.builtin.device_passable import (
     DeviceTypeEncoder,
 )
 from std.format import Writer
+from std.memory import MutOpaquePointer, OpaquePointer
 from std.sys.info import CompilationTarget
 
 from max._driver.max_license.device_context_dispatch.device_buffer import (
@@ -334,8 +335,7 @@ struct DevicePointer[
     # Comparison
     # ===-------------------------------------------------------------------===#
 
-    @__nested_origins_read_only
-    def __eq__(self, other: Self) -> Bool:
+    def __eq__(self, other: Self) -> Bool __accesses(imm Self.origin):
         """Returns whether both pointers refer to the same element.
 
         Args:
@@ -349,8 +349,9 @@ struct DevicePointer[
             and self._offset == other._offset
         )
 
-    @__nested_origins_read_only
-    def __eq__(self, other: DevicePointer[Self.dtype, _]) -> Bool:
+    def __eq__(
+        self, other: DevicePointer[Self.dtype, _]
+    ) -> Bool __accesses(imm Self.origin, imm other.origin):
         """Returns whether both pointers refer to the same element.
 
         Args:
@@ -364,8 +365,7 @@ struct DevicePointer[
             and self._offset == other._offset
         )
 
-    @__nested_origins_read_only
-    def __ne__(self, other: Self) -> Bool:
+    def __ne__(self, other: Self) -> Bool __accesses(imm Self.origin):
         """Returns whether the pointers refer to different elements.
 
         Args:
@@ -376,8 +376,9 @@ struct DevicePointer[
         """
         return not (self == other)
 
-    @__nested_origins_read_only
-    def __ne__(self, other: DevicePointer[Self.dtype, _]) -> Bool:
+    def __ne__(
+        self, other: DevicePointer[Self.dtype, _]
+    ) -> Bool __accesses(imm Self.origin, imm other.origin):
         """Returns whether the pointers refer to different elements.
 
         Args:
@@ -388,8 +389,9 @@ struct DevicePointer[
         """
         return not (self == other)
 
-    @__nested_origins_read_only
-    def __lt__(self, other: DevicePointer[Self.dtype, _]) raises -> Bool:
+    def __lt__(
+        self, other: DevicePointer[Self.dtype, _]
+    ) raises -> Bool __accesses(imm Self.origin, imm other.origin):
         """Returns whether this pointer is before `other` in the same buffer.
 
         Args:
@@ -408,8 +410,9 @@ struct DevicePointer[
             )
         return self._offset < other._offset
 
-    @__nested_origins_read_only
-    def __le__(self, other: DevicePointer[Self.dtype, _]) raises -> Bool:
+    def __le__(
+        self, other: DevicePointer[Self.dtype, _]
+    ) raises -> Bool __accesses(imm Self.origin, imm other.origin):
         """Returns whether this pointer is at or before `other`.
 
         Args:
@@ -428,8 +431,9 @@ struct DevicePointer[
             )
         return self._offset <= other._offset
 
-    @__nested_origins_read_only
-    def __gt__(self, other: DevicePointer[Self.dtype, _]) raises -> Bool:
+    def __gt__(
+        self, other: DevicePointer[Self.dtype, _]
+    ) raises -> Bool __accesses(imm Self.origin, imm other.origin):
         """Returns whether this pointer is after `other` in the same buffer.
 
         Args:
@@ -448,8 +452,9 @@ struct DevicePointer[
             )
         return self._offset > other._offset
 
-    @__nested_origins_read_only
-    def __ge__(self, other: DevicePointer[Self.dtype, _]) raises -> Bool:
+    def __ge__(
+        self, other: DevicePointer[Self.dtype, _]
+    ) raises -> Bool __accesses(imm Self.origin, imm other.origin):
         """Returns whether this pointer is at or after `other`.
 
         Args:

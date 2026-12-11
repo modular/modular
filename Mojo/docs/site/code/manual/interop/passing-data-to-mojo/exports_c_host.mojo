@@ -69,6 +69,7 @@ from std.ffi import (
 
 
 # start-handles
+from std.memory import MutOpaquePointer
 from std.memory.alloc import alloc, dealloc, Allocation, Layout
 
 
@@ -78,18 +79,18 @@ struct Stats:
     var mean: Float64
 
 
-comptime Handle = MutOpaquePointer[MutUntrackedOrigin]
+comptime Handle = MutOpaquePointer[MutUnsafeUntrackedOrigin]
 
 
 @export("stats_new")
-def stats_new() abi("C") -> Handle:
+def stats_new() abi(.c) -> Handle:
     var stats = alloc(Layout[Stats].single()).unsafe_leak()
     stats.write(Stats(count=0, mean=0.0))
     return stats.unsafe_bitcast[NoneType]()
 
 
 @export("stats_free")
-def stats_free(handle: Handle) abi("C"):
+def stats_free(handle: Handle) abi(.c):
     dealloc(
         Allocation(
             unsafe_owned_ptr=handle.unsafe_bitcast[Stats](),
@@ -102,7 +103,7 @@ def stats_free(handle: Handle) abi("C"):
 
 
 @export("stats_add")
-def stats_add(handle: Handle, value: c_double) abi("C") -> c_double:
+def stats_add(handle: Handle, value: c_double) abi(.c) -> c_double:
     var stats = handle.unsafe_bitcast[Stats]()
     stats[].count += 1
     stats[].mean += (value - stats[].mean) / Float64(stats[].count)
@@ -120,7 +121,7 @@ struct Point:
 
 
 @export("distance")
-def distance(a: Point, b: Point) abi("C") -> Float64:
+def distance(a: Point, b: Point) abi(.c) -> Float64:
     return sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2)
 
 
@@ -130,7 +131,7 @@ def distance(a: Point, b: Point) abi("C") -> Float64:
 # `distance()` gives the same result with x and y swapped, or a and b
 # swapped, so this export pins the field and argument order.
 @export("point_order")
-def point_order(a: Point, b: Point) abi("C") -> Float64:
+def point_order(a: Point, b: Point) abi(.c) -> Float64:
     return a.x * 1000 + a.y * 100 + b.x * 10 + b.y
 
 
@@ -144,13 +145,13 @@ struct Label(Movable):
 
 
 @export("label_id_plus_length")
-def label_id_plus_length(label: Label) abi("C") -> c_int:
+def label_id_plus_length(label: Label) abi(.c) -> c_int:
     var length = Int(external_call["strlen", c_size_t](label.name.unsafe_ptr()))
     return label.id * 100 + c_int(length)
 
 
 @export("make_label")
-def make_label(id: c_int) abi("C") -> Label:
+def make_label(id: c_int) abi(.c) -> Label:
     var name = Array[c_char, 16](fill=0)
     for index, byte in enumerate("sensor".as_bytes()):
         name[index] = c_char(byte)
@@ -165,8 +166,8 @@ from std.math import sqrt
 
 @export("rms")
 def rms(
-    samples: Pointer[Float32, ImmUntrackedOrigin], count: c_size_t
-) abi("C") -> Float64:
+    samples: Pointer[Float32, ImmUnsafeUntrackedOrigin], count: c_size_t
+) abi(.c) -> Float64:
     var total: Float64 = 0
     for sample in Span(unsafe_ptr=samples, length=Int(count)):
         total += Float64(sample) ** 2
@@ -181,8 +182,8 @@ def rms(
 # counting up to the terminating zero.
 @export("greet")
 def greet(
-    name: Pointer[c_char, ImmUntrackedOrigin]
-) abi("C") -> Pointer[c_char, MutUntrackedOrigin]:
+    name: Pointer[c_char, ImmUnsafeUntrackedOrigin]
+) abi(.c) -> Pointer[c_char, MutUnsafeUntrackedOrigin]:
     # An export can't raise, so the lossy conversion stands in for a check.
     var span = CStringSpan(unsafe_from_ptr=name)
     var text = "Hello, " + String(from_utf8_lossy=span.as_bytes()) + "!"
@@ -190,13 +191,13 @@ def greet(
     var copy = alloc(Layout[c_char](length=length + 1)).unsafe_leak()
     var bytes = text.as_bytes()
     for i in range(length):
-        copy[unsafe_offset=i] = c_char(bytes[i])
-    copy[unsafe_offset=length] = 0
+        copy.unsafe_offset(i)[] = c_char(bytes[i])
+    copy.unsafe_offset(length)[] = 0
     return copy
 
 
 @export("free_string")
-def free_string(string: Pointer[c_char, MutUntrackedOrigin]) abi("C"):
+def free_string(string: Pointer[c_char, MutUnsafeUntrackedOrigin]) abi(.c):
     var length = Int(external_call["strlen", c_size_t](string))
     dealloc(
         Allocation(
@@ -208,15 +209,16 @@ def free_string(string: Pointer[c_char, MutUntrackedOrigin]) abi("C"):
 # start-callbacks
 from std.ffi import c_double, c_int
 from std.math import pi, sin
+from std.memory import MutOpaquePointer
 
-comptime Context = MutOpaquePointer[MutUntrackedOrigin]
-comptime Progress = def(c_double, Context) thin abi("C")
+comptime Context = MutOpaquePointer[MutUnsafeUntrackedOrigin]
+comptime Progress = def(c_double, Context) thin abi(.c)
 
 
 @export("integrate_sin")
 def integrate_sin(
     steps: c_int, progress: Progress, context: Context
-) abi("C") -> c_double:
+) abi(.c) -> c_double:
     var width = pi / Float64(steps)
     var area: Float64 = 0
     for i in range(Int(steps)):

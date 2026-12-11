@@ -600,26 +600,57 @@ def quantized_matmul(
     bias: TensorValue | None = None,
     x_scales: TensorValue | None = None,
 ) -> TensorValue:
-    """Single entry point for all quantized dense matmuls.
+    """Computes ``x @ weight.T`` for a quantized weight, in BF16.
 
-    Dispatches to the appropriate kernel based on the quantization format
-    in ``quant_config``.
+    ``quant_config.format`` selects the weight format. For the FP4, FP6, and
+    FP8 formats, the op quantizes ``x`` before the matmul unless you pass
+    ``x_scales``. ``INT8_W8A8`` quantizes ``x`` to int8 per token. On an
+    Apple GPU, ``NVFP4`` and the dense FP8 formats keep ``x`` in BF16.
+
+    Formats run on these GPUs:
+
+    - ``MXFP4`` and ``MXFP6``: AMD CDNA4 only.
+    - ``INT8_W8A8``: Apple GPUs only.
 
     Args:
-        x: The input tensor.
-        weight: The weight tensor.
-        weight_scale: The weight scale tensor.
-        input_scale: The input scale tensor (required for NVFP4 and
-            static FP8).
-        quant_config: The quantization configuration.
-        weight_scale_2: Additional weight scale factor (NVFP4 only).
-        bias: Optional bias tensor. Only the int8 W8A8 (Apple M5) path fuses it
-            into the matmul epilogue; other formats leave the caller to add it.
-        x_scales: Dynamic activation scales for an ``x`` that is already FP8
-            (produced by a fused norm + quantize). Dynamic FP8 formats only.
+        x: The activation, ``[M, K]``. It is BF16 for most formats, or FP8
+            when you pass ``x_scales``.
+        weight: The weight, ``[N, K]``, in the format's storage dtype. The
+            FP4 and FP6 formats pack ``K``.
+        weight_scale: The weight scales, in the format's layout.
+        input_scale: The static input scale. Required for ``NVFP4``. For the
+            dense FP8 formats, a non-``None`` value selects static
+            quantization of ``x``.
+        quant_config: The quantization config whose ``format`` selects the
+            weight format.
+        weight_scale_2: The tensor-wide weight scale. Required for ``NVFP4``,
+            and ignored by every other format. Defaults to ``None``.
+        bias: The optional bias, ``[N]``. Only ``INT8_W8A8`` adds it. Every
+            other format ignores it. Defaults to ``None``.
+        x_scales: The scales of an ``x`` that is already FP8, in the layout
+            :func:`quantize_dynamic_scaled_float8` returns and in the weight
+            scale dtype. Only ``COMPRESSED_TENSORS_FP8``, ``FBGEMM_FP8``, and
+            ``BLOCKSCALED_FP8`` with per-row or blockwise dynamic scales take
+            it. With ``x_scales``, the op doesn't quantize ``x``. Defaults to
+            ``None``.
 
     Returns:
-        The output tensor.
+        The BF16 output, ``[M, N]``.
+
+    Raises:
+        ValueError: If ``quant_config.format`` has no dense matmul.
+        ValueError: If ``x_scales`` comes with a format other than
+            ``COMPRESSED_TENSORS_FP8``, ``FBGEMM_FP8``, or
+            ``BLOCKSCALED_FP8``.
+        ValueError: If ``x_scales`` comes with ``input_scale``, with
+            tensor-wise input and weight scales, or on an Apple GPU.
+        ValueError: If a pre-quantized ``x`` or its scales differ in dtype
+            from the weight or its scales.
+        ValueError: If ``MXFP6`` runs on a GPU other than AMD.
+        NotImplementedError: If ``INT8_W8A8`` runs on a GPU other than
+            Apple.
+        NotImplementedError: If ``NVFP4`` with
+            ``quant_config.scales_pre_interleaved`` runs on an Apple GPU.
     """
     if x_scales is not None and quant_config.format not in (
         QuantFormat.COMPRESSED_TENSORS_FP8,

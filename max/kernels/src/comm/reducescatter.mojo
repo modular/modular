@@ -67,7 +67,7 @@ from .sync import (
 
 # On AMD Systems, the loads from GLOBAL addressspace gives an improvement
 # to the performance.
-comptime _target_address_space = AddressSpace.GLOBAL if is_amd_gpu() else AddressSpace.GENERIC
+comptime _target_address_space = AddressSpace.global if is_amd_gpu() else AddressSpace.generic
 
 comptime _collective_epilogue_sig = def[
     dtype: DType, width: SIMDLength, *, alignment: Int
@@ -98,7 +98,7 @@ def _load_reduce[
 ](
     elem_idx: Int,
     in_tiles: Array[
-        TileTensor[dtype, in_tile_layout, ImmutAnyOrigin, Engine=in_engine],
+        TileTensor[dtype, in_tile_layout, ImmAnyOrigin, Engine=in_engine],
         1 if use_multimem else ngpus,
     ],
 ) -> SIMD[dtype, simd_width]:
@@ -114,7 +114,7 @@ def _load_reduce[
         ](
             (
                 in_tiles[0].ptr_at_offset(Coord(elem_idx))
-            ).unsafe_address_space_cast[.GLOBAL]()
+            ).unsafe_address_space_cast[.global]()
         )
     else:
         # Regular mode: manual accumulation
@@ -322,7 +322,7 @@ def _reduce_scatter_impl[
     use_multimem: Bool = False,
 ](
     in_tiles: Array[
-        TileTensor[dtype, in_tile_layout, ImmutAnyOrigin, Engine=in_engine],
+        TileTensor[dtype, in_tile_layout, ImmAnyOrigin, Engine=in_engine],
         1 if use_multimem else ngpus,
     ],
     output_layout: Some[TensorLayout],
@@ -377,7 +377,7 @@ def _reducescatter_kernel[
     domain_id: Int = 0,
 ](
     in_bufs: Array[
-        TileTensor[dtype, in_layout, ImmutAnyOrigin],
+        TileTensor[dtype, in_layout, ImmAnyOrigin],
         1 if use_multimem else ngpus,
     ],
     output_layout: out_layout,
@@ -424,9 +424,9 @@ def _reducescatter_kernel[
         # `ngpus` input values alone, so every destination accumulates in the
         # same canonical order. The fused `reducescatter_rmsnorm` and the
         # relay kernel below keep the same order for bit-consistency.
-        comptime TileType = TileTensor[dtype, in_layout, ImmutAnyOrigin]
-        var reordered = Array[_, num_buffers](
-            fill_with_unrolled=lambda [i: Int]() -> TileType: in_bufs[i]
+        comptime TileType = TileTensor[dtype, in_layout, ImmAnyOrigin]
+        var reordered = Array[TileType, num_buffers](
+            fill_with_unrolled=lambda [i](): in_bufs[i]
         )
 
         var u_start = config.rank_unit_start(_my_rank)
@@ -436,10 +436,10 @@ def _reducescatter_kernel[
         comptime if in_layout.rank == 1:
             # Flat: construct sliced 1D tiles from input TileTensors (any rank).
             comptime FlatLayout = type_of(row_major(n_elements))
-            comptime FlatTile = TileTensor[dtype, FlatLayout, ImmutAnyOrigin]
+            comptime FlatTile = TileTensor[dtype, FlatLayout, ImmAnyOrigin]
             var elem_start = u_start * config.unit_numel
-            var flat_tiles = Array[_, num_buffers](
-                fill_with_unrolled=lambda [i: Int]() -> FlatTile: FlatTile(
+            var flat_tiles = Array[FlatTile, num_buffers](
+                fill_with_unrolled=lambda [i](): FlatTile(
                     reordered[i]._storage.unsafe_offset(elem_start),
                     row_major(n_elements),
                 )
@@ -534,17 +534,17 @@ def _reducescatter_relay_kernel[
     domain_id: Int = 0,
 ](
     out_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    in_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
+    in_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus],
     peer_out_ptrs: StaticTuple[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
-    peer_in_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
+    peer_in_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], 2 * ngpus],
     my_start: Int32,
     my_numel: Int32,
     peer_starts: StaticTuple[Int32, ngpus],
     peer_numels: StaticTuple[Int32, ngpus],
-    residual_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    residual_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     peer_residual_ptrs: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus
+        ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus
     ],
     relay_percent: Int32,
     num_direct_blocks: Int32,
@@ -684,9 +684,9 @@ def _reducescatter_relay_kernel[
         # fused reduce-scatter + norm op is tested against.
         # Hoisted for the same reason as `dst_ptr`: a runtime index into
         # the table inside the loop would stage it through scratch.
-        comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
-        var src_ptrs = Array[_, ngpus](
-            fill_with_unrolled=lambda [g: Int]() -> SrcPtrType: peer_in_ptrs[g]
+        comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
+        var src_ptrs = Array[SrcPtrType, ngpus](
+            fill_with_unrolled=lambda [g](): peer_in_ptrs[g]
         )
 
         # Operands a thread batches before reducing: the read links and the
@@ -746,17 +746,17 @@ def _reducescatter_p2p_relay[
     has_residual: Bool = False,
 ](
     out_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
-    in_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
+    in_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus],
     peer_out_ptrs: StaticTuple[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
-    peer_in_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
+    peer_in_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], 2 * ngpus],
     my_start: Int,
     my_numel: Int,
     peer_starts: StaticTuple[Int32, ngpus],
     peer_numels: StaticTuple[Int32, ngpus],
-    residual_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    residual_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     peer_residual_ptrs: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus
+        ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus
     ],
     recipe: RelayTuningConfig,
     ctx: DeviceContext,
@@ -905,7 +905,7 @@ def _reducescatter_p2p[
     axis_size: Int,
     unit_numel: Int,
     residuals: Optional[
-        Array[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus]
+        Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus]
     ] = None,
 ) raises:
     """Performs reducescatter using peer-to-peer access for a single GPU,
@@ -1009,7 +1009,7 @@ def _reducescatter_p2p[
             pair_base + group_size if group_start == pair_base else pair_base
         )
 
-        comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+        comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
         comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
         var in_ptrs = StaticTuple[SrcPtrType, group_size]()
         var peer_in_ptrs = StaticTuple[SrcPtrType, group_size]()
@@ -1027,13 +1027,13 @@ def _reducescatter_p2p[
 
         comptime for i in range(group_size):
             in_ptrs[i] = rebind[SrcPtrType](
-                list_of_in_bufs[group_start + i].ptr
+                list_of_in_bufs[group_start + i].unsafe_ptr()
             )
             peer_in_ptrs[i] = rebind[SrcPtrType](
-                list_of_in_bufs[peer_start + i].ptr
+                list_of_in_bufs[peer_start + i].unsafe_ptr()
             )
             peer_out_ptrs[i] = rebind[OutPtrType](
-                output_buffers[peer_start + i].ptr
+                output_buffers[peer_start + i].unsafe_ptr()
             )
 
             var peer_numel = output_buffers[peer_start + i].num_elements()
@@ -1051,11 +1051,9 @@ def _reducescatter_p2p[
         ](pair_max_numel * size_of[dtype]())
 
         if pair_max_numel > 0 and recipe.relay_percent > 0:
-            var relay_sigs = Array[_, 2 * group_size](
-                fill_with=lambda (i: Int) -> Pointer[
-                    Signal, MutAnyOrigin
-                ]: rank_sigs[pair_base + i]
-            )
+            var relay_sigs = Array[
+                Pointer[Signal, MutAnyOrigin], 2 * group_size
+            ](fill_with=lambda i: rank_sigs[pair_base + i])
 
             # A relay folds the DESTINATION's residual, so the peer group's
             # copies travel with its inputs. The kernel reads none of this
@@ -1069,7 +1067,7 @@ def _reducescatter_p2p[
                     peer_res_ptrs[i] = residuals.value()[peer_start + i]
 
             return _reducescatter_p2p_relay[has_residual=has_residual](
-                rebind[OutPtrType](output_buffer.ptr),
+                rebind[OutPtrType](output_buffer.unsafe_ptr()),
                 in_ptrs,
                 peer_out_ptrs,
                 peer_in_ptrs,
@@ -1094,8 +1092,8 @@ def _reducescatter_p2p[
     comptime _accum_type = get_accum_type[dtype]()
     var res_base = config_for_grid.rank_start(loc_rank)
     var res_ptr_local = residuals.value()[my_rank] if has_residual else rebind[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin]
-    ](list_of_in_bufs[0].ptr)
+        ImmPointer[Scalar[dtype], ImmAnyOrigin]
+    ](list_of_in_bufs[0].unsafe_ptr())
 
     def default_output_lambda[
         _dtype: DType,
@@ -1193,12 +1191,12 @@ def _reducescatter_launch[
         ceildiv(max_rank_elements // simd_width, BLOCK_SIZE),
     )
 
-    # Erase origin to ImmutAnyOrigin for the kernel, slicing down to this
+    # Erase origin to ImmAnyOrigin for the kernel, slicing down to this
     # device's GROUP.
     # TODO(KERN-2526): is this necessary?
-    comptime KernelInputType = TileTensor[dtype, in_layout, ImmutAnyOrigin]
-    var kernel_in_bufs = Array[_, num_buffers](
-        fill_with=lambda (i: Int) -> KernelInputType: KernelInputType(
+    comptime KernelInputType = TileTensor[dtype, in_layout, ImmAnyOrigin]
+    var kernel_in_bufs = Array[KernelInputType, num_buffers](
+        fill_with=lambda i: KernelInputType(
             list_of_in_bufs[0 if use_multimem else group_start + i]
             ._storage.as_imm()
             .as_unsafe_any_origin(),
@@ -1208,10 +1206,8 @@ def _reducescatter_launch[
 
     # This device's GROUP's signal pointers, re-indexed to [0, group_size).
     # Byte-identical to `rank_sigs` for a full-world collective.
-    var group_sigs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Pointer[
-            Signal, MutAnyOrigin
-        ]: rank_sigs[group_start + i]
+    var group_sigs = Array[Pointer[Signal, MutAnyOrigin], group_size](
+        fill_with_unrolled=lambda [i](): rank_sigs[group_start + i]
     )
 
     # Reachable when this group has no input but its relay partner does (and
@@ -1434,7 +1430,7 @@ def reducescatter[
     _max_num_blocks: Optional[Int] = None,
     my_rank: Optional[Int] = None,
     residuals: Optional[
-        Array[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus]
+        Array[ImmPointer[Scalar[dtype], ImmAnyOrigin], ngpus]
     ] = None,
 ) raises:
     """Per-device reducescatter operation with axis-aware scatter.
@@ -1515,7 +1511,7 @@ def reducescatter[
         global_rank,
         _max_num_blocks,
     )
-    if case .Some((axis_size, unit_numel, max_num_blocks)) = plan:
+    if case .some((axis_size, unit_numel, max_num_blocks)) = plan:
         # Hand the collective the whole world plus the group width, and let it
         # derive the group-local slice, rank, and barrier domain itself.
         _reducescatter_p2p[
@@ -1619,7 +1615,7 @@ def reducescatter[
         global_rank,
         _max_num_blocks,
     )
-    if case .Some((axis_size, unit_numel, max_num_blocks)) = plan:
+    if case .some((axis_size, unit_numel, max_num_blocks)) = plan:
         _reducescatter_launch[
             dtype,
             ngpus,

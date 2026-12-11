@@ -110,6 +110,7 @@ modular_py_test(
         "//max/python/max/pipelines/modeling",
         "//max/python/max/pipelines/sampling",
         "//max/python/max/pipelines/speculative",
+        requirement("huggingface-hub"),
         requirement("hypothesis"),
         requirement("numpy"),
         requirement("pydantic"),

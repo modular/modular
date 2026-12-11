@@ -15,6 +15,7 @@ for the pages a test touches."""
 
 from std.ffi import _null, c_size_t, get_errno
 from std.io import IOError
+from std.memory import MutOpaquePointer
 from std.sys._libc import (
     MAP_ANONYMOUS,
     MAP_PRIVATE,
@@ -29,7 +30,7 @@ struct ZeroedMmap[*, mut: Bool = False]:
     """A zero-filled anonymous memory mapping, unmapped on destruction.
 
     The kernel backs a page of the mapping with memory only when something
-    touches it, so a test can pass a buffer of more than `c_int.MAX` bytes to
+    touches it, so a test can pass a buffer of more than `c_int.max` bytes to
     a syscall that touches few of its pages.
     """
 

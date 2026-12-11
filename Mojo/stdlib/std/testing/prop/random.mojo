@@ -30,7 +30,7 @@ struct Rng(Movable):
 
     # TODO: Add playback support.
     @doc_hidden
-    def _next(mut self, max: UInt64 = UInt64.MAX) raises -> UInt64:
+    def _next(mut self, max: UInt64 = UInt64.max) raises -> UInt64:
         """If in playback mode, returns the next value in the history, otherwise
         generates a random value and records it.
 
@@ -93,8 +93,8 @@ struct Rng(Movable):
     ](
         mut self,
         *,
-        min: Scalar[dtype] = Scalar[dtype].MIN_FINITE,
-        max: Scalar[dtype] = Scalar[dtype].MAX_FINITE,
+        min: Scalar[dtype] = Scalar[dtype].min_finite,
+        max: Scalar[dtype] = Scalar[dtype].max_finite,
     ) raises -> Scalar[dtype]:
         """Returns a random `Scalar` from the given range.
 
@@ -121,7 +121,7 @@ struct Rng(Movable):
         comptime if dtype == .bool:
             return rebind[Scalar[dtype]](Scalar[.bool](self.rand_bool()))
         elif dtype.is_integral():
-            var offset = UInt64(0) - UInt64(Scalar[dtype].MIN)
+            var offset = UInt64(0) - UInt64(Scalar[dtype].min)
             var a = UInt64(min) + offset
             var b = UInt64(max) + offset
             var diff = a - b if a > b else b - a
@@ -140,8 +140,8 @@ struct Rng(Movable):
     def rand_uint(
         mut self,
         *,
-        min: UInt = UInt.MIN,
-        max: UInt = UInt.MAX,
+        min: UInt = UInt.min,
+        max: UInt = UInt.max,
     ) raises -> UInt:
         """Returns a random `UInt` from the given range.
 
@@ -161,8 +161,8 @@ struct Rng(Movable):
     def rand_int(
         mut self,
         *,
-        min: Int = Int.MIN,
-        max: Int = Int.MAX,
+        min: Int = Int.min,
+        max: Int = Int.max,
     ) raises -> Int:
         """Returns a random `Int` from the given range.
 

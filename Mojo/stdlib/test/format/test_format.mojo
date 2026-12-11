@@ -13,6 +13,7 @@
 from std.testing import *
 from test_utils.reflection import SimplePoint, NestedStruct, EmptyStruct
 from std.benchmark import keep
+from std.builtin._enum import EnumLike
 from std.compile import compile_info
 from std.collections.string.format import _FormatUtils
 from std.format._utils import write_sequence_to
@@ -55,10 +56,10 @@ def test_format_string() raises:
 struct Suit(EnumLike, Writable):
     var _value: Int
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "hearts".value, "spades".value
     ].values
-    comptime _enum_case_types = TypeList.splat[2, Tuple[]].values
+    comptime _enum_case_types = TypeList.Splat[2, Tuple[]].values
 
     def _get_enum_discriminant(self) -> Int:
         return self._value

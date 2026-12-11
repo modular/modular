@@ -134,7 +134,8 @@ public:
   /// `IndexDepthAdjuster` results, keyed by the value, `adjustDepth` and
   /// `onlyAdjustIndexRef`.
   ShardedCache<std::tuple<const void *, int64_t, unsigned>> depthAdjust;
-  /// `KGEN::isParameterizedType` results, keyed by the type's opaque pointer.
+  /// `KGEN::isParameterizedType` and `KGEN::isParameterizedAttr` results,
+  /// keyed by the type's or attribute's opaque pointer.
   ShardedCache<const void *, bool> parameterized;
   /// Facts that `ParameterEvaluator` uses to skip values it cannot change,
   /// keyed by the value's opaque pointer.

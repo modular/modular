@@ -411,7 +411,6 @@ logit_verification_pipelines:
     kl_div_threshold: 2.5e+00
 
   Qwen/Qwen3-Embedding-0.6B-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
     pre_submit_agents: []
     pipeline: "Qwen/Qwen3-Embedding-0.6B"
     compatible_with: [gpu]
@@ -629,74 +628,6 @@ logit_verification_pipelines:
     cos_dist_threshold: 1.0e-03
     kl_div_threshold: 3.5e-01
     timeout: 3600
-
-  google/gemma-3-1b-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "google/gemma-3-1b-it"
-    compatible_with: [gpu]
-    encoding: bfloat16
-    tags: [nvidia-only]  # TODO(KERN-3014): AMD MI355 compile crash.
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_gemma3-1b_golden/1/31d4f0ff8f50b9ab0f877d8765114f6bc4ae73677d2cd2d6ce658866fabf15d4/torch_gemma3-1b_golden.tar.gz"
-      json_file: "torch_gemma3-1b_bfloat16_golden.json"
-    cos_dist_threshold: 1.3e-3
-    kl_div_threshold: 1.0e-01
-
-  google/gemma-3-12b-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "google/gemma-3-12b-it"
-    compatible_with: [gpu]
-    encoding: bfloat16
-    tags: [nvidia-only]  # TODO(KERN-3014): AMD MI355 compile crash.
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_gemma3-multimodal_golden/1/06d0fa8ed540ae7141a42c432af1661c85d31f8584d017345992df7a52c21ccb/torch_gemma3-multimodal_golden.tar.gz"
-      json_file: "torch_gemma3-multimodal_bfloat16_golden.json"
-    absolute_tolerance: 1.0e-04
-    relative_tolerance: 2.0
-    cos_dist_threshold: 3.0e-02
-    kl_div_threshold: 0.35
-
-  google/gemma-3-27b-it-bfloat16:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "google/gemma-3-27b-it"
-    compatible_with: [gpu]
-    encoding: bfloat16
-    tags: [nvidia-multi]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/torch_gemma3-27b_golden/0/d4747c90804cbfb6ee4ee06ec15c042dd436558354cfae819e0203d1c3610b38/torch_gemma3-27b_golden.tar.gz"
-      json_file: "torch_gemma3-27b_bfloat16_golden.json"
-    cos_dist_threshold: 1.9e-02
-    kl_div_threshold: 6.9e-01
-
-  RedHatAI/gemma-3-27b-it-FP8-dynamic:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/gemma-3-27b-it-FP8-dynamic"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [float8-support]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_gemma3-27b_golden/1/1a619d49187cdce335f4492acab40fd950922748e6631c0478572344ff295efc/vllm_gemma3-27b_golden.tar.gz"
-      json_file: "vllm_gemma3-27b_float8-dynamic_golden.json"
-    cos_dist_threshold: 3.6e-2
-    kl_div_threshold: 1.4e0
-
-  # Multi-GPU variant
-  RedHatAI/gemma-3-27b-it-FP8-dynamic-multi:
-    config_params_override: {"prefer_module_v3": false}
-    pre_submit_agents: []
-    pipeline: "RedHatAI/gemma-3-27b-it-FP8-dynamic"
-    compatible_with: [gpu]
-    encoding: float8_e4m3fn
-    tags: [float8-support, nvidia-multi]
-    pregenerated_torch_goldens:
-      tar_file: "s3://modular-bazel-artifacts-public/artifacts/vllm_gemma3-27b_golden/1/1a619d49187cdce335f4492acab40fd950922748e6631c0478572344ff295efc/vllm_gemma3-27b_golden.tar.gz"
-      json_file: "vllm_gemma3-27b_float8-dynamic_golden.json"
-    cos_dist_threshold: 2.3e-2
-    kl_div_threshold: 9.0e-1
 
   # TODO(MODELS-1339): Re-enable once transformers v4 tokenizer crash is fixed.
   google/gemma-4-26B-A4B-it-bfloat16:

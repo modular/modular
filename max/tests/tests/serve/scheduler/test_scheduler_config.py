@@ -87,8 +87,6 @@ def test_from_pipeline_config_reads_the_memory_plan() -> None:
     pipeline_config.runtime.prefill_coalesce_max_held_steps = 0
     pipeline_config.runtime.prefill_schedule_interval = 1
     pipeline_config.runtime.dp_ce_balance_threshold = 0.8
-    pipeline_config.runtime.decode_stall_timeout_s = None
-    pipeline_config.runtime.decode_request_ttl_s = None
     pipeline_config.model.max_length = 1
     pipeline_config.model.data_parallel_degree = 1
     pipeline_config.speculative = None
@@ -119,8 +117,6 @@ def test_from_pipeline_config_without_a_memory_plan() -> None:
     pipeline_config.runtime.prefill_coalesce_max_held_steps = 0
     pipeline_config.runtime.prefill_schedule_interval = 1
     pipeline_config.runtime.dp_ce_balance_threshold = 0.8
-    pipeline_config.runtime.decode_stall_timeout_s = None
-    pipeline_config.runtime.decode_request_ttl_s = None
     pipeline_config.model.data_parallel_degree = 1
     pipeline_config.speculative = None
 
@@ -151,8 +147,6 @@ def test_from_pipeline_config_resolves_the_mixed_verify_width(
     pipeline_config.runtime.prefill_coalesce_max_held_steps = 0
     pipeline_config.runtime.prefill_schedule_interval = 1
     pipeline_config.runtime.dp_ce_balance_threshold = 0.8
-    pipeline_config.runtime.decode_stall_timeout_s = None
-    pipeline_config.runtime.decode_request_ttl_s = None
     pipeline_config.runtime.enable_spec_decode_mixed_batches = mixed_batches
     pipeline_config.model.data_parallel_degree = 1
     pipeline_config.speculative = SpeculativeConfig(

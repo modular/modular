@@ -19,6 +19,7 @@ or DeepSeek scheduling strategies, and exposes the `TileScheduler`,
 matmul kernels.
 """
 
+from std.builtin._enum import EnumLike
 from std.math import ceildiv
 from std.math.uutils import udivmod
 
@@ -47,12 +48,12 @@ struct RasterOrder(
     comptime AlongN = Self(0)
     comptime AlongM = Self(1)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "AlongN".value,
         "AlongM".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -161,14 +162,14 @@ struct MatmulSchedule(EnumLike, TrivialRegisterPassable):
     comptime TILE2D = Self(2)
     comptime DS_SCHEDULER = Self(3)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "NONE".value,
         "TILE1D".value,
         "TILE2D".value,
         "DS_SCHEDULER".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

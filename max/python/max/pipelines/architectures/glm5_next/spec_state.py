@@ -175,6 +175,13 @@ def fold_kda_state_pools(
             bound each row's fold.
         verify_width: The verify's width operand.
     """
+    # A pipeline stage's row tables run over the shared pool's slots, padded
+    # past the KDA layers the stage builds; its layers hold the first slots.
+    built = len(captures[0])
+    if recurrent_rows.shape[0] != built:
+        recurrent_rows = recurrent_rows[:built]
+        ring_rows = ring_rows[:built]
+        conv_rows = conv_rows[:built]
     if fold_accepted.mesh != recurrent_pool.mesh:
         fold_accepted = replicate(fold_accepted, recurrent_pool.mesh)
     fold_accepted = cast_per_device(fold_accepted, DType.uint32)
@@ -362,7 +369,9 @@ class Glm5NextSpecState:
             ),
             captures=self.tail_captures,
         )
-        attentions = [layer.self_attn for layer in self.language_model.layers]
+        attentions = [
+            layer.self_attn for layer in self.language_model.layers.values()
+        ]
         for attention in attentions:
             if isinstance(attention, KimiDeltaAttention):
                 attention.verify = kda

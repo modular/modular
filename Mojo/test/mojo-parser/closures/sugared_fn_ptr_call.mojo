@@ -22,7 +22,7 @@
 # Use an explicit Origin parameter so the type is a valid runtime fn pointer
 # argument (bare `def(ref arg: Int)` invents a non-singleton Bool mutability
 # parameter and is rejected as an argument type).
-comptime FnT = def[a: MutOrigin](ref [a] arg: Int) thin abi("C") -> Int
+comptime FnT = def[a: MutOrigin](ref [a] arg: Int) thin abi(.c) -> Int
 
 
 # CHECK-LABEL: lit.fn @"__call__{{.*}}PackWrapper
@@ -30,7 +30,7 @@ comptime FnT = def[a: MutOrigin](ref [a] arg: Int) thin abi("C") -> Int
 # CHECK-NEXT: %[[BP:[0-9]+]] = lit.bind_params %[[FP]]
 # CHECK-NEXT: lit.call_indirect tail %[[BP]]
 struct PackWrapper[*Args: AnyType, Ret: AnyType]:
-    comptime T = def(*args: *Self.Args) thin abi("C") -> Self.Ret
+    comptime T = def(*args: *Self.Args) thin abi(.c) -> Self.Ret
     var ptr: Self.T
 
     def __call__(self, *args: *Self.Args) -> Self.Ret:
@@ -45,7 +45,7 @@ struct PackWrapper[*Args: AnyType, Ret: AnyType]:
 # CHECK-NEXT: %[[BP2:[0-9]+]] = lit.bind_params %[[FP2]]
 # CHECK-NEXT: lit.call_indirect tail %[[BP2]]
 struct RefWrapper[Arg: AnyType, Ret: AnyType]:
-    comptime T = def[a: MutOrigin](ref [a] arg: Self.Arg) thin abi("C") -> Self.Ret
+    comptime T = def[a: MutOrigin](ref [a] arg: Self.Arg) thin abi(.c) -> Self.Ret
     var ptr: Self.T
 
     def __call__(self, mut arg: Self.Arg) -> Self.Ret:

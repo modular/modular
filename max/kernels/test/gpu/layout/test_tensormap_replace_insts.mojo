@@ -67,7 +67,7 @@ def test_tma_replace_global_addr_in_gmem_descriptor_kernel[
     comptime expected_bytes = _idx_product[cta_tile_shape]() * size_of[dtype]()
 
     comptime __cta_tile_layout = row_major[M, N]()
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         __cta_tile_layout
     )
 
@@ -80,7 +80,7 @@ def test_tma_replace_global_addr_in_gmem_descriptor_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -145,10 +145,10 @@ def test_tma_replace_global_addr_in_gmem_descriptor[
     ctx.synchronize()
 
     comptime __smem_M = Int(
-        type_of(template_tma_tensormap).tile_shape.element_types[0].static_value
+        type_of(template_tma_tensormap).tile_shape.Ts[0].static_value
     )
     comptime __smem_N = Int(
-        type_of(template_tma_tensormap).tile_shape.element_types[1].static_value
+        type_of(template_tma_tensormap).tile_shape.Ts[1].static_value
     )
     comptime __thread_layout = row_major[__smem_M, __smem_N]()
 
@@ -218,12 +218,12 @@ def test_tma_replace_global_addr_in_smem_descriptor_kernel[
     comptime expected_bytes = _idx_product[cta_tile_shape]() * size_of[dtype]()
 
     comptime __cta_tile_layout = row_major[M, N]()
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         __cta_tile_layout
     )
 
     var smem_desc = unsafe_stack_allocation[
-        1, TMADescriptor, alignment=128, address_space=.SHARED
+        1, TMADescriptor, alignment=128, address_space=.shared
     ]()
 
     # load the tensormap from gmem into smem. Only the one elected thread should call this
@@ -251,7 +251,7 @@ def test_tma_replace_global_addr_in_smem_descriptor_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -315,10 +315,10 @@ def test_tma_replace_global_addr_in_smem_descriptor[
     ctx.synchronize()
 
     comptime __smem_M = Int(
-        type_of(template_tma_tensormap).tile_shape.element_types[0].static_value
+        type_of(template_tma_tensormap).tile_shape.Ts[0].static_value
     )
     comptime __smem_N = Int(
-        type_of(template_tma_tensormap).tile_shape.element_types[1].static_value
+        type_of(template_tma_tensormap).tile_shape.Ts[1].static_value
     )
     comptime __thread_layout = row_major[__smem_M, __smem_N]()
 
@@ -387,12 +387,12 @@ def test_tma_replace_global_dim_in_smem_descriptor_kernel[
     comptime expected_bytes = _idx_product[cta_tile_shape]() * size_of[dtype]()
 
     comptime __cta_tile_layout = row_major[tile_M, tile_N]()
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         __cta_tile_layout
     )
 
     var smem_desc = unsafe_stack_allocation[
-        1, TMADescriptor, alignment=128, address_space=.SHARED
+        1, TMADescriptor, alignment=128, address_space=.shared
     ]()
 
     # load the tensormap from gmem into smem. Only the one elected thread should call this
@@ -438,7 +438,7 @@ def test_tma_replace_global_dim_in_smem_descriptor_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 

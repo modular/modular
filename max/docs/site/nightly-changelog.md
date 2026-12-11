@@ -8,7 +8,26 @@ This version is still a work in progress.
 
 ## Documentation
 
+- Replaced the self-hosted endpoints tutorial with a
+  [cloud GPU deployment guide](/serve/local-to-cloud/) that runs the MAX
+  container on a GPU virtual machine from any cloud provider.
+- Corrected the [REST API reference](/rest-api/) wherever it disagreed with
+  the server.
+- Added REST API endpoint pages for retrieving a model, getting the server
+  version, resetting the prefix cache, and downloading generated images,
+  video, and audio.
+
 ## Models
+
+- Qwen3 text generation (`Qwen3ForCausalLM`, `Qwen3MoeForCausalLM`) and
+  Gemma 3 (`Gemma3ForCausalLM`, `Gemma3ForConditionalGeneration`) moved out of
+  the built-in model tree into `max[contrib]`. Install the extra, `pip install
+  "max[contrib]"`, and `max serve --model Qwen/Qwen3-8B` or
+  `max serve --model google/gemma-3-27b-it` serves the model without a flag.
+  Gemma 3 text and vision run only on the ModuleV3 implementation. Without
+  the extra, `max serve` doesn't find these architectures, and a Qwen3 text
+  request reports that the model needs `max[contrib]` instead of loading
+  another task's architecture.
 
 - LiquidAI LFM2-VL checkpoints now serve through the new
   `Lfm2VlForConditionalGeneration` architecture.
@@ -59,7 +78,87 @@ This version is still a work in progress.
   the `Lfm3OmniForConditionalGeneration` architecture, with text, image and
   video input.
 
+- Removed Gemma 4's tuned and tiered-cache bundled recipes from
+  `max/pipelines/architectures/gemma4/recipes/`: `gemma4_26b_a4b_tuned.yaml`,
+  `gemma4_26b_a4b_nvfp4_tuned.yaml`, `gemma4_31b_tuned.yaml`,
+  `gemma4_31b_nvfp4_tuned.yaml`, and
+  `gemma4_31b_rust_tiered_kvconnector.yaml`. Use the ModuleV3 recipes in
+  `max/pipelines/architectures/gemma4_modulev3/recipes/` instead, such as
+  `gemma4_26b_a4b.yaml`. To keep the settings the old recipes used, add them
+  to a [custom recipe](/serve/recipes#use-a-custom-recipe): an FP8 KV cache
+  (`kv_cache_format: float8_e4m3fn`), a KV cache page size of 128, the
+  matching `-assistant` checkpoint as an MTP draft model with three
+  speculative tokens, and the `rust_tiered` KV connector for host and disk
+  offload.
+
+- Added support for `DeepSeek-V4.1-Flash` models, including the MXFP4 and
+  NVFP4 checkpoints, with data-parallel and expert-parallel serving, DSpark
+  speculative decoding, image input, and constrained tool calling.
+
+- Added support for HuggingFace block-scaled FP8 Qwen3.5 checkpoints
+  (`quant_method: "fp8"`), including on NVIDIA GB10 GPUs.
+
+- Added the `RicursiveForCausalLM` architecture, which serves the
+  `ricursiveAI/Ripple-65B-Base-Preview` and
+  `ricursiveAI/Ripple-65B-Preview-NVFP4` checkpoints.
+
+- Added the `FlintForCausalLM` architecture, which serves the
+  `RecursiveSI/flint` checkpoint.
+
+- Added support for `LiquidAI/d1-2B` and `LiquidAI/d1-Omni-2B` on the new
+  `D1Model` architecture.
+
+- Gemma 4 models now return log probabilities, so `logprobs` in `max serve`
+  and `output_logprobs` in `generate()` work for them.
+
+- Added support for serving Gemma 4 as text only: setting
+  `max_images_per_request` to 0 in `--vision-config-overrides` leaves out the
+  vision tower, and any other value caps images per request.
+
+- Added float16 support to the Gemma 4 and gpt-oss ModuleV3 architectures,
+  including float16 as a KV cache format override.
+
+- Added an NVFP4-quantized KV cache for GLM-5.3 models, which reduces KV cache
+  memory use.
+
 ## Inference server
+
+- `max serve` now runs on the Cascade server by default. A model that has
+  migrated to the new MAX Serve engine serves on it, and every other model
+  serves on the MAX model worker with the same routes, request handling and
+  metrics as before. A model Cascade cannot serve keeps the legacy API
+  server, and the startup log names the server and the reason
+  (`Engine: <model> → Python engine on the legacy server: ...`). Pass
+  `--no-cascade` to serve any model on the legacy server, or `--cascade` to
+  require Cascade and fail at startup when it cannot serve the model.
+
+- `max serve` has a new `--artifact-cache-dir` flag for the directory that
+  caches the exported pipeline artifact when a model serves on the new MAX
+  Serve engine. It takes precedence over `MAX_SERVE_ARTIFACT_CACHE_DIR`. The
+  default is now `artifacts` under the MAX cache directory, which follows
+  `MODULAR_CACHE_DIR` and `XDG_CACHE_HOME`, usually
+  `~/.cache/modular/artifacts`. The first start exports the artifact and later
+  starts with the same settings reuse it without compiling.
+
+- **Breaking change.** Removed prefill-decode disaggregation from the Python
+  engine and the headless worker mode from `max serve`. This removes the
+  `--pipeline-role`, `--headless`, `--decode-stall-timeout-s` and
+  `--decode-request-ttl-s` flags, the `MAX_SERVE_HEADLESS`,
+  `MAX_SERVE_DI_BIND_ADDRESS`, `MODULAR_DECODE_STALL_TIMEOUT_S` and
+  `MODULAR_DECODE_REQUEST_TTL_S` environment variables, the `target_endpoint`
+  request field and `X-Target-Endpoint` header, and the `max` entry of
+  `provider_options`. A request that still sends `target_endpoint` or
+  `provider_options.max` is rejected as an unknown field.
+
+- Added `max serve --response-format-policy`, which takes the
+  `--tool-call-policy` values and sets how strictly the experimental cascade
+  server's engine holds a `json_schema` `response_format`. Unset, cascade
+  holds a schema unless it says `"strict": false` and rejects one it can't
+  enforce whole with a 400. The standard server ignores the flag.
+
+- **Breaking change.** `--num-speculative-tokens` now takes a width list, such
+  as `3,5`, for adaptive verification. The largest width sets the number of
+  drafted tokens. This removes the `--adaptive-speculative-widths` flag.
 
 - `max serve` now sends about ten tokens per streamed chunk instead of one,
   which cuts network traffic and per-chunk overhead without changing time to
@@ -101,6 +200,35 @@ This version is still a work in progress.
   `max.kernel.op` instead of `max.kernel.name`; per-kernel spans keep
   `max.kernel.name`. Update trace queries that filter on the old names.
 
+- Removed the experimental expert-parallel load balancing (EPLB) flags from
+  `max serve`: `--eplb-stats`, `--eplb-profile`, `--eplb-planner` and
+  `--eplb-fold-router`, with the `MAX_SERVE_EPLB_PROFILE` environment
+  variable and the `/max_internal/eplb_stats` and
+  `/max_internal/eplb_stats_reset` endpoints. `--eplb-stats` was one of the
+  flags that kept `max serve` on the legacy server.
+
+- Changed KV cache sizing to measure each device's peak memory during warmup
+  runs instead of relying on per-model memory estimates, so the cache fits the
+  memory that is actually free. This reduces out-of-memory failures during
+  serving and wasted KV cache.
+
+- Added image input support to speculative decoding pairings whenever the
+  target model can encode images, including text-only drafts of image-taking
+  targets. Pairings that cannot encode images now reject them with an
+  `InputError`.
+
+- Added `--max-image-dimension` and `--max-diffusion-steps` options to `max
+  serve`, which cap the size and denoising step count of image and video
+  generation requests. Requests over the limits are rejected as invalid.
+
+- Added a request body read timeout to `max serve`, set with
+  `MAX_SERVE_REQUEST_BODY_TIMEOUT_S` (default 30 seconds). Requests that do
+  not finish sending their body in time are rejected with HTTP 408; set it to
+  0 to disable the timeout.
+
+- `max serve --model` now accepts a `.m` (MEF) file written by `max export`.
+  Now you can export a model once and serve it without compiling it again.
+
 ### Server metrics
 
 - `maxserve_batch_execution_time_milliseconds` now measures the executor
@@ -135,9 +263,9 @@ This version is still a work in progress.
   the `MODULAR_PIPELINE_*` environment variable names change with them
   (`MODULAR_PIPELINE_MAX_BATCH_SIZE`, not
   `MODULAR_PIPELINE_RUNTIME_MAX_BATCH_SIZE`). The experimental cascade
-  serve CLI (`//mach:cascade`) now accepts the full `max serve` flag
-  surface, including `--config-file` recipes and the `--model`,
-  `--devices`, and `--use-dummy-weights` aliases.
+  serve CLI now accepts the full `max serve` flag surface, including
+  `--config-file` recipes and the `--model`, `--devices`, and
+  `--use-dummy-weights` aliases.
 
 - `max generate` runs image generation models such as FLUX.2 and saves the
   images to `--output`, which defaults to `image.png` and whose suffix picks
@@ -165,6 +293,33 @@ This version is still a work in progress.
   workload with neither an inter-turn delay nor `--warmup-delay-estimated-*`
   still pre-warms nothing.
 
+- `max benchmark` removes `--dataset-mode`, which had no effect: each dataset
+  reads from the source its registry entry names. Workload and config files
+  that set `dataset-mode` must drop the key.
+
+- Added the experimental [`max quantize`](/cli/quantize/) command, which
+  quantizes the linear layers you select with `--targets` to NVFP4, MXFP8, or
+  MXFP4 and writes a new checkpoint.
+
+- Added per-layer quantization error reporting for runs that set
+  `--error-report-dir`.
+
+- Added the `max export` command, which saves a serveable pipeline artifact
+  as a `.m` (MEF) file, that MAX can load and serve without recompiling.
+  Rerunning it with an existing `--output` and unchanged settings skips the
+  build; when settings differ, it lists the changes and requires `--overwrite`
+  to rebuild.
+
+- `max quantize` now accepts checkpoints whose weights are block-scaled FP8
+  and quantizes them to NVFP4, MXFP8, or MXFP4 without a bfloat16 copy. The
+  new `--source-format` flag asserts the stored format of every targeted
+  weight.
+
+- Added opt-in `--tp-reduce-scatter-quant {none,int4,fp8}` and
+  `--ep-combine-quant fp8` flags, which quantize the tensor-parallel
+  reduce-scatter and expert-parallel combine collectives during prefill to
+  reduce communication time on AMD GPUs. Both are off by default.
+
 ## Python API
 
 - `max.functional.random.gaussian` and `max.graph.ops.random.gaussian` on the
@@ -187,6 +342,10 @@ This version is still a work in progress.
 - `KVConnector.offload()` takes a keyword-only `placement_key`, the same for
   every offload of one request. Custom connectors must accept it.
 
+- `ops.cond()` now infers its result types from the then branch when
+  `out_types` is `None`. A conditional inside another conditional's branch can
+  now read values from outside both.
+
 - `AutoModel(eager=True)`, `AutoPipeline(eager=True)` and `max generate --eager`
   run the decoder op by op instead of as a compiled graph, so `pdb` stopped
   inside a module's `forward()` sees real values on every step. It is for
@@ -194,6 +353,10 @@ This version is still a work in progress.
   generation architectures that register a `DECODER` module, on one device or
   one device per data-parallel replica. See the
   [pdb guide](/develop/debugging/#step-through-a-model-with-pdb).
+
+- MAX moved the eager `Tensor`, its ops, and its sharding support out of
+  `max.experimental` and into `max.tensor`, `max.functional`, and
+  `max.tensor.sharding`. Update your imports to use these modules.
 
 - The eager `Module` framework moved from `max.experimental.nn` to `max.nn`,
   and the graph-based layers that `max.nn` held moved to `max.nn.legacy`.
@@ -236,8 +399,8 @@ This version is still a work in progress.
   dtypes differ. `max.nn.Linear` casts its input to the weight's dtype, so a
   float32 input to a bfloat16 `Linear` now gives bfloat16 instead of float32.
 
-- Added `max.driver.Buffer.memset(value)` to fill a contiguous buffer or
-  slice in place with a byte value, without allocating a source buffer.
+- Added `max.functional.einsum()` for expressing tensor contractions with
+  Einstein summation notation in eager code and ModuleV3 models.
 
 - Added `max.driver.Buffer.memset(value)` to fill a contiguous buffer or
   slice in place with a byte value, without allocating a source buffer.
@@ -405,13 +568,18 @@ This version is still a work in progress.
   scheme. `M_newGGUFWriter()`, `M_setGGUFMetadata*()`, `M_addGGUFTensor()` and
   `M_writeGGUF()` write checkpoints the same way.
 
+- Added a driver C API query that reports the maximum size of a single device
+  allocation.
+
 ## Kernels and GPU programming
 
 - A custom op's shape function, registered with
-  `@extensibility.register_shape_function`, can now return its output shape
-  as a `Coord` as well as an `IndexList`. A shape function that passes an
-  input's shape through can return `input.shape()` directly, declared as
-  `-> type_of(input.shape())`, without converting it to an `IndexList`.
+  `@extensibility.register_shape_function`, now returns its output shape as a
+  `Coord`, and the graph compiler rejects one that returns any other type,
+  such as an `IndexList`. A shape function that passes an input's shape
+  through can return `input.shape()` directly, declared as
+  `-> type_of(input.shape())`. One that computes a shape can return a
+  `DynamicCoord[DType.int, rank]`.
 
 - A custom op's `elementwise` function that reads the element's position now
   takes it as a trailing `Coord` argument. A trailing `IndexList` argument is
@@ -477,6 +645,13 @@ This version is still a work in progress.
   element's alignment rather than the full vector's, so pass `alignment=` to
   keep a wider one.
 
+- Removed the deprecated `TileTensor.as_immut()` and
+  `TileTensor.as_any_origin()`. Use `as_imm()` and `as_unsafe_any_origin()`
+  instead.
+
+- `TileTensor.ptr` is deprecated. Use `TileTensor.unsafe_ptr()` instead:
+  `t.ptr` becomes `t.unsafe_ptr()`.
+
 - `@extensibility.register` takes a platform as a second argument
   that selects the devices a custom kernel supports, built from the `type`,
   `api`, `arch`, and `model` platforms and the `CPU`, `ACCELERATOR`, `CUDA`,
@@ -513,7 +688,8 @@ This version is still a work in progress.
   clusters) from `max.gpu.host` as a keyword-only `execution_config` argument
   after the kernel arguments. A cluster launch on a GPU without clusters fails
   to compile; generic code checks
-  `conforms_to(DeviceContext[].ExecutionConfigType, ClusterExecutionConfig)`.
+  `conforms_to(DeviceContext[].ContextExecutionConfigType,
+  ClusterExecutionConfig)`.
   On NVIDIA GPUs, `GridBlockAttributeLaunchConfig` and
   `ClusterAttributeLaunchConfig` from `max.gpu.host.nvidia` also carry launch
   attributes, such as the ones `pdl_launch_attributes()` returns for
@@ -586,6 +762,10 @@ This version is still a work in progress.
   `trace_arg(name, tensor.shape_coord(), tensor.dtype)` from
   `max.runtime.tracing` instead.
 
+- Removed the `max.gpu` functions `load_matrix_a_amd_rdna16x16x16()`,
+  `load_matrix_b_amd_rdna16x16x16()`, `get_ib_sts()`,
+  `cluster_remote_smem_addr()` and `umma_arrive_peer_cta()`.
+
 - On DGX Spark, GPU kernels doing random reads or atomics on large host
   buffers run up to 150x faster.
 
@@ -593,6 +773,34 @@ This version is still a work in progress.
   now needs only `shared_mem_bytes`.
   `FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES` is no longer needed and has
   no effect.
+
+- Removed the `dump_asm`, `dump_llvm`, `_dump_sass` and `_ptxas_info_verbose`
+  parameters from `DeviceContext.compile_function()`, `enqueue_function()`
+  and `enqueue_closure()`, and from `DeviceGraphBuilder.add_function()`, along
+  with `DeviceFunction.dump_rep()`. To dump every kernel a program compiles,
+  build it with a `DUMP_GPU_ASM`, `DUMP_GPU_LLVM` or `DUMP_GPU_SASS` define.
+  To dump one kernel, call the new `dump_kernel()` from `max.gpu.host`, which
+  needs no device:
+
+  ```mojo
+  # Before:
+  _ = ctx.compile_function[kernel, dump_asm=True]()
+
+  # After:
+  dump_kernel[kernel, asm=True]()
+  ```
+
+- Removed support for the `target: StaticString` parameter on custom op
+  kernels, and the graph compiler now reports an error for a kernel that
+  declares it. A kernel that needs the device takes a `DeviceContext` argument
+  and reads `ctx.target`.
+
+- Added `OwnedTensor`, hardware atoms (including async copy and tensor memory
+  atoms), and `TileOp` load, store, and copy operations to the `layout`
+  package, along with F2 (bit) layouts, for composing GPU data movement on
+  `TileTensor`.
+
+- Added support for Apple M6 GPUs.
 
 ## Tools
 
@@ -640,6 +848,10 @@ This version is still a work in progress.
   with "The encoding 'bfloat16' is not compatible with the selected device
   type 'cpu'"
   ([#7611](https://github.com/modular/modular/issues/7611)).
+
+- Fixed Qwen3.5 and Qwen3-VL models ignoring the JSON schema in structured
+  output requests. These models now return output that follows the requested
+  schema.
 
 ## Mojo language
 

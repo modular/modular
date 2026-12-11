@@ -30,7 +30,7 @@ def random_uniform[
     shape: Coord,
     lower_bound: Scalar[dtype],
     upper_bound: Scalar[dtype],
-    seed_ptr: ImmPointer[UInt64, ImmutAnyOrigin],
+    seed_ptr: ImmPointer[UInt64, ImmAnyOrigin],
     ctx: DeviceContext,
     output_fn: OutputFn,
 ) raises:

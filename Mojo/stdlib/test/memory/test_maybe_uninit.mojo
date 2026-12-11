@@ -16,11 +16,11 @@ from std.memory import (
     unsafe_memcmp,
 )
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
-from std.sys import size_of
+from std.sys import align_of, size_of
 from test_utils import (
     AbortOnDel,
     ConfigureTrivial,
@@ -145,13 +145,13 @@ def test_triviality() raises:
         ]
     ]
 
-    assert_true(IsTriviallyCopyable[Trivial])
-    assert_true(IsTriviallyMovable[Trivial])
-    assert_true(IsTriviallyDeinitable[Trivial])
+    assert_true(is_trivially_copyable[Trivial])
+    assert_true(is_trivially_movable[Trivial])
+    assert_true(is_trivially_deinitable[Trivial])
 
-    assert_false(IsTriviallyCopyable[NotTrivial])
-    assert_false(IsTriviallyMovable[NotTrivial])
-    assert_false(IsTriviallyDeinitable[NotTrivial])
+    assert_false(is_trivially_copyable[NotTrivial])
+    assert_false(is_trivially_movable[NotTrivial])
+    assert_false(is_trivially_deinitable[NotTrivial])
 
 
 def test_conditional_register_passable() raises:
@@ -174,10 +174,9 @@ def test_conditional_conformance() raises:
     assert_false(conforms_to(MoveOnly, Copyable))
     assert_false(conforms_to(MoveOnly, ImplicitlyCopyable))
 
-    # Trivially copyable but not trivially movable: `ImplicitlyCopyable`
-    # requires both.
-    assert_true(IsTriviallyCopyable[TriviallyCopyableMoveCounter])
-    assert_false(IsTriviallyMovable[TriviallyCopyableMoveCounter])
+    # Trivially copyable but not trivially movable: `Copyable` requires both.
+    assert_true(is_trivially_copyable[TriviallyCopyableMoveCounter])
+    assert_false(is_trivially_movable[TriviallyCopyableMoveCounter])
     comptime CopyOnly = MaybeUninit[TriviallyCopyableMoveCounter]
     assert_false(conforms_to(CopyOnly, Movable))
     assert_false(conforms_to(CopyOnly, Copyable))
@@ -189,10 +188,10 @@ def test_conditional_conformance() raises:
     assert_false(conforms_to(CopyAndMove, Deinitable))
     assert_true(conforms_to(CopyAndMove, Movable))
     assert_true(conforms_to(CopyAndMove, Copyable))
-    assert_true(conforms_to(CopyAndMove, ImplicitlyCopyable))
+    assert_false(conforms_to(CopyAndMove, ImplicitlyCopyable))
 
     # `String`: trivially movable, but not trivially copyable or deinitable.
-    assert_true(IsTriviallyMovable[String])
+    assert_true(is_trivially_movable[String])
     comptime StringWrapper = MaybeUninit[String]
     assert_false(conforms_to(StringWrapper, Deinitable))
     assert_true(conforms_to(StringWrapper, Movable))
@@ -204,8 +203,8 @@ def test_conditional_conformance() raises:
 def _test_trivial_register_passable_types[T: TrivialRegisterPassable]():
     var uninit = MaybeUninit[T]()
 
-    # OK: Check that the type is implicitly copyable
-    var _uninit2 = uninit
+    # OK: Check that the type is copyable
+    var _uninit2 = uninit.copy()
 
     # OK: Check that the type is movable
     var _uninit3 = uninit^
@@ -230,6 +229,25 @@ def test_linear_payload_round_trip() raises:
 def test_pinned_linear_payload_stays_pinned() raises:
     assert_false(conforms_to(MaybeUninit[PinnedExplicitDelOnly], Deinitable))
     assert_false(conforms_to(MaybeUninit[PinnedExplicitDelOnly], Movable))
+
+
+@fieldwise_init
+struct TailPadded(ImplicitlyCopyable):
+    var wide: Int64
+    var narrow: Int8
+
+
+def assert_same_layout[T: AnyType]() raises:
+    assert_equal(size_of[MaybeUninit[T]](), size_of[T]())
+    assert_equal(align_of[MaybeUninit[T]](), align_of[T]())
+
+
+def test_layout() raises:
+    assert_same_layout[Int8]()
+    assert_same_layout[Int]()
+    assert_same_layout[SIMD[DType.float32, 4]]()
+    assert_same_layout[String]()
+    assert_same_layout[TailPadded]()
 
 
 def main() raises:

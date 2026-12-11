@@ -403,6 +403,10 @@ private:
                                                        ImplNode *parent,
                                                        ParamNode *calleeNode);
 
+  /// Before any node of a broken SCC finalizes, set an error on each node that
+  /// calls an errored node, directly or through other nodes of the SCC.
+  void propagateSCCErrors(ArrayRef<ParamNode *> nodes);
+
   /// Attempt to diagnose concrete recursion and break recursion where possible.
   /// Return true if recursion was broken at least once. The "generation" is
   /// used to know whether a visited flag is valid. It must be at least 1,

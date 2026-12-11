@@ -72,8 +72,7 @@ def MAP_CapturingFusionClosure : OpInterface<"CapturingFusionClosure"> {
     >,
     InterfaceMethod<
       "Appends `capture` to the capture operands WITHOUT adding a shadowing "
-      "block argument, segment-aware (e.g. the epilogue's trailing "
-      "`$intermediateTensor`). Use when the block argument is added "
+      "block argument, segment-aware. Use when the block argument is added "
       "separately; `addCapture` adds both.",
       "void", "appendCaptureOperand", (ins "::mlir::Value":$capture),
       [{
@@ -220,6 +219,20 @@ def MAP_StructuredIterOpInterface : OpInterface<"StructuredIterOpInterface"> {
            "::mlir::ValueRange":$captures)
     >,
   ];
+
+  let extraClassDeclaration = [{
+    /// Rebuilds the kernel with the outputs in `kept`, in order, then one new
+    /// output per `extraTypes`. A dropped output must have no uses, inside or
+    /// outside the body.
+    StructuredIterOpInterface rebuildWithOutputs(
+        ::llvm::ArrayRef<unsigned> kept, ::mlir::TypeRange extraTypes,
+        ::mlir::RewriterBase &rewriter);
+
+    /// Drops each output nothing outside the kernel reads, with the stores
+    /// that write it. An output the kernel reads back stays. Returns the
+    /// rebuilt kernel, or this one when every output is read.
+    StructuredIterOpInterface dropUnreadOutputs(::mlir::RewriterBase &rewriter);
+  }];
 }
 
 def MAP_RowwiseOpInterface : OpInterface<"RowwiseOpInterface"> {
@@ -261,6 +274,20 @@ def MAP_RowwisePhaseOpInterface : OpInterface<"RowwisePhaseOpInterface"> {
   let extraClassDeclaration = [{
     /// The cache the phase reads in place of the row's tile, or null.
     IterCacheOp getReadCache();
+
+    /// The operations of this phase that compute `value`: its definition and,
+    /// transitively, the definitions of its operands, up to `stopAt` and to
+    /// values from outside the phase.
+    ::llvm::SetVector<::mlir::Operation *>
+    collectOperationsComputing(::mlir::Value value,
+                               ::mlir::Value stopAt = nullptr);
+
+    /// Clones the operations computing `value` at `builder`, with `index` in
+    /// place of `from`, and returns the clone of `value`.
+    ::mlir::Value cloneComputationAtIndex(::mlir::OpBuilder &builder,
+                                          ::mlir::Value value,
+                                          ::mlir::Value from,
+                                          ::mlir::Value index);
   }];
 }
 
@@ -278,6 +305,12 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
       "::mlir::Value", "getIndex", (ins)
     >,
     InterfaceMethod<
+      "Returns the shape the index this op produces addresses: its view's "
+      "input shape.",
+      "::M::MOSH::ShapeAttr", "getInShape", (ins), [{}],
+      "return $_op.getSpec().getSignature().getIn();"
+    >,
+    InterfaceMethod<
       "Materializes this transform's hoisted strided view: a tensor of this "
       "transform's output shape that a load addresses with the loop's own "
       "untransformed index. `tensor` is the original load target or, when "
@@ -288,6 +321,19 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
       "::mlir::Value", "createStridedView",
       (ins "::mlir::OpBuilder &":$builder, "::mlir::Value":$tensor,
            "const ::mlir::IRMapping &":$outerValues)
+    >,
+    InterfaceMethod<
+      "Returns the spec's signature. For a load index, `getOut()` is the "
+      "shape `getIndex()` addresses and `getIn()` the shape of the index it "
+      "returns.",
+      "::M::MAP::ViewSignatureAttr", "getSignature", (ins), [{}],
+      "return $_op.getSpec().getSignature();"
+    >,
+    InterfaceMethod<
+      "Returns whether `createStridedView` needs a contiguous `tensor`. Such a "
+      "view is contiguous itself, so a chain of these views stays valid.",
+      "bool", "requiresContiguousSource", (ins), [{}],
+      "return false;"
     >,
     InterfaceMethod<
       [{Tracks which loop dimension each coordinate of an index is.
@@ -422,7 +468,8 @@ def MAP_MaxSimdWidthInterface : OpInterface<"MaxSimdWidthInterface"> {
     implementing the interface vouches for
     its regions' index arguments: it translates what its regions require into
     its own index. The default is right for an op whose regions see the same
-    innermost coordinate as its own index, and that limits nothing itself.
+    innermost coordinate as its own index, and that limits nothing itself. An
+    index op implementing it vouches for its result the same way.
 
     Every other index in a kernel body, an op's index result or the index
     argument of a region of an op without the interface, is index computation

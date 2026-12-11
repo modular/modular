@@ -12,9 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.ffi import ErrNo
-from std.io import IOError, IOErrorKind
+from std.io import IOError
 from std.io._syscall import retry_io, retry_io_interrupted
-from std.testing import TestSuite, assert_equal
+from std.testing import TestSuite, assert_equal, assert_raises
 
 
 def test_retries_listed_kinds() raises:
@@ -39,12 +39,10 @@ def test_raises_unlisted_kinds() raises:
         calls += 1
         raise IOError(errno=ErrNo.EINTR, operation="read")
 
-    var kind = IOErrorKind.uncategorized
-    try:
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .interrupted
+    ):
         _ = retry_io[retry_kinds=[.would_block]](attempt)
-    except e:
-        kind = e.kind()
-    assert_equal(kind, IOErrorKind.interrupted)
     assert_equal(calls, 1)
 
 

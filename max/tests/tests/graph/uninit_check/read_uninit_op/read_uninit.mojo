@@ -44,8 +44,8 @@ struct ReadUninitOutput:
         comptime dtype = type_of(output).dtype
         comptime assert type_of(x).dtype == dtype
         comptime assert type_of(x).rank == type_of(output).rank
-        var output_ptr = output.to_tile_tensor[dtype]().ptr
-        var x_ptr = x.to_tile_tensor[dtype]().ptr
+        var output_ptr = output.to_tile_tensor[dtype]().unsafe_ptr()
+        var x_ptr = x.to_tile_tensor[dtype]().unsafe_ptr()
 
         # Read from the output BEFORE writing — this is uninitialized.
         # On GPU, the debug allocator has poisoned this with the

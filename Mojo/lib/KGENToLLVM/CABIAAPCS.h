@@ -30,11 +30,10 @@ namespace M::KGEN {
 ///   remain; otherwise passed entirely in memory (rollback-to-stack)
 /// - Structs >16 bytes: pass by pointer (indirect)
 /// - HFA (Homogeneous Float Aggregate): up to 4 float/vector fields in V0-V3
-/// - **Darwin vs Linux difference for variadic HFA:**
-///   Darwin (macOS/iOS): va_list is flat (GP/stack only); HFA variadic args
-///   must be coerced to integer so va_arg reads from GP save area.
-///   Linux AAPCS64: va_list has separate GP and VR save areas; HFA variadic
-///   args remain identity so va_arg reads correctly from VR save area.
+/// - A variadic HFA has the same form as a fixed HFA. On Darwin (macOS/iOS)
+///   it goes on the stack, as every variadic arg does; a 16-byte-aligned HFA
+///   is one i128 for each 16 bytes, so it starts at a 16-byte boundary. On
+///   Linux it goes in V registers, and va_arg reads it from the VR save area.
 // TODO: A proposed LLVM-native ABI lowering library (LLVMABI) would replace
 // this class. See:
 // https://discourse.llvm.org/t/rfc-an-abi-lowering-library-for-llvm/84495

@@ -55,6 +55,10 @@ W = 2
 CPU_DEVICE = DeviceRef.CPU()
 
 
+class PrefillReached(Exception):
+    """Stops a step's build at the draft's prefill."""
+
+
 class RecordingProposer:
     """Exposes prefill inputs and returns fixed logits."""
 
@@ -73,6 +77,8 @@ class RecordingProposer:
     prefill_slots: int = K + 1
 
     prefill_outputs: tuple[TensorValue, ...] = ()
+    prefill_merged_offsets: TensorValue | None = None
+    stop_at_prefill: bool = False
 
     def prefill(
         self,
@@ -85,6 +91,9 @@ class RecordingProposer:
             tokens,
             batch.return_n_logits,
         )
+        self.prefill_merged_offsets = batch.merged_offsets
+        if self.stop_at_prefill:
+            raise PrefillReached
         # Logits over the batch's slots, peaked at the slot index and at
         # the slot's own height, so a wrong-slot score differs.
         slots = self.prefill_slots
@@ -126,7 +135,7 @@ class RecordingProposer:
 
 
 def _graph_inputs(
-    per_row: bool, host_mirrors: bool = False
+    per_row: bool, host_mirrors: bool = False, data_parallel_degree: int = 1
 ) -> list[TensorType | BufferType]:
     inputs: list[TensorType | BufferType] = [
         TensorType(DType.int64, ["total_seq_len"], CPU_DEVICE),
@@ -147,7 +156,7 @@ def _graph_inputs(
     if host_mirrors:
         inputs += [
             TensorType(DType.uint32, ["input_row_offsets_len"], CPU_DEVICE),
-            TensorType(DType.int64, [2], CPU_DEVICE),
+            TensorType(DType.int64, [data_parallel_degree + 1], CPU_DEVICE),
         ]
     return inputs
 
@@ -159,6 +168,8 @@ def sequential_step_graph(
     head_free: bool = False,
     observe_prefill: bool = False,
     host_mirrors: bool = False,
+    data_parallel_degree: int = 1,
+    batch_size: int = B,
 ) -> Graph:
     """Builds a sequential driver graph around the recording proposer.
 
@@ -171,11 +182,18 @@ def sequential_step_graph(
         host_mirrors: Whether to build the step as a sharded target's,
             with the host offset mirror and splits, and append the
             verify's host merged offsets to the outputs.
+        data_parallel_degree: The replicas the step splits over. Above one
+            the build stops at the draft's prefill, since the draft loop
+            needs a device per replica, and the graph's driver outputs are
+            the merged offsets and the shifted tokens the prefill reads.
+            Requires ``host_mirrors``.
+        batch_size: The rows the stub caches hold.
 
     Returns:
         The graph with driver outputs, then any prefill observations, then
         the optional host offset mirror.
     """
+    assert data_parallel_degree == 1 or host_mirrors
     host_merged: list[TensorValue] = []
 
     def observe_host_offsets(batch: SequentialBatch) -> None:
@@ -183,7 +201,7 @@ def sequential_step_graph(
 
     with Graph(
         "sequential_per_row",
-        input_types=_graph_inputs(per_row, host_mirrors),
+        input_types=_graph_inputs(per_row, host_mirrors, data_parallel_degree),
     ) as graph:
         (
             tokens_in,
@@ -209,36 +227,47 @@ def sequential_step_graph(
             distributed=host_mirrors,
             observe_batch=observe_host_offsets if host_mirrors else None,
         )
+        driver.data_parallel_degree = data_parallel_degree
+        proposer.stop_at_prefill = data_parallel_degree > 1
         leaf = stub_kv_leaf(
-            ops.constant(np.zeros(B, dtype=np.int64), DType.int64, CPU_DEVICE),
+            ops.constant(
+                np.zeros(batch_size, dtype=np.int64), DType.int64, CPU_DEVICE
+            ),
             kv_blocks_in,
             CPU_DEVICE,
         )
-        outputs = driver._run(
-            tokens_in,
-            offsets_in,
-            drafts_in,
-            kv_collections=[leaf],
-            draft_kv_collections=[leaf],
-            passthrough_kv={},
-            return_n_logits=return_n_logits_in,
-            seed=ops.constant(0, DType.uint64, CPU_DEVICE),
-            temperature=ops.constant(0.0, DType.float32, CPU_DEVICE),
-            top_k=ops.constant(1, DType.int64, CPU_DEVICE),
-            max_k=ops.constant(1, DType.int64, CPU_DEVICE),
-            top_p=ops.constant(1.0, DType.float32, CPU_DEVICE),
-            min_top_p=ops.constant(1.0, DType.float32, CPU_DEVICE),
-            extra={"logits": logits_in},
-            batch_context_lengths=[
-                ops.constant(
-                    np.zeros(1, dtype=np.int64), DType.int64, CPU_DEVICE
-                )
-            ],
-            draft_scores=scores_in,
-            draft_score_coeffs=coeffs_in,
-            host_input_row_offsets=host_offsets_in,
-            data_parallel_splits=splits_in,
-        )
+        try:
+            outputs = driver._run(
+                tokens_in,
+                offsets_in,
+                drafts_in,
+                kv_collections=[leaf],
+                draft_kv_collections=[leaf],
+                passthrough_kv={},
+                return_n_logits=return_n_logits_in,
+                seed=ops.constant(0, DType.uint64, CPU_DEVICE),
+                temperature=ops.constant(0.0, DType.float32, CPU_DEVICE),
+                top_k=ops.constant(1, DType.int64, CPU_DEVICE),
+                max_k=ops.constant(1, DType.int64, CPU_DEVICE),
+                top_p=ops.constant(1.0, DType.float32, CPU_DEVICE),
+                min_top_p=ops.constant(1.0, DType.float32, CPU_DEVICE),
+                extra={"logits": logits_in},
+                batch_context_lengths=[
+                    ops.constant(
+                        np.zeros(1, dtype=np.int64), DType.int64, CPU_DEVICE
+                    )
+                ],
+                draft_scores=scores_in,
+                draft_score_coeffs=coeffs_in,
+                host_input_row_offsets=host_offsets_in,
+                data_parallel_splits=splits_in,
+            )
+        except PrefillReached:
+            assert proposer.prefill_merged_offsets is not None
+            outputs = (
+                proposer.prefill_merged_offsets,
+                proposer.prefill_outputs[1],
+            )
         graph.output(
             *outputs,
             *(proposer.prefill_outputs if observe_prefill else ()),
@@ -258,11 +287,12 @@ def execute(
     coeffs: np.ndarray | None = None,
     host_offsets: np.ndarray | None = None,
     splits: np.ndarray | None = None,
+    prompt_lens: Sequence[int] = PROMPT_LENS,
 ) -> list[np.ndarray]:
     """Runs the built step with the given buffers."""
     buffers = [
-        Buffer.from_numpy(np.arange(sum(PROMPT_LENS), dtype=np.int64) + 100),
-        Buffer.from_numpy(np.cumsum([0, *PROMPT_LENS]).astype(np.uint32)),
+        Buffer.from_numpy(np.arange(sum(prompt_lens), dtype=np.int64) + 100),
+        Buffer.from_numpy(np.cumsum([0, *prompt_lens]).astype(np.uint32)),
         Buffer.from_numpy(drafts),
         Buffer.from_numpy(logits),
         Buffer.from_numpy(return_n_logits),
@@ -281,7 +311,7 @@ def execute(
 
 def per_row_inputs(lengths: Sequence[int]) -> tuple[np.ndarray, np.ndarray]:
     """Returns scores and coefficients that select the given prefix lengths."""
-    scores = np.full((B, K), -5.0, dtype=np.float32)
+    scores = np.full((len(lengths), K), -5.0, dtype=np.float32)
     for row, length in enumerate(lengths):
         scores[row, :length] = 5.0
     coeffs = np.array([1.0] + [0.0] * K, dtype=np.float32)

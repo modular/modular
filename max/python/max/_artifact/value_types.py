@@ -331,6 +331,20 @@ def expect(value: object, type_: type[_T]) -> _T:
     )
 
 
+def decode_float(value: object) -> float:
+    """Returns a decoded JSON number as a ``float``.
+
+    JSON writes a whole float such as ``1.0`` as ``1``, so an ``int`` decodes
+    too; a ``bool`` does not.
+
+    Raises:
+        TypeError: If ``value`` is not a number.
+    """
+    if isinstance(value, int) and not isinstance(value, bool):
+        return float(value)
+    return expect(value, float)
+
+
 def unknown_fields(value: Mapping[str, object], cls: type) -> list[str]:
     """Returns the keys of ``value`` that aren't fields of ``cls``, sorted.
 

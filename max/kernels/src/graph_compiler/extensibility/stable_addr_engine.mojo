@@ -531,7 +531,7 @@ comptime StableTileTensor = TileTensor[
     _,
     MutUntrackedOrigin,
     Engine=StableAddrEngine[element_width=1],
-    address_space=.GENERIC,
+    address_space=.generic,
 ]
 """A `TileTensor` backed by `StableAddrEngine`.
 
@@ -571,6 +571,6 @@ def stable_tile_tensor[
         A slot-backed tile tensor at element offset zero.
     """
     comptime Storage = StableStorage[
-        dtype, MutUntrackedOrigin, AddressSpace.GENERIC
+        dtype, MutUntrackedOrigin, AddressSpace.generic
     ]
     return StableTileTensor[dtype, LayoutType](Storage(addr, 0), layout)

@@ -214,7 +214,7 @@ Choose a reference by its structural features:
 - [OLMo 3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/olmo3):
   Use when your model applies QK-norm across the full projection width and mixes
   sliding-window and full attention layers, with YaRN RoPE scaling.
-- [Gemma 3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma3_modulev3):
+- [Gemma 4](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/gemma4_modulev3):
   Use when your model applies QK-norm per head, places RMSNorm both before and
   after each sublayer, and alternates local and global attention.
 - [Phi-3](https://github.com/modular/modular/tree/main/max/python/max/pipelines/architectures/phi3_modulev3):
@@ -232,7 +232,7 @@ Choose a reference by its structural features:
   Use when your model interleaves Mamba state-space layers with attention
   layers.
 
-For vision-language models, start from `gemma3_modulev3`,
+For vision-language models, start from `gemma4_modulev3`,
 `idefics3_modulev3`, or `kimik2_5_modulev3`. Each reference organizes its
 files differently. For example, the `llama3_modulev3` module file is
 `llama3.py`.
@@ -510,7 +510,7 @@ class Olmo3(Module[[DecoderInputs], DecoderOutputs]):
 
 Each attention layer stores its layer index and receives a `PagedCacheValues`.
 It calls fused kernels from
-`max.nn.kernels`:
+[`max.nn.kernels`](/api/python/nn.kernels/):
 `rope_split_store_ragged()` applies RoPE and writes keys and values to the
 cache, and `flash_attention_ragged()` reads them back. MAX manages the paged
 memory behind the cache, using the settings in
@@ -650,8 +650,8 @@ A layer can call any operation in `max.functional`. For a graph op
 or kernel that takes
 [`TensorValue`](/api/python/generated/max.graph.TensorValue/) arguments,
 [`F.functional(fn)`](/api/python/functional/#max.functional.functional)
-wraps the function into one that takes and returns `Tensor` values. The
-`functional_kernels` module wraps its kernels this way.
+wraps the function into one that takes and returns `Tensor` values. Most ops
+in [`max.nn.kernels`](/api/python/nn.kernels/) wrap a graph kernel this way.
 
 ## Run on multiple GPUs
 

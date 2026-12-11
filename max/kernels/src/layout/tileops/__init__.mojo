@@ -62,6 +62,8 @@ You can import these APIs from the `layout.tileops` package:
 from layout.tileops import (
     can_tiled_load,
     can_tiled_store,
+    copy,
+    copy_sealed,
     tiled_load,
     tiled_store,
 )
@@ -79,13 +81,21 @@ from layout.atoms import (
     HasCount,
     LoadAtom,
     OperandMap,
+    SealsOnLastIssue,
     StoreAtom,
     Synchronous,
+    TransferAtom,
     same_engine,
 )
 from layout.bit_layout import BitLayout, bit, bits, is_bit_linear, placement
 from layout.tensor_engine import TensorEngine
-from layout.coord import ComptimeInt, Coord, DynamicCoord
+from layout.coord import (
+    UNKNOWN_VALUE,
+    ComptimeInt,
+    Coord,
+    CoordLike,
+    DynamicCoord,
+)
 from layout.layout import Layout, TensorLayout
 from layout.tmem_engine import TMEM_NUM_LANES, TMemEngine
 
@@ -435,7 +445,7 @@ def _base_clear(plan: _Plan, t: TileTensor) -> Bool:
 def _at[
     L: TensorLayout
 ](t: TileTensor, offset: UInt64, layout: L) -> t.OffsetViewType[
-    TypeList.of[Scalar[t.linear_idx_type]](), L
+    TypeList.Of[Scalar[t.linear_idx_type]](), L
 ]:
     """Returns the view of `t` from `offset` elements, with layout `L`."""
     return {t._offset_storage(Scalar[t.linear_idx_type](offset)), layout}
@@ -452,8 +462,8 @@ def _check_engine[E: AsyncEngine]():
 
 
 comptime _IssueLayout[values: Int, stride: Int] = Layout[
-    Coord[ComptimeInt[1], ComptimeInt[values]].element_types,
-    Coord[ComptimeInt[1], ComptimeInt[stride]].element_types,
+    Coord[ComptimeInt[1], ComptimeInt[values]].Ts,
+    Coord[ComptimeInt[1], ComptimeInt[stride]].Ts,
 ]
 """One issue's view of an operand: `values` elements `stride` apart."""
 
@@ -584,3 +594,354 @@ def tiled_store[
             _at(dst, _offset_of(dst, _deposit(j, plan.free_mem) | w), IssueM()),
             _at(src, _offset_of(src, _deposit(j, plan.free_reg)), IssueR()),
         )
+
+
+def _piece_extent[A: TransferAtom, rank: Int](i: Int) -> Int:
+    """Returns the extent of a piece of `A` along mode `i` of a rank-`rank`
+    tile: the atom's modes tile the tile's last modes, and each leading
+    mode takes pieces of extent 1."""
+    comptime lead = rank - A.shape.length
+    var e = 1
+    comptime for j in range(A.shape.length):
+        if lead + j == i:
+            e = A.shape[j]
+    return e
+
+
+def _piece_index[A: TransferAtom, LD: TensorLayout](p: Int, i: Int) -> Int:
+    """Returns mode `i`'s coordinate, in pieces, of piece `p`, with pieces
+    in row-major order."""
+    var q = p
+    var c = 0
+    comptime for k in range(LD.rank):
+        comptime m = LD.rank - 1 - k
+        comptime grid = LD.static_shape[m] // _piece_extent[A, LD.rank](m)
+        var r: Int
+        q, r = divmod(q, grid)
+        if m == i:
+            c = r
+    return c
+
+
+comptime _PieceExtent[
+    A: TransferAtom, rank: Int, i: Int
+]: CoordLike = ComptimeInt[_piece_extent[A, rank](i)]
+
+comptime _PieceAt[
+    A: TransferAtom, LD: TensorLayout, p: Int, i: Int
+]: CoordLike = ComptimeInt[_piece_index[A, LD](p, i)]
+
+comptime _PieceShape[A: TransferAtom, rank: Int] = Coord[
+    *TypeList.Tabulate[rank, _PieceExtent[A, rank, i=_]]()
+]
+"""The shape of one piece of `A` in a rank-`rank` tile."""
+
+comptime _PieceCoord[A: TransferAtom, LD: TensorLayout, p: Int] = Coord[
+    *TypeList.Tabulate[LD.rank, _PieceAt[A, LD, p, i=_]]()
+]
+"""The coordinates, in pieces, of piece `p` of a tile of layout `LD`."""
+
+
+def _map_fits[
+    A: TransferAtom, E: TensorEngine
+](map: OperandMap, strides: Array[Int, A.shape.length]) -> Bool:
+    """Returns whether a piece of `A` whose modes step `strides` elements in
+    engine `E` sits where `map` names.
+
+    Each index bit the map fixes selects a coordinate bit of the piece, the
+    atom's mode 0 lowest, and must reach the offset the map names."""
+    var conv = _offset_map[E](map.encoding, size_of[A.dtype]())
+    var index = map.fixed.dom
+    while index != 0:
+        var d = Int(count_trailing_zeros(index))
+        index &= index - 1
+        var want = _image(conv, map.fixed.img[d])
+        var got = -1
+        var low = 0
+        comptime for j in range(A.shape.length):
+            comptime width = _log2(A.shape[j])
+            if d >= low and d < low + width:
+                got = strides[j] << (d - low)
+            low += width
+        if got < 0 or want == _NO_MATCH or UInt64(got) != want:
+            return False
+    return True
+
+
+def _steps_clear[
+    rank: Int, //, A: TransferAtom, E: TensorEngine, LD: TensorLayout
+](map: OperandMap, strides: Array[Int, rank]) -> Bool:
+    """Returns whether the step from one piece of `A` to the next, along
+    each mode of a tile of `LD`'s shape whose modes step `strides` elements
+    in engine `E`, keeps clear of the address bits `map` avoids.
+
+    `_map_fits` checks one piece; this checks where the other pieces start.
+    A mode that holds one piece takes no step."""
+    comptime assert rank == LD.rank, "a stride for each mode"
+    var conv = _offset_map[E](map.encoding, size_of[A.dtype]())
+    var avoid = _image(conv, map.avoid & conv.dom)
+    comptime for m in range(LD.rank):
+        comptime e = _piece_extent[A, LD.rank](m)
+        if LD.static_shape[m] > e and UInt64(strides[m] * e) & avoid != 0:
+            return False
+    return True
+
+
+@always_inline
+def _base_clear_of[map: OperandMap](t: TileTensor) -> Bool:
+    """Returns whether `t`'s first piece starts clear of the address bits
+    `map` avoids. The layout checks give only offsets from the base, so a
+    misaligned base needs this run-time check."""
+    comptime if map.encoding == AddressEncoding.BYTES:
+        return UInt64(Int(t.unsafe_ptr())) & map.avoid == 0
+    else:
+        return True
+
+
+def _all_static_strides[L: TensorLayout]() -> Array[Int, L.rank]:
+    """Returns the static strides of every mode of `L`."""
+    var strides = Array[Int, L.rank](fill=0)
+    comptime for m in range(L.rank):
+        strides[m] = L.static_stride[m]
+    return strides^
+
+
+def _static_strides[
+    A: TransferAtom, L: TensorLayout
+]() -> Array[Int, A.shape.length]:
+    """Returns the static strides of the last modes of `L` that `A`'s modes
+    tile."""
+    comptime k = A.shape.length
+    var strides = Array[Int, k](fill=0)
+    comptime for j in range(k):
+        strides[j] = L.static_stride[L.rank - k + j]
+    return strides^
+
+
+def _strides_known[A: TransferAtom, L: TensorLayout]() -> Bool:
+    """Returns whether the strides of the modes of `L` that `A` tiles are
+    known at compile time."""
+    comptime k = A.shape.length
+    comptime if k < 1 or k > L.rank or L.rank != L.flat_rank:
+        return False
+    else:
+        comptime for j in range(k):
+            if L.static_stride[L.rank - k + j] == UNKNOWN_VALUE:
+                return False
+        return True
+
+
+def _pieces_fit[A: TransferAtom, LD: TensorLayout, ED: TensorEngine]() -> Bool:
+    """Returns whether a destination tile of layout `LD` in engine `ED`
+    splits into whole pieces of `A`, each laid out where `A.dst_map` writes
+    and starting clear of the bits it avoids.
+
+    The atom's modes tile the destination's last modes, mode for mode."""
+    comptime k = A.shape.length
+    comptime if (
+        k < 1 or k > LD.rank or LD.rank != LD.flat_rank or not LD.all_dims_known
+    ):
+        return False
+    else:
+        comptime for j in range(k):
+            comptime e = A.shape[j]
+            if e & (e - 1) != 0 or LD.static_shape[LD.rank - k + j] % e != 0:
+                return False
+        return _map_fits[A, ED](
+            A.dst_map, _static_strides[A, LD]()
+        ) and _steps_clear[A, ED, LD](A.dst_map, _all_static_strides[LD]())
+
+
+def _source_fits[
+    A: TransferAtom,
+    LS: TensorLayout,
+    ES: TensorEngine,
+    LD: TensorLayout = LS,
+]() -> Bool:
+    """Returns whether each piece of a source of layout `LS` in engine `ES`,
+    split as a destination of layout `LD` is, sits where `A.src_map` reads
+    and starts clear of the bits it avoids. A source with runtime strides
+    passes here, and `copy` checks it at run time."""
+    comptime k = A.shape.length
+    comptime if k < 1 or k > LS.rank or LS.rank != LS.flat_rank:
+        return False
+    elif not LS.stride_known:
+        return True
+    else:
+        return _map_fits[A, ES](
+            A.src_map, _static_strides[A, LS]()
+        ) and _steps_clear[A, ES, LD](A.src_map, _all_static_strides[LS]())
+
+
+def _piece_count[A: TransferAtom, LD: TensorLayout]() -> Int:
+    """Returns how many pieces of `A` a destination of layout `LD` holds."""
+    var n = 1
+    comptime for m in range(LD.rank):
+        n *= LD.static_shape[m] // _piece_extent[A, LD.rank](m)
+    return n
+
+
+@always_inline
+def _issue_pieces[
+    count: Int,
+    A: TransferAtom,
+    T: DType,
+    LD: TensorLayout,
+    ED: TensorEngine,
+    LS: TensorLayout,
+    ES: TensorEngine,
+](
+    atom: A,
+    dst: MutTileTensor[T, LD, Engine=ED, ...],
+    src: ImmTileTensor[T, LS, Engine=ES, ...],
+):
+    """Issues `atom` on the first `count` pieces, in row-major order."""
+    comptime assert (
+        LD.is_affine and LS.is_affine
+    ), "copy: source and destination layouts must be affine"
+    comptime assert LS.rank == LD.rank, "copy: source and destination ranks"
+    comptime for m in range(LD.rank):
+        comptime if LS.static_shape[m] == UNKNOWN_VALUE:
+            debug_assert(
+                Int(src.layout.shape_coord()[m]) == LD.static_shape[m],
+                "copy: the source's shape differs from the destination's",
+            )
+        else:
+            comptime assert (
+                LS.static_shape[m] == LD.static_shape[m]
+            ), "copy: the source's shape differs from the destination's"
+    comptime assert _pieces_fit[A, LD, ED](), (
+        "copy: the destination does not split into whole pieces of the"
+        " atom, laid out as the atom writes"
+    )
+    comptime assert _source_fits[
+        A, LS, ES, LD
+    ](), "copy: the source's pieces are not laid out as the atom reads"
+    comptime if not LS.stride_known:
+        comptime k = A.shape.length
+        var strides = Array[Int, LS.rank](fill=0)
+        var piece = Array[Int, k](fill=0)
+        comptime for m in range(LS.rank):
+            strides[m] = Int(src.layout.stride_coord()[m])
+        comptime for j in range(k):
+            piece[j] = strides[LS.rank - k + j]
+        debug_assert(
+            _map_fits[A, ES](A.src_map, piece)
+            and _steps_clear[A, ES, LD](A.src_map, strides),
+            "copy: the source's pieces are not laid out as the atom reads",
+        )
+    debug_assert(
+        _base_clear_of[A.dst_map](dst) and _base_clear_of[A.src_map](src),
+        "copy: an operand's base is not aligned as the atom needs",
+    )
+    # Each piece is one instruction issue, so the issues unroll as a kernel
+    # written by hand would, each at a static offset.
+    comptime for p in range(count):
+        atom(
+            dst.tile(_PieceShape[A, LD.rank](), _PieceCoord[A, LD, p]()),
+            src.tile(_PieceShape[A, LD.rank](), _PieceCoord[A, LD, p]()),
+        )
+
+
+@always_inline
+def copy[
+    A: TransferAtom,
+    T: DType,
+    LD: TensorLayout,
+    ED: TensorEngine,
+    LS: TensorLayout,
+    ES: TensorEngine,
+](
+    atom: A,
+    dst: MutTileTensor[T, LD, Engine=ED, ...],
+    src: ImmTileTensor[T, LS, Engine=ES, ...],
+):
+    """Copies a memory tile into another with `atom`, one issue a piece.
+
+    The destination, typically an on-chip slot, splits into pieces of
+    `atom`'s shape: an atom of rank `k` tiles the destination's last `k`
+    modes, and each leading mode takes pieces of extent 1. Each piece must
+    sit where the atom's destination map writes, and each issue copies one
+    piece, in row-major order, from the same coordinates of `src`. Each
+    piece of `src` must sit where the atom's source map reads. Every piece
+    of either operand must start clear of the address bits its map avoids,
+    such as the bytes of one vector access. The source's shape and strides
+    may be runtime values, which a `debug_assert` checks. Nothing
+    waits: the caller completes the copy through a route of
+    `A.AsyncEngine`, such as the barrier the atom was built with. On an
+    engine whose only route is `Handled`, a later `copy_sealed` with
+    `ordered=True` covers this copy's pieces.
+
+    Parameters:
+        A: The transfer atom.
+        T: The element type.
+        LD: The destination's layout.
+        ED: The destination's engine.
+        LS: The source's layout.
+        ES: The source's engine.
+
+    Args:
+        atom: The atom to issue.
+        dst: The tile to write, with static shape and strides.
+        src: The tile to read, with `dst`'s shape.
+    """
+    _issue_pieces[_piece_count[A, LD]()](atom, dst, src)
+
+
+@always_inline
+def copy_sealed[
+    A: SealsOnLastIssue,
+    T: DType,
+    LD: TensorLayout,
+    ED: TensorEngine,
+    LS: TensorLayout,
+    ES: TensorEngine,
+    //,
+    ordered: Bool = True,
+](
+    atom: A,
+    dst: MutTileTensor[T, LD, Engine=ED, ...],
+    src: ImmTileTensor[T, LS, Engine=ES, ...],
+) -> A.Sealing[ordered].Token:
+    """Copies a memory tile as `copy` does, issuing the last piece with
+    `atom`'s sealing variant.
+
+    A seal covers this thread's batch on the engine, not one copy, so the
+    caller picks its form. An ordered seal covers every earlier issue,
+    including those of earlier `copy` calls. An unordered seal skips that
+    stall but covers its own piece alone, so it takes a copy of one piece
+    with no earlier issue the caller waits on through this token.
+
+    Parameters:
+        A: The transfer atom.
+        T: The element type.
+        LD: The destination's layout.
+        ED: The destination's engine.
+        LS: The source's layout.
+        ES: The source's engine.
+        ordered: Whether the token also covers this thread's earlier issues
+            on the engine.
+
+    Args:
+        atom: The atom to issue.
+        dst: The tile to write, with static shape and strides.
+        src: The tile to read, with `dst`'s shape.
+
+    Returns:
+        The token that covers the copy, for `A.AsyncEngine`'s handle route
+        to wait on.
+
+    Constraints:
+        `ordered`, or `dst` holds one piece of `atom`.
+    """
+    comptime pieces = _piece_count[A, LD]()
+    comptime assert (
+        ordered or pieces == 1
+    ), "copy_sealed: an unordered seal covers one piece, and this copy has more"
+    _issue_pieces[pieces - 1](atom, dst, src)
+    var last = atom.sealing[ordered=ordered]()
+    comptime at = pieces - 1
+    return last(
+        dst.tile(_PieceShape[A, LD.rank](), _PieceCoord[A, LD, at]()),
+        src.tile(_PieceShape[A, LD.rank](), _PieceCoord[A, LD, at]()),
+    )

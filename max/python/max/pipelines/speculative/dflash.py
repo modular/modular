@@ -17,12 +17,16 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Protocol, runtime_checkable
 
+from max import functional as F
 from max.dtype import DType
 from max.graph import BufferValue, TensorValue, ops
-from max.nn.kv_cache import PagedCacheValues
+from max.nn import Module as ModuleV3
+from max.nn.kv_cache import KVCacheInputsPerDevice, PagedCacheValues
 from max.nn.legacy.embedding import Embedding, VocabParallelEmbedding
 from max.nn.legacy.linear import ColumnParallelLinear, Linear
+from max.tensor import Tensor
 
+from ._tensor_compat import as_graph_values
 from .block_driver import (
     Accepted,
     BlockBatch,
@@ -30,9 +34,15 @@ from .block_driver import (
     block_kv_with_dispatch,
     local_row_offsets,
 )
+from .driver import TensorAdapter
 from .unified_graph_ops import broadcast_per_device, mask_padded_tail
 
-__all__ = ["DFlashDraft", "DFlashProposer"]
+__all__ = [
+    "DFlashDraft",
+    "DFlashModuleV3Draft",
+    "DFlashModuleV3Proposer",
+    "DFlashProposer",
+]
 
 
 @runtime_checkable
@@ -294,3 +304,182 @@ class DFlashProposer:
             logits, int(vocab), self.sampleable_vocab_size
         )
         return logits.rebind([batch.num_draft_seqs, self.num_drafts, vocab])
+
+
+@runtime_checkable
+class DFlashModuleV3Draft(Protocol):
+    """What :class:`DFlashModuleV3Proposer` calls on its ModuleV3 draft.
+
+    :class:`DFlashDraft`'s calls, on one device's ``Tensor`` values. The
+    caches stay graph values, which the draft places on its own mesh.
+    """
+
+    supports_zero_draft_rows: bool
+    ctx_at_draft_cache_length: bool
+
+    @property
+    def embed_tokens(self) -> ModuleV3[[Tensor], Tensor]:
+        """The target's embedding."""
+        ...
+
+    @property
+    def lm_head(self) -> ModuleV3[[Tensor], Tensor]:
+        """The target's head."""
+        ...
+
+    def materialize(
+        self,
+        target_hidden: Sequence[Tensor],
+        input_row_offsets: Sequence[Tensor],
+        kv_collections: Sequence[PagedCacheValues],
+        signal_buffers: Sequence[Tensor],
+        /,
+    ) -> None:
+        """Writes the context's K/V into the draft's cache."""
+        ...
+
+    def mask_embeddings(self, target_mask: Sequence[Tensor], /) -> list[Tensor]:
+        """Returns the ``[1, hidden]`` row every mask slot of a block takes."""
+        ...
+
+    def forward_block(
+        self,
+        input_embeds: Sequence[Tensor],
+        kv_collections: Sequence[PagedCacheValues],
+        input_row_offsets: Sequence[Tensor],
+        signal_buffers: Sequence[Tensor],
+        /,
+    ) -> list[Tensor]:
+        """Runs the draft over one embedded block."""
+        ...
+
+
+def _sample_all(logits: TensorValue, *, sampler: DraftSampler) -> TensorValue:
+    return sampler.sample_all(logits)
+
+
+class DFlashModuleV3Proposer(TensorAdapter):
+    """Drafts a block through the target's embedding and head, on ModuleV3.
+
+    :class:`DFlashProposer`'s block, scales and head, for a ModuleV3 draft
+    and target on one device.
+    """
+
+    samples_from_anchor = False
+
+    def __init__(
+        self,
+        draft: DFlashModuleV3Draft,
+        *,
+        block_size: int,
+        num_drafts: int,
+        mask_token_id: int,
+        hidden_size: int,
+        embedding_multiplier: float = 1.0,
+        logits_scaling: float = 1.0,
+        final_logit_softcapping: float | None = None,
+        sampleable_vocab_size: int | None = None,
+    ) -> None:
+        self.draft = draft
+        self.block_size = block_size
+        self.num_drafts = num_drafts
+        self.mask_token_id = mask_token_id
+        self.hidden_size = hidden_size
+        self.embedding_multiplier = embedding_multiplier
+        self.logits_scaling = logits_scaling
+        self.final_logit_softcapping = final_logit_softcapping
+        self.sampleable_vocab_size = sampleable_vocab_size
+        self.supports_zero_draft_rows = draft.supports_zero_draft_rows
+        self.ctx_at_draft_cache_length = draft.ctx_at_draft_cache_length
+
+    def materialize(
+        self,
+        batch: BlockBatch[Tensor, Tensor, Tensor],
+        target_hidden: list[Tensor],
+        ctx_kv: list[KVCacheInputsPerDevice[Tensor, Tensor]],
+    ) -> None:
+        """Writes the target's context K/V into the draft's cache."""
+        self.draft.materialize(
+            target_hidden,
+            batch.merged_offsets_per_dev,
+            as_graph_values(ctx_kv),
+            batch.signal_buffers,
+        )
+
+    def embed_block(
+        self, batch: BlockBatch[Tensor, Tensor, Tensor], block_ids: Tensor
+    ) -> list[Tensor]:
+        """Embeds each anchor, then fills its mask slots with the draft's row.
+
+        The mask token and the anchors embed in one call.
+        """
+        k, hidden = self.block_size, self.hidden_size
+        mask_id = F.constant(
+            self.mask_token_id, DType.int64, device=block_ids.device
+        ).reshape([1])
+        embeds = self.draft.embed_tokens(
+            F.concat([mask_id, block_ids.reshape([-1, k])[:, 0]])
+        )
+        if self.embedding_multiplier != 1.0:
+            embeds = embeds * float(self.embedding_multiplier)
+        (mask,) = self.draft.mask_embeddings(
+            [F.slice_tensor(embeds, [(slice(0, 1), 1)])]
+        )
+        anchors = F.slice_tensor(embeds, [(slice(1, None), "dflash_anchors")])
+        tail = F.broadcast_to(
+            mask.reshape([1, 1, hidden]), [anchors.shape[0], k - 1, hidden]
+        )
+        block = F.concat([anchors.unsqueeze(1), tail], axis=1)
+        return [block.reshape([-1, hidden])]
+
+    def forward_block(
+        self,
+        batch: BlockBatch[Tensor, Tensor, Tensor],
+        embeds: list[Tensor],
+        offsets: list[Tensor],
+        block_kv: list[KVCacheInputsPerDevice[Tensor, Tensor]],
+    ) -> list[Tensor]:
+        """Runs the draft over the embedded block."""
+        return self.draft.forward_block(
+            embeds,
+            block_kv_with_dispatch(as_graph_values(block_kv), self.block_size),
+            offsets,
+            batch.signal_buffers,
+        )
+
+    def head(
+        self,
+        batch: BlockBatch[Tensor, Tensor, Tensor],
+        block_hs: list[Tensor],
+        accepted: Accepted,
+        sampler: DraftSampler,
+    ) -> Tensor:
+        """Scores the drafted slots through the head and samples them.
+
+        The slots are those after each block's anchor, which carries the
+        committed token, not a proposal.
+        """
+        del accepted
+        (hs,) = block_hs
+        k, n, hidden = self.block_size, self.num_drafts, self.hidden_size
+        rows = hs.shape[0] // k
+        blocks = F.rebind(hs, [rows * k, hidden]).reshape([rows, k, hidden])
+        # A quantized head takes rank-2 rows.
+        drafted = blocks[:, 1 : 1 + n, :].reshape([-1, hidden])
+        logits = self.draft.lm_head(drafted).cast(DType.float32)
+        if self.logits_scaling != 1.0:
+            logits = logits / self.logits_scaling
+        cap = self.final_logit_softcapping
+        if cap is not None:
+            logits = F.tanh(logits / cap) * cap
+        vocab = int(logits.shape[-1])
+        if self.sampleable_vocab_size is not None:
+            logits = F.functional(mask_padded_tail)(
+                logits, vocab, self.sampleable_vocab_size
+            )
+        # The head's logits carry the batch's row count, which the selector
+        # reads these beside.
+        logits = F.rebind(
+            logits.reshape([-1, n, vocab]), [batch.num_draft_seqs, n, vocab]
+        )
+        return F.functional(_sample_all)(logits, sampler=sampler)

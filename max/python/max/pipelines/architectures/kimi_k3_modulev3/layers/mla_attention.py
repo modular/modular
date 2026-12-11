@@ -198,17 +198,23 @@ class KimiK3MLAAttention(Module[..., Tensor]):
             in_dim=num_heads * v_head_dim, out_dim=hidden_size, bias=False
         )
 
-    def input_projections(self, x: Tensor) -> tuple[Tensor, Tensor, Tensor]:
+    def input_projections(
+        self, x: Tensor
+    ) -> tuple[Tensor, Tensor, Tensor, Tensor]:
         """Runs the fused input GEMM and splits out its three projections.
 
         Args:
             x: The layer input, ``hidden_size`` wide on its last axis.
 
         Returns:
-            ``(q_a, kv_a, gate_pre)`` over ``x``'s leading axes: the query
-            latent and the compressed key/value with its MQA rope tail, both
-            unnormalized and replicated, and the output gate's pre-sigmoid
-            logits, sharded by head under TP.
+            ``(q_a, kv_a, gate_pre, fused)`` over ``x``'s leading axes: the
+                query latent and the compressed key/value with its MQA rope
+                tail, both unnormalized and replicated, the output gate's
+                pre-sigmoid logits, sharded by head under TP, and the fused
+                projection the three are slices of. A consumer that reads the
+                gate where it lies -- the DCP merge's fold -- takes ``fused``
+                and the gate columns' offset rather than the slice, which is
+                a strided view the compiler copies first.
         """
         # q_a and kv_a are replicated while the gate is head-sharded, so each
         # rank's block of the fused weight is [q_a | kv_a | g_r], with its own
@@ -225,7 +231,8 @@ class KimiK3MLAAttention(Module[..., Tensor]):
         tp_size = mesh.axis_size(TP) if TP in mesh.axis_names else 1
         # The sizes are GLOBAL: a distributed `split` sections each rank's
         # own [q_a | kv_a | g_r] block.
-        q_a, kv_a, gate_pre = (x.cast(weight.dtype) @ weight.T).split(
+        fused = x.cast(weight.dtype) @ weight.T
+        q_a, kv_a, gate_pre = fused.split(
             [
                 tp_size * self.q_lora_rank,
                 tp_size * (self.kv_lora_rank + self.qk_rope_head_dim),
@@ -240,7 +247,7 @@ class KimiK3MLAAttention(Module[..., Tensor]):
             replicated = NamedMapping(q_a.mesh, (None,) * q_a.rank)
             q_a = q_a.rebind_mapping(replicated)
             kv_a = kv_a.rebind_mapping(replicated)
-        return q_a, kv_a, gate_pre
+        return q_a, kv_a, gate_pre, fused
 
     def forward(self, x: Tensor) -> Tensor:
         """Runs the MLA attention over ``x``.
@@ -253,7 +260,7 @@ class KimiK3MLAAttention(Module[..., Tensor]):
             ``[batch, seq_len, hidden]``.
         """
         batch, seq_len = x.shape[0], x.shape[1]
-        q_a, compressed_kv, gate_pre = self.input_projections(x)
+        q_a, compressed_kv, gate_pre, _fused = self.input_projections(x)
 
         q_lat = self.q_a_layernorm(q_a)
         q = F.reshape(
@@ -350,7 +357,7 @@ class KimiK3MLAAttention(Module[..., Tensor]):
         )
         total_seq_len = x.shape[0]
         layer_idx = F.constant(self.layer_idx, DType.uint32, device=CPU())
-        q_a, compressed_kv, gate_pre = self.input_projections(x)
+        q_a, compressed_kv, gate_pre, _fused = self.input_projections(x)
 
         q_lat = self.q_a_layernorm(q_a)
         query = F.reshape(
@@ -449,7 +456,7 @@ class KimiK3MLAAttention(Module[..., Tensor]):
         # `kv` stays UNNORMALIZED: the kernel normalizes the latent half in
         # place in the cache after storing it, so normalizing here would
         # apply the gain twice.
-        q_a, kv, gate_pre = self.input_projections(x)
+        q_a, kv, gate_pre, _fused = self.input_projections(x)
 
         q_lat = self.q_a_layernorm(q_a)
         query = F.reshape(
@@ -457,21 +464,7 @@ class KimiK3MLAAttention(Module[..., Tensor]):
             [total_seq_len, self.num_heads, self.q_head_dim],
         )
 
-        # `kv_b_proj.weight` is `[heads * (qk_nope + v_head_dim), kv_lora_rank]`
-        # with each head's rows contiguous, so a row-sharded TP copy keeps
-        # whole heads and this reshape holds per device.
-        kv_b = F.reshape(
-            self.kv_b_proj.weight.T,
-            [
-                self.kv_lora_rank,
-                self.num_heads,
-                self.qk_nope_head_dim + self.v_head_dim,
-            ],
-        )
-        if kv_b.is_distributed:
-            kv_b = kv_b.rebind_mapping(
-                NamedMapping(kv_b.mesh, (None, TP, None))
-            )
+        kv_b = self.kv_b_by_head()
         w_uk_base = kv_b[:, :, : self.qk_nope_head_dim]
 
         # The kernel applies the gate when its decode branch runs and falls
@@ -514,16 +507,60 @@ class KimiK3MLAAttention(Module[..., Tensor]):
             # fold; see `_folds_output_gate`.
             output_gate=gate_pre if fuse_output_gate else None,
         )
+        return self.gate_and_project(
+            attn, gate_pre, gate_folded=fuse_output_gate
+        )
+
+    def kv_b_by_head(self) -> Tensor:
+        """Returns ``kv_b_proj``'s weight as ``[rank, heads, k+v]``.
+
+        ``kv_b_proj.weight`` is ``[heads * (qk_nope + v_head_dim), kv_lora_rank]``
+        with each head's rows contiguous, so a row-sharded TP copy keeps whole
+        heads and this reshape holds per device. The fused latent kernels read
+        k and v as two slices of it -- ``[..., :qk_nope_head_dim]`` and
+        ``[..., qk_nope_head_dim:]`` -- which is why it is returned whole.
+        """
+        kv_b = F.reshape(
+            self.kv_b_proj.weight.T,
+            [
+                self.kv_lora_rank,
+                self.num_heads,
+                self.qk_nope_head_dim + self.v_head_dim,
+            ],
+        )
+        if kv_b.is_distributed:
+            kv_b = kv_b.rebind_mapping(
+                NamedMapping(kv_b.mesh, (None, TP, None))
+            )
+        return kv_b
+
+    def gate_and_project(
+        self, attn: Tensor, gate_pre: Tensor, *, gate_folded: bool = False
+    ) -> Tensor:
+        """Applies the output gate to an attention output and projects it.
+
+        Args:
+            attn: ``[total_seq_len, num_heads, v_head_dim]`` attention output.
+            gate_pre: The fused projection's gate logits over the layer input.
+            gate_folded: Whether the attention kernel already applied the
+                gate, in which case only the projection runs.
+
+        Returns:
+            ``[total_seq_len, hidden]``.
+        """
         if attn.is_distributed:
+            # `o_proj`'s rows are head-sharded, so the flatten needs a
+            # resolved placement to slice along.
             attn = attn.rebind_mapping(
                 NamedMapping(attn.mesh, (None, TP, None))
             )
         attn = F.reshape(
-            attn, [total_seq_len, self.num_heads * self.v_head_dim]
+            attn, [attn.shape[0], self.num_heads * self.v_head_dim]
         )
-
-        if fuse_output_gate:
+        if gate_folded:
             return self.o_proj(attn)
+        # Activated where it multiplies, so the sigmoid fuses into the product
+        # instead of running as its own launch after the GEMM.
         return self.o_proj(attn * F.sigmoid(gate_pre))
 
 
@@ -603,7 +640,10 @@ def _require_mla_cache_field(value: Tensor | None, name: str) -> Tensor:
 
 
 def tensor_parallel_mla_attention(
-    layer: KimiK3MLAAttention, mesh: DeviceMesh
+    layer: KimiK3MLAAttention,
+    mesh: DeviceMesh,
+    *,
+    projection_mapping: NamedMapping | None = None,
 ) -> KimiK3MLAAttention:
     """Shards an MLA layer by head along the ``tp`` mesh axis.
 
@@ -613,6 +653,16 @@ def tensor_parallel_mla_attention(
     output dim, and ``o_proj`` is sharded on its input dim, so the caller
     must allreduce the output. The head-sharded output gate joins the
     latent projections in one GEMM (``input_projections``).
+
+    Args:
+        layer: The layer to shard in place.
+        mesh: The model mesh.
+        projection_mapping: Where ``q_b_proj`` and ``kv_b_proj`` shard, when
+            that is not the model mesh's ``tp`` axis: under decode context
+            parallelism with a replicated query they shard by DCP group on
+            the mesh's DCP view (see :func:`tensor_parallel_dsa_attention`).
+            The gate and ``o_proj`` always follow the model mesh's ``tp``
+            axis, since the merge hands each rank back its own of those.
     """
     tp_size = mesh.axis_size(TP)
     if tp_size == 1:
@@ -621,7 +671,8 @@ def tensor_parallel_mla_attention(
 
     row_mapping = NamedMapping(mesh, (TP, None))
     layer.g_proj.weight = layer.g_proj.weight.to(row_mapping)
-    layer.q_b_proj.weight = layer.q_b_proj.weight.to(row_mapping)
-    layer.kv_b_proj.weight = layer.kv_b_proj.weight.to(row_mapping)
+    head_mapping = projection_mapping or row_mapping
+    layer.q_b_proj.weight = layer.q_b_proj.weight.to(head_mapping)
+    layer.kv_b_proj.weight = layer.kv_b_proj.weight.to(head_mapping)
     layer.o_proj.weight = layer.o_proj.weight.to(NamedMapping(mesh, (None, TP)))
     return layer

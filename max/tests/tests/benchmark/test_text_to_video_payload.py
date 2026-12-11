@@ -23,14 +23,10 @@ import pytest
 from max.benchmark.benchmark_serving import _build_session
 from max.benchmark.benchmark_shared.backend_names import Backend
 from max.benchmark.benchmark_shared.config import (
-    PIXEL_GENERATION_TASKS,
-    BenchmarkTask,
     ServingBenchmarkConfig,
     get_pixel_gen_endpoint,
 )
-from max.benchmark.benchmark_shared.datasets.pixel_synthetic import (
-    SyntheticPixelBenchmarkDataset,
-)
+from max.benchmark.benchmark_shared.datasets import pixel_synthetic
 from max.benchmark.benchmark_shared.datasets.types import (
     PixelGenerationImageOptions,
     PixelGenerationSampledRequest,
@@ -46,6 +42,10 @@ from max.benchmark.benchmark_shared.request import (
 )
 from max.benchmark.benchmark_shared.single_turn import (
     build_single_turn_request_input,
+)
+from max.benchmark.benchmark_shared.tasks import (
+    PIXEL_GENERATION_TASKS,
+    BenchmarkTask,
 )
 from tests.benchmark.benchmark_fakes import unused_session
 
@@ -71,7 +71,7 @@ def test_mach_video_session_routes_sampled_payload_to_responses(
         image_guidance_scale=4.0,
         num_frames=81,
     )
-    session = _build_session(args)
+    session = _build_session(args, server_liveness=None)
     assert session.endpoint == "/v1/responses"
     assert session.api_url == "http://localhost:8000/v1/responses"
     driver_class = get_request_driver_class(session.api_url, task=task)
@@ -114,11 +114,8 @@ def test_mach_video_session_routes_sampled_payload_to_responses(
 
 
 def test_synthetic_pixel_dataset_propagates_num_frames() -> None:
-    dataset = SyntheticPixelBenchmarkDataset()
-    dataset.dataset_name = "synthetic-pixel"
-    samples = dataset.sample_requests(
+    samples = pixel_synthetic.sample_requests(
         num_requests=2,
-        tokenizer=None,
         benchmark_task="text-to-video",
         image_width=480,
         image_height=480,
@@ -184,6 +181,7 @@ def test_pixel_generation_payload_routes_image_when_no_num_frames() -> None:
 @pytest.mark.parametrize(
     ("backend", "task", "expected"),
     [
+        pytest.param("mach", "text-to-image", "/v1/responses", id="mach_image"),
         pytest.param(
             "vllm", "text-to-video", "/v1/videos/sync", id="vllm_video"
         ),
@@ -199,6 +197,13 @@ def test_get_pixel_gen_endpoint(
     backend: Backend, task: BenchmarkTask, expected: str
 ) -> None:
     assert get_pixel_gen_endpoint(backend, task) == expected
+
+
+def test_mach_image_default_does_not_advertise_unsupported_image_editing() -> (
+    None
+):
+    with pytest.raises(ValueError, match="default pixel-generation endpoint"):
+        get_pixel_gen_endpoint("mach", "image-to-image")
 
 
 # ---------------------------------------------------------------------------

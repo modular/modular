@@ -113,36 +113,6 @@ struct AccumTile[dtype: DType, size: Int](Copyable, Movable):
 
 
 # =============================================================================
-# AccumBarrier - Accumulator pipeline barrier helper
-# =============================================================================
-
-
-struct AccumBarrier[cta_group: Int](TrivialRegisterPassable):
-    """Pipeline barrier helper for single-CTA vs 2-CTA arrival patterns."""
-
-    @staticmethod
-    @inline(.always)
-    def arrive(pipeline: ProducerConsumerPipeline, stage: UInt32):
-        """Signal accumulator arrival on pipeline barrier."""
-
-        comptime if Self.cta_group == 1:
-            from max.gpu.sync import mbarrier_arrive
-
-            _ = mbarrier_arrive(rebind[MbarPtr](pipeline.consumer_mbar(stage)))
-        else:
-            from max.gpu.sync import umma_arrive_leader_cta
-
-            umma_arrive_leader_cta(
-                rebind[MbarPtr](pipeline.consumer_mbar(stage))
-            )
-
-
-# Import for AccumBarrier
-from structured_kernels.pipeline import ProducerConsumerPipeline
-from structured_kernels.pipeline_backend import MbarPtr
-
-
-# =============================================================================
 # store_fragment_to_smem - Static helper for st.matrix operations
 # =============================================================================
 
@@ -157,7 +127,7 @@ def st_shared_frag_to_smem[
 ](
     vec: Array[Scalar[vec_dtype], vec_size],
     dst: TileTensor[
-        address_space=.SHARED, Engine=DefaultEngine[element_width=1], ...
+        address_space=.shared, Engine=DefaultEngine[element_width=1], ...
     ],
     warp_offset: UInt32 = 0,
 ):
@@ -274,7 +244,7 @@ def store_fragment_to_smem[
 ](
     vec: Array[Scalar[vec_dtype], vec_size],
     dst: TileTensor[
-        address_space=.SHARED, Engine=DefaultEngine[element_width=1], ...
+        address_space=.shared, Engine=DefaultEngine[element_width=1], ...
     ],
     warp_offset: UInt32 = 0,
 ):
@@ -531,7 +501,7 @@ struct TMAStoreExecutor[
         desc_shape: Coord,
         //,
     ](
-        c_smem_tile: TileTensor[Self.c_type, address_space=.SHARED, ...],
+        c_smem_tile: TileTensor[Self.c_type, address_space=.shared, ...],
         store_coords: TMAStoreCoords[
             Self.epc,
             Self.c_smem_shape0,
@@ -568,7 +538,7 @@ struct TMAStoreExecutor[
         tile_shape: Coord,
         desc_shape: Coord,
     ](
-        c_smem_tile: TileTensor[Self.c_type, address_space=.SHARED, ...],
+        c_smem_tile: TileTensor[Self.c_type, address_space=.shared, ...],
         store_coords: TMAStoreCoords[
             Self.epc,
             Self.c_smem_shape0,
@@ -598,7 +568,7 @@ struct TMAStoreExecutor[
         tile_shape: Coord,
         desc_shape: Coord,
     ](
-        c_smem_tile: TileTensor[Self.c_type, address_space=.SHARED, ...],
+        c_smem_tile: TileTensor[Self.c_type, address_space=.shared, ...],
         store_coords: TMAStoreCoords[
             Self.epc,
             Self.c_smem_shape0,
@@ -720,7 +690,7 @@ struct TMAReduceExecutor[
     ](
         c_smem_tile: TileTensor[
             Self.c_type,
-            address_space=.SHARED,
+            address_space=.shared,
             Engine=DefaultEngine[element_width=1],
             ...,
         ],
@@ -1223,7 +1193,7 @@ struct EpilogueApplier[
         local_row: UInt32,
         local_col: UInt32,
         is_upper: Bool,
-        src_ptr: Pointer[Scalar[c_type], _, address_space=.SHARED],
+        src_ptr: Pointer[Scalar[c_type], _, address_space=.shared],
         beta: Scalar[epilogue_dtype],
     ):
         """Add beta * C to fragment elements by loading C from swizzled SMEM.
@@ -1288,7 +1258,7 @@ struct EpilogueApplier[
         mut upper_frag: Array[Scalar[epilogue_dtype], frag_size],
         mut lower_frag: Array[Scalar[epilogue_dtype], frag_size],
         stage: UInt32,
-        src_ptr: Pointer[Scalar[c_type], _, address_space=.SHARED],
+        src_ptr: Pointer[Scalar[c_type], _, address_space=.shared],
         beta: Scalar[epilogue_dtype],
     ) -> Tuple[
         Array[Scalar[epilogue_dtype], frag_size],
@@ -1375,7 +1345,7 @@ struct TMEMToSMemWriter[
             Scalar[Self.c_type], Self.Config.fragment_size * repeat
         ],
         c_smem_tile: TileTensor[
-            address_space=.SHARED, Engine=DefaultEngine[element_width=1], ...
+            address_space=.shared, Engine=DefaultEngine[element_width=1], ...
         ],
     ):
         """Write pre-loaded fragments to SMEM."""
@@ -1402,7 +1372,7 @@ struct TMEMToSMemWriter[
             Scalar[Self.c_type], Self.Config.fragment_size * repeat
         ],
         c_smem_tile: TileTensor[
-            address_space=.SHARED, Engine=DefaultEngine[element_width=1], ...
+            address_space=.shared, Engine=DefaultEngine[element_width=1], ...
         ],
     ):
         """Transposed output using reshape.
@@ -1569,7 +1539,7 @@ struct TMEMToSMemWriter[
             Scalar[Self.c_type], Self.Config.fragment_size * repeat
         ],
         c_smem_tile: TileTensor[
-            address_space=.SHARED, Engine=DefaultEngine[element_width=1], ...
+            address_space=.shared, Engine=DefaultEngine[element_width=1], ...
         ],
     ):
         """Non-transposed output."""
@@ -1712,7 +1682,7 @@ struct SMemEpilogueWriter[
         lower_frag: Array[Scalar[Self.epilogue_dtype], Self.rep_frag_size],
         c_smem_tile: TileTensor[
             Self.c_type,
-            address_space=.SHARED,
+            address_space=.shared,
             Engine=DefaultEngine[element_width=1],
             ...,
         ],
@@ -1849,7 +1819,7 @@ struct SMemEpilogueWriter[
         lower_frag: Array[Scalar[Self.epilogue_dtype], Self.rep_frag_size],
         c_smem_tile: TileTensor[
             Self.c_type,
-            address_space=.SHARED,
+            address_space=.shared,
             Engine=DefaultEngine[element_width=1],
             ...,
         ],
@@ -1881,7 +1851,7 @@ struct SMemEpilogueWriter[
         # aliasing (upper and lower share the same c_smem_tile origin).
         comptime warp_tile_layout = row_major[Self.data_paths, Self.stageN]()
         comptime SMemPtr = MutPointer[
-            Scalar[Self.c_type], MutUntrackedOrigin, address_space=.SHARED
+            Scalar[Self.c_type], MutUntrackedOrigin, address_space=.shared
         ]
         var upper_tile = TileTensor(
             rebind[SMemPtr](c_smem_warp_tile_upper._storage),
@@ -1942,7 +1912,7 @@ def shared_memory_epilogue_transpose[
     c_row: Int,
     c_smem: TileTensor[
         c_type,
-        address_space=.SHARED,
+        address_space=.shared,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
@@ -2100,13 +2070,13 @@ def shared_memory_epilogue[
     c_row: Int,
     c_smem_warp_tile_upper: TileTensor[
         c_type,
-        address_space=.SHARED,
+        address_space=.shared,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],
     c_smem_warp_tile_lower: TileTensor[
         c_type,
-        address_space=.SHARED,
+        address_space=.shared,
         Engine=DefaultEngine[element_width=1],
         ...,
     ],

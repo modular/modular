@@ -28,7 +28,6 @@ modular_py_library(
         "//max/python/max/graph",
         "//max/python/max/nn",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/kv_cache",
         "//max/tests/integration/architectures/gemma4:gemma4_torch_reference",
@@ -48,6 +47,7 @@ modular_eager_py_test(
         "test_quantization.py",
         "test_rotary_embedding.py",
         "test_text_model.py",
+        "test_vision_rotary_embedding.py",
     ],
     env = {
         "MODULAR_TORCH_MEMORY_PERCENT": "0.5",
@@ -135,6 +135,19 @@ modular_py_test(
     ],
 )
 
+modular_py_test(
+    name = "test_config",
+    srcs = ["test_config.py"],
+    data = ["//max/tests/integration/architectures/gemma4:gemma4_e4b_config"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/lib",
+        requirement("transformers"),
+    ],
+)
+
 # Lazy builds only, so no accelerator; the interpreter-only executor fails any
 # graph that would compile.
 modular_eager_py_test(
@@ -153,7 +166,6 @@ modular_eager_py_test(
         "//max/python/max/nn",
         "//max/python/max/nn:core",
         "//max/python/max/nn/kv_cache",
-        "//max/python/max/pipelines/architectures/gemma4",
         "//max/python/max/pipelines/architectures/gemma4_modulev3",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/weights",
@@ -182,3 +194,110 @@ modular_py_test(
         "//max/python/max/pipelines/speculative",
     ],
 )
+
+modular_py_test(
+    name = "test_preprocess_graph",
+    srcs = ["test_preprocess_graph.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max:tree",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/tests/integration/test_common:vision_preprocess_parity",
+        requirement("numpy"),
+        requirement("pillow"),
+    ],
+)
+
+# Each test runs once per Gemma 4 package while the graph-API one still serves
+# some lanes. The tests import the package by name, which pydeps can't see.
+_GEMMA4_PACKAGES = [
+    "//max/python/max/pipelines/architectures/gemma4",
+    "//max/python/max/pipelines/architectures/gemma4_modulev3",
+]
+
+[
+    [
+        modular_py_test(
+            name = "test_image_processor_" + package,
+            srcs = [
+                "hf_gemma4_reference.py",
+                "test_image_processor.py",
+            ],
+            env = {"GEMMA4_PACKAGE": package},
+            env_inherit = ["HF_TOKEN"],
+            ignore_extra_deps = _GEMMA4_PACKAGES,
+            imports = ["."],
+            tags = [
+                "manual",
+                "requires-network",
+            ],
+            deps = _GEMMA4_PACKAGES + [
+                requirement("numpy"),
+                requirement("pillow"),
+                requirement("transformers"),
+            ],
+        ),
+        modular_py_test(
+            name = "test_tokenizer_" + package,
+            srcs = ["test_tokenizer.py"],
+            env = {"GEMMA4_PACKAGE": package},
+            ignore_extra_deps = _GEMMA4_PACKAGES,
+            deps = _GEMMA4_PACKAGES + [
+                "//max/python/max/pipelines/context",
+                "//max/python/max/pipelines/lib",
+                "//max/python/max/pipelines/modeling",
+                "//max/python/max/support",
+                requirement("numpy"),
+                requirement("pillow"),
+                requirement("pytest-asyncio"),
+                requirement("pytest-mock"),
+            ],
+        ),
+        modular_py_test(
+            name = "test_reasoning_" + package,
+            srcs = ["test_reasoning.py"],
+            env = {"GEMMA4_PACKAGE": package},
+            ignore_extra_deps = _GEMMA4_PACKAGES,
+            deps = _GEMMA4_PACKAGES + [
+                requirement("numpy"),
+                requirement("pytest-asyncio"),
+            ],
+        ),
+        modular_py_test(
+            name = "test_tool_parser_" + package,
+            srcs = ["test_tool_parser.py"],
+            env = {"GEMMA4_PACKAGE": package},
+            ignore_extra_deps = _GEMMA4_PACKAGES,
+            deps = _GEMMA4_PACKAGES + [
+                "//max/python/max/_xgrammar",
+                "//max/python/max/pipelines/context",
+                "//max/python/max/pipelines/modeling",
+            ],
+        ),
+        modular_py_test(
+            name = "test_video_processor_" + package,
+            srcs = ["test_video_processor.py"],
+            env = {"GEMMA4_PACKAGE": package},
+            ignore_extra_deps = _GEMMA4_PACKAGES,
+            target_compatible_with = select({
+                "@platforms//os:macos": ["@platforms//:incompatible"],
+                "//conditions:default": [],
+            }),  # FIXME: MOCO-2411
+            deps = _GEMMA4_PACKAGES + [
+                requirement("av"),
+                requirement("numpy"),
+            ],
+        ),
+    ]
+    for package in [
+        "gemma4",
+        "gemma4_modulev3",
+    ]
+]

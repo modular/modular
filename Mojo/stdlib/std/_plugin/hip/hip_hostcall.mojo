@@ -55,10 +55,12 @@ struct amd_signal_t(Copyable):
 @inline(.always)
 def update_mbox(sig: ImmPointer[amd_signal_t, ...]):
     var mb = sig[].event_mailbox_ptr
-    if Int(mb) != Int(_Null[address_space=.GLOBAL]()):
-        var mb_ptr = Pointer[
-            UInt64, UntrackedOrigin[mut=True], address_space=.GLOBAL
-        ](unsafe_from_address=Int(mb))
+    if Int(mb) != Int(_Null[address_space=.global]()):
+        # `print()` reaches this through the hostcall, so it can't use the
+        # checking constructor, whose abort calls `print()`.
+        var mb_ptr = Pointer(to=Int(mb)).unsafe_bitcast[
+            Pointer[UInt64, UntrackedOrigin[mut=True], address_space=.global]
+        ]()[]
         var id = sig[].event_id.cast[.uint64]()
         Atomic.store[ordering=.release](mb_ptr, id)
         sendmsg(1 | (0 << 4), readfirstlane(id.cast[.int32]()) & 0xFF)
@@ -67,7 +69,7 @@ def update_mbox(sig: ImmPointer[amd_signal_t, ...]):
 @inline(.always)
 def hsa_signal_add(sig: UInt64, value: UInt64):
     var s = Pointer(to=sig).unsafe_bitcast[
-        Pointer[amd_signal_t, MutUntrackedOrigin, address_space=.GLOBAL]
+        Pointer[amd_signal_t, MutUntrackedOrigin, address_space=.global]
     ]()[]
     _ = Atomic.fetch_add[ordering=.release](Pointer(to=s[].value), value)
     update_mbox(s)
@@ -496,7 +498,7 @@ def printf_append_string_n(
 
 @fieldwise_init
 struct Header(TrivialRegisterPassable):
-    var _handle: Pointer[header_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var _handle: Pointer[header_t, MutUntrackedOrigin, address_space=.global]
 
     def fill_packet(
         mut self,
@@ -521,14 +523,14 @@ struct Header(TrivialRegisterPassable):
             self._handle[].service = service_id
 
         var slot_ptr = payload.slot(me)
-        slot_ptr[unsafe_offset=0] = arg0
-        slot_ptr[unsafe_offset=1] = arg1
-        slot_ptr[unsafe_offset=2] = arg2
-        slot_ptr[unsafe_offset=3] = arg3
-        slot_ptr[unsafe_offset=4] = arg4
-        slot_ptr[unsafe_offset=5] = arg5
-        slot_ptr[unsafe_offset=6] = arg6
-        slot_ptr[unsafe_offset=7] = arg7
+        slot_ptr.unsafe_offset(0)[] = arg0
+        slot_ptr.unsafe_offset(1)[] = arg1
+        slot_ptr.unsafe_offset(2)[] = arg2
+        slot_ptr.unsafe_offset(3)[] = arg3
+        slot_ptr.unsafe_offset(4)[] = arg4
+        slot_ptr.unsafe_offset(5)[] = arg5
+        slot_ptr.unsafe_offset(6)[] = arg6
+        slot_ptr.unsafe_offset(7)[] = arg7
 
     def get_return_value(
         mut self, payload: Payload, me: UInt32, low: UInt32
@@ -570,8 +572,8 @@ struct Header(TrivialRegisterPassable):
             llvm_intrinsic["llvm.amdgcn.s.sleep", NoneType](Int32(1))
 
         var slot_ptr = payload.slot(me)
-        var value0 = slot_ptr[unsafe_offset=0]
-        var value1 = slot_ptr[unsafe_offset=1]
+        var value0 = slot_ptr.unsafe_offset(0)[]
+        var value1 = slot_ptr.unsafe_offset(1)[]
         return value0, value1
 
 
@@ -589,12 +591,12 @@ struct header_t(TrivialRegisterPassable):
 
 @fieldwise_init
 struct Payload(TrivialRegisterPassable):
-    var _handle: Pointer[payload_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var _handle: Pointer[payload_t, MutUntrackedOrigin, address_space=.global]
 
     @inline(.always)
     def slot(
         self, lane: UInt32
-    ) -> Pointer[UInt64, MutUntrackedOrigin, address_space=.GLOBAL]:
+    ) -> Pointer[UInt64, MutUntrackedOrigin, address_space=.global]:
         """Returns a pointer to a lane's eight-qword packet slot.
 
         Args:
@@ -619,7 +621,7 @@ struct payload_t(Copyable):
 
 @fieldwise_init
 struct Buffer(TrivialRegisterPassable):
-    var _handle: Pointer[buffer_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var _handle: Pointer[buffer_t, MutUntrackedOrigin, address_space=.global]
 
     # Snapshotted per hostcall. The host writes these four in
     # `HostcallBuffer::initialize`/`setDoorbell` before the buffer reaches a
@@ -629,8 +631,8 @@ struct Buffer(TrivialRegisterPassable):
     # field of a register-passable struct would target scratch, silently turning
     # the CAS into one on private memory. Upstream `hostcall_impl.cl`
     # re-dereferences at every site, so keep this in mind on the next re-sync.
-    var _headers: Pointer[header_t, MutUntrackedOrigin, address_space=.GLOBAL]
-    var _payloads: Pointer[payload_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var _headers: Pointer[header_t, MutUntrackedOrigin, address_space=.global]
+    var _payloads: Pointer[payload_t, MutUntrackedOrigin, address_space=.global]
     var _doorbell: UInt64
     var _index_mask: UInt64
 
@@ -712,8 +714,8 @@ struct Buffer(TrivialRegisterPassable):
 # this code tries to access.
 @fieldwise_init
 struct buffer_t(Copyable, TrivialRegisterPassable):
-    var headers: Pointer[header_t, MutUntrackedOrigin, address_space=.GLOBAL]
-    var payloads: Pointer[payload_t, MutUntrackedOrigin, address_space=.GLOBAL]
+    var headers: Pointer[header_t, MutUntrackedOrigin, address_space=.global]
+    var payloads: Pointer[payload_t, MutUntrackedOrigin, address_space=.global]
     var doorbell: UInt64
     var free_stack: UInt64
     var ready_stack: UInt64
@@ -842,9 +844,13 @@ def hostcall(
     hostcall can be launched only on the ROCm release that it was
     compiled for, otherwise behaviour is undefined.
     """
-    var handle = implicitarg_ptr().unsafe_bitcast[
-        Pointer[buffer_t, MutUntrackedOrigin, address_space=.GLOBAL]
-    ]()[unsafe_offset=10]
+    var handle = (
+        implicitarg_ptr()
+        .unsafe_bitcast[
+            Pointer[buffer_t, MutUntrackedOrigin, address_space=.global]
+        ]()
+        .unsafe_offset(10)[]
+    )
     var buffer = Buffer(
         handle,
         handle[].headers,

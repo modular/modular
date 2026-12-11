@@ -797,9 +797,8 @@ def gather_rule(
     silently produces wrong results in the common case (such as gathering
     a few token positions out of a seq-sharded residual stream). When
     the gather axis is sharded under this rule, the picker must
-    ``allgather`` to :class:`Replicated` first. Callers that genuinely
-    want EP semantics override ``gather.rule`` with their own rule
-    (see :doc:`rules/README` "Adding rows for a custom placement type").
+    ``allgather`` to :class:`Replicated` first. Callers that want EP
+    semantics override ``gather.rule`` with their own rule.
     """
     in_r, idx_r = input.rank, indices.rank
     a_axis = axis % in_r

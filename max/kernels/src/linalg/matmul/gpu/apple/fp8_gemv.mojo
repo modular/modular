@@ -126,7 +126,7 @@ struct Fp8WeightLoader[
     @staticmethod
     def from_kernel_args(
         weight: TileTensor[
-            .float8_e4m3fn, Self.w_layout, ImmutAnyOrigin, Engine=_
+            .float8_e4m3fn, Self.w_layout, ImmAnyOrigin, Engine=_
         ],
     ) -> Self:
         """Build the loader from the kernel's `AnyOrigin` weight arg.
@@ -136,7 +136,7 @@ struct Fp8WeightLoader[
         """
         return Self(
             TileTensor(
-                weight.ptr.unsafe_origin_cast[ImmUntrackedOrigin](),
+                weight.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin](),
                 weight.layout,
             )
         )
@@ -179,11 +179,9 @@ def fp8_gemv_kernel[
     has_epilogue_fn: Bool,
 ](
     c: TileTensor[c_type, c_layout, MutAnyOrigin, Engine=c_engine],  # [1, N]
-    a: TileTensor[
-        .bfloat16, a_layout, ImmutAnyOrigin, Engine=a_engine
-    ],  # [1, K]
+    a: TileTensor[.bfloat16, a_layout, ImmAnyOrigin, Engine=a_engine],  # [1, K]
     weight: TileTensor[
-        .float8_e4m3fn, w_layout, ImmutAnyOrigin, Engine=w_engine
+        .float8_e4m3fn, w_layout, ImmAnyOrigin, Engine=w_engine
     ],  # [N, K]
     n_arg: Int32,
     k_arg: Int32,
@@ -309,9 +307,7 @@ def fp8_materialize_kernel[
     w_engine: TensorEngine,
 ](
     out_w: TileTensor[out_type, out_layout, MutAnyOrigin, Engine=out_engine],
-    weight: TileTensor[
-        .float8_e4m3fn, w_layout, ImmutAnyOrigin, Engine=w_engine
-    ],
+    weight: TileTensor[.float8_e4m3fn, w_layout, ImmAnyOrigin, Engine=w_engine],
 ):
     """Materializes the FP8 weight into a dense `[N, K]` `out_type` buffer.
 

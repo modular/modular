@@ -41,7 +41,7 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.collections import Array, Optional
 from std.bit import count_trailing_zeros
 from std.math import align_up, ceildiv
-from std.memory import Pointer, bitcast
+from std.memory import MutOpaquePointer, Pointer, bitcast
 from max.gpu.compute.mma import st_matrix
 from std.math.uutils import ufloordiv, umod
 from std.sys import align_of, get_defined_int, size_of
@@ -140,7 +140,6 @@ from ..structured_kernels.tile_pipeline import (
     BlockScaledTilePayload,
 )
 from structured_kernels.pipeline import ProducerConsumerPipeline
-from ..structured_kernels.epilogue_components import AccumBarrier
 from ..structured_kernels.tmem import (
     BlockScaledTmem,
     TmemAllocation,
@@ -257,7 +256,7 @@ pipeline is well-fed; a large one means the warp is starved.
 
 MMA wait decomposition (per tile i):
     output_wait = T_MMA_OUTPUT_ACQ - T_MMA_DISPATCH  (wait on EPI to
-                  release output-pipeline slot via AccumBarrier.arrive)
+                  release output-pipeline slot via arrive_consumer)
     input_wait  = T_MMA_INPUT_ACQ  - T_MMA_OUTPUT_ACQ (wait on TMA load
                   data to land for k_tile=0)
     sfb_wait    = T_MMA_START      - T_MMA_INPUT_ACQ (wait on SFB-load
@@ -1290,7 +1289,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _load_sched_ctx(
-        ref[AddressSpace.SHARED] smem: Self.SmemType, slot_idx: Int
+        ref[AddressSpace.shared] smem: Self.SmemType, slot_idx: Int
     ) -> GroupedWorkContext1D1D:
         var s_m: UInt32 = 0
         var s_n: UInt32 = 0
@@ -1323,7 +1322,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _consume_sched_ctx(
-        ref[AddressSpace.SHARED] smem: Self.SmemType,
+        ref[AddressSpace.shared] smem: Self.SmemType,
         mut sched_ci: Int,
         mut sched_phase: UInt32,
     ) -> GroupedWorkContext1D1D:
@@ -1522,7 +1521,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _compute_sched_slot(
-        ref[AddressSpace.SHARED] smem: Self.SmemType,
+        ref[AddressSpace.shared] smem: Self.SmemType,
         num_active_experts: Int,
         a_offsets: Self.OffsetsTile,
         expert_ids: Self.ExpertIdsTile,
@@ -1612,7 +1611,7 @@ struct Grouped1D1DMatmulKernel[
     @staticmethod
     @inline(.always)
     def _publish_sched_slot(
-        ref[AddressSpace.SHARED] smem: Self.SmemType,
+        ref[AddressSpace.shared] smem: Self.SmemType,
         slot_idx: Int,
         sched_slot: SchedulerSlot,
     ):
@@ -1656,7 +1655,7 @@ struct Grouped1D1DMatmulKernel[
         K: UInt32,
         # Raw SFB pointer and strides for cp.async path (MMA_N < 64 only).
         # When group_size < SF_MN_GROUP_SIZE, cp.async replaces TMA for SFB.
-        sfb_global_ptr: ImmPointer[Scalar[Self.sfb_dtype], ImmutAnyOrigin],
+        sfb_global_ptr: ImmPointer[Scalar[Self.sfb_dtype], ImmAnyOrigin],
         sfb_n_stride: Int32,
         sfb_k_tiles: Int32,
         # Fused-SwiGLU+quant output sink. Pass `NullSwiGLUOutput[]()` for
@@ -1735,7 +1734,7 @@ struct Grouped1D1DMatmulKernel[
         # ===== Shared Memory Setup =====
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 
@@ -2050,7 +2049,7 @@ struct Grouped1D1DMatmulKernel[
                         with mma_ctx.output_pipeline.producer() as output_stage:
                             # T_MMA_OUTPUT_ACQ tile i: AFTER output-pipeline
                             # producer slot has been acquired (i.e. EPI[i-2]
-                            # has called AccumBarrier.arrive on its
+                            # has called arrive_consumer on its
                             # consumer_mbar); BEFORE input acquire or any
                             # MMA work. Slot 112 + i.
                             comptime if Self.swiglu_enable_trace:
@@ -2393,7 +2392,7 @@ struct Grouped1D1DMatmulKernel[
                                     ](
                                         sfb_global_ptr.unsafe_offset(
                                             global_offset
-                                        ).unsafe_address_space_cast[.GLOBAL](),
+                                        ).unsafe_address_space_cast[.global](),
                                         sfb_smem_tile._storage.unsafe_offset(
                                             smem_offset
                                         ),
@@ -3051,13 +3050,13 @@ struct Grouped1D1DMatmulKernel[
                         Self.sf_tma_dtype,
                         type_of(sfa_tt).LayoutType,
                         MutAnyOrigin,
-                        address_space=.SHARED,
+                        address_space=.shared,
                     ](
                         rebind[
                             MutPointer[
                                 Scalar[Self.sf_tma_dtype],
                                 MutAnyOrigin,
-                                address_space=.SHARED,
+                                address_space=.shared,
                             ]
                         ](sfa_tt._storage),
                         sfa_tt.layout,
@@ -3083,13 +3082,13 @@ struct Grouped1D1DMatmulKernel[
                             Self.sf_tma_dtype,
                             type_of(sfb_tt).LayoutType,
                             MutAnyOrigin,
-                            address_space=.SHARED,
+                            address_space=.shared,
                         ](
                             rebind[
                                 MutPointer[
                                     Scalar[Self.sf_tma_dtype],
                                     MutAnyOrigin,
-                                    address_space=.SHARED,
+                                    address_space=.shared,
                                 ]
                             ](sfb_tt._storage),
                             sfb_tt.layout,
@@ -3448,7 +3447,7 @@ struct Grouped1D1DMatmulKernel[
                 .float32,
                 type_of(tok_rows_layout),
                 MutAnyOrigin,
-                address_space=AddressSpace.SHARED,
+                address_space=AddressSpace.shared,
                 linear_idx_type=DType.uint32,
             ](
                 c_tiles[0].unsafe_ptr().unsafe_bitcast[Float32](),
@@ -3484,8 +3483,8 @@ struct Grouped1D1DMatmulKernel[
                 AccumTmemArrayLocal.Tile.wait_load()
 
                 comptime if loop_stage == num_stages - 1:
-                    AccumBarrier[Self.cta_group].arrive(
-                        output_stage.pipeline, output_stage.index
+                    output_stage.pipeline.arrive_consumer[Self.cta_group](
+                        output_stage.index
                     )
 
                 var upper_tok = rebind[TokPartialType](frags_tok.upper).copy()
@@ -3970,8 +3969,8 @@ struct Grouped1D1DMatmulKernel[
                         ip_repeats
                     ]()
                 else:
-                    AccumBarrier[Self.cta_group].arrive(
-                        output_stage.pipeline, output_stage.index
+                    output_stage.pipeline.arrive_consumer[Self.cta_group](
+                        output_stage.index
                     )
                 _ip_stage(upper_ip^, lower_ip^, loop_stage)
                 IpTmemArray.Tile.wait_load()
@@ -4203,8 +4202,8 @@ struct Grouped1D1DMatmulKernel[
                                 )
 
                     comptime if loop_stage == num_stages - 1:
-                        AccumBarrier[Self.cta_group].arrive(
-                            output_stage.pipeline, output_stage.index
+                        output_stage.pipeline.arrive_consumer[Self.cta_group](
+                            output_stage.index
                         )
 
                     var upper_partial = rebind[PartialType](frags.upper).copy()
@@ -4248,8 +4247,8 @@ struct Grouped1D1DMatmulKernel[
                         repeats * per_wg
                     ]()
                     AccumTmemArrayLocal.Tile.wait_load()
-                    AccumBarrier[Self.cta_group].arrive(
-                        output_stage.pipeline, output_stage.index
+                    output_stage.pipeline.arrive_consumer[Self.cta_group](
+                        output_stage.index
                     )
                     var upper_wg = rebind[WidePartial](frags_wg.upper).copy()
                     var lower_wg = WidePartial(uninitialized=True)

@@ -198,11 +198,14 @@ enum class VmmBackingFailure {
 // The distinguishable causes of a VMM allocation failure.
 enum class VmmOomCategory {
   Genuine, // no lever reaches far enough: a true exhaustion
-  // Not an exhaustion: the shortfall is covered by memory the manager holds
-  // but cannot hand out as it stands, waiting on stream frees or stranded in
-  // partially-used pages. One category, not one per lever: the message reports
-  // both figures and leaves the choice to the caller.
+  // Not an exhaustion: the memory already free plus what a synchronize
+  // frees covers the request, so waiting is the fix. The message still
+  // reports the trapped figure beside it.
   Avoidable,
+  // Not an exhaustion either, but no runtime wait closes the gap: only the
+  // bytes trapped in partially-used pages reach far enough, and no wait
+  // unpins those. A smaller memory_manager_vmm_page_mb may recover them.
+  PageFragmentation,
   // Also not an exhaustion, but no wait and no page size reaches it: the
   // shortfall is covered by memory on a free list that never returns what it
   // holds. Separate from `Avoidable` because the advice inverts -- nothing the
@@ -399,6 +402,8 @@ public:
   // both the `memory_manager_vmm` config request and the device's
   // vmmSupported() result, as resolved by createDeviceMemoryManager().
   bool isVmmEnabled() const;
+  /// The size of one page of the VMM arena, or 0 without one.
+  size_t vmmPageSize() const { return vmmEnabled_ ? pageSize_ : 0; }
 
   // Migrate to the parent free list every per-stream free buffer whose gating
   // event has completed, making that memory allocatable again. `only` restricts
@@ -422,6 +427,27 @@ public:
   // by later eager allocations), so the steady-state footprint matches an eager
   // full-budget allocation. Must NOT be called while already capturing.
   ErrorOrSuccess preBackForCapture();
+
+  // Budget handoff, for memory a caller backs itself outside this manager,
+  // such as a KV cache in a reserved buffer.
+  //
+  // carvableBytes() is how far carveOut() can lower the budget now: the budget
+  // less the physical held by pages reclaim cannot take (in use, or free but
+  // still owned by a stream's list). 0 without a VMM arena.
+  //
+  // carveOut() lowers the budget by `bytes` and releases physical pages back
+  // to the driver until what this manager has created fits the lower budget,
+  // pooled handles first, then mapped free pages, highest first. It drains
+  // completed stream frees first and retries a bounded number of times while
+  // frees are still in flight. If it cannot hand back `bytes`, it fails and
+  // leaves the budget as it was. Not while a stream of this device captures:
+  // it unmaps pages. Caller must NOT hold `mu_`.
+  //
+  // returnCarveOut() raises the budget by `bytes` again, never past the
+  // configured size, and maps nothing.
+  size_t carvableBytes() const;
+  ErrorOrSuccess carveOut(size_t bytes);
+  void returnCarveOut(size_t bytes);
 
   // Allocation misses served by remapping the allocating stream's own free
   // blocks into a fresh VA range (see remapOwnFreeBlocks), and the bytes of
@@ -582,6 +608,8 @@ private:
   // once. Budget checks use this instead of cacheSize_, which counts mapped
   // slots. Caller holds `mu_`.
   size_t createdPhysicalBytes() const;
+  // carvableBytes() with `mu_` held.
+  size_t carvableBytesLocked() const;
 
   // One remapped stream's old ranges, waiting for the stream to run past
   // them.
@@ -749,7 +777,9 @@ private:
   // Guarded by `mu_`.
   uint64_t futileDrainSeq_ = 0;
 
-  const size_t maxCacheSize_;
+  // The budget. Fixed but for carveOut() and returnCarveOut(), which change
+  // it under `mu_`; atomic so the many reads outside the lock stay defined.
+  std::atomic<size_t> maxCacheSize_;
   size_t chunkSize_;
 
   const size_t alignmentOffset_;

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
@@ -66,19 +67,6 @@ def _default_batch_distributed_buffers(
         getattr(target_inputs, "batch_context_lengths", None),
         tuple(getattr(target_inputs, "ep_inputs", None) or ()),
     )
-
-
-def _default_export_contract(
-    speculative: SpeculativeConfig,
-    draft_config: Any,
-    target_config: Any,
-    kv_params: Any,
-    input_types: Sequence[TensorType | BufferType],
-    structured_output: bool,
-) -> None:
-    """Returns no engine contract."""
-    del speculative, draft_config, target_config, kv_params
-    del input_types, structured_output
 
 
 def _default_check(
@@ -250,6 +238,50 @@ class ReplayBatching(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class TracedSpecGraph:
+    """The module a fused ModuleV3 spec graph compiles from, as traced."""
+
+    module: Any
+    """The module to compile. It takes the fused module's named input tree
+    as its one argument, and returns the spec outputs by group."""
+    input_tree: Mapping[str, object]
+    """The graph's input types, in the fused module's named tree."""
+    step_limits: object | None = None
+    """The steps the graph runs, for an engine to schedule within, or
+    ``None`` when it runs any step."""
+    host_inputs: frozenset[int] = frozenset()
+    """The inputs the graph takes on the host, by leaf position."""
+    dim_names: Mapping[str, str] = field(default_factory=dict)
+    """The driver's dim each symbolic dim of the graph stands for, where the
+    trace renamed it. An export bounds the dim as that one."""
+
+
+@dataclass(frozen=True)
+class SpecGraphTrace:
+    """How a target traces the fused ModuleV3 spec graph itself.
+
+    For example, a static-shape backend traces it once per step shape, as
+    the branches of one shape dispatch.
+    """
+
+    context: Callable[[], AbstractContextManager[object]]
+    """Entered while the graph's inputs are declared, traced and compiled."""
+    trace: Callable[[Any, Mapping[str, object]], TracedSpecGraph]
+    """Takes the fused module and its named input tree, and returns the
+    module to compile in its place."""
+    tile_based_fusion: bool = False
+    """Whether the graph compiles under the tile-based programming model."""
+
+
+def _default_graph_trace(
+    pipeline_config: Any, max_batch_size: int
+) -> SpecGraphTrace | None:
+    """Traces the graph once, over symbolic dims."""
+    del pipeline_config, max_batch_size
+    return None
+
+
 @dataclass(frozen=True, kw_only=True)
 class TargetAdapter:
     """How a spec-decode driver calls a target architecture's module.
@@ -302,11 +334,6 @@ class TargetAdapter:
     """Returns the per-device context lengths and the expert-parallel
     buffers the target's batch processor prepared."""
 
-    export_contract: Callable[..., Mapping[str, object] | None] = (
-        _default_export_contract
-    )
-    """Returns the record an engine checks the export's inputs against."""
-
     check: Callable[[SpeculativeConfig, bool], None] = _default_check
     """Raises if the target can't verify under the speculative config."""
 
@@ -322,6 +349,11 @@ class TargetAdapter:
     prepares_every_batch: bool = False
     """Whether the target's own batch processor prepares every batch of the
     pairing, as it does a distributed one."""
+
+    host_token_domain: bool = False
+    """Whether the fused graph takes its tokens, drafts and sampling
+    parameters on the host, for a target whose backend has no kernels for
+    the token bookkeeping between the verify and the draft."""
 
     verify_commits_long_rows: bool = False
     """Whether the target's verify commits a row longer than one token and
@@ -342,6 +374,16 @@ class TargetAdapter:
     """The speculative methods whose verify path wires per-row prefix
     selection into the graph; an export may ask for per-row verify only
     under one of them."""
+
+    merged_rows_marker_methods: frozenset[str] = frozenset()
+    """The speculative methods whose per-row block verify needs the
+    ``merged_rows`` host-marker input, which pins ``merged_seq_len`` for
+    the block driver's width read: the DSV4.1 ``image_token_mask``
+    pattern, for a route that does not already carry a pin. A route that
+    already pins the dim, as DSV4.1's own does, must not opt in: its
+    engine contract validates the input list strictly, and a second pin
+    would fail it. The driver declares the marker only under one of
+    these methods and per-row verify together."""
 
     per_row_verify_layout_error: (
         (Callable[[int, bool, int], str | None]) | None
@@ -439,6 +481,13 @@ class TargetAdapter:
     hidden states, which reach it in a driver batch's ``extra`` under
     :data:`STAGE_BOUNDARY`, and the draft reads only what the last stage
     holds."""
+
+    graph_trace: Callable[[Any, int], SpecGraphTrace | None] = (
+        _default_graph_trace
+    )
+    """Returns how the target traces the fused ModuleV3 graph, given the
+    pipeline config and the largest batch, or ``None`` for one trace over
+    symbolic dims."""
 
     by_method: Mapping[str, TargetAdapter] = field(default_factory=dict)
     """The adapter to use under a speculative method, where it differs."""

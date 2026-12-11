@@ -91,9 +91,11 @@ struct MatchFailure {
     struct EffectsDiffer {
       FnEffects actual, expected;
     };
-    /// The expected function promises not to mutate nested origins, but the
-    /// actual function does not.
-    struct NestedOriginsReadOnlyRequired {};
+    /// The actual function may access nested origins more broadly than the
+    /// expected function permits.
+    struct NestedOriginAccessRequired {
+      NestedOriginAccess expected;
+    };
     /// The actual function may access an argument more broadly than the
     /// expected function type permits.
     struct AccessesNotSubtype {
@@ -119,6 +121,15 @@ struct MatchFailure {
     struct KwOnlyArgNamesDiffer {
       StringRef actualName, expectedName;
     };
+    /// The actual parameter or argument is variadic in a different way than
+    /// the expected one, e.g. `x` against `*x`, or `[T]` against `[*T]`.
+    struct VariadicKindDiffer {
+      size_t idx;
+      /// Empty if the actual parameter or argument has no name.
+      StringRef name;
+      bool isParam;
+      VariadicKind expected;
+    };
     struct VariadicElementTypeMismatch {
       size_t argIdx;
       /// Empty if the actual argument has no name.
@@ -129,11 +140,11 @@ struct MatchFailure {
     template <typename Detail>
     FnTypeMismatch(Detail detail) : detail(detail) {}
 
-    std::variant<TooManyParams, UnmatchedParam, RefResultRequired,
-                 RefResultNotCopyable, EffectsDiffer,
-                 NestedOriginsReadOnlyRequired, AccessesNotSubtype,
-                 KwargsDiffer, ArgConventionsIncompatible, ArgCountsDiffer,
-                 KwOnlyArgNamesDiffer, VariadicElementTypeMismatch>
+    std::variant<
+        TooManyParams, UnmatchedParam, RefResultRequired, RefResultNotCopyable,
+        EffectsDiffer, NestedOriginAccessRequired, AccessesNotSubtype,
+        KwargsDiffer, ArgConventionsIncompatible, ArgCountsDiffer,
+        KwOnlyArgNamesDiffer, VariadicKindDiffer, VariadicElementTypeMismatch>
         detail;
   };
 

@@ -1,5 +1,5 @@
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
-load("//rust_kv:test_compat.bzl", "NO_SANITIZER_COMPATIBLE_WITH")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel/rust:defs.bzl", "modular_rust_test")
 
 package(default_visibility = ["//rust_kv:consumers"])
 
@@ -15,22 +15,8 @@ rust_library(
     ],
 )
 
-rust_test(
+modular_rust_test(
     name = "kv-core-test",
     crate = ":kv-core",
     edition = "2024",
-    # A macOS binary links on the Linux remote executor, which has neither
-    # `dsymutil` (split debuginfo) nor `rust-objcopy` (the opt-mode strip pass).
-    rustc_flags = select({
-        "@platforms//os:macos": [
-            "-C",
-            "split-debuginfo=off",
-            "-C",
-            "strip=none",
-        ],
-        "//conditions:default": [],
-    }),
-    # The sanitizer runners cannot load the ASAN runtime for Rust test binaries;
-    # kv-core is safe Rust (`unsafe_code = "deny"`), so there is nothing to sanitize.
-    target_compatible_with = NO_SANITIZER_COMPATIBLE_WITH,
 )

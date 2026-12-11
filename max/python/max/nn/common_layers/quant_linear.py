@@ -31,11 +31,13 @@ from max.nn.common_layers.linear import (
 from max.nn.module import _TransparentKey
 from max.nn.quant_config import QuantConfig
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, DeviceMesh
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
 from typing_extensions import Self
 
 from . import quant_ops
-from .quant_tensor import QTensor, QuantAwareTensor
+from ._layer_distribution import is_hidden_state_mapping_compatible
+from .mesh_axis import TP
+from .quant_tensor import QTensor, QuantAwareTensor, weight_mapping
 
 
 class QuantizedLinear(Module[[Tensor], Tensor]):
@@ -136,6 +138,27 @@ class QuantizedMLP(Module[[Tensor], Tensor]):
             else activation_function
         )
 
+    def accepts_input_mapping(self, mapping: DeviceMapping) -> bool:
+        """Requires replicated tokens wherever the gate projection splits features."""
+        weight = weight_mapping(self.gate_proj.weight)
+        split_axes = [
+            axis
+            for axis, placement in zip(
+                weight.mesh.axis_names, weight.placements, strict=True
+            )
+            if isinstance(placement, Sharded)
+        ]
+        return is_hidden_state_mapping_compatible(
+            mapping, weight.mesh, replicated_axes=split_axes
+        )
+
+    def distribute(self, *, mesh: DeviceMesh, tp_axis: str = TP) -> Self:
+        """Splits the intermediate features over the selected mesh axis."""
+        col_parallel(self.gate_proj, tp_axis, mesh=mesh)  # type: ignore[type-var]
+        col_parallel(self.up_proj, tp_axis, mesh=mesh)  # type: ignore[type-var]
+        row_parallel(self.down_proj, tp_axis, mesh=mesh)  # type: ignore[type-var]
+        return self
+
     def forward(self, x: Tensor) -> Tensor:
         """Applies the gated MLP to ``x``."""
         # Fuse the gate and up projections into a single matmul.
@@ -190,9 +213,18 @@ class QuantizedQKVLinear(QKVLinear):
         )
 
 
-def tensor_parallel_mlp(layer: QuantizedMLP) -> QuantizedMLP:
-    """Parallelize the quantized MLP across the tensor dimension."""
-    layer.gate_proj = col_parallel(layer.gate_proj)  # type: ignore[type-var]
-    layer.up_proj = col_parallel(layer.up_proj)  # type: ignore[type-var]
-    layer.down_proj = row_parallel(layer.down_proj)  # type: ignore[type-var]
-    return layer
+def tensor_parallel_mlp(
+    layer: QuantizedMLP, tp_axis: str | None = None
+) -> QuantizedMLP:
+    """Parallelizes the quantized MLP across the tensor dimension.
+
+    Args:
+        layer: The MLP to split.
+        tp_axis: The mesh axis to split over. Defaults to the ``tp`` axis.
+
+    Returns:
+        ``layer``, with its feed-forward axis split over ``tp_axis``.
+    """
+    return layer.distribute(
+        mesh=layer.gate_proj.weight.mesh, tp_axis=tp_axis or TP
+    )

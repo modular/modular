@@ -112,12 +112,10 @@ def tma_umma_kernel_pair_cta[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[
         0
-    ].static_value if transpose_b else b_desc_shape.element_types[
-        1
-    ].static_value
+    ].static_value if transpose_b else b_desc_shape.Ts[1].static_value
 
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle
@@ -132,7 +130,7 @@ def tma_umma_kernel_pair_cta[
         stride_types=BSmemLayout._stride_types,
     ]()
 
-    var smem = external_memory[UInt8, address_space=.SHARED, alignment=8]()
+    var smem = external_memory[UInt8, address_space=.shared, alignment=8]()
 
     comptime a_smem_bytes = BM * BK * size_of[a_type]()
     comptime b_smem_bytes = BN * BK * size_of[b_type]()
@@ -266,15 +264,15 @@ def tma_umma_kernel_pair_cta[
             var a_smem_slice = TileTensor(
                 a_smem.unsafe_offset(peer_cta_coord[2] * a_tma_load_size),
                 row_major[
-                    a_tile_shape.element_types[0].static_value,
-                    a_tile_shape.element_types[1].static_value,
+                    a_tile_shape.Ts[0].static_value,
+                    a_tile_shape.Ts[1].static_value,
                 ](),
             )
             var b_smem_slice = TileTensor(
                 b_smem.unsafe_offset(peer_cta_coord[1] * b_tma_load_size),
                 row_major[
-                    b_tile_shape.element_types[0].static_value,
-                    b_tile_shape.element_types[1].static_value,
+                    b_tile_shape.Ts[0].static_value,
+                    b_tile_shape.Ts[1].static_value,
                 ](),
             )
 

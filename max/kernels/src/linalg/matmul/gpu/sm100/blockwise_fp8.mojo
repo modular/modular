@@ -36,7 +36,6 @@ from structured_kernels.kernel_common import _to_batched_3d
 from structured_kernels.tile_types import (
     SMemTileArray2D,
     SMemTileArray2DRowMajor,
-    swizzle_mode_to_bytes,
 )
 from layout.tma_async import SharedMemBarrier, TMATensorTile, create_tensor_tile
 from std.logger import Logger
@@ -103,7 +102,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
         a_scales_type, a_scales_tile_shape, a_scales_desc_shape
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,
@@ -153,7 +152,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
 
     var a_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
         name="tmem_test_dynamic_shared_memory",
     ]().as_unsafe_any_origin()
@@ -192,14 +191,14 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_kernel[
         BM,
         BK,
         1,
-        swizzle_mode_to_bytes[a_swizzle],
+        a_swizzle.bytes(),
     ]
     comptime BSMemTiles = SMemTileArray2D[
         b_type,
         BN,
         BK,
         1,
-        swizzle_mode_to_bytes[b_swizzle],
+        b_swizzle.bytes(),
     ]
     comptime assert ASMemTiles.tile_size == a_size, "A SMEM tile size mismatch"
     comptime assert BSMemTiles.tile_size == b_size, "B SMEM tile size mismatch"
@@ -538,7 +537,7 @@ def matmul_sm100_blockwise_scaled_fp8_1d2d_wrapper[
         a_scales_type, a_scales_tile_shape, a_scales_desc_shape
     ],
     b_scales: TileTensor[
-        b_scales_type, b_scales_layout, ImmutAnyOrigin, Engine=b_scales_engine
+        b_scales_type, b_scales_layout, ImmAnyOrigin, Engine=b_scales_engine
     ],
     num_iters: Int32,
     epilogue_fn: EpilogueFnType,

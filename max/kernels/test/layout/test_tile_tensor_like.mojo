@@ -29,8 +29,8 @@ def test_tile_tensor_is_tile_tensor_like() raises:
 
 def test_tile_tensor_like_exposes_parameters() raises:
     comptime assert _Tile._dtype == DType.float32
-    comptime assert TypeList.of[_Layout]().contains[_Tile._LayoutType]()
-    comptime assert TypeList.of[DefaultEngine[element_width=1]]().contains[
+    comptime assert TypeList.Of[_Layout]().contains[_Tile._LayoutType]()
+    comptime assert TypeList.Of[DefaultEngine[element_width=1]]().contains[
         _Tile._Engine
     ]()
 

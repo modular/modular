@@ -80,22 +80,16 @@ def MO_ShapedTypeInterface : TypeInterface<"MOShapedTypeInterface"> {
 def MO_KernelOperandTypeInterface : TypeInterface<"MOKernelOperandTypeInterface"> {
   let cppNamespace = "::M::MO";
   let description = [{
-    Classifies a type as a kernel-operand category (tensor / buffer / scalar /
-    opaque) for operand inference. MOGG codegen handles implement it too, so
-    inference runs on the advanced-fusion path. Scalar rank / on-host checks
-    use `MOShapedTypeInterface` / `MOHasDeviceTypeInterface`; a type with
-    neither (an opaque handle) is trusted.
+    Classifies a type as a kernel-operand category (tensor / buffer / scalar)
+    for operand inference. MOGG codegen handles implement it too, so inference
+    runs on the advanced-fusion path. Scalar rank / on-host checks use
+    `MOShapedTypeInterface` / `MOHasDeviceTypeInterface`; a type with neither
+    (a codegen handle) is trusted.
   }];
   let methods = [
     InterfaceMethod<
       [{ Returns the kernel-operand category of this type. }],
       "::M::MO::KernelOperandKind", "getKernelOperandKind", (ins)
-    >,
-
-    InterfaceMethod<
-      [{ For an `Opaque`-kind type, its symbol name; empty otherwise. }],
-      "mlir::StringAttr", "getKernelOperandOpaqueName", (ins), "",
-      [{ return {}; }]
     >,
   ];
 }

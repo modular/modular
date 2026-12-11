@@ -16,6 +16,7 @@ from std.bit import log2_floor, pop_count
 from std.builtin.device_passable import DeviceTypeEncoder
 from std.sys import get_defined_int, size_of
 from std.math import align_up, ceildiv, clamp
+from std.memory import MutOpaquePointer
 from std.utils.numerics import inf, neg_inf
 from std.utils.static_tuple import StaticTuple
 
@@ -155,7 +156,7 @@ trait IndexerTopk:
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
         out_idxs: MutPointer[Int32, MutAnyOrigin],
         n: Int,
         k: Int,
@@ -202,7 +203,7 @@ struct BlockSplitTopk[deterministic: Bool = False](IndexerTopk):
         in_dtype: DType, RB: RowBound
     ](
         ctx: DeviceContext,
-        scores: ImmPointer[Scalar[in_dtype], ImmutAnyOrigin],
+        scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
         out_idxs: MutPointer[Int32, MutAnyOrigin],
         n: Int,
         k: Int,
@@ -314,7 +315,7 @@ def _block_kept_score[
         keep.unsafe_offset(
             Int(row) * Int(num_blocks) + Int(blk) if in_range else 0
         )
-        .unsafe_address_space_cast[.GLOBAL]()
+        .unsafe_address_space_cast[.global]()
         .unsafe_load[invariant=True]()
     )
     return value if in_range and kept != 0 else neg_inf[dtype]()
@@ -397,7 +398,7 @@ def _pin_kept_block_kernel[
     block_size: Int
 ](
     block_max: MutPointer[Float32, MutAnyOrigin],
-    positions: ImmPointer[Int32, ImmutAnyOrigin],
+    positions: ImmPointer[Int32, ImmAnyOrigin],
     live: MutPointer[Int32, MutAnyOrigin],
     num_blocks: Int32,
     rows: Int32,
@@ -423,7 +424,7 @@ def _pin_kept_block_kernel[
 
 
 def _drop_dead_kept_blocks_kernel(
-    block_max: ImmPointer[Float32, ImmutAnyOrigin],
+    block_max: ImmPointer[Float32, ImmAnyOrigin],
     ids: MutPointer[Int32, MutAnyOrigin],
     num_blocks: Int32,
     top_k: Int32,
@@ -456,7 +457,7 @@ comptime _EXPAND_THREADS = 256
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_EXPAND_THREADS))
 )
 def _expand_kept_blocks_kernel(
-    ids: ImmPointer[Int32, ImmutAnyOrigin],
+    ids: ImmPointer[Int32, ImmAnyOrigin],
     keep: MutPointer[UInt8, MutAnyOrigin],
     num_blocks: Int32,
     top_k: Int32,
@@ -522,7 +523,7 @@ struct BlockTopKScoreHook[block_size: Int](IndexerScoreHook):
         live: MutPointer[Int32, MutAnyOrigin],
         ids: MutPointer[Int32, MutAnyOrigin],
         top_k: Int,
-        positions: ImmPointer[Int32, ImmutAnyOrigin],
+        positions: ImmPointer[Int32, ImmAnyOrigin],
         ratio: Int,
     ):
         """Creates the hook.
@@ -698,7 +699,7 @@ struct BlockTopKMaskScoreHook[block_size: Int](IndexerScoreHook):
 
     def __init__(
         out self,
-        ids: ImmPointer[Int32, ImmutAnyOrigin],
+        ids: ImmPointer[Int32, ImmAnyOrigin],
         top_k: Int,
         keep: MutPointer[UInt8, MutAnyOrigin],
         num_blocks: Int,
@@ -917,7 +918,11 @@ def _locate_row(
 
 
 struct _IndexerRowBound[
-    causal: Bool, kpool: Int, R: SparseIndexRemap, write_logical: Bool
+    causal: Bool,
+    kpool: Int,
+    R: SparseIndexRemap,
+    write_logical: Bool,
+    own_group: Bool = False,
 ](RowBound):
     """Each top-k row's live key count, computed in the top-k kernel itself.
 
@@ -925,6 +930,9 @@ struct _IndexerRowBound[
     guards, so the top-k reads exactly the slots the scorer wrote (it clamps
     the bound to the score stride itself). The row's batch entry, found on
     the way, also keys `R`'s remap of each selected position.
+
+    With `own_group` the bound excludes the pool the query's last visible
+    token falls in; see `indexer_key_bound`.
     """
 
     comptime device_type: AnyType = Self
@@ -947,8 +955,8 @@ struct _IndexerRowBound[
     @inline(.always)
     def __init__(
         out self,
-        row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-        cache_lengths: ImmPointer[UInt32, ImmutAnyOrigin],
+        row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+        cache_lengths: ImmPointer[UInt32, ImmAnyOrigin],
         batch_size: Int,
         first_row: Int,
         remap: Self.R,
@@ -990,7 +998,7 @@ struct _IndexerRowBound[
         )
         var seq_len = q_end - q_start
         return (
-            indexer_key_bound[Self.kpool](
+            indexer_key_bound[Self.kpool, Self.own_group](
                 cache_len + seq_len, seq_len, token - q_start, Int(Self.causal)
             ),
             Self.Sink(out_idxs, self.remap, batch_idx),
@@ -1109,13 +1117,13 @@ struct _CPIndexerRowBound[
     @inline(.always)
     def __init__(
         out self,
-        row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-        cache_lengths: ImmPointer[UInt32, ImmutAnyOrigin],
+        row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+        cache_lengths: ImmPointer[UInt32, ImmAnyOrigin],
         batch_size: Int,
         first_row: Int,
         remap: Self.R,
         cp_rank: CPRankPtr,
-        scores: ImmPointer[Scalar[Self.in_dtype], ImmutAnyOrigin],
+        scores: ImmPointer[Scalar[Self.in_dtype], ImmAnyOrigin],
         scores_stride: Int,
         out_scores: MutPointer[BFloat16, MutAnyOrigin],
     ):
@@ -1205,6 +1213,7 @@ def mla_indexer_ragged_float8_paged[
     scores_dtype: DType = _SCORES_DTYPE,
     kpool: Int = 1,
     Topk: IndexerTopk = BlockSplitTopk[],
+    own_group: Bool = False,
 ](
     output_indices: MutTileTensor[.int32, oi_layout, _],
     q: ImmTileTensor[dtype, q_layout, _],
@@ -1235,6 +1244,8 @@ def mla_indexer_ragged_float8_paged[
         scores_dtype: Element type of the transient score matrix.
         kpool: Tokens per pooled cache row.
         Topk: The top-k over the score rows.
+        own_group: Whether the pool the query's last visible token falls in is
+            withheld from the candidates; see the overload taking `remap`.
 
     Args:
         output_indices: Dense `[total_seq_len, top_k]` top-k output.
@@ -1257,6 +1268,7 @@ def mla_indexer_ragged_float8_paged[
         kpool,
         write_logical=True,
         Topk=Topk,
+        own_group=own_group,
     ](
         output_indices,
         q,
@@ -1288,6 +1300,7 @@ def mla_indexer_ragged_float8_paged[
     kpool: Int = 1,
     write_logical: Bool = False,
     Topk: IndexerTopk = BlockSplitTopk[],
+    own_group: Bool = False,
 ](
     output_indices: MutTileTensor[.int32, oi_layout, _],
     q: ImmTileTensor[dtype, q_layout, _],
@@ -1334,6 +1347,13 @@ def mla_indexer_ragged_float8_paged[
             `False`). `False` leaves it untouched, so it may be empty, and
             requires a remap: the remap output is then the only one.
         Topk: The top-k over the score rows.
+        own_group: Whether the pool the query's last visible token falls in is
+            withheld from the candidates (defaults to `False`). A pooled
+            candidate is normally a pool whose last token the query sees, so a
+            query that is the last token of its group can pick its own pool.
+            With `own_group` the candidates are the pools strictly before the
+            query's own group, for a caller that appends the own group itself
+            (`kpool_expand_topk_kernel`'s `own_group`). Requires `kpool > 1`.
 
     Args:
         output_indices: Dense output tensor for top-k indices [total_seq_len, top_k].
@@ -1381,6 +1401,7 @@ def mla_indexer_ragged_float8_paged[
         kpool,
         write_logical,
         Topk=Topk,
+        own_group=own_group,
     ](
         output_indices,
         q,
@@ -1438,8 +1459,8 @@ def mla_indexer_ragged_float8_paged_cp[
     `cp_merge_topk`. A token in the group's top-k is in its owner's local
     top-k, so that merge is exact up to ties.
 
-    Requires the SM100 FP8 scorer and `kpool == 1`. With `cp_size == 1` it is
-    `mla_indexer_ragged_float8_paged` plus the scores.
+    Requires the SM100 or gfx950 MFMA FP8 scorer, and `kpool == 1`. With
+    `cp_size == 1` it is `mla_indexer_ragged_float8_paged` plus the scores.
 
     Parameters:
         oi_layout: Layout of the logical index output.
@@ -1530,9 +1551,9 @@ comptime MXFP4IndexKCache = PagedKVCache[
     _,
     MutUntrackedOrigin,
     DefaultEngine[element_width=1],
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
     DefaultEngine[element_width=1],
-    ImmutAnyOrigin,
+    ImmAnyOrigin,
     DefaultEngine[element_width=1],
     MutUntrackedOrigin,
     DefaultEngine[element_width=1],
@@ -1589,16 +1610,16 @@ def _mxfp4_index_k_cache[
     )
     # The cache stores its 1D and 2D tensors on the default engine.
     var lengths = TileTensor(
-        cache_lengths.ptr.unsafe_address_space_cast[
-            .GENERIC
-        ]().as_unsafe_any_origin(),
+        cache_lengths.unsafe_ptr()
+        .unsafe_address_space_cast[.generic]()
+        .as_unsafe_any_origin(),
         InternalLayout(Coord(Int64(cache_lengths.dim[0]())), Coord(Idx[1])),
     )
     var lut_cols = Int64(lookup_table.dim[1]())
     var lut = TileTensor(
-        lookup_table.ptr.unsafe_address_space_cast[
-            .GENERIC
-        ]().as_unsafe_any_origin(),
+        lookup_table.unsafe_ptr()
+        .unsafe_address_space_cast[.generic]()
+        .as_unsafe_any_origin(),
         InternalLayout(
             Coord(Int64(lookup_table.dim[0]()), lut_cols),
             Coord(lut_cols, Idx[1]),
@@ -1652,9 +1673,10 @@ def mxfp4_index_k_cache[
         cache_lengths.is_row_major and lookup_table.is_row_major
     ), "cache lengths and the lookup table must be row-major"
     return _mxfp4_index_k_cache[page_size](
-        cache.ptr.unsafe_mut_cast[True]()
+        cache.unsafe_ptr()
+        .unsafe_mut_cast[True]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
-        .unsafe_address_space_cast[.GENERIC](),
+        .unsafe_address_space_cast[.generic](),
         Int64(cache.dim[0]()),
         page_stride,
         lookup_table,
@@ -2007,6 +2029,7 @@ def _mla_indexer_paged_impl[
     emit_scores: Bool = False,
     cp_size: Int = 1,
     cp_interleave: Int = 1,
+    own_group: Bool = False,
 ](
     output_indices: MutTileTensor[.int32, oi_layout, _],
     q: ImmTileTensor[dtype, q_layout, _],
@@ -2017,7 +2040,7 @@ def _mla_indexer_paged_impl[
     remap: R,
     score_hook: H,
     scores_budget_bytes: Int,
-    q_sf: Optional[Pointer[UInt32, ImmutAnyOrigin]] = None,
+    q_sf: Optional[Pointer[UInt32, ImmAnyOrigin]] = None,
     cp_rank: CPRankPtr = CPRankPtr.unsafe_dangling(),
     out_scores: MutPointer[BFloat16, MutAnyOrigin] = MutPointer[
         BFloat16, MutAnyOrigin
@@ -2108,14 +2131,20 @@ def _mla_indexer_paged_impl[
         " gfx950 tensor-core scorers; the scalar fallback walks token rows"
     )
     comptime assert not emit_scores or (
-        use_sm100_scorer and not FP4 and kpool == 1 and not H.enabled
+        (use_sm100_scorer or use_amd_scorer)
+        and not FP4
+        and kpool == 1
+        and not H.enabled
     ), (
-        "the scored and context-parallel indexer runs on the SM100 FP8 scorer"
-        " only, unpooled and without a score hook"
+        "the scored and context-parallel indexer runs on the SM100 or gfx950"
+        " FP8 scorer only, unpooled and without a score hook"
     )
     comptime assert (
         cp_size == 1 or emit_scores
     ), "a context-parallel indexer must emit scores for the group merge"
+    comptime assert not own_group or (
+        kpool > 1 and not emit_scores
+    ), "own_group withholds a pool, so it needs kpool > 1 and no score output"
 
     # A pooled cache comes in two shapes: one `depth`-wide row per pool, or
     # (GLM-5.3-Flash) one `depth / kpool`-wide row per token with each pool's
@@ -2235,6 +2264,8 @@ def _mla_indexer_paged_impl[
                 causal=mask_str == MaskName.CAUSAL.name,
                 kpool=kpool,
                 pool_row_tokens=pool_row_tokens,
+                cp_size=cp_size,
+                cp_interleave=cp_interleave,
             ](
                 scores_tile_f32,
                 q,
@@ -2247,6 +2278,7 @@ def _mla_indexer_paged_impl[
                 max_num_keys,
                 ctx,
                 chunk_begin,
+                cp_rank,
             )
         elif use_sm100_scorer:
             # The split `(block, row_in_block)` descriptor: folding the block
@@ -2421,7 +2453,7 @@ def _mla_indexer_paged_impl[
             )
         else:
             var row_bound = _IndexerRowBound[
-                use_causal_mask, kpool, R, write_logical
+                use_causal_mask, kpool, R, write_logical, own_group
             ](
                 input_row_offsets.unsafe_ptr().as_unsafe_any_origin(),
                 cache_lengths.unsafe_ptr().as_unsafe_any_origin(),

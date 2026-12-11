@@ -12,11 +12,13 @@
 # ===----------------------------------------------------------------------=== #
 # DOC: tile-tensor/tensors.mdx
 
+from std.sys import has_accelerator
+
 # start-initialize-tensor-from-cpu-example
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
-from layout import TileTensor, stack_allocation, row_major
-from std.sys import has_accelerator
+from layout import MutTileTensor, TileTensor
+from layout.layout import row_major
 
 
 def initialize_tensor_from_cpu_example() raises:
@@ -29,7 +31,10 @@ def initialize_tensor_from_cpu_example() raises:
     comptime input_layout = row_major[rows, cols]()
     comptime size: Int = rows * cols
 
-    def kernel(tensor: TileTensor[dtype, type_of(input_layout), MutAnyOrigin]):
+    def kernel(
+        tensor: MutTileTensor[dtype, type_of(input_layout), MutUntrackedOrigin],
+    ):
+        comptime assert tensor.flat_rank == 2
         if global_idx.y < Int(tensor.dim[0]()) and global_idx.x < Int(
             tensor.dim[1]()
         ):
@@ -57,6 +62,9 @@ def initialize_tensor_from_cpu_example() raises:
     )
     ctx.enqueue_copy(host_buf, dev_buf)
     ctx.synchronize()
+    # Mojo destroys a value after its last use. Using `dev_buf` here keeps
+    # it alive until the queued work no longer needs it.
+    _ = dev_buf^
 
     for i in range(rows * cols):
         if host_buf[i] != expected_values[i]:

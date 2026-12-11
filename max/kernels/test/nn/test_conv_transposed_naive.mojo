@@ -38,7 +38,7 @@ def test_convtranspose_pads():
 
     comptime input_layout = row_major[1, 1, 3, 3, 1]()
     var input_stack = Array[Scalar[type], input_layout.product()](
-        fill_with=lambda (i: Int) -> Scalar[type]: Float32(i)
+        fill_with=lambda i: Float32(i)
     )
     var input_stack_ptr: MutPointer[
         Scalar[type], origin_of(input_stack)
@@ -103,7 +103,7 @@ def test_convtranspose():
 
     comptime input_layout = row_major[1, 1, 3, 3, 1]()
     var input_stack = Array[Scalar[type], input_layout.product()](
-        fill_with=lambda (i: Int) -> Scalar[type]: Float32(i)
+        fill_with=lambda i: Float32(i)
     )
     var input_stack_ptr: MutPointer[
         Scalar[type], origin_of(input_stack)
@@ -250,7 +250,7 @@ def test_convtranspose_attributes():
 
     comptime input_layout = row_major[1, 1, 3, 3, 1]()
     var input_stack = Array[Scalar[type], input_layout.product()](
-        fill_with=lambda (i: Int) -> Scalar[type]: Float32(i)
+        fill_with=lambda i: Float32(i)
     )
     var input_stack_ptr: MutPointer[
         Scalar[type], origin_of(input_stack)

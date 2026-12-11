@@ -558,7 +558,6 @@ class KimiK2_5VLTokenizer(ReasoningDelimitersMixin, TextAndVisionTokenizer):
             log_probabilities=request.logprobs,
             log_probabilities_echo=request.echo,
             sampling_params=request.sampling_params,
-            target_endpoint=request.target_endpoint,
             dkv_cache_hint=encode_dkv_cache_hint(request.dkv_cache_hint),
             grid_thws=grid_thws,
             position_ids=position_ids,

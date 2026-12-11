@@ -58,8 +58,8 @@ def test_product2() raises:
     assert_equal(elem[0], "hello")
     assert_equal(elem[1], 30)
 
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_product2_param() raises:
@@ -120,8 +120,8 @@ def test_product2_unequal() raises:
     assert_equal(elem[0], "holla")
     assert_equal(elem[1], 30)
 
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_product3() raises:
@@ -174,8 +174,8 @@ def test_product3() raises:
     assert_equal(elem[1], 20)
     assert_equal(elem[2], 200)
 
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_product3_param() raises:
@@ -390,7 +390,7 @@ def test_product2_owned() raises:
     assert_equal(elem[0], 3)
     assert_equal(elem[1], 20)
 
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = it.__next__()
 
 
@@ -437,7 +437,7 @@ def test_product3_owned() raises:
     assert_equal(elem[1], 20)
     assert_equal(elem[2], 200)
 
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = it.__next__()
 
 

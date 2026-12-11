@@ -46,13 +46,19 @@ from std.utils._ansi import Text, Color
 from std.reflection import call_location, SourceLocation
 
 # ===-----------------------------------------------------------------------===#
-# DEFAULT_LEVEL
+# default_level
 # ===-----------------------------------------------------------------------===#
 
-comptime DEFAULT_LEVEL = Level._from_str(
+comptime default_level = Level._from_str(
     get_defined_string["LOGGING_LEVEL", "NOTSET"]()
 )
 """The default logging level, determined by the LOGGING_LEVEL environment variable."""
+
+
+@doc_hidden
+@deprecated(use=default_level)
+comptime DEFAULT_LEVEL = default_level
+"""Alias for `default_level`."""
 
 # ===-----------------------------------------------------------------------===#
 # Level
@@ -153,19 +159,19 @@ struct Level(
             The corresponding Color of the level.
         """
         if self == Self.trace:
-            return Color.GREEN
+            return .green
         if self == Self.debug:
-            return Color.GREEN
+            return .green
         if self == Self.info:
-            return Color.YELLOW
+            return .yellow
         if self == Self.warning:
-            return Color.BLUE
+            return .blue
         if self == Self.error:
-            return Color.MAGENTA
+            return .magenta
         if self == Self.critical:
-            return Color.RED
+            return .red
 
-        return Color("")
+        return .none
 
     @staticmethod
     def _from_str(name: StringSpan) -> Self:
@@ -224,7 +230,7 @@ struct Level(
 # ===-----------------------------------------------------------------------===#
 
 
-struct Logger[level: Level = DEFAULT_LEVEL](ImplicitlyCopyable):
+struct Logger[level: Level = default_level](ImplicitlyCopyable):
     """A logger that outputs messages at or above a specified severity level.
 
     Parameters:

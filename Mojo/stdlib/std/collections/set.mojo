@@ -19,7 +19,7 @@ from std.format._utils import (
     Named,
     TypeNames,
 )
-from std.hash import Hasher, default_hasher
+from std.hash import Hasher, DefaultHasher, HasherBuilder, DefaultHashBuilder
 
 from .dict import (
     Dict,
@@ -34,20 +34,25 @@ from .dict import (
 
 struct Set[
     T: KeyElement,
-    H: Hasher & Defaultable & Deinitable = default_hasher,
+    S: HasherBuilder = DefaultHashBuilder[DefaultHasher],
 ](
     Boolable,
     Comparable where conforms_to(T, Copyable) and conforms_to(T, Equatable),
-    Copyable where conforms_to(T, Copyable),
-    Deinitable where conforms_to(T, Deinitable) else (
+    Copyable where conforms_to(T, Copyable) and conforms_to(S, Copyable),
+    Defaultable where conforms_to(S, Defaultable),
+    Deinitable where (
+        conforms_to(T, Deinitable) and conforms_to(S, Deinitable)
+    ) else (
         "Use `deinit_with()` to explicitly destroy a `Set` with a"
         " non-`Deinitable` element type"
     ),
     Equatable where conforms_to(T, Copyable) and conforms_to(T, Equatable),
     Hashable where conforms_to(T, Copyable) and conforms_to(T, Hashable),
     Iterable,
-    IterableOwned where conforms_to(T, Deinitable),
-    Movable,
+    IterableOwned where conforms_to(T, Deinitable) and conforms_to(
+        S, HasherBuilder & Deinitable & Movable
+    ),
+    Movable where conforms_to(S, Movable),
     Sized,
     Writable where conforms_to(T, Copyable) and conforms_to(T, Writable),
 ):
@@ -80,7 +85,7 @@ struct Set[
             `where conforms_to(T, Copyable)` clauses. When `T` is not
             `Deinitable`, the set has no implicit destructor and must
             be torn down with `deinit_with()`.
-        H: The type of the hasher used to hash keys.
+        S: The type of the hasher state used to hash keys.
     """
 
     comptime IteratorType[
@@ -88,7 +93,7 @@ struct Set[
     ]: Iterator = _DictKeyIter[
         downcast[Self.T, KeyElement & Copyable],
         NoneType,
-        Self.H,
+        Self.S,
         iterable_origin,
     ]
     """The iterator type for this set.
@@ -98,25 +103,47 @@ struct Set[
         iterable_origin: The origin of the iterable.
     """
 
-    comptime IteratorOwnedType: Iterator = _DictKeyIterOwned[
-        downcast[Self.T, KeyElement & Deinitable], NoneType, Self.H
+    comptime IteratorOwnedType: Iterator where conforms_to(
+        Self.S, HasherBuilder & Deinitable & Movable
+    ) = _DictKeyIterOwned[
+        downcast[Self.T, KeyElement & Deinitable], NoneType, Self.S
     ]
     """The owned iterator type for this set."""
 
     # Fields
-    var _data: Dict[Self.T, NoneType, Self.H]
+    var _data: Dict[Self.T, NoneType, Self.S]
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
 
-    def __init__(out self):
+    def __init__(out self) where conforms_to(Self.S, Defaultable):
         """Construct an empty set."""
-        self._data = Dict[Self.T, NoneType, Self.H]()
+        self._data = Dict[Self.T, NoneType, Self.S]()
+
+    def __init__(
+        out self, *, var state: Self.S
+    ) where conforms_to(Self.S, Movable):
+        """Constructs an empty set that hashes elements using the given hasher
+        state.
+
+        Use this initializer when the hasher needs runtime state, such as a
+        seed, or when `S` does not conform to `Defaultable`. The set builds a
+        new hasher from `state` for each element it hashes, and copies `state`
+        when the set is copied.
+
+        Args:
+            state: The hasher state used to build a hasher for each element.
+        """
+        self._data = Dict[Self.T, NoneType, Self.S](state=state^)
 
     def __init__(
         out self, *ts: Self.T, __set_literal__: NoneType = None
-    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
+    ) where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Defaultable)
+    ):
         """Construct a set from initial elements.
 
         Args:
@@ -125,14 +152,18 @@ struct Set[
         """
         # TODO: Reserve space in this set. Also, take the elements as 'owned'
         # and transfer them into the set to eliminate copyability.
-        self._data = Dict[Self.T, NoneType, Self.H]()
+        self._data = Dict[Self.T, NoneType, Self.S]()
         for t in ts:
             self.add(t.copy())
 
     # TODO: Should take the list owned so we can transfer the elements out.
     def __init__(
         out self, elements: List[Self.T]
-    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
+    ) where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Defaultable)
+    ):
         """Construct a set from a List of elements.
 
         Args:
@@ -142,7 +173,9 @@ struct Set[
         for e in elements:
             self.add(e.copy())
 
-    def deinit_with(deinit self, deinit_func: Some[def(var Self.T)], /):
+    def deinit_with(
+        deinit self, deinit_func: Some[def(var Self.T)], /
+    ) where conforms_to(Self.S, Deinitable):
         """Consume the set, deinitializing each element with a closure.
 
         Use this to tear down a `Set` whose element type is not
@@ -198,8 +231,10 @@ struct Set[
 
     def __and__(
         self, other: Self
-    ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
-        Self.T, Deinitable
+    ) -> Self where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Copyable)
     ):
         """The set intersection operator.
 
@@ -214,7 +249,11 @@ struct Set[
 
     def __iand__(
         mut self, other: Self
-    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
+    ) where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Copyable & Deinitable)
+    ):
         """In-place set intersection.
 
         Updates the set to contain only the elements which are already in
@@ -227,8 +266,10 @@ struct Set[
 
     def __or__(
         self, other: Self
-    ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
-        Self.T, Deinitable
+    ) -> Self where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Copyable)
     ):
         """The set union operator.
 
@@ -256,8 +297,10 @@ struct Set[
 
     def __sub__(
         self, other: Self
-    ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
-        Self.T, Deinitable
+    ) -> Self where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Copyable)
     ):
         """Set subtraction.
 
@@ -344,8 +387,10 @@ struct Set[
 
     def __xor__(
         self, other: Self
-    ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
-        Self.T, Deinitable
+    ) -> Self where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(self.S, Copyable)
     ):
         """Overloads the ^ operator for sets. Works like as `symmetric_difference` method.
 
@@ -359,7 +404,11 @@ struct Set[
 
     def __ixor__(
         mut self, other: Self
-    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
+    ) where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Copyable & Deinitable)
+    ):
         """Overloads the ^= operator. Works like as `symmetric_difference_update` method.
 
         Updates the set with the symmetric difference of itself and another set.
@@ -452,7 +501,7 @@ struct Set[
 
         FormatStruct(writer, "Set").params(
             TypeNames[Self.T](),
-            Named("Hasher", TypeNames[Self.H]()),
+            Named("Hasher", TypeNames[Self.S]()),
         ).fields(write_fields)
 
     # ===-------------------------------------------------------------------===#
@@ -461,7 +510,9 @@ struct Set[
 
     def __iter__(
         deinit self,
-    ) -> Self.IteratorOwnedType where conforms_to(Self.T, Deinitable):
+    ) -> Self.IteratorOwnedType where conforms_to(
+        Self.T, Deinitable
+    ) and conforms_to(Self.S, HasherBuilder & Deinitable & Movable):
         """Consume the set and iterate over its elements.
 
         Constraints:
@@ -477,7 +528,7 @@ struct Set[
                     Dict[
                         downcast[Self.T, KeyElement & Deinitable],
                         NoneType,
-                        Self.H,
+                        Self.S,
                     ]
                 ](self._data^),
                 0,
@@ -499,7 +550,7 @@ struct Set[
         comptime DictCopyable = Dict[
             downcast[Self.T, KeyElement & Copyable],
             NoneType,
-            Self.H,
+            Self.S,
         ]
         # here we rely on Set being a trivial wrapper of a Dict
         return _DictKeyIter(
@@ -539,7 +590,7 @@ struct Set[
             otherwise an empty `Optional`.
         """
 
-        def reap(var entry: DictEntry[Self.T, NoneType, Self.H]) -> Self.T:
+        def reap(var entry: DictEntry[Self.T, NoneType]) -> Self.T:
             return entry^.reap_key()
 
         return self._data.insert(t^, None).map(reap)
@@ -566,7 +617,7 @@ struct Set[
         _ = rebind[
             Pointer[
                 Dict[
-                    downcast[Self.T, KeyElement & Deinitable], NoneType, Self.H
+                    downcast[Self.T, KeyElement & Deinitable], NoneType, Self.S
                 ],
                 origin_of(self._data),
             ]
@@ -591,8 +642,10 @@ struct Set[
 
     def union(
         self, other: Self
-    ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
-        Self.T, Deinitable
+    ) -> Self where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Copyable)
     ):
         """Set union.
 
@@ -611,8 +664,10 @@ struct Set[
 
     def intersection(
         self, other: Self
-    ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
-        Self.T, Deinitable
+    ) -> Self where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Copyable)
     ):
         """Set intersection.
 
@@ -623,7 +678,7 @@ struct Set[
             A new set containing only the elements which appear in both
             this set and the `other` set.
         """
-        var result = Set[Self.T, Self.H]()
+        var result = Set[Self.T, Self.S](state=self._data.hasher().copy())
         for v in self:
             if v in other:
                 result.add(v.copy())
@@ -634,7 +689,7 @@ struct Set[
         self, other: Self
     ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
         Self.T, Deinitable
-    ):
+    ) where conforms_to(Self.S, Copyable):
         """Set difference.
 
         Args:
@@ -644,7 +699,7 @@ struct Set[
             A new set containing elements that are in this set but not in
             the `other` set.
         """
-        var result = Set[Self.T, Self.H]()
+        var result = Set[Self.T, Self.S](state=self._data.hasher().copy())
         for e in self:
             if e not in other:
                 result.add(e.copy())
@@ -666,7 +721,9 @@ struct Set[
 
     def intersection_update(
         mut self, other: Self
-    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
+    ) where conforms_to(Self.T, Copyable) and conforms_to(
+        Self.T, Deinitable
+    ) where conforms_to(Self.S, Copyable & Deinitable):
         """In-place set intersection update.
 
         Updates the set by retaining only elements found in both this set and the `other` set,
@@ -679,7 +736,7 @@ struct Set[
         # from other's side — iterate the smaller collection and do
         # lookups into the larger one.
         if len(self) > len(other):
-            var keep = Self()
+            var keep = Self(state=self._data.hasher().copy())
             for e in other:
                 if e in self:
                     keep.add(e.copy())
@@ -766,8 +823,10 @@ struct Set[
 
     def symmetric_difference(
         self, other: Self
-    ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
-        Self.T, Deinitable
+    ) -> Self where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Copyable)
     ):
         """Returns the symmetric difference of two sets.
 
@@ -777,7 +836,7 @@ struct Set[
         Returns:
             A new set containing the symmetric difference of the two sets.
         """
-        var result = Set[Self.T, Self.H]()
+        var result = Set[Self.T, Self.S](state=self._data.hasher().copy())
 
         for element in self:
             if element not in other:
@@ -791,7 +850,11 @@ struct Set[
 
     def symmetric_difference_update(
         mut self, other: Self
-    ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
+    ) where (
+        conforms_to(Self.T, Copyable)
+        and conforms_to(Self.T, Deinitable)
+        and conforms_to(Self.S, Copyable & Deinitable)
+    ):
         """Updates the set with the symmetric difference of itself and another set.
 
         Args:

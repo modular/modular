@@ -27,12 +27,8 @@ from max.pipelines.architectures.mpnet_modulev3 import (
 )
 from max.pipelines.architectures.mpnet_modulev3 import mpnet_modulev3_arch
 from max.pipelines.architectures.qwen3_embedding import (
-    Qwen3EmbeddingEncoder,
-    qwen3_embedding_arch,
-)
-from max.pipelines.architectures.qwen3_embedding_modulev3 import (
     Qwen3Embedding,
-    qwen3_embedding_modulev3_arch,
+    qwen3_embedding_arch,
 )
 from max.pipelines.lib import GraphRole, SupportedArchitecture
 from max.pipelines.lib.registration_encoder import (
@@ -53,13 +49,6 @@ _MODULEV3 = ModuleV3EncoderPipelineModel
         (bert_arch, BertModel, "bert", PaddedEncoderProcessor, _GRAPH_API),
         (mpnet_arch, MPNetModel, "mpnet", MPNetBatchProcessor, _GRAPH_API),
         (
-            qwen3_embedding_arch,
-            Qwen3EmbeddingEncoder,
-            "qwen3_embedding",
-            RaggedEncoderProcessor,
-            _GRAPH_API,
-        ),
-        (
             mpnet_modulev3_arch,
             MPNetModuleV3Model,
             "MPNetModel",
@@ -67,7 +56,7 @@ _MODULEV3 = ModuleV3EncoderPipelineModel
             _MODULEV3,
         ),
         (
-            qwen3_embedding_modulev3_arch,
+            qwen3_embedding_arch,
             Qwen3Embedding,
             "Qwen3Embedding",
             RaggedEncoderProcessor,

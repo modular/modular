@@ -363,7 +363,7 @@ def test_ds_read_tr16_b64_compile() raises:
 
     def test_kernel[dtype: DType]():
         var x = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+            Scalar[dtype], MutUntrackedOrigin, address_space=.shared
         ].unsafe_dangling()
         var y = ds_read_tr16_b64(x)
         y[0] = y[0] + 1
@@ -405,7 +405,7 @@ def test_ds_read_tr8_b64_compile() raises:
 
     def test_kernel[dtype: DType]():
         var x = MutPointer[
-            Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+            Scalar[dtype], MutUntrackedOrigin, address_space=.shared
         ].unsafe_dangling()
         var y = ds_read_tr8_b64(x)
         y[0] = y[0] + 1

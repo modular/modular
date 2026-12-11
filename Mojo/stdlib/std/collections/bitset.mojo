@@ -45,20 +45,20 @@ from std.collections.array import Array
 # Utilities
 # ===-----------------------------------------------------------------------===#
 
-comptime _WORD_BITS = bit_width_of[DType.int64]()
-comptime _WORD_BITS_LOG2 = log2_floor(_WORD_BITS)
+comptime _word_bits = bit_width_of[DType.int64]()
+comptime _word_bits_log2 = log2_floor(_word_bits)
 
 
 @inline(.always)
 def _word_index(idx: Int) -> Int:
     """Computes the 0-based index of the 64-bit word containing bit `idx`."""
-    return idx >> _WORD_BITS_LOG2
+    return idx >> _word_bits_log2
 
 
 @inline(.always)
 def _bit_mask(idx: Int) -> Int:
     """Returns a Int64 mask with only the bit corresponding to `idx` set."""
-    return 1 << (idx & _WORD_BITS - 1)
+    return 1 << (idx & _word_bits - 1)
 
 
 @inline(.always)
@@ -67,13 +67,13 @@ def _range_mask(lo: Int, hi: Int) -> Int64:
 
     Args:
         lo: The low bit position, inclusive (`0 <= lo < hi`).
-        hi: The high bit position, exclusive (`lo < hi <= _WORD_BITS`).
+        hi: The high bit position, exclusive (`lo < hi <= _word_bits`).
 
     Returns:
         An Int64 mask with bits in `[lo, hi)` set within a single Int.
     """
-    # `1 << _WORD_BITS` overflows Int64, so special-case a full-width span.
-    var high = ~Int64(0) if hi == _WORD_BITS else (Int64(1) << Int64(hi)) - 1
+    # `1 << _word_bits` overflows Int64, so special-case a full-width span.
+    var high = ~Int64(0) if hi == _word_bits else (Int64(1) << Int64(hi)) - 1
     var low = (Int64(1) << Int64(lo)) - 1
     return high & ~low
 
@@ -101,7 +101,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
     lookup speed are critical.
     """
 
-    comptime _words_size = max(1, ceildiv(Self.size, _WORD_BITS))
+    comptime _words_size = max(1, ceildiv(Self.size, _word_bits))
     var _words: Array[Int64, Self._words_size]  # Payload storage.
 
     # --------------------------------------------------------------------- #
@@ -119,10 +119,10 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
             init: A SIMD vector of booleans to initialize the bitset with.
         """
         comptime assert (
-            max(Int(init.length), _WORD_BITS) // _WORD_BITS == Self._words_size
+            max(Int(init.length), _word_bits) // _word_bits == Self._words_size
         )
         self._words = type_of(self._words)(uninitialized=True)
-        comptime step = min(Int(init.length), _WORD_BITS)
+        comptime step = min(Int(init.length), _word_bits)
 
         comptime for i in range(Self._words_size):
             self._words.unsafe_get(i) = pack_bits(
@@ -254,17 +254,17 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
 
     @inline(.always)
     def _zero_upper(mut self):
-        """Clears any bits in the last word that lie beyond the logical `size`.
+        """Clears the bits in the last storage word at or beyond `size`.
 
-        When `size` is not a multiple of 64, the last storage word has unused
-        high bits. Operations like `set_all` and `toggle_all` write to the full
-        word, leaving those bits set. This method masks them back to zero so
-        that `__len__` (population count) and other word-level operations
-        remain correct. When `size` is an exact multiple of 64, this method
-        compiles away entirely.
+        The last word has padding bits when `size` is not a multiple of 64,
+        and `BitSet[0]` has one word that is entirely padding. Operations like
+        `set_all` and `toggle_all` write whole words and can set those bits.
+        This method clears them so that `__len__` (population count) and other
+        word-level operations stay correct. When `size` is a nonzero multiple
+        of 64, there is no padding and this method compiles away.
         """
-        comptime bits_in_last_word = Self.size % _WORD_BITS
-        comptime if bits_in_last_word != 0:
+        comptime bits_in_last_word = Self.size % _word_bits
+        comptime if Self._words_size * _word_bits != Self.size:
             comptime mask = Int64((1 << bits_in_last_word) - 1)
             self._words.unsafe_get(Self._words_size - 1) &= mask
 
@@ -375,8 +375,8 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
         else:
             comptime word_lo = _word_index(lo)
             comptime word_hi = _word_index(hi - 1)
-            comptime lo_off = lo & (_WORD_BITS - 1)
-            comptime hi_off = ((hi - 1) & (_WORD_BITS - 1)) + 1
+            comptime lo_off = lo & (_word_bits - 1)
+            comptime hi_off = ((hi - 1) & (_word_bits - 1)) + 1
 
             # A "violation" is a bit that disagrees with the expected value: a 0
             # bit when checking for all-set, or a 1 bit when checking all-unset.
@@ -395,7 +395,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
                     _violations[width=1](self._words.unsafe_get(word_lo)) & mask
                 ) == 0
             else:
-                comptime lead = _range_mask(lo_off, _WORD_BITS)
+                comptime lead = _range_mask(lo_off, _word_bits)
                 if (
                     _violations[width=1](self._words.unsafe_get(word_lo)) & lead
                 ) != 0:
@@ -638,7 +638,7 @@ struct BitSet[size: Int](Boolable, Copyable, Defaultable, Sized, Writable):
             if word == 0:
                 continue
 
-            var bit_idx_base = word_idx << _WORD_BITS_LOG2
+            var bit_idx_base = word_idx << _word_bits_log2
 
             # Process bits efficiently using bit manipulation
             while word != 0:

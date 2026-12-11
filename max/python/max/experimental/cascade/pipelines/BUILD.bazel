@@ -29,6 +29,7 @@ modular_py_library(
         "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
+        "//max/python/max/serve:config",
     ],
 )
 
@@ -39,12 +40,20 @@ modular_py_library(
 # deps since none are imported statically.
 modular_py_library(
     name = "all_pipelines",
-    srcs = ["all_pipelines.py"],
+    srcs = [
+        "all_pipelines.py",
+        "legacy_serve.py",
+    ],
     ignore_extra_deps = ALL_ARCHITECTURES,
     deps = ALL_ARCHITECTURES + [
         ":pipelines",
+        "//max/python/max/_artifact:export",
         "//max/python/max/experimental/cascade/interfaces",
+        "//max/python/max/experimental/cascade/workers",
         "//max/python/max/pipelines/architectures",
         "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        "//max/python/max/serve",
+        "//max/python/max/serve:config",
     ],
 )

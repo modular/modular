@@ -31,11 +31,13 @@
 #include "MLRT/Driver/CAPI/DriverCAPIHandles.h"
 #include "MLRT/Driver/DeviceContext/ChunkedStagingRegion.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "Support/ErrorOr.h"
 
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/Twine.h"
 #include "llvm/Support/Process.h"
+#include "llvm/Support/raw_ostream.h"
 
 #include <algorithm>
 #include <cstring>
@@ -195,6 +197,10 @@ struct Service {
   /// Serializes every poll of `ctx`, so a drop on one thread cannot run the
   /// unregister another thread's synchronize is waiting on.
   std::mutex pollMutex;
+  /// Keyed by both device and host address, since a copy may name either.
+  /// TODO(DRIV-732): copies that take a mapping handle remove this lookup.
+  std::mutex mappingsMutex;
+  std::map<uintptr_t, M_DriverMapping *> mappings;
 };
 
 } // namespace
@@ -202,6 +208,9 @@ struct Service {
 struct M_DriverMapping {
   M::Driver::DeviceBufferRef buffer;
   Service *service;
+  void *hostAddress;
+  /// Guarded by `Service::mappingsMutex` while the mapping is listed.
+  std::vector<DeviceContextRef> streamsThatCopied;
 };
 
 struct M_DriverHostRegion {
@@ -227,7 +236,7 @@ ErrorOr<Service *> serviceFor(DeviceContext &shared, bool create = true) {
   ErrorOr<DeviceContextRef> created = shared.device().createContext();
   if (created.isError())
     return M::Error(created.getError());
-  auto *service = new Service{created.takeValue(), {}};
+  auto *service = new Service{created.takeValue(), {}, {}, {}};
   services.emplace(&shared, service);
   return service;
 }
@@ -685,15 +694,18 @@ M_DriverStatus M_DriverDeviceContextHandle(const M_DriverDevice *device,
   if (device == nullptr || out == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
 #if MODULAR_HAL_DEVICE_CONTEXT
-  // The HAL context is a box owned by the Mojo side, with no stable address a
-  // caller could hand back; identity has to come from the HAL itself.
-  return fail(M_DRIVER_NOT_SUPPORTED,
-              "M_DriverDeviceContextHandle is not available in a "
-              "HAL device context build");
+  // The boxed Mojo context, the handle graph ops and Python's
+  // `_device_context_ptr` pass to Mojo. A virtual device has none.
+  DeviceContext &ctx = contextOf(*device);
+  if (ctx.device().isVirtual())
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverDeviceContextHandle: a virtual device has no context "
+                "to hand out");
+  *out = ctx.mojoHandle();
 #else
   *out = device->ctx.getPointer();
-  return succeed();
 #endif
+  return succeed();
 }
 
 M_DriverStatus M_DriverDeviceBindToCurrentThread(const M_DriverDevice *device) {
@@ -762,8 +774,8 @@ M_DriverStatus M_DriverDeviceStream(const M_DriverDevice *device,
                 "M_DriverDeviceStream: MAX does not run CPU work on the "
                 "device's shared context");
   // The device's process-wide context is the one MAX enqueues on, so a stream
-  // over it is MAX's queue. Unlike adopting the context by address, this
-  // needs no stable context address, which the HAL build cannot give.
+  // over it is MAX's queue. Unlike adopting the context by its handle, which
+  // the HAL build cannot do, this works on both builds.
   *out = new M_DriverStream{DeviceContextRef::copy(device->ctx.getPointer()),
                             DeviceStreamRef(),
                             DeviceContextRef::copy(device->ctx.getPointer())};
@@ -1295,6 +1307,369 @@ M_DriverStatus M_DriverBufferExportDmaBuf(const M_DriverBuffer *buffer,
 #endif
 }
 
+//===----------------------------------------------------------------------===//
+// Reserved buffers and the allocator budget
+//===----------------------------------------------------------------------===//
+
+namespace {
+
+#if !MODULAR_HAL_DEVICE_CONTEXT
+/// A reserved buffer's address range and the pages committed to it. Every
+/// committed byte was taken from the device memory manager's budget, and goes
+/// back to it with the page. The buffer's destructor function releases all of
+/// this.
+struct Reservation {
+  DeviceContextRef ctx;
+  void *base = nullptr;
+  size_t capacity = 0;
+  size_t granularity = 0;
+  std::mutex mu;
+  /// One physical handle per granule, 0 where nothing is committed.
+  std::vector<uint64_t> handles;
+  size_t committed = 0;
+};
+
+/// Reserved buffers by their driver buffer, so every handle to the buffer,
+/// such as one a tensor hands out, finds the same record.
+/// TODO(DRIV-816): key on a handle-based buffer once `createBufferOwning`
+/// goes, rather than on the legacy buffer object.
+struct ReservationTable {
+  std::mutex mu;
+  std::map<const DeviceBuffer *, std::shared_ptr<Reservation>> byBuffer;
+};
+
+ReservationTable &reservations() {
+  // Leaked: buffers can be released during static destruction.
+  static ReservationTable *table = new ReservationTable();
+  return *table;
+}
+
+std::shared_ptr<Reservation> reservationOf(const M_DriverBuffer &buffer) {
+  ReservationTable &table = reservations();
+  std::lock_guard<std::mutex> lock(table.mu);
+  auto it = table.byBuffer.find(buffer.buffer.getPointer());
+  return it == table.byBuffer.end() ? nullptr : it->second;
+}
+
+/// Releases a reservation's pages and range, then gives their budget back, so
+/// it comes back only once the memory is gone. Frees are stream ordered, so it
+/// first waits for the work queued on the context's streams; releasing a
+/// reserved buffer is rare enough that a full sync is fine.
+void releaseReservation(Reservation &res) {
+  (void)res.ctx->synchronize();
+  Device &device = res.ctx->device();
+  std::lock_guard<std::mutex> lock(res.mu);
+  char *base = static_cast<char *>(res.base);
+  for (size_t i = 0; i < res.handles.size(); ++i) {
+    if (res.handles[i] == 0)
+      continue;
+    (void)device.vmmUnmap(base + i * res.granularity, res.granularity);
+    (void)device.vmmRelease(res.handles[i]);
+    res.handles[i] = 0;
+  }
+  (void)device.vmmAddressFree(res.base, res.capacity);
+  device.memoryManager().returnCarveOut(res.committed);
+  res.committed = 0;
+}
+
+/// Checks a commit or decommit range, writing its first and end granules.
+M_DriverStatus granuleRange(const Reservation &res, uint64_t offset,
+                            uint64_t byteSize, const char *what, size_t &first,
+                            size_t &end) {
+  if (offset % res.granularity != 0 || byteSize % res.granularity != 0)
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                Twine(what) + ": offset and size must be multiples of " +
+                    Twine(res.granularity) + " bytes");
+  if (offset > res.capacity || byteSize > res.capacity - offset)
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                Twine(what) + ": the range runs past the buffer");
+  first = offset / res.granularity;
+  end = first + byteSize / res.granularity;
+  return M_DRIVER_OK;
+}
+
+/// The page a reserved buffer commits in: the device's mapping granularity,
+/// raised to the memory manager's arena page. Every committed page is its own
+/// mapping, and Linux caps the mappings a process holds (`vm.max_map_count`),
+/// so pages must be large enough that every GPU's pool fits under that cap.
+ErrorOr<size_t> commitPageSize(Device &dev) {
+  ErrorOr<size_t> granularity = dev.vmmGranularity();
+  if (granularity.isError())
+    return granularity;
+  const size_t gran = granularity.get();
+  const size_t page = dev.memoryManager().vmmPageSize();
+  return page <= gran ? gran : (page + gran - 1) / gran * gran;
+}
+
+/// Whether the device's memory manager can hand physical memory back.
+///
+/// Not on HIP, even with its VMM arena on: there `hipMemRelease` of an unmapped
+/// page keeps the physical memory until the address range it was mapped in is
+/// freed (ROCm 7.2.4), and the manager keeps its arena reserved. A carve-out
+/// would lower the budget and free nothing, so the commit it was for runs out
+/// of memory.
+bool canCarveOut(DeviceContext &ctx) {
+  return ctx.device().vmmSupported() && ctx.device().api() != Device::hipAPI &&
+         ctx.device().memoryManager().isVmmEnabled();
+}
+
+/// Takes `bytes` from the budget of `ctx`'s device memory manager and releases
+/// that much physical memory to the driver, for a reserved buffer to commit.
+M_DriverStatus takeBudget(DeviceContext &ctx, size_t bytes, const char *what) {
+  // TODO(DRIV-815): refuse while any context of the device captures, not
+  // just this one. Pre-backing maps free pages a capture on another context
+  // may need, and taking budget can release them.
+  if (ctx.isGraphCapturing())
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                Twine(what) + ": not while the device's context captures");
+  // Memory this context and its idle stream views cache belongs to their
+  // free lists, not the manager's root, so the manager could not hand it
+  // back. Return it and wait for the work that last used it.
+  const bool flushed = ctx.flushIdleStreamViews();
+  if (ctx.freeList().deferCachedToParent() || flushed)
+    if (M::ErrorOrSuccess synced = ctx.synchronize(); synced.isError())
+      return fail(what, synced.getError());
+  if (M::ErrorOrSuccess carved = ctx.device().memoryManager().carveOut(bytes);
+      carved.isError())
+    return fail(what, carved.getError(), M_DRIVER_OUT_OF_MEMORY);
+  return M_DRIVER_OK;
+}
+#endif
+
+#if MODULAR_HAL_DEVICE_CONTEXT
+M_DriverStatus notSupportedInHal(const char *what) {
+  return fail(M_DRIVER_NOT_SUPPORTED,
+              Twine(what) + " is not available in a HAL device context build");
+}
+#endif
+
+} // namespace
+
+M_DriverStatus M_DriverBufferCreateReserved(const M_DriverDevice *device,
+                                            uint64_t capacity,
+                                            M_DriverBuffer **out) {
+  if (device == nullptr || out == nullptr)
+    return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
+  *out = nullptr;
+  if (capacity == 0)
+    return fail(M_DRIVER_INVALID_ARGUMENT, "capacity is 0");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  return notSupportedInHal("M_DriverBufferCreateReserved");
+#else
+  DeviceContext &ctx = contextOf(*device);
+  Device &dev = ctx.device();
+  if (!canCarveOut(ctx))
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverBufferCreateReserved: the device has no virtual "
+                "memory management, or its memory manager has no VMM arena "
+                "that hands committed memory back (HIP's does not)");
+  ErrorOr<size_t> granularity = commitPageSize(dev);
+  if (granularity.isError())
+    return fail(granularity, "M_DriverBufferCreateReserved");
+  const size_t gran = granularity.get();
+  if (capacity > SIZE_MAX - (gran - 1))
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferCreateReserved: capacity is too large");
+  const size_t rounded = (capacity + gran - 1) / gran * gran;
+  ErrorOr<void *> va = dev.vmmAddressReserve(rounded);
+  if (va.isError())
+    return fail(va, "M_DriverBufferCreateReserved", M_DRIVER_OUT_OF_MEMORY);
+
+  auto res = std::make_shared<Reservation>();
+  res->ctx = DeviceContextRef::copy(&ctx);
+  res->base = va.get();
+  res->capacity = rounded;
+  res->granularity = gran;
+  res->handles.assign(rounded / gran, 0);
+  // TODO(DRIV-816): the V1 compatibility constructor, until buffers have a
+  // handle-based way to wrap memory they do not own. Owning, so the
+  // destructor runs the function below; a non-owning buffer skips it, and
+  // with a destructor function set the buffer never frees the range itself.
+  DeviceBufferRef buffer =
+      ctx.createBufferOwning(res->base, rounded, /*owning=*/true);
+  const DeviceBuffer *key = buffer.getPointer();
+  buffer->setDestructorFn([res, key] {
+    releaseReservation(*res);
+    ReservationTable &table = reservations();
+    std::lock_guard<std::mutex> lock(table.mu);
+    table.byBuffer.erase(key);
+  });
+  {
+    ReservationTable &table = reservations();
+    std::lock_guard<std::mutex> lock(table.mu);
+    table.byBuffer[key] = res;
+  }
+  *out = new M_DriverBuffer{std::move(buffer)};
+  return succeed();
+#endif
+}
+
+M_DriverStatus M_DriverDeviceCommitGranularity(const M_DriverDevice *device,
+                                               uint64_t *out) {
+  if (device == nullptr || out == nullptr)
+    return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  return notSupportedInHal("M_DriverDeviceCommitGranularity");
+#else
+  Device &dev = contextOf(*device).device();
+  if (!dev.vmmSupported())
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverDeviceCommitGranularity: the device has no virtual "
+                "memory management");
+  ErrorOr<size_t> granularity = commitPageSize(dev);
+  if (granularity.isError())
+    return fail(granularity, "M_DriverDeviceCommitGranularity");
+  *out = granularity.get();
+  return succeed();
+#endif
+}
+
+M_DriverStatus M_DriverBufferCommit(const M_DriverBuffer *buffer,
+                                    uint64_t offset, uint64_t byte_size) {
+  if (buffer == nullptr || !buffer->buffer.getPointer())
+    return fail(M_DRIVER_INVALID_ARGUMENT, "buffer is null");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  (void)offset;
+  (void)byte_size;
+  return notSupportedInHal("M_DriverBufferCommit");
+#else
+  std::shared_ptr<Reservation> res = reservationOf(*buffer);
+  if (!res)
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferCommit: the buffer is not reserved");
+  size_t first = 0, end = 0;
+  if (M_DriverStatus bad = granuleRange(*res, offset, byte_size,
+                                        "M_DriverBufferCommit", first, end);
+      bad != M_DRIVER_OK)
+    return bad;
+  Device &dev = res->ctx->device();
+  std::lock_guard<std::mutex> lock(res->mu);
+  char *base = static_cast<char *>(res->base);
+  const size_t gran = res->granularity;
+  size_t newBytes = 0;
+  for (size_t i = first; i < end; ++i)
+    if (res->handles[i] == 0)
+      newBytes += gran;
+  if (newBytes == 0)
+    return succeed();
+  if (M_DriverStatus taken =
+          takeBudget(*res->ctx, newBytes, "M_DriverBufferCommit");
+      taken != M_DRIVER_OK)
+    return taken;
+  std::vector<size_t> mappedNow;
+  auto rollback = [&] {
+    for (size_t i : mappedNow) {
+      (void)dev.vmmUnmap(base + i * gran, gran);
+      (void)dev.vmmRelease(res->handles[i]);
+      res->handles[i] = 0;
+      res->committed -= gran;
+    }
+    dev.memoryManager().returnCarveOut(newBytes);
+  };
+  for (size_t i = first; i < end; ++i) {
+    if (res->handles[i] != 0)
+      continue;
+    ErrorOr<uint64_t> handle = dev.vmmCreate(gran);
+    if (handle.isError()) {
+      rollback();
+      return fail(handle, "M_DriverBufferCommit", M_DRIVER_OUT_OF_MEMORY);
+    }
+    if (M::ErrorOrSuccess mapped =
+            dev.vmmMapAndSetAccess(base + i * gran, gran, handle.get());
+        mapped.isError()) {
+      (void)dev.vmmRelease(handle.get());
+      rollback();
+      return fail("M_DriverBufferCommit", mapped.getError());
+    }
+    res->handles[i] = handle.get();
+    res->committed += gran;
+    mappedNow.push_back(i);
+  }
+  return succeed();
+#endif
+}
+
+M_DriverStatus M_DriverBufferDecommit(const M_DriverBuffer *buffer,
+                                      uint64_t offset, uint64_t byte_size) {
+  if (buffer == nullptr || !buffer->buffer.getPointer())
+    return fail(M_DRIVER_INVALID_ARGUMENT, "buffer is null");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  (void)offset;
+  (void)byte_size;
+  return notSupportedInHal("M_DriverBufferDecommit");
+#else
+  std::shared_ptr<Reservation> res = reservationOf(*buffer);
+  if (!res)
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferDecommit: the buffer is not reserved");
+  size_t first = 0, end = 0;
+  if (M_DriverStatus bad = granuleRange(*res, offset, byte_size,
+                                        "M_DriverBufferDecommit", first, end);
+      bad != M_DRIVER_OK)
+    return bad;
+  if (res->ctx->isGraphCapturing())
+    return fail(M_DRIVER_INVALID_ARGUMENT,
+                "M_DriverBufferDecommit: not while the device's context "
+                "captures");
+  // Work queued on the context's streams may still use the pages.
+  if (M::ErrorOrSuccess synced = res->ctx->synchronize(); synced.isError())
+    return fail("M_DriverBufferDecommit", synced.getError());
+  Device &dev = res->ctx->device();
+  std::lock_guard<std::mutex> lock(res->mu);
+  char *base = static_cast<char *>(res->base);
+  const size_t gran = res->granularity;
+  size_t released = 0;
+  M_DriverStatus status = M_DRIVER_OK;
+  for (size_t i = first; i < end; ++i) {
+    if (res->handles[i] == 0)
+      continue;
+    if (M::ErrorOrSuccess unmapped = dev.vmmUnmap(base + i * gran, gran);
+        unmapped.isError()) {
+      status = fail("M_DriverBufferDecommit", unmapped.getError());
+      break;
+    }
+    (void)dev.vmmRelease(res->handles[i]);
+    res->handles[i] = 0;
+    res->committed -= gran;
+    released += gran;
+  }
+  dev.memoryManager().returnCarveOut(released);
+  return status == M_DRIVER_OK ? succeed() : status;
+#endif
+}
+
+M_DriverStatus M_DriverBufferCommittedSize(const M_DriverBuffer *buffer,
+                                           uint64_t *out) {
+  if (buffer == nullptr || out == nullptr || !buffer->buffer.getPointer())
+    return fail(M_DRIVER_INVALID_ARGUMENT, "buffer or out is null");
+#if !MODULAR_HAL_DEVICE_CONTEXT
+  if (std::shared_ptr<Reservation> res = reservationOf(*buffer)) {
+    std::lock_guard<std::mutex> lock(res->mu);
+    *out = res->committed;
+    return succeed();
+  }
+#endif
+  *out = static_cast<uint64_t>(buffer->buffer->byteSize());
+  return succeed();
+}
+
+M_DriverStatus M_DriverDeviceAllocatorHeadroom(const M_DriverDevice *device,
+                                               uint64_t *out) {
+  if (device == nullptr || out == nullptr)
+    return fail(M_DRIVER_INVALID_ARGUMENT, "device or out is null");
+#if MODULAR_HAL_DEVICE_CONTEXT
+  return notSupportedInHal("M_DriverDeviceAllocatorHeadroom");
+#else
+  DeviceContext &ctx = contextOf(*device);
+  if (!canCarveOut(ctx))
+    return fail(M_DRIVER_NOT_SUPPORTED,
+                "M_DriverDeviceAllocatorHeadroom: the device's memory manager "
+                "has no VMM arena that hands memory back (HIP's does not)");
+  *out = ctx.device().memoryManager().carvableBytes();
+  return succeed();
+#endif
+}
+
 M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
                                       void *pointer, uint64_t byte_size,
                                       M_DriverMapping **out) {
@@ -1315,16 +1690,43 @@ M_DriverStatus M_DriverMemoryRegister(const M_DriverDevice *device,
       (*service)->ctx->wrapHostMemory(pointer, byte_size);
   if (mapping.isError())
     return fail(mapping, "M_DriverMemoryRegister");
-  *out = new M_DriverMapping{mapping.takeValue(), *service};
+  auto *registered =
+      new M_DriverMapping{mapping.takeValue(), *service, pointer, {}};
+  {
+    std::lock_guard<std::mutex> mappingsLock((*service)->mappingsMutex);
+    auto &mappings = (*service)->mappings;
+    mappings[reinterpret_cast<uintptr_t>(registered->buffer->ptr())] =
+        registered;
+    mappings[reinterpret_cast<uintptr_t>(pointer)] = registered;
+  }
+  *out = registered;
   return succeed();
 }
+
+namespace {
+
+/// Requires `service.pollMutex`. Waits first so the unregister follows copies.
+void releaseMapping(M_DriverMapping *mapping) {
+  Service &service = *mapping->service;
+  {
+    std::lock_guard<std::mutex> lock(service.mappingsMutex);
+    service.mappings.erase(reinterpret_cast<uintptr_t>(mapping->buffer->ptr()));
+    service.mappings.erase(reinterpret_cast<uintptr_t>(mapping->hostAddress));
+  }
+  for (const DeviceContextRef &used : mapping->streamsThatCopied)
+    if (service.ctx->enqueueWaitFor(*used).isError())
+      if (M::ErrorOrSuccess synced = used->synchronize(); synced.isError())
+        llvm::errs() << "warning: " << synced.getError() << "\n";
+  delete mapping;
+}
+
+} // namespace
 
 M_DriverStatus M_DriverMappingDestroy(M_DriverMapping *mapping) {
   if (mapping == nullptr)
     return fail(M_DRIVER_INVALID_ARGUMENT, "mapping is null");
-  // Dropping the buffer polls the context before it queues the unregister.
   std::lock_guard<std::mutex> lock(mapping->service->pollMutex);
-  delete mapping;
+  releaseMapping(mapping);
   return succeed();
 }
 
@@ -1334,9 +1736,8 @@ M_DriverStatus M_DriverMappingDestroySync(M_DriverMapping *mapping) {
   Service &service = *mapping->service;
   std::lock_guard<std::mutex> lock(service.pollMutex);
   // The handle goes first, so the caller holds nothing that could reach the
-  // buffer again whatever the unregister reports. Dropping the buffer queues
-  // the unregister behind an event on the service context's stream.
-  delete mapping;
+  // buffer again whatever the unregister reports.
+  releaseMapping(mapping);
   // The first synchronize runs the queued unregister on this thread; a
   // refusal is recorded, not returned, so the second reports it.
   M_DriverStatus status =
@@ -1458,6 +1859,9 @@ M_DriverStatus enqueueDeviceToDevice(const char *what,
       ctx.createBufferOwning(dst, byte_size, /*owning=*/false);
   DeviceBufferRef srcBuffer = ctx.createBufferOwning(
       const_cast<void *>(src), byte_size, /*owning=*/false);
+  if (!dstBuffer || !srcBuffer)
+    return fail(M_DRIVER_RUNTIME_ERROR,
+                Twine(what) + ": the copy could not be wrapped");
   return reportIfError(
       ctx.enqueueCopyDeviceToDevice(*dstBuffer, *srcBuffer, /*srcByteOffset=*/0,
                                     byte_size, /*crossStreamSync=*/true),
@@ -1466,14 +1870,44 @@ M_DriverStatus enqueueDeviceToDevice(const char *what,
 
 enum class CopyDirection { HostToDevice, DeviceToHost, DeviceToDevice };
 
+/// A Metal device address is not a CPU address; return the caller's pages.
+const void *resolveAndTrackHostSide(const M_DriverStream &stream,
+                                    const void *address, uint64_t size) {
+  ErrorOr<Service *> service = serviceFor(*stream.device, /*create=*/false);
+  if (service.isError() || *service == nullptr)
+    return address;
+  std::lock_guard<std::mutex> lock((*service)->mappingsMutex);
+  auto &mappings = (*service)->mappings;
+  const uintptr_t at = reinterpret_cast<uintptr_t>(address);
+  auto it = mappings.upper_bound(at);
+  if (it == mappings.begin())
+    return address;
+  --it;
+  M_DriverMapping &mapping = *it->second;
+  const uintptr_t offset = at - it->first;
+  const size_t length = mapping.buffer->byteSize();
+  if (offset >= length || size > length - offset)
+    return address;
+  if (std::none_of(mapping.streamsThatCopied.begin(),
+                   mapping.streamsThatCopied.end(),
+                   [&](const DeviceContextRef &used) {
+                     return used.getPointer() == stream.ctx.getPointer();
+                   }))
+    mapping.streamsThatCopied.push_back(stream.ctx.copy());
+  return static_cast<const char *>(mapping.hostAddress) + offset;
+}
+
+/// `pieces` holds the caller's index of each piece, for the messages.
 M_DriverStatus enqueueBatch(const char *what, const M_DriverStream &stream,
                             CopyDirection direction,
                             llvm::ArrayRef<void *> dsts,
                             llvm::ArrayRef<const void *> srcs,
-                            llvm::ArrayRef<uint64_t> sizes) {
+                            llvm::ArrayRef<uint64_t> sizes,
+                            llvm::ArrayRef<size_t> pieces) {
   // Borrowed wrappers, so dropping them neither frees nor unregisters the
   // caller's memory; on the stream's context, so the batch orders only there.
-  // A device-to-device source on a peer is stamped with the stream's context
+  // A device-to-device source on a peer, which reaches this batch only when
+  // the stream's device can access it, is stamped with the stream's context
   // too: a source on another context would make the driver bracket the batch
   // against that context's stream, and the address reaches the vendor's copy
   // unchanged, where peer access resolves it.
@@ -1481,7 +1915,8 @@ M_DriverStatus enqueueBatch(const char *what, const M_DriverStream &stream,
   const bool srcHost = direction == CopyDirection::HostToDevice;
   DeviceContext &ctx = *stream.ctx;
   auto borrow = [&](const void *address, uint64_t size, bool host) {
-    void *ptr = const_cast<void *>(address);
+    void *ptr = const_cast<void *>(
+        host ? resolveAndTrackHostSide(stream, address, size) : address);
     return host ? ctx.createHostBufferOwning(ptr, size, /*owning=*/false)
                 : ctx.createBufferOwning(ptr, size, /*owning=*/false);
   };
@@ -1497,13 +1932,57 @@ M_DriverStatus enqueueBatch(const char *what, const M_DriverStream &stream,
     DeviceBufferRef src = borrow(srcs[i], sizes[i], srcHost);
     if (!dst || !src)
       return fail(M_DRIVER_RUNTIME_ERROR,
-                  "piece " + Twine(i) + " could not be wrapped");
+                  "piece " + Twine(pieces[i]) + " could not be wrapped");
     dstBuffers.push_back(dst.getPointer());
     srcBuffers.push_back(src.getPointer());
     keepAlive.push_back(std::move(dst));
     keepAlive.push_back(std::move(src));
   }
   return reportIfError(ctx.enqueueBatchCopy(dstBuffers, srcBuffers), what);
+}
+
+/// The context a peer copy stamps its source with, given the context the
+/// source's buffer was allocated on. The ordered copy stamps the source with
+/// that context, which is the context it waits on. The unordered copy orders
+/// nothing there, so it stamps the source with the context this interface
+/// owns on that device and the backend's pending error check on the source
+/// reads that slot instead of MAX's.
+ErrorOr<DeviceContext *> peerSourceContext(DeviceContext &srcContext,
+                                           bool crossStreamSync) {
+  if (crossStreamSync)
+    return &srcContext;
+  ErrorOr<Service *> service = serviceFor(srcContext);
+  if (service.isError())
+    return M::Error(service.getError());
+  return (*service)->ctx.getPointer();
+}
+
+/// The two ends of a peer copy as borrowed wrappers: the destination on
+/// `stream`'s context, which the copy runs on, and the source on a stamp from
+/// `peerSourceContext`. The two contexts sit on different devices, which is
+/// what makes the driver emit a direct peer copy rather than staging through
+/// host memory. An end is empty when the backend refuses to wrap it.
+struct PeerCopyEnds {
+  DeviceBufferRef dst;
+  DeviceBufferRef src;
+
+  bool wrapped() const { return dst && src; }
+};
+
+PeerCopyEnds wrapPeerCopy(const M_DriverStream &stream, void *dst,
+                          DeviceContext &srcCtx, const void *src,
+                          uint64_t byte_size) {
+  return {stream.ctx->createBufferOwning(dst, byte_size, /*owning=*/false),
+          srcCtx.createBufferOwning(const_cast<void *>(src), byte_size,
+                                    /*owning=*/false)};
+}
+
+M::ErrorOrSuccess enqueueWrappedPeerCopy(const M_DriverStream &stream,
+                                         const PeerCopyEnds &ends,
+                                         bool crossStreamSync) {
+  return stream.ctx->enqueueCopyDeviceToDevice(
+      *ends.dst, *ends.src, /*srcByteOffset=*/0, ends.src->byteSize(),
+      crossStreamSync);
 }
 
 /// The peer copy behind `M_DriverCopyBufferPeer` and its unordered variant,
@@ -1513,32 +1992,99 @@ M_DriverStatus enqueuePeerCopy(const char *what, const M_DriverStream &stream,
                                void *dst, DeviceContext &srcContext,
                                const void *src, uint64_t byte_size,
                                bool crossStreamSync) {
-  // The destination is stamped with the copy stream's own context, because
-  // the driver waits for the source and records the copy's completion on the
-  // destination buffer's context, so the device's shared context there would
-  // bracket MAX's compute stream instead of this stream. The ordered variant
-  // stamps the source with its device's shared context, which is the context
-  // it waits on. The unordered variant orders nothing there, so it stamps the
-  // source with the context this interface owns on that device and the
-  // backend's pending error check on the source reads that slot instead of
-  // MAX's. Either way the two contexts sit on different devices, which is
-  // what makes the driver emit a direct peer copy rather than staging
-  // through host memory.
-  DeviceContext *srcCtx = &srcContext;
-  if (!crossStreamSync) {
-    ErrorOr<Service *> service = serviceFor(srcContext);
-    if (service.isError())
-      return fail(service, what);
-    srcCtx = (*service)->ctx.getPointer();
-  }
-  DeviceBufferRef dstBuffer =
-      stream.ctx->createBufferOwning(dst, byte_size, /*owning=*/false);
-  DeviceBufferRef srcBuffer = srcCtx->createBufferOwning(
-      const_cast<void *>(src), byte_size, /*owning=*/false);
-  return reportIfError(stream.ctx->enqueueCopyDeviceToDevice(
-                           *dstBuffer, *srcBuffer, /*srcByteOffset=*/0,
-                           byte_size, crossStreamSync),
+  ErrorOr<DeviceContext *> srcCtx =
+      peerSourceContext(srcContext, crossStreamSync);
+  if (srcCtx.isError())
+    return fail(srcCtx, what);
+  // The ordered copy waits for the source and records its completion on the
+  // destination buffer's context, so stamping the destination with the
+  // device's shared context would bracket MAX's compute stream instead of
+  // this stream.
+  PeerCopyEnds ends = wrapPeerCopy(stream, dst, **srcCtx, src, byte_size);
+  if (!ends.wrapped())
+    return fail(M_DRIVER_RUNTIME_ERROR,
+                Twine(what) + ": the copy could not be wrapped");
+  return reportIfError(enqueueWrappedPeerCopy(stream, ends, crossStreamSync),
                        what);
+}
+
+/// A device-to-device batch of checked pieces, `srcContexts[i]` holding the
+/// context of piece i's source buffer. The batch stamps every source with the
+/// stream's context, which serves a source on another device only when the
+/// stream's device can access it; any other piece takes the unordered peer
+/// copy, after the batch. Every piece is wrapped before anything is enqueued.
+M_DriverStatus enqueueDeviceBatch(const char *what,
+                                  const M_DriverStream &stream,
+                                  llvm::ArrayRef<void *> dsts,
+                                  llvm::ArrayRef<const void *> srcs,
+                                  llvm::ArrayRef<uint64_t> sizes,
+                                  llvm::ArrayRef<DeviceContext *> srcContexts) {
+  const Device &streamDevice = stream.ctx->device();
+  llvm::SmallVector<std::pair<const Device *, DeviceContext *>, 4> peerStamps;
+  auto peerStampFor =
+      [&](DeviceContext &srcContext) -> ErrorOr<DeviceContext *> {
+    const Device &srcDevice = srcContext.device();
+    for (const auto &[peer, stamp] : peerStamps)
+      if (sameDevice(*peer, srcDevice))
+        return stamp;
+    ErrorOr<bool> canAccess = streamDevice.canAccess(srcDevice);
+    if (canAccess.isError())
+      return M::Error(canAccess.getError());
+    DeviceContext *stamp = nullptr;
+    if (!*canAccess) {
+      ErrorOr<DeviceContext *> unordered =
+          peerSourceContext(srcContext, /*crossStreamSync=*/false);
+      if (unordered.isError())
+        return M::Error(unordered.getError());
+      stamp = *unordered;
+    }
+    peerStamps.emplace_back(&srcDevice, stamp);
+    return stamp;
+  };
+  struct PeerPiece {
+    size_t index;
+    PeerCopyEnds ends;
+  };
+  llvm::SmallVector<PeerPiece, 4> peerPieces;
+  llvm::SmallVector<void *, 16> batchDsts;
+  llvm::SmallVector<const void *, 16> batchSrcs;
+  llvm::SmallVector<uint64_t, 16> batchSizes;
+  llvm::SmallVector<size_t, 16> batchPieces;
+  for (size_t i = 0, count = sizes.size(); i < count; ++i) {
+    DeviceContext &srcContext = *srcContexts[i];
+    if (!sameDevice(srcContext.device(), streamDevice)) {
+      ErrorOr<DeviceContext *> stamp = peerStampFor(srcContext);
+      if (stamp.isError())
+        return fail(stamp, what);
+      if (*stamp != nullptr) {
+        PeerCopyEnds ends =
+            wrapPeerCopy(stream, dsts[i], **stamp, srcs[i], sizes[i]);
+        if (!ends.wrapped())
+          return fail(M_DRIVER_RUNTIME_ERROR,
+                      "piece " + Twine(i) + " could not be wrapped");
+        peerPieces.push_back({i, std::move(ends)});
+        continue;
+      }
+    }
+    batchDsts.push_back(dsts[i]);
+    batchSrcs.push_back(srcs[i]);
+    batchSizes.push_back(sizes[i]);
+    batchPieces.push_back(i);
+  }
+  if (!batchPieces.empty())
+    if (M_DriverStatus status =
+            enqueueBatch(what, stream, CopyDirection::DeviceToDevice, batchDsts,
+                         batchSrcs, batchSizes, batchPieces);
+        status != M_DRIVER_OK)
+      return status;
+  for (const PeerPiece &piece : peerPieces) {
+    M::ErrorOrSuccess copied =
+        enqueueWrappedPeerCopy(stream, piece.ends, /*crossStreamSync=*/false);
+    if (copied.isError())
+      return fail(what, "piece " + std::to_string(piece.index) + ": " +
+                            copied.getError());
+  }
+  return succeed();
 }
 
 } // namespace
@@ -1681,12 +2227,16 @@ M_DriverStatus copyViewBatch(const char *what, const M_DriverStream *stream,
     address = addressOf(side.views[i]);
     return M_DRIVER_OK;
   };
+  const bool deviceToDevice = direction == CopyDirection::DeviceToDevice;
   llvm::SmallVector<void *, 16> dstAddresses;
   llvm::SmallVector<const void *, 16> srcAddresses;
   llvm::SmallVector<uint64_t, 16> sizes;
+  llvm::SmallVector<size_t, 16> pieces;
+  llvm::SmallVector<DeviceContext *, 16> srcContexts;
   dstAddresses.reserve(count);
   srcAddresses.reserve(count);
   sizes.reserve(count);
+  pieces.reserve(count);
   for (size_t i = 0; i < count; ++i) {
     const void *dstAddress = nullptr;
     const void *srcAddress = nullptr;
@@ -1705,9 +2255,15 @@ M_DriverStatus copyViewBatch(const char *what, const M_DriverStream *stream,
     srcAddresses.push_back(srcAddress);
     sizes.push_back(dst.views != nullptr ? dst.views[i].size
                                          : src.views[i].size);
+    pieces.push_back(i);
+    if (deviceToDevice)
+      srcContexts.push_back(&contextOf(src.views[i]));
   }
+  if (deviceToDevice)
+    return enqueueDeviceBatch(what, *stream, dstAddresses, srcAddresses, sizes,
+                              srcContexts);
   return enqueueBatch(what, *stream, direction, dstAddresses, srcAddresses,
-                      sizes);
+                      sizes, pieces);
 }
 
 M_DriverStatus copyBufferPeer(const char *what, const M_DriverStream *stream,
@@ -1748,9 +2304,11 @@ M_DriverStatus M_DriverCopyHostToBuffer(const M_DriverStream *stream,
           checkView(what, {"dst"}, *stream, Placement::StreamDevice, dst);
       status != M_DRIVER_OK)
     return status;
-  return reportIfError(
-      stream->ctx->enqueueCopyToDevice(addressOf(dst), src_host, dst.size),
-      what);
+  return reportIfError(stream->ctx->enqueueCopyToDevice(
+                           addressOf(dst),
+                           resolveAndTrackHostSide(*stream, src_host, dst.size),
+                           dst.size),
+                       what);
 }
 
 M_DriverStatus M_DriverCopyBufferToHost(const M_DriverStream *stream,
@@ -1765,9 +2323,11 @@ M_DriverStatus M_DriverCopyBufferToHost(const M_DriverStream *stream,
           checkView(what, {"src"}, *stream, Placement::StreamDevice, src);
       status != M_DRIVER_OK)
     return status;
-  return reportIfError(
-      stream->ctx->enqueueCopyFromDevice(dst_host, addressOf(src), src.size),
-      what);
+  return reportIfError(stream->ctx->enqueueCopyFromDevice(
+                           const_cast<void *>(resolveAndTrackHostSide(
+                               *stream, dst_host, src.size)),
+                           addressOf(src), src.size),
+                       what);
 }
 
 M_DriverStatus M_DriverCopyBufferToBuffer(const M_DriverStream *stream,

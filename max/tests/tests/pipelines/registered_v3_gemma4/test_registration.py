@@ -33,11 +33,10 @@ from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.gemma4 import Gemma3_MultiModalModel
 from max.pipelines.architectures.gemma4.model_config import (
-    Gemma4ForConditionalGenerationConfig,
-    Gemma4TextConfig,
+    Gemma4ForConditionalGenerationConfig as GraphGemma4Config,
 )
 from max.pipelines.architectures.gemma4.vision_model.preprocess_graph import (
-    Gemma4ImagePreprocess,
+    Gemma4ImagePreprocess as GraphGemma4ImagePreprocess,
 )
 from max.pipelines.architectures.gemma4.vision_model.vision_model import (
     Gemma4VisionModel,
@@ -50,6 +49,8 @@ from max.pipelines.architectures.gemma4_modulev3 import (
 from max.pipelines.architectures.gemma4_modulev3.gemma4 import Gemma4TextModel
 from max.pipelines.architectures.gemma4_modulev3.model_config import (
     Gemma4Config,
+    Gemma4ForConditionalGenerationConfig,
+    Gemma4TextConfig,
 )
 from max.pipelines.architectures.gemma4_modulev3.modules import (
     Gemma4Decoder,
@@ -57,6 +58,9 @@ from max.pipelines.architectures.gemma4_modulev3.modules import (
 )
 from max.pipelines.architectures.gemma4_modulev3.registered_batch_processor import (
     _Gemma4Inputs,
+)
+from max.pipelines.architectures.gemma4_modulev3.vision_model.preprocess_graph import (
+    Gemma4ImagePreprocess,
 )
 from max.pipelines.lib.graph_specs import GraphRole
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
@@ -186,7 +190,7 @@ def _finalize(
 def test_finalize_completes_a_copy_of_the_text_config(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The text config's rope_theta raises when read, as a full copy reads it.
+    # Finalizing copies the text config, leaving the planning config alone.
     planning = _planning_text_config()
     config = _finalize(planning, monkeypatch)
     assert config.text_config is not planning
@@ -260,6 +264,33 @@ def test_unified_checkpoint_skips_only_the_vision_tower() -> None:
     assert Gemma4Vision.is_enabled(config)
 
 
+def test_a_decoder_without_a_vision_tower_takes_no_image_inputs() -> None:
+    config: Any = SimpleNamespace(vision_config=None)
+    mesh: Any = SimpleNamespace(devices=[])
+    assert Gemma4Decoder.vision_input_types(config, mesh) is None
+
+
+def test_a_decoder_without_image_inputs_passes_none_for_them() -> None:
+    calls: list[tuple[object, ...]] = []
+
+    def model(*args: object) -> tuple[object, ...]:
+        calls.append(args)
+        return (SimpleNamespace(local_shards=["logits"]),)
+
+    decoder: Any = object.__new__(Gemma4Decoder)
+    decoder.model = model
+    inputs: Any = SimpleNamespace(
+        tokens="tokens",
+        return_n_logits="n",
+        input_row_offsets="offsets",
+        vision=None,
+        kv=("k", "v"),
+    )
+    outputs = decoder.forward(inputs)
+    assert calls == [("tokens", "n", "offsets", None, None, "k", "v")]
+    assert outputs.next_token_logits == "logits"
+
+
 def _pipeline_config(checkpoint: Path) -> Any:
     """Stands in for a pipeline config of a checkpoint with the ids
     `google/gemma-4-31B-it`'s `config.json` states and a processor config
@@ -316,9 +347,7 @@ def test_export_records_the_graph_api_vision_preprocessing(
     pipeline_config = _pipeline_config(tmp_path)
     config = _vision_model_config(monkeypatch, NonCallableMock())
     pipeline_model = _registered(gemma4_modulev3_arch)
-    graph_api_config: Any = Gemma4ForConditionalGenerationConfig.__new__(
-        Gemma4ForConditionalGenerationConfig
-    )
+    graph_api_config: Any = GraphGemma4Config.__new__(GraphGemma4Config)
     graph_api_config.vision_config = object()
     graph_api_config.unquantized_dtype = DType.float16
 
@@ -331,7 +360,7 @@ def test_export_records_the_graph_api_vision_preprocessing(
     assert spec.input_types == expected.input_types
     assert spec.weights == {}
     assert isinstance(spec.module, Gemma4ImagePreprocess)
-    assert isinstance(expected.module, Gemma4ImagePreprocess)
+    assert isinstance(expected.module, GraphGemma4ImagePreprocess)
     assert spec.module.dtype == expected.module.dtype == DType.float16
     metadata = pipeline_model.vision_metadata_for(pipeline_config, config)
     assert metadata is not None
@@ -469,6 +498,33 @@ def test_the_vision_graph_records_its_named_trees() -> None:
     )
 
 
+class _EchoPerDevice(Module[..., tuple[Tensor, ...]]):
+    """Takes the Gemma 4 encoder's arguments and returns one copy of its
+    patches per device, as an encoder that replicates its embeddings does."""
+
+    def forward(
+        self,
+        patches_flat: Tensor,
+        pixel_position_ids: Tensor,
+        cu_seqlens: Tensor,
+        pool_gather_index: Tensor,
+        max_seq_len: Tensor,
+    ) -> tuple[Tensor, ...]:
+        return patches_flat, patches_flat
+
+
+def test_the_vision_graph_keeps_each_devices_embeddings() -> None:
+    """An encoder that returns one embeddings tensor per device puts each in
+    the output group, rather than nesting the tuple in one entry."""
+    vision: Any = object.__new__(Gemma4Vision)
+    vision.config = _vision_config(DeviceRef.CPU())
+    staged, _ = _VisionGraph(_EchoPerDevice()).stage(vision.input_types())
+
+    assert treedef_to_json(staged.out_tree) == treedef_to_json(
+        tree.flatten(vision_outputs([object(), object()]))[1]
+    )
+
+
 def test_a_text_only_registration_exports_no_vision_preprocessing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -529,3 +585,9 @@ def test_the_spec_target_verifies_the_wrapped_language_model(
     batch = NonCallableMock(spec=SequentialBatch)
     verify(batch)
     assert calls == [(language_model, batch)]
+
+
+def test_the_spec_target_takes_image_inputs_only_with_a_vision_tower() -> None:
+    takes = spec_adapters.ADAPTER.takes_vision_inputs
+    assert not takes(SimpleNamespace(vision_config=None))
+    assert takes(SimpleNamespace(vision_config=object()))

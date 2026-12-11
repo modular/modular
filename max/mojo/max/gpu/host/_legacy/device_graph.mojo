@@ -35,6 +35,7 @@ from std.memory.unsafe import bitcast
 from std.reflection import call_location, SourceLocation
 from std.utils.lock import BlockingScopedLock, BlockingSpinLock
 from std.builtin.device_passable import DevicePassable
+from std.memory import OpaquePointer
 
 from max._driver.max_license.device_context_dispatch.device_buffer import (
     DeviceBuffer,
@@ -61,7 +62,6 @@ from .device_context import (
 from max.gpu.host._driver_common import (
     _check_dim_in_range,
     _checked,
-    _DumpPath,
 )
 from max.gpu.host._driver_handles import (
     _CString,
@@ -78,10 +78,10 @@ from max.gpu.host._driver_handles import (
     _CString,
 )
 from max.gpu.host._driver_common import (
-    _DumpPath,
     _checked,
     _check_dim_in_range,
 )
+from max.gpu.host._dump import _KernelDumps
 
 comptime _logger = Logger()
 
@@ -366,12 +366,11 @@ struct LegacyDeviceGraphCache(Movable):
         inputs: VariadicPack[
             origin=origin, element_trait=LegacyDeviceGraphInput, False, *Ts
         ],
-        ctx: LegacyDeviceContext.Optional = LegacyDeviceContext.NoneValue,
     ) -> String:
         var key = Self._closure_key(build)
 
-        if case .Some(ctx) = ctx:
-            key.write(t"Device({ctx.device().id})", "|")
+        # if case .some(ctx) = ctx:
+        #     key.write(t"Device({ctx.device().id})", "|")
 
         # Every contribution is separated, so no set of inputs can spell the
         # same key as a different set by running together -- inputs writing
@@ -945,9 +944,7 @@ struct LegacyDeviceGraph(ImplicitlyCopyable, Writable):
             result[i] = cache[].cache(key^, graph^)
 
         return Array[LegacyDeviceGraph, N](
-            fill_with=lambda (i: Int) {mut result} -> LegacyDeviceGraph: result[
-                i
-            ].take()
+            fill_with=lambda i {mut result}: result[i].take()
         )
 
     @staticmethod
@@ -1399,9 +1396,9 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         The edge is unioned in (order is irrelevant: the dependency list is an
         unordered predecessor set).
         """
-        if case .Some(floor) = self._region_floor:
+        if case .some(floor) = self._region_floor:
             match self._last_node_id():
-                case .Some(last) if last > floor:
+                case .some(last) if last > floor:
                     # If the lst dependency is named in the dependencies list,
                     # then we don't need to merge. Merging would produce
                     # duplicated dependencies which some graph APIs reject.
@@ -1449,12 +1446,12 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
 
         Used internally by the public `add_*` methods to retrieve the
         handle of a node they just added; those call sites always expect
-        a `Some` result and unwrap via `.value()`. The handle is branded
+        a `some` result and unwrap via `.value()`. The handle is branded
         with the builder's `arena_origin` (a stable struct parameter), so it
         ties to the enclosing `DeviceGraph.create` scope.
         """
         var id = self._last_node_id()
-        if case .Some(id) = id:
+        if case .some(id) = id:
             return Self.Node(id)
         return None
 
@@ -1607,10 +1604,6 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         func: def(*args: *declared_arg_types) thin -> None,
         *actual_arg_types: DevicePassable,
         link_options: StaticString = "",
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         *args: *actual_arg_types,
@@ -1640,16 +1633,6 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             actual_arg_types: The types of the arguments being passed to the
                 function.
             link_options: Additional linker flags and options as a string.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA Toolkit
-                to be installed. Pass `True`, or a file path to dump to, or a
-                function returning a file path.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                Toolkit to be installed. Changes `dump_asm` to output verbose
-                PTX assembly (default `False`).
 
         Args:
             args: Variadic arguments which are passed to the `func`.
@@ -1699,12 +1682,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         )
 
         var gpu_kernel = self.context().compile_function[
-            func,
-            dump_asm=dump_asm,
-            dump_llvm=dump_llvm,
-            link_options=link_options,
-            _dump_sass=_dump_sass,
-            _ptxas_info_verbose=_ptxas_info_verbose,
+            func, link_options=link_options
         ](func_attribute=func_attribute)
 
         return self.add_function(
@@ -1724,10 +1702,6 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
     def add_function[
         FuncType: DevicePassable & def() -> None,
         //,
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         func: FuncType,
@@ -1754,16 +1728,6 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         Parameters:
             FuncType: The closure type (usually inferred). Must conform to
                 `DevicePassable` and be callable with no arguments.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA Toolkit
-                to be installed. Pass `True`, or a file path to dump to, or a
-                function returning a file path.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                Toolkit to be installed. Changes `dump_asm` to output verbose
-                PTX assembly (default `False`).
 
         Args:
             func: The capturing closure to compile and add as a graph node.
@@ -1797,15 +1761,9 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         comptime launch_target = LegacyDeviceContext[].target
 
         var gpu_kernel = LegacyDeviceFunction[
-            FuncType.__call__,
-            target=launch_target,
-            _ptxas_info_verbose=_ptxas_info_verbose,
+            FuncType.__call__, target=launch_target
         ](self._ctx, func_attribute=func_attribute)
-        gpu_kernel.dump_rep[
-            dump_asm=dump_asm,
-            dump_llvm=dump_llvm,
-            _dump_sass=_dump_sass,
-        ]()
+        gpu_kernel._dump[_KernelDumps()]()
 
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
@@ -1827,10 +1785,6 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
     def add_function[
         FuncType: ImplicitlyCopyable & RegisterPassable & def() -> None,
         //,
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-        _ptxas_info_verbose: Bool = False,
     ](
         self,
         func: FuncType,
@@ -1857,16 +1811,6 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             FuncType: The closure type (usually inferred). Must conform to
                 `ImplicitlyCopyable` and `RegisterPassable` and be callable
                 with no arguments, and must not conform to `DevicePassable`.
-            dump_asm: To dump the compiled assembly, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            dump_llvm: To dump the generated LLVM code, pass `True`, or a file
-                path to dump to, or a function returning a file path.
-            _dump_sass: Only runs on NVIDIA targets, and requires CUDA Toolkit
-                to be installed. Pass `True`, or a file path to dump to, or a
-                function returning a file path.
-            _ptxas_info_verbose: Only runs on NVIDIA targets, and requires CUDA
-                Toolkit to be installed. Changes `dump_asm` to output verbose
-                PTX assembly (default `False`).
 
         Args:
             func: The register-passable capturing closure to compile and add
@@ -1901,15 +1845,9 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
         comptime launch_target = LegacyDeviceContext[].target
 
         var gpu_kernel = LegacyDeviceFunction[
-            FuncType.__call__,
-            target=launch_target,
-            _ptxas_info_verbose=_ptxas_info_verbose,
+            FuncType.__call__, target=launch_target
         ](self._ctx, func_attribute=func_attribute)
-        gpu_kernel.dump_rep[
-            dump_asm=dump_asm,
-            dump_llvm=dump_llvm,
-            _dump_sass=_dump_sass,
-        ]()
+        gpu_kernel._dump[_KernelDumps()]()
 
         # Build a transient enqueuer that pairs the builder handle with the
         # caller-supplied deps; see the other `add_function` overloads.
@@ -2143,7 +2081,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
                 _DeviceBufferPtr[mut=True],
                 UInt64,
                 c_size_t,
-                Pointer[Int32, ImmutAnyOrigin],
+                Pointer[Int32, ImmAnyOrigin],
                 Int64,
             ](
                 self._handle,
@@ -2193,7 +2131,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
                 "AsyncRT_DeviceGraphBuilder_addEmpty",
                 _CString[],
                 _DeviceGraphBuilderPtr[mut=True],
-                Pointer[Int32, ImmutAnyOrigin],
+                Pointer[Int32, ImmAnyOrigin],
                 Int64,
             ](self._handle, dep_args.ids.as_unsafe_any_origin(), dep_args.count)
         )
@@ -2291,7 +2229,7 @@ struct LegacyDeviceGraphBuilder[arena_origin: ImmOrigin](Movable):
             # node carrying the incoming predecessors, so a downstream consumer
             # still waits for them.
             match self._last_node_id():
-                case .Some(last) if last > floor:
+                case .some(last) if last > floor:
                     result = Self.Node(last)
                 case _:
                     result = self.add_empty()

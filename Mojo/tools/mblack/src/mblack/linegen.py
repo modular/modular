@@ -992,9 +992,9 @@ class _BracketSplitComponent(Enum):
 def _is_named_effect_paren(leaf: Leaf) -> bool:
     """Is `leaf` the opening paren of a named effect or access set?
 
-    These clauses have the form `NAME '(' STRING ')'` on a function type or
-    definition. Their parenthesized strings must not be used as line-split
-    points.
+    These clauses have the form `NAME '(' test ')'` on a function type or
+    definition, such as `abi(.c)`. Their parenthesized operands must not be
+    used as line-split points.
     """
     parent = leaf.parent
     return (

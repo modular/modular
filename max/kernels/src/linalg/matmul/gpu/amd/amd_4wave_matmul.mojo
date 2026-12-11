@@ -47,7 +47,7 @@ from max.gpu import (
     lane_id,
     warp_id,
 )
-from max.gpu.host import DeviceContext, GridBlockLaunchConfig
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig, dump_kernel
 from max.gpu.host.info import MI355X
 from max.gpu.intrinsics import AMDBufferResource, readfirstlane
 from max.gpu.sync import schedule_barrier, s_waitcnt
@@ -788,8 +788,8 @@ struct AMD4WaveMatmul[
         *,
         num_splits: Int = 1,
     ](
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
     ):
         """Runs the 4-wave GEMM kernel for one workgroup tile.
@@ -837,8 +837,8 @@ struct AMD4WaveMatmul[
         c_engine: TensorEngine,
         EpilogueFnType: ElementwiseEpilogueFn,
     ](
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         epilogue_fn: EpilogueFnType,
     ):
@@ -885,8 +885,8 @@ struct AMD4WaveMatmul[
         c_engine: TensorEngine,
         ComputeFnType: ElementwiseComputeFn,
     ](
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         compute_fn: ComputeFnType,
     ):
@@ -932,8 +932,8 @@ struct AMD4WaveMatmul[
         has_epilogue_fn: Bool,
         has_compute_fn: Bool,
     ](
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
         epilogue_fn: EpilogueFnType,
         compute_fn: ComputeFnType,
@@ -999,30 +999,30 @@ struct AMD4WaveMatmul[
 
         # === SMEM: 2 stages x 2 M-subtiles for A, 2 stages x 2 N-subtiles for B
         comptime a_half_layout = row_major[half_BM, BK]()
-        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
 
         comptime b_half_layout = row_major[half_BN, BK]()
-        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
 
@@ -1372,10 +1372,10 @@ struct AMD4WaveMatmul[
         has_compute_fn: Bool = False,
         b_rscf: Bool = False,
     ](
-        a: TileTensor[Self.a_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        source_ptr: ImmPointer[Scalar[Self.c_type], ImmutAnyOrigin],
+        source_ptr: ImmPointer[Scalar[Self.c_type], ImmAnyOrigin],
         source_row_stride: Int32,
         beta: Float32,
         epilogue_fn: EpilogueFnType,
@@ -1540,30 +1540,30 @@ struct AMD4WaveMatmul[
 
         # === SMEM: 2 stages x 2 M-subtiles for A, 2 stages x 2 N-subtiles for B
         comptime a_half_layout = row_major[half_BM, BK]()
-        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s0_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g0 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
-        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var a_s1_g1 = stack_allocation[Self.in_type, address_space=.shared](
             a_half_layout
         )
 
         comptime b_half_layout = row_major[half_BN, BK]()
-        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s0_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h0 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
-        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.SHARED](
+        var b_s1_h1 = stack_allocation[Self.in_type, address_space=.shared](
             b_half_layout
         )
 
@@ -2400,7 +2400,8 @@ def _structured_4wave_matmul_impl[
                 host_args=(compute_fn,),
             )
         elif dump_asm_path != "":
-            ctx.enqueue_function[kernel, dump_asm=dump_asm_path](
+            dump_kernel[kernel, target=type_of(ctx).target, asm=dump_asm_path]()
+            ctx.enqueue_function[kernel](
                 a,
                 b,
                 c,

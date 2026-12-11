@@ -31,6 +31,7 @@
 #include "Support/MDialect/ParserUtils.h"
 #include "mlir/AsmParser/AsmParser.h"
 #include "mlir/IR/SymbolTable.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ADT/TypeSwitch.h"
@@ -38,6 +39,39 @@
 using namespace M;
 using namespace KGEN;
 using namespace LIT;
+
+StringRef LIT::getClosureTraitName(ArgConvention convention) {
+  switch (convention) {
+  case ArgConvention::ImmMem:
+    return UNI_CLOSURE_TRAIT_IMM_NAME;
+  case ArgConvention::Mut:
+    return UNI_CLOSURE_TRAIT_MUT_NAME;
+  case ArgConvention::DeinitMem:
+    return UNI_CLOSURE_TRAIT_DEINIT_NAME;
+  default:
+    break;
+  }
+  llvm_unreachable("not a closure self convention");
+}
+
+bool LIT::isClosureSelfConvention(ArgConvention convention) {
+  return llvm::is_contained(closureSelfConventions, convention);
+}
+
+std::optional<ArgConvention>
+LIT::argConventionForName(llvm::StringRef spelling) {
+  for (ArgConvention convention : closureSelfConventions)
+    if (spelling == getUserSyntax(convention))
+      return convention;
+  return std::nullopt;
+}
+
+bool LIT::isClosureTraitName(StringRef name) {
+  for (ArgConvention convention : closureSelfConventions)
+    if (name.ends_with(getClosureTraitName(convention)))
+      return true;
+  return false;
+}
 
 bool LIT::isMetaType(Type type) {
   type = SugarAttr::strip(type);
@@ -180,6 +214,12 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
     }
   }
 
+  // StaticOriginAttr has no Mojo spelling so we print its IR #lit.static.origin
+  if (isa<StaticOriginAttr>(param)) {
+    param.print(os, /*elideType=*/true);
+    return;
+  }
+
   if (auto originUnion = dyn_cast<OriginUnionAttr>(param)) {
     if (originUnion.getNumOperands() == 0) {
       if (originUnion.getType().isMutableKnown(true))
@@ -246,10 +286,9 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
   if (auto sugar = dyn_cast<SugarAttr>(param))
     return print(os, prepareSugarParam(os, sugar), elideOriginOf);
 
-  if (auto poa = dyn_cast<ParamOperatorAttr>(param)) {
-    assert(poa.getOpcode() == POC::Rebind && "unexpected operator");
+  if (auto poa = dyn_cast<ParamOperatorAttr>(param);
+      poa && poa.getOpcode() == POC::Rebind)
     return print(os, poa.getOperand(0), elideOriginOf);
-  }
 
   if (auto originRef = dyn_cast<ImplicitOriginRefAttr>(param)) {
     if (auto argName = resolveImplicitOriginRef(os, originRef)) {
@@ -259,6 +298,12 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
     os << "*[" << originRef.getDepth() << ',' << originRef.getIndex() << "]";
     return;
   }
+
+  // Any other origin, for example a trait witness in a generic function, has
+  // no `origin_of` form and prints as a plain parameter.
+  if (!isa<OriginFieldAttr, OriginElementAttr, InteriorOriginAttr,
+           ParamDeclRefAttr, ParamIndexRefAttr, OriginSubtreeAttr>(param))
+    return printParam(os, param);
 
   // Otherwise, this is a reference to a declaration or parameter.
   if (isPrettyPrint() && !elideOriginOf)
@@ -278,6 +323,14 @@ void OriginPrinter::print(raw_ostream &os, TypedAttr param,
   if (auto originField = dyn_cast<OriginFieldAttr>(param)) {
     print(os, originField.getBase(), /*elideOriginOf=*/true);
     os << '.' << originField.getField().str();
+    return;
+  }
+
+  if (auto originElement = dyn_cast<OriginElementAttr>(param)) {
+    print(os, originElement.getBase(), /*elideOriginOf=*/true);
+    os << '[';
+    printParam(os, originElement.getIndex());
+    os << ']';
     return;
   }
 
@@ -333,6 +386,16 @@ InteriorOriginAttr LIT::getInteriorForSubtreeOrigin(OriginSubtreeAttr subtree) {
   // the input here is to something that already had been folded when forming
   // the subtree.
   return cast<InteriorOriginAttr>(result);
+}
+
+void LIT::forEachInteriorOrigin(
+    TypedAttr origin, llvm::function_ref<void(InteriorOriginAttr)> fn) {
+  origin.walk([&](Attribute nested) {
+    if (auto interior = dyn_cast<InteriorOriginAttr>(nested))
+      fn(interior);
+    else if (auto subtree = dyn_cast<OriginSubtreeAttr>(nested))
+      fn(getInteriorForSubtreeOrigin(subtree));
+  });
 }
 
 std::optional<bool> LIT::getDefaultArgumentAccess(ArgConvention convention) {
@@ -547,7 +610,9 @@ OptionalParseResult LIT::parseOptionalOriginAccessSets(
 
   auto parseAccessSet = [&]() -> ParseResult {
     TypedAttr root;
-    if (parseOriginParamValue(p, root) || p.parseColon())
+    bool parenthesized = succeeded(p.parseOptionalLParen());
+    if (parseOriginParamValue(p, root) || (parenthesized && p.parseRParen()) ||
+        p.parseColon())
       return failure();
 
     SmallVector<TypedAttr> accesses;
@@ -570,7 +635,16 @@ void LIT::printOriginAccessSets(AsmPrinter &p,
                                 ArrayRef<OriginAccessSetAttr> accessSets) {
   p << "accesses[";
   llvm::interleaveComma(accessSets, p, [&](OriginAccessSetAttr set) {
+    TypedAttr root = OriginType::stripMutCastAndRebind(set.getRoot());
+    // Opaque attributes may consume the following colon as an explicit type
+    // annotation. Parentheses distinguish the access-set delimiter.
+    bool parenthesize =
+        !isa<ImplicitOriginRefAttr, ParamIndexRefAttr, ParamDeclRefAttr>(root);
+    if (parenthesize)
+      p << '(';
     printOriginParamValue(p, set.getRoot());
+    if (parenthesize)
+      p << ')';
     p << ": [";
     llvm::interleaveComma(set.getAccesses(), p, [&](TypedAttr access) {
       printOriginParamValue(p, access);
@@ -600,16 +674,12 @@ void LIT::printFnType(AsmPrinter &p, FuncType signature) {
   }
   if (signature.getDefinesInteriorOrigins())
     p << "defines_interior_origins";
-  if (metadata.getIsUnsafeNestedOriginsReadOnly()) {
+  if (metadata.getNestedOriginAccess() != NestedOriginAccess::Unrestricted) {
     if (signature.getDefinesInteriorOrigins())
       p << ' ';
-    p << "no_nested_origin_exclusivity";
-  }
-  if (metadata.getIsEnforcedNestedOriginsReadOnly()) {
-    if (signature.getDefinesInteriorOrigins() ||
-        metadata.getIsUnsafeNestedOriginsReadOnly())
-      p << ' ';
-    p << "nested_origins_read_only";
+    p << (metadata.getNestedOriginAccess() == NestedOriginAccess::ReadOnly
+              ? "no_nested_origin_exclusivity"
+              : "no_nested_origin_access");
   }
 
   PogListAttr argListAttr = signature.getArgListAttrs();

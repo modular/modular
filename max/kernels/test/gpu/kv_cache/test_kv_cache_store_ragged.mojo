@@ -85,8 +85,8 @@ def test_kv_cache_store_ragged_basic(ctx: DeviceContext) raises:
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_paged_device = Collection(
@@ -259,8 +259,8 @@ def test_kv_cache_store_padded_basic(ctx: DeviceContext) raises:
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection_paged_device = Collection(

@@ -197,16 +197,14 @@ struct Deque[ElementType: Movable](
         """
         var args_length = len(values)
 
-        var capacity: Int
-        if args_length < self.default_capacity:
-            capacity = self.default_capacity
-        else:
-            capacity = args_length
-
         # Initialize storage directly (rather than delegating to the
         # keyword constructor, which requires `Deinitable`) so the
         # variadic constructor works for any `Movable` element type.
-        var deque_capacity = next_power_of_two(capacity)
+        # Reserve one extra slot: a full buffer would leave `_tail == _head`,
+        # which reads as an empty deque.
+        var deque_capacity = next_power_of_two(
+            max(args_length + 1, Self.default_capacity)
+        )
         self._capacity = deque_capacity
         self._data = alloc(
             Layout[Self.ElementType](length=deque_capacity)
@@ -586,7 +584,7 @@ struct Deque[ElementType: Movable](
     # Methods
     # ===-------------------------------------------------------------------===#
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def append(
         mut self, var value: Self.ElementType
     ) where conforms_to(Self.ElementType, Deinitable):
@@ -610,7 +608,7 @@ struct Deque[ElementType: Movable](
         if self._head == self._tail:
             self._realloc(self._capacity << 1)
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     def appendleft(
         mut self, var value: Self.ElementType
     ) where conforms_to(Self.ElementType, Deinitable):
@@ -772,7 +770,7 @@ struct Deque[ElementType: Movable](
                 return idx
         raise "ValueError: Given element is not in deque"
 
-    @__nested_origins_read_only
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def insert(
         mut self, idx: Int, var value: Self.ElementType
@@ -1157,7 +1155,7 @@ struct _DequeIter[
             var idx = self.index
             self.index += 1
             var offset = self.src[]._physical_index(self.src[]._head + idx)
-            return self.src[]._data[unsafe_offset=offset]
+            return self.src[]._data.unsafe_offset(offset)[]
         else:
             if self.index <= 0:
                 raise StopIteration()
@@ -1165,7 +1163,7 @@ struct _DequeIter[
             var offset = self.src[]._physical_index(
                 self.src[]._head + self.index
             )
-            return self.src[]._data[unsafe_offset=offset]
+            return self.src[]._data.unsafe_offset(offset)[]
 
     @inline(.always)
     def bounds(self) -> Tuple[Int, Optional[Int]]:

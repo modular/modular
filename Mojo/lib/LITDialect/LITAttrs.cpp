@@ -51,6 +51,24 @@ void LITDialect::registerAttributes() {
 LogicalResult
 OriginAccessSetAttr::verify(function_ref<InFlightDiagnostic()> emitError,
                             TypedAttr root, ArrayRef<TypedAttr> accesses) {
+  auto containsUnsupportedOrigin = [](TypedAttr origin) {
+    bool result = false;
+    origin.walk([&](Attribute attr) {
+      result |= sugarIsa<AnyOriginAttr, OriginUnionAttr, OriginSubtreeAttr,
+                         InteriorOriginAttr>(attr);
+    });
+    return result;
+  };
+
+  // Source-level checking rejects unsupported origins before constructing an
+  // access set. Parameter evaluation can later replace a valid origin
+  // parameter with `#lit.any.origin` while evaluating an otherwise generic
+  // function type. That incomplete specialization cannot be checked here;
+  // keep the set until it is either fully specialized or discarded.
+  if (containsUnsupportedOrigin(root) ||
+      llvm::any_of(accesses, containsUnsupportedOrigin))
+    return success();
+
   auto isSupportedOrigin = [](TypedAttr origin) {
     return isa<OriginType>(origin.getType()) &&
            !sugarIsa<AnyOriginAttr, OriginUnionAttr, OriginSubtreeAttr,
@@ -96,22 +114,19 @@ FnOriginMetadataAttr FnOriginMetadataAttr::get(MLIRContext *context) {
       context, /*numImplicitOriginDecls=*/0,
       /*captureOrigins=*/OriginSetAttr::get(context, {}),
       /*definesInteriorOrigins=*/false,
-      /*isUnsafeNestedOriginsReadOnly=*/false,
-      /*isEnforcedNestedOriginsReadOnly=*/false,
+      /*nestedOriginAccess=*/NestedOriginAccess::Unrestricted,
       /*accessSets=*/{});
 }
 
 FnOriginMetadataAttr
 FnOriginMetadataAttr::get(MLIRContext *ctx, size_t numImplicitOriginDecls,
                           TypedAttr captureOrigins, bool definesInteriorOrigins,
-                          bool isUnsafeNestedOriginsReadOnly,
-                          bool isEnforcedNestedOriginsReadOnly,
+                          NestedOriginAccess nestedOriginAccess,
                           ArrayRef<OriginAccessSetAttr> accessSets) {
   if (!captureOrigins)
     captureOrigins = OriginSetAttr::get(ctx, {});
   return Base::get(ctx, numImplicitOriginDecls, captureOrigins,
-                   definesInteriorOrigins, isUnsafeNestedOriginsReadOnly,
-                   isEnforcedNestedOriginsReadOnly, accessSets);
+                   definesInteriorOrigins, nestedOriginAccess, accessSets);
 }
 
 SmallVector<VariadicKind>
@@ -175,9 +190,12 @@ LogicalResult FnOriginMetadataAttr::verifyFuncType(
     }
   }
 
+  // Distinct generic origins can specialize to the same origin. Accept
+  // duplicate promises in that case, but reject conflicting refinements.
   for (auto [index, accessSet] : llvm::enumerate(getAccessSets()))
     for (OriginAccessSetAttr previous : getAccessSets().take_front(index))
-      if (isEqualCanon(accessSet.getRoot(), previous.getRoot()))
+      if (isEqualCanon(accessSet.getRoot(), previous.getRoot()) &&
+          accessSet.getAccesses() != previous.getAccesses())
         return emitError() << "origin has multiple refined access sets";
 
   return success();
@@ -191,8 +209,8 @@ FnOriginMetadataAttr::addCaptureOrigins(TypedAttr origins) {
       OriginSetUnionAttr::get(origins, type)};
   return get(getContext(), getNumImplicitOriginDecls(),
              OriginSetAttr::get(getContext(), originUnion),
-             getDefinesInteriorOrigins(), getIsUnsafeNestedOriginsReadOnly(),
-             getIsEnforcedNestedOriginsReadOnly(), getAccessSets());
+             getDefinesInteriorOrigins(), getNestedOriginAccess(),
+             getAccessSets());
 }
 
 void FnOriginMetadataAttr::printFuncTypeBody(AsmPrinter &p,
@@ -220,11 +238,8 @@ bool FnOriginMetadataAttr::equals(FnMetadataAttrInterface otherMetadata) const {
 
   return getNumImplicitOriginDecls() == other.getNumImplicitOriginDecls() &&
          getCaptureOrigins() == other.getCaptureOrigins() &&
-         getIsUnsafeNestedOriginsReadOnly() ==
-             other.getIsUnsafeNestedOriginsReadOnly() &&
+         getNestedOriginAccess() == other.getNestedOriginAccess() &&
          getDefinesInteriorOrigins() == other.getDefinesInteriorOrigins() &&
-         getIsEnforcedNestedOriginsReadOnly() ==
-             other.getIsEnforcedNestedOriginsReadOnly() &&
          getAccessSets() == other.getAccessSets();
 }
 
@@ -357,6 +372,32 @@ TypedAttr OriginUnionAttr::get(ArrayRef<TypedAttr> operandsIn,
             OriginType::stripMutCastAndRebind(operand)))
       subtreeOrigins.insert(subtree.getBase());
   }
+
+  // An indexed element is already covered when one of its enclosing
+  // projections is present. Keep field-only paths unchanged because their
+  // existing union representation is part of the field-sensitive model.
+  llvm::SmallPtrSet<Attribute, 4> strippedOperands;
+  for (TypedAttr operand : operandSet)
+    strippedOperands.insert(OriginType::stripMutCastAndRebind(operand));
+
+  SmallVector<TypedAttr> absorbedElements;
+  for (TypedAttr operand : operandSet) {
+    TypedAttr projection = OriginType::stripMutCastAndRebind(operand);
+    bool hasElement = false;
+    while (true) {
+      hasElement |= isa<OriginElementAttr>(projection);
+      TypedAttr base = OriginType::getProjectionBase(projection);
+      if (!base)
+        break;
+      projection = base;
+      if (hasElement && strippedOperands.contains(projection)) {
+        absorbedElements.push_back(operand);
+        break;
+      }
+    }
+  }
+  for (TypedAttr operand : absorbedElements)
+    operandSet.remove(operand);
 
   // If we have subtree origins, absorb operands that are already covered by a
   // wider subtree view and re-canonicalize.
@@ -579,6 +620,60 @@ bool OriginFieldAttr::isLessThan(Attribute rhs) const {
   if (getBase() == rhsField.getBase())
     return getField().getValue() < rhsField.getField().getValue();
   return ParameterAttr::compare(getBase(), rhsField.getBase());
+}
+
+//===----------------------------------------------------------------------===//
+// OriginElementAttr
+//===----------------------------------------------------------------------===//
+
+TypedAttr OriginElementAttr::get(TypedAttr baseOrigin, TypedAttr index) {
+  if (sugarIsa<AnyOriginAttr>(baseOrigin))
+    return baseOrigin;
+
+  assert(!sugarIsa<OriginSubtreeAttr>(baseOrigin) &&
+         "element origin cannot be applied to a subtree");
+
+  if (auto mutCast = sugarDynCast<OriginMutCastAttr>(baseOrigin)) {
+    auto inner = OriginElementAttr::get(mutCast.getOperand(), index);
+    return OriginMutCastAttr::get(inner, mutCast.getType());
+  }
+
+  if (auto unionAttr = sugarDynCast<OriginUnionAttr>(baseOrigin)) {
+    SmallVector<TypedAttr> elts;
+    for (auto elt : unionAttr.getOperands())
+      elts.push_back(OriginElementAttr::get(elt, index));
+    return OriginUnionAttr::get(elts, unionAttr.getType());
+  }
+
+  auto baseType = sugarCast<OriginType>(baseOrigin.getType());
+  return OriginElementAttr::Base::get(baseOrigin.getContext(), baseOrigin,
+                                      index, baseType);
+}
+
+OriginElementAttr OriginElementAttr::getFromBytecode(TypedAttr base,
+                                                     TypedAttr index,
+                                                     OriginType type) {
+  return Base::get(type.getContext(), base, index, type);
+}
+
+LogicalResult
+OriginElementAttr::verify(function_ref<InFlightDiagnostic()> emitError,
+                          TypedAttr, TypedAttr index, OriginType) {
+  if (!isa<IndexType>(index.getType()))
+    return emitError() << "index must be of `index` type";
+  return success();
+}
+
+bool OriginElementAttr::isConstant() const {
+  return ParameterAttr::isSimpleConstant(getBase()) &&
+         ParameterAttr::isSimpleConstant(getIndex());
+}
+
+bool OriginElementAttr::isLessThan(Attribute rhs) const {
+  auto rhsElement = ::cast<OriginElementAttr>(rhs);
+  if (getBase() == rhsElement.getBase())
+    return ParameterAttr::compare(getIndex(), rhsElement.getIndex());
+  return ParameterAttr::compare(getBase(), rhsElement.getBase());
 }
 
 //===----------------------------------------------------------------------===//

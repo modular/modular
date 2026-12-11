@@ -36,13 +36,13 @@ from nn.kv_cache_ragged import (
 @inline(.always)
 def _unmarshal_mha_decode_dispatch_metadata(
     mha_decode_dispatch_metadata: TileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
 ) -> MHADecodeDispatchMetadata:
     comptime assert mha_decode_dispatch_metadata.rank == 1
     # The metadata is read through its flat pointer; a non-pointer storage
     # policy aborts here at run time.
-    var metadata_ptr = mha_decode_dispatch_metadata.ptr
+    var metadata_ptr = mha_decode_dispatch_metadata.unsafe_ptr()
     return MHADecodeDispatchMetadata(
         Int(metadata_ptr[0]),
         Int(metadata_ptr[1]),
@@ -60,34 +60,34 @@ def _execute_mha_ragged_paged_scalar_args[
     mask_str: StaticString,
     sink: Bool = False,
     local_window_size: Int = -1,
-    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].element_types],
+    SinkLayoutType: TensorLayout = RowMajorLayout[*Coord[Int64].Ts],
     # `sink_weights` is optional, so its engine cannot be inferred.
     SinkEngine: TensorEngine = DefaultEngine[element_width=1],
     v_head_dim: Int = -1,
 ](
-    output: TileTensor[mut=True, output_dtype, address_space=.GENERIC, ...],
-    q: TileTensor[q_dtype, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_blocks: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_dtype, address_space=.generic, ...],
+    q: TileTensor[q_dtype, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_blocks: TileTensor[mut=True, address_space=.generic, ...],
     page_stride: TileTensor[
-        mut=False, DType.int64, address_space=.GENERIC, ...
+        mut=False, DType.int64, address_space=.generic, ...
     ],
     cache_lengths: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     kv_lookup_table: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_prompt_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     max_cache_length: TileTensor[
-        mut=False, DType.uint32, address_space=.GENERIC, ...
+        mut=False, DType.uint32, address_space=.generic, ...
     ],
     layer_idx: UInt32,
     scale: Float32,
     mha_decode_dispatch_metadata: TileTensor[
-        DType.int64, address_space=.GENERIC, ...
+        DType.int64, address_space=.generic, ...
     ],
     mask_operands: TensorTuple[*MaskIns],
     context: DeviceContext,

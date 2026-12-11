@@ -21,7 +21,15 @@ from typing import Literal
 
 import numpy as np
 from max.dtype import DType
-from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue, ops
+from max.graph import (
+    BufferType,
+    DeviceRef,
+    Dim,
+    DimLike,
+    TensorType,
+    TensorValue,
+    ops,
+)
 from max.graph.dim import StaticDim
 from max.nn._graph_ops import (
     apply_packed_bitmask,
@@ -71,11 +79,11 @@ _SEED_DOMAIN_BONUS = 0xC4CEB9FE1A85EC53
 # accept decisions. An explicitly keyed draw needs its own domain.
 _SEED_DOMAIN_COIN = 0xC2B2AE3D27D4EB4F
 
-# MurmurHash3 fmix64's first constant, tagging the synthetic sampler's
-# implicit RNG stream. Synthetic acceptance never reads the drafted token, so
-# nothing here can invert against it the way the sampled verdict's coin did --
-# but keeping every batch-level stream on its own domain tag is cheap
-# insurance against a future caller adding one.
+# MurmurHash3 fmix64's first constant, tagging the synthetic verdict's accept
+# draws. Synthetic acceptance never reads the drafted token, so nothing here
+# can invert against it the way the sampled verdict's coin did -- but keeping
+# every keyed family on its own domain tag is cheap insurance against a future
+# caller adding one.
 _SEED_DOMAIN_SYNTHETIC = 0xFF51AFD7ED558CCD
 
 _INDEX_GLUE_MAX_ELEMENTS = 4096
@@ -207,7 +215,11 @@ def _set_domain_seed(seed: TensorValue, domain: int) -> None:
     ``ops.random.set_seed`` keys one stream for the whole graph, so a rank-1
     per-row seed contributes only its row-0 value.
     """
-    scalar = seed[0] if seed.rank == 1 else seed
+    if seed.rank == 1:
+        pad = ops.constant([0], dtype=seed.dtype, device=seed.device)
+        scalar = ops.concat([seed, pad], axis=0)[0]
+    else:
+        scalar = seed
     ops.random.set_seed(scalar + domain)
 
 
@@ -287,7 +299,7 @@ def _static_numel(value: TensorValue) -> int | None:
 
 
 def _first_rejected_index_fused(
-    rejected: TensorValue, rows: str = "batch_size"
+    rejected: TensorValue, rows: DimLike = "batch_size"
 ) -> TensorValue:
     """Returns each row's first rejected position, in one launch."""
     return ops.custom(
@@ -431,7 +443,7 @@ def _recovery_seed_rows(
 def _find_first_rejected(
     rejected: TensorValue,
     device: DeviceRef,
-    rows: str = "batch_size",
+    rows: DimLike = "batch_size",
     *,
     fold_index_glue: bool = False,
 ) -> TensorValue:
@@ -482,18 +494,20 @@ def _find_first_rejected(
 
 
 def _reshape_target_logits(
-    target_logits: TensorValue, rows: str = "batch_size"
+    target_logits: TensorValue,
+    rows: DimLike = "batch_size",
+    steps: DimLike = "num_steps",
 ) -> TensorValue:
     """Reshapes flat target logits to [batch, num_steps+1, vocab]."""
     return ops.reshape(
         ops.rebind(
             target_logits,
             shape=[
-                Dim(rows) * (Dim("num_steps") + 1),
+                Dim(rows) * (Dim(steps) + 1),
                 Dim("vocab_size"),
             ],
         ),
-        shape=[Dim(rows), Dim("num_steps") + 1, Dim("vocab_size")],
+        shape=[Dim(rows), Dim(steps) + 1, Dim("vocab_size")],
     )
 
 
@@ -501,6 +515,7 @@ def _compute_target_tokens(
     draft_tokens: TensorValue,
     target_logits: TensorValue,
     token_bitmasks: TensorValue | None = None,
+    rows: DimLike = "batch_size",
 ) -> tuple[TensorValue, TensorValue, DeviceRef]:
     """Computes target argmax tokens at draft and bonus positions.
 
@@ -516,13 +531,14 @@ def _compute_target_tokens(
             "Draft tokens and target logits must be on the same device"
         )
     device = draft_tokens.device
-    target_logits_3d = _reshape_target_logits(target_logits)
+    steps = Dim(draft_tokens.shape[1])
+    target_logits_3d = _reshape_target_logits(target_logits, rows, steps)
     if token_bitmasks is not None:
         bitmask_rebound = ops.rebind(
             token_bitmasks,
             shape=[
-                Dim("batch_size"),
-                Dim("num_steps") + 1,
+                Dim(rows),
+                steps + 1,
                 Dim("packed_vocab_size"),
             ],
         )
@@ -579,11 +595,48 @@ def compute_synthetic_acceptance_base_rate(
     return hi
 
 
+def synthetic_acceptance_rates_for_length(
+    acceptance_length: float, num_draft_steps: int
+) -> list[float]:
+    """Returns per-position acceptance rates whose mean accepted length is a target.
+
+    Uses vLLM's minimum-variance schedule for ``synthetic_acceptance_length``:
+    with ``d = acceptance_length - 1`` expected accepted drafts, the first
+    ``floor(d)`` positions always accept, the next accepts with probability
+    ``d - floor(d)``, and the rest reject. The accepted length counts the
+    target's bonus token, so it lies in ``[1, num_draft_steps + 1]``.
+
+    Each rate is conditional on every earlier position accepting, which is
+    the form :func:`synthetic_acceptance_sampler` compares against. Under
+    this schedule the conditional and unconditional rates coincide.
+
+    Args:
+        acceptance_length: Target mean accepted length, bonus token included.
+        num_draft_steps: Number of speculative draft steps.
+
+    Returns:
+        One acceptance rate per draft position.
+
+    Raises:
+        ValueError: If ``acceptance_length`` is outside
+            ``[1, num_draft_steps + 1]``.
+    """
+    if not 1.0 <= acceptance_length <= num_draft_steps + 1:
+        raise ValueError(
+            "synthetic acceptance length must be in"
+            f" [1, {num_draft_steps + 1}], got {acceptance_length}"
+        )
+    accepted_drafts = acceptance_length - 1.0
+    always_accepted = min(int(accepted_drafts), num_draft_steps)
+    rates = [1.0] * always_accepted + [accepted_drafts - always_accepted]
+    rates += [0.0] * (num_draft_steps - len(rates))
+    return rates[:num_draft_steps]
+
+
 def synthetic_acceptance_sampler(
     draft_tokens: TensorValue,
     target_logits: TensorValue,
-    base_acceptance_rate: float,
-    num_draft_steps: int,
+    acceptance_rates: Sequence[float],
     seed: TensorValue,
     *,
     temperature: TensorValue | None = None,
@@ -592,11 +645,12 @@ def synthetic_acceptance_sampler(
     top_p: TensorValue | None = None,
     min_top_p: TensorValue | None = None,
     fold_index_glue: bool = False,
+    rows: DimLike = "batch_size",
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
     """Synthetic sampler for speculative decoding benchmarking.
 
-    Accepts each draft position independently with probability
-    ``base_acceptance_rate``. Once a position is rejected all subsequent
+    Accepts draft position ``i`` with probability ``acceptance_rates[i]``,
+    independent of the logits. Once a position is rejected all subsequent
     positions are also rejected. Accepted positions commit the draft token,
     so generated text is not a faithful speculative decode.
 
@@ -608,9 +662,12 @@ def synthetic_acceptance_sampler(
     Args:
         draft_tokens: Draft token ids ``[batch, num_steps]``.
         target_logits: Verified target logits.
-        base_acceptance_rate: Per-position acceptance probability.
-        num_draft_steps: Number of speculative draft steps.
-        seed: Per-execute seed tensor. The accept draws use its row-0 value.
+        acceptance_rates: Acceptance probability of each draft position,
+            conditional on every earlier position accepting. A step that
+            verifies fewer drafts reads the leading entries.
+        seed: Per-execute seed tensor. Each accept draw is keyed by its
+            row's seed and draft position, so a row gets the same verdict in
+            any slice of the batch. A shared seed keys the rows by index.
         temperature: Per-row temperature used to scale logits before
             sampling. Set together with the other sampling params or
             not at all.
@@ -623,12 +680,14 @@ def synthetic_acceptance_sampler(
         fold_index_glue: Whether to answer the per-step index glue in one
             launch, an opt-in only the K3 accept path sets; the default
             keeps the chain.
+        rows: The batch dimension of the verdict, read off the draft tokens
+            when left at its default.
 
     Returns ``(first_rejected_idx, recovered_tokens, bonus_tokens)``
     """
     if temperature is None:
         target_tokens_draft, bonus_tokens, device = _compute_target_tokens(
-            draft_tokens, target_logits
+            draft_tokens, target_logits, rows=rows
         )
     else:
         assert top_k is not None
@@ -645,24 +704,49 @@ def synthetic_acceptance_sampler(
             top_p=top_p,
             min_top_p=min_top_p,
             seed=seed,
+            rows=rows,
         )
 
-    _set_domain_seed(seed, _SEED_DOMAIN_SYNTHETIC)
-
-    float_type = TensorType(
-        DType.float32, draft_tokens.type.shape, device=device
+    # Each row draws from its own key, not from the graph stream, which reads
+    # row 0's seed: a replica's slice can be empty, and its rows must not use
+    # another request's key.
+    batch_size, num_steps = draft_tokens.shape
+    random_values = keyed_uniform(
+        ops.reshape(
+            _keyed_step_seeds(
+                seed, batch_size, num_steps, device, _SEED_DOMAIN_SYNTHETIC
+            ),
+            [batch_size, num_steps],
+        )
     )
-    random_values = ops.random.uniform(like=float_type, range=(0.0, 1.0))
 
-    synthetic_rejected = random_values >= float(base_acceptance_rate)
+    # Positions come from the draws' own shape, so the verify width stays
+    # symbolic.
+    positions = ops.cumsum(
+        ops.constant(1, DType.int64, device=device).broadcast_to(
+            draft_tokens.type.shape
+        ),
+        axis=1,
+        exclusive=True,
+    )
+    position_rates = ops.gather(
+        ops.constant(
+            np.asarray(acceptance_rates, dtype=np.float32),
+            DType.float32,
+            device=device,
+        ),
+        positions,
+        axis=0,
+    )
+    synthetic_rejected = random_values >= position_rates
     first_rejected_idx = ops.squeeze(
         _find_first_rejected(
-            synthetic_rejected, device, fold_index_glue=fold_index_glue
+            synthetic_rejected, device, rows, fold_index_glue=fold_index_glue
         ),
         axis=-1,
     )
     # Callers feed ``recovered`` back to the draft as the committed tokens.
-    shape = [Dim("batch_size"), Dim("num_steps")]
+    shape = [Dim(rows), Dim(draft_tokens.shape[1])]
     recovered = ops.where(
         ops.rebind(synthetic_rejected, shape),
         ops.rebind(target_tokens_draft, shape),
@@ -677,6 +761,7 @@ def greedy_acceptance_sampler(
     token_bitmasks: TensorValue | None = None,
     *,
     fold_index_glue: bool = False,
+    rows: DimLike = "batch_size",
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
     """Target-only rejection sampler for speculative decoding.
 
@@ -693,19 +778,20 @@ def greedy_acceptance_sampler(
     Returns ``(first_rejected_idx, recovered_tokens, bonus_tokens)``
     """
     target_tokens_draft, bonus_tokens, device = _compute_target_tokens(
-        draft_tokens, target_logits, token_bitmasks
+        draft_tokens, target_logits, token_bitmasks, rows
     )
 
-    draft_tokens_rb = ops.rebind(
-        draft_tokens, [Dim("batch_size"), Dim("num_steps")]
-    )
+    shape = [Dim(rows), Dim(draft_tokens.shape[1])]
+    draft_tokens_rb = ops.rebind(draft_tokens, shape)
     rejected = ops.not_equal(
         draft_tokens_rb,
-        ops.rebind(target_tokens_draft, [Dim("batch_size"), Dim("num_steps")]),
+        ops.rebind(target_tokens_draft, shape),
     )
 
     first_rejected_idx = ops.squeeze(
-        _find_first_rejected(rejected, device, fold_index_glue=fold_index_glue),
+        _find_first_rejected(
+            rejected, device, rows, fold_index_glue=fold_index_glue
+        ),
         axis=-1,
     )
 
@@ -720,6 +806,10 @@ class AcceptanceSampler:
       the mean joint acceptance across ``num_draft_steps`` matches
       the configured rate, via
       :func:`compute_synthetic_acceptance_base_rate`.
+      ``synthetic_acceptance_schedule="minimum_variance"`` instead
+      matches the same mean accepted length, ``1 + rate * num_draft_steps``,
+      with vLLM's minimum-variance schedule, via
+      :func:`synthetic_acceptance_rates_for_length`.
     - ``use_stochastic=True`` → stochastic rejection
       sampling. The caller must then pass per-row sampling params
       (``temperature``, ``top_k``, ``max_k``, ``top_p``, ``min_top_p``)
@@ -749,6 +839,9 @@ class AcceptanceSampler:
         relaxed_topk: int | None = None,
         relaxed_delta: float | None = None,
         fold_index_glue: bool = False,
+        synthetic_acceptance_schedule: Literal[
+            "geometric", "minimum_variance"
+        ] = "geometric",
     ) -> None:
         self._num_draft_steps = num_draft_steps
         self._use_stochastic = use_stochastic
@@ -768,15 +861,25 @@ class AcceptanceSampler:
                 " top, which is only a sound approximation when that token is"
                 " the draft's own argmax"
             )
-        self._base_rate: float | None = None
+        self._synthetic_rates: list[float] | None = None
+        self._synthetic_acceptance_length: float | None = None
         self._relaxed_topk = relaxed_topk
         self._relaxed_delta = relaxed_delta
 
         if synthetic_acceptance_rate is not None and num_draft_steps > 0:
-            self._base_rate = compute_synthetic_acceptance_base_rate(
-                synthetic_acceptance_rate,
-                num_draft_steps,
+            self._synthetic_acceptance_length = (
+                1.0 + synthetic_acceptance_rate * num_draft_steps
             )
+            if synthetic_acceptance_schedule == "minimum_variance":
+                self._synthetic_rates = synthetic_acceptance_rates_for_length(
+                    self._synthetic_acceptance_length, num_draft_steps
+                )
+            else:
+                base_rate = compute_synthetic_acceptance_base_rate(
+                    synthetic_acceptance_rate,
+                    num_draft_steps,
+                )
+                self._synthetic_rates = [base_rate] * num_draft_steps
 
         logger.info(
             "Speculative acceptance rule: %s (draft_proposal=%s, relaxed=%s)",
@@ -797,11 +900,21 @@ class AcceptanceSampler:
     @property
     def acceptance_rule(self) -> Literal["synthetic", "stochastic", "greedy"]:
         """The rule :meth:`__call__` dispatches to, in its precedence order."""
-        if self._base_rate is not None:
+        if self._synthetic_rates is not None:
             return "synthetic"
         if self._use_stochastic:
             return "stochastic"
         return "greedy"
+
+    @property
+    def synthetic_acceptance_length(self) -> float | None:
+        """The mean accepted length the synthetic verdict targets, if any.
+
+        The length counts the bonus token; ``None`` outside synthetic mode.
+        An export records it so the engine can refuse to serve a
+        benchmarking-only graph it was not told about.
+        """
+        return self._synthetic_acceptance_length
 
     @property
     def draft_proposal(self) -> Literal["argmax", "sampled"]:
@@ -823,7 +936,7 @@ class AcceptanceSampler:
         token_bitmasks: TensorValue | None = None,
         draft_probs_full: TensorValue | None = None,
         penalties: LogitPenalties | None = None,
-        rows: str = "batch_size",
+        rows: DimLike = "batch_size",
         verify_lengths: TensorValue | None = None,
     ) -> tuple[TensorValue, TensorValue, TensorValue]:
         """Returns ``(first_rejected_idx, recovered_tokens, bonus_tokens)``.
@@ -868,7 +981,7 @@ class AcceptanceSampler:
             penalties: Presence/frequency penalties, one CSR row per row of
                 ``target_logits``, subtracted before anything is sampled.
             rows: The name of the batch dimension, for a caller that verifies
-                a slice of the batch (the stochastic path only).
+                a slice of the batch (the stochastic and synthetic paths).
             verify_lengths: Each row's verified draft count ``[batch]``
                 int32, in ``0..=num_steps`` (the sampled-proposal stochastic
                 path only). Argmax-family callers mask the draft ids past
@@ -876,39 +989,40 @@ class AcceptanceSampler:
                 raises; a synthetic rate refuses the pair at config
                 validation.
         """
-        if rows != "batch_size" and not (
-            self._use_stochastic and self._base_rate is None
-        ):
+        if rows != "batch_size" and self.acceptance_rule == "greedy":
             raise ValueError(
-                "a named row dimension needs stochastic acceptance"
+                "a named row dimension needs stochastic or synthetic acceptance"
             )
         if verify_lengths is not None and self._draft_proposal != "sampled":
             raise ValueError(
                 "verify_lengths needs draft_proposal='sampled': the"
                 " argmax-family verdicts reject a masked draft id instead"
             )
-        if verify_lengths is not None and self._base_rate is not None:
+        if verify_lengths is not None and self._synthetic_rates is not None:
             raise ValueError(
                 "verify_lengths cannot be combined with"
                 " synthetic_acceptance_rate: the synthetic verdict draws"
                 " from the constructor's uniform step count, not each"
                 " row's length"
             )
+        if rows == "batch_size":
+            # Read the batch off the inputs, so a pinned graph keeps its
+            # static row count through the verdict.
+            rows = draft_tokens.shape[0]
         if penalties is not None and (
             not self._use_stochastic
-            or self._base_rate is not None
+            or self._synthetic_rates is not None
             or token_bitmasks is None
         ):
             # Only the stochastic path's mask pass can carry them for free.
             target_logits = penalties.apply(target_logits)
             penalties = None
-        if self._base_rate is not None:
+        if self._synthetic_rates is not None:
             assert seed is not None, "synthetic acceptance requires a seed"
             return synthetic_acceptance_sampler(
                 draft_tokens,
                 target_logits,
-                base_acceptance_rate=self._base_rate,
-                num_draft_steps=self._num_draft_steps,
+                acceptance_rates=self._synthetic_rates,
                 seed=seed,
                 temperature=temperature,
                 top_k=top_k,
@@ -916,6 +1030,7 @@ class AcceptanceSampler:
                 top_p=top_p,
                 min_top_p=min_top_p,
                 fold_index_glue=self._fold_index_glue,
+                rows=rows,
             )
         if self._use_stochastic:
             assert seed is not None, "stochastic acceptance requires a seed"
@@ -950,6 +1065,7 @@ class AcceptanceSampler:
             target_logits,
             token_bitmasks,
             fold_index_glue=self._fold_index_glue,
+            rows=rows,
         )
 
 
@@ -965,7 +1081,7 @@ def _sampled_draft_verdict(
     batch_size: Dim,
     num_steps: Dim,
     device: DeviceRef,
-    rows: str = "batch_size",
+    rows: DimLike = "batch_size",
     *,
     fold_index_glue: bool = False,
     verify_lengths: TensorValue | None = None,
@@ -988,10 +1104,10 @@ def _sampled_draft_verdict(
     Returns:
         ``(rejected, recovered)``, both ``[batch, num_steps]``.
     """
-    bk_shape = [Dim(rows), Dim("num_steps")]
+    bk_shape = [Dim(rows), Dim(num_steps)]
     bkv_shape: list[Dim] = [
         Dim(rows),
-        Dim("num_steps"),
+        Dim(num_steps),
         Dim(vocab_size),
     ]
     flat_rows = batch_size * num_steps
@@ -1049,7 +1165,7 @@ def _sampled_draft_verdict(
                 ),
                 shape=[Dim(rows), 1],
             ),
-            shape=[Dim(rows), Dim("num_steps")],
+            shape=[Dim(rows), Dim(num_steps)],
         )
         step_indices = ops.broadcast_to(
             ops.reshape(
@@ -1057,13 +1173,13 @@ def _sampled_draft_verdict(
                     0,
                     num_steps,
                     1,
-                    out_dim=Dim("num_steps"),
+                    out_dim=Dim(num_steps),
                     device=device,
                     dtype=DType.int64,
                 ),
-                shape=[1, Dim("num_steps")],
+                shape=[1, Dim(num_steps)],
             ),
-            shape=[Dim(rows), Dim("num_steps")],
+            shape=[Dim(rows), Dim(num_steps)],
         )
         gather_indices = ops.stack(
             [batch_indices, step_indices, token_indices], axis=2
@@ -1141,6 +1257,8 @@ def _argmax_draft_verdict(
     min_top_p: TensorValue,
     seed: TensorValue,
     device: DeviceRef,
+    rows: DimLike = "batch_size",
+    steps: DimLike = "num_steps",
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
     """Judges argmax draft proposals by matching a truncated target sample.
 
@@ -1163,14 +1281,15 @@ def _argmax_draft_verdict(
         ``(rejected, recovered, bonus)``: rejection mask and recovered
         tokens ``[batch, num_steps]``, and the bonus token ``[batch, 1]``.
     """
-    batch = Dim("batch_size")
-    all_positions = Dim("num_steps") + 1
+    batch = Dim(rows)
+    steps = Dim(steps)
+    all_positions = steps + 1
     flat_all_rows = batch * all_positions
 
     flat_target_logits = ops.reshape(
         ops.rebind(
             target_logits_3d,
-            shape=[Dim("batch_size"), all_positions, Dim("vocab_size")],
+            shape=[batch, all_positions, Dim("vocab_size")],
         ),
         shape=[flat_all_rows, Dim("vocab_size")],
     )
@@ -1189,12 +1308,10 @@ def _argmax_draft_verdict(
         min_top_p=min_top_p,
         seed=row_seeds,
     )
-    sampled_positions = ops.reshape(
-        sampled_flat, shape=[Dim("batch_size"), all_positions]
-    )
+    sampled_positions = ops.reshape(sampled_flat, shape=[batch, all_positions])
     recovered = ops.rebind(
         sampled_positions[:, :-1],
-        shape=[Dim("batch_size"), Dim("num_steps")],
+        shape=[batch, steps],
     )
     bonus = sampled_positions[:, -1:]
     rejected = ops.not_equal(token_indices, recovered.cast(token_indices.dtype))
@@ -1284,7 +1401,7 @@ def _relaxed_thinking_verdict(
 def _cpu_greedy_verdict(
     target_logits_3d: TensorValue,
     token_indices: TensorValue,
-    rows: str,
+    rows: DimLike,
     recovered_dtype: DType,
     verify_lengths: TensorValue | None,
 ) -> tuple[TensorValue, TensorValue, TensorValue]:
@@ -1299,7 +1416,7 @@ def _cpu_greedy_verdict(
         ops.argmax(target_logits_3d, axis=-1), axis=-1
     )
     target_argmax_draft = ops.rebind(
-        all_target_argmax[:, :-1], [Dim(rows), Dim("num_steps")]
+        all_target_argmax[:, :-1], [Dim(rows), Dim(num_steps)]
     )
     bonus_argmax = all_target_argmax[:, -1:]
     rejected = ops.not_equal(
@@ -1314,13 +1431,13 @@ def _cpu_greedy_verdict(
                     0,
                     num_steps,
                     1,
-                    out_dim=Dim("num_steps"),
+                    out_dim=Dim(num_steps),
                     device=device,
                     dtype=DType.int64,
                 ),
-                shape=[1, Dim("num_steps")],
+                shape=[1, Dim(num_steps)],
             ),
-            shape=[Dim(rows), Dim("num_steps")],
+            shape=[Dim(rows), Dim(num_steps)],
         )
         past_length = step_indices >= ops.cast(
             ops.unsqueeze(verify_lengths, axis=-1), DType.int64
@@ -1347,7 +1464,7 @@ def stochastic_acceptance_sampler(
     draft_probs_full: TensorValue | None = None,
     vocab_size: int | None = None,
     penalties: LogitPenalties | None = None,
-    rows: str = "batch_size",
+    rows: DimLike = "batch_size",
     *,
     fold_index_glue: bool = False,
     verify_lengths: TensorValue | None = None,
@@ -1467,7 +1584,14 @@ def stochastic_acceptance_sampler(
 
     temperature = ops.max(temperature, 1e-6)
 
-    target_logits_3d = _reshape_target_logits(target_logits, rows)
+    # The logits keep the symbolic step dim even when the drafts are
+    # declared at a fixed width, so only a pinned trace reads it off them.
+    num_steps = (
+        draft_tokens.shape[1]
+        if isinstance(Dim(rows), StaticDim)
+        else Dim("num_steps")
+    )
+    target_logits_3d = _reshape_target_logits(target_logits, rows, num_steps)
 
     # Apply grammar mask if provided
     if token_bitmasks is not None:
@@ -1478,7 +1602,7 @@ def stochastic_acceptance_sampler(
             token_bitmasks,
             shape=[
                 Dim(rows),
-                Dim("num_steps") + 1,
+                Dim(num_steps) + 1,
                 Dim("packed_vocab_size"),
             ],
         )
@@ -1502,10 +1626,7 @@ def stochastic_acceptance_sampler(
 
     batch_size = draft_tokens.shape[0]
 
-    token_indices = ops.rebind(draft_tokens, [Dim(rows), Dim("num_steps")])
-    # The logits keep the symbolic step dim even when the drafts are
-    # declared at a fixed width, so flattened shapes must use that dim.
-    num_steps = token_indices.shape[1]
+    token_indices = ops.rebind(draft_tokens, [Dim(rows), Dim(num_steps)])
 
     sampled_bonus: TensorValue | None = None
     if draft_proposal == "sampled":
@@ -1539,6 +1660,8 @@ def stochastic_acceptance_sampler(
                 min_top_p,
                 seed,
                 device,
+                rows,
+                num_steps,
             )
         )
 
@@ -1581,7 +1704,7 @@ def stochastic_acceptance_sampler(
         # Per-row select: rows in thinking use relaxed; others use strict.
         in_thinking_bk = ops.broadcast_to(
             ops.unsqueeze(in_thinking_phase, axis=-1),
-            shape=[Dim(rows), Dim("num_steps")],
+            shape=[Dim(rows), Dim(num_steps)],
         )
         rejected = ops.where(in_thinking_bk, rejected_relaxed, rejected_strict)
         recovered_token_ids = ops.where(
@@ -1596,7 +1719,7 @@ def stochastic_acceptance_sampler(
     if not greedy_in_kernel or use_relaxed:
         is_greedy_bk = ops.broadcast_to(
             ops.unsqueeze(is_greedy_row, axis=-1),
-            shape=[Dim(rows), Dim("num_steps")],
+            shape=[Dim(rows), Dim(num_steps)],
         )
         rejected = ops.where(is_greedy_bk, rejected_greedy, rejected)
         recovered_token_ids = ops.where(

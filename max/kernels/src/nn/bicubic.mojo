@@ -302,8 +302,8 @@ def resize_bicubic[
     dtype: DType,
     //,
 ](
-    output: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
-    input: TileTensor[dtype, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, dtype, address_space=.generic, ...],
+    input: TileTensor[dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Perform bicubic interpolation.

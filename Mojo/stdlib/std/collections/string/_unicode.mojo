@@ -62,7 +62,7 @@ def _to_index(lookup: Span[UInt32, ImmStaticOrigin], rune: Codepoint) -> Int:
 
     var result = lookup._binary_search_index(rune.to_u32())
 
-    if case .Some(result) = result:
+    if case .some(result) = result:
         return Int(result)
     else:
         return -1
@@ -75,7 +75,13 @@ __union _CaseMapping(Copyable, Equatable, Writable):
     case pair(Array[Codepoint, 2])
     case triple(Array[Codepoint, 3])
 
-    def codepoints(self) -> Span[Codepoint, origin_of(self)]:
+    comptime _InteriorOrigin[origin: Origin] = origin._get_owned_interior[
+        "untagged_union"
+    ]
+
+    def codepoints(
+        self,
+    ) -> Span[Codepoint, Self._InteriorOrigin[origin_of(self)]]:
         match self:
             case .single(array):
                 return array

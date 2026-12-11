@@ -23,7 +23,6 @@ from max.gpu.host import DeviceContext
 from std.atomic import Atomic
 from std.collections import List
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 
 from graph_utils import (
     UNVISITED,
@@ -89,9 +88,7 @@ def main() raises:
     print("Graph has", num_edges, "edges")
 
     # Allocate host memory
-    var h_level = unsafe_alloc[UInt32](NUM_VERTICES)
-    for i in range(NUM_VERTICES):
-        h_level[i] = UNVISITED
+    var h_level = List(length=NUM_VERTICES, fill=UNVISITED)
 
     var start_vertex = 0
     h_level[start_vertex] = 0
@@ -103,12 +100,11 @@ def main() raises:
     var d_new_vertex_visited = ctx.enqueue_create_buffer[.uint32](1)
 
     # Copy graph to device
-    var h_src_ptrs = unsafe_alloc[UInt32](NUM_VERTICES + 1)
-    var h_dst = unsafe_alloc[UInt32](num_edges)
-    for i in range(NUM_VERTICES + 1):
-        h_src_ptrs[i] = src_ptrs[i]
-    for i in range(num_edges):
-        h_dst[i] = dst[i]
+    var h_src_ptrs = List[UInt32](
+        length=NUM_VERTICES + 1,
+        fill_with=lambda i: src_ptrs[i],
+    )
+    var h_dst = List[UInt32](length=num_edges, fill_with=lambda i: dst[i])
 
     ctx.enqueue_copy(d_src_ptrs, h_src_ptrs)
     ctx.enqueue_copy(d_dst, h_dst)
@@ -121,8 +117,7 @@ def main() raises:
     print("Running BFS...")
     while True:
         # Reset new_vertex_visited flag
-        var h_flag = unsafe_alloc[UInt32](1)
-        h_flag[0] = 0
+        var h_flag = List(length=1, fill=UInt32(0))
         ctx.enqueue_copy(d_new_vertex_visited, h_flag)
 
         ctx.enqueue_function[bfs_kernel](
@@ -142,10 +137,8 @@ def main() raises:
         ctx.synchronize()
 
         if h_flag[0] == 0:
-            h_flag.unsafe_free()
             break
 
-        h_flag.unsafe_free()
         curr_level += 1
 
     print("BFS completed at level", curr_level - 1)
@@ -159,12 +152,11 @@ def main() raises:
     var expected_level = List[UInt32]()
     cpu_bfs(NUM_VERTICES, src_ptrs, dst, start_vertex, expected_level)
 
-    if verify_levels(NUM_VERTICES, expected_level, h_level):
+    if verify_levels(NUM_VERTICES, expected_level, h_level.unsafe_ptr()):
         print("Figure 18.6 BFS Passed!")
     else:
         print("Figure 18.6 BFS Failed!")
 
-    # Cleanup
-    h_level.unsafe_free()
-    h_src_ptrs.unsafe_free()
-    h_dst.unsafe_free()
+    # Keep the host graph alive until its async copies complete.
+    _ = h_src_ptrs^
+    _ = h_dst^

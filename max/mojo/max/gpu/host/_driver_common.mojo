@@ -31,7 +31,7 @@ comptime _DumpPath = Variant[Bool, Path, StaticString, def() thin -> Path]
 
 def _string_from_owned_charptr(c_str: _CString) -> String:
     var result = String()
-    if case .Some(c_str) = c_str:
+    if case .some(c_str) = c_str:
         result = String(unsafe_from_utf8_ptr=c_str.ptr())
     # void AsyncRT_DeviceContext_strfree(const char* ptr)
     external_call["AsyncRT_DeviceContext_strfree", NoneType](c_str)
@@ -57,35 +57,35 @@ def _checked(
         _raise_checked_impl(err, msg, location.or_else(call_location()))
 
 
-# Raises unless every component of `dim` is in `[1, Int32.MAX]`: drivers take
+# Raises unless every component of `dim` is in `[1, Int32.max]`: drivers take
 # launch dims as 32-bit values, so a larger one would be truncated. Callers skip
 # it when the plugin's launcher takes over grid/block launches, since that
 # launcher reads the dims its own way (eg, 0 for every core).
 def _check_dim_in_range[
     func_name_for_msg: StringLiteral, dim_name_for_msg: StringLiteral
 ](dim: Dim, *, location: SourceLocation) raises:
-    if dim.x() <= 0 or dim.x() > Int(Int32.MAX):
+    if dim.x() <= 0 or dim.x() > Int(Int32.max):
         comptime msg = String(
             func_name_for_msg,
             ": Dim value ",
             dim_name_for_msg,
-            ".x must be in [1, Int32.MAX].",
+            ".x must be in [1, Int32.max].",
         )
         raise Error(location.prefix(msg))
-    if dim.y() <= 0 or dim.y() > Int(Int32.MAX):
+    if dim.y() <= 0 or dim.y() > Int(Int32.max):
         comptime msg = String(
             func_name_for_msg,
             ": Dim value ",
             dim_name_for_msg,
-            ".y must be in [1, Int32.MAX].",
+            ".y must be in [1, Int32.max].",
         )
         raise Error(location.prefix(msg))
-    if dim.z() <= 0 or dim.z() > Int(Int32.MAX):
+    if dim.z() <= 0 or dim.z() > Int(Int32.max):
         comptime msg = String(
             func_name_for_msg,
             ": Dim value ",
             dim_name_for_msg,
-            ".z must be in [1, Int32.MAX].",
+            ".z must be in [1, Int32.max].",
         )
         raise Error(location.prefix(msg))
 

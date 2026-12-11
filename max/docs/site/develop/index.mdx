@@ -54,7 +54,8 @@ MAX provides the following functionality for you:
   and chunked prefill.
 - **[Parallelism](/serve/parallelism/)**: Data parallelism, tensor
   parallelism, weight sharding, collective communication, and device
-  management.
+  management. The [distributed tensors guides](/develop/distributed/) cover
+  sharding your own model code across devices.
 - **Tokenization**: Wrapping Hugging Face tokenizers for the serving loop.
 - **Weight loading**: Reading safetensors and GGUF files from disk or Hugging
   Face Hub.
@@ -164,11 +165,12 @@ comparison](/develop/logit-comparison/).
 
 ### Contribute to MAX
 
-To make your architecture available to all MAX users:
+A model that ships with MAX registers in `architectures/__init__.py` and is
+served by every installation. A model that ships as a community contribution
+lives in `max_contrib`, which `max[contrib]` installs, and users who want it add
+the extra to their install.
 
-1. Register the architecture in `architectures/__init__.py`.
-2. Submit a pull request.
-
+To contribute either one, register the architecture and submit a pull request.
 After your changes are merged, users can serve compatible models by specifying
 their Hugging Face repository ID with `max serve`.
 

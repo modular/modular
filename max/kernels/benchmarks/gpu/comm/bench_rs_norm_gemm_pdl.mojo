@@ -226,10 +226,8 @@ def bench_rs_norm_gemm_pdl[
             list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     for i in range(ngpus):
@@ -241,13 +239,13 @@ def bench_rs_norm_gemm_pdl[
     # consumer's operands are built with `Idx[...]` further down because the
     # SM100 kernel needs static N and K.
     comptime InTensorType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0, num_cols))), ImmAnyOrigin
     ]
     comptime OutShardType = TileTensor[
         in_dtype, type_of(row_major(Coord(0, num_cols))), MutAnyOrigin
     ]
     comptime GammaShardType = TileTensor[
-        in_dtype, type_of(row_major(Coord(0))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
     # `[N, K]` (transpose_b) with BOTH dims static, as the SM100 kernel needs.
     # Built from the rotating cache-bust window rather than the base pointer so
@@ -255,28 +253,24 @@ def bench_rs_norm_gemm_pdl[
     comptime WeightType = TileTensor[
         in_dtype,
         type_of(row_major(Idx[gemm_n], Idx[num_cols])),
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
     ]
     var in_bufs = Array[InTensorType, ngpus](uninitialized=True)
     var normed_shards = Array[OutShardType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref normed, imm config
-        } -> OutShardType: OutShardType(
+        fill_with=lambda i {ref normed, imm config}: OutShardType(
             normed[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
     )
     var sum_shards = Array[OutShardType, ngpus](
-        fill_with=lambda (i: Int) {
-            ref fused_sum, imm config
-        } -> OutShardType: OutShardType(
+        fill_with=lambda i {ref fused_sum, imm config}: OutShardType(
             fused_sum[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(Coord(config.rank_units(i), num_cols)),
         )
     )
     var gamma_shards = Array[GammaShardType, ngpus](
-        fill_with=lambda (i: Int) -> GammaShardType: GammaShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+        fill_with=lambda i: GammaShardType(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(num_cols)),
@@ -322,7 +316,7 @@ def bench_rs_norm_gemm_pdl[
         for i in range(ngpus):
             comptime for _j in range(ngpus):
                 in_bufs[_j] = InTensorType(
-                    rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                    rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                         cb_inputs[_j].offset_ptr(0)
                     ),
                     row_major(Coord(num_rows, num_cols)),
@@ -356,7 +350,7 @@ def bench_rs_norm_gemm_pdl[
                         row_major(local_rows, Idx[num_cols]),
                     ),
                     WeightType(
-                        rebind[ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                        rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                             cb_weights[i].offset_ptr(0)
                         ),
                         row_major(Idx[gemm_n], Idx[num_cols]),
@@ -427,9 +421,9 @@ def bench_rs_norm_gemm_pdl[
                 comptime if not consumer_only:
                     comptime for _j in range(ngpus):
                         in_bufs[_j] = InTensorType(
-                            rebind[
-                                ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]
-                            ](cb_inputs[_j].offset_ptr(cache_iter)),
+                            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
+                                cb_inputs[_j].offset_ptr(cache_iter)
+                            ),
                             row_major(Coord(num_rows, num_cols)),
                         )
                     reducescatter_rmsnorm[pdl_level=prod_pdl](
@@ -465,7 +459,7 @@ def bench_rs_norm_gemm_pdl[
                             ),
                             WeightType(
                                 rebind[
-                                    ImmPointer[Scalar[in_dtype], ImmutAnyOrigin]
+                                    ImmPointer[Scalar[in_dtype], ImmAnyOrigin]
                                 ](cb_weights[ctx_idx].offset_ptr(cache_iter)),
                                 row_major(Idx[gemm_n], Idx[num_cols]),
                             ),

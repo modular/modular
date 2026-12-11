@@ -25,10 +25,10 @@
 # CHECK: lit.return %1 : !Int
 # CHECK: lit.end_fn
 
-# CHECK: kgen.conformance @"##__mojo_closure__##"
+# CHECK: kgen.conformance @"##__mojo_closure_mut__##"
 # CHECK: kgen.witness "__call__"
 
-# CHECK: lit.trait.decl @"##__mojo_closure__##"
+# CHECK: lit.trait.decl @"##__mojo_closure_mut__##"
 
 # CHECK: lit.fn @"wrap_fn()"
 # CHECK: %__call_result_tmp__ = lit.var.decl "__call_result_tmp__" synth
@@ -79,9 +79,9 @@ def wrap_fn() -> Int:
 # COM: signature it was inflated from, while this section's `use_closure`
 # COM: declares the unnamed one - the two bridge through parametric-trait
 # COM: matching rather than through a second conformance on the wrapper.
-# CHECK: kgen.conformance @"##__mojo_closure__##"
+# CHECK: kgen.conformance @"##__mojo_closure_mut__##"
 # CHECK-SAME: #kgen.pog_list<[<"", pos, not_vararg>, <"x", pos_or_kw, not_vararg>]>
-# CHECK: %cb: !lit.ref<:trait<@"##__mojo_closure__##"{{.*}}#kgen.pog_list<[<"", pos, not_vararg>, <"", pos, not_vararg>]>
+# CHECK: %cb: !lit.ref<:trait<@"##__mojo_closure_mut__##"{{.*}}#kgen.pog_list<[<"", pos, not_vararg>, <"", pos, not_vararg>]>
 
 
 def top_level(x: Int) -> Int:

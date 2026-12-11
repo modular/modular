@@ -42,8 +42,3 @@ modular_py_library(
         "//max/python/max:tree",
     ],
 )
-
-exports_files(
-    ["formatspec.json"],
-    visibility = ["//formatspec:__subpackages__"],
-)

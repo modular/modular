@@ -10,13 +10,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Reads the quantization-error dumps an ``--error-report-dir`` run leaves.
+"""Turns dumps from an ``--error-report-dir`` run into a quantization report.
 
 With an error-report directory set, each quantized weight prints
 ``[sum_sq_error, sum_sq_source, max_abs_error]`` from inside the compiled
 graph as ``quant_error.<weight name>.max``. This turns those files into a
-table and a JSON report. Everything here works on the files alone, so a
-report can be rebuilt later without the model (``max quantize-report``).
+table and a JSON report.
 """
 
 from __future__ import annotations
@@ -35,7 +34,7 @@ JSON_NAME = "quant_error_report.json"
 
 
 @dataclass(frozen=True)
-class LayerError:
+class _LayerError:
     """Quantization error of one weight, as the graph measured it."""
 
     label: str
@@ -60,18 +59,7 @@ class LayerError:
         return 10.0 * math.log10(self.sum_sq_source / self.sum_sq_error)
 
 
-def clear_error_dumps(directory: Path) -> None:
-    """Creates ``directory`` and removes the dumps an earlier run left in it.
-
-    Run before the graph, so the report holds only this run's weights. Only
-    ``quant_error.*.max`` files are removed.
-    """
-    directory.mkdir(parents=True, exist_ok=True)
-    for path in directory.glob(f"{PREFIX}*{SUFFIX}"):
-        path.unlink()
-
-
-def read_error_dumps(directory: Path) -> list[LayerError]:
+def _read_error_dumps(directory: Path) -> list[_LayerError]:
     """Loads every ``quant_error.*.max`` dump in ``directory``.
 
     Returns:
@@ -87,7 +75,7 @@ def read_error_dumps(directory: Path) -> list[LayerError]:
                 "(sum_sq_error, sum_sq_source, max_abs_error)"
             )
         layers.append(
-            LayerError(
+            _LayerError(
                 label=label,
                 sum_sq_error=float(values[0]),
                 sum_sq_source=float(values[1]),
@@ -97,7 +85,7 @@ def read_error_dumps(directory: Path) -> list[LayerError]:
     return layers
 
 
-def format_table(layers: Iterable[LayerError]) -> str:
+def _format_table(layers: Iterable[_LayerError]) -> str:
     """Renders the layers as a table, worst relative error first."""
     rows = sorted(layers, key=lambda layer: -layer.relative_error)
     if not rows:
@@ -115,7 +103,7 @@ def format_table(layers: Iterable[LayerError]) -> str:
     return "\n".join(lines)
 
 
-def write_json(layers: Iterable[LayerError], path: Path) -> None:
+def _write_json(layers: Iterable[_LayerError], path: Path) -> None:
     """Writes the layers, with derived metrics, as a JSON report."""
     entries = []
     for layer in layers:
@@ -127,15 +115,11 @@ def write_json(layers: Iterable[LayerError], path: Path) -> None:
     path.write_text(json.dumps({"layers": entries}, indent=2) + "\n")
 
 
-def write_report(directory: Path) -> list[LayerError]:
+def write_report(directory: Path) -> None:
     """Prints the table for the dumps in ``directory`` and writes the JSON.
 
     Needs only the dump files, not the model or a GPU.
-
-    Returns:
-        The layers that were reported.
     """
-    layers = read_error_dumps(directory)
-    print(format_table(layers))
-    write_json(layers, directory / JSON_NAME)
-    return layers
+    layers = _read_error_dumps(directory)
+    print(_format_table(layers))
+    _write_json(layers, directory / JSON_NAME)

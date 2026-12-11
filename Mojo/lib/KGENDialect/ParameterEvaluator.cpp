@@ -148,6 +148,24 @@ bool KGEN::isParameterizedType(Type type) {
       [&] { return isParameterizedTypeUncached(type); });
 }
 
+static bool isParameterizedAttrUncached(Attribute attr) {
+  SmallVector<ParamDeclRefAttr> paramDecls;
+  bool hasCtxEvalExpr = false;
+  size_t requiredSignatureDepth = 0;
+  collectParameterReferences(attr, paramDecls, hasCtxEvalExpr,
+                             requiredSignatureDepth);
+  return !paramDecls.empty() || hasCtxEvalExpr || requiredSignatureDepth != 0;
+}
+
+bool KGEN::isParameterizedAttr(Attribute attr) {
+  if (ParameterAttr::isSimpleConstant(attr))
+    return false;
+  return CompilerCaches::getOrCompute(
+      attr.getContext(), &CompilerCaches::parameterized,
+      attr.getAsOpaquePointer(),
+      [&] { return isParameterizedAttrUncached(attr); });
+}
+
 //===----------------------------------------------------------------------===//
 // ParameterEvaluationContext
 //===----------------------------------------------------------------------===//
@@ -675,9 +693,11 @@ Type ParameterEvaluator::doReplace(Type type, size_t depth) {
   result = tryConcretizeDeferredType(result, evaluationContext);
 
   // If an evaluatable type persists, try to simplify it with additional
-  // context.
+  // context. A type with an escaping parameter reference is still abstract, so
+  // do not evaluate it until that parameter is bound.
   if (evaluationContext) {
-    if (auto evalType = dyn_cast<ContextuallyEvaluatedTypeInterface>(result)) {
+    auto evalType = dyn_cast<ContextuallyEvaluatedTypeInterface>(result);
+    if (evalType && !EscapingReferenceFinder::check(result)) {
       FailureOr<Type> foldedType =
           evalType.evaluateWithContext(*evaluationContext);
       if (succeeded(foldedType))

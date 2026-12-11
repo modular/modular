@@ -67,7 +67,7 @@ def test_get_linkage_name_on_itself() raises:
 
 
 @export("export_as_other_name")
-def export_func() abi("Mojo"):
+def export_func() abi(.mojo):
     pass
 
 
@@ -235,7 +235,7 @@ def test_get_type_name_ctor_param_direct() raises:
     var name = reflect[WrapperWithValue[SimpleParam(True)]].name()
     assert_equal(
         name,
-        "test_type_info.WrapperWithValue[test_type_info.SimpleParam, True]",
+        "test_type_info.WrapperWithValue[test_type_info.SimpleParam, {True}]",
     )
 
 
@@ -301,7 +301,7 @@ def test_get_type_name_uint_int_simd_value() raises:
     """Test that DType.uint and DType.int SIMD values are printed correctly."""
 
     # Test unsigned uindex value - should print as large positive number
-    comptime uint_max: UInt = UInt.MAX
+    comptime uint_max: UInt = UInt.max
     var name = reflect[UIndexParam[uint_max]].name()
     if is_64bit():
         assert_equal(

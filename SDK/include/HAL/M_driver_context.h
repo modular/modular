@@ -29,6 +29,9 @@ extern "C" {
  * M_driver_context_get_current_driver_context and
  * M_driver_context_set_current_driver_context.
  *
+ * The three functions form the optional `current_context` group: a plugin
+ * whose backend has no thread-current context exports none of them.
+ *
  * @param[in] context The context to make current.
  * @return Standard Status Protocol.
  */

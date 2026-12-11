@@ -32,6 +32,7 @@ ops call the helpers below.
 from std.bit import pop_count
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import align_up, ceildiv
+from std.memory import MutOpaquePointer
 
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -68,7 +69,7 @@ tests can run under a sanitizer and under the redzone allocator."""
 comptime In[T: DType] = Pointer[Scalar[T], ImmUntrackedOrigin]
 comptime Out[T: DType] = Pointer[Scalar[T], MutUntrackedOrigin]
 comptime Smem = Pointer[
-    UInt32, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+    UInt32, MutUntrackedOrigin, address_space=AddressSpace.shared
 ]
 
 
@@ -261,7 +262,7 @@ def _moe_indices_packed[
 ](a: PackedIndicesArgs):
     comptime groups = local_experts + 1
     var table = (
-        external_memory[UInt8, address_space=.SHARED, alignment=16]()
+        external_memory[UInt8, address_space=.shared, alignment=16]()
         .unsafe_bitcast[UInt32]()
         .unsafe_origin_cast[MutUntrackedOrigin]()
     )

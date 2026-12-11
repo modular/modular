@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import json
+import random
 from collections.abc import Callable
 from functools import partial
 
@@ -23,6 +24,7 @@ import numpy as np
 import pytest
 from max.benchmark.benchmark_shared.metrics import (
     BenchmarkResult,
+    ConfidenceInfo,
     InteractivityMetrics,
     PercentileMetrics,
     PixelGenAggregates,
@@ -154,29 +156,51 @@ def test_standard_percentile_metrics_basic_functionality() -> None:
     assert metrics.p99 == pytest.approx(np.percentile(data, 99), rel=1e-10)
 
 
-def test_standard_percentile_metrics_scale_factor() -> None:
+@pytest.mark.parametrize(
+    ("metrics_cls", "p90_source_percentile"),
+    [(StandardPercentileMetrics, 90), (ThroughputMetrics, 10)],
+    ids=["standard_percentile_metrics", "throughput_metrics"],
+)
+def test_scale_factor(
+    metrics_cls: type[StandardPercentileMetrics | ThroughputMetrics],
+    p90_source_percentile: int,
+) -> None:
     """Test scale factor functionality."""
     data = [1.0, 2.0, 3.0, 4.0, 5.0]
     scale_factor = 1000.0
 
-    metrics = StandardPercentileMetrics(data, scale_factor=scale_factor)
+    metrics = metrics_cls(data, scale_factor=scale_factor)
 
     assert metrics.mean == pytest.approx(3.0 * scale_factor, rel=1e-10)
     assert metrics.p50 == pytest.approx(3.0 * scale_factor, rel=1e-10)
     assert metrics.p90 == pytest.approx(
-        np.percentile(data, 90) * scale_factor, rel=1e-10
+        np.percentile(data, p90_source_percentile) * scale_factor, rel=1e-10
     )
 
 
-def test_standard_percentile_metrics_with_unit() -> None:
-    """Test StandardPercentileMetrics with unit."""
-    assert StandardPercentileMetrics([1.0, 2.0, 3.0], unit="ms").unit == "ms"
+@pytest.mark.parametrize(
+    ("metrics_cls", "unit"),
+    [(StandardPercentileMetrics, "ms"), (ThroughputMetrics, "tok/s")],
+    ids=["standard_percentile_metrics", "throughput_metrics"],
+)
+def test_with_unit(
+    metrics_cls: type[StandardPercentileMetrics | ThroughputMetrics],
+    unit: str,
+) -> None:
+    assert metrics_cls([1.0, 2.0, 3.0], unit=unit).unit == unit
 
 
-def test_standard_percentile_metrics_str_representation() -> None:
-    """Test string representation uses 'metric' prefix."""
-    result = str(StandardPercentileMetrics([1.0, 2.0, 3.0]))
-    assert "metric" in result.lower()
+@pytest.mark.parametrize(
+    ("metrics_cls", "prefix"),
+    [(StandardPercentileMetrics, "metric"), (ThroughputMetrics, "throughput")],
+    ids=["standard_percentile_metrics", "throughput_metrics"],
+)
+def test_str_representation_uses_class_prefix(
+    metrics_cls: type[StandardPercentileMetrics | ThroughputMetrics],
+    prefix: str,
+) -> None:
+    result = str(metrics_cls([1.0, 2.0, 3.0]))
+    assert prefix in result.lower()
 
 
 @pytest.mark.parametrize(
@@ -247,31 +271,6 @@ def test_throughput_metrics_reversed_percentiles() -> None:
     assert metrics.p90 == pytest.approx(np.percentile(data, 10), rel=1e-10)
     assert metrics.p95 == pytest.approx(np.percentile(data, 5), rel=1e-10)
     assert metrics.p99 == pytest.approx(np.percentile(data, 1), rel=1e-10)
-
-
-def test_throughput_metrics_scale_factor() -> None:
-    """Test scale factor functionality."""
-    data = [1.0, 2.0, 3.0, 4.0, 5.0]
-    scale_factor = 1000.0
-
-    metrics = ThroughputMetrics(data, scale_factor=scale_factor)
-
-    assert metrics.mean == pytest.approx(3.0 * scale_factor, rel=1e-10)
-    assert metrics.p50 == pytest.approx(3.0 * scale_factor, rel=1e-10)
-    assert metrics.p90 == pytest.approx(
-        np.percentile(data, 10) * scale_factor, rel=1e-10
-    )
-
-
-def test_throughput_metrics_with_unit() -> None:
-    """Test ThroughputMetrics with unit."""
-    assert ThroughputMetrics([1.0, 2.0, 3.0], unit="tok/s").unit == "tok/s"
-
-
-def test_throughput_metrics_str_representation() -> None:
-    """Test string representation uses 'throughput' prefix."""
-    result = str(ThroughputMetrics([1.0, 2.0, 3.0]))
-    assert "throughput" in result.lower()
 
 
 # ---------------------------------------------------------------------------
@@ -714,8 +713,6 @@ def test_confidence_info_single_sample() -> None:
 
 def test_confidence_info_wide_ci() -> None:
     """High-variance data should produce low confidence."""
-    import random
-
     random.seed(42)
     data = [random.uniform(0.01, 1.0) for _ in range(10)]
     mean = sum(data) / len(data) * 1000.0
@@ -762,8 +759,6 @@ def test_confidence_warnings_empty_for_healthy() -> None:
 
 def test_confidence_warnings_for_low_confidence() -> None:
     """Low-confidence metrics should produce warnings."""
-    import random
-
     random.seed(99)
     m = _make_metrics(
         ttft_values=[random.uniform(0.01, 1.0) for _ in range(6)],
@@ -793,8 +788,6 @@ def test_percentile_to_flat_dict() -> None:
 
 
 def test_confidence_to_flat_dict_present() -> None:
-    from max.benchmark.benchmark_shared.metrics import ConfidenceInfo
-
     ci = ConfidenceInfo(
         ci_lower=9.0,
         ci_upper=11.0,
@@ -889,8 +882,6 @@ def test_aggregate_tokens_per_minute_nan_for_nonpositive_duration() -> None:
 
 
 def test_pixel_metrics_to_result_dict() -> None:
-    from max.benchmark.benchmark_shared.metrics import PixelGenAggregates
-
     pm = BenchmarkResult(
         task_type="pixel",
         max_concurrency=2,

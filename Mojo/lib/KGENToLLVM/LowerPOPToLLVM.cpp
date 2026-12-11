@@ -711,8 +711,6 @@ private:
   LogicalResult lowerPOPAtomicCmpXchg(AtomicCmpXchgOp op);
   LogicalResult lowerPOPAtomicRMW(AtomicRMWOp op);
   LogicalResult lowerPOPFence(FenceOp op);
-  LogicalResult lowerPOPStringAddress(StringAddressOp op);
-  LogicalResult lowerPOPStringSize(StringSizeOp op);
   LogicalResult lowerPOPDTypeToUI8(DTypeToUI8 op);
   LogicalResult lowerPOPDTypeFromUI8(DTypeFromUI8 op);
   LogicalResult lowerPOPCallLLVMIntrinsic(CallLLVMIntrinsicOp op);
@@ -908,8 +906,6 @@ LogicalResult LowerPOPToLLVMPass::lowerOperation(Operation *op) {
   LOWER_POP_CASE(AtomicCmpXchgOp, lowerPOPAtomicCmpXchg);
   LOWER_POP_CASE(AtomicRMWOp, lowerPOPAtomicRMW);
   LOWER_POP_CASE(FenceOp, lowerPOPFence);
-  LOWER_POP_CASE(StringAddressOp, lowerPOPStringAddress);
-  LOWER_POP_CASE(StringSizeOp, lowerPOPStringSize);
   LOWER_POP_CASE(DTypeToUI8, lowerPOPDTypeToUI8);
   LOWER_POP_CASE(DTypeFromUI8, lowerPOPDTypeFromUI8);
   LOWER_POP_CASE(CallLLVMIntrinsicOp, lowerPOPCallLLVMIntrinsic);
@@ -1788,24 +1784,6 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPFence(FenceOp op) {
   return success();
 }
 
-LogicalResult LowerPOPToLLVMPass::lowerPOPStringAddress(StringAddressOp op) {
-  StringAddressOpAdaptor adaptor(getLoweredOperands(op), op);
-  builder->setInsertionPoint(op);
-  Value address = LLVM::ExtractValueOp::create(
-      *builder, op.getLoc(), adaptor.getOperands().front(), 0);
-  builder->replaceOp(op, address);
-  return success();
-}
-
-LogicalResult LowerPOPToLLVMPass::lowerPOPStringSize(StringSizeOp op) {
-  StringSizeOpAdaptor adaptor(getLoweredOperands(op), op);
-  builder->setInsertionPoint(op);
-  Value size = LLVM::ExtractValueOp::create(*builder, op.getLoc(),
-                                            adaptor.getOperands().front(), 1);
-  builder->replaceOp(op, size);
-  return success();
-}
-
 LogicalResult LowerPOPToLLVMPass::lowerPOPDTypeToUI8(DTypeToUI8 op) {
   DTypeToUI8Adaptor adaptor(getLoweredOperands(op), op);
   builder->setInsertionPoint(op);
@@ -1867,9 +1845,6 @@ LogicalResult LowerPOPToLLVMPass::lowerPOPUnionUnwrap(UnionUnwrapOp op) {
     builder->replaceOpWithNewOp<LLVM::UndefOp>(op, contentType);
     return success();
   }
-  assert((contentType.getBody().size() == 1 ||
-          contentType.getBody().size() == 2) &&
-         "must have 1 or 2 fields for union struct");
   FailureOr<Value> ptr =
       materializeLLVMUnionAlloca(typeConverter->getTarget(), *builder, op,
                                  op.getValue().getType(), contentType);

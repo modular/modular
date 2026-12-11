@@ -19,11 +19,12 @@ MAX saves the cache next to the engine's own model cache and records your
 machine's hardware alongside it, so other MAX processes on the same machine
 reuse the compiled results with no extra setup.
 
-The command refuses to run only when a set variable's value conflicts with
-the warm: ``MAX_EAGER_ALLOW_LAZY_COMPILE=0`` for a real warm, or
-``MAX_EAGER_OP_PRECOMPILE=1`` for either mode; ``--check`` tolerates the
-former since it compiles nothing. Unset the variable for this command, for
-example ``env -u MAX_EAGER_ALLOW_LAZY_COMPILE max warm-interpreter-cache``.
+Two environment variables can stop the command. It refuses to run when
+``MAX_EAGER_OP_PRECOMPILE`` is ``1``. It also refuses when
+``MAX_EAGER_ALLOW_LAZY_COMPILE`` is ``0``, unless you pass ``--check``, which
+compiles nothing. Other values of either variable don't affect it. To run the
+command, unset the variable for it, for example
+``env -u MAX_EAGER_ALLOW_LAZY_COMPILE max warm-interpreter-cache``.
 
 Use ``--check`` to report whether this machine is already warmed, without
 compiling anything:

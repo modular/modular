@@ -143,7 +143,7 @@ def test_fused_qk_rope[
         for seq_idx in range(seq_len):
             var tok_idx = start_pos + seq_idx
             unsafe_memcpy(
-                dest=kv_cache_block.ptr.unsafe_offset(
+                dest=kv_cache_block.unsafe_ptr().unsafe_offset(
                     kv_cache_block.layout(
                         Coord(
                             Int(lookup_table[batch_idx, tok_idx // page_size]),
@@ -192,7 +192,7 @@ def test_fused_qk_rope[
 
     # Create input_row_offsets tensor using TileTensor.
     var input_row_offsets_stack = Array[UInt32, batch_size + 1](
-        fill_with=lambda (i: Int) -> UInt32: UInt32(i * seq_len)
+        fill_with=lambda i: UInt32(i * seq_len)
     )
     var input_row_offsets = TileTensor(
         input_row_offsets_stack, input_row_offsets_layout
@@ -206,10 +206,10 @@ def test_fused_qk_rope[
         position_ids_input_buffer, position_ids_layout
     )
     var position_ids = TileTensor[
-        .uint32, type_of(position_ids_static).LayoutType, ImmutAnyOrigin
+        .uint32, type_of(position_ids_static).LayoutType, ImmAnyOrigin
     ](
         position_ids_static._storage.as_imm().unsafe_origin_cast[
-            ImmutAnyOrigin
+            ImmAnyOrigin
         ](),
         position_ids_static.layout,
     ).make_dynamic[
@@ -256,7 +256,7 @@ def test_fused_qk_rope[
     fused_qk_rope_ragged[
         kv_collection.CacheType,
         interleaved=False,
-        mrope_types=mrope_section.element_types,
+        mrope_types=mrope_section.Ts,
         mrope_section=mrope_section,
     ](
         q_proj=q,
@@ -301,7 +301,7 @@ def test_fused_qk_rope[
             for head_idx in range(num_heads):
                 # Calculate offsets for current position
                 var tok_idx = Int(start_positions_dyn[batch_idx]) + seq_idx
-                var cache_block_ptr = kv_cache_block.ptr.unsafe_offset(
+                var cache_block_ptr = kv_cache_block.unsafe_ptr().unsafe_offset(
                     kv_cache_block.layout(
                         Coord(
                             Int(lookup_table[batch_idx, tok_idx // page_size]),

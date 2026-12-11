@@ -77,9 +77,9 @@ class Transformer(Worker):
     async def decode(
         self, req: TextGenOptions, tokens: Int32Array
     ) -> AsyncIterator[int]:
-        """Emit ``num_tokens`` copies of the token for ``"A"``."""
+        """Emit ``num_tokens`` (default 10) copies of the token for ``"A"``."""
         del tokens
-        for _ in range(req.num_tokens):
+        for _ in range(10 if req.num_tokens is None else req.num_tokens):
             yield ord("A")
 
 
@@ -104,12 +104,18 @@ class DummyTextGenPipeline(GenAIPipeline):
     ) -> AsyncIterable[GenAIChunk]:
         """Run text generation from a conversation."""
         tokens = await self.tokenizer.encode(req.messages)
+        token_array = await tokens
         gen_tokens = await self.transformer.decode(
-            req.text.model_copy(update={"stop": None}), tokens
+            req.text.model_copy(update={"stop": None}), token_array
         )
         text = await self.tokenizer.decode_streaming(gen_tokens)
         return await self.parser.parse_stream(
-            text, req.tools_enabled, req.tool_schemas(), req.text.stop
+            text,
+            req.tools,
+            req.tool_choice,
+            req.text.stop,
+            int(token_array.shape[0]),
+            False,
         )
 
 

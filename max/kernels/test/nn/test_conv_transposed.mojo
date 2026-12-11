@@ -16,7 +16,6 @@ from std.random import rand
 from std.sys.info import simd_width_of
 
 from std.algorithm.functional import vectorize
-from std.memory.alloc import unsafe_alloc
 from layout import Coord, TileTensor, row_major
 from nn.conv.conv_transpose import (
     ConvTransposedPacked,
@@ -212,10 +211,10 @@ def test_conv_transposed[
         row_major(Coord(extend_shape_5d(output_dims, N, F))),
     )
 
-    # Bias for epilogue. Kept as raw alloc because it's copy-captured by
-    # closures, which requires ImplicitlyCopyable.
-    var bias_ptr = unsafe_alloc[Scalar[dtype]](F)
-    rand(bias_ptr, F)
+    # Bias for epilogue.
+    var bias = List(length=F, fill=Scalar[dtype](0))
+    rand(bias)
+    var bias_ptr = bias.unsafe_ptr()
 
     pack_filter(filter, packed_filter, num_groups)
 
@@ -315,12 +314,10 @@ def test_conv_transposed[
             print("flat output index:", i)
             print("Golden value: ", output_ref_flat[i])
             print("Actual value: ", output_flat[i])
-            bias_ptr.unsafe_free()
             return
 
     # CHECK: Succeed
     print("Succeed")
-    bias_ptr.unsafe_free()
     _ = output_ref_ptr^
     _ = output_ptr^
     _ = packed_filter_ptr^

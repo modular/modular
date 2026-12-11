@@ -15,7 +15,7 @@
 #
 # ===----------------------------------------------------------------------=== #
 
-from std.memory.alloc import unsafe_alloc
+from std.memory.alloc import Layout, alloc
 from std.sys.info import CompilationTarget
 
 from layout import Coord, TileTensor
@@ -63,9 +63,13 @@ def test_matmul[
     saturated: Bool,
     with_compute_fn: Bool = False,
 ](m: Int, n: Int, k: Int, kernel_type_m: Int) raises:
-    var a_ptr = unsafe_alloc[Scalar[a_type],](m * k, alignment=alignment)
-    var b_ptr = unsafe_alloc[Scalar[b_type],](k * n, alignment=alignment)
-    var b = TileTensor(b_ptr, row_major(k, n))
+    # SAFETY: The elements are scalars, which need no destructor, and each list
+    # is non-empty, so it hands over real storage.
+    var a_list = List(length=m * k, fill=Scalar[a_type](0))
+    var a_buf = a_list.unsafe_take_allocation().into_managed()
+    var b_list = List(length=k * n, fill=Scalar[b_type](0))
+    var b_buf = b_list.unsafe_take_allocation().into_managed()
+    var b = TileTensor(b_buf.unsafe_ptr(), row_major(k, n))
 
     var padded_n_k = pack_matmul_b_shape_func[
         a_type,
@@ -76,16 +80,28 @@ def test_matmul[
     var padded_n = padded_n_k[1] if b_packed else n
     var padded_k = padded_n_k[0] if b_packed else k
 
-    var bp_ptr = unsafe_alloc[Scalar[b_type],](
-        padded_k * padded_n, alignment=alignment
+    # Some inner kernels load packed B with SIMD alignment, which a `List`
+    # doesn't guarantee.
+    var bp_alloc = alloc(
+        Layout[Scalar[b_type], alignment=.of_bytes[alignment]()](
+            length=padded_k * padded_n
+        )
     )
-    var c0_ptr = unsafe_alloc[Scalar[c_type],](m * n, alignment=alignment)
-    var c1_ptr = unsafe_alloc[Scalar[c_type],](m * n, alignment=alignment)
+    # SAFETY: The storage is fresh from `alloc`, so no element holds a value to
+    # leak.
+    _ = bp_alloc.storage().unsafe_init_with(lambda _i: 0)
+    var bp_buf = bp_alloc^.into_managed()
+    # SAFETY: The elements are scalars, which need no destructor, and each list
+    # is non-empty, so it hands over real storage.
+    var c0_list = List(length=m * n, fill=Scalar[c_type](0))
+    var c0_buf = c0_list.unsafe_take_allocation().into_managed()
+    var c1_list = List(length=m * n, fill=Scalar[c_type](0))
+    var c1_buf = c1_list.unsafe_take_allocation().into_managed()
 
-    var a = TileTensor(a_ptr, row_major(m, k))
-    var bp = TileTensor(bp_ptr, row_major(padded_k, padded_n))
-    var c = TileTensor(c0_ptr, row_major(m, n))
-    var golden = TileTensor(c1_ptr, row_major(m, n))
+    var a = TileTensor(a_buf.unsafe_ptr(), row_major(m, k))
+    var bp = TileTensor(bp_buf.unsafe_ptr(), row_major(padded_k, padded_n))
+    var c = TileTensor(c0_buf.unsafe_ptr(), row_major(m, n))
+    var golden = TileTensor(c1_buf.unsafe_ptr(), row_major(m, n))
 
     # saturated VNNI only has a range [0,127] for the input a
     var vnni_range: Int = 128 if saturated else 256
@@ -103,11 +119,6 @@ def test_matmul[
             b[p, j] = Scalar[b_type](cnt % 256 - 128)
             bp[p, j] = b[p, j]
             cnt += 1
-
-    for i in range(m):
-        for j in range(n):
-            c[i, j] = 0
-            golden[i, j] = c[i, j]
 
     comptime if b_packed:
         pack_b_ndbuffer[a_type, c_type](b, bp, kernel_type_m)
@@ -166,12 +177,6 @@ def test_matmul[
                 assert_almost_equal(c[i, j], golden[i, j], msg)
             else:
                 assert_equal(c[i, j], golden[i, j], msg)
-
-    a_ptr.unsafe_free()
-    b_ptr.unsafe_free()
-    bp_ptr.unsafe_free()
-    c0_ptr.unsafe_free()
-    c1_ptr.unsafe_free()
 
 
 def test_matmul[

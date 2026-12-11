@@ -20,6 +20,9 @@ read first.
 Before you add or change a compiler test, read the
 [compiler testing guide](docs/compiler/testing.md).
 
+Follow the [compiler style guide](docs/contributing/compiler/code-style.md) for
+every compiler change.
+
 ## Essential Commands
 
 ### Building the Standard Library
@@ -205,6 +208,7 @@ For complete Mojo docstring style guidelines, see
 - New features should align with the roadmap
 - All code must have corresponding tests
 - Follow the
-  [coding style guide](docs/contributing/stdlib/stdlib-code-style.md)
-  strictly
+  [stdlib coding style guide](docs/contributing/stdlib/code-style.md)
+  strictly for stdlib code; compiler changes follow the
+  [compiler style guide](docs/contributing/compiler/code-style.md)
 - Use pre-commit hooks for automatic formatting

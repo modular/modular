@@ -26,6 +26,7 @@ from std.memory import Pointer
 """
 
 from std.sys import (
+    CompilationTarget,
     align_of,
     bit_width_of,
     is_gpu,
@@ -44,13 +45,14 @@ from std.builtin.format_int import _write_int
 from std.collections import OptionalReg
 from std.simd import _simd_construction_checks
 from std.format._utils import FormatStruct, Named, TypeNames
-from std.reflection import reflect
-from std.traits import IsTriviallyDeinitable, IsTriviallyMovable
+from std.reflection import call_location, reflect
+from std.traits import is_trivially_deinitable, is_trivially_movable
 from std.memory.address_space import AddressSpace
 from std.memory import unsafe_memcpy
 from std.memory.memory import _free
 from std.memory import MaybeUninit
 from std.memory._poison import _check_not_poison
+from std.os import abort
 from std._plugin import CurrentPlugin
 from std.python import PythonObject
 from std.utils._nicheable import (
@@ -70,12 +72,13 @@ def _default_invariant[mut: Bool]() -> Bool:
 # ===----------------------------------------------------------------------=== #
 
 
-struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .GENERIC](
+@__transparent_wrapper
+struct _Null[T: AnyType = NoneType, address_space: AddressSpace = .generic](
     Defaultable, Intable, TrivialRegisterPassable
 ):
     comptime _mlir_type = __mlir_type[
         `!kgen.pointer<`,
-        Self.type,
+        Self.T,
         `, `,
         Self.address_space._value._mlir_value,
         `>`,
@@ -92,8 +95,9 @@ struct _Null[type: AnyType = NoneType, address_space: AddressSpace = .GENERIC](
         return Int(mlir_value=__mlir_op.`pop.pointer_to_index`(self.address))
 
 
+@__transparent_wrapper
 struct _PointerNicheStorage[
-    type: AnyType,
+    T: AnyType,
     address_space: AddressSpace,
 ](NicheStorageTraits):
     """Custom niche backing for `Pointer` that lowers directly to
@@ -101,7 +105,7 @@ struct _PointerNicheStorage[
 
     comptime _mlir_type = __mlir_type[
         `!kgen.pointer<`,
-        Self.type,
+        Self.T,
         `, `,
         Self.address_space._value._mlir_value,
         `>`,
@@ -111,7 +115,7 @@ struct _PointerNicheStorage[
 
     @inline(.always)
     def __init__(out self):
-        self.address = _Null[Self.type, Self.address_space]().address
+        self.address = _Null[Self.T, Self.address_space]().address
 
     @inline(.always)
     def as_uninit[
@@ -134,7 +138,7 @@ comptime MutPointer[
     T: AnyType,
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[T, origin, address_space=address_space]
 """A mutable pointer.
 
@@ -150,7 +154,7 @@ comptime ImmPointer[
     T: AnyType,
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[T, origin, address_space=address_space]
 """An immutable pointer.
 
@@ -168,7 +172,7 @@ comptime OptionalPointer[
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[Pointer[T, origin, address_space=address_space]]
 """Deprecated: An optional (nullable) `Pointer`.
 
@@ -187,7 +191,7 @@ comptime OptionalMutPointer[
     T: AnyType,
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[MutPointer[T, origin, address_space=address_space]]
 """Deprecated: An optional (nullable) mutable `Pointer`.
 
@@ -205,7 +209,7 @@ comptime OptionalImmPointer[
     T: AnyType,
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[ImmPointer[T, origin, address_space=address_space]]
 """Deprecated: An optional (nullable) immutable `Pointer`.
 
@@ -222,7 +226,7 @@ comptime OpaquePointer[
     //,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Pointer[NoneType, origin, address_space=address_space]
 """An opaque pointer, equivalent to the C `(const) void*` type.
 
@@ -235,7 +239,7 @@ Parameters:
 comptime MutOpaquePointer[
     origin: MutOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = OpaquePointer[origin, address_space=address_space]
 """A mutable opaque pointer, equivalent to the C `void*` type.
 
@@ -247,7 +251,7 @@ Parameters:
 comptime ImmOpaquePointer[
     origin: ImmOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = OpaquePointer[origin, address_space=address_space]
 """An immutable opaque pointer, equivalent to the C `const void*` type.
 
@@ -266,18 +270,18 @@ Parameters:
 @doc_hidden
 def unsafe_cast[
     from_mut: Bool,
-    from_type: AnyType,
+    FromType: AnyType,
     from_origin: Origin[mut=from_mut],
     from_address_space: AddressSpace,
     mut: Bool = from_mut,
     //,
     *,
-    Type: AnyType = from_type,
+    Type: AnyType = FromType,
     origin: Origin[mut=mut] = from_origin,
     address_space: AddressSpace = from_address_space,
 ](
     pointer: Optional[
-        Pointer[from_type, from_origin, address_space=from_address_space]
+        Pointer[FromType, from_origin, address_space=from_address_space]
     ],
     out result: Optional[Pointer[Type, origin, address_space=address_space]],
 ):
@@ -288,18 +292,18 @@ def unsafe_cast[
 @doc_hidden
 def unsafe_cast[
     from_mut: Bool,
-    from_type: AnyType,
+    FromType: AnyType,
     from_origin: Origin[mut=from_mut],
     from_address_space: AddressSpace,
     mut: Bool = from_mut,
     //,
     *,
-    Type: AnyType = from_type,
+    Type: AnyType = FromType,
     origin: Origin[mut=mut] = from_origin,
     address_space: AddressSpace = from_address_space,
 ](
     pointer: OptionalReg[
-        Pointer[from_type, from_origin, address_space=from_address_space]
+        Pointer[FromType, from_origin, address_space=from_address_space]
     ],
     out result: OptionalReg[Pointer[Type, origin, address_space=address_space]],
 ):
@@ -318,13 +322,14 @@ def pointer_to_int(pointer: Optional[Pointer[...]]) -> Int:
 
 
 @stable(since="1.0")
+@__transparent_wrapper
 struct Pointer[
     mut: Bool,
     //,
     T: AnyType,
     origin: Origin[mut=mut],
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ](
     Comparable,
     DevicePassable,
@@ -355,8 +360,8 @@ struct Pointer[
       that owns heap-allocated memory; get a `Pointer` to it with
       `.unsafe_ptr()`, and release the memory by passing the `Allocation`
       to `dealloc()`.
-    - For simple read/write access, use `ptr.unsafe_offset(i)[]` or
-      `ptr[unsafe_offset=i]` where `i` is the offset size.
+    - For simple read/write access, use `ptr.unsafe_offset(i)[]` where `i`
+      is the offset size.
     - For SIMD operations on numeric data, use `Pointer[Scalar[.xxx]]`
       with `unsafe_load[dtype=DType.xxx]()` and
       `unsafe_store[dtype=DType.xxx]()`.
@@ -365,7 +370,7 @@ struct Pointer[
 
     - `unsafe_offset(i)`: Pointer arithmetic. Returns a new pointer shifted by
       `i` elements. No bounds checking.
-    - `[]` or `[unsafe_offset=i]`: Dereference to a reference of the pointee
+    - `[]` or `.unsafe_offset(i)[]`: Dereference to a reference of the pointee
       (or at offset `i`). Only valid if the memory at that location is
       initialized.
     - `unsafe_load()`: Loads `width` elements starting at `offset` (default 0)
@@ -426,9 +431,9 @@ struct Pointer[
     var ptr = allocation.unsafe_ptr()
     ptr.unsafe_offset(0)[] = 10  # offset by 0, then dereference to write
     ptr.unsafe_offset(1)[] = 20  # offset by 1, then dereference to write
-    ptr[unsafe_offset=2] = 30  # equivalent offset/dereference via brackets
-    var second = ptr[unsafe_offset=1]  # reads the element at index 1
-    print(second, ptr[unsafe_offset=2])  # => 20 30
+    ptr.unsafe_offset(2)[] = 30  # offset by 2, then dereference to write
+    var second = ptr.unsafe_offset(1)[]  # reads the element at index 1
+    print(second, ptr.unsafe_offset(2)[])  # => 20 30
     dealloc(allocation^)
     ```
 
@@ -464,7 +469,7 @@ struct Pointer[
         maybe_ptr = alloc(layout).unsafe_leak()
 
     # Unwrap the pointer only if it is present.
-    if case .Some(ptr) = maybe_ptr:
+    if case .some(ptr) = maybe_ptr:
         ptr.write(42)
         print(ptr[])  # => 42
         dealloc(
@@ -491,7 +496,7 @@ struct Pointer[
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime _mlir_lit_ref = __mlir_type[
+    comptime _mlir_type = __mlir_type[
         `!lit.ref<`,
         Self.T,
         `, `,
@@ -500,50 +505,62 @@ struct Pointer[
         Self.address_space._value._mlir_value,
         `>`,
     ]
+    """The native reference type stored by this pointer."""
 
-    comptime _mlir_type = __mlir_type[
+    comptime _mlir_kgen_pointer_type = __mlir_type[
         `!kgen.pointer<`,
         Self.T,
         `, `,
         Self.address_space._value._mlir_value,
         `>`,
     ]
-    """The underlying pointer type."""
+    """The raw pointer type used by low-level operations."""
 
     # ===-------------------------------------------------------------------===#
     # Fields
     # ===-------------------------------------------------------------------===#
 
     var _mlir_value: Self._mlir_type
-    """The underlying pointer."""
+    """The reference to the pointee."""
 
-    @always_inline("builtin")
-    def _get_kgen_pointer(self) -> Self._mlir_type:
-        """Returns the raw `kgen.pointer` MLIR value backing this pointer."""
-        return self._mlir_value
+    @inline(.always)
+    def _get_kgen_pointer(
+        self,
+    ) -> Self._mlir_kgen_pointer_type __accesses(none Self.origin):
+        """Returns the address as a raw `kgen.pointer` MLIR value."""
+        return __mlir_op.`lit.ref.to_pointer`(self._mlir_value)
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
 
     @doc_hidden
-    @always_inline("builtin")
-    def __init__(out self, *, _mlir_value: Self._mlir_type):
-        """Create a pointer from a low-level pointer primitive.
+    @inline(.always)
+    def __init__(out self, *, kgen_pointer: Self._mlir_kgen_pointer_type):
+        """Create a pointer from a low-level KGEN pointer.
 
         Args:
-            _mlir_value: The MLIR value of the pointer to construct with.
+            kgen_pointer: The raw pointer to wrap.
         """
-        self._mlir_value = _mlir_value
+        self._mlir_value = __mlir_op.`lit.ref.from_kgen_ptr`[
+            _type=Self._mlir_type
+        ](kgen_pointer)
 
     @doc_hidden
-    @inline(.nodebug)
-    def __init__(out self, *, _mlir_value: Self._mlir_lit_ref):
-        self = Self(_mlir_value=__mlir_op.`lit.ref.to_pointer`(_mlir_value))
+    @always_inline("builtin")
+    def __init__(
+        out self, *, _mlir_value: Self._mlir_type
+    ) __accesses(none Self.origin):
+        self._mlir_value = _mlir_value
 
     @inline(.always)
+    @stable(since="1.3")
     def __init__(out self, *, unsafe_from_address: Int):
         """Create a pointer from a raw address.
+
+        On a CPU, aborts if `unsafe_from_address` is `0`: `Pointer` is
+        non-nullable. Use `Optional[Pointer]` to model an absent address. An
+        accelerator, such as a GPU, doesn't check the address.
 
         Args:
             unsafe_from_address: The raw address to create a pointer from.
@@ -555,6 +572,20 @@ struct Pointer[
             must also ensure the pointer's origin and mutability is valid for
             the address, failure to do may result in undefined behavior.
         """
+        # TODO: Check on accelerators too. Kernels can build a pointer from
+        # an address on every load and store, and even a `debug_assert` (on
+        # under `-D ASSERT=all`, as tests build) changes the ISA that
+        # hand-scheduled kernels and their ISA tests rely on.
+        comptime if not CompilationTarget.current().is_accelerator():
+            if unsafe_from_address == 0:
+                abort(
+                    (
+                        "Pointer is non-nullable: cannot create a Pointer from"
+                        " address 0. Use Optional[Pointer] to model a null"
+                        " pointer."
+                    ),
+                    location=call_location(),
+                )
         # Some address spaces have pointers narrower than `Int` (for example,
         # AMDGPU `SHARED` is 32-bit); reject addresses that don't fit. The
         # guard also keeps `1 << bit_width_of[Self]()` from overflowing when
@@ -597,11 +628,7 @@ struct Pointer[
         Args:
             to: The value to construct a pointer to.
         """
-        self = Self(
-            _mlir_value=__mlir_op.`lit.ref.to_pointer`(
-                __get_mvalue_as_litref(to)
-            )
-        )
+        self._mlir_value = __get_mvalue_as_litref(to)
 
     @always_inline("builtin")
     @implicit
@@ -616,9 +643,7 @@ struct Pointer[
         Args:
             other: The mutable pointer to cast from.
         """
-        self._mlir_value = __mlir_op.`pop.pointer.bitcast`[
-            _type=type_of(self)._mlir_type
-        ](other._mlir_value)
+        self._mlir_value = rebind[type_of(self)._mlir_type](other._mlir_value)
 
     def __init__[
         U: Deinitable, //
@@ -670,25 +695,50 @@ struct Pointer[
     # Operator dunders
     # ===-------------------------------------------------------------------===#
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __getitem__(self) -> ref[Self.origin, Self.address_space] Self.T:
+    @stable(since="1.3")
+    def __getitem__(
+        self,
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
         """Return a reference to the underlying data.
 
         Returns:
             A reference to the value.
         """
-        return __get_litref_as_mvalue(
-            __mlir_op.`lit.ref.from_pointer`[
-                _type=Self._mlir_lit_ref, name="(pointer pointee)".value
-            ](self._mlir_value)
-        )
+        return __get_litref_as_mvalue(self._mlir_value)
 
-    @__nested_origins_read_only
+    @inline(.nodebug)
+    def __getitem__(
+        self, *, unsafe_offset: Int
+    ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
+        none Self.origin
+    ):
+        """Return a reference to the underlying data, offset by the given index.
+
+        Args:
+            unsafe_offset: The number of elements of `T` to offset by.
+
+        Returns:
+            An offset reference.
+
+        Safety:
+
+        - The pointer does not track the bounds of the memory it points
+          into, so this does not check whether `unsafe_offset` (in elements
+          of `T`) keeps the result within those bounds. `self` offset by
+          `unsafe_offset` must point to a valid, initialized element of
+          `T`; an out-of-bounds `unsafe_offset` is undefined behavior.
+        """
+        return self.unsafe_offset(unsafe_offset)[]
+
     @inline(.nodebug)
     def __getitem__[
         I: Indexer
-    ](self, *, unsafe_offset: I) -> ref[Self.origin, Self.address_space] Self.T:
+    ](self, *, unsafe_offset: I) -> ref[
+        Self.origin, Self.address_space
+    ] Self.T __accesses(none Self.origin):
         """Return a reference to the underlying data, offset by the given index.
 
         Parameters:
@@ -710,7 +760,6 @@ struct Pointer[
         """
         return self.unsafe_offset(unsafe_offset)[]
 
-    @__nested_origins_read_only
     @doc_hidden
     @inline(.nodebug)
     @deprecated(
@@ -718,7 +767,9 @@ struct Pointer[
     )
     def __getitem__[
         I: Indexer, //
-    ](self, offset: I) -> ref[Self.origin, Self.address_space] Self.T:
+    ](self, offset: I) -> ref[
+        Self.origin, Self.address_space
+    ] Self.T __accesses(none Self.origin):
         """Return a reference to the underlying data, offset by the given index.
 
         Parameters:
@@ -730,7 +781,7 @@ struct Pointer[
         Returns:
             An offset reference.
         """
-        return self[unsafe_offset=offset]
+        return self.unsafe_offset(offset)[]
 
     @inline(.always)
     def _get_ref_with_unsafe_interior_origin[
@@ -753,7 +804,7 @@ struct Pointer[
             base_origin: The origin of the value that owns the interior storage.
         """
         comptime res_origin = base_origin._get_owned_interior[name]
-        comptime ref_type = __mlir_type[
+        comptime RefType = __mlir_type[
             `!lit.ref<`,
             Self.T,
             `, `,
@@ -762,11 +813,7 @@ struct Pointer[
             Self.address_space._value._mlir_value,
             `>`,
         ]
-        return __get_litref_as_mvalue(
-            __mlir_op.`lit.ref.from_pointer`[
-                _type=ref_type, name="(pointer pointee)".value
-            ](self._mlir_value)
-        )
+        return __get_litref_as_mvalue(rebind[RefType](self._mlir_value))
 
     @inline(.always)
     def _get_ref_with_unsafe_interior_origin[
@@ -792,7 +839,7 @@ struct Pointer[
             A reference to this pointer's pointee with the interior origin.
         """
         comptime res_origin = origin_of(base)._get_owned_interior[name]
-        comptime ref_type = __mlir_type[
+        comptime RefType = __mlir_type[
             `!lit.ref<`,
             Self.T,
             `, `,
@@ -801,11 +848,7 @@ struct Pointer[
             Self.address_space._value._mlir_value,
             `>`,
         ]
-        return __get_litref_as_mvalue(
-            __mlir_op.`lit.ref.from_pointer`[
-                _type=ref_type, name="(pointer pointee)".value
-            ](self._mlir_value)
-        )
+        return __get_litref_as_mvalue(rebind[RefType](self._mlir_value))
 
     @doc_hidden
     @inline(.nodebug)
@@ -825,12 +868,11 @@ struct Pointer[
         return self.unsafe_offset(offset)
 
     @doc_hidden
-    @__nested_origins_read_only
     @inline(.always)
     def __sub__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Int:
+    ) -> Int __accesses(none Self.origin, none rhs.origin):
         """Returns the signed distance from `rhs` to `self` in elements of
         `T` (not bytes), such that `rhs.unsafe_offset(result)` produces a
         pointer equal to `self`.
@@ -872,14 +914,16 @@ struct Pointer[
         """
         return self.offset_from(rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
     def __eq__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
-        """Returns True if the two pointer addresses are equal.
+        /,
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
+        """Returns True if the two pointers hold the same address.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
             rhs: The other pointer.
@@ -887,176 +931,201 @@ struct Pointer[
         Returns:
             True if the two pointer addresses are equal and False otherwise.
         """
-        return Int(self) == Int(rhs)
+        return self.__int__() == rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
-    def __eq__(self, rhs: Self) -> Bool:
-        """Returns True if the two pointers are equal.
+    def __eq__(self, rhs: Self, /) -> Bool __accesses(none Self.origin):
+        """Returns True if the two pointers hold the same address.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if the two pointers are equal and False otherwise.
+            True if the two pointer addresses are equal and False otherwise.
         """
-        return Int(self) == Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() == rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
     def __ne__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
-        """Returns True if the two pointers are not equal.
+        /,
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
+        """Returns True if the two pointers hold different addresses.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if the two pointers are not equal and False otherwise.
+            True if the two pointer addresses differ and False otherwise.
         """
         return not (self == rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
     @stable(since="1.3")
-    def __ne__(self, rhs: Self) -> Bool:
-        """Returns True if the two pointers are not equal.
+    def __ne__(self, rhs: Self, /) -> Bool __accesses(none Self.origin):
+        """Returns True if the two pointers hold different addresses.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if the two pointers are not equal and False otherwise.
+            True if the two pointer addresses differ and False otherwise.
         """
         return not (self == rhs)
 
-    @__nested_origins_read_only
     @inline(.nodebug)
+    @stable(since="1.3")
     def __lt__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
-        """Returns True if this pointer represents a lower address than rhs.
+        /,
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
+        """Returns True if `self` holds a lower address than `rhs`.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if this pointer represents a lower address and False otherwise.
+            True if `self` holds a lower address and False otherwise.
         """
-        return Int(self) < Int(rhs)
+        return self.__int__() < rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __lt__(self, rhs: Self) -> Bool:
-        """Returns True if this pointer represents a lower address than rhs.
+    @stable(since="1.3")
+    def __lt__(self, rhs: Self, /) -> Bool __accesses(none Self.origin):
+        """Returns True if `self` holds a lower address than `rhs`.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if this pointer represents a lower address and False otherwise.
+            True if `self` holds a lower address and False otherwise.
         """
-        return Int(self) < Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() < rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
+    @stable(since="1.3")
     def __le__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
-        """Returns True if this pointer represents a lower than or equal
-           address than rhs.
+        /,
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
+        """Returns True if `self` holds the same or a lower address than `rhs`.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if this pointer represents a lower address and False otherwise.
+            True if `self` holds the same or a lower address and False
+            otherwise.
         """
-        return Int(self) <= Int(rhs)
+        return self.__int__() <= rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __le__(self, rhs: Self) -> Bool:
-        """Returns True if this pointer represents a lower than or equal
-           address than rhs.
+    @stable(since="1.3")
+    def __le__(self, rhs: Self, /) -> Bool __accesses(none Self.origin):
+        """Returns True if `self` holds the same or a lower address than `rhs`.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if this pointer represents a lower address and False otherwise.
+            True if `self` holds the same or a lower address and False
+            otherwise.
         """
-        return Int(self) <= Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() <= rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
+    @stable(since="1.3")
     def __gt__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
-        """Returns True if this pointer represents a higher address than rhs.
+        /,
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
+        """Returns True if `self` holds a higher address than `rhs`.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if this pointer represents a higher than or equal address and
-            False otherwise.
+            True if `self` holds a higher address and False otherwise.
         """
-        return Int(self) > Int(rhs)
+        return self.__int__() > rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __gt__(self, rhs: Self) -> Bool:
-        """Returns True if this pointer represents a higher address than rhs.
+    @stable(since="1.3")
+    def __gt__(self, rhs: Self, /) -> Bool __accesses(none Self.origin):
+        """Returns True if `self` holds a higher address than `rhs`.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if this pointer represents a higher than or equal address and
-            False otherwise.
+            True if `self` holds a higher address and False otherwise.
         """
-        return Int(self) > Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() > rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
+    @stable(since="1.3")
     def __ge__(
         self,
         rhs: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Bool:
-        """Returns True if this pointer represents a higher than or equal
-           address than rhs.
+        /,
+    ) -> Bool __accesses(none Self.origin, none rhs.origin):
+        """Returns True if `self` holds the same or a higher address than `rhs`.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if this pointer represents a higher than or equal address and
-            False otherwise.
+            True if `self` holds the same or a higher address and False
+            otherwise.
         """
-        return Int(self) >= Int(rhs)
+        return self.__int__() >= rhs.__int__()
 
-    @__nested_origins_read_only
     @inline(.nodebug)
-    def __ge__(self, rhs: Self) -> Bool:
-        """Returns True if this pointer represents a higher than or equal
-           address than rhs.
+    @stable(since="1.3")
+    def __ge__(self, rhs: Self, /) -> Bool __accesses(none Self.origin):
+        """Returns True if `self` holds the same or a higher address than `rhs`.
+
+        Pointer comparison is by address, as returned by `Int(ptr)`.
 
         Args:
-            rhs: The value of the other pointer.
+            rhs: The other pointer.
 
         Returns:
-            True if this pointer represents a higher than or equal address and
-            False otherwise.
+            True if `self` holds the same or a higher address and False
+            otherwise.
         """
-        return Int(self) >= Int(rhs)
+        # FIXME(accesses): Use Int() once it preserves no-access contracts.
+        return self.__int__() >= rhs.__int__()
 
     @always_inline("builtin")
     def __merge_with__[
@@ -1076,9 +1145,12 @@ struct Pointer[
         Returns:
             A pointer merged with the specified `other_type`.
         """
-        return {
-            _mlir_value = self._mlir_value
-        }  # allow kgen.pointer to convert.
+        comptime Result = Pointer[
+            T=Self.T,
+            origin=origin_of(Self.origin, other_type.origin),
+            address_space=Self.address_space,
+        ]
+        return {_mlir_value = rebind[Result._mlir_type](self._mlir_value)}
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -1095,14 +1167,17 @@ struct Pointer[
         ...
 
     @inline(.always)
-    def __int__(self) -> Int:
+    @stable(since="1.3")
+    def __int__(self) -> Int __accesses(none Self.origin):
         """Returns the pointer address as an integer.
 
         Returns:
           The address of the pointer as an Int.
         """
         return Int(
-            mlir_value=__mlir_op.`pop.pointer_to_index`(self._mlir_value)
+            mlir_value=__mlir_op.`pop.pointer_to_index`(
+                self._get_kgen_pointer()
+            )
         )
 
     @inline(.never)
@@ -1138,17 +1213,17 @@ struct Pointer[
     @staticmethod
     def _is_convertible_to_device_type[U: AnyType]() -> Bool:
         comptime if Self.mut:
-            return TypeList.of[
+            return TypeList.Of[
                 Self,
                 Self._OriginCastType[MutAnyOrigin],
                 Self._OriginCastType[MutUntrackedOrigin],
-                Self._OriginCastType[ImmutAnyOrigin],
+                Self._OriginCastType[ImmAnyOrigin],
                 Self._OriginCastType[ImmUntrackedOrigin],
             ]().contains[U]()
         else:
-            return TypeList.of[
+            return TypeList.Of[
                 Self,
-                Self._OriginCastType[ImmutAnyOrigin],
+                Self._OriginCastType[ImmAnyOrigin],
                 Self._OriginCastType[ImmUntrackedOrigin],
             ]().contains[U]()
 
@@ -1184,42 +1259,92 @@ struct Pointer[
     # ===-------------------------------------------------------------------===#
 
     @inline(.nodebug)
-    def unsafe_offset[I: Indexer](self, offset: I, /) -> Self:
-        """Return a pointer at an offset from the current one.
+    @stable(since="1.3")
+    def unsafe_offset(
+        self, offset: Int, /
+    ) -> Self __accesses(none Self.origin):
+        """Returns a pointer `offset` elements of `T` away from this one.
+
+        `offset` counts elements of `T`, not bytes: the address moves by
+        `offset * size_of[T]()` bytes. A negative `offset` moves to a lower
+        address.
+
+        Args:
+            offset: The number of elements of `T` to move by.
+
+        Returns:
+            A pointer `offset` elements of `T` away from `self`.
+
+        Safety:
+
+        - The result must point into the same allocation as `self`, or one
+          past its last element. The pointer does not track the bounds of
+          its allocation, so this does not check them. Offsetting outside
+          those bounds is undefined behavior, even if the result is never
+          dereferenced or a later offset brings it back in bounds.
+        - A pointer one past the last element can be compared and offset
+          back into the allocation, but dereferencing (loading from,
+          storing to, or indexing) it is undefined behavior.
+
+        Examples:
+
+        ```mojo
+        from std.memory.alloc import alloc, dealloc, Layout
+
+        var allocation = alloc(Layout[Int32](length=4))
+        var ptr = allocation.unsafe_ptr()
+        var third = ptr.unsafe_offset(2)
+        print(third.offset_from(ptr))  # => 2
+        print(Int(third) - Int(ptr))  # => 8, since `Int32` is 4 bytes
+        dealloc(allocation^)
+        ```
+        """
+        return {
+            kgen_pointer = __mlir_op.`pop.offset`(
+                self._get_kgen_pointer(), offset._mlir_value
+            )
+        }
+
+    @inline(.nodebug)
+    def unsafe_offset[
+        I: Indexer
+    ](self, offset: I, /) -> Self __accesses(none Self.origin):
+        """Returns a pointer `offset` elements of `T` away from this one.
+
+        `offset` counts elements of `T`, not bytes: the address moves by
+        `offset * size_of[T]()` bytes. A negative `offset` moves to a lower
+        address.
 
         Parameters:
             I: A type that can be used as an index.
 
         Args:
-            offset: The offset index.
+            offset: The number of elements of `T` to move by.
 
         Returns:
-            An offset pointer.
+            A pointer `offset` elements of `T` away from `self`.
 
         Safety:
 
-        - The pointer does not track the bounds of the memory it points
-          into, so this does not check whether `offset` (in elements of
-          `T`) keeps the result within those bounds. Computing an
-          out-of-bounds pointer is not itself unsafe, but dereferencing
-          (loading from, storing to, or indexing) the result is undefined
-          behavior unless it is back within bounds.
+        - The result must point into the same allocation as `self`, or one
+          past its last element. The pointer does not track the bounds of
+          its allocation, so this does not check them. Offsetting outside
+          those bounds is undefined behavior, even if the result is never
+          dereferenced or a later offset brings it back in bounds.
+        - A pointer one past the last element can be compared and offset
+          back into the allocation, but dereferencing (loading from,
+          storing to, or indexing) it is undefined behavior.
         """
-        return {
-            _mlir_value = __mlir_op.`pop.offset`(
-                self._mlir_value, index(offset)._mlir_value
-            )
-        }
+        return self.unsafe_offset(index(offset))
 
     # NOTE: `__sub__` duplicates this docstring so LSP hover on the `-`
     # operator shows the same documentation. Sync any docstring change here
     # over to `__sub__`.
-    @__nested_origins_read_only
     @inline(.always)
     def offset_from(
         self,
         other: Pointer[Self.T, _, address_space=Self.address_space],
-    ) -> Int:
+    ) -> Int __accesses(none Self.origin, none other.origin):
         """Returns the signed distance from `other` to `self` in elements of
         `T` (not bytes), such that `other.unsafe_offset(result)` produces a
         pointer equal to `self`.
@@ -1258,7 +1383,7 @@ struct Pointer[
         comptime assert (
             size_of[Self.T]() > 0
         ), "offset_from() requires a non-zero-sized pointee type"
-        var byte_diff = Int(self) - Int(other)
+        var byte_diff = self.__int__() - other.__int__()
         debug_assert(
             byte_diff % size_of[Self.T]() == 0,
             "pointer difference is not a multiple of the element size",
@@ -1298,7 +1423,10 @@ struct Pointer[
         # initializing it first! The pointer is not null but isn't valid either!
         ```
         """
-        return Self(unsafe_from_address=align_of[Self.T]())
+        # `print()` and `abort()` reach this, so it can't call the checking
+        # `unsafe_from_address` constructor, whose abort calls them.
+        var address = align_of[Self.T]()
+        return Pointer(to=address).unsafe_bitcast[Self]()[]
 
     @__allow_legacy_custom_self_type
     @inline(.nodebug)
@@ -1322,7 +1450,7 @@ struct Pointer[
               of `T`.
         """
 
-        comptime if IsTriviallyMovable[U]:
+        comptime if is_trivially_movable[U]:
             # If `moveinit` is trivial, we can avoid the branch introduced from
             # checking if the pointers are equal by using temporary stack
             # values.
@@ -1378,22 +1506,26 @@ struct Pointer[
           pointer become undefined behavior.
         """
         return {
-            _mlir_value = __mlir_op.`pop.noalias_pointer_cast`(self._mlir_value)
+            kgen_pointer = __mlir_op.`pop.noalias_pointer_cast`(
+                self._get_kgen_pointer()
+            )
         }
 
     # TODO(MSTDL-3326): Promote to a safe implicit conversion, once the compiler
     #   can prove `Self.origin` is not `UntrackedOrigin`.
     @inline(.always)
     def _as_origin_superset[
-        O: Origin[mut=Self.mut]
-    ](self) -> Self._OriginCastType[O] where O.contains[Self.origin]:
-        """Widens this pointer's origin to a superset origin `O`.
+        target_origin: Origin[mut=Self.mut]
+    ](self) -> Self._OriginCastType[target_origin] where target_origin.contains[
+        Self.origin
+    ]:
+        """Widens this pointer's origin to a superset origin `target_origin`.
 
         Parameters:
-            O: The destination origin. Must contain `Self.origin`.
+            target_origin: The destination origin. Must contain `Self.origin`.
 
         Returns:
-            A pointer to the same address with origin `O`.
+            A pointer to the same address with origin `target_origin`.
 
         Safety:
 
@@ -1402,7 +1534,7 @@ struct Pointer[
         whose origin is `UntrackedOrigin` (or `UnsafeAnyOrigin`); doing so
         silently attaches an arbitrary tracked origin to untracked memory.
         """
-        return self.unsafe_origin_cast[O]()
+        return self.unsafe_origin_cast[target_origin]()
 
     @__allow_legacy_custom_self_type
     @inline(.nodebug)
@@ -1415,7 +1547,9 @@ struct Pointer[
         volatile: Bool = False,
         invariant: Bool = _default_invariant[Self.mut](),
         non_temporal: Bool = False,
-    ](self: Pointer[Scalar[dtype], ...]) -> SIMD[dtype, width]:
+    ](self: Pointer[Scalar[dtype], ...]) -> SIMD[dtype, width] __accesses(
+        imm self.origin
+    ):
         """Loads `width` elements from the value the pointer points to.
 
         Use `alignment` to specify minimal known alignment in bytes; pass a
@@ -1484,7 +1618,7 @@ struct Pointer[
                     isVolatile=volatile.__mlir_i1__(),
                     isInvariant=invariant.__mlir_i1__(),
                     isNonTemporal=non_temporal.__mlir_i1__(),
-                ](self.unsafe_offset(i)._mlir_value)
+                ](self.unsafe_offset(i)._get_kgen_pointer())
             comptime if dtype.is_floating_point():
                 _check_not_poison[dtype, width](v)
             return v
@@ -1504,7 +1638,9 @@ struct Pointer[
                 .cast[.bool]()
             )
 
-        var address = self.unsafe_bitcast[SIMD[dtype, width]]()._mlir_value
+        var address = self.unsafe_bitcast[
+            SIMD[dtype, width]
+        ]()._get_kgen_pointer()
 
         var result = __mlir_op.`pop.load`[
             alignment=alignment.__mlir_index__(),
@@ -1527,7 +1663,9 @@ struct Pointer[
         volatile: Bool = False,
         invariant: Bool = _default_invariant[Self.mut](),
         non_temporal: Bool = False,
-    ](self: Pointer[Scalar[dtype], ...], offset: Scalar) -> SIMD[dtype, width]:
+    ](self: Pointer[Scalar[dtype], ...], offset: Scalar) -> SIMD[
+        dtype, width
+    ] __accesses(imm self.origin):
         """Loads the value the pointer points to with the given offset.
 
         Constraints:
@@ -1577,7 +1715,9 @@ struct Pointer[
         volatile: Bool = False,
         invariant: Bool = _default_invariant[Self.mut](),
         non_temporal: Bool = False,
-    ](self: Pointer[Scalar[dtype], ...], offset: I) -> SIMD[dtype, width]:
+    ](self: Pointer[Scalar[dtype], ...], offset: I) -> SIMD[
+        dtype, width
+    ] __accesses(imm self.origin):
         """Loads the value the pointer points to with the given offset.
 
         Constraints:
@@ -1791,7 +1931,10 @@ struct Pointer[
                 alignment=alignment.__mlir_index__(),
                 isVolatile=volatile.__mlir_i1__(),
                 isNonTemporal=non_temporal.__mlir_i1__(),
-            ](val, self.unsafe_bitcast[SIMD[dtype, width]]()._mlir_value)
+            ](
+                val,
+                self.unsafe_bitcast[SIMD[dtype, width]]()._get_kgen_pointer(),
+            )
 
     @__allow_legacy_custom_self_type
     @inline(.nodebug)
@@ -1916,7 +2059,7 @@ struct Pointer[
         ), "alignment must be a power of two integer value"
 
         comptime if not CurrentPlugin.has_generic_address_space or (
-            Self.address_space != .GENERIC and Self.address_space != .GLOBAL
+            Self.address_space != .generic and Self.address_space != .global
         ):
             # The vector path below rebuilds lane pointers from `Int(self)`,
             # which loses the address space, so load through `self` instead.
@@ -1997,7 +2140,7 @@ struct Pointer[
         ), "alignment must be a power of two integer value"
 
         comptime if not CurrentPlugin.has_generic_address_space or (
-            Self.address_space != .GENERIC and Self.address_space != .GLOBAL
+            Self.address_space != .generic and Self.address_space != .global
         ):
             # `Int(self)` on a shared or local pointer is an offset into its
             # window, not a generic address; see `unsafe_gather`.
@@ -2017,14 +2160,32 @@ struct Pointer[
     @__allow_legacy_custom_self_type
     @inline(.always)
     def unsafe_free(self: MutPointer[Self.T, ...]):
-        """Frees the memory referenced by the pointer."""
+        """Frees memory allocated with `unsafe_alloc()`.
+
+        Do not use this method to free storage allocated with `alloc()`.
+        Release that storage with `dealloc()`: pass the `Allocation`, or
+        rebuild one from a leaked pointer with
+        `ThinAllocation(unsafe_owned_ptr=p).unsafe_with_layout(layout)`.
+
+        Safety:
+
+        - The pointer must be the address that `unsafe_alloc()` returned, not
+          an offset into that allocation, and must not have been freed
+          already.
+        - This method frees unconditionally. For a zero-sized `Self.T`,
+          `alloc()` returns a dangling sentinel that `dealloc()` never frees,
+          so calling this method on it is an invalid free.
+        - The pointer must not be read or written after this call.
+        """
         _free(self)
 
-    @always_inline("builtin")
+    @inline(.always)
     @stable(since="1.3")
     def unsafe_bitcast[
         U: AnyType, /
-    ](self) -> Pointer[U, Self.origin, address_space=Self.address_space]:
+    ](self) -> Pointer[
+        U, Self.origin, address_space=Self.address_space
+    ] __accesses(none Self.origin):
         """Bitcasts a Pointer to a different type.
 
         Parameters:
@@ -2042,11 +2203,11 @@ struct Pointer[
           points to actually holds (or is being written as) a valid `U`.
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
+            kgen_pointer = __mlir_op.`pop.pointer.bitcast`[
                 _type=Pointer[
                     U, Self.origin, address_space=Self.address_space
-                ]._mlir_type,
-            ](self._mlir_value)
+                ]._mlir_kgen_pointer_type,
+            ](self._get_kgen_pointer())
         }
 
     comptime _OriginCastType[
@@ -2079,17 +2240,17 @@ struct Pointer[
             argument over an unbound `Pointer[T, ...]` is preferred.
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=Self._OriginCastType[
+            _mlir_value = rebind[
+                Self._OriginCastType[
                     Self.origin.unsafe_mut_cast[target_mut]()
-                ]._mlir_type,
+                ]._mlir_type
             ](self._mlir_value)
         }
 
     @always_inline("builtin")
     def unsafe_origin_cast[
         target_origin: Origin[mut=Self.mut]
-    ](self) -> Self._OriginCastType[target_origin]:
+    ](self) -> Self._OriginCastType[target_origin] __accesses(none Self.origin):
         """Changes the origin of a pointer.
 
         Parameters:
@@ -2109,8 +2270,8 @@ struct Pointer[
             level to avoid unnecessary casts.
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=Self._OriginCastType[target_origin]._mlir_type,
+            _mlir_value = rebind[
+                Self._OriginCastType[target_origin]._mlir_type
             ](self._mlir_value)
         }
 
@@ -2145,14 +2306,12 @@ struct Pointer[
         exclusivity checking.
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=Self._OriginCastType[
-                    UnsafeAnyOrigin[mut=Self.mut]
-                ]._mlir_type,
+            _mlir_value = rebind[
+                Self._OriginCastType[UnsafeAnyOrigin[mut=Self.mut]]._mlir_type
             ](self._mlir_value)
         }
 
-    @always_inline("builtin")
+    @inline(.always)
     def unsafe_address_space_cast[
         target_address_space: AddressSpace = Self.address_space,
     ](self) -> Pointer[Self.T, Self.origin, address_space=target_address_space]:
@@ -2175,11 +2334,11 @@ struct Pointer[
           dereferencing it).
         """
         return {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
+            kgen_pointer = __mlir_op.`pop.pointer.bitcast`[
                 _type=Pointer[
                     Self.T, Self.origin, address_space=target_address_space
-                ]._mlir_type,
-            ](self._mlir_value)
+                ]._mlir_kgen_pointer_type,
+            ](self._get_kgen_pointer())
         }
 
     @inline(.always)
@@ -2187,7 +2346,7 @@ struct Pointer[
         self,
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Deinitable)
     ):
         """Destroys the pointed-to value.
@@ -2206,13 +2365,13 @@ struct Pointer[
           Calling this on a pointer to uninitialized memory is undefined
           behavior.
         """
-        var this = self.unsafe_address_space_cast[.GENERIC]()
-        _ = __get_address_as_owned_value(this._mlir_value)
+        var this = self.unsafe_address_space_cast[.generic]()
+        _ = __get_address_as_owned_value(this._get_kgen_pointer())
 
     @inline(.always)
     def unsafe_deinit_pointee_with(
         self, deinit_func: Some[def(var Self.T)], /
-    ) where Self.mut and Self.address_space == .GENERIC:
+    ) where Self.mut and Self.address_space == .generic:
         """Destroys the pointed-to value using a user-provided deinitializer
         function.
 
@@ -2233,15 +2392,15 @@ struct Pointer[
           `Self.T`. Calling this on a pointer to uninitialized memory
           is undefined behavior.
         """
-        var this = self.unsafe_address_space_cast[.GENERIC]()
-        deinit_func(__get_address_as_owned_value(this._mlir_value))
+        var this = self.unsafe_address_space_cast[.generic]()
+        deinit_func(__get_address_as_owned_value(this._get_kgen_pointer()))
 
     @inline(.always)
     def unsafe_take_pointee(
         self,
     ) -> Self.T where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
         """Move the value at the pointer out, leaving it uninitialized.
@@ -2265,7 +2424,7 @@ struct Pointer[
           `unsafe_write()` method.
         """
         return __get_address_as_owned_value(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
         )
 
     @inline(.always)
@@ -2273,7 +2432,7 @@ struct Pointer[
         self,
         *,
         init_with: Some[def() -> Self.T],
-    ) where Self.mut and Self.address_space == .GENERIC:
+    ) where Self.mut and Self.address_space == .generic:
         """Initializes the pointee in place using the value returned by `f`.
 
         The value returned by `init_with` is constructed directly into the pointer's
@@ -2308,20 +2467,22 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
         ) = init_with()
 
-    @__allow_legacy_custom_self_type
     @inline(.always)
-    def write[
-        U: Movable, //
-    ](self: Pointer[U, _], var value: U, /) where (
-        type_of(self).mut and IsTriviallyDeinitable[U]
+    def write(
+        self, var value: Self.T, /
+    ) where (
+        Self.mut
+        and Self.address_space == .generic
+        and conforms_to(Self.T, Movable)
+        and is_trivially_deinitable[Self.T]
     ):
         """Write `value` into the pointer location, moving from `value`.
 
         Unlike `unsafe_write()`, this is safe to call even when the pointee
-        already holds a live value: `U` is constrained to be trivially
+        already holds a live value: `Self.T` is constrained to be trivially
         deinitializable, so there's no destructor to skip and overwriting
         a previous value can't leak a resource.
 
@@ -2338,21 +2499,19 @@ struct Pointer[
         dealloc(allocation^)
         ```
 
-        Parameters:
-            U: The type the pointer points to, which must be `Movable` and
-                trivially deinitializable.
-
         Args:
             value: The value to emplace.
         """
-        __get_address_as_uninit_lvalue(self._mlir_value) = value^
+        __get_address_as_uninit_lvalue(
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+        ) = (value^)
 
     @inline(.always)
     def unsafe_write(
         self, var value: Self.T, /
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
         """Write `value` into the pointer location, moving from `value`.
@@ -2389,7 +2548,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
         ) = (value^)
 
     @inline(.always)
@@ -2397,7 +2556,7 @@ struct Pointer[
         self, *, copy: Self.T
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and conforms_to(Self.T, Copyable)
     ):
         """Write a copy of `copy` into the pointer location.
@@ -2421,7 +2580,7 @@ struct Pointer[
           leaking any resources it owned.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
         ) = copy.copy()
 
     @inline(.always)
@@ -2429,7 +2588,7 @@ struct Pointer[
         self, src: Pointer[Self.T, _]
     ) where (
         Self.mut
-        and Self.address_space == .GENERIC
+        and Self.address_space == .generic
         and type_of(src).mut
         and conforms_to(Self.T, Movable)
     ):
@@ -2487,5 +2646,5 @@ struct Pointer[
             src: Source pointer that the value will be moved from.
         """
         __get_address_as_uninit_lvalue(
-            self.unsafe_address_space_cast[.GENERIC]()._mlir_value
-        ) = __get_address_as_owned_value(src._mlir_value)
+            self.unsafe_address_space_cast[.generic]()._get_kgen_pointer()
+        ) = __get_address_as_owned_value(src._get_kgen_pointer())

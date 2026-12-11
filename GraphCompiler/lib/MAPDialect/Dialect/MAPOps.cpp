@@ -68,11 +68,16 @@ BroadcastIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t>) {
   return result;
 }
 
-// Only a reshape that adds or drops unit dims maps coordinates one to one.
 std::optional<SmallVector<int64_t>>
 ReshapeIndexOp::mapLoopDims(ArrayRef<int64_t> dims, std::optional<int64_t>) {
   ViewSignatureAttr signature = getSpec().getSignature();
-  MOSH::ShapeAttr in = signature.getIn(), out = signature.getOut();
+  return mapLoopDimsThroughUnitDims(signature.getIn(), signature.getOut(),
+                                    dims);
+}
+
+// Only a reshape that adds or drops unit dims maps coordinates one to one.
+std::optional<SmallVector<int64_t>> ReshapeIndexOp::mapLoopDimsThroughUnitDims(
+    MOSH::ShapeAttr in, MOSH::ShapeAttr out, ArrayRef<int64_t> dims) {
   auto nonUnitDims = [](MOSH::ShapeAttr shape) {
     SmallVector<int64_t> dims;
     for (int64_t d = 0, e = shape.getRank(); d < e; ++d)

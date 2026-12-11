@@ -28,7 +28,7 @@ from layout.tile_io import TileCopier
 from layout.layout import TensorLayout
 
 from std.testing import TestSuite, assert_equal
-from std.utils.index import IndexList
+from std.utils.coord import DynamicCoord
 
 # 4x4 row-major float32 tile layout used by the numeric add test.
 comptime _4x4 = RowMajorLayout[ComptimeInt[4], ComptimeInt[4]]
@@ -41,12 +41,8 @@ comptime _4x4 = RowMajorLayout[ComptimeInt[4], ComptimeInt[4]]
 
 def test_tile_add_elementwise() raises:
     """`Add.elementwise` sums two tiles in place and returns the result."""
-    var lhs_arr = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var rhs_arr = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(100 + i)
-    )
+    var lhs_arr = Array[Float32, 16](fill_with=lambda i: Float32(i))
+    var rhs_arr = Array[Float32, 16](fill_with=lambda i: Float32(100 + i))
 
     var lhs = TileTensor(lhs_arr, row_major[4, 4]())
     var rhs = TileTensor(rhs_arr, row_major[4, 4]())
@@ -65,12 +61,8 @@ def test_tile_add_elementwise() raises:
 def test_tile_mul_elementwise() raises:
     """`Mul.elementwise` multiplies two tiles in place and returns the result.
     """
-    var lhs_arr = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var rhs_arr = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(2 + i)
-    )
+    var lhs_arr = Array[Float32, 16](fill_with=lambda i: Float32(i))
+    var rhs_arr = Array[Float32, 16](fill_with=lambda i: Float32(2 + i))
 
     var lhs = TileTensor(lhs_arr, row_major[4, 4]())
     var rhs = TileTensor(rhs_arr, row_major[4, 4]())
@@ -108,7 +100,7 @@ struct _TileElemFusionProbe(ElementwiseFusionTile):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:

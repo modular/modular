@@ -16,7 +16,6 @@ from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.math import ceildiv
 from std.atomic import Atomic
-from std.memory.alloc import unsafe_alloc
 from std.random import random_ui64
 
 # ========================== CONFIGURATION ==========================
@@ -84,9 +83,9 @@ def main() raises:
     var total_pixels = Int(width * height)
 
     # Host memory allocation
-    var h_image = unsafe_alloc[UInt8](total_pixels)
-    var h_bins = unsafe_alloc[UInt32](NUM_BINS)
-    var h_ref = unsafe_alloc[UInt32](NUM_BINS)
+    var h_image = List(length=total_pixels, fill=UInt8(0))
+    var h_bins = List(length=NUM_BINS, fill=UInt32(0))
+    var h_ref = List(length=NUM_BINS, fill=UInt32(0))
 
     # Calculate number of blocks
     var threads_per_block = 256
@@ -95,11 +94,6 @@ def main() raises:
     # Initialize image with random values
     for i in range(total_pixels):
         h_image[i] = UInt8(random_ui64(0, NUM_BINS - 1))
-
-    # Initialize bins to zero
-    for i in range(NUM_BINS):
-        h_bins[i] = 0
-        h_ref[i] = 0
 
     print(
         "Launching histogram kernel (Fig 9.9) with",
@@ -121,11 +115,8 @@ def main() raises:
         ctx.enqueue_copy(d_bins, h_bins)
 
         # Zero out bins_pool
-        var zeros = unsafe_alloc[UInt32](blocks * NUM_BINS)
-        for i in range(blocks * NUM_BINS):
-            zeros[i] = 0
+        var zeros = List(length=blocks * NUM_BINS, fill=UInt32(0))
         ctx.enqueue_copy(d_bins_pool, zeros)
-        zeros.unsafe_free()
 
         # Launch kernel
         ctx.enqueue_function[histogram_kernel](
@@ -141,9 +132,11 @@ def main() raises:
         # Copy result back to host
         ctx.enqueue_copy(h_bins, d_bins)
         ctx.synchronize()
+        # Keep `zeros` alive until its async copy completes.
+        _ = zeros^
 
     # Run CPU reference
-    cpu_histogram(h_image, h_ref, width, height)
+    cpu_histogram(h_image.unsafe_ptr(), h_ref.unsafe_ptr(), width, height)
 
     # Verify results
     var errors = 0
@@ -154,11 +147,6 @@ def main() raises:
                     "Error at bin", i, ": CPU=", h_ref[i], ", GPU=", h_bins[i]
                 )
             errors += 1
-
-    # Cleanup
-    h_image.unsafe_free()
-    h_bins.unsafe_free()
-    h_ref.unsafe_free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

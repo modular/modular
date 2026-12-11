@@ -14,6 +14,7 @@
 # RUN: %mojo-build --target-accelerator="nvidia:sm_90a" %s -o %t
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.sys import align_of, size_of
 from max.gpu.host import DeviceContext
 

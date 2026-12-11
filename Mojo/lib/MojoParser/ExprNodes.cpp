@@ -1302,7 +1302,7 @@ lookupMembersInDecls(SmallVectorImpl<ASTDecl *> &memberDecls,
   return success();
 }
 
-/// Return the stdlib's `IsTriviallyDeinitable[type]` as a scalar boolean
+/// Return the stdlib's `is_trivially_deinitable[type]` as a scalar boolean
 /// proposition, or null without a stdlib. Emits an internal error and returns
 /// null if the stdlib does not declare it as expected.
 static TypedAttr getIsTriviallyDeinitable(ASTType type, SMLoc loc,
@@ -1312,7 +1312,7 @@ static TypedAttr getIsTriviallyDeinitable(ASTType type, SMLoc loc,
   ModuleASTDecl &traits =
       shared.importModule({"std", "traits"}, /*currentPackage=*/nullptr, loc);
   LookupResult lookup =
-      shared.lookupAndResolveDecl("IsTriviallyDeinitable", loc, traits,
+      shared.lookupAndResolveDecl("is_trivially_deinitable", loc, traits,
                                   /*searchParentScopes=*/false);
   AliasASTDecl *alias = nullptr;
   if (lookup.isSuccess() && !lookup.getIfSuccess().empty())
@@ -1322,7 +1322,7 @@ static TypedAttr getIsTriviallyDeinitable(ASTType type, SMLoc loc,
       predicate ? sugarDynCast<GeneratorType>(predicate.getType()) : nullptr;
   if (!generator || generator.getInputParamTypes().size() != 1) {
     shared.emitError(loc, "internal error: 'std.traits' must declare "
-                          "'IsTriviallyDeinitable' as a comptime value with "
+                          "'is_trivially_deinitable' as a comptime value with "
                           "one parameter");
     return {};
   }
@@ -1374,7 +1374,7 @@ static void checkAddressSpaceVarType(ASTType varType, TypedAttr addrSpace,
   } else {
     std::string typeName;
     llvm::raw_string_ostream(typeName) << varType;
-    diag << "; add 'where IsTriviallyDeinitable[" << typeName << "]'";
+    diag << "; add 'where is_trivially_deinitable[" << typeName << "]'";
   }
   diag << expr->getRange();
 }
@@ -3128,8 +3128,20 @@ AnyValue CallNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
     return overloads->emitCall(std::move(operandsList), emitter);
   }
 
-  // Otherwise, we must have a concrete RValue, emit an indirect call.
-  if (auto crVal = calleeVal.getIfCValue()) {
+  // Concretize a lambda before emitting an indirect call.
+  auto crVal = calleeVal.getIfCValue();
+  if (calleeVal.getIfLambda()) {
+    crVal = emitter.emitCValue({calleeVal, callee},
+                               ExprContext::EC_CallCalleeValue);
+    // The lambda already reported why it could not be resolved.
+    if (!crVal) {
+      operandsList.dest.resetForError(emitter);
+      return {};
+    }
+  }
+
+  // At this point, we must have a concrete RValue, emit an indirect call.
+  if (crVal) {
     operandsList.syntax = CallSyntax::kIndirectCall;
     return emitter.emitIndirectCall(crVal, std::move(operandsList));
   }
@@ -4373,11 +4385,13 @@ AnyValue BinOpNode::emitAndOr(ExprDest &dest, IREmitter &emitter) const {
     if (kind == kBoolOr && !isZero) {
       emitter.emitWarning(this->getLoc())
           << "unreachable code on right side of 'True or ...'";
-      markRegionUnreachable(&ifOp.getElseRegion(), ifOp.getLoc());
+      markRegionUnreachable(&ifOp.getElseRegion(), ifOp.getLoc(),
+                            emitter.getRaiseContext());
     } else if (kind == kBoolAnd && isZero) {
       emitter.emitWarning(this->getLoc())
           << "unreachable code on right side of 'False and ...'";
-      markRegionUnreachable(&ifOp.getThenRegion(), ifOp.getLoc());
+      markRegionUnreachable(&ifOp.getThenRegion(), ifOp.getLoc(),
+                            emitter.getRaiseContext());
     } else {
       // This has no dead code, but let's still warn about a constant branch
       // condition.
@@ -4567,7 +4581,7 @@ UnaryOpNode::emitLValueIfImplicitlyTyped(IREmitter &emitter,
 /// Evaluate the operand of an `@__address_space` decorator to the address
 /// space index it names. Returns null after diagnosing if it doesn't name one.
 static TypedAttr emitVarAddressSpace(const ExprNode *expr, IREmitter &emitter) {
-  // The contextual type is what lets the operand be written as `.SHARED`.
+  // The contextual type is what lets the operand be written as `.shared`.
   ASTType addrSpaceType = emitter.shared.lookupBuiltinType(
       "AddressSpace", emitter.declScope, expr->getLoc());
   if (addrSpaceType.isTypeCheckErrorType())
@@ -5014,16 +5028,12 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   auto &signatureDecl = emitter.getDeclResolver().createFunctionTypeDecl(
       getLoc(), emitter.declScope);
   signatureDecl.setExplicitParamScope();
-  // TODO: Remove the environment toggle after lambdas are fully migrated to
-  // partial parsing.
-  static const bool doPartialParsing =
-      llvm::sys::Process::GetEnv("MOJO_LAMBDA_PARTIAL_PARSING") == "1";
 
   ParsedParamList parsedParamList;
   parsedParamList.params = llvm::to_vector(parsedParams);
   std::optional<TypeCheckedParamList> paramListOrError =
       TypeCheckedParamList::create(parsedParamList, signatureDecl,
-                                   /*partial=*/doPartialParsing);
+                                   /*partial=*/true);
   if (!paramListOrError)
     return {};
   TypeCheckedParamList &paramList = *paramListOrError;
@@ -5033,11 +5043,12 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   argList.resultArg = resultArg;
   argList.effects = effects;
   argList.thrownTypeExpr = const_cast<ExprNode *>(thrownTypeExpr);
+  argList.abiExpr = const_cast<ExprNode *>(abiExpr);
   argList.isParsingClosure = true;
 
   TypeCheckedFnSignature tcSignature(paramList, argList, /*originExpr=*/nullptr,
                                      /*fnDecl=*/nullptr, StringAttr(),
-                                     /*partial=*/doPartialParsing);
+                                     /*partial=*/true);
 
   FnTypeGeneratorType signature = tcSignature.getFnTypeGeneratorType();
   if (!signature)
@@ -5048,18 +5059,16 @@ AnyValue LambdaNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   signature = signature.replaceImplicitOriginsWithIndexes(
       tcSignature.implicitOriginDecls);
 
-  if (doPartialParsing) {
-    return LambdaUValue::create(getLoc(), signature, parsedParams, parsedArgs,
-                                body, captures, hasExplicitCaptureList,
-                                captureAllByConvention);
-  } else {
-    auto lambda = LambdaUValue::create(
-        getLoc(), signature, parsedParams, parsedArgs, body, captures,
-        hasExplicitCaptureList, captureAllByConvention);
-    return emitter.emitResult(
-        lambda.emitAsCValue(emitter, lambda.getPartialSignature(), false),
-        lambda.getBodyExpr(), dest);
+  auto lambda = LambdaUValue::create(
+      getLoc(), signature, parsedParams, parsedArgs, &resultArg, body, captures,
+      hasExplicitCaptureList, captureAllByConvention);
+
+  if (auto ctxSig = lambda.finalizeWithoutCtxSig(emitter, nullptr)) {
+    // Already a fully typed lambda, emit against the fully specified type.
+    return emitter.emitResult(lambda.emitAsCValue(emitter, ctxSig, false),
+                              lambda.getBodyExpr(), dest);
   }
+  return emitter.emitResult(lambda, this, dest);
 }
 
 AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
@@ -5085,11 +5094,12 @@ AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   argList.resultArg = resultArg;
   argList.effects = effects;
   argList.isThin = isThin;
-  argList.isUnsafeNestedOriginsReadOnly = isUnsafeNestedOriginsReadOnly;
-  argList.isNestedOriginsReadOnly = isNestedOriginsReadOnly;
+  argList.nestedOriginAccess = nestedOriginAccess;
   argList.refinedAccesses = llvm::to_vector(refinedAccesses);
   argList.isParsingClosure = !isThin;
+  argList.closureConvention = closureConvention;
   argList.thrownTypeExpr = const_cast<ExprNode *>(thrownTypeExpr);
+  argList.abiExpr = const_cast<ExprNode *>(abiExpr);
 
   TypeCheckedFnSignature tcSignature(paramList, argList, originExpr,
                                      /*fnDecl=*/nullptr, StringAttr());
@@ -5117,8 +5127,10 @@ AnyValue FunctionTypeNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
       tcSignature.implicitOriginDecls);
 
   if (argList.isClosureTrait()) {
+    ArgConvention convention =
+        argList.closureConvention.value_or(ArgConvention::Mut);
     TraitType traitType = emitter.shared.declResolver->getCanonicalTrait(
-        emitter.bindParamsToClosureTraitFromSig(signature));
+        emitter.bindParamsToClosureTraitFromSig(signature, convention));
     return emitter.emitResult(ASTType(traitType), this, dest);
   }
   return emitter.emitResult(ASTType(signature), this, dest);
@@ -5287,14 +5299,17 @@ AnyValue MagicFunctionNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
     return {};
   }
 
-  // TODO(references): if we keep these functions, they should take a origin.
-  auto immortal = emitter.builder->getAttr<AnyOriginAttr>(/*isMut=*/true);
+  // These special functions both mint a new origin.  Note that this origin
+  // lives at the same address as the input, so is wildly dangerous to use.
+  // See Mojo/proposals/stdlib-insider-docs.md for more information on how to
+  // use these safely.
+  auto originName = emitter.getDeclScope().mangleParamName("pointee");
   bool startsUninit = kind == ExprNode::kGetAddressAsUninitLValue;
   bool endsUninit = kind == ExprNode::kGetAddressAsOwned;
   StringAttr desc = StringAttr::get(emitter.getContext(), "(reference value)");
   exprVal =
       RefFromPointerOp::create(*emitter.builder, getLocation(emitter), exprVal,
-                               immortal, desc, startsUninit, endsUninit);
+                               originName, desc, startsUninit, endsUninit);
 
   /// __get_address_as_owned_value(ptr) # returns RValue
   if (kind == ExprNode::kGetAddressAsOwned)
@@ -5688,10 +5703,9 @@ AnyValue MagicFunctionNode::emitStructFieldRef(ExprDest &dest,
   return emitter.emitCResult(result, this, dest);
 }
 
-// Split an rvalue tuple into independently owned element references before
-// disarming the aggregate. For `var (a, b) = get_tuple()`, this preserves the
-// children for the bindings while preventing the aggregate destructor from
-// destroying them a second time.
+// Move an rvalue tuple's elements into independent RValues before disarming
+// the aggregate. For `var (a, b) = get_tuple()`, this preserves the children
+// for the bindings without tying them to the aggregate's physical storage.
 LogicalResult
 TupleNode::getConsumedElements(CValue tuple, const ExprNode *expr,
                                IREmitter &emitter,
@@ -5709,38 +5723,40 @@ TupleNode::getConsumedElements(CValue tuple, const ExprNode *expr,
   Location loc = expr->getLocation(emitter);
   elements.clear();
   elements.reserve(tupleElements.getValues().size());
+
+  // Reach the tuple's inline KGEN storage once, before any element becomes
+  // uninitialized. Calling `__getitem_param__` for each element would model a
+  // read of the whole tuple between element consumes.
+  SyntheticNode tupleNode(expr->getLoc(), tuple);
+  AttributeRefNode storageRef(&tupleNode, expr->getLoc(), "_mlir_value");
+  CValue storage = emitter.emitExprCValue(&storageRef, EC_AttributeRefBase);
+  if (!storage)
+    return failure();
+  auto tupleRefType = cast<RefType>(tupleRef.getType());
   for (size_t index = 0, e = tupleElements.getValues().size(); index < e;
        ++index) {
-    CValue intIndex = emitter.emitInt(index, expr->getLoc(), EC_CallParamValue);
-    if (!intIndex)
-      return failure();
+    auto indexAttr =
+        IntegerAttr::get(IndexType::get(emitter.getContext()), index);
+    TypedAttr elementOrigin =
+        OriginElementAttr::get(tupleRefType.getOrigin(), indexAttr);
+    Type elementType = ASTType(tupleElements.getValues()[index]).mlirType;
+    auto ownedSourceType = RefType::get(elementType, elementOrigin,
+                                        tupleRefType.getAddressSpace());
+    Value ownedSource =
+        RefStructGEROp::create(*emitter.builder, loc, ownedSourceType,
+                               indexAttr, storage.getMValueReference());
 
-    SyntheticNode baseNode(expr->getLoc(), tuple);
-    SyntheticNode indexNode(expr->getLoc(), intIndex);
-    Operand indexOperand(&indexNode, expr->getLoc(),
-                         ArgUnpackStyle::kPositional);
-    SubscriptNode subscript(&baseNode, expr->getLoc(), indexOperand,
-                            expr->getLoc());
-    CValue child = emitter.emitExprCValue(&subscript, EC_TupleElement);
-    Value childRef = child.getMValueReference();
-    if (!childRef)
+    // Its element-sensitive origin lets the lifetime checker consume just
+    // this element while sibling elements remain live.
+    RValue owned = emitter.emitIndependentRValue({MRValue(ownedSource), expr},
+                                                 EC_TupleElement);
+    if (!owned)
       return failure();
-
-    // The subscript is a borrow derived from the aggregate. Round-trip it
-    // through a pointer to create an independently owned reference to the same
-    // storage: this steals responsibility for destroying the element without
-    // moving or copying its bytes.
-    Value pointer = RefToPointerOp::create(*emitter.builder, loc, childRef);
-    auto origin = cast<RefType>(tupleRef.getType()).getOrigin();
-    Value owned = RefFromPointerOp::create(
-        *emitter.builder, loc, pointer, origin,
-        StringAttr::get(emitter.getContext(), "(tuple element)"),
-        /*startsUninit=*/false, /*endsUninit=*/true);
-    elements.push_back(MRValue(owned));
+    elements.push_back(owned);
   }
 
-  // Each element now owns its storage. Disable the aggregate owner so its
-  // destructor cannot destroy the stolen elements a second time.
+  // Each element has been moved out through its projected origin. Disarm the
+  // aggregate itself while preserving the elements' consumed state.
   OwnershipMarkDestroyedOp::create(*emitter.builder, loc, tupleRef);
   return success();
 }

@@ -23,7 +23,6 @@ too.
 | Single-node perf smoke              | NVIDIA UCX + EFA loopback, NVIDIA UCX rc (IB loopback) and AMD UCCL bandwidth floors — catches transport-selection regressions     | `modrunner-b200-efa-2x` + `-b200-ib-2x` + `-mi355-2x` | nightly                | Yes                |
 | Shared-pool                         | 4-row cross-node EFA KV smoke + the DI nightly's Mach 1P1D lane, built from the branch                                             | shared B200 and MI355 pod pools                       | dispatched by the gate | No (informational) |
 | Shared-pool (AMD)                   | 4-row cross-node RoCE KV smoke on AMD, UCCL backend                                                                                | shared AMD (MI355) pod pool                           | dispatched by the gate | No (informational) |
-| Client-driven                       | Same DI bring-up + benchmark as the shared-pool lane, via `run_dist_from_local.py`; substitute when the shared pool is unavailable | personal Coder workspace(s), cross-node or intranode  | on demand              | No (informational) |
 
 The perf smoke carries one NVIDIA row per B200 fabric CI has, and both
 are load-bearing: libfabric (EFA) and cuda-verbs (InfiniBand) are
@@ -103,8 +102,5 @@ installed serving image.
 
 - [`validate_upstream_sync.md`](validate_upstream_sync.md) — what to run
   before landing an upstream NIXL pin bump.
-- [`run_efa_di_benchmark.md`](run_efa_di_benchmark.md) — manual two-node
-  EFA disaggregated-inference benchmark, plus the automated
-  `run_dist_from_local.py` lane.
 - [`update_instructions.md`](update_instructions.md) — how to bump the
   vendored NIXL pin.

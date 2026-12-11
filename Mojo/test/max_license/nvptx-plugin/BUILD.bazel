@@ -1,0 +1,22 @@
+load("//bazel:api.bzl", "lit_tests")
+
+package(default_visibility = ["//visibility:private"])
+
+# Runs with libmojo-compiler-nvptx-plugin loaded. The compiler prefers a
+# plugin's target over its built-in one. NVPTX compiles therefore go through
+# the plugin while the host still links the NVPTX target.
+lit_tests(
+    name = "test",
+    srcs = glob(["*.mojo"]),
+    env = {
+        "MODULAR_COMPILER_PLUGINS": "$(rootpath //Mojo:mojo-compiler-nvptx-plugin)",
+    },
+    mojo_deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+    tools = [
+        "//Mojo:mojo-compiler-nvptx-plugin",
+        "//Mojo/tools/mojo",
+    ],
+)

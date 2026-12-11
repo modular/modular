@@ -47,7 +47,7 @@ def guard_condition(condition: Bool) -> Int:
 # CHECK: hlcf.match.complete
 def guard_multiple_clauses(condition: Bool, x: Optional[Int]):
     guard condition;
-      case .Some(value) = x else:
+      case .some(value) = x else:
         return
     _ = value
 
@@ -80,7 +80,7 @@ def guard_temporary_field(condition: Bool) -> Int:
 # CHECK: %[[TEMP:.*]] = lit.var.decl "__call_result_tmp__" synth : !lit.ref<!TemporaryFieldOuter
 # CHECK: hlcf.match
 def guard_temporary_field_after_pattern(optional: Optional[Int]) -> Int:
-    guard case .Some(_) = optional;
+    guard case .some(_) = optional;
       case TemporaryFieldInner(value=value) = TemporaryFieldOuter(
           TemporaryFieldInner(42)
       ).inner else:

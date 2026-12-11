@@ -6,7 +6,6 @@
 title: {{ decl.name }}
 {% if decl.sidebar_label %}sidebar_label: {{ decl.sidebar_label }}
 {% endif %}
-version: {{ decl.version }}
 {% if decl.packages or decl.modules %}type: package
 {% else %}type: module
 {% if decl.module_name %}module_name: {{ decl.module_name }}

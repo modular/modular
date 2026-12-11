@@ -75,6 +75,16 @@
 // signature, which the store-fusion form can't satisfy.
 // CHECK-DAG: error: a _LegacyComputeOutput argument cannot require TileTensorable on the kernel signature
 
+// === Private parent ======================================================= //
+
+// `Input & _Typed` (kernel `trait_private_parent_only`) -- the private parent
+// with no public trait that refines it.
+// CHECK-DAG: error: _Typed is a private parent trait and can't bound a kernel tensor argument on its own
+
+// `_Typed` (shape fn `trait_shape_fn_private_parent_only`) -- the private parent
+// on a shape-fn arg.
+// CHECK-DAG: error: _Typed is a private parent trait and can't bound a shape-function tensor argument on its own
+
 // === Foreign trait ======================================================== //
 
 // `Output & TileTensorable & Copyable` (kernel `trait_foreign`) -- a foreign
@@ -140,3 +150,11 @@ module {}
 // CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of 'VariadicTensors'
 // CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of '_FusedInputVariadicTensors'
 // CHECK-DAG: error: shape-function tensor arguments must use tensor traits instead of '_FusedOutputVariadicTensors'
+
+// === Shape-function result ================================================ //
+
+// Shape functions that return a type other than `Coord`
+// (`indexlist_shape_fn`, `int_shape_fn`, `raising_indexlist_shape_fn`).
+// CHECK-DAG: error: shape function for 'indexlist_shape_fn' must return the output shape as a `Coord`
+// CHECK-DAG: error: shape function for 'int_shape_fn' must return the output shape as a `Coord`
+// CHECK-DAG: error: shape function for 'raising_indexlist_shape_fn' must return the output shape as a `Coord`

@@ -21,6 +21,7 @@ The schedule has 2 halves of 4 MMA blocks each, with double-buffered
 global→LDS→register data flow and warp staggering for latency hiding.
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody
@@ -74,7 +75,7 @@ struct PingPongOps(EnumLike, ScheduleOps):
     # not exhaustive. An unknown tag maps past the case indices.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "LOAD_A".value,
         "LOAD_B".value,
         "COMPUTE".value,
@@ -88,7 +89,7 @@ struct PingPongOps(EnumLike, ScheduleOps):
         "SCHEDULE_BARRIER".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

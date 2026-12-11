@@ -120,18 +120,16 @@ def bench_graph[
         ctxs[i].enqueue_memset(out_dev[i], Scalar[dtype](0))
         ctxs[i].synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(length)), ImmutAnyOrigin
+        dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
     var in_tensors = Array[InTensorType, ngpus](
-        fill_with=lambda (i: Int) {ref} -> InTensorType: TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
+        fill_with=lambda i {ref}: TileTensor(
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 in_dev[i].unsafe_ptr()
             ),
             row_major(length),
@@ -271,9 +269,7 @@ def main() raises:
         return
 
     var ctxs = Array[DeviceContext[], num_gpus](
-        fill_with=lambda (i: Int) raises -> DeviceContext[]: DeviceContext(
-            device_id=i
-        )
+        fill_with=lambda (i) raises: DeviceContext(device_id=i)
     )
     var m = Bench()
     bench_graph[dtype, num_gpus](m, ctxs, num_bytes)

@@ -1,0 +1,346 @@
+---
+title: Enum and union declarations
+description: >
+  Reference for Mojo `__enum` and `__union` declarations, including
+  cases and payloads, body members, initialization, pattern matching,
+  exhaustiveness, and trait conformance.
+---
+
+{/*
+Compiler verified: 2026-12-07, repo main 377d554a85a (bazel) and
+Mojo 1.3.0.dev2026120317 (26e2f8b3). tests.mojo uses is_trivially_*,
+which the 12-03 nightly lacks.
+Last updated: 2026-12-07 (merges the enum and union drafts and the
+choosing-a-type guide).
+Code: code/reference/enum-union-declarations/tests.mojo. Rejected forms
+aren't in the bazel tests; the tests.mojo header lists them.
+Sources: TokenKinds.def (kw___enum, kw___union), ParserStmts.cpp,
+DeclResolution.cpp (enum value traits, reserved method bodies),
+StructEmitter.cpp (__union_storage synthesis), ExprPatterns.cpp (union
+case patterns), LITOps.td (isEnum, isUnion), std/builtin/_enum.mojo
+(__Enum, __EnumTag, __Union, __UnionStorage, EnumLike),
+std/io/error.mojo (IOErrorKind), std/net/addr.mojo (IpAddr,
+SocketAddr), std/utils/variant.mojo.
+Not tested on this toolchain: the UInt32 row of the tag table, which
+comes from __enum_discriminant_dtype in _enum.mojo.
+*/}
+
+An `__enum` and an `__union` each declare a type whose value is exactly one
+of a set of named *cases*. Enum cases share an underlying type. Union cases
+can have different layouts, each defined by a tuple-like *payload* of zero
+or more values of known types.
+
+Both use the same `case` keyword, case naming rules, and pattern
+matching syntax:
+
+```text
+__enum Name[parameter-list](TraitA, TraitB):
+    case case_name
+    ...
+
+__union Name[parameter-list](TraitA, TraitB):
+    case case_name()
+    case case_name(TypeA)
+    case case_name(TypeA, TypeB, ...)
+    ...
+```
+
+Both declarations support optional parameter and trait conformance lists:
+
+```mojo
+__enum Transport(Writable):
+    case tcp
+    case udp
+
+__union Frame[T: Writable & Movable & Deinitable](Writable):
+    case data(Self.T)
+    case ack(Self.T)
+    case close(Self.T, String)
+
+def main():
+    var transport: Transport = .tcp
+    var frame: Frame[List[Byte]] = .data([1, 2, 3])
+    print(transport, frame)
+```
+
+```output
+# Transport.tcp Frame[List[SIMD[...]].data([1, 2, 3])
+```
+
+## Why two declarations
+
+Enums and unions both define a set of alternative elements. In an enum, all
+cases share the same underlying type and data layout.
+
+Use an enum for a closed set of alternatives that don't need payloads.
+For example, modes, states, and error categories.
+
+Use a union when alternatives can have different payload types. For
+example, lexer tokens, parse results, commands, and IP address families.
+It's like a Tuple for each case. Unlike struct fields, the elements of each
+payload can't be named.
+
+For example, the standard library uses `__enum` for `IOErrorKind`, a
+platform-independent *category* of an I/O failure and `Optional`.
+It uses `__union` for `IpAddr` and `SocketAddr`, which hold either an IPv4
+or an IPv6 *address*.
+
+## Declare cases
+
+Each `case` declaration defines a single choice. Use `snake_case` to
+name each case.
+
+An enum case consists of a name alone: `case http`, `case ssh`. It has no
+parentheses or type list.
+
+A union case lists its payload types in parentheses: `case success(Int,
+String)`, `case fail(Error)`. Use empty parentheses for a case without a
+payload: `case none()`. The parentheses act as a constructor for the case.
+
+Payload types are positional. `Int, String` is not the same as `String,
+Int`. As with tuples, payload elements have no labels.
+
+## Body members
+
+An enum or union body can declare most of what a struct body can:
+
+{/* markdownlint-disable MD013 */}
+
+| Member                                                       | `struct`                   | `__enum`                   | `__union`                          |
+|--------------------------------------------------------------|----------------------------|----------------------------|------------------------------------|
+| `case` declarations                                          | No                         | `case name`                | `case name(T, ...)`, `case name()` |
+| `var` fields                                                 | Yes                        | No                         | No                                 |
+| Docstrings                                                   | On the type and fields     | On the type and cases      | On the type and cases              |
+| Instance methods, including `mut self`                       | Yes                        | Yes                        | Yes                                |
+| `@staticmethod` methods                                      | Yes                        | Yes                        | Yes                                |
+| `__init__` initializers                                      | Yes, including `@implicit` | Yes, including `@implicit` | Yes, including `@implicit`         |
+| Dunder and operator methods                                  | Yes                        | Yes                        | Yes                                |
+| Methods that replace a synthesized default                   | Yes                        | Yes                        | Yes                                |
+| `comptime` values, type aliases, parametric members          | Yes                        | Yes                        | Yes                                |
+| Copy constructor, `__init__(out self, *, copy: Self)`        | Yes                        | No: trivially copyable     | Yes, with `Copyable` declared      |
+| Move constructor, `__init__(out self, *, deinit move: Self)` | Yes                        | No: register-passable      | Yes                                |
+| `__deinit__`                                                 | Yes                        | No: trivially destroyable  | Yes                                |
+| Nested type declarations                                     | No                         | No                         | No                                 |
+
+{/* markdownlint-enable MD013 */}
+
+### Initializers
+
+An initializer builds the value by assigning a case to `self`. Provide all
+necessary arguments to construct the case:
+
+```mojo
+__enum Precision:
+    case single
+    case double
+
+    def __init__(out self, bits: Int):
+        if bits <= 32:
+            self = .single
+        else:
+            self = .double
+```
+
+Each union case declares a constructor with the case's name, which
+takes the payload values as arguments. This sample demonstrates using
+this within an initializer. The `move` case is constructed and assigned
+to `self`:
+
+```mojo
+__union Command:
+    case move(Int, Int, Int)
+    case resize(Int, Int)
+    case quit()
+
+    def __init__(out self, x: Int, y: Int):
+        self = .move(x, y, 0)
+```
+
+## Match on cases
+
+A `match` statement runs the body of the first case clause whose pattern
+matches. An enum case pattern is the case's name:
+
+```mojo
+def describe(method: HttpMethod) -> String:
+    match method:
+        case .get:
+            return "read"
+        case .post:
+            return "create"
+        case .put:
+            return "update"
+        case .delete:
+            return "destroy"
+```
+
+The following forms work for both enums and unions:
+
+- `|` joins patterns in one arm: `case .post | .put:`.
+- `case _` matches every case that earlier arms don't.
+- `case _ if <condition>` matches every case that earlier arms don't
+  *and* the condition is true.
+- `comptime match` selects an arm at compile time when the subject is a
+  compile-time value.
+
+Pattern matching is supported for `if`, `while`, and `guard` statements.
+
+### Union case patterns
+
+A union case pattern names the case and lists one subpattern for each
+payload element:
+
+{/* Check for additional pattern support */}
+
+```mojo
+__union Token(Copyable, Equatable, Writable):
+    case eof()
+    case identifier(String)
+    case keyword(String)
+
+def describe(token: Token) -> String:
+    match token:
+        case .eof():
+            return "end of input"
+        case .identifier(name) | .keyword(name): # bind to the same `name`
+            return String("word ", name)
+```
+
+- Each alternative in a `|` pattern must bind the same names.
+- To match any payload, write one `_` per element: `case .span(_, _):`.
+- A union case with no payload still needs its parentheses:
+  `case .eof():`.
+
+A `ref` binding writes through to the union:
+
+```mojo
+var token: Token = .identifier("count")
+match token:
+    case .identifier(ref name):
+        name += "er"
+    case _:
+        pass
+print(token)  # Token.identifier(counter)
+```
+
+### Exhaustiveness
+
+When a `match` doesn't cover every case and has no `case _` arm, the
+compiler warns and names the first missing case:
+
+```mojo
+__enum Suit:
+    case hearts
+    case spades
+
+def main():
+    var suit = Suit.spades
+    match suit:            # Warning: not exhaustive, missing 'spades'
+        case .hearts:
+            print("hearts")
+```
+
+The warning isn't an error. When no case matches, execution continues
+after the `match`. If this allows a function that must return a value
+to reach its end without a `return`, the compiler reports an error.
+
+### Open enums
+
+An enum can declare that its cases might not cover every value, so a
+later release can add cases without breaking callers. The standard
+library's `IOErrorKind` is open.
+
+To avoid an exhaustiveness warning, include a `case _` clause when
+matching an open enum, even if you list every currently declared case:
+
+```mojo
+match kind:
+    case .not_found:
+        return "missing"
+    case .permission_denied:
+        return "denied"
+    # Warning without this arm: not exhaustive, add a '_' case
+    case _:
+        return "other"
+```
+
+To make an enum open, set its `comptime _enum_is_exhaustive` member to
+`False`.
+
+## Replace the active case
+
+Assign a new case to change which case a value holds. For a union, the old
+payload is destroyed and replaced by the new payload. A method changes its
+own value through `mut self`:
+
+```mojo
+__union Connection(Writable):
+    case idle()
+    case open(Int)
+    case closed(String)
+
+    def close(mut self, reason: String):
+        self = .closed(reason)
+
+def main():
+    var connection: Connection = .open(3)
+    connection.close("peer reset")
+    print(connection)  # Connection.closed(peer reset)
+```
+
+## Trait conformance
+
+### Enums
+
+Every enum conforms to these traits without listing them:
+
+| Trait                     | Behavior                                   |
+|---------------------------|--------------------------------------------|
+| `Copyable`                | `copy()` returns the same case             |
+| `ImplicitlyCopyable`      | Assignment and argument passing copy       |
+| `Equatable`               | `==` is true when both values are one case |
+| `Hashable`                | Equal values produce the same hash         |
+| `RegisterPassable`        | Values pass in registers                   |
+| `TrivialRegisterPassable` | Copy, move, and destroy are bitwise        |
+
+`Writable` isn't automatic. Declare it to print an enum. The default
+implementation writes `TypeName.case` for both `print()` and `repr()`.
+
+Enums don't automatically conform to `Comparable`. Cases have a declaration
+order, but `<` and `>` don't use it. To order cases, write `__lt__()` and
+the other comparison methods yourself.
+
+### Unions
+
+Without a conformance list, a union conforms only to `Movable` and
+`Deinitable`. It isn't copyable, comparable, or printable until you
+declare those traits.
+
+The compiler supplies each default implementation. For the compiler to
+synthesize a trait's implementation, every payload element type must
+conform to that trait.
+
+### Conditional conformance
+
+A generic union can make its trait conformance conditional on the
+traits of its parameter types:
+
+```mojo
+__union Parsed[T: Copyable & Deinitable](
+    Copyable,
+    ImplicitlyCopyable where conforms_to(T, ImplicitlyCopyable),
+):
+    case value(Self.T)
+    case error(String)
+
+    def value_or(self, default: Self.T) -> Self.T:
+        match self:
+            case .value(v):
+                return v.copy()
+            case .error(_):
+                return default.copy()
+```
+
+`Parsed[Int]` is `ImplicitlyCopyable`. `Parsed[List[Int]]` is `Copyable`
+but not `ImplicitlyCopyable`. Inside the body, refer to a parameter as
+`Self.T`.

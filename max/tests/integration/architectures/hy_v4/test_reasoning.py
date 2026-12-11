@@ -73,6 +73,24 @@ def test_stream_tool_start_does_not_reopen_reasoning() -> None:
     assert delta.is_still_reasoning is False
 
 
+@pytest.mark.parametrize(
+    "prompt,expected",
+    [
+        pytest.param([10, THINK_START], True, id="template_opens_think"),
+        pytest.param(
+            [THINK_START, 10, THINK_END, 11, THINK_START],
+            True,
+            id="multi_turn_last_tag_open",
+        ),
+        pytest.param([10, THINK_START, THINK_END], False, id="think_off"),
+        pytest.param([10, 11], False, id="raw_completion_prompt"),
+        pytest.param([], False, id="empty"),
+    ],
+)
+def test_will_reason_after_prompt(prompt: list[int], expected: bool) -> None:
+    assert _parser().will_reason_after_prompt(prompt) is expected
+
+
 @pytest.mark.asyncio
 async def test_from_tokenizer_resolves_tool_section_start() -> None:
     parser = await HYV4ReasoningParser.from_tokenizer(

@@ -43,14 +43,11 @@ from std.ffi import (
 from std.sys import (
     bit_width_of,
     get_defined_bool,
-    get_defined_string,
-    is_defined,
     is_gpu,
     size_of,
 )
-from std.sys.compile import DebugLevel, OptimizationLevel
+from std.sys.compile import debug_level, optimization_level
 from std.sys.info import CompilationTarget
-from std.sys.defines import _is_bool_like
 
 from std.reflection import call_location, SourceLocation
 from std.builtin.rebind import downcast
@@ -62,7 +59,14 @@ from std.builtin.device_passable import (
 from std.atomic import Atomic
 from std.compile.compile import CompiledFunctionInfo
 from std.reflection import reflect, reflect_fn
-from std.memory import OwnedPointer, Pointer, unsafe_stack_allocation
+from std.memory import (
+    ImmOpaquePointer,
+    MutOpaquePointer,
+    OpaquePointer,
+    OwnedPointer,
+    Pointer,
+    unsafe_stack_allocation,
+)
 from std.memory import alloc, dealloc, ThinAllocation, Layout, MaybeUninit
 from std.memory.unsafe import bitcast
 
@@ -76,17 +80,13 @@ from std.utils import Variant
 from std.utils._serialize import _serialize_elements
 from std.utils.static_tuple import StaticTuple
 
-from ..info import _device_type_encoder_target
+from ..info import _encoder_target_for
 from max._plugin import MaxPluginForTarget
 
 from ..info import get_gpu_info, default_accelerator
 
-from ..compile import (
-    _compile_code,
-    _cross_compilation,
-    _ptxas_compile,
-    _to_sass,
-)
+from ..compile import _compile_code, _cross_compilation
+from .._dump import _dump_forms, _KernelDumps
 
 from ._device_context_metal import (
     MetalEnqueueFunctionArgs,
@@ -96,18 +96,6 @@ from ._device_context_metal import (
 
 from .. import _launch_args
 from .._launch_args import DeviceFunctionWrapper, _IdentityWrapper, DenseArgs
-
-from ..launch_config import (
-    ClusterExecutionConfig,
-    ExecutionConfig,
-    GridBlockExecutionConfig,
-    GridBlockLaunchConfig,
-    _supports_cluster_launch,
-)
-from ..nvidia.launch_config import (
-    ClusterAttributeLaunchConfig,
-    GridBlockAttributeLaunchConfig,
-)
 
 from max.gpu.host._driver_handles import (
     _CompletionFlagCpp,
@@ -794,10 +782,18 @@ struct _LegacyBufferArg[dtype: DType](DevicePointerLike, Movable):
 
 
 @fieldwise_init
-struct DefaultDeviceTypeEncoder(DeviceTypeEncoder):
-    """Provides a default implementation of the `DeviceTypeEncoder` trait."""
+struct DefaultDeviceTypeEncoder[device_target: CompilationTarget](
+    DeviceTypeEncoder
+):
+    """Provides a default implementation of the `DeviceTypeEncoder` trait.
 
-    comptime _raw_mlir_target = _device_type_encoder_target()
+    Parameters:
+        device_target: The target of the device the arguments are encoded for.
+            The encoder's layout follows it, unless the target's plugin asks
+            for the host layout.
+    """
+
+    comptime _raw_mlir_target = _encoder_target_for[Self.device_target]()
 
     def encode_device_ptr[
         DevicePointerType: DevicePointerLike
@@ -1048,8 +1044,10 @@ struct LegacyDeviceBuffer[dtype: DType](
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         """Device dtype mapping from DeviceBuffer to the device's `Pointer`."""
-        # An empty buffer has no device pointer, so nothing is encoded.
+        # An empty buffer has no storage to bind. Pass only its address, so
+        # that the argument slot is always written.
         if len(self) == 0:
+            self._device_ptr._to_device_type(encoder, target)
             return
         encoder.encode_device_ptr(
             _LegacyBufferArg[Self.dtype](
@@ -2275,7 +2273,7 @@ struct LegacyDeviceEvent(ImplicitlyCopyable):
 
 def _check_func_attribute(func_attribute: OptionalReg[FuncAttribute]) raises:
     """Raises unless the attribute is `MAX_DYNAMIC_SHARED_SIZE_BYTES`."""
-    if case .Some(attr) = func_attribute:
+    if case .some(attr) = func_attribute:
         if attr.attribute != Attribute.MAX_DYNAMIC_SHARED_SIZE_BYTES:
             raise Error(
                 "the function attribute '",
@@ -2333,10 +2331,6 @@ def _enqueue_packed_checked[
         )
 
 
-def _is_path_like(ss: StringSpan) -> Bool:
-    return ss.startswith("/") or ss.startswith("~") or ss.startswith("./")
-
-
 # const char *AsyncRT_DeviceContext_loadFunctionWithDebugName(
 #     const DeviceFunction **result, const DeviceContext *ctx,
 #     const char *moduleName, const char *functionName, const char *data,
@@ -2370,7 +2364,7 @@ def _load_function(
     Raises:
         If the runtime fails to load the kernel.
     """
-    comptime debug_level = DebugLevel.level
+    comptime debug_level_str = debug_level.level
     # An owned copy: a StaticString's C span is not guaranteed to be
     # NUL-terminated, and the shim reads the name up to the first NUL.
     var owned_debug_name = String(debug_name)
@@ -2395,8 +2389,8 @@ def _load_function(
             function_name.as_c_string_span(),
             asm.as_c_string_span(),
             c_size_t(asm.byte_length()),
-            debug_level.as_c_string_span(),
-            Int32(Int(OptimizationLevel)),
+            debug_level_str.as_c_string_span(),
+            Int32(Int(optimization_level)),
             owned_debug_name.as_c_string_span(),
         ),
     )
@@ -2413,7 +2407,6 @@ struct LegacyDeviceFunction[
     target: CompilationTarget = default_accelerator(),
     compile_options: StaticString = target.default_compile_options(),
     link_options: StaticString = "",
-    _ptxas_info_verbose: Bool = False,
 ](ImplicitlyCopyable):
     """Represents a compiled device function for GPU execution.
 
@@ -2430,7 +2423,6 @@ struct LegacyDeviceFunction[
         target: The target architecture for compilation. Defaults to the current GPU target.
         compile_options: The string of compilation options to pass to the compiler.
         link_options: The string of linker options to pass to the linker.
-        _ptxas_info_verbose: Whether to enable verbose PTX assembly output. Defaults to False.
 
     Example:
 
@@ -2579,188 +2571,24 @@ struct LegacyDeviceFunction[
             )
         )
 
-    @staticmethod
-    def _dump_q[name: String, val: _DumpPath]() -> Tuple[Bool, _DumpPath]:
-        comptime env_var = "DUMP_GPU_" + name.upper()
-
-        comptime if is_defined[env_var]():
-            comptime env_val = get_defined_string[env_var]()
-
-            comptime if _is_bool_like[env_val]():
-                comptime env_bool_val = get_defined_bool[env_var]()
-                return env_bool_val, _DumpPath(env_bool_val)
-            elif _is_path_like(env_val):
-                return True, _DumpPath(Path(env_val))
-            else:
-                comptime assert False, String(
-                    "the environment variable '",
-                    env_var,
-                    (
-                        "' is not a valid value. The value should either be"
-                        " a boolean value or a path like value, but got '"
-                    ),
-                    env_val,
-                    "'",
-                )
-
-        elif val.isa[Bool]():
-            return val.unsafe_get[Bool](), val
-
-        elif val.isa[Path]():
-            return val.unsafe_get[Path]() != Path(""), val
-
-        elif val.isa[StaticString]():
-            return val.unsafe_get[StaticString]() != "", val
-
-        else:
-            return val.isa[def() thin -> Path](), val
-
-    @staticmethod
-    def _cleanup_asm(s: StringSpan) -> String:
-        return (
-            String(s)
-            .replace("\t// begin inline asm\n", "")
-            .replace("\t// end inline asm\n", "")
-            .replace("\t;;#ASMSTART\n", "")
-            .replace("\t;;#ASMEND\n", "")
-        )
-
-    def _expand_path(imm self, path: Path) -> Path:
-        """If the path contains a `%` character, it is replaced with the module
-        name. This allows one to dump multiple kernels which are disambiguated
-        by the module name.
-        """
-        return String(path).replace("%", self._func_impl.module_name)
-
-    def _expand_path(imm self, path: StaticString) -> Path:
-        """If the path contains a `%` character, it is replaced with the module
-        name. This allows one to dump multiple kernels which are disambiguated
-        by the module name.
-        """
-        return String(path).replace("%", self._func_impl.module_name)
-
-    @inline(.never)
-    def dump_rep[
-        dump_asm: _DumpPath = False,
-        dump_llvm: _DumpPath = False,
-        _dump_sass: _DumpPath = False,
-    ](imm self) raises:
-        """Dumps various representations of the compiled device function.
-
-        This method dumps the assembly, LLVM IR, and/or SASS code for the compiled
-        device function based on the provided parameters. The output can be directed
-        to stdout or written to files.
+    @doc_hidden
+    def _dump[dumps: _KernelDumps](imm self) raises:
+        """Dumps the forms of the compiled function that `dumps` and the
+        `DUMP_GPU_*` defines request.
 
         Parameters:
-            dump_asm: Controls dumping of assembly code. Can be a boolean, a file path,
-                or a function returning a file path.
-            dump_llvm: Controls dumping of LLVM IR. Can be a boolean, a file path,
-                or a function returning a file path.
-            _dump_sass: Controls dumping of SASS code (internal use). Can be a boolean,
-                a file path, or a function returning a file path. Runs
-                the `ptxas` and `nvdisasm` named by the `MODULAR_PTXAS_PATH`
-                and `MODULAR_NVDISASM_PATH` environment variables if set,
-                otherwise the ones in `/usr/local/cuda/bin`.
+            dumps: Where to dump each form.
 
         Raises:
-            If any file operations fail during the dumping process.
-
-        Notes:
-
-        When a path contains '%', it will be replaced with the module name to
-        help disambiguate multiple kernel dumps.
+            If a dump file can't be written, or a CUDA toolkit tool fails.
         """
-
-        # Get ASM - either from the pre-compiled func_impl or by compiling now
-        def get_asm() {imm} -> StaticString:
-            comptime if Self._emission_kind == "asm":
-                return self._func_impl.asm
-            return _compile_code[
-                Self.func,
-                emission_kind="asm",
-                target=Self.target,
-                compile_options=Self.compile_options,
-                link_options=Self.link_options,
-            ]().asm
-
-        comptime if Self._ptxas_info_verbose:
-            print(_ptxas_compile[Self.target](String(get_asm()), options="-v"))
-
-        comptime dump_asm_tup = Self._dump_q["asm", dump_asm]()
-        comptime do_dump_asm = dump_asm_tup[0]
-        comptime dump_asm_val = dump_asm_tup[1]
-
-        comptime if do_dump_asm:
-            var asm = self._cleanup_asm(get_asm())
-
-            comptime if dump_asm_val.isa[def() thin -> Path]():
-                comptime dump_asm_fn = dump_asm_val.unsafe_get[
-                    def() thin -> Path
-                ]()
-                dump_asm_fn().write_text(asm)
-            elif dump_asm_val.isa[Path]():
-                self._expand_path(dump_asm_val.unsafe_get[Path]()).write_text(
-                    asm
-                )
-            elif dump_asm_val.isa[StaticString]():
-                self._expand_path(
-                    dump_asm_val.unsafe_get[StaticString]()
-                ).write_text(asm)
-            else:
-                print(asm)
-
-        comptime dump_sass_tup = Self._dump_q["sass", _dump_sass]()
-        comptime do_dump_sass = dump_sass_tup[0]
-        comptime dump_sass_val = dump_sass_tup[1]
-
-        comptime if do_dump_sass:
-            var ptx = Self._cleanup_asm(get_asm())
-            var sass = _to_sass[Self.target](ptx)
-
-            comptime if dump_sass_val.isa[def() thin -> Path]():
-                comptime _dump_sass_fn = dump_sass_val.unsafe_get[
-                    def() thin -> Path
-                ]()
-                _dump_sass_fn().write_text(sass)
-            elif dump_sass_val.isa[Path]():
-                self._expand_path(dump_sass_val.unsafe_get[Path]()).write_text(
-                    sass
-                )
-            elif dump_sass_val.isa[StaticString]():
-                self._expand_path(
-                    dump_sass_val.unsafe_get[StaticString]()
-                ).write_text(sass)
-            else:
-                print(sass)
-
-        comptime dump_llvm_tup = Self._dump_q["llvm", dump_llvm]()
-        comptime do_dump_llvm = dump_llvm_tup[0]
-        comptime dump_llvm_val = dump_llvm_tup[1]
-
-        comptime if do_dump_llvm:
-            var llvm = _compile_code[
-                Self.func,
-                emission_kind="llvm-opt",
-                target=Self.target,
-                compile_options=Self.compile_options,
-                link_options=Self.link_options,
-            ]().asm
-
-            comptime if dump_llvm_val.isa[def() thin -> Path]():
-                comptime dump_llvm_fn = dump_llvm_val.unsafe_get[
-                    def() thin -> Path
-                ]()
-                dump_llvm_fn().write_text(llvm)
-            elif dump_llvm_val.isa[Path]():
-                self._expand_path(dump_llvm_val.unsafe_get[Path]()).write_text(
-                    llvm
-                )
-            elif dump_llvm_val.isa[StaticString]():
-                self._expand_path(
-                    dump_llvm_val.unsafe_get[StaticString]()
-                ).write_text(llvm)
-            else:
-                print(llvm)
+        _dump_forms[
+            Self.func,
+            target=Self.target,
+            compile_options=Self.compile_options,
+            link_options=Self.link_options,
+            dumps=dumps,
+        ]()
 
     @inline(.always)
     def _check_pdl_wait(imm self, attributes: List[LaunchAttribute]) raises:
@@ -2856,20 +2684,9 @@ struct LegacyDeviceFunction[
     ) raises:
         self._check_pdl_wait(attributes)
         comptime num_args = Ts.length
-        # A kernel may take no arguments; keep the buffers non-empty.
-        comptime num_slots = max(num_args, 1)
+        var dense_args = DenseArgs(*args)
 
-        var dense_args = DenseArgs[args.origin, num_slots]()
-
-        comptime for i in range(num_args):
-            dense_args.addrs.unsafe_get(i) = Pointer(to=args[i]).unsafe_bitcast[
-                NoneType
-            ]()
-
-        comptime for i in range(num_args):
-            dense_args.sizes.unsafe_get(i) = UInt64(size_of[Ts[i]]())
-
-        if case .Some(cluster_dim) = cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
 
         for i in range(len(constant_memory)):
@@ -2975,32 +2792,23 @@ struct LegacyDeviceFunction[
 
         var translated_arg_offsets = validated_args[1].copy()
 
-        # We need the total byte size of arguments as a compile time constant,
-        # so we break out the calculation into a function executed at compile
-        # time.
-        def calculate_args_size() -> Int:
-            var tmp_args_size = 8  # always reserve 8 extra bytes for alignment.
-
-            comptime for i in range(num_encoded):
-                comptime actual_arg_type = Ts[i]
-                tmp_args_size += align_up(
-                    size_of[actual_arg_type.device_type, target=Self.target](),
-                    8,
-                )
-            return tmp_args_size
-
-        comptime args_size = calculate_args_size()
+        comptime args_layout = _launch_args._encoded_args_layout[
+            Self.target, Ts
+        ]()
 
         # Space to store the arguments to the kernel that have been converted
         # from host dtype to device dtype. Shared by both the Metal and the
-        # default branch below.
-        var translated_args = Array[Byte, args_size](uninitialized=True)
+        # default branch below. The extra `args_layout.align` bytes let the
+        # arguments start at an aligned address.
+        var translated_args = Array[Byte, args_layout.size + args_layout.align](
+            uninitialized=True
+        )
         var start_addr = Int(translated_args.unsafe_ptr())
-        var extra_align = align_up(start_addr, 8) - start_addr
+        var extra_align = align_up(start_addr, args_layout.align) - start_addr
 
         # Launch attributes and constant-memory copies are independent of the
         # arg-encoding scheme, so apply them once before branching on backend.
-        if case .Some(cluster_dim) = cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
 
         if constant_memory:
@@ -3050,7 +2858,7 @@ struct LegacyDeviceFunction[
             # The device type encoder is passed into
             # `DevicePassable._to_device_type()` to enable target specific
             # encoding of device types.
-            var device_type_encoder = DefaultDeviceTypeEncoder()
+            var device_type_encoder = DefaultDeviceTypeEncoder[Self.target]()
 
             comptime for i in range(num_encoded):
                 # If the arg offset is negative then the corresponding declared
@@ -3306,7 +3114,7 @@ struct LegacyDeviceExternalFunction[
         #     size_t dataLen, const char *debugLevel, int32_t optimizationLevel)
         var module_name = StaticString("")
         var result: _DeviceFunctionPtr[mut=True] = {}
-        var debug_level = String(DebugLevel)
+        var debug_level_str = String(debug_level)
         _checked(
             external_call[
                 "AsyncRT_DeviceContext_loadFunction",
@@ -3317,7 +3125,7 @@ struct LegacyDeviceExternalFunction[
                 type_of(function_name.as_c_string_span()),
                 type_of(asm.as_c_string_span()),
                 c_size_t,
-                type_of(debug_level.as_c_string_span()),
+                type_of(debug_level_str.as_c_string_span()),
                 Int32,
             ](
                 Pointer(to=result),
@@ -3326,8 +3134,8 @@ struct LegacyDeviceExternalFunction[
                 function_name.as_c_string_span(),
                 asm.as_c_string_span(),
                 c_size_t(asm.byte_length()),
-                debug_level.as_c_string_span(),
-                Int32(Int(OptimizationLevel)),
+                debug_level_str.as_c_string_span(),
+                Int32(Int(optimization_level)),
             )
         )
         self._handle = result
@@ -3390,7 +3198,7 @@ struct LegacyDeviceExternalFunction[
 
         comptime num_args = Ts.length
 
-        var dense_args = DenseArgs[ImmutAnyOrigin, num_args]()
+        var dense_args = DenseArgs[ImmAnyOrigin, num_args]()
 
         comptime for i in range(num_args):
             dense_args.addrs.unsafe_get(i) = (
@@ -3399,7 +3207,7 @@ struct LegacyDeviceExternalFunction[
                 .as_unsafe_any_origin()
             )
 
-        if case .Some(cluster_dim) = cluster_dim:
+        if case .some(cluster_dim) = cluster_dim:
             attributes.append(LaunchAttribute.from_cluster_dim(cluster_dim))
 
         if constant_memory:
@@ -3578,86 +3386,6 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
     """
 
     # ===-------------------------------------------------------------------===#
-    # Aliases
-    # ===-------------------------------------------------------------------===#
-
-    # DeviceContext is only usable on hosts so `current()` will always be a CPU.
-    comptime CPU = LegacyDeviceContext[CompilationTarget.current()]
-    """DeviceContext type for the current CPU target."""
-
-    comptime Unknown = LegacyDeviceContext[CompilationTarget._unknown()]
-    """DeviceContext type whose compilation target is not statically known."""
-
-    comptime Optional[
-        target: CompilationTarget = default_accelerator()
-    ] = Optional[LegacyDeviceContext[target]]
-    """Convenience type alias for an `Optional[DeviceContext[_]]` type parameter.
-
-    This associated type worksaround Mojo's missing support for nested
-    auto-parameterization. Mojo does not currently support argument types like:
-
-    ```mojo
-    ctx: Optional[DeviceContext[_]],
-    ```
-
-    because `_` unbound parameters can only be used in the top-level type of a
-    argument type annotation.
-
-    However, using this alias, auto-parameterization works:
-
-    ```mojo
-    ctx: DeviceContext.Optional,
-
-    # equivalent, also works:
-    ctx: DeviceContext.Optional,
-    ```
-
-    This alias may be removed once Mojo supports nested auto-parameterization.
-    """
-
-    comptime NoneValue = Optional[LegacyDeviceContext.CPU]()
-    """Convenience helper for constructing a default value for
-    `DeviceContext.Optional` parameters. This guides type inference to the CPU
-    `target` when the default argument value is used, so omitting the context
-    means "run on the CPU".
-
-    Intended to be used like:
-
-    ```mojo
-    ctx: DeviceContext.Optional = DeviceContext.NoneValue,
-    ```
-    """
-
-    comptime default_device_info = get_gpu_info[Self.target._arch()]()
-    """`GPUInfo` object for the default accelerator."""
-
-    comptime FunctionWrapper: DeviceFunctionWrapper = MaxPluginForTarget[
-        Self.target
-    ].FunctionWrapper
-    """Selects the function `compile_function` compiles for a user kernel.
-
-    Read from `MaxPluginHooks`, which the HAL backend reads the same member
-    from, so both backends pick the same wrapper for a target.
-    """
-
-    comptime ExecutionConfigType: ExecutionConfig = (
-        ClusterAttributeLaunchConfig if _supports_cluster_launch[
-            Self.target
-        ]() else (
-            GridBlockAttributeLaunchConfig if Self.target.is_nvidia_gpu() else GridBlockLaunchConfig
-        )
-    )
-    """The launch configuration type with every launch capability this target
-    supports.
-
-    On NVIDIA targets it carries launch attributes, and from sm_90 on also
-    thread block clusters.
-
-    Generic code checks for a capability with `conforms_to`, for example
-    `conforms_to(DeviceContext[].ExecutionConfigType, ClusterExecutionConfig)`.
-    """
-
-    # ===-------------------------------------------------------------------===#
     # Fields
     # ===-------------------------------------------------------------------===#
 
@@ -3667,23 +3395,6 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
     # ===-------------------------------------------------------------------===#
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
-
-    @staticmethod
-    @inline(.always)
-    def _default_api() -> String:
-        """Returns the device API that matches this context's target.
-
-        Resolving the API from `Self.target` keeps CPU targets from looking up
-        GPU device info, which only exists for accelerator targets.
-
-        Returns:
-            `"cpu"` for a CPU target, otherwise the API of the target
-            accelerator.
-        """
-        comptime if Self.target.is_cpu():
-            return "cpu"
-        else:
-            return String(Self.default_device_info.api)
 
     @staticmethod
     def _api_matches_target(api: String) -> Bool:
@@ -3704,7 +3415,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         out self,
         device_id: Int = 0,
         *,
-        var api: String = Self._default_api(),
+        var api: String,
     ) raises:
         """Constructs a `DeviceContext` for the specified device.
 
@@ -3715,9 +3426,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         Args:
             device_id: ID of the accelerator device. If not specified, uses
                 the default accelerator (device 0).
-            api: Requested device API (for example, "cuda" or "hip"). Defaults
-                to the device API of this context's target, which is "cpu" for
-                a CPU target.
+            api: Requested device API (for example, "cuda" or "hip").
 
         Raises:
             If `api` does not match this context's target (a CPU target
@@ -3834,53 +3543,6 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
     # Factory methods
     # ===-------------------------------------------------------------------===#
 
-    @staticmethod
-    def cpu() -> LegacyDeviceContext.CPU:
-        """Creates a CPU `DeviceContext`.
-
-        Returns:
-            A new CPU `DeviceContext`.
-        """
-        try:
-            return LegacyDeviceContext.CPU(api="cpu")
-        except e:
-            abort(t"unable to create CPU DeviceContext: {e}")
-
-    @inline(.always)
-    def assert_cpu_target(var self) -> LegacyDeviceContext.CPU:
-        """Temporary function to assert and cast this DeviceContext to the CPU
-        target.
-
-        This method will be removed once all uses have migrated to static CPU
-        DeviceContext target types.
-
-        The check is performed at runtime on the context's API, since the
-        static `target` of a plain `DeviceContext` is always the default
-        accelerator, even for contexts created with `api="cpu"`.
-
-        Returns:
-            This device context cast to the CPU target.
-        """
-        if self.api() != "cpu":
-            abort(
-                String(
-                    t"using DeviceContext with non-CPU target is not supported"
-                    t" from: {call_location()}"
-                )
-            )
-        return rebind_var[LegacyDeviceContext.CPU](self)
-
-    # FIXME: The more obvious spelling of this currently crashes the compiler:
-    #    context.map(DeviceContext.assert_cpu_target)
-    @staticmethod
-    def _map_assert_cpu_target(
-        ctx: LegacyDeviceContext.Optional,
-    ) -> Optional[LegacyDeviceContext.CPU]:
-        var cpu_ctx = Optional[LegacyDeviceContext.CPU]()
-        if case .Some(gpu_ctx) = ctx:
-            cpu_ctx = gpu_ctx.assert_cpu_target()
-        return cpu_ctx^
-
     # TODO(MSTDL-3258): Remove once all APIs fully support generic DeviceContext
     @inline(.always)
     def assert_default_target(self) -> LegacyDeviceContext[]:
@@ -3905,18 +3567,6 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
             t" {call_location()}"
         )
         return rebind[LegacyDeviceContext[]](self)
-
-    @inline(.always)
-    def into_unknown_target(self) -> LegacyDeviceContext.Unknown:
-        """Erases this DeviceContext's static target.
-
-        For code that only uses the context's handle, so it neither needs nor
-        should assume a target.
-
-        Returns:
-            This device context with an unknown target.
-        """
-        return rebind[LegacyDeviceContext.Unknown](self)
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders
@@ -3987,18 +3637,6 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
             A `Device` that borrows this context.
         """
         return {Pointer(to=self).as_imm()}
-
-    @deprecated("Use `DeviceContext.device().get_name()` instead.")
-    def name(self) -> String:
-        """Returns the device name, defined by the native device API.
-
-        Returns:
-            A string containing the device name.
-        """
-        try:
-            return self.device().get_name()
-        except e:
-            abort(String(e))
 
     def api(self) -> String:
         """Returns the name of the API used to program the device.
@@ -5655,19 +5293,6 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         except:
             return False
 
-    @deprecated("Use `DeviceContext.device().id` instead.")
-    @inline(.always)
-    def id(self) raises -> Int64:
-        """Returns the ID associated with this device.
-
-        Returns:
-            The unique device ID as an Int64.
-
-        Raises:
-            If there's an error retrieving the device ID.
-        """
-        return self.device().id
-
     @doc_hidden
     @inline(.always)
     def compute_capability(self) raises -> Int:
@@ -5697,20 +5322,6 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
             location=call_location(),
         )
         return Int(compute_capability)
-
-    @deprecated("Use `DeviceContext.device().get_arch()` instead.")
-    @doc_hidden
-    @inline(.always)
-    def arch_name(self) raises -> String:
-        """Returns the architecture name of this device.
-
-        Returns:
-            The architecture name, such as `gfx942`.
-
-        Raises:
-            If there's an error retrieving the architecture name.
-        """
-        return self.device().get_arch()
 
     @inline(.always)
     def get_memory_info(self) raises -> Tuple[c_size_t, c_size_t]:
@@ -5761,24 +5372,6 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         )
 
         return (free, total)
-
-    @deprecated(
-        "Use `DeviceContext.device().can_access_peer(peer.device())` instead."
-    )
-    @inline(.always)
-    def can_access(self, peer: LegacyDeviceContext) raises -> Bool:
-        """Returns True if this device can access the identified peer device.
-
-        Args:
-            peer: The peer device to check for accessibility.
-
-        Returns:
-            True if the current device can access the peer device, False otherwise.
-
-        Raises:
-            If there's an error checking peer access capability.
-        """
-        return self.device().can_access_peer(peer.device())
 
     @inline(.always)
     def enable_peer_access(self, peer: LegacyDeviceContext) raises:
@@ -5905,7 +5498,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
     @staticmethod
     @inline(.always)
-    def number_of_devices(*, var api: String = Self._default_api()) -> Int:
+    def number_of_devices(*, var api: String) -> Int:
         """Returns the number of devices available that support the specified API.
 
         This function queries the system for available devices that support the
@@ -5913,8 +5506,7 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
         accelerators are available before allocating resources or distributing work.
 
         Args:
-            api: Requested device API (for example, "cuda" or "hip"). Defaults
-                to the device API specified by current target accelerator.
+            api: Requested device API (for example, "cuda" or "hip").
 
         Returns:
             The number of available devices supporting the specified API.
@@ -5926,9 +5518,6 @@ struct LegacyDeviceContext[target: CompilationTarget = default_accelerator()](
 
         # Get number of CUDA devices
         var num_cuda_devices = DeviceContext.number_of_devices(api="cuda")
-
-        # Get number of devices for the default API
-        var num_devices = DeviceContext.number_of_devices()
         ```
         """
         # int32_t *AsyncRT_DeviceContext_numberOfDevices(const char* kind)
@@ -6337,215 +5926,6 @@ struct LegacyDevice[target: CompilationTarget, origin: ImmOrigin](
             location=call_location(),
         )
         return result
-
-
-struct LegacyDeviceContextArray[
-    length: Int,
-    target: CompilationTarget = default_accelerator(),
-](Copyable, Sized):
-    """A fixed-size collection of `DeviceContext` values.
-
-    Used by multi-device custom-op `execute` methods to receive one
-    `DeviceContext` per participating device. The graph compiler
-    recognizes this type and synthesizes it from the per-device contexts
-    discovered on the operation, so kernels can index into it like a
-    homogeneous array without the compiler having to introspect a generic
-    `Array` parameter.
-
-    Parameters:
-        length: The number of `DeviceContext` values in the collection.
-        target: The target compilation accelerator.
-    """
-
-    # ===-------------------------------------------------------------------===#
-    # Aliases
-    # ===-------------------------------------------------------------------===#
-
-    @deprecated(
-        "`DeviceContextArray.size` is deprecated, use"
-        " `DeviceContextArray.length`."
-    )
-    comptime size = Self.length
-    """The number of `DeviceContext` values in the collection. Deprecated
-    alias for `length`."""
-
-    # ===-------------------------------------------------------------------===#
-    # Fields
-    # ===-------------------------------------------------------------------===#
-
-    var device_contexts: Array[LegacyDeviceContext[Self.target], Self.length]
-    """The underlying storage for the per-device contexts."""
-
-    # ===-------------------------------------------------------------------===#
-    # Life cycle methods
-    # ===-------------------------------------------------------------------===#
-
-    def __init__(out self) raises:
-        """Initialize with DeviceContext(device_id=id) for id in [0, length).
-
-        Raises:
-            If creating any device context fails.
-        """
-        var scratch = Array[
-            Optional[LegacyDeviceContext[Self.target]], Self.length
-        ]()
-
-        for i in range(Self.length):
-            scratch[i] = LegacyDeviceContext[Self.target](device_id=i)
-
-        self.device_contexts = Array[
-            LegacyDeviceContext[Self.target], Self.length
-        ](
-            fill_with=lambda (i: Int) {ref} -> LegacyDeviceContext[
-                Self.target
-            ]: scratch[i].take()
-        )
-
-    @inline(.always)
-    def __init__(
-        out self,
-        var device_contexts: Array[
-            LegacyDeviceContext[Self.target], Self.length
-        ],
-    ):
-        """Initialize from an `Array` of `DeviceContext` values.
-
-        Args:
-            device_contexts: The per-device contexts to store.
-        """
-        self.device_contexts = device_contexts^
-
-    @inline(.always)
-    def __init__[
-        *, __literal_size__: Int
-    ](
-        out self: LegacyDeviceContextArray[__literal_size__, Self.target],
-        var *device_contexts: LegacyDeviceContext[Self.target],
-        __list_literal__: NoneType = None,
-    ):
-        """Initialize from a variadic sequence of `DeviceContext` values.
-
-        The graph compiler's multi-device lowering path uses this
-        constructor: it synthesizes `DeviceContextArray[length=N](ctx0,
-        ctx1, ..., ctxN-1)` directly from the per-device contexts attached
-        to the kernel, so the wrapper avoids forcing callers to assemble an
-        `Array` themselves.
-
-        Parameters:
-            __literal_size__: The number of contexts in the literal, inferred
-                from the number of elements given.
-
-        Args:
-            device_contexts: One `DeviceContext` per device, exactly
-                `length` of them.
-            __list_literal__: Marker that lets this constructor accept
-                list-literal syntax (`var l: DeviceContextArray[N] = [c0, c1]`).
-        """
-        self.device_contexts = {uninitialized = True}
-        var ptr = self.device_contexts.unsafe_ptr()
-        comptime for i in range(__literal_size__):
-            ptr.unsafe_offset(i).unsafe_write_move_from(
-                Pointer(to=device_contexts[i])
-            )
-
-        # Do not destroy the elements when their backing storage goes away.
-        device_contexts^._annihilate()
-
-    # ===-------------------------------------------------------------------===#
-    # Operator dunders
-    # ===-------------------------------------------------------------------===#
-
-    def __getitem_param__[index: Int](self) -> LegacyDeviceContext[Self.target]:
-        """Access a `DeviceContext` at a compile-time known index.
-
-        Parameters:
-            index: A compile-time integer index.
-
-        Returns:
-            The `DeviceContext` at the specified index.
-        """
-        return self.device_contexts[index]
-
-    def __getitem__[
-        I: Indexer, //
-    ](self, idx: I) -> LegacyDeviceContext[Self.target]:
-        """Access a `DeviceContext` using a runtime index value.
-
-        Parameters:
-            I: A type that conforms to the `Indexer` trait.
-
-        Args:
-            idx: A runtime index value that conforms to the `Indexer` trait.
-
-        Returns:
-            The `DeviceContext` at the specified index.
-        """
-        return self.device_contexts[idx]
-
-    # ===-------------------------------------------------------------------===#
-    # Trait implementations
-    # ===-------------------------------------------------------------------===#
-
-    def __len__(self) -> Int:
-        """Get the number of `DeviceContext` values in the collection.
-
-        Returns:
-            The size of the collection as specified by the `length` parameter.
-        """
-        return Self.length
-
-    # ===-------------------------------------------------------------------===#
-    # Methods
-    # ===-------------------------------------------------------------------===#
-
-    def filter_gpu_contexts[
-        num_gpu_devices: Int
-    ](self) raises -> Array[LegacyDeviceContext[Self.target], num_gpu_devices]:
-        """Filters CPU contexts out and returns the GPU contexts in order.
-
-        Some kernels receive a `DeviceContextArray` that mixes GPU contexts
-        with CPU contexts carrying host-side pointers. Most kernels only
-        want the GPU contexts in launch order, packed into a fixed-size
-        `Array`.
-
-        Parameters:
-            num_gpu_devices: The expected number of GPU contexts. Used as
-                the size of the returned `Array`.
-
-        Returns:
-            An `Array` of size `num_gpu_devices` containing the GPU
-            contexts in their original order.
-
-        Raises:
-            If the number of GPU contexts in the list is not equal to
-            `num_gpu_devices`.
-        """
-        # Validate the count up front. Passing a partially-filled staging
-        # array to `unsafe_assume_initialized=` would still be UB at the
-        # eventual destruction of the returned `Array`.
-        var gpu_count = 0
-        for i in range(Self.length):
-            if self[i].api() != "cpu":
-                gpu_count += 1
-        if gpu_count != num_gpu_devices:
-            raise Error("Invalid number of GPU device contexts")
-
-        # Build the result in a `MaybeUninit` staging array. Its
-        # `__deinit__` is a no-op, so the staging array is safe to drop even
-        # with uninitialized slots in scope (e.g. on an early raise). The
-        # `unsafe_assume_initialized=` constructor then moves every slot
-        # into a fully-initialized `Array[DeviceContext]`.
-        var staging = Array[
-            MaybeUninit[LegacyDeviceContext[Self.target]], num_gpu_devices
-        ](uninitialized=True)
-        var dev_idx = 0
-        for i in range(Self.length):
-            if self[i].api() != "cpu":
-                staging[dev_idx].unsafe_write(LegacyDeviceContext(copy=self[i]))
-                dev_idx += 1
-        return Array[LegacyDeviceContext[Self.target], num_gpu_devices](
-            unsafe_assume_initialized=staging^
-        )
 
 
 struct LegacyDeviceMulticastBuffer[dtype: DType]:

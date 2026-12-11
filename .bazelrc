@@ -11,6 +11,11 @@ import %workspace%/build/wrapper.bazelrc
 
 build --remote_instance_name=modular-public
 
+# The Mach engine crates are not yet exported, so the open-source
+# `max serve --cascade` keeps the Python engine. Flip this default when
+# the export carries them.
+build --//max/python/max/experimental/cascade:with_mach=false
+
 build:ci --mojoprecompilecopt=-Werror
 # Match internal CI, which tests optimized builds.
 build:ci --compilation_mode=opt

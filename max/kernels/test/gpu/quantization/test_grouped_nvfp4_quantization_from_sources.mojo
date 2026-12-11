@@ -22,7 +22,6 @@ padding rows included.
 
 from std.math import ceildiv
 from std.memory import bitcast
-from std.memory.alloc import unsafe_alloc
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal
 from layout import Coord, Idx, TileTensor, row_major
@@ -71,7 +70,7 @@ def test_from_sources[
     comptime GARBAGE = 0x5A
 
     var num_slots = num_tokens * top_k
-    var experts = unsafe_alloc[Int](max(num_slots, 1))
+    var experts = List(length=max(num_slots, 1), fill=0)
     var state = UInt64(0x9E3779B97F4A7C15) + UInt64(num_tokens)
     for t in range(num_tokens):
         for k in range(top_k):
@@ -90,29 +89,34 @@ def test_from_sources[
 
     # A stable counting sort over the local groups, then one trailing range
     # for every other expert's slots.
-    var counts = unsafe_alloc[Int](num_groups + 1)
-    for g in range(num_groups + 1):
-        counts[g] = 0
+    var counts = List(length=num_groups + 1, fill=0)
     for s in range(num_slots):
         counts[min(experts[s], num_groups)] += 1
-    var row_offsets_host = unsafe_alloc[UInt32](num_groups + 1)
-    var cursor = unsafe_alloc[Int](num_groups + 1)
+    var row_offsets_host = List(length=num_groups + 1, fill=UInt32(0))
+    var cursor = List(length=num_groups + 1, fill=0)
     var at = 0
     for g in range(num_groups + 1):
         cursor[g] = at
         row_offsets_host[g] = UInt32(at)
         at += counts[g]
-    var order_host = unsafe_alloc[UInt32](max(num_slots, 1))
-    var restore_host = unsafe_alloc[UInt32](max(num_slots, 1))
+    var order_host = List(length=max(num_slots, 1), fill=UInt32(0))
+    var restore_host = List(length=max(num_slots, 1), fill=UInt32(0))
     for s in range(num_slots):
         var key = min(experts[s], num_groups)
         order_host[cursor[key]] = UInt32(s)
         restore_host[s] = UInt32(cursor[key])
         cursor[key] += 1
 
-    var scales_offsets_host = unsafe_alloc[UInt32](num_groups)
-    var expert_ids_host = unsafe_alloc[Int32](num_groups)
-    var sf_host = unsafe_alloc[Float32](num_groups)
+    var scales_offsets_host = List(length=num_groups, fill=UInt32(0))
+    var expert_ids_host = List[Int32](
+        length=num_groups, fill_with=lambda g: Int32(g)
+    )
+    var sf_host = List[Float32](
+        length=num_groups,
+        fill_with=lambda g: (
+            Float32(0.5) + Float32(0.03) * Float32(g) if per_expert_sf else 0.75
+        ),
+    )
     var tile_start = 0
     for g in range(num_groups):
         var rows = Int(row_offsets_host[g + 1]) - Int(row_offsets_host[g])
@@ -120,10 +124,6 @@ def test_from_sources[
             tile_start - Int(row_offsets_host[g]) // SF_MN_GROUP_SIZE
         )
         tile_start += ceildiv(rows, SF_MN_GROUP_SIZE)
-        expert_ids_host[g] = Int32(g)
-        sf_host[g] = (
-            Float32(0.5) + Float32(0.03) * Float32(g) if per_expert_sf else 0.75
-        )
     # As the graph op sizes it: a tile per 128 rows plus one per range that
     # can hold a row.
     var total_m_tiles = ceildiv(num_slots, SF_MN_GROUP_SIZE) + min(
@@ -131,7 +131,7 @@ def test_from_sources[
     )
     var total_scales = total_m_tiles * scales_per_m_tile
 
-    var host_input = unsafe_alloc[Scalar[dtype]](max(num_tokens * N, 1))
+    var host_input = List(length=max(num_tokens * N, 1), fill=Scalar[dtype](0))
     random(
         TileTensor(host_input, row_major(num_tokens, Idx[N])),
         min=-1.0,
@@ -160,12 +160,12 @@ def test_from_sources[
     # One slack row past the payload catches a store past the last slot.
     var payload_bytes = num_slots * output_N + output_N
     var scale_count = max(total_scales, 1)
-    var sentinel_host = unsafe_alloc[Scalar[out_dtype]](payload_bytes)
-    for i in range(payload_bytes):
-        sentinel_host[i] = SENTINEL
-    var garbage_host = unsafe_alloc[Scalar[scales_dtype]](scale_count)
-    for i in range(scale_count):
-        garbage_host[i] = bitcast[scales_dtype, 1](UInt8(GARBAGE))
+    var sentinel_host = List(
+        length=payload_bytes, fill=Scalar[out_dtype](SENTINEL)
+    )
+    var garbage_host = List(
+        length=scale_count, fill=bitcast[scales_dtype, 1](UInt8(GARBAGE))
+    )
 
     var input_tensor = TileTensor(
         dev_input, row_major(Coord(num_tokens, Idx[N]))
@@ -223,10 +223,10 @@ def test_from_sources[
         ctx,
     )
 
-    var host_ref_output = unsafe_alloc[Scalar[out_dtype]](payload_bytes)
-    var host_new_output = unsafe_alloc[Scalar[out_dtype]](payload_bytes)
-    var host_ref_scales = unsafe_alloc[Scalar[scales_dtype]](scale_count)
-    var host_new_scales = unsafe_alloc[Scalar[scales_dtype]](scale_count)
+    var host_ref_output = List(length=payload_bytes, fill=Scalar[out_dtype](0))
+    var host_new_output = List(length=payload_bytes, fill=Scalar[out_dtype](0))
+    var host_ref_scales = List(length=scale_count, fill=Scalar[scales_dtype](0))
+    var host_new_scales = List(length=scale_count, fill=Scalar[scales_dtype](0))
     ctx.enqueue_copy(host_ref_output, ref_output)
     ctx.enqueue_copy(host_new_output, new_output)
     ctx.enqueue_copy(host_ref_scales, ref_scales)
@@ -245,22 +245,16 @@ def test_from_sources[
         )
     assert_equal(scale_mismatches, 0, msg="scale bytes differ")
 
-    host_ref_output.unsafe_free()
-    host_new_output.unsafe_free()
-    host_ref_scales.unsafe_free()
-    host_new_scales.unsafe_free()
-    sentinel_host.unsafe_free()
-    garbage_host.unsafe_free()
-    host_input.unsafe_free()
-    experts.unsafe_free()
-    counts.unsafe_free()
-    cursor.unsafe_free()
-    row_offsets_host.unsafe_free()
-    order_host.unsafe_free()
-    restore_host.unsafe_free()
-    scales_offsets_host.unsafe_free()
-    expert_ids_host.unsafe_free()
-    sf_host.unsafe_free()
+    # Keep these host lists alive until their async copies complete.
+    _ = sentinel_host^
+    _ = garbage_host^
+    _ = host_input^
+    _ = row_offsets_host^
+    _ = order_host^
+    _ = restore_host^
+    _ = scales_offsets_host^
+    _ = expert_ids_host^
+    _ = sf_host^
 
 
 def main() raises:

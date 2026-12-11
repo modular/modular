@@ -61,10 +61,10 @@ def _run_case[
     output_strides: IndexList[2],
 ) raises:
     comptime input_spec = StaticTensorSpec[.float32, 2, InputLayout](
-        1, AddressSpace.GENERIC
+        1, AddressSpace.generic
     )
     comptime output_spec = StaticTensorSpec[.float32, 2, OutputLayout](
-        1, AddressSpace.GENERIC
+        1, AddressSpace.generic
     )
     comptime Input = ManagedTensorSlice[
         io_spec=IOSpec.Input, static_spec=input_spec

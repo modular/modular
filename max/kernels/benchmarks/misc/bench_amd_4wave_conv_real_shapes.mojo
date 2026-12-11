@@ -56,7 +56,7 @@ def _host_im2col_general[
     stride_w: Int,
     K_padded: Int,
 ](
-    input_host_ptr: ImmPointer[Scalar[a_type], ImmutAnyOrigin],
+    input_host_ptr: ImmPointer[Scalar[a_type], ImmAnyOrigin],
     im2col_host_ptr: MutPointer[Scalar[a_type], MutAnyOrigin],
 ):
     for n in range(N):

@@ -329,7 +329,7 @@ def _fa4_splitk_combine_kernel[
 
     # Per-warp partial sums; the scales are already globally normalized, so
     # the cross-warp reduction is a plain sum.
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_storage = Array[Scalar[_ACC], _COMBINE_WARPS * ov_depth](
         uninitialized=True
     )

@@ -224,7 +224,7 @@ def dense_mma_ws_ts_kernel[
 
     # ---- Dynamic shared memory base pointer ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
 
     # ---- Q SMEM region ----
@@ -495,7 +495,7 @@ def sparse_mma_ws_ts_kernel[
 
     # ---- Dynamic shared memory base pointer ----
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
 
     # ---- Q SMEM region ----
@@ -761,7 +761,7 @@ def test_dense_mma_ws_ts(ctx: DeviceContext) raises:
 
     # Build TileTensors for the naive kernel.
     # C (output) is mutable; A and B are immutable to match the
-    # ImmutAnyOrigin parameters that matmul_kernel_naive expects.
+    # ImmAnyOrigin parameters that matmul_kernel_naive expects.
     var q_device_ptr = q_inp.device_tensor().unsafe_ptr()
     var k_device_ptr = k_inp.device_tensor().unsafe_ptr()
 
@@ -770,13 +770,13 @@ def test_dense_mma_ws_ts(ctx: DeviceContext) raises:
         row_major(P_REF_ROWS, P_REF_COLS),
     )
     var a_tt = TileTensor(
-        ImmPointer[Scalar[OP_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[OP_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(q_device_ptr)
         ),
         row_major(ROWS, COLS),
     )
     var b_tt = TileTensor(
-        ImmPointer[Scalar[OP_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[OP_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(k_device_ptr)
         ),
         row_major(K_ROWS, K_COLS),
@@ -1011,13 +1011,13 @@ def test_sparse_mma_ws_ts[
         row_major(p_ref_rows, p_ref_cols),
     )
     var a_tt = TileTensor(
-        ImmPointer[Scalar[op_type], ImmutAnyOrigin](
+        ImmPointer[Scalar[op_type], ImmAnyOrigin](
             unsafe_from_address=Int(q_device_ptr)
         ),
         row_major(rows, cols),
     )
     var b_tt = TileTensor(
-        ImmPointer[Scalar[op_type], ImmutAnyOrigin](
+        ImmPointer[Scalar[op_type], ImmAnyOrigin](
             unsafe_from_address=Int(k_ref_device.unsafe_ptr())
         ),
         row_major(rows, cols),
@@ -1188,8 +1188,8 @@ def test_sparse_paged_mma_ws_ts[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     comptime BlocksLayout = Collection.blocks_tt_layout
@@ -1343,13 +1343,13 @@ def test_sparse_paged_mma_ws_ts[
         row_major(p_ref_rows, p_ref_cols),
     )
     var a_tt = TileTensor(
-        ImmPointer[Scalar[op_type], ImmutAnyOrigin](
+        ImmPointer[Scalar[op_type], ImmAnyOrigin](
             unsafe_from_address=Int(q_device_ptr)
         ),
         row_major(rows, cols),
     )
     var b_tt = TileTensor(
-        ImmPointer[Scalar[op_type], ImmutAnyOrigin](
+        ImmPointer[Scalar[op_type], ImmAnyOrigin](
             unsafe_from_address=Int(k_ref_device.unsafe_ptr())
         ),
         row_major(topk, row_width),

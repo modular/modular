@@ -16,12 +16,14 @@
 # Test that pointer subtraction rejects pointers with mismatched address
 # spaces or pointee types, for both `offset_from()` and the `-` operator.
 
+from std.memory import alloc
+
 
 def main():
     var x = 42
     var y = 4.2
     var p = Pointer(to=x)
-    var p_global = p.unsafe_address_space_cast[.GLOBAL]()
+    var p_global = p.unsafe_address_space_cast[.global]()
     var p_float = Pointer(to=y)
 
     # CHECK: invalid call to 'offset_from'

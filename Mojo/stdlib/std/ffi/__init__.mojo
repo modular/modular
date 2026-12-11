@@ -54,7 +54,7 @@ from std.pathlib import Path
 from std.sys._libc import dlclose, dlerror, dlopen, dlsym
 from std.sys._libc_errno import ErrNo, get_errno, set_errno
 
-from std.memory import OwnedPointer, Pointer
+from std.memory import OpaquePointer, OwnedPointer, Pointer
 from std.memory.alloc import dealloc, ThinAllocation
 from std.memory.pointer import unsafe_cast
 
@@ -138,7 +138,7 @@ comptime _null[
     T: AnyType,
     origin: Origin[mut=mut] = MutUntrackedOrigin,
     *,
-    address_space: AddressSpace = .GENERIC,
+    address_space: AddressSpace = .generic,
 ] = Optional[Pointer[T, origin, address_space=address_space]]()
 """An empty `Optional[Pointer[T, origin]]`, equivalent to the C `NULL`.
 
@@ -146,7 +146,7 @@ comptime _null[
 from std.ffi import _null
 
 def maybe_write(nullable: Optional[MutPointer[Int, _]]):
-    if case .Some(ptr) = nullable:
+    if case .some(ptr) = nullable:
         ptr[] = 42
 
 maybe_write(_null[Int])
@@ -231,13 +231,19 @@ struct RTLD:
     """Do not delete the library when the process exits."""
 
 
-comptime DEFAULT_RTLD = RTLD.NOW | RTLD.GLOBAL
+comptime default_rtld = RTLD.NOW | RTLD.GLOBAL
 """Default runtime linker flags for dynamic library loading."""
+
+
+@doc_hidden
+@deprecated(use=default_rtld)
+comptime DEFAULT_RTLD = default_rtld
+"""Alias for `default_rtld`."""
 
 
 @fieldwise_init
 struct _DLCallable[
-    return_type: RegisterPassable,
+    ReturnType: RegisterPassable,
     origin: ImmOrigin,
 ](TrivialRegisterPassable):
     """A callable proxy returned from `OwnedDLHandle.get_function`.
@@ -247,14 +253,14 @@ struct _DLCallable[
     so the library cannot be `dlclose`d until after the pointer is invoked.
 
     Parameters:
-        return_type: The return type of the underlying C function.
+        ReturnType: The return type of the underlying C function.
         origin: The origin of the `OwnedDLHandle` that this callable borrows
             from, preventing ASAP destruction of the handle across the call.
 
     Notes:
         Each call reinterprets the symbol as a C function pointer whose
         signature is the call's argument types and forwards the arguments
-        individually, using the C ABI (`abi("C")`).
+        individually, using the C ABI (`abi(.c)`).
     """
 
     var _opaque: Pointer[NoneType, MutUntrackedOrigin]
@@ -265,11 +271,11 @@ struct _DLCallable[
     compiler to keep the handle alive for the lifetime of this callable."""
 
     @inline(.always)
-    def __call__[*T: AnyType](self, *args: *T) -> Self.return_type:
+    def __call__[*Ts: AnyType](self, *args: *Ts) -> Self.ReturnType:
         """Invokes the underlying C function with the given arguments.
 
         Parameters:
-            T: The types of the arguments.
+            Ts: The types of the arguments.
 
         Args:
             args: The arguments to forward to the underlying function.
@@ -277,7 +283,7 @@ struct _DLCallable[
         Returns:
             The return value of the C function.
         """
-        # Spelling the callee type over the argument pack `T`, rather than as
+        # Spelling the callee type over the argument pack `Ts`, rather than as
         # a single kgen-pack aggregate, is what makes codegen expand the pack
         # and apply the C calling convention per argument.
         #
@@ -287,7 +293,7 @@ struct _DLCallable[
         # cannot be directly reinterpreted as a function-pointer value
         # (`.unsafe_bitcast` only changes the pointee type).
         var typed_fn = Pointer(to=self._opaque).unsafe_bitcast[
-            def(*a: *T) thin abi("C") -> Self.return_type
+            def(*a: *Ts) thin abi(.c) -> Self.ReturnType
         ]()[]
         # The `_lib` field's origin parameter keeps `OwnedDLHandle` borrowed
         # for the lifetime of `self`, which spans this entire method — so
@@ -322,7 +328,7 @@ struct OwnedDLHandle(Boolable, Movable):
     # ===-------------------------------------------------------------------===#
 
     @inline(.always)
-    def __init__(out self, flags: Int = DEFAULT_RTLD) raises:
+    def __init__(out self, flags: Int = default_rtld) raises:
         """Initialize an owned handle to all global symbols in the current
         process.
 
@@ -336,7 +342,7 @@ struct OwnedDLHandle(Boolable, Movable):
 
     def __init__[
         PathLike: stdPathLike, //
-    ](out self, path: PathLike, flags: Int = DEFAULT_RTLD) raises:
+    ](out self, path: PathLike, flags: Int = default_rtld) raises:
         """Initialize an OwnedDLHandle by loading the dynamic library at the
         given path.
 
@@ -399,9 +405,9 @@ struct OwnedDLHandle(Boolable, Movable):
         return self._handle.check_symbol(name)
 
     def get_function[
-        return_type: RegisterPassable = NoneType,
+        ReturnType: RegisterPassable = NoneType,
     ](ref self, var name: String) raises -> _DLCallable[
-        return_type, origin_of(self)
+        ReturnType, origin_of(self)
     ]:
         """Returns a callable for the function with the given name in the
         dynamic library.
@@ -427,7 +433,7 @@ struct OwnedDLHandle(Boolable, Movable):
         ```
 
         Parameters:
-            return_type: The return type of the underlying C function.
+            ReturnType: The return type of the underlying C function.
                 Defaults to `NoneType` for void-returning functions.
 
         Args:
@@ -441,50 +447,50 @@ struct OwnedDLHandle(Boolable, Movable):
             If the symbol cannot be resolved in the dynamic library.
         """
         # The type parameter used to be the full function pointer type
-        # (e.g. `def(Float64) abi("C") -> Float64`). It is now just the
+        # (e.g. `def(Float64) abi(.c) -> Float64`). It is now just the
         # return type, matching `OwnedDLHandle.call`. Catch the old shape
         # at compile time to give users a clear migration pointer instead
         # of a confusing "function is not called" warning + silent no-op.
-        comptime assert not __fn_type_is_cabi[return_type](), (
+        comptime assert not __fn_type_is_cabi[ReturnType](), (
             "OwnedDLHandle.get_function now takes the return type only,"
             " not the full function type. For scalar args/returns, change"
-            ' `get_function[def(Arg) abi("C") -> Ret](name)` to'
+            " `get_function[def(Arg) abi(.c) -> Ret](name)` to"
             " `get_function[Ret](name)`."
         )
-        guard case .Some(ptr) = self._handle.get_symbol[NoneType](
+        guard case .some(ptr) = self._handle.get_symbol[NoneType](
             cstr_name=name.as_c_string_span()
         ) else:
             raise Error(t"symbol not found: {name}")
-        return _DLCallable[return_type, origin_of(self)](
+        return _DLCallable[ReturnType, origin_of(self)](
             ptr,
             Pointer(to=self),
         )
 
     @inline(.always)
     def _get_function[
-        func_name: StaticString, result_type: TrivialRegisterPassable
-    ](self) -> result_type:
+        func_name: StaticString, T: TrivialRegisterPassable
+    ](self) -> T:
         """Returns a handle to the function with the given name in the dynamic
         library.
 
         Parameters:
             func_name: The name of the function to get the handle for.
-            result_type: The type of the function pointer to return.
+            T: The type of the function pointer to return.
 
         Returns:
             A handle to the function.
         """
-        return self._handle._get_function[func_name, result_type]()
+        return self._handle._get_function[func_name, T]()
 
     @inline(.always)
     def _get_function[
-        result_type: TrivialRegisterPassable
-    ](self, *, cstr_name: CStringSpan[_]) -> result_type:
+        T: TrivialRegisterPassable
+    ](self, *, cstr_name: CStringSpan[_]) -> T:
         """Returns a handle to the function with the given name in the dynamic
         library.
 
         Parameters:
-            result_type: The type of the function pointer to return.
+            T: The type of the function pointer to return.
 
         Args:
             cstr_name: The name of the function to get the handle for.
@@ -492,13 +498,11 @@ struct OwnedDLHandle(Boolable, Movable):
         Returns:
             A handle to the function.
         """
-        return self._handle._get_function[result_type](cstr_name=cstr_name)
+        return self._handle._get_function[T](cstr_name=cstr_name)
 
     def get_symbol[
-        mut: Bool, origin: Origin[mut=mut], //, result_type: AnyType
-    ](ref[origin] self, name: StringSpan) -> Optional[
-        Pointer[result_type, origin]
-    ]:
+        mut: Bool, origin: Origin[mut=mut], //, T: AnyType
+    ](ref[origin] self, name: StringSpan) -> Optional[Pointer[T, origin]]:
         """Returns a pointer to the symbol with the given name in the dynamic
         library, or `None` if the symbol is not found.
 
@@ -512,14 +516,14 @@ struct OwnedDLHandle(Boolable, Movable):
 
         var lib = OwnedDLHandle("libcounters.so")
         var counter = lib.get_symbol[c_int]("live_connections")
-        if case .Some(ptr) = counter:
+        if case .some(ptr) = counter:
             print(ptr[])
         ```
 
         Parameters:
             mut: The mutability of self.
             origin: The origin of self.
-            result_type: The type of the symbol to return.
+            T: The type of the symbol to return.
 
         Args:
             name: The name of the symbol to get the handle for.
@@ -528,14 +532,12 @@ struct OwnedDLHandle(Boolable, Movable):
             An optional pointer to the symbol, or `None` if not found.
         """
         var name_copy = String(name)
-        return self.get_symbol[result_type](
-            cstr_name=name_copy.as_c_string_span()
-        )
+        return self.get_symbol[T](cstr_name=name_copy.as_c_string_span())
 
     def get_symbol[
-        mut: Bool, origin: Origin[mut=mut], //, result_type: AnyType
+        mut: Bool, origin: Origin[mut=mut], //, T: AnyType
     ](ref[origin] self, *, cstr_name: CStringSpan[_]) -> Optional[
-        Pointer[result_type, origin]
+        Pointer[T, origin]
     ]:
         """Returns a pointer to the symbol with the given name in the dynamic
         library, or `None` if the symbol is not found.
@@ -546,7 +548,7 @@ struct OwnedDLHandle(Boolable, Movable):
         Parameters:
             mut: The mutability of self.
             origin: The origin of self.
-            result_type: The type of the symbol to return.
+            T: The type of the symbol to return.
 
         Args:
             cstr_name: The name of the symbol to get the handle for.
@@ -554,7 +556,7 @@ struct OwnedDLHandle(Boolable, Movable):
         Returns:
             An optional pointer to the symbol, or `None` if not found.
         """
-        guard case .Some(res) = self._handle.get_symbol[result_type](
+        guard case .some(res) = self._handle.get_symbol[T](
             cstr_name=cstr_name
         ) else:
             return None
@@ -566,15 +568,15 @@ struct OwnedDLHandle(Boolable, Movable):
     @inline(.always)
     def call[
         name: StaticString,
-        return_type: RegisterPassable = NoneType,
-        *T: AnyType,
-    ](self, *args: *T) -> return_type:
+        ReturnType: RegisterPassable = NoneType,
+        *Ts: AnyType,
+    ](self, *args: *Ts) -> ReturnType:
         """Call a function with any amount of arguments.
 
         Parameters:
             name: The name of the function.
-            return_type: The return type of the function.
-            T: The types of `args`.
+            ReturnType: The return type of the function.
+            Ts: The types of `args`.
 
         Args:
             args: The arguments.
@@ -582,21 +584,21 @@ struct OwnedDLHandle(Boolable, Movable):
         Returns:
             The result.
         """
-        return self._handle.call[name, return_type](*args)
+        return self._handle.call[name, ReturnType](*args)
 
 
 def __fn_type_is_cabi[T: AnyType]() -> Bool:
-    """Returns `True` if `T` is a function pointer type with the `abi("C")` effect.
+    """Returns `True` if `T` is a function pointer type with the `abi(.c)` effect.
 
     This is used to enforce that `DLHandle.get_function` is called with an
     explicit C-ABI function pointer type.  A plain Mojo function type (without
-    `abi("C")`) returns `False`.
+    `abi(.c)`) returns `False`.
 
     Parameters:
         T: The type to check.
 
     Returns:
-        `True` if `T` has the `abi("C")` effect, `False` otherwise.
+        `True` if `T` has the `abi(.c)` effect, `False` otherwise.
     """
     return __mlir_attr[
         `#kgen.fn_type_is_cabi<`,
@@ -626,7 +628,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
     """The handle to the dynamic library."""
 
     @inline(.always)
-    def __init__(out self, flags: Int = DEFAULT_RTLD) raises:
+    def __init__(out self, flags: Int = default_rtld) raises:
         """Initialize a dynamic library handle to all global symbols in the
         current process.
 
@@ -646,7 +648,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
 
     def __init__[
         PathLike: stdPathLike, //
-    ](out self, path: PathLike, flags: Int = DEFAULT_RTLD) raises:
+    ](out self, path: PathLike, flags: Int = default_rtld) raises:
         """Initialize a DLHandle object by loading the dynamic library at the
         given path.
 
@@ -728,14 +730,12 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         """
         return Bool(self.handle)
 
-    def get_function[
-        result_type: TrivialRegisterPassable
-    ](self, var name: String) -> result_type:
+    def get_function[T: TrivialRegisterPassable](self, var name: String) -> T:
         """Returns a handle to the function with the given name in the dynamic
         library.
 
         Parameters:
-            result_type: The C-ABI function pointer type to return.
+            T: The C-ABI function pointer type to return.
 
         Args:
             name: The name of the function to get the handle for.
@@ -744,49 +744,47 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
             A handle to the function.
 
         Constraints:
-            `result_type` must be a function pointer type annotated with
-            `abi("C")` (e.g. `def(Float64) thin abi("C") -> Float64`). Using a
+            `T` must be a function pointer type annotated with
+            `abi(.c)` (e.g. `def(Float64) thin abi(.c) -> Float64`). Using a
             plain Mojo function type causes silent ABI corruption for struct
             arguments and return values.
         """
-        comptime assert __fn_type_is_cabi[result_type](), (
-            'result_type must be a C-ABI function pointer type: use abi("C") on'
-            ' the function type, e.g. `def(Float64) thin abi("C") -> Float64`'
+        comptime assert __fn_type_is_cabi[T](), (
+            "T must be a C-ABI function pointer type: use abi(.c) on"
+            " the function type, e.g. `def(Float64) thin abi(.c) -> Float64`"
         )
 
-        return self._get_function[result_type](
-            cstr_name=name.as_c_string_span()
-        )
+        return self._get_function[T](cstr_name=name.as_c_string_span())
 
     @inline(.always)
     def _get_function[
-        func_name: StaticString, result_type: TrivialRegisterPassable
-    ](self) -> result_type:
+        func_name: StaticString, T: TrivialRegisterPassable
+    ](self) -> T:
         """Returns a handle to the function with the given name in the dynamic
         library.
 
         Parameters:
             func_name:The name of the function to get the handle for.
-            result_type: The type of the function pointer to return.
+            T: The type of the function pointer to return.
 
         Returns:
             A handle to the function.
         """
         # Force unique the func_name so we know that it is nul-terminated.
         comptime func_name_literal = get_static_string[func_name]()
-        return self._get_function[result_type](
+        return self._get_function[T](
             cstr_name=func_name_literal.as_c_string_span(),
         )
 
     @inline(.always)
     def _get_function[
-        result_type: TrivialRegisterPassable
-    ](self, *, cstr_name: CStringSpan[_]) -> result_type:
+        T: TrivialRegisterPassable
+    ](self, *, cstr_name: CStringSpan[_]) -> T:
         """Returns a handle to the function with the given name in the dynamic
         library.
 
         Parameters:
-            result_type: The type of the function pointer to return.
+            T: The type of the function pointer to return.
 
         Args:
             cstr_name: The name of the function to get the handle for.
@@ -794,22 +792,20 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         Returns:
             A handle to the function.
         """
-        guard case .Some(opaque_function_ptr) = self.get_symbol[NoneType](
+        guard case .some(opaque_function_ptr) = self.get_symbol[NoneType](
             cstr_name=cstr_name
         ) else:
             abort(t"symbol not found: {cstr_name}")
-        return Pointer(to=opaque_function_ptr).unsafe_bitcast[result_type]()[]
+        return Pointer(to=opaque_function_ptr).unsafe_bitcast[T]()[]
 
     def get_symbol[
-        result_type: AnyType,
-    ](self, name: StringSpan) -> Optional[
-        Pointer[result_type, MutUntrackedOrigin]
-    ]:
+        T: AnyType,
+    ](self, name: StringSpan) -> Optional[Pointer[T, MutUntrackedOrigin]]:
         """Returns a pointer to the symbol with the given name in the dynamic
         library, or `None` if the symbol is not found.
 
         Parameters:
-            result_type: The type of the symbol to return.
+            T: The type of the symbol to return.
 
         Args:
             name: The name of the symbol to get the handle for.
@@ -818,20 +814,18 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
             An optional pointer to the symbol, or `None` if not found.
         """
         var name_copy = String(name)
-        return self.get_symbol[result_type](
-            cstr_name=name_copy.as_c_string_span()
-        )
+        return self.get_symbol[T](cstr_name=name_copy.as_c_string_span())
 
     def get_symbol[
-        result_type: AnyType
+        T: AnyType
     ](self, *, cstr_name: CStringSpan[_]) -> Optional[
-        Pointer[result_type, MutUntrackedOrigin]
+        Pointer[T, MutUntrackedOrigin]
     ]:
         """Returns a pointer to the symbol with the given name in the dynamic
         library, or `None` if the symbol is not found.
 
         Parameters:
-            result_type: The type of the symbol to return.
+            T: The type of the symbol to return.
 
         Args:
             cstr_name: The name of the symbol to get the handle for.
@@ -856,9 +850,9 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         # Clear any pre-existing error.
         _ = dlerror()
 
-        var res: Optional[Pointer[result_type, MutUntrackedOrigin]] = dlsym[
-            result_type
-        ](self.handle, cstr_name.ptr())
+        var res: Optional[Pointer[T, MutUntrackedOrigin]] = dlsym[T](
+            self.handle, cstr_name.ptr()
+        )
 
         if not res:
             # Result is NULL — check if it's an error or a valid NULL symbol.
@@ -870,7 +864,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
             # Symbol is validly NULL (unusual but possible per dlsym docs).
             # Abort rather than returning a null pointer wrapped in Some,
             # which would be misleading. Callers who need to handle NULL
-            # symbols should specify a nullable pointer as the result_type.
+            # symbols should specify a nullable pointer as `T`.
             abort(t"symbol resolved to NULL: {cstr_name}")
 
         return res
@@ -878,15 +872,15 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
     @inline(.always)
     def call[
         name: StaticString,
-        return_type: RegisterPassable = NoneType,
-        *T: AnyType,
-    ](self, *args: *T) -> return_type:
+        ReturnType: RegisterPassable = NoneType,
+        *Ts: AnyType,
+    ](self, *args: *Ts) -> ReturnType:
         """Call a function with any amount of arguments.
 
         Parameters:
             name: The name of the function.
-            return_type: The return type of the function.
-            T: The types of `args`.
+            ReturnType: The return type of the function.
+            Ts: The types of `args`.
 
         Args:
             args: The arguments.
@@ -904,7 +898,7 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
         # `_DLCallable.__call__`. The call is synchronous, so the handle stays
         # alive across it without a borrow.
         return self._get_function[
-            name, def(*a: *T) thin abi("C") -> return_type
+            name, def(*a: *Ts) thin abi(.c) -> ReturnType
         ]()(*args)
 
 
@@ -912,15 +906,15 @@ struct _DLHandle(Boolable, ImplicitlyCopyable, RegisterPassable):
 def _get_dylib_function[
     dylib_global: _Global[StorageType=OwnedDLHandle, ...],
     func_name: StaticString,
-    result_type: TrivialRegisterPassable,
-]() raises -> result_type:
+    T: TrivialRegisterPassable,
+]() raises -> T:
     var func_cache_name = String(t"{dylib_global.name}/{func_name}")
     var func_ptr = _get_global_or_null(func_cache_name)
     if func_ptr:
-        return Pointer(to=func_ptr).unsafe_bitcast[result_type]()[]
+        return Pointer(to=func_ptr).unsafe_bitcast[T]()[]
 
     var dylib = dylib_global.get_or_create_ptr()[].borrow()
-    var new_func = dylib._get_function[func_name, result_type]()
+    var new_func = dylib._get_function[func_name, T]()
 
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
         StringSpan(func_cache_name),
@@ -974,7 +968,7 @@ def _try_find_dylib[
     """
     # Convert the variadic pack to a list.
     return _try_find_dylib[name](
-        List(length=len(paths), fill_with=lambda (i: Int) -> Path: paths[i])
+        List[Path](length=len(paths), fill_with=lambda i: paths[i])
     )
 
 
@@ -1055,7 +1049,7 @@ def _find_dylib[name: StaticString = ""](*paths: Path) -> OwnedDLHandle:
 # NOTE: This is vending shared mutable pointers to the client without locking.
 # This is not guaranteeing any sort of thread safety.
 struct _Global[
-    StorageType: Movable,
+    StorageType: AnyType,
     //,
     name: StaticString,
     init_fn: def() thin -> StorageType,
@@ -1070,11 +1064,9 @@ struct _Global[
     def _init_wrapper() -> (
         Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
     ):
-        # Heap allocate space to store this "global"
-        # TODO:
-        #   Any way to avoid the move, e.g. by calling this function
-        #   with the ABI destination result pointer already set to `ptr`?
-        var ptr = OwnedPointer(Self.init_fn())
+        var ptr = OwnedPointer[Self.StorageType](
+            init_with=lambda (): Self.init_fn()
+        )
 
         var storage = ptr^.unsafe_take_allocation().unsafe_leak()
         var opaque = storage.unsafe_bitcast[NoneType]()
@@ -1085,7 +1077,7 @@ struct _Global[
         opaque_ptr: Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]
     ):
         # Deinitialize and deallocate the storage.
-        if case .Some(opaque_ptr) = opaque_ptr:
+        if case .some(opaque_ptr) = opaque_ptr:
             dealloc(
                 ThinAllocation(
                     unsafe_owned_ptr=opaque_ptr.unsafe_bitcast[
@@ -1100,7 +1092,7 @@ struct _Global[
             Self.name, Self._init_wrapper, Self._deinit_wrapper
         ]()
 
-        comptime if case .Some(on_error_msg) = Self.on_error_msg:
+        comptime if case .some(on_error_msg) = Self.on_error_msg:
             if not ptr:
                 raise on_error_msg()
 
@@ -1128,7 +1120,7 @@ struct _Global[
             Self._deinit_wrapper,
         )
 
-        comptime if case .Some(on_error_msg) = Self.on_error_msg:
+        comptime if case .some(on_error_msg) = Self.on_error_msg:
             if not ptr:
                 raise on_error_msg()
 
@@ -1173,10 +1165,10 @@ def _get_global_or_null(
 @inline(.nodebug)
 def external_call[
     callee: StaticString,
-    return_type: RegisterPassable,
-    *types: AnyType,
+    ReturnType: RegisterPassable,
+    *Ts: AnyType,
     num_fixed_args: Optional[Int] = None,
-](*args: *types) -> return_type:
+](*args: *Ts) -> ReturnType:
     """Calls an external function.
 
     By default every argument is a fixed argument of a non-variadic callee.
@@ -1203,8 +1195,8 @@ def external_call[
 
     Parameters:
         callee: The name of the external function.
-        return_type: The return type.
-        types: The argument types.
+        ReturnType: The return type.
+        Ts: The argument types.
         num_fixed_args: The number of fixed arguments of a C variadic callee,
             or `None` for a non-variadic callee. A count of `0` declares a
             callee whose every argument is variadic, which `None` cannot
@@ -1224,7 +1216,7 @@ def external_call[
         " so it cannot be negative; use `None` for a non-variadic callee"
     )
 
-    comptime if types.contains[String]():
+    comptime if Ts.contains[String]():
         comptime assert False, (
             "Passing a `String` to `external_call` is never correct. Instead,"
             " first call `as_c_string_span()` to pass a C-FFI compatible"
@@ -1249,7 +1241,7 @@ def external_call[
     comptime declares_variadic = num_fixed_args.or_else(-1) >= 0
     comptime fixed_args = num_fixed_args.or_else(0)
 
-    comptime if return_type == NoneType:
+    comptime if ReturnType == NoneType:
         comptime if declares_variadic:
             __mlir_op.`pop.external_call`[
                 func=callee_kgen_string,
@@ -1263,20 +1255,20 @@ def external_call[
                 expandPackOperandIdx=__mlir_attr.`0 : index`,
                 _type=None,
             ](loaded_pack)
-        return rebind_var[return_type](NoneType())
+        return rebind_var[ReturnType](NoneType())
     else:
         comptime if declares_variadic:
             return __mlir_op.`pop.external_call`[
                 func=callee_kgen_string,
                 numFixedArgs=fixed_args.__mlir_index__(),
                 expandPackOperandIdx=__mlir_attr.`0 : index`,
-                _type=return_type,
+                _type=ReturnType,
             ](loaded_pack)
         else:
             return __mlir_op.`pop.external_call`[
                 func=callee_kgen_string,
                 expandPackOperandIdx=__mlir_attr.`0 : index`,
-                _type=return_type,
+                _type=ReturnType,
             ](loaded_pack)
 
 
@@ -1288,9 +1280,9 @@ def external_call[
 @inline(.nodebug)
 def _external_call_const[
     callee: StaticString,
-    return_type: TrivialRegisterPassable,
-    *types: AnyType,
-](*args: *types) -> return_type:
+    ReturnType: TrivialRegisterPassable,
+    *Ts: AnyType,
+](*args: *Ts) -> ReturnType:
     """Mark the external function call as having no observable effects to the
     program state. This allows the compiler to optimize away successive calls
     to the same function.
@@ -1300,8 +1292,8 @@ def _external_call_const[
 
     Parameters:
       callee: The name of the external function.
-      return_type: The return type.
-      types: The argument types.
+      ReturnType: The return type.
+      Ts: The argument types.
 
     Returns:
       The external call result.
@@ -1325,5 +1317,5 @@ def _external_call_const[
             `targetMem1 = none>`,
         ],
         expandPackOperandIdx=__mlir_attr.`0 : index`,
-        _type=return_type,
+        _type=ReturnType,
     ](loaded_pack)

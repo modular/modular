@@ -45,8 +45,7 @@ from builtin_kernels.rowwise_normalization import (
     layer_norm_quantize_dynamic_scaled_fp8,
     rms_norm_quantize_dynamic_scaled_fp8_dual,
 )
-from std.utils.coord import ComptimeInt
-from std.utils.index import IndexList
+from std.utils.coord import ComptimeInt, DynamicCoord
 from linalg.fp8_quantization import (
     quantize_dynamic_scaled_fp8,
     quantize_dynamic_scaled_fp8_grouped_mx,
@@ -131,7 +130,6 @@ from std.logger import Logger
 
 comptime logger = Logger()
 
-from std.utils import IndexList
 
 # ===-----------------------------------------------------------------------===#
 
@@ -457,13 +455,13 @@ struct ResizeNearest:
 @extensibility.register_shape_function("mo.resize.nearest")
 def resize_nearest_shape(
     input: Some[Tensor], size: Some[TileTensorable]
-) -> IndexList[type_of(input).rank]:
+) -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.resize.nearest` graph op."""
     comptime assert type_of(size).rank == 1, "size must be rank 1"
     var size_tt = size.to_tile_tensor()
-    var shape = IndexList[type_of(input).rank]()
-    for i in range(type_of(input).rank):
-        shape[i] = Int(size_tt[i])
+    var shape = DynamicCoord[.int, type_of(input).rank]()
+    comptime for i in range(type_of(input).rank):
+        shape.replace_dynamic[i](Scalar[DType.int](Int(size_tt[i])))
 
     return shape
 
@@ -509,13 +507,13 @@ struct ResizeLinear:
 @extensibility.register_shape_function("mo.resize.linear")
 def resize_linear_shape(
     input: Some[Tensor], size: Some[TileTensorable]
-) -> IndexList[type_of(input).rank]:
+) -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.resize.linear` graph op."""
     comptime assert type_of(size).rank == 1, "size must be rank 1"
     var size_tt = size.to_tile_tensor()
-    var shape = IndexList[type_of(input).rank]()
-    for i in range(type_of(input).rank):
-        shape[i] = Int(size_tt[i])
+    var shape = DynamicCoord[.int, type_of(input).rank]()
+    comptime for i in range(type_of(input).rank):
+        shape.replace_dynamic[i](Scalar[DType.int](Int(size_tt[i])))
 
     return shape
 
@@ -597,24 +595,24 @@ struct ResizeBicubic:
 
 def _as_planes[
     dtype: DType, //
-](tensor: TileTensor[dtype, ...]) -> IndexList[3]:
+](tensor: TileTensor[dtype, ...]) -> DynamicCoord[.int, 3]:
     """Returns the shape of an NCHW tensor viewed as [N * C, H, W]."""
-    var shape = rebind[IndexList[4]](
-        coord_to_index_list(tensor.layout.shape_coord())
+    var shape = tensor.layout.shape_coord()
+    return DynamicCoord[.int, 3](
+        Int(shape[0]) * Int(shape[1]), Int(shape[2]), Int(shape[3])
     )
-    return IndexList[3](shape[0] * shape[1], shape[2], shape[3])
 
 
 @extensibility.register_shape_function("mo.resize.bicubic")
 def resize_bicubic_shape(
     input: Some[Tensor], size: Some[TileTensorable]
-) -> IndexList[type_of(input).rank]:
+) -> DynamicCoord[.int, type_of(input).rank]:
     """Computes the output shape for the `mo.resize.bicubic` graph op."""
     comptime assert type_of(size).rank == 1, "size must be rank 1"
     var size_tt = size.to_tile_tensor()
-    var shape = IndexList[type_of(input).rank]()
-    for i in range(type_of(input).rank):
-        shape[i] = Int(size_tt[i])
+    var shape = DynamicCoord[.int, type_of(input).rank]()
+    comptime for i in range(type_of(input).rank):
+        shape.replace_dynamic[i](Scalar[DType.int](Int(size_tt[i])))
 
     return shape
 
@@ -643,14 +641,14 @@ struct GGMLQ40Dequantize:
 
 
 @extensibility.register_shape_function("ggml_q4_0_dequantize")
-def ggml_q4_0_dequantize_shape(input: Some[Tensor]) -> IndexList[2]:
+def ggml_q4_0_dequantize_shape(input: Some[Tensor]) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `ggml_q4_0_dequantize` graph op."""
     comptime assert type_of(input).dtype == .uint8, "input must be uint8"
     comptime assert type_of(input).rank == 2, "input must be rank 2"
     comptime block_nbytes = size_of[Q4sym[group_size=32]]()
     comptime quants_per_block = 32
     var shape = input.shape()
-    var dim0 = Int(coord_to_index_list(shape.tuple())[0])
+    var dim0 = Int(shape[0])
     var num_block_per_batch = (Int(shape.product()) // dim0) // block_nbytes
     return (dim0, quants_per_block * num_block_per_batch)
 
@@ -685,15 +683,17 @@ struct VroomQ40Matmul:
 
 
 @extensibility.register_shape_function("vroom_q4_0_matmul")
-def vroom_q4_0_matmul_shape(a: Some[Tensor], b: Some[Tensor]) -> IndexList[2]:
+def vroom_q4_0_matmul_shape(
+    a: Some[Tensor], b: Some[Tensor]
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `vroom_q4_0_matmul` graph op."""
     comptime assert type_of(a).dtype == .float32, "a must be float32"
     comptime assert type_of(a).rank == 2, "a must be rank 2"
     comptime assert type_of(b).dtype == .uint8, "b must be uint8"
     comptime assert type_of(b).rank == 2, "b must be rank 2"
-    return IndexList[2](
-        Int(coord_to_index_list(a.shape())[0]),
-        Int(coord_to_index_list(b.shape())[0]),
+    return DynamicCoord[.int, 2](
+        Int(a.shape()[0]),
+        Int(b.shape()[0]),
     )
 
 
@@ -748,7 +748,7 @@ struct GGMLQ4KDequantize:
 
 
 @extensibility.register_shape_function("ggml_q4_k_dequantize")
-def ggml_q4_k_dequantize_shape(input: Some[Tensor]) -> IndexList[2]:
+def ggml_q4_k_dequantize_shape(input: Some[Tensor]) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `ggml_q4_k_dequantize` graph op."""
     comptime assert type_of(input).dtype == .uint8, "input must be uint8"
     comptime assert type_of(input).rank == 2, "input must be rank 2"
@@ -756,7 +756,7 @@ def ggml_q4_k_dequantize_shape(input: Some[Tensor]) -> IndexList[2]:
     comptime elements_per_block = block_QK_K.quantized_k
 
     var shape = input.shape()
-    var dim0 = Int(coord_to_index_list(shape.tuple())[0])
+    var dim0 = Int(shape[0])
     var num_block_per_batch = (Int(shape.product()) // dim0) // block_nbytes
 
     return (
@@ -795,15 +795,17 @@ struct VroomQ4KMatmul:
 
 
 @extensibility.register_shape_function("vroom_q4_k_matmul")
-def vroom_q4_k_matmul_shape(a: Some[Tensor], b: Some[Tensor]) -> IndexList[2]:
+def vroom_q4_k_matmul_shape(
+    a: Some[Tensor], b: Some[Tensor]
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `vroom_q4_k_matmul` graph op."""
     comptime assert type_of(a).dtype == .float32, "a must be float32"
     comptime assert type_of(a).rank == 2, "a must be rank 2"
     comptime assert type_of(b).dtype == .uint8, "b must be uint8"
     comptime assert type_of(b).rank == 2, "b must be rank 2"
-    return IndexList[2](
-        Int(coord_to_index_list(a.shape())[0]),
-        Int(coord_to_index_list(b.shape())[0]),
+    return DynamicCoord[.int, 2](
+        Int(a.shape()[0]),
+        Int(b.shape()[0]),
     )
 
 
@@ -862,7 +864,7 @@ struct GGMLQ6KDequantize:
 
 
 @extensibility.register_shape_function("ggml_q6_k_dequantize")
-def ggml_q6_k_dequantize_shape(input: Some[Tensor]) -> IndexList[2]:
+def ggml_q6_k_dequantize_shape(input: Some[Tensor]) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `ggml_q6_k_dequantize` graph op."""
     comptime assert type_of(input).dtype == .uint8, "input must be uint8"
     comptime assert type_of(input).rank == 2, "input must be rank 2"
@@ -870,7 +872,7 @@ def ggml_q6_k_dequantize_shape(input: Some[Tensor]) -> IndexList[2]:
     comptime elements_per_block = block_QK_K.quantized_k
 
     var shape = input.shape()
-    var dim0 = Int(coord_to_index_list(shape.tuple())[0])
+    var dim0 = Int(shape[0])
     var num_block_per_batch = (Int(shape.product()) // dim0) // block_nbytes
 
     return (
@@ -909,15 +911,17 @@ struct VroomQ6KMatmul:
 
 
 @extensibility.register_shape_function("vroom_q6_k_matmul")
-def vroom_q6_k_matmul_shape(a: Some[Tensor], b: Some[Tensor]) -> IndexList[2]:
+def vroom_q6_k_matmul_shape(
+    a: Some[Tensor], b: Some[Tensor]
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `vroom_q6_k_matmul` graph op."""
     comptime assert type_of(a).dtype == .float32, "a must be float32"
     comptime assert type_of(a).rank == 2, "a must be rank 2"
     comptime assert type_of(b).dtype == .uint8, "b must be uint8"
     comptime assert type_of(b).rank == 2, "b must be rank 2"
-    return IndexList[2](
-        Int(coord_to_index_list(a.shape())[0]),
-        Int(coord_to_index_list(b.shape())[0]),
+    return DynamicCoord[.int, 2](
+        Int(a.shape()[0]),
+        Int(b.shape()[0]),
     )
 
 
@@ -983,13 +987,15 @@ struct QMatmulGPU_b4_g128:
 
 
 @extensibility.register_shape_function("qmatmul_b4_g128")
-def qmatmul_b4_g128_shape(a: Some[Tensor], b: Some[Tensor]) -> IndexList[2]:
+def qmatmul_b4_g128_shape(
+    a: Some[Tensor], b: Some[Tensor]
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `qmatmul_b4_g128` graph op."""
     comptime assert type_of(a).rank == 2, "a must be rank 2"
     comptime assert type_of(b).rank == 2, "b must be rank 2"
-    return IndexList[2](
-        Int(coord_to_index_list(a.shape())[0]),
-        Int(coord_to_index_list(b.shape())[0]),
+    return DynamicCoord[.int, 2](
+        Int(a.shape()[0]),
+        Int(b.shape()[0]),
     )
 
 
@@ -1021,13 +1027,12 @@ struct QMatmulGPURepackGPTQ_b4_g128:
 
 
 @extensibility.register_shape_function("GPTQ_gpu_repack_b4_g128")
-def GPTQ_gpu_repack_b4_g128_shape(b: Some[Tensor]) -> IndexList[2]:
+def GPTQ_gpu_repack_b4_g128_shape(b: Some[Tensor]) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `GPTQ_gpu_repack_b4_g128` graph op."""
     comptime assert type_of(b).dtype == .uint8, "b must be uint8"
     comptime assert type_of(b).rank == 2, "b must be rank 2"
     var shape = b.shape()
-    var shape_list = coord_to_index_list(shape.tuple())
-    return IndexList[2](Int(shape_list[1]), Int(shape_list[0]))
+    return DynamicCoord[.int, 2](Int(shape[1]), Int(shape[0]))
 
 
 @extensibility.register("GPTQ_gpu_repack_b4_g128_desc_act")
@@ -1061,7 +1066,7 @@ struct QMatmulGPURepackGPTQ_b4_g128_desc_act:
             b.to_tile_tensor[.uint8](),
             b_packed.to_tile_tensor[.uint8](),
             rebind[
-                TileTensor[.int32, type_of(row_major(Int(0))), ImmutAnyOrigin]
+                TileTensor[.int32, type_of(row_major(Int(0))), ImmAnyOrigin]
             ](permutation.reshape(row_major(Int(permutation.dim[0]())))),
             ctx=ctx,
         )
@@ -1070,7 +1075,7 @@ struct QMatmulGPURepackGPTQ_b4_g128_desc_act:
 @extensibility.register_shape_function("GPTQ_gpu_repack_b4_g128_desc_act")
 def GPTQ_gpu_repack_b4_g128_desc_act_shape(
     b: Some[Tensor], perm_idx: Some[Tensor]
-) -> IndexList[2]:
+) -> DynamicCoord[.int, 2]:
     """Computes the output shape for the `GPTQ_gpu_repack_b4_g128_desc_act` graph op.
     """
     comptime assert type_of(b).dtype == .uint8, "b must be uint8"
@@ -1078,8 +1083,7 @@ def GPTQ_gpu_repack_b4_g128_desc_act_shape(
     comptime assert type_of(perm_idx).dtype == .int32, "perm_idx must be int32"
     comptime assert type_of(perm_idx).rank == 1, "perm_idx must be rank 1"
     var shape = b.shape()
-    var shape_list = coord_to_index_list(shape.tuple())
-    return IndexList[2](Int(shape_list[1]), Int(shape_list[0]))
+    return DynamicCoord[.int, 2](Int(shape[1]), Int(shape[0]))
 
 
 @extensibility.register("quantization.quantize.dynamic.block.scaled")
@@ -1369,7 +1373,7 @@ struct Struct_moe_sort_gather_quantize_dynamic_block_scaled:
             MutPointer[Scalar[.bfloat16], MutAnyOrigin]
         ] = None
         comptime if CAST_COLS > 0:
-            window_p = window_tt.as_unsafe_any_origin().ptr
+            window_p = window_tt.as_unsafe_any_origin().unsafe_ptr()
         var topk_ids_tt = topk_ids.to_tile_tensor[.int32]()
         var num_slots = Int(topk_ids_tt.dim(0))
         # The fused and source-scatter kernels are instantiated behind
@@ -1403,12 +1407,25 @@ struct Struct_moe_sort_gather_quantize_dynamic_block_scaled:
                 )
                 fused_served = True
         if not fused_served:
+            # The large-P arm: quantize each unique token row once and fan
+            # the bytes out through `restore_token_order` -- one bf16 read
+            # per token instead of one per sorted row -- and round the
+            # trailing window in the same CTA, saving the separate cast
+            # launch the sorted-row arm still needs. Rows too wide for the
+            # source-major CTA keep the sorted-row kernel.
+            # 1024 is the device's max block size: the source-scatter
+            # kernel's one-CTA-per-source-row launch cannot stride columns.
+            comptime source_arm = (
+                NUM_COLS // 8 <= 1024
+                and moe_source_scatter_quantize_supported(NUM_COLS)
+            )
             comptime if CAST_COLS > 0:
-                moe_cast_window_bf16[
-                    in_dtype=type_of(input).dtype,
-                    num_cols=NUM_COLS,
-                    cast_cols=CAST_COLS,
-                ](context, window_tt, input_tt)
+                comptime if not source_arm:
+                    moe_cast_window_bf16[
+                        in_dtype=type_of(input).dtype,
+                        num_cols=NUM_COLS,
+                        cast_cols=CAST_COLS,
+                    ](context, window_tt, input_tt)
             moe_create_indices[input_type=DType.int32](
                 order_tt,
                 start_tt,
@@ -1418,33 +1435,18 @@ struct Struct_moe_sort_gather_quantize_dynamic_block_scaled:
                 topk_ids_tt,
                 context,
             )
-            # The large-P arm: quantize each unique token row once and fan
-            # the bytes out through `restore_token_order` -- one bf16 read
-            # per token instead of one per sorted row. Rows too wide for
-            # the source-major CTA keep the sorted-row kernel.
-            # 1024 is the device's max block size: the source-scatter
-            # kernel's one-CTA-per-source-row launch cannot stride columns.
-            comptime if NUM_COLS // 8 <= 1024:
-                if moe_source_scatter_quantize_supported(NUM_COLS):
-                    moe_source_scatter_quantize_mx_amd[num_cols=NUM_COLS](
-                        context,
-                        output_tt,
-                        scales_tt,
-                        input_tt,
-                        restore_token_order.to_tile_tensor[
-                            .uint32, mut=False
-                        ](),
-                        TOPK,
-                    )
-                else:
-                    moe_gather_quantize_mx_amd(
-                        context,
-                        output_tt,
-                        scales_tt,
-                        input_tt,
-                        token_expert_order.to_tile_tensor[.uint32, mut=False](),
-                        TOPK,
-                    )
+            comptime if source_arm:
+                moe_source_scatter_quantize_mx_amd[
+                    num_cols=NUM_COLS, cast_cols=CAST_COLS
+                ](
+                    context,
+                    output_tt,
+                    scales_tt,
+                    input_tt,
+                    restore_token_order.to_tile_tensor[.uint32, mut=False](),
+                    TOPK,
+                    window=window_p,
+                )
             else:
                 moe_gather_quantize_mx_amd(
                     context,
@@ -2865,7 +2867,7 @@ struct QuantizeDynamicScaledFloat8RowBounded:
         # `row_offsets` is the grouped-matmul prefix sum, so its last entry is
         # the total row count across all groups.
         var offsets = row_offsets.to_tile_tensor[.uint32]().as_imm()
-        var row_limit = offsets.ptr.unsafe_offset(
+        var row_limit = offsets.unsafe_ptr().unsafe_offset(
             Int(row_offsets.shape()[0].value()) - 1
         )
 

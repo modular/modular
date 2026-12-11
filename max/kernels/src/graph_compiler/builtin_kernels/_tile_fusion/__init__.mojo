@@ -22,10 +22,10 @@ Expected to be removed with the rest of the tile path's scaffolding once it is
 productionized (see GEX-3919).
 """
 
-from layout import Coord, TensorLayout, TileTensor, coord_to_index_list
+from layout import Coord, TensorLayout, TileTensor
 from layout.layout import Layout as _NewLayout
 from layout.tile_io import GenericToLocalTileCopier, LocalToGenericTileCopier
-from std.utils import IndexList
+from std.utils.coord import DynamicCoord
 from linalg.utils import TileConsumer, TileOperation
 from extensibility import _LegacyTileComputable, _LegacyTileStorable
 
@@ -37,7 +37,7 @@ struct _TileStoreConsumer[
 ](TileConsumer):
     """Terminal `TileConsumer` that copies each fragment into the output."""
 
-    comptime src_address_space = AddressSpace.LOCAL
+    comptime src_address_space = AddressSpace.local
 
     var output: TileTensor[Self.out_dtype, Self.OutLayout, MutUntrackedOrigin]
 
@@ -61,9 +61,8 @@ struct _TileStoreConsumer[
         # thread layout.
         comptime TM = type_of(thread_layout).static_shape[0]
         comptime TN = type_of(thread_layout).static_shape[1]
-        var elem = rebind[IndexList[2]](coord_to_index_list(tile_coord))
         var out_tile = self.output.tile[TM, TN](
-            Coord(elem[0] // TM, elem[1] // TN)
+            Coord(Int(tile_coord[0]) // TM, Int(tile_coord[1]) // TN)
         )
         LocalToGenericTileCopier[type_of(thread_layout)()]().copy(
             out_tile, tile
@@ -85,7 +84,7 @@ struct _LegacyTileStoreConsumer[
     host value cannot call `store`.
     """
 
-    comptime src_address_space = AddressSpace.GENERIC
+    comptime src_address_space = AddressSpace.generic
 
     var output: Self.OutType
 
@@ -110,8 +109,9 @@ struct _LegacyTileStoreConsumer[
         var store_copier = LocalToGenericTileCopier[type_of(thread_layout)()]()
         comptime TM = type_of(thread_layout).static_shape[0]
         comptime TN = type_of(thread_layout).static_shape[1]
-        var elem = rebind[IndexList[2]](coord_to_index_list(tile_coord))
-        var ridx = IndexList[2](elem[0] // TM, elem[1] // TN)
+        var ridx = DynamicCoord[DType.int, 2](
+            Int(tile_coord[0]) // TM, Int(tile_coord[1]) // TN
+        )
         self.output.store[
             dtype, 2, LayoutType, type_of(copier), type_of(store_copier)
         ](
@@ -140,7 +140,7 @@ struct _LegacyTileComputeOp[
     the device: the host value cannot call `compute`.
     """
 
-    comptime src_address_space = AddressSpace.GENERIC
+    comptime src_address_space = AddressSpace.generic
 
     var output: Self.OutType
 
@@ -167,8 +167,9 @@ struct _LegacyTileComputeOp[
         var copier = GenericToLocalTileCopier[type_of(thread_layout)()]()
         comptime TM = type_of(thread_layout).static_shape[0]
         comptime TN = type_of(thread_layout).static_shape[1]
-        var elem = rebind[IndexList[2]](coord_to_index_list(tile_coord))
-        var ridx = IndexList[2](elem[0] // TM, elem[1] // TN)
+        var ridx = DynamicCoord[DType.int, 2](
+            Int(tile_coord[0]) // TM, Int(tile_coord[1]) // TN
+        )
         return rebind[type_of(tile)](
             self.output.compute[dtype, 2, LayoutType, type_of(copier)](
                 ridx,

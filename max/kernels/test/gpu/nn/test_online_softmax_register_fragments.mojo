@@ -55,13 +55,13 @@ def _kernel[
 ):
     comptime assert WARP_SIZE == 32, "This fixture covers NVIDIA fragments"
     var score_storage = stack_allocation[
-        dtype=.float32, address_space=.LOCAL, alignment=16
+        dtype=.float32, address_space=.local, alignment=16
     ](row_major[NUM_REGISTER_ELEMENTS + 2 * LOCAL_GUARD]())
     var accum_storage = stack_allocation[
-        dtype=.float32, address_space=.LOCAL, alignment=16
+        dtype=.float32, address_space=.local, alignment=16
     ](row_major[NUM_REGISTER_ELEMENTS + 2 * LOCAL_GUARD]())
     var scratch_storage = stack_allocation[
-        dtype=.float32, address_space=.SHARED, alignment=16
+        dtype=.float32, address_space=.shared, alignment=16
     ](row_major[64 + 2 * LOCAL_GUARD]())
     for i in range(NUM_REGISTER_ELEMENTS + 2 * LOCAL_GUARD):
         score_storage[i] = SENTINEL
@@ -69,14 +69,15 @@ def _kernel[
     for i in range(thread_idx.x, 64 + 2 * LOCAL_GUARD, NUM_THREADS):
         scratch_storage[i] = SENTINEL
     barrier()
-    var scores = TileTensor[address_space=.LOCAL, linear_idx_type=.int32](
-        score_storage.ptr.unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
+    var scores = TileTensor[address_space=.local, linear_idx_type=.int32](
+        score_storage.unsafe_ptr().unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
     )
-    var accum = TileTensor[address_space=.LOCAL, linear_idx_type=.int32](
-        accum_storage.ptr.unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
+    var accum = TileTensor[address_space=.local, linear_idx_type=.int32](
+        accum_storage.unsafe_ptr().unsafe_offset(LOCAL_GUARD), row_major[4, 2]()
     )
-    var scratch = TileTensor[address_space=.SHARED, linear_idx_type=.int32](
-        scratch_storage.ptr.unsafe_offset(LOCAL_GUARD), row_major[4, 16]()
+    var scratch = TileTensor[address_space=.shared, linear_idx_type=.int32](
+        scratch_storage.unsafe_ptr().unsafe_offset(LOCAL_GUARD),
+        row_major[4, 16](),
     )
     var rowmax = stack_allocation[dtype=.float32](row_major[2, 1]())
     var rowsum = stack_allocation[dtype=.float32](row_major[2, 1]())
@@ -103,7 +104,13 @@ def _kernel[
             use_exp2=True,
             frag_rows=1,
             frag_cols=2,
-        ](accum_fragment, scores_fragment, scratch, rowmax.ptr, rowsum.ptr)
+        ](
+            accum_fragment,
+            scores_fragment,
+            scratch,
+            rowmax.unsafe_ptr(),
+            rowsum.unsafe_ptr(),
+        )
     comptime for m in range(2):
         output[thread_idx.x, m] = rowmax[m, 0]
         output[thread_idx.x, 2 + m] = rowsum[m, 0]

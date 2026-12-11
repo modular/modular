@@ -128,10 +128,8 @@ struct MaskTileOp[
         Coord[
             ComptimeInt[1],
             Coord[ComptimeInt[4], ComptimeInt[Self._outer_groups]],
-        ].element_types,
-        Coord[
-            ComptimeInt[1], Coord[ComptimeInt[1], ComptimeInt[8]]
-        ].element_types,
+        ].Ts,
+        Coord[ComptimeInt[1], Coord[ComptimeInt[1], ComptimeInt[8]]].Ts,
     ]
 
     comptime output_frag_size = Self.FragmentLayoutT.static_product

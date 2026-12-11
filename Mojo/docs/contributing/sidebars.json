@@ -23,7 +23,7 @@
           "items": [
             "stdlib/proposal-process",
             "stdlib/stdlib-development",
-            "stdlib/stdlib-code-style",
+            "stdlib/code-style",
             "stdlib/docstring-style-guide",
             "stdlib/adding-gpu-targets"
           ]

@@ -23,6 +23,7 @@
   },
   "format": "formatspec.spec",
   "json_whitespace": "compact",
+  "python_literal_values": false,
   "reasoning": {
     "close": {
       "prompt_id": 151668,

@@ -18,9 +18,11 @@ types that abstract over the NVIDIA and AMD vendor libraries so callers can
 dispatch GEMM operations without binding to a specific vendor API.
 """
 
+from std.builtin._enum import EnumLike
 from std.sys import get_defined_bool, size_of
 from std.math import ceildiv
 from std.ffi import _get_global_or_null, external_call
+from std.memory import OpaquePointer
 
 import _rocblas
 from _cublas.cublas import (
@@ -105,6 +107,7 @@ from layout.tile_tensor import (
 )
 from std.memory.alloc import Layout as AllocLayout
 from std.utils.variant import Variant
+from std.memory import alloc
 from max.gpu.host.info import B200, _is_sm10x_gpu, _is_sm12x_gpu
 
 from max.runtime.tracing import Trace, TraceLevel, get_safe_task_id, trace_arg
@@ -141,7 +144,7 @@ struct Backend(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     comptime ROCBLAS = Self(3)
     comptime HIPBLASLT = Self(4)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "AUTOMATIC".value,
         "CUBLAS".value,
         "CUBLASLT".value,
@@ -149,7 +152,7 @@ struct Backend(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         "HIPBLASLT".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -334,7 +337,7 @@ def _ffi_void_ptr[
 
     Returns None when the optional is empty.
     """
-    if case .Some(ptr) = ptr:
+    if case .some(ptr) = ptr:
         return rebind[OpaquePointer[MutAnyOrigin]](ptr)
     return None
 
@@ -370,7 +373,7 @@ def _get_global_handle[
 ](ctx: DeviceContext) raises -> Handle[backend]:
     var HANDLE_NAME = String(t"LINALG_VENDOR_BLAS_{backend}_{ctx.device().id}")
     var global_ptr = _get_global_or_null(HANDLE_NAME)
-    if case .Some(global_ptr) = global_ptr:
+    if case .some(global_ptr) = global_ptr:
         var ptr = global_ptr.unsafe_bitcast[Handle[backend]]()
         _attach_handle_to_stream(ctx, ptr[])
         return ptr[]
@@ -499,7 +502,7 @@ def matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -507,7 +510,7 @@ def matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = False,
@@ -738,10 +741,10 @@ def _cublas_matmul[
                 .unsafe_bitcast[NoneType]()
                 .as_imm()
                 .as_unsafe_any_origin(),
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _convert_to_cublas_datatype[b_type](),
                 b_lead,
-                _ffi_void_ptr(a.ptr),
+                _ffi_void_ptr(a.unsafe_ptr()),
                 _convert_to_cublas_datatype[a_type](),
                 a_lead,
                 Pointer(to=beta)
@@ -784,10 +787,10 @@ def _cublas_matmul[
             .unsafe_bitcast[NoneType]()
             .as_imm()
             .as_unsafe_any_origin(),
-            _ffi_void_ptr(a.ptr),
+            _ffi_void_ptr(a.unsafe_ptr()),
             _convert_to_cublas_datatype[a_type](),
             Int32(M),
-            _ffi_void_ptr(b.ptr),
+            _ffi_void_ptr(b.unsafe_ptr()),
             _convert_to_cublas_datatype[b_type](),
             Int32(N) if transpose_b else Int32(K),
             Pointer(to=beta)
@@ -892,10 +895,10 @@ def _rocblas_matmul[
                 Int32(M),
                 Int32(K),
                 Pointer(to=alpha).unsafe_bitcast[NoneType](),
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _rocblas.DataType(b_type),
                 b_lead,
-                _ffi_void_ptr(a.ptr),
+                _ffi_void_ptr(a.unsafe_ptr()),
                 _rocblas.DataType(a_type),
                 a_lead,
                 Pointer(to=beta).unsafe_bitcast[NoneType](),
@@ -921,10 +924,10 @@ def _rocblas_matmul[
             Int32(N),
             Int32(K),
             Pointer(to=alpha).unsafe_bitcast[NoneType](),
-            _ffi_void_ptr(a.ptr),
+            _ffi_void_ptr(a.unsafe_ptr()),
             _rocblas.DataType(a_type),
             Int32(M),
-            _ffi_void_ptr(b.ptr),
+            _ffi_void_ptr(b.unsafe_ptr()),
             _rocblas.DataType(b_type),
             Int32(N) if transpose_b else Int32(K),
             Pointer(to=beta).unsafe_bitcast[NoneType](),
@@ -965,7 +968,7 @@ def _cublasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -973,7 +976,7 @@ def _cublasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = True,
@@ -1150,8 +1153,8 @@ def _cublasLt_matmul[
                 == NVFP4_SF_DTYPE else cublasLtMatmulMatrixScale_t.MATRIX_SCALE_VEC32_UE8M0
             )
 
-            var sfa_ptr = a_scale_tensor.ptr.unsafe_bitcast[NoneType]()
-            var sfb_ptr = b_scale_tensor.ptr.unsafe_bitcast[NoneType]()
+            var sfa_ptr = a_scale_tensor.unsafe_ptr().unsafe_bitcast[NoneType]()
+            var sfb_ptr = b_scale_tensor.unsafe_ptr().unsafe_bitcast[NoneType]()
 
             # cuBLASLt is column-major, so a row-major D swaps which operand
             # each scale factor belongs to. The two tiles have independent
@@ -1326,7 +1329,11 @@ def _cublasLt_matmul[
     if algorithm_count == 0:
         raise Error("No algorithm was found!")
 
-    var matmul_workspace = ctx.enqueue_create_buffer[.uint8](workspace_size)
+    # cuBLASLt requires at least 1 byte of workspace.
+    var algo_workspace_size = heuristic_result.workspaceSize
+    var matmul_workspace = ctx.enqueue_create_buffer[.uint8](
+        max(algo_workspace_size, 1)
+    )
 
     var d_void = _ffi_void_ptr(d.ptr)
     if c_row_major:
@@ -1338,9 +1345,9 @@ def _cublasLt_matmul[
                 .unsafe_bitcast[NoneType]()
                 .as_imm()
                 .as_unsafe_any_origin(),
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _adesc,  # _adesc
-                _ffi_void_ptr(a.ptr).as_imm(),  # _b
+                _ffi_void_ptr(a.unsafe_ptr()).as_imm(),  # _b
                 _bdesc,  # _bdesc
                 Pointer(to=beta)
                 .unsafe_bitcast[NoneType]()
@@ -1356,7 +1363,7 @@ def _cublasLt_matmul[
                 matmul_workspace.unsafe_ptr()
                 .unsafe_bitcast[NoneType]()
                 .as_unsafe_any_origin(),  # workspace
-                workspace_size,  # workspace_size_in_bytes
+                algo_workspace_size,  # workspace_size_in_bytes
                 cuda_stream.value()[],  # stream
             ),
             msg="failed to cublasLtMatmul for c_row_major=True",
@@ -1370,9 +1377,9 @@ def _cublasLt_matmul[
                 .unsafe_bitcast[NoneType]()
                 .as_imm()
                 .as_unsafe_any_origin(),  # alpha
-                _ffi_void_ptr(a.ptr),  # _a
+                _ffi_void_ptr(a.unsafe_ptr()),  # _a
                 _adesc,  # _adesc
-                _ffi_void_ptr(b.ptr).as_imm(),  # _b
+                _ffi_void_ptr(b.unsafe_ptr()).as_imm(),  # _b
                 _bdesc,  # _bdesc
                 Pointer(to=beta)
                 .unsafe_bitcast[NoneType]()
@@ -1388,7 +1395,7 @@ def _cublasLt_matmul[
                 matmul_workspace.unsafe_ptr()
                 .unsafe_bitcast[NoneType]()
                 .as_unsafe_any_origin(),  # workspace
-                workspace_size,  # workspace_size_in_bytes
+                algo_workspace_size,  # workspace_size_in_bytes
                 cuda_stream.value()[],  # stream
             ),
             msg="failed to cublasLtMatmul for c_row_major=False",
@@ -1445,7 +1452,7 @@ def _hipblasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     b_scales: _ComptimeConditionalTileTensor[
@@ -1453,7 +1460,7 @@ def _hipblasLt_matmul[
     ] = _ComptimeConditionalTileTensor[
         scales_type,
         _NoScaleFactorsLayout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         engaged=False,
     ](),
     c_row_major: Bool = True,
@@ -1579,8 +1586,8 @@ def _hipblasLt_matmul[
             )
         )
 
-        var sfa_ptr = a_scale_tensor.ptr.unsafe_bitcast[NoneType]()
-        var sfb_ptr = b_scale_tensor.ptr.unsafe_bitcast[NoneType]()
+        var sfa_ptr = a_scale_tensor.unsafe_ptr().unsafe_bitcast[NoneType]()
+        var sfb_ptr = b_scale_tensor.unsafe_ptr().unsafe_bitcast[NoneType]()
 
         # hipBLASLt is column-major, so a row-major D swaps which operand each
         # scale factor belongs to. The two tiles have independent origins, so
@@ -1700,9 +1707,9 @@ def _hipblasLt_matmul[
                 handle,
                 operationDesc,
                 Pointer(to=alpha).unsafe_bitcast[NoneType](),
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _adesc,
-                _ffi_void_ptr(a.ptr),
+                _ffi_void_ptr(a.unsafe_ptr()),
                 _bdesc,
                 Pointer(to=beta).unsafe_bitcast[NoneType](),
                 d_void,
@@ -1721,9 +1728,9 @@ def _hipblasLt_matmul[
                 handle,
                 operationDesc,
                 Pointer(to=alpha).unsafe_bitcast[NoneType](),
-                _ffi_void_ptr(a.ptr),
+                _ffi_void_ptr(a.unsafe_ptr()),
                 _adesc,
-                _ffi_void_ptr(b.ptr),
+                _ffi_void_ptr(b.unsafe_ptr()),
                 _bdesc,
                 Pointer(to=beta).unsafe_bitcast[NoneType](),
                 d_void,

@@ -15,6 +15,7 @@
 These are Mojo built-ins, so you don't need to import them.
 """
 
+from std.builtin._enum import EnumLike
 from std.builtin.variadics import _MLIR
 from std.collections import Set
 from std.hash.hasher import Hasher
@@ -67,6 +68,7 @@ trait Boolable:
 
 @stable(since="1.0")
 @lldb_formatter_wrapping_type
+@__transparent_wrapper
 struct Bool(
     Boolable,
     Comparable,
@@ -94,20 +96,28 @@ struct Bool(
     # Aliases
     # ===-------------------------------------------------------------------===#
 
-    comptime MIN: Bool = False
+    comptime min: Bool = False
     """The minimum value of a Bool."""
 
-    comptime MAX: Bool = True
+    comptime max: Bool = True
     """The maximum value of a Bool."""
+
+    @deprecated(use=min)
+    comptime MIN = Self.min
+    """Alias for `min`."""
+
+    @deprecated(use=max)
+    comptime MAX = Self.max
+    """Alias for `max`."""
 
     # ===-------------------------------------------------------------------===#
     # EnumLike
     # ===-------------------------------------------------------------------===#
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "False".value, "True".value
     ].values
-    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.of[
+    comptime _enum_case_types: _MLIR.KGENParamListType[AnyType] = TypeList.Of[
         Trait=AnyType, Tuple[], Tuple[]
     ].values
 
@@ -115,9 +125,9 @@ struct Bool(
     # Trivial bits for special functions.
     # ===-------------------------------------------------------------------===#
 
-    comptime __del__is_trivial: Bool = True
-    comptime __move_ctor_is_trivial: Bool = True
-    comptime __copy_ctor_is_trivial: Bool = True
+    comptime __unsafe_is_trivially_deinitable: Bool = True
+    comptime __unsafe_is_trivially_movable: Bool = True
+    comptime __unsafe_is_trivially_copyable: Bool = True
 
     # ===-------------------------------------------------------------------===#
     # Life cycle methods

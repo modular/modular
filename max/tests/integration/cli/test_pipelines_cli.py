@@ -318,6 +318,30 @@ def test_pipelines_cli__overlap_scheduler_unset_unless_passed(
     assert pipeline_args.runtime.enable_overlap_scheduler is expected
 
 
+def test_pipelines_cli__encode_resolves_the_embeddings_task(
+    tiny_llama_local_path: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Encode resolves its config for embeddings, not text generation.
+
+    Qwen3 and Qwen3-Embedding share an architecture name, so only the task
+    selects the embedding architecture.
+    """
+    seen: list[PipelineArgs] = []
+
+    def record(args: PipelineArgs) -> PipelineConfig:
+        seen.append(args)
+        raise _StopAtPipelineArgs
+
+    monkeypatch.setattr(PipelineConfig, "from_args", record)
+    with pytest.raises(_StopAtPipelineArgs):
+        pipelines.main(
+            ["encode", "--model-path", tiny_llama_local_path, "--prompt", "hi"]
+        )
+    [pipeline_args] = seen
+    assert pipeline_args.task is PipelineTask.EMBEDDINGS_GENERATION
+
+
 def _diffusers_dir(root: Path, class_name: str = "Flux2KleinPipeline") -> str:
     root.mkdir()
     (root / "model_index.json").write_text(

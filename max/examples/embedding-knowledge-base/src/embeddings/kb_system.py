@@ -44,7 +44,7 @@ class SmartKnowledgeBase:
                     headers={"Content-Type": "application/json"},
                     json={
                         "input": texts,
-                        "model": "sentence-transformers/all-mpnet-base-v2",
+                        "model": "Qwen/Qwen3-Embedding-0.6B",
                     },
                     timeout=5,
                 ).json()

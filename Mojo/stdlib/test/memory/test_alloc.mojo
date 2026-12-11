@@ -81,7 +81,7 @@ def test_alloc_and_free_round_trip_reads_and_writes_values() raises:
     # `dealloc` the handle, and only then assert.
     var all_match = True
     for i in range(5):
-        all_match = all_match and (ptr[unsafe_offset=i] == i)
+        all_match = all_match and (ptr.unsafe_offset(i)[] == i)
     dealloc(a^)
     assert_true(all_match)
 
@@ -182,7 +182,7 @@ def test_allocation_unsafe_leak_then_reconstruct() raises:
     var ptr = alloc(layout).unsafe_leak()
     ptr.write(5)
     ptr.unsafe_offset(1).write(6)
-    var total = ptr[unsafe_offset=0] + ptr[unsafe_offset=1]
+    var total = ptr.unsafe_offset(0)[] + ptr.unsafe_offset(1)[]
     dealloc(ThinAllocation(unsafe_owned_ptr=ptr).unsafe_with_layout(layout))
     assert_equal(total, 11)
 
@@ -305,7 +305,7 @@ def test_alloc_free_many_zst() raises:
     ), "Please find a ZST to use for this test."
 
     var layout = Layout[ZST](
-        length=Int.MAX
+        length=Int.max
     )  # It's a ZST, it doesn't take memory
     var ptr = alloc(layout).unsafe_leak()
 
@@ -320,22 +320,22 @@ def test_many_zst_lifecycle() raises:
         size_of[ZST]() == 0
     ), "Please find a ZST to use for this test."
 
-    var layout = Layout[ZST](length=Int.MAX)
+    var layout = Layout[ZST](length=Int.max)
     var ptr = alloc(layout).unsafe_leak()
 
-    ptr.unsafe_bitcast[Array[ZST, Int.MAX]]().unsafe_write({fill = ZST(fill=0)})
+    ptr.unsafe_bitcast[Array[ZST, Int.max]]().unsafe_write({fill = ZST(fill=0)})
 
     assert_equal(0, len(ptr[]))
-    assert_equal(0, len(ptr[unsafe_offset=Int.MAX]))
+    assert_equal(0, len(ptr.unsafe_offset(Int.max)[]))
 
-    ptr.unsafe_bitcast[Array[ZST, Int.MAX]]().unsafe_deinit_pointee()
+    ptr.unsafe_bitcast[Array[ZST, Int.max]]().unsafe_deinit_pointee()
 
     dealloc(ThinAllocation(unsafe_owned_ptr=ptr).unsafe_with_layout(layout))
 
 
 def test_layout_niche() raises:
     comptime LayoutType = Layout[Int64]
-    assert_equal(LayoutType.niche_count(), Int.MAX)
+    assert_equal(LayoutType.niche_count(), Int.max)
     assert_equal(size_of[Optional[LayoutType]](), size_of[LayoutType]())
     check_niches[LayoutType]()
 
@@ -353,7 +353,7 @@ def test_layout_niche() raises:
 
 def test_allocation_niche() raises:
     comptime AllocationType = Allocation[Int64]
-    assert_equal(AllocationType.niche_count(), Int.MAX)
+    assert_equal(AllocationType.niche_count(), Int.max)
     assert_equal(size_of[Optional[AllocationType]](), size_of[AllocationType]())
     check_niches[AllocationType]()
 
@@ -365,7 +365,7 @@ def test_allocation_niche() raises:
     var some = Optional(alloc(Layout[Int64](length=4)))
     var some_engaged = Bool(some)
     var some_length = 0
-    if case .Some(allocation) = some:
+    if case .some(allocation) = some:
         some_length = len(allocation)
     some^.deinit_with(_dealloc)
     assert_true(some_engaged)
@@ -384,7 +384,7 @@ def test_allocation_niche() raises:
 
 def test_managed_allocation_niche() raises:
     comptime ManagedType = ManagedAllocation[Int64]
-    assert_equal(ManagedType.niche_count(), Int.MAX)
+    assert_equal(ManagedType.niche_count(), Int.max)
     assert_equal(size_of[Optional[ManagedType]](), size_of[ManagedType]())
     check_niches[ManagedType]()
 

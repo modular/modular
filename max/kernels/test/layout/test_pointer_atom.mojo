@@ -30,9 +30,9 @@ from std.testing import assert_equal, assert_false, assert_true, TestSuite
 
 
 def test_round_trip_through_registers() raises:
-    var mem = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var regs = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var out = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
+    var mem = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var regs = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var out = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
     for i in range(4):
         TileTensor(mem)[0, i] = Float32(i + 1)
         TileTensor(out)[0, i] = 0.0

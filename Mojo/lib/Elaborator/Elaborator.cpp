@@ -755,6 +755,45 @@ Elaborator::collectConcreteImplementations(Location loc, ImplNode *parent,
 }
 
 //===----------------------------------------------------------------------===//
+// Elaborator::propagateSCCErrors
+//===----------------------------------------------------------------------===//
+
+void Elaborator::propagateSCCErrors(ArrayRef<ParamNode *> nodes) {
+  // Check callees outside the SCC first so that the loop below sees their
+  // errors. completeImplNodeProcessing has not checked them yet because it
+  // waits for the whole SCC.
+  for (ParamNode *node : nodes) {
+    ImplNode *inode = &node->impl;
+    while (!inode->recordedError() && !inode->dependencies.empty()) {
+      auto [loc, genNode] = inode->dependencies.back();
+      inode->dependencies.pop_back();
+      if (failed(collectConcreteImplementations(loc, inode, genNode)))
+        break;
+    }
+  }
+
+  // An error can pass through several SCC nodes, so repeat until no new node
+  // errors.
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (ParamNode *node : nodes) {
+      ImplNode *inode = &node->impl;
+      if (inode->recordedError())
+        continue;
+      for (auto [loc, genNode] : inode->sccRemovedDeps) {
+        if (failed(collectConcreteImplementations(loc, inode, genNode))) {
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  for (ParamNode *node : nodes)
+    node->impl.sccRemovedDeps.clear();
+}
+
+//===----------------------------------------------------------------------===//
 // Elaborator::processGeneratorUser
 //===----------------------------------------------------------------------===//
 
@@ -1563,16 +1602,6 @@ void Elaborator::completeImplNodeProcessing(ImplNode *inode) {
       if (failed(concrete))
         break;
     }
-
-    // Check intra-SCC edges that were removed to break the cycle. Any callee
-    // that errored during the first pass needs to propagate its error here.
-    for (auto [loc, genNode] : inode->sccRemovedDeps) {
-      if (inode->recordedError())
-        break;
-      if (failed(collectConcreteImplementations(loc, inode, genNode)))
-        break;
-    }
-    inode->sccRemovedDeps.clear();
 
     if (!inode->recordedError())
       finalizeInstance(inode);
@@ -2664,11 +2693,12 @@ bool Elaborator::diagnoseAndBreakRecursion(unsigned generation,
 
     // When all of them are done as individual nodes, they will reset their
     // dependency counter to 1 and wait for all chains to complete. Then
-    // sccRemovedDeps on each node is checked to propagate any errors from
-    // callees that errored during the first pass.
+    // propagateSCCErrors spreads errors across the SCC before any node
+    // finalizes.
     AsyncRT::andThenAsyncMoving(sccChains,
                                 [this, nodes = sccNodes.takeVector()](
                                     MutableArrayRef<AnyAsyncValueRef>) {
+                                  propagateSCCErrors(nodes);
                                   for (ParamNode *node : nodes)
                                     completeImplNodeProcessing(&node->impl);
                                 });
@@ -2695,7 +2725,6 @@ static std::optional<ErrorTree> rewriteCompileOffloadOp(
                    llvm::DenseMap<std::string,
                                   DenseMap<uint64_t, OffloadCompilationResult>>>
         &compiledOffload) {
-  // Plug offload compilation results as strings back to the elaborated IR.
   auto kernelId = cast<IntegerAttr>(op.getKernelIDAttr()).getInt();
   EmitAs emissionKind = cast<EmitAsAttr>(op.getEmissionKindAttr()).getValue();
   TargetInfoAttr target =
@@ -2716,20 +2745,10 @@ static std::optional<ErrorTree> rewriteCompileOffloadOp(
     return ErrorTree(loc, "compile offload result missing kernelId " +
                               std::to_string(kernelId));
 
-  ImplicitLocOpBuilder b(op.getLoc(), OpBuilder(op));
-  StringAttr content = iter->second.contents.lookup(emissionKind);
-  StringAttr moduleName = iter->second.moduleNames.lookup(emissionKind);
-  auto structType = StructType::get(op->getContext(),
-                                    {content.getType(), moduleName.getType()});
-
-  SmallVector<Value> values;
-  values.push_back(ParamConstantOp::create(b, content));
-  values.push_back(ParamConstantOp::create(b, moduleName));
-  auto newOp = StructCreateOp::create(b, op->getLoc(), structType, values);
-
-  op->replaceUsesOfWith(op.getResult(), newOp);
-  op.replaceAllUsesWith(newOp.getResult());
-  op.erase();
+  if (auto error = materializeOffloadResult(
+          op, iter->second.contents.lookup(emissionKind),
+          iter->second.moduleNames.lookup(emissionKind)))
+    return error.takeError();
   return std::nullopt;
 }
 

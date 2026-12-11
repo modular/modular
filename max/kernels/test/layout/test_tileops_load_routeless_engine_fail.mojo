@@ -34,7 +34,7 @@ struct Routeless(AsyncEngine):
 @fieldwise_init
 struct RoutelessLoad(LoadAtom):
     comptime AsyncEngine = Routeless
-    comptime shape_values = ParameterList.of[4]().values
+    comptime shape_values = ParameterList.Of[4]().values
     comptime dtype = DType.float32
     comptime Engine = DefaultEngine[element_width=1]
     comptime mem_map = vector_map(4, size_of[DType.float32]())
@@ -55,7 +55,7 @@ struct RoutelessLoad(LoadAtom):
 
 
 def main():
-    var mem = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var regs = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
+    var mem = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var regs = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
     # CHECK: per-thread TileOps take an atom whose async engine is Synchronous or has a count route
     tiled_load(RoutelessLoad(), TileTensor(regs), TileTensor(mem))

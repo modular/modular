@@ -417,6 +417,8 @@ struct StmtParser : public ParserBase {
   ParseResult parseTryStmt(size_t curIndent);
   ParseResult parseWithStmt(size_t curIndent);
   ParseResult parseSingleWithStmt(size_t curIndent, SMLoc smLoc, Location loc);
+  TryOp emitErrorForwardingHandlers(TryOp tryOp, RaiseContext &tryContext,
+                                    SMLoc sourceLoc);
   ParseResult
   handleRaisingFinallyRegion(TryOp tryOp, SMLoc loc,
                              function_ref<ParseResult()> populateFinallyBody);
@@ -1705,8 +1707,9 @@ ParseResult StmtParser::parseRaiseStmt(size_t raiseIndent) {
     // A bare raise uses the error caught by the enclosing except clause. This
     // isn't correct Python semantics; see the caveat above.
     if (!caughtErrorVarDecl) {
-      emitError(loc.Start, "'raise' must live within an 'except' block or a "
-                           "function marked 'raises'")
+      emitError(loc.Start, "a bare 'raise' can only re-raise an error in an "
+                           "'except' block; raise an explicit error value "
+                           "instead")
           << loc;
       dest.resetForError(emitter);
       return success();
@@ -1835,12 +1838,18 @@ ParseResult StmtParser::parseConditionalClause(ConditionalClause &clause,
 /// later clause can refer to bindings introduced by an earlier pattern clause.
 ParseResult StmtParser::parseConditionalClauseList(
     SmallVectorImpl<ConditionalClause> &clauses, size_t curIndent) {
+  SMLoc semicolonLoc;
   do {
     ConditionalClause clause;
     if (failed(parseConditionalClause(clause, curIndent)))
       return failure();
     clauses.push_back(clause);
-  } while (consumeIf(Token::semi));
+  } while (consumeIf(Token::semi, &semicolonLoc));
+  if (semicolonLoc.isValid()) {
+    emitWarning(semicolonLoc)
+        << "semicolon-separated clauses in 'if' and 'guard' statements are "
+           "deprecated";
+  }
   return success();
 }
 
@@ -2969,15 +2978,15 @@ void StmtParser::emitCaseCluster(ArrayRef<MatchCaseEntry> caseEntries,
   // We have some collection of cases that share a leading test.  We may have
   // multiple entries for the same cluster, and they may not be next to each
   // other, for example:
-  //   case .None, 4: body1
-  //   case .Some(x), 9: body2
-  //   case .None, 5: body3
+  //   case .none, 4: body1
+  //   case .some(x), 9: body2
+  //   case .none, 5: body3
   //
   // If we have exclusive entries, it is safe to reorder to test the tag once:
-  //   case .None, _:
+  //   case .none, _:
   //     case _, 4: body1
   //     case _, 5: body3
-  //   case .Some(x), 9: body2
+  //   case .some(x), 9: body2
   SmallVector<std::pair<SpellingOrEnumCase, MatchCaseEntry>, 8> orderedCases;
   orderedCases.reserve(testedEntries.size());
   for (const MatchCaseEntry &entry : testedEntries)
@@ -3204,13 +3213,10 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
 
     // Prior cases cover every subject value: drop the IR we just built (kept
     // only long enough to diagnose the body) and terminate with unreachable.
-    if (caseEntry.isUnreachable) {
-      auto caseLoc = translateLocation(caseEntry.patternExpr->getLoc());
-      Block &block = caseRegion->front();
-      block.clear();
-      builder.setInsertionPointToStart(&block);
-      HLCF::UnreachableOp::create(builder, caseLoc);
-    }
+    if (caseEntry.isUnreachable)
+      LIT::markRegionUnreachable(
+          caseRegion, translateLocation(caseEntry.patternExpr->getLoc()),
+          getRaiseContext());
   };
 
   // Or-patterns materialize aggregate bindings while emitting commands, before
@@ -3241,6 +3247,13 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     return success();
   };
 
+  // Bindings are visible to the guard, but a rejected guard must leave the
+  // subject intact for subsequent cases, even when this cluster has one case.
+  auto getBindingMode = [](const MatchCaseEntry &entry) {
+    return entry.guardExpr ? PatternBindingMode::Borrow
+                           : PatternBindingMode::Consume;
+  };
+
   // A single case with no pattern tests needs no match operation. Emit any
   // bindings and its body directly into the enclosing block.
   if (caseEntries.size() == 1 &&
@@ -3257,9 +3270,8 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     DebugInfo::DIBuilder::ScopeGuard scopeGuard;
     llvm::SaveAndRestore<ASTDecl *> keepDecl(curDeclScope);
     pushChildScope(scopeGuard, keepDecl);
-    // No need to borrow var bindings, because this will be the only case.
     if (failed(materializePatternBindings(emissionState, bindings,
-                                          PatternBindingMode::Consume)))
+                                          getBindingMode(caseEntry))))
       return;
 
     emitCaseBody(caseEntry, inMatchCase, /*needsScope=*/false);
@@ -3328,16 +3340,10 @@ void StmtParser::emitCases(ArrayRef<MatchCaseEntry> caseEntries,
     llvm::SaveAndRestore<ASTDecl *> keepDecl(curDeclScope);
     pushChildScope(scopeGuard, keepDecl);
 
-    // Materialize pattern bindings before the guard so guards can refer to
-    // them. A guarded `var` binding borrows its value before copying it, so a
-    // failed guard leaves the match subject available to later cases.
     // On failure, treat like a pattern emission error so later cases/statements
     // still parse (recovery), rather than aborting the whole match.
-    PatternBindingMode bindingMode = caseEntry.guardExpr
-                                         ? PatternBindingMode::Borrow
-                                         : PatternBindingMode::Consume;
     if (failed(materializePatternBindings(caseEmissionState, bindings,
-                                          bindingMode)))
+                                          getBindingMode(caseEntry))))
       continue;
 
     // Emit the pattern guard and body of the case. Scope already opened above
@@ -3714,6 +3720,75 @@ ParseResult StmtParser::parseComptimeFor(size_t curIndent, SMLoc forLoc,
   return success();
 }
 
+/// Finish a try with synthetic handlers that forward errors without merging
+/// their types. For example, given distinct error types E0 and E1:
+///
+/// ```
+/// try:
+///     try:
+///         if failed:
+///             raise E0()
+///         raise E1()
+///     finally:
+///         cleanup()
+/// except E0:
+///     recover_e0()
+/// except E1:
+///     recover_e1()
+/// ```
+///
+/// The inner try gets one synthetic handler for each error slot. Its E0
+/// handler forwards E0 and its E1 handler forwards E1, with cleanup running
+/// before either error reaches the outer try. A single catch-all handler
+/// would require a common type and could erase the distinction the outer
+/// handlers rely on. The same forwarding is used for the synthetic try
+/// around a raising finally clause.
+///
+/// If the body cannot raise, its synthetic handler is unreachable. It must
+/// not introduce a default Error that the surrounding context would then
+/// have to handle or convert.
+TryOp StmtParser::emitErrorForwardingHandlers(TryOp tryOp,
+                                              RaiseContext &tryContext,
+                                              SMLoc sourceLoc) {
+  auto emitter = getEmitter();
+  auto slots = tryContext.selectForwardingHandlers(emitter);
+  Location loc = tryOp.getLoc();
+
+  // The number of forwarding handlers is only known after emitting the body.
+  // Keep the original operation when its single handler region is enough.
+  if (slots.size() > 1) {
+    builder.setInsertionPoint(tryOp);
+    auto replacement = TryOp::create(builder, loc, TypeRange{}, StringAttr{},
+                                     tryOp.getSuppressWarnings(), slots.size());
+    replacement.getTryRegion().takeBody(tryOp.getTryRegion());
+    replacement.getElseRegion().takeBody(tryOp.getElseRegion());
+    replacement.getFinallyRegion().takeBody(tryOp.getFinallyRegion());
+    tryOp.erase();
+    tryOp = replacement;
+  }
+
+  if (slots.empty()) {
+    builder.createBlock(&tryOp.getExceptRegion());
+    UnreachableOp::create(builder, loc);
+  } else {
+    auto &outerContext = *getRaiseContext();
+    for (auto [index, slot] : llvm::enumerate(slots)) {
+      builder.createBlock(&tryOp.getExceptRegion(index));
+      auto handlerEmitter = getEmitter();
+      MLValue outerSlot = outerContext.getOrCreateErrorSlot(
+          handlerEmitter, slot.getRValueType(), loc);
+      SyntheticNode source(sourceLoc);
+      ExprDest dest(outerSlot, EC_RaiseValue);
+      (void)handlerEmitter.emitResult(MRValue(slot), &source, dest);
+      auto raiseOp = RaiseOp::create(builder, loc);
+      outerContext.recordRaiseSite(outerSlot, raiseOp, tryOp, sourceLoc);
+      TryYieldOp::create(builder, loc);
+    }
+  }
+  builder.setInsertionPointAfter(tryOp);
+  return tryOp;
+}
+
 /// The finally block executes whenever control flow leaves any of the other
 /// regions of a `try`, whether through a yield, return, or raise. Its overall
 /// control flow effect takes precedence over how control flow left the other
@@ -3756,6 +3831,7 @@ ParseResult StmtParser::handleRaisingFinallyRegion(
   if (tryOp.hasTrivialFinally())
     return success();
 
+  // Without an outer error slot, there is no pending error to clobber.
   auto emitter = getEmitter();
   RaiseContext *raiseContext = emitter.getRaiseContext();
   if (!raiseContext)
@@ -3763,15 +3839,19 @@ ParseResult StmtParser::handleRaisingFinallyRegion(
   MLValue errSlot = raiseContext->getErrorSlot();
   if (!errSlot)
     return populateFinallyBody();
+
+  // Isolate errors from the finally body until one actually escapes it.
   auto nestedTry =
       TryOp::create(builder, tryOp.getLoc(), /*suppressWarnings=*/true);
 
-  // Stub out the else and finally regions of this try.
+  // The wrapper has no cleanup or success-only work of its own.
   builder.createBlock(&nestedTry.getElseRegion());
   TryYieldOp::create(builder, tryOp.getLoc());
   builder.createBlock(&nestedTry.getFinallyRegion());
   TryYieldOp::create(builder, tryOp.getLoc());
 
+  // Give the finally body its own error storage, then restore the enclosing
+  // context so the synthetic handlers can forward errors to it.
   Block *tryBlock = builder.createBlock(&nestedTry.getTryRegion());
   RaiseContext nestedRaiseContext(nestedTry);
   {
@@ -3782,33 +3862,10 @@ ParseResult StmtParser::handleRaisingFinallyRegion(
   builder.setInsertionPointToEnd(tryBlock);
   TryYieldOp::create(builder, tryOp.getLoc());
 
-  {
-    auto nestedEmitter = getEmitter();
-    nestedRaiseContext.finalizeErrorSlots(nestedEmitter);
-  }
-
-  // Move the error into the overall error slot.
-  builder.createBlock(&nestedTry.getExceptRegion());
-
-  // If no errors got emitted, then the catch block is unreachable.
-  MLValue nestedErrSlot = nestedRaiseContext.getErrorSlot();
-  if (!nestedErrSlot) {
-    UnreachableOp::create(builder, tryOp.getLoc());
-  } else {
-    auto errDecl = cast<VarDeclOp>(nestedErrSlot.getDefiningOp());
-    auto outerEmitter = getEmitter();
-    MLValue outerErrSlot = raiseContext->getOrCreateErrorSlot(
-        outerEmitter, nestedErrSlot.getRValueType(), tryOp.getLoc());
-    ExprDest moveDest(outerErrSlot, EC_RaiseValue);
-    SyntheticNode synthNode(loc);
-    getEmitter().emitResult(MRValue(errDecl), &synthNode, moveDest);
-    auto raiseOp = RaiseOp::create(builder, tryOp.getLoc());
-    raiseContext->recordRaiseSite(outerErrSlot, raiseOp,
-                                  /*sourceOperation=*/nestedTry, loc);
-    TryYieldOp::create(builder, tryOp.getLoc());
-  }
-
-  builder.setInsertionPointAfter(nestedTry);
+  // Forward each error type separately to the enclosing context. A raise
+  // from finally supersedes the pending exit; normal completion leaves it
+  // intact.
+  emitErrorForwardingHandlers(nestedTry, nestedRaiseContext, loc);
   return success();
 }
 
@@ -3907,28 +3964,7 @@ ParseResult StmtParser::parseTryStmt(size_t curIndent) {
     SMLoc finallyLoc;
     if (!consumeIf(Token::kw_finally, &finallyLoc))
       return emitTokenError("expected 'except' or 'finally' block");
-    // In a raising context, the default except block forwards the error.  If
-    // the try/finally is in a non-throwing context, we will not have anything
-    // that raises in the body.
-    if (getRaiseContext()) {
-      auto emitter = getEmitter();
-      MLValue errorSlot = tryContext.finalizeErrorSlots(
-          emitter, /*requiredErrorType=*/{}, /*isSlotRequired=*/true);
-      VarDeclOp errDecl = cast<VarDeclOp>(errorSlot.getDefiningOp());
-      builder.createBlock(&tryOp.getExceptRegion());
-      MLValue errSlot = emitter.getRaiseContext()->getOrCreateErrorSlot(
-          emitter, ASTType(errDecl.getType().getElementType()), loc);
-      ExprDest dest(errSlot, EC_RaiseValue);
-      SyntheticNode node(smLoc);
-      getEmitter().emitResult(MRValue(errDecl), &node, dest);
-      auto raiseOp = LIT::RaiseOp::create(builder, loc);
-      emitter.getRaiseContext()->recordRaiseSite(
-          errSlot, raiseOp, /*sourceOperation=*/tryOp, finallyLoc);
-      TryYieldOp::create(builder, loc);
-    } else {
-      builder.createBlock(&tryOp.getExceptRegion());
-      UnreachableOp::create(builder, loc);
-    }
+    tryOp = emitErrorForwardingHandlers(tryOp, tryContext, finallyLoc);
 
     // Stub the else region.
     builder.createBlock(&tryOp.getElseRegion());
@@ -3943,11 +3979,22 @@ ParseResult StmtParser::parseTryStmt(size_t curIndent) {
   for (auto [index, clause] : llvm::enumerate(exceptClauses)) {
     clause.headerCursor.restore(getLexer());
 
-    // Accept `except:`, `except __as binding:`, `except identifier:`, and
-    // `except type __as binding:`.
+    // Accept `except:`, `except as binding:`, `except identifier:`, and
+    // `except type as binding:`. Keep `__as` as a deprecated spelling while
+    // parsing both forms through the same path.
+    auto consumeExceptAs = [&]() {
+      if (consumeIf(Token::kw_as))
+        return true;
+      SMLoc deprecatedLoc;
+      if (!consumeIf(Token::kw___as, &deprecatedLoc))
+        return false;
+      shared.emitWarning(deprecatedLoc, "'__as' is deprecated; use 'as'")
+          << FixIt::replaceToken(deprecatedLoc, "as");
+      return true;
+    };
     ExprNode *errorValueBinding = nullptr;
     ASTType requiredErrorType; // Null for a catch-all handler.
-    if (consumeIf(Token::kw___as)) {
+    if (consumeExceptAs()) {
       if (parseTargetListExpr(errorValueBinding, curIndent))
         return failure();
     } else if (getToken().isNot(Token::colon)) {
@@ -3956,7 +4003,7 @@ ParseResult StmtParser::parseTryStmt(size_t curIndent) {
         return failure();
 
       // An explicit 'except a as b' binding makes 'a' unambiguously a type.
-      if (consumeIf(Token::kw___as)) {
+      if (consumeExceptAs()) {
         if (parseTargetListExpr(errorValueBinding, curIndent))
           return failure();
         requiredErrorType =
@@ -4992,20 +5039,23 @@ ParseResult StmtParser::parseIf(Location ifLoc, LexerCursor startCursor,
       if (elifCondIndex == ~0u) {
         // First (operand) condition.
         if (condition) {
-          markRegionUnreachable(&ifOp.getElseRegion(), ifLoc);
+          markRegionUnreachable(&ifOp.getElseRegion(), ifLoc,
+                                getRaiseContext());
           for (auto &region : ifOp.getElifRegions())
-            markRegionUnreachable(&region, ifLoc);
+            markRegionUnreachable(&region, ifLoc, getRaiseContext());
         } else {
-          markRegionUnreachable(&ifOp.getThenRegion(), ifLoc);
+          markRegionUnreachable(&ifOp.getThenRegion(), ifLoc,
+                                getRaiseContext());
         }
       } else if (condition) {
         // Additional arm is true: else and later pairs are unreachable.
-        markRegionUnreachable(&ifOp.getElseRegion(), ifLoc);
+        markRegionUnreachable(&ifOp.getElseRegion(), ifLoc, getRaiseContext());
         for (auto &region : ifOp.getElifRegions().slice(elifCondIndex + 2))
-          markRegionUnreachable(&region, ifLoc);
+          markRegionUnreachable(&region, ifLoc, getRaiseContext());
       } else {
         // Additional arm is false: its then is unreachable.
-        markRegionUnreachable(&ifOp.getElifRegions()[elifCondIndex + 1], ifLoc);
+        markRegionUnreachable(&ifOp.getElifRegions()[elifCondIndex + 1], ifLoc,
+                              getRaiseContext());
       }
     }
   }
@@ -5552,8 +5602,7 @@ ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
   auto pogList = PogListAttr::get(ctx, argPogs);
   auto metadata = FnOriginMetadataAttr::get(
       ctx, /*numImplicitOriginDecls=*/0, OriginSetAttr::get(ctx, {}),
-      /*definesInteriorOrigins=*/false,
-      /*isUnsafeNestedOriginsReadOnly=*/false);
+      /*definesInteriorOrigins=*/false, NestedOriginAccess::Unrestricted);
   auto funcSig = FuncType::get(valueTypes, metadata, pogList);
   FnTypeGeneratorType signatureType = GeneratorType::get(
       /*inputParamTypes=*/{}, funcSig, PogListAttr::get(ctx));

@@ -24,7 +24,6 @@ from std.math import ceildiv, sqrt
 from max.gpu import block_idx, thread_idx, block_dim
 from max.gpu.host import DeviceContext
 from std.itertools import product
-from std.memory.alloc import unsafe_alloc
 
 from dcs_utils import GridDim, init_atoms, verify_grid
 
@@ -115,14 +114,18 @@ def main() raises:
     var grid_size = vol_dim.x * vol_dim.y * vol_dim.z
 
     # Allocate host memory
-    var h_atoms = unsafe_alloc[Float32](atoms_size)
-    var h_energygrid_cpu = unsafe_alloc[Float32](grid_size)
-    var h_energygrid_gpu = unsafe_alloc[Float32](grid_size)
+    var h_atoms = List(length=atoms_size, fill=Float32(0))
+    var h_energygrid_cpu = List(length=grid_size, fill=Float32(0))
+    var h_energygrid_gpu = List(length=grid_size, fill=Float32(0))
 
-    init_atoms(h_atoms, numatoms, gridspacing, vol_dim.x, vol_dim.y, vol_dim.z)
-    for i in range(grid_size):
-        h_energygrid_cpu[i] = 0.0
-        h_energygrid_gpu[i] = 0.0
+    init_atoms(
+        h_atoms.unsafe_ptr(),
+        numatoms,
+        gridspacing,
+        vol_dim.x,
+        vol_dim.y,
+        vol_dim.z,
+    )
 
     # Allocate device memory
     var d_atoms = ctx.enqueue_create_buffer[.float32](atoms_size)
@@ -131,11 +134,8 @@ def main() raises:
     ctx.enqueue_copy(d_atoms, h_atoms)
 
     # Initialize device grid to zero
-    var h_zeros = unsafe_alloc[Float32](grid_size)
-    for i in range(grid_size):
-        h_zeros[i] = 0.0
+    var h_zeros = List(length=grid_size, fill=Float32(0))
     ctx.enqueue_copy(d_energygrid, h_zeros)
-    h_zeros.unsafe_free()
 
     # Launch config: one thread per grid point (2D grid)
     comptime BLOCK_DIM_X = 16
@@ -155,20 +155,27 @@ def main() raises:
         block_dim=(BLOCK_DIM_X, BLOCK_DIM_Y, 1),
     )
     ctx.synchronize()
+    # Keep `h_zeros` alive until its async copy completes.
+    _ = h_zeros^
 
     ctx.enqueue_copy(h_energygrid_gpu, d_energygrid)
     ctx.synchronize()
 
     # CPU verification
     cenergy_cpu_reference(
-        h_energygrid_cpu, vol_dim, gridspacing, z_coord, h_atoms, numatoms
+        h_energygrid_cpu.unsafe_ptr(),
+        vol_dim,
+        gridspacing,
+        z_coord,
+        h_atoms.unsafe_ptr(),
+        numatoms,
     )
 
-    if verify_grid(h_energygrid_cpu, h_energygrid_gpu, vol_dim.x * vol_dim.y):
+    if verify_grid(
+        h_energygrid_cpu.unsafe_ptr(),
+        h_energygrid_gpu.unsafe_ptr(),
+        vol_dim.x * vol_dim.y,
+    ):
         print("Figure 21.6 (Gather) Passed!")
     else:
         print("Figure 21.6 (Gather) Failed!")
-
-    h_atoms.unsafe_free()
-    h_energygrid_cpu.unsafe_free()
-    h_energygrid_gpu.unsafe_free()

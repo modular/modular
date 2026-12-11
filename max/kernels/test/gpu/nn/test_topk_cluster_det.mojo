@@ -112,9 +112,9 @@ def _score(dist: String, key: UInt64) -> Float32:
     if dist == "inf":
         var u = _mix(k + 7) % 1000
         if u == 0:
-            return Float32.MAX * 2.0
+            return Float32.max * 2.0
         if u == 1:
-            return -Float32.MAX * 2.0
+            return -Float32.max * 2.0
     return v
 
 
@@ -139,7 +139,7 @@ def _bound(r: Int, N: Int, k: Int, salt: UInt64) -> Int:
 
 def _ranked(
     ctx: DeviceContext,
-    scores: ImmPointer[BFloat16, ImmutAnyOrigin],
+    scores: ImmPointer[BFloat16, ImmAnyOrigin],
     dst: MutPointer[Int32, MutAnyOrigin],
     N: Int,
     k: Int,
@@ -218,14 +218,14 @@ struct _Case:
             for i in range(rows * k):
                 self.expect.append(h[i])
 
-    def ptr(self) -> ImmPointer[BFloat16, ImmutAnyOrigin]:
-        return rebind[ImmPointer[BFloat16, ImmutAnyOrigin]](
+    def ptr(self) -> ImmPointer[BFloat16, ImmAnyOrigin]:
+        return rebind[ImmPointer[BFloat16, ImmAnyOrigin]](
             self.scores.unsafe_ptr()
         )
 
     def rb(self) -> RowBoundsPtr:
         return RowBoundsPtr(
-            rebind[ImmPointer[Int32, ImmutAnyOrigin]](
+            rebind[ImmPointer[Int32, ImmAnyOrigin]](
                 self.bounds_buf.unsafe_ptr()
             )
         )

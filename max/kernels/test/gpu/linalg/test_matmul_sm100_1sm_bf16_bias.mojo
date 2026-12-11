@@ -17,7 +17,6 @@ import linalg.matmul.vendor.blas as vendor_blas
 from max.gpu.host import DeviceContext
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from internal_utils import assert_almost_equal
 from std.random import rand
 from layout import TileTensor, Coord, CoordLike, row_major, Idx
@@ -76,15 +75,15 @@ def test_blackwell_matmul_with_epilogue_tensor[
     var c_size = M * N
 
     # Host allocations
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
     var a_host = TileTensor(a_host_ptr, a_shape)
-    var b_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
+    var b_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
     var b_host = TileTensor(b_host_ptr, b_shape)
-    var c_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
+    var c_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
     var c_host = TileTensor(c_host_ptr, c_shape)
-    var c_host_ref_ptr = unsafe_alloc[Scalar[c_type]](c_size)
+    var c_host_ref_ptr = List(length=c_size, fill=Scalar[c_type](0))
     var c_host_ref = TileTensor(c_host_ref_ptr, c_shape)
-    var epilogue_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
+    var epilogue_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
     var epilogue_host = TileTensor(epilogue_host_ptr, epilogue_shape)
 
     # Device allocations
@@ -216,11 +215,8 @@ def test_blackwell_matmul_with_epilogue_tensor[
     print("\n=== TEST PASSED ===\n")
 
     # Cleanup
-    a_host_ptr.unsafe_free()
-    b_host_ptr.unsafe_free()
-    c_host_ptr.unsafe_free()
-    c_host_ref_ptr.unsafe_free()
-    epilogue_host_ptr.unsafe_free()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
     _ = a_device^
     _ = b_device^
     _ = c_device^

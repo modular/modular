@@ -11,6 +11,17 @@ package(default_visibility = [
     "//oss/modular/max/tests:__subpackages__",
 ])
 
+# The stacked DSpine PR's gen-mef export test and dspine tests read this
+# fixture, so the export rides the stack's base PR and every branch order
+# keeps it.
+exports_files(
+    ["testdata/zlab_dflash2_config.json"],
+    visibility = [
+        "//max/mach/tools/gen-mef:__pkg__",
+        "//max/tests/integration/architectures/dspine_modulev3:__pkg__",
+    ],
+)
+
 # The two module-level tests execute tiny CPU graphs against the DFlash2
 # authors' scalar references; test_drafter only stages a module.
 [
@@ -155,6 +166,7 @@ modular_py_test(
         "//max/python/max/graph",
         "//max/python/max/nn/_graph_ops",
         "//max/python/max/pipelines/architectures/qwen3_5",
+        "//max/python/max/pipelines/architectures/qwen3_5_modulev3",
         "//max/python/max/pipelines/speculative",
         requirement("numpy"),
     ],
@@ -184,5 +196,22 @@ modular_py_test(
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/speculative",
         requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_dflash2_fused_graph_cpu",
+    size = "medium",
+    srcs = ["test_dflash2_fused_graph_cpu.py"],
+    # The interpreter imports these ops lazily, so pydeps sees them as unused.
+    ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
+    deps = [
+        "//max/python/max/_interpreter_ops",
+        "//max/python/max/dtype",
+        "//max/python/max/pipelines/architectures/dflash2_qwen3_5_modulev3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/integration/architectures/qwen3_5_modulev3:block_pair_fixtures",
+        requirement("transformers"),
     ],
 )

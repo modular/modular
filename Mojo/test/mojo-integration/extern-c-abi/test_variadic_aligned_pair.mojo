@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# C reference: c_abi_test_variadic_aligned_pair.c
 # RUN: mojo build --emit llvm --target-triple arm64-apple-macosx --target-cpu apple-m1 %s -o %t.darwin.ll
 # RUN: FileCheck %s --check-prefix=DARWIN --input-file=%t.darwin.ll
 # RUN: mojo build --emit llvm --target-triple aarch64-unknown-linux-gnu --target-cpu generic %s -o %t.linux.ll

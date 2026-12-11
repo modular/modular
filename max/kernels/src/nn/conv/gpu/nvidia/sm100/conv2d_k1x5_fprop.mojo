@@ -54,6 +54,7 @@ The filter comes in either layout a caller holds (`conv2d_k1x5_dispatch`):
 
 from std.collections import Array, OptionalReg
 from std.math import ceildiv
+from std.memory import OpaquePointer
 from std.sys import size_of
 from std.utils.static_tuple import StaticTuple
 
@@ -369,7 +370,7 @@ struct Conv2dFpropK1x5[
         compute_fn: ComputeFnType,
     ):
         var smem = external_memory[
-            UInt8, address_space=.SHARED, alignment=1024
+            UInt8, address_space=.shared, alignment=1024
         ]()
         var sa = smem.unsafe_offset(Self.A_OFF).unsafe_bitcast[
             Scalar[Self.act_type]
@@ -433,9 +434,9 @@ struct Conv2dFpropK1x5[
     def _load(
         act_tma: Self.ActTma,
         filt_tma: Self.FiltTma,
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         m0: Int,
         n0: Int,
         out_h: Int,
@@ -504,8 +505,8 @@ struct Conv2dFpropK1x5[
     @always_inline
     def _load_act(
         act_desc: OpaquePointer[mut=False, _],
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
         stage: Int,
         ks: Int,
         box_n: Array[Int32, Self.BOXES],
@@ -541,10 +542,10 @@ struct Conv2dFpropK1x5[
     @staticmethod
     @always_inline
     def _mma(
-        sa: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        sb: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sa: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        sb: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
     ):
         """Allocates TMEM, issues every UMMA, and frees TMEM."""
         tcgen05_alloc[1](tmem_slot, UInt32(Self.TMEM_COLS))
@@ -626,9 +627,9 @@ struct Conv2dFpropK1x5[
         ComputeFnType: ElementwiseComputeFn,
     ](
         out_tma: Self.OutTma,
-        sc: MutPointer[Scalar[Self.act_type], _, address_space=.SHARED],
-        bars: MutPointer[SharedMemBarrier, _, address_space=.SHARED],
-        tmem_slot: MutPointer[UInt32, _, address_space=.SHARED],
+        sc: MutPointer[Scalar[Self.act_type], _, address_space=.shared],
+        bars: MutPointer[SharedMemBarrier, _, address_space=.shared],
+        tmem_slot: MutPointer[UInt32, _, address_space=.shared],
         tid: Int,
         m0: Int,
         n0: Int,
@@ -721,7 +722,7 @@ def conv2d_k1x5_fprop[
     round_first: Bool = False,
 ](
     output: TileTensor[mut=True, ...],  # NHWC
-    activation: TileTensor[mut=True, act_type, address_space=.GENERIC, ...],
+    activation: TileTensor[mut=True, act_type, address_space=.generic, ...],
     filter: TileTensor[...],  # KRSC (out_ch, 1, 5, in_ch)
     problem: Conv2dProblemShape,
     ctx: DeviceContext,
@@ -872,7 +873,7 @@ def _pack_fcrs[
     store. Grid `F / _PACK_ROWS`."""
     comptime N = _PACK_ROWS * _PACK_K
     comptime THREADS = 256
-    var tile = stack_allocation[dtype, address_space=.SHARED](row_major[N]())
+    var tile = stack_allocation[dtype, address_space=.shared](row_major[N]())
     var base = block_idx.x * N
     var t = thread_idx.x
     with PDL[overlap_at_beginning=True]():
@@ -908,7 +909,7 @@ def conv2d_k1x5_dispatch[
     nhwc_coords: Bool = False,
     round_first: Bool = False,
 ](
-    input: TileTensor[mut=True, input_type, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, input_type, address_space=.generic, ...],
     filter: TileTensor[filter_type, ...],
     output: TileTensor[mut=True, output_type, ...],
     pad_h: Int,

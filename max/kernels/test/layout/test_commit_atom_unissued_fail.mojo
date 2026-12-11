@@ -21,7 +21,7 @@ from layout.tma_async import SharedMemBarrier
 
 
 def main():
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var barrier_storage = Array[SharedMemBarrier, 1](uninitialized=True)
     var barrier = barrier_storage.unsafe_ptr()
     comptime E = CpAsync[.float32, 16].AsyncEngine

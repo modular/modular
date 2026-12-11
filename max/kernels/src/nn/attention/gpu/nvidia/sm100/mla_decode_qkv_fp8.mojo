@@ -336,8 +336,8 @@ struct MLA_SM100_Decode_QKV_FP8[
             rebind[
                 ImmPointer[
                     Scalar[Self.ValidLengthType.dtype],
-                    ImmutAnyOrigin,
-                    address_space=.GENERIC,
+                    ImmAnyOrigin,
+                    address_space=.generic,
                 ]
             ](valid_length.value()),
             q_max_seq_len,
@@ -440,7 +440,7 @@ struct MLA_SM100_Decode_QKV_FP8[
         # Q FP8 region: 64 x 576 x 1 bytes = 36864 bytes
         var q_smem = external_memory[
             Scalar[Self.fp8_type],
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
             name="mha_dynamic_shared_memory",
         ]()
@@ -731,15 +731,15 @@ struct MLA_SM100_Decode_QKV_FP8[
         if is_leader:
             # Q TMA: load FP8 Q directly into q_smem
             comptime q_elems = (
-                type_of(q_tma).tile_shape.element_types[0].static_value
-                * type_of(q_tma).tile_shape.element_types[1].static_value
+                type_of(q_tma).tile_shape.Ts[0].static_value
+                * type_of(q_tma).tile_shape.Ts[1].static_value
             )
             comptime q_tt_layout = tt_row_major[q_elems]()
             var q_smem_tensor = TileTensor[
                 Self.kv_type,
                 type_of(q_tt_layout),
                 MutAnyOrigin,
-                address_space=.SHARED,
+                address_space=.shared,
             ](q_smem.unsafe_bitcast[Scalar[Self.kv_type]](), q_tt_layout)
             q_tma.async_copy(q_smem_tensor, mbar_q[], (0, row))
 

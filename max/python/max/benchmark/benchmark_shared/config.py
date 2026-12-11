@@ -38,11 +38,15 @@ from pydantic import (
 
 from .backend_names import Backend
 from .datasets import (
-    DatasetMode,
     DistributionParameter,
     TurnSelector,
 )
 from .goodput import GoodputTargets, goodput_tokens
+from .tasks import (
+    PIXEL_GENERATION_TASKS,
+    VIDEO_GENERATION_TASKS,
+    BenchmarkTask,
+)
 from .utils import int_or_none, parse_comma_separated
 from .video_schema import VideoRequestSchema, get_video_request_schema
 
@@ -140,28 +144,6 @@ CACHE_RESET_ENDPOINT_MAP: Mapping[Backend, str] = {
     "tokenspeed-chat": "/flush_cache",
 }
 
-BenchmarkTask = Literal[
-    "text-generation",
-    "text-to-image",
-    "image-to-image",
-    "text-to-video",
-    "image-to-video",
-]
-
-PIXEL_GENERATION_TASKS: tuple[BenchmarkTask, ...] = (
-    "text-to-image",
-    "image-to-image",
-    "text-to-video",
-    "image-to-video",
-)
-
-# Pixel-generation tasks that emit video. These route to the dedicated video
-# endpoints on backends that have one (see VIDEO_GEN_DEFAULT_ENDPOINT).
-VIDEO_GENERATION_TASKS: tuple[BenchmarkTask, ...] = (
-    "text-to-video",
-    "image-to-video",
-)
-
 # Default endpoint per backend for pixel generation tasks.
 # Backends not listed here do not support pixel generation.
 # NOTE: Each endpoint value here is coupled to a specific request driver in
@@ -177,6 +159,12 @@ PIXEL_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
     "vllm-chat": "/v1/chat/completions",
 }
 
+# Image-only defaults must not make unsupported video requests select an
+# image driver. Video backends can still supply a registered schema.
+IMAGE_ONLY_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
+    "mach": "/v1/responses",
+}
+
 # Override endpoint per backend for video tasks (text-to-video and
 # image-to-video). For vllm-omni use the dedicated /v1/videos/sync endpoint.
 VIDEO_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
@@ -190,6 +178,7 @@ VIDEO_GEN_DEFAULT_ENDPOINT: Mapping[Backend, Endpoint] = {
 # Valid endpoints for pixel generation tasks (union of all backend defaults).
 PIXEL_GENERATION_ENDPOINTS: frozenset[Endpoint] = frozenset(
     set(PIXEL_GEN_DEFAULT_ENDPOINT.values())
+    | set(IMAGE_ONLY_GEN_DEFAULT_ENDPOINT.values())
     | set(VIDEO_GEN_DEFAULT_ENDPOINT.values())
 )
 
@@ -216,6 +205,8 @@ def get_pixel_gen_endpoint(
             return endpoint
         if backend in VIDEO_GEN_DEFAULT_ENDPOINT:
             return VIDEO_GEN_DEFAULT_ENDPOINT[backend]
+    elif task == "text-to-image" and backend in IMAGE_ONLY_GEN_DEFAULT_ENDPOINT:
+        return IMAGE_ONLY_GEN_DEFAULT_ENDPOINT[backend]
     if backend in PIXEL_GEN_DEFAULT_ENDPOINT:
         return PIXEL_GEN_DEFAULT_ENDPOINT[backend]
     raise ValueError(
@@ -310,11 +301,6 @@ class BaseBenchmarkConfig(ConfigFileModel):
     dataset_path: str | None = Field(
         default=None,
         description="Path to the dataset.",
-    )
-
-    dataset_mode: DatasetMode = Field(
-        default="huggingface",
-        description="Mode for loading the dataset: LOCAL (from local path/env var) or HUGGINGFACE (HuggingFace Hub).",
     )
 
     # Basic workload parameters
@@ -789,6 +775,21 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
             "on every turn, as a real agent does, so the realized request "
             "share tracks the fraction but is weighted by session length. "
             "Defaults to 1.0, so --tools alone applies to everything."
+        ),
+        json_schema_extra={"group": "Output Control"},
+    )
+
+    tools_count: DistributionParameter | None = Field(
+        default=None,
+        description=(
+            "Distribution of the number of tools each tool-bearing request or "
+            "chat session sends, drawn once per session, for example "
+            "'Cat(8:0.1, 23:0.5, 40:0.4)'. A session that draws k sends the "
+            "first k tools of --tools on every turn, so sessions with equal "
+            "counts share one block. Must be a constant, Cat, DU or U "
+            "distribution within [1, number of tools]. U draws are rounded, so "
+            "its two end values come up half as often; use DU for an even "
+            "spread. Requires --tools. Unset sends the whole list."
         ),
         json_schema_extra={"group": "Output Control"},
     )
@@ -1337,7 +1338,7 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
 
     server_ready_timeout_s: int = Field(
         default=0,
-        description="Maximum seconds to wait for the server to become ready (HTTP-poll) after sample generation finishes.",
+        description="Maximum seconds to wait for the server to become ready (HTTP-poll). The wait comes before sampling when the server's context limit is not yet known, and after it otherwise.",
     )
 
     log_dir: str | None = Field(
@@ -1601,6 +1602,13 @@ class ServingBenchmarkConfig(BaseServingBenchmarkConfig):
                 " --warmup-delay-estimated-tpot-ms require"
                 " --warmup-delay-biased to be set."
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_tools_count_needs_tools(self) -> ServingBenchmarkConfig:
+        """Rejects --tools-count without --tools, which would ignore it."""
+        if self.tools_count is not None and self.tools is None:
+            raise ValueError("--tools-count requires --tools.")
         return self
 
     @model_validator(mode="after")

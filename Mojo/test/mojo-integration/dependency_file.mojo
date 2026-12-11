@@ -18,5 +18,5 @@
 
 
 @export
-def use_int(a: Int) abi("Mojo"):
+def use_int(a: Int) abi(.mojo):
     return

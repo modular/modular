@@ -152,27 +152,27 @@ struct BlockScaledTileCore[
 
     # ========== Tile Accessors ==========
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.ATileArray:
         """Get A tile array accessor."""
         return self.tiles.a_tiles()
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.BTileArray:
         """Get B tile array accessor."""
         return self.tiles.b_tiles()
 
     @inline(.always)
-    def c_tiles(ref[AddressSpace.SHARED] self) -> Self.CTileArray:
+    def c_tiles(ref[AddressSpace.shared] self) -> Self.CTileArray:
         """Get C tile array accessor."""
         return self.tiles.c_tiles()
 
     @inline(.always)
-    def sfa_tiles(ref[AddressSpace.SHARED] self) -> Self.SFATileArray:
+    def sfa_tiles(ref[AddressSpace.shared] self) -> Self.SFATileArray:
         """Get SFA tile array accessor."""
         return self.tiles.sfa_tiles()
 
     @inline(.always)
-    def sfb_tiles(ref[AddressSpace.SHARED] self) -> Self.SFBTileArray:
+    def sfb_tiles(ref[AddressSpace.shared] self) -> Self.SFBTileArray:
         """Get SFB tile array accessor."""
         return self.tiles.sfb_tiles()
 

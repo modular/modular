@@ -24,7 +24,7 @@
 #     mixed-width arithmetic): compile errors can't be asserted at runtime
 #   - Python conversions (need the Python runtime); Float8 (needs a GPU)
 from std.ffi import external_call
-from std.memory import bitcast, dealloc
+from std.memory import OpaquePointer, bitcast, dealloc
 from std.reflection import reflect
 from std.sys.info import size_of
 from std.testing import assert_equal, assert_true, assert_false, assert_raises
@@ -76,7 +76,7 @@ def test_establishing_types() raises:
 
 def test_casting() raises:
     # same-width signed/unsigned keeps the bits
-    assert_equal(UInt(Int(-1)), UInt.MAX)
+    assert_equal(UInt(Int(-1)), UInt.max)
     var f64: Float64 = 1.0
     var f32: Float32 = 1.0
     var i32: Int32 = 2
@@ -129,7 +129,9 @@ def test_numeric_creation() raises:
     assert_true(int_default == 42 and float_default > 3.0)
     assert_true(Float16(3.14) > 3.1)  # a literal takes the type you name
     assert_equal(size_of[Float64](), 8)  # Float64 is always 64 bits
-    assert_equal(size_of[Int](), size_of[OpaquePointer[MutUntrackedOrigin]]())
+    assert_equal(
+        size_of[Int](), size_of[OpaquePointer[MutUnsafeUntrackedOrigin]]()
+    )
     var i32 = Int32(42)  # a literal becomes the type you name
     var f32 = Float32(3.14)
     assert_equal(i32, 42)
@@ -148,7 +150,7 @@ def test_numeric_conversion() raises:
     assert_equal(fp64.cast[DType.int32](), 3)  # .cast works on Float64
     assert_equal(Int(300).cast[DType.int8](), 44)  # integer casts wrap
     assert_equal(Float64(-2.5).cast[DType.int32](), -2)  # toward zero
-    assert_equal(UInt(Int(-1)), UInt.MAX)  # same bits
+    assert_equal(UInt(Int(-1)), UInt.max)  # same bits
     assert_equal(Float64(7), 7.0)
     assert_equal(String(42), "42")
     assert_true(Bool(3))
@@ -204,10 +206,10 @@ def test_parse_failures() raises:
     with assert_raises():
         _ = Int("")
     with assert_raises():
-        _ = Int("9223372036854775808")  # Int.MAX + 1
+        _ = Int("9223372036854775808")  # Int.max + 1
     # Float64(s) accepts exponents and inf, raises on empty or garbage
     assert_equal(Float64("1e3"), 1000.0)
-    assert_equal(Float64("inf"), Float64.MAX * 2)  # overflows to +inf
+    assert_equal(Float64("inf"), Float64.max * 2)  # overflows to +inf
     with assert_raises():
         _ = Float64("")
     with assert_raises():
@@ -228,9 +230,10 @@ def test_pointers() raises:
     var r = List(range(4))
     var vec = r.unsafe_ptr().unsafe_load[width=4]()  # 4 elements -> one SIMD
     assert_equal(vec.reduce_add(), 6)  # 0+1+2+3
-    assert_equal(r.unsafe_ptr()[unsafe_offset=0], 0)  # deref one element
     assert_equal(r.unsafe_ptr().unsafe_offset(2)[], 2)  # arithmetic, then deref
-    var none = Optional[Pointer[Int, MutUntrackedOrigin]]()  # nullable pointer
+    var none = Optional[
+        Pointer[Int, MutUnsafeUntrackedOrigin]
+    ]()  # nullable pointer
     assert_false(Bool(none))
 
 

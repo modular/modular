@@ -33,9 +33,14 @@ from max.nn.kv_cache import (
     MultiKVCacheParams,
     RecurrentStateParams,
 )
+from max.nn.outputs import ReturnHiddenStates
 from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.kimi_k3_modulev3.layers.vision.transformer import (
     KimiK3VisionEncoder,
+)
+from max.pipelines.architectures.kimi_k3_modulev3.model import (
+    KimiK3TapMode,
+    _tap_layers,
 )
 from max.pipelines.architectures.kimi_k3_modulev3.model_config import (
     KimiK3Config,
@@ -165,6 +170,12 @@ def configs() -> tuple[Any, Any, Any]:
         device_specs=[DeviceSpec(id=0, device_type="cpu")],
         default_device_spec=DeviceSpec(id=0, device_type="cpu"),
         data_parallel_degree=1,
+        # The knobs `MAXModelConfig` carries that the cache tree reads, so a
+        # fixture without them is not a `MAXModelConfig`.
+        decode_context_parallel_degree=1,
+        decode_context_parallel_interleave=1,
+        dcp_q_replicate=None,
+        prefill_context_parallel=None,
         huggingface_config=huggingface_config,
         max_length=_MAX_LENGTH,
         model_path="kimi-k3-modulev3-tiny",
@@ -854,6 +865,41 @@ def test_a_speculative_pairing_is_refused_under_expert_parallelism(
 
     with pytest.raises(NotImplementedError, match="tensor parallelism"):
         config.expert_parallel_config(_ep_runtime(ep_size=2, n_devices=2))
+
+
+def test_the_k3_draft_tap_keeps_the_mixture(
+    configs: tuple[Any, Any, Any],
+) -> None:
+    """Only K3.1's tap has a reference measurement behind it.
+
+    K3.1's acceptance numbers were measured against a reference target that
+    feeds its drafter the running stream, and the running stream is what
+    reproduces that target's per-position agreement. K3's tap was never
+    measured against a reference, so it keeps the mixture -- see
+    ``KimiK31Config`` for the K3.1 default.
+    """
+    assert _bound_config(configs).tap_mode is KimiK3TapMode.MIXTURE
+
+
+def test_the_running_stream_tap_may_name_the_last_layer(
+    configs: tuple[Any, Any, Any],
+) -> None:
+    """A mixture tap reads its consumer's res weights, so it cannot name the
+    last layer; the running stream reads the tapped layer's own output and
+    can."""
+    model = _bound_config(configs).model
+    last = model.num_hidden_layers - 1
+
+    assert _tap_layers(
+        model, ReturnHiddenStates.SELECTED_LAYERS, (last,), KimiK3TapMode.PREFIX
+    ) == (last,)
+    with pytest.raises(ValueError, match="mixture tap"):
+        _tap_layers(
+            model,
+            ReturnHiddenStates.SELECTED_LAYERS,
+            (last,),
+            KimiK3TapMode.MIXTURE,
+        )
 
 
 def test_text_only_checkpoint_disables_vision_role(

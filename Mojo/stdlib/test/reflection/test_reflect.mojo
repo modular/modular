@@ -241,17 +241,17 @@ def test_field_index_nested() raises:
 
 def test_field_by_name_simple() raises:
     comptime r = reflect[SimpleStruct]
-    comptime x_type = r.field["x"]
+    comptime x_type = r.Field["x"]
     assert_equal(x_type.name(), "SIMD[DType.int, 1]")
 
-    comptime y_type = r.field["y"]
+    comptime y_type = r.Field["y"]
     assert_equal(y_type.name(), "SIMD[DType.float64, 1]")
 
 
 def test_field_returns_reflected_handle() raises:
     """`field[name]` returns a `Reflected[FieldT]`, fully composable."""
     comptime r = reflect[Outer]
-    comptime inner_handle = r.field["inner"]
+    comptime inner_handle = r.Field["inner"]
     # The returned handle is itself a Reflected, with its own field_count etc.
     assert_equal(inner_handle.field_count(), 2)
     assert_equal(inner_handle.field_names()[0], "a")
@@ -259,7 +259,7 @@ def test_field_returns_reflected_handle() raises:
 
 
 def test_field_usable_as_type_annotation() raises:
-    comptime y_type = reflect[SimpleStruct].field["y"]
+    comptime y_type = reflect[SimpleStruct].Field["y"]
     var v: y_type.T = 3.14
     assert_true(v > 3.0)
 
@@ -267,38 +267,38 @@ def test_field_usable_as_type_annotation() raises:
 def test_field_matches_field_types_by_index() raises:
     comptime r = reflect[SimpleStruct]
     comptime idx = r.field_index["x"]()
-    comptime by_name = r.field["x"]
+    comptime by_name = r.Field["x"]
     comptime by_idx = r.field_types()[idx]
     assert_equal(by_name.name(), reflect[by_idx].name())
 
 
 def test_field_at_simple() raises:
     comptime r = reflect[SimpleStruct]
-    comptime x_type = r.field_at[0]
+    comptime x_type = r.FieldAt[0]
     assert_equal(x_type.name(), "SIMD[DType.int, 1]")
 
-    comptime y_type = r.field_at[1]
+    comptime y_type = r.FieldAt[1]
     assert_equal(y_type.name(), "SIMD[DType.float64, 1]")
 
 
 def test_field_at_matches_by_name() raises:
     comptime r = reflect[SimpleStruct]
-    comptime by_name = r.field["y"]
-    comptime by_idx = r.field_at[r.field_index["y"]()]
+    comptime by_name = r.Field["y"]
+    comptime by_idx = r.FieldAt[r.field_index["y"]()]
     assert_equal(by_idx.name(), by_name.name())
 
 
 def test_field_at_returns_reflected_handle() raises:
     """`field_at[idx]` returns a `Reflected[FieldT]`, fully composable."""
     comptime r = reflect[Outer]
-    comptime inner_handle = r.field_at[1]
+    comptime inner_handle = r.FieldAt[1]
     assert_equal(inner_handle.field_count(), 2)
     assert_equal(inner_handle.field_names()[0], "a")
     assert_equal(inner_handle.field_names()[1], "b")
 
 
 def test_field_at_usable_as_type_annotation() raises:
-    comptime y_type = reflect[SimpleStruct].field_at[1]
+    comptime y_type = reflect[SimpleStruct].FieldAt[1]
     var v: y_type.T = 3.14
     assert_true(v > 3.0)
 
@@ -308,7 +308,7 @@ def _field_base_names_generic[T: AnyType]() -> String:
     comptime r = reflect[T]
     var seen = String("")
     comptime for i in range(r.field_count()):
-        comptime FT = r.field_at[i]
+        comptime FT = r.FieldAt[i]
         seen += FT.base_name()
         seen += ","
     return seen^
@@ -321,7 +321,7 @@ def test_field_at_through_generic() raises:
 
 def test_field_at_peels_wrapper() raises:
     """Find a wrapped field by index and peel its inner concrete type."""
-    comptime opt = reflect[WrappedFields].field_at[1]
+    comptime opt = reflect[WrappedFields].FieldAt[1]
     assert_equal(opt.base_name(), "Optional")
     # `opt.T` is `Optional[Int64]`; peel its inner type to `Int64`.
     comptime Inner = opt.T.T
@@ -329,7 +329,7 @@ def test_field_at_peels_wrapper() raises:
 
 
 def test_field_at_first_index() raises:
-    comptime first = reflect[Outer].field_at[0]
+    comptime first = reflect[Outer].FieldAt[0]
     assert_equal(first.name(), "String")
 
 
@@ -423,7 +423,7 @@ def test_field_offset_by_index_matches_by_name() raises:
 def test_field_offset_iteration() raises:
     comptime r = reflect[OffsetTestStruct]
     var offsets = Array[Int, 4](
-        fill_with_unrolled=lambda [i: Int]() -> Int: r.field_offset[index=i]()
+        fill_with_unrolled=lambda [i](): r.field_offset[index=i]()
     )
     assert_equal(offsets[0], 0)
     assert_equal(offsets[1], 8)

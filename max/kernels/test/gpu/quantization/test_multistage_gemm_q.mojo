@@ -124,7 +124,7 @@ def create_ref_b[
         row_major[N // 64, K * 64 // pack_factor]()
     )
 
-    var b_scales_ptr = b_packed.ptr.unsafe_offset(N * K // 2)
+    var b_scales_ptr = b_packed.unsafe_ptr().unsafe_offset(N * K // 2)
     var scales = TileTensor(
         b_scales_ptr.unsafe_bitcast[Scalar[scales_type]](),
         row_major[K // group_size, N](),
@@ -482,8 +482,8 @@ def test_quantized[
     randint(
         b_host_ptr.unsafe_ptr().unsafe_bitcast[UInt32](),
         N * (K // pack_factor),
-        Int(UInt32.MIN),
-        Int(UInt32.MAX),
+        Int(UInt32.min),
+        Int(UInt32.max),
     )
 
     var a_device = ctx.enqueue_create_buffer[a_type](a_size)
@@ -673,8 +673,6 @@ def test_quantized[
         b_ref_tensor,
         grid_dim=(ceildiv(N, 128), ceildiv(K, 32), 1),
         block_dim=(128, 1, 1),
-        # dump_llvm=Path("./pipeline-gemm.ir"),
-        # dump_asm=Path("./pipeline-gemm-2.ptx"),
     )
 
     comptime kernels_ref = MatmulKernels[a_type, a_type, a_type, True]()
@@ -718,14 +716,14 @@ def test_quantized[
 
 def _find_required(text: StringSpan, needle: StaticString) raises -> Int:
     """Returns where `needle` first occurs in `text`."""
-    guard case .Some(index) = text.find(needle) else:
+    guard case .some(index) = text.find(needle) else:
         raise Error(t"expected to find {needle}")
     return index
 
 
 def _rfind_required(text: StringSpan, needle: StaticString) raises -> Int:
     """Returns where `needle` last occurs in `text`."""
-    guard case .Some(index) = text.rfind(needle) else:
+    guard case .some(index) = text.rfind(needle) else:
         raise Error(t"expected to find {needle}")
     return index
 

@@ -31,6 +31,7 @@ Key differences from standard/block-scaled kernels:
 from std.sys import size_of
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 from max.gpu import WARP_SIZE
 from max.gpu.primitives.cluster import (
@@ -343,7 +344,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     comptime BScalesTile = TileTensor[
         Self.b_scales_type,
         Self.b_scales_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=Self.b_scales_engine,
     ]
 
@@ -910,7 +911,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         # ===== Shared Memory Setup =====
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SmemType]()[]
 

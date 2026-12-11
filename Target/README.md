@@ -62,3 +62,10 @@ The architecture here also applies to the Mojo Compiler: it could be
 conceptually split into SDK, Plugin and HAL components. The `MLRT/...`
 organization is not appropriate. This `Target` directory then consolidates
 all target-specific code into one, discoverable location.
+
+## Testing a plugin
+
+Every plugin runs the shared conformance suite, `//Target:DriverPluginTests`.
+[test/README.md](test/README.md) explains how to run it against a plugin,
+including one built outside this repository, and what each optional symbol
+group gates.

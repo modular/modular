@@ -468,7 +468,7 @@ def _warp_specialize_gemm_with_multicasting_impl[
             ds_grid_shape[0] <= H100.sm_count and ds_grid_shape[1] == 1
         ), "Deepseek scheduler only accepts grid shape with 1 column"
 
-    elif case .Some(grid_override) = grid_shape:
+    elif case .some(grid_override) = grid_shape:
         comptime assert _is_valid_grid_shape[
             grid_override, config.cluster_shape
         ](ceildiv(N_static, BN)), String(
@@ -520,7 +520,7 @@ def _warp_specialize_gemm_with_multicasting_impl[
     comptime c_swizzle = TensorMapSwizzle(
         Int32(
             min(
-                log2_floor(c_smem_tile.element_types[1].static_value // 8),
+                log2_floor(c_smem_tile.Ts[1].static_value // 8),
                 3,
             )
         )
@@ -531,8 +531,8 @@ def _warp_specialize_gemm_with_multicasting_impl[
         c_smem_tile,
         swizzle_mode=c_swizzle,
         __desc_shape=coord[
-            c_smem_tile.element_types[0].static_value,
-            c_smem_tile.element_types[1].static_value,
+            c_smem_tile.Ts[0].static_value,
+            c_smem_tile.Ts[1].static_value,
         ],
     ]()
 
@@ -541,8 +541,8 @@ def _warp_specialize_gemm_with_multicasting_impl[
             c_smem_tile,
             swizzle_mode=c_swizzle,
             __desc_shape=coord[
-                c_smem_tile.element_types[0].static_value,
-                c_smem_tile.element_types[1].static_value,
+                c_smem_tile.Ts[0].static_value,
+                c_smem_tile.Ts[1].static_value,
             ],
         ](ctx, c_device)
 
@@ -999,7 +999,7 @@ def warp_specialize_gemm_with_multicasting_splitk[
     comptime c_swizzle = TensorMapSwizzle(
         Int32(
             min(
-                log2_floor(c_smem_tile.element_types[1].static_value // 8),
+                log2_floor(c_smem_tile.Ts[1].static_value // 8),
                 3,
             )
         )
@@ -1019,8 +1019,8 @@ def warp_specialize_gemm_with_multicasting_splitk[
         c_smem_tile,
         swizzle_mode=c_swizzle,
         __desc_shape=coord[
-            c_smem_tile.element_types[0].static_value,
-            c_smem_tile.element_types[1].static_value,
+            c_smem_tile.Ts[0].static_value,
+            c_smem_tile.Ts[1].static_value,
         ],
     ](ctx, c_device)
 

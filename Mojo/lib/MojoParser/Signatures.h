@@ -321,11 +321,12 @@ public:
   /// Distinguishes `abi("Mojo")` (no-op on the type, but explicit) from the
   /// absence of any abi annotation.
   bool hasExplicitABI = false;
+  /// The `abi(...)` operand. `TypeCheckedFnSignature` folds it to a
+  /// `CallingConvention`.
+  ExprNode *abiExpr = nullptr;
   ExprNode *thrownTypeExpr = nullptr;
-  /// Whether the legacy unchecked nested-origin access promise was specified.
-  bool isUnsafeNestedOriginsReadOnly = false;
-  /// Whether the checked nested-origin access promise was specified.
-  bool isNestedOriginsReadOnly = false;
+  /// The unchecked access promise for origins nested in argument values.
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
   /// Explicit origin accesses that replace an argument's default access set.
   SmallVector<ParsedOriginAccess> refinedAccesses;
 
@@ -345,6 +346,11 @@ public:
   /// trait rather than a thin function pointer or legacy capturing function.
   bool isParsingClosure = false;
   bool isClosureTrait() const { return isParsingClosure; }
+
+  /// The `self` convention named after the signature, if any.
+  std::optional<KGEN::ArgConvention> closureConvention;
+  /// Where `closureConvention` was spelled.
+  llvm::SMLoc closureConventionLoc;
 };
 
 /// This is all the state built up when parsing a capture signature.
@@ -414,11 +420,8 @@ public:
   /// This is an optional origin set parameter, representing the origins of
   /// the function captures.
   TypedAttr captureOrigins;
-  /// Whether `@__unsafe_nested_origins_read_only` was specified.
-  bool isUnsafeNestedOriginsReadOnly = false;
-  /// Whether `@__nested_origins_read_only` was specified.
-  /// TODO: Generalize this to mutation sets.
-  bool isNestedOriginsReadOnly = false;
+  /// The unchecked access promise for origins nested in argument values.
+  NestedOriginAccess nestedOriginAccess = NestedOriginAccess::Unrestricted;
   /// Whether the function has an explicitly declared return type containing an
   /// interior origin, so calls establish those interior origins.
   bool definesInteriorOrigins = false;
@@ -435,6 +438,10 @@ public:
   /// so the caller's downstream use of the name (mangling, the symbol and
   /// source-name attributes) always sees the canonical form.
   void verifyFunctionNameBinding(DefASTDecl &decl, StringAttr &name);
+
+  /// Folds `argList.abiExpr` to a `CallingConvention` and records it in
+  /// `argList.effects`.
+  void resolveABIExpr(IREmitter &typeEmitter);
 
   /// In a method with a self argument, check to make sure it has the correct
   /// type and invariants. "isSelfResult" is true for initializers that return

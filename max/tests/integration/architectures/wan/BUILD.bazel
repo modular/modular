@@ -19,5 +19,6 @@ modular_py_test(
         "//max/python/max/pipelines/modeling",
         "//max/python/max/pipelines/request",
         requirement("numpy"),
+        requirement("pillow"),
     ],
 )

@@ -52,10 +52,10 @@ def filter_kernel(
         N: Number of elements.
     """
     # Allocate shared memory for block-private output list
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var output_s_storage = Array[UInt32, BLOCK_DIM](uninitialized=True)
     var output_s = output_s_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var output_size_s_storage = Array[UInt32, 1](uninitialized=True)
     var output_size_s = output_size_s_storage.unsafe_ptr()
 
@@ -76,7 +76,7 @@ def filter_kernel(
     barrier()
 
     # Update the public counter (one thread per block)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var j_shared_storage = Array[UInt32, 1](uninitialized=True)
     var j_shared = j_shared_storage.unsafe_ptr()
     if thread_idx.x == 0:

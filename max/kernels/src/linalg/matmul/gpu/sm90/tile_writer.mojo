@@ -157,7 +157,7 @@ trait SMemTileWriter(TrivialRegisterPassable):
     @inline(.always)
     def write_tile(
         self,
-        src: TileTensor[mut=True, Self._dtype, address_space=.SHARED, ...],
+        src: TileTensor[mut=True, Self._dtype, address_space=.shared, ...],
         coords: Tuple[Int, Int],
     ):
         """Write a tile from shared memory to global memory.
@@ -211,7 +211,7 @@ struct TileWriterTMA[
     @inline(.always)
     def write_tile(
         self,
-        src: TileTensor[mut=True, Self._dtype, address_space=.SHARED, ...],
+        src: TileTensor[mut=True, Self._dtype, address_space=.shared, ...],
         coords: Tuple[Int, Int],
     ):
         """Write a tile using TMA hardware acceleration.
@@ -280,7 +280,7 @@ struct TileWriterThreadwise[
         LayoutType=Self.dst_layout,
         origin=Self.dst_origin,
         Engine=Self.dst_engine,
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.dst_linear_idx_type,
     ]
     var dst: Self.DstType
@@ -304,7 +304,7 @@ struct TileWriterThreadwise[
     @inline(.always)
     def write_tile(
         self,
-        src: TileTensor[mut=True, Self._dtype, address_space=.SHARED, ...],
+        src: TileTensor[mut=True, Self._dtype, address_space=.shared, ...],
         coords: Tuple[Int, Int],
     ):
         """Write a tile using thread-distributed stores.
@@ -409,7 +409,7 @@ trait RegTileWriter(TrivialRegisterPassable):
     @inline(.always)
     def write_tile(
         self,
-        c_reg_tile: TileTensor[address_space=.LOCAL, ...],
+        c_reg_tile: TileTensor[address_space=.local, ...],
         coords: Tuple[Int, Int],
     ) -> None:
         """Write a register tile to memory.
@@ -479,7 +479,7 @@ struct FragmentToSMemWriter[
         Self.c_type,
         LayoutType=Self.c_tile_layout,
         origin=MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
     var warp_group_thread_idx: Int
     var local_warp_group_idx: Int
@@ -492,7 +492,7 @@ struct FragmentToSMemWriter[
             Self.c_type,
             LayoutType=Self.c_tile_layout,
             origin=MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         warp_group_thread_idx: Int,
         local_warp_group_idx: Int,
@@ -545,7 +545,7 @@ struct FragmentToSMemWriter[
             mut=True,
             Self.c_type,
             origin=MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
             Engine=DefaultEngine[element_width=1],
             ...,
         ],
@@ -578,7 +578,7 @@ struct FragmentToSMemWriter[
     @inline(.always)
     def write_tile(
         self,
-        c_reg_tile: TileTensor[address_space=.LOCAL, ...],
+        c_reg_tile: TileTensor[address_space=.local, ...],
         coords: Tuple[Int, Int],
     ) -> None:
         """Write accumulator tile from registers to shared memory.
@@ -603,7 +603,7 @@ struct FragmentToSMemWriter[
             Self.c_type,
             LayoutType=type_of(flat_tile_layout),
             origin=MutAnyOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ](
             self.c_tile._storage.unsafe_offset(
                 tile_linear_idx * elements_per_tile
@@ -717,7 +717,7 @@ struct RegisterToGMemWriter[
         LayoutType=Self.dst_layout,
         origin=Self.dst_origin,
         Engine=Self.dst_engine,
-        address_space=.GENERIC,
+        address_space=.generic,
         linear_idx_type=Self.dst_linear_idx_type,
     ]
     var dst: Self.DstType
@@ -768,7 +768,7 @@ struct RegisterToGMemWriter[
     @inline(.always)
     def write_tile(
         self,
-        c_reg_tile: TileTensor[address_space=.LOCAL, ...],
+        c_reg_tile: TileTensor[address_space=.local, ...],
         coords: Tuple[Int, Int],
     ) -> None:
         """Write a single MMA tile from registers to global memory.
@@ -791,7 +791,7 @@ struct RegisterToGMemWriter[
         has_compute_fn: Bool = False,
     ](
         self,
-        c_reg_tile: TileTensor[address_space=.LOCAL, ...],
+        c_reg_tile: TileTensor[address_space=.local, ...],
         coords: Tuple[Int, Int],
         value_epilogue_fn: EpilogueFnType,
         value_compute_fn: ComputeFnType = no_compute_fn,
@@ -831,7 +831,7 @@ struct RegisterToGMemWriter[
     @inline(.always)
     def _write_direct_vectorized(
         self,
-        c_reg_tile: TileTensor[address_space=.LOCAL, ...],
+        c_reg_tile: TileTensor[address_space=.local, ...],
         m_mma: Int,
         n_mma: Int,
         mma_id: Int,
@@ -861,7 +861,7 @@ struct RegisterToGMemWriter[
         has_compute_fn: Bool,
     ](
         self,
-        c_reg_tile: TileTensor[address_space=.LOCAL, ...],
+        c_reg_tile: TileTensor[address_space=.local, ...],
         m_mma: Int,
         n_mma: Int,
         mma_id: Int,
@@ -935,7 +935,7 @@ struct RegisterToGMemWriter[
         has_compute_fn: Bool,
     ](
         gmem_frag: TileTensor[mut=True, Self.c_type, ...],
-        c_reg_frag: TileTensor[address_space=.LOCAL, ...],
+        c_reg_frag: TileTensor[address_space=.local, ...],
         mma_id: Int,
         m: Int,
         n: Int,
@@ -966,7 +966,7 @@ struct RegisterToGMemWriter[
         has_compute_fn: Bool,
     ](
         self,
-        c_reg_tile: TileTensor[address_space=.LOCAL, ...],
+        c_reg_tile: TileTensor[address_space=.local, ...],
         m_mma: Int,
         n_mma: Int,
         mma_id: Int,
@@ -1019,7 +1019,7 @@ struct RegisterToGMemWriter[
         var warp_tile_coords = Coord(
             Int(warp_tile_coords_raw[0]), Int(warp_tile_coords_raw[1])
         )
-        if case .Some(tile_coords) = self.tile_coords:
+        if case .some(tile_coords) = self.tile_coords:
             warp_tile_coords = tile_coords.adjust(warp_tile_coords)
 
         # Process fragment matrices

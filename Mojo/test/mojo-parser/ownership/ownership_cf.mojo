@@ -447,6 +447,70 @@ def mojo98(n: Int):
         a.x = i
 
 
+@fieldwise_init
+struct TrivialPair(TrivialRegisterPassable):
+    var a: Int
+    var b: Int
+
+
+def use(p: TrivialPair):
+    pass
+
+
+# MOCO-5494: an arm that stores to one field of a trivial value still reads
+# the others, so the lifetime of the value does not end at the arm's entry.
+# CHECK-LABEL: lit.fn @"trivial_field_store_in_if
+def trivial_field_store_in_if(cond: Bool):
+    # CHECK: lifetime.start %p
+    var p = TrivialPair(1, 2)
+    # CHECK: hlcf.if
+    # CHECK-NOT: lifetime.end %p
+    # CHECK: lit.ref.store {{.*}}->a>
+    # CHECK-NEXT: hlcf.yield
+    # CHECK-NEXT: } else {
+    # CHECK-NEXT: hlcf.yield
+    # CHECK-NEXT: }
+    if cond:
+        p.a = p.b
+    # CHECK-NEXT: lit.ref.load %p
+    # CHECK-NEXT: lifetime.end %p
+    use(p)
+
+
+# The lifetime still ends at the entry of an arm that does not use the value.
+# CHECK-LABEL: lit.fn @"trivial_field_store_in_one_arm
+def trivial_field_store_in_one_arm(cond: Bool):
+    # CHECK: lifetime.start %p
+    var p = TrivialPair(1, 2)
+    # CHECK: hlcf.if
+    # CHECK-NOT: lifetime.end %p
+    # CHECK: lit.ref.store {{.*}}->a>
+    # CHECK-NEXT: lit.ref.load %p
+    # CHECK-NEXT: lifetime.end %p
+    # CHECK: } else {
+    # CHECK-NEXT: lifetime.end %p
+    # CHECK-NEXT: hlcf.yield
+    if cond:
+        p.a = 3
+        use(p)
+
+
+# A store to one field between two uses does not end the lifetime of the value
+# at the first use.
+# CHECK-LABEL: lit.fn @"trivial_field_store_between_uses
+def trivial_field_store_between_uses():
+    # CHECK: lifetime.start %p
+    var p = TrivialPair(1, 2)
+    # CHECK: lit.ref.load %p
+    # CHECK-NOT: lifetime.end %p
+    use(p)
+    # CHECK: lit.ref.store {{.*}}->a>
+    # CHECK-NEXT: lit.ref.load %p
+    # CHECK-NEXT: lifetime.end %p
+    p.a = 3
+    use(p)
+
+
 struct MyStringReturningCtx(Movable):
     var s: String
 
@@ -796,9 +860,9 @@ def make_optional_movable() -> Optional[MyStringReturningCtx]:
 # the payload and require a copy.
 def extract_temporary_optional_payload() -> MyStringReturningCtx:
     match make_optional_movable():
-        case .Some(var x):
+        case .some(var x):
             return x^
-        case .None:
+        case .none:
             abort()
 
 
@@ -807,7 +871,7 @@ def extract_temporary_optional_payload() -> MyStringReturningCtx:
 def extract_guard_optional_payload[T: Movable](
     var optional: Optional[T],
 ) where conforms_to(T, Deinitable):
-    guard case .Some(var payload) = optional^ else:
+    guard case .some(var payload) = optional^ else:
         return
     _ = payload^
 
@@ -816,15 +880,15 @@ def extract_guard_optional_payload[T: Movable](
 # `make_optional_string()`.
 def match_temporary_optional_payload():
     match make_optional_string():
-    case .Some(payload):
+    case .some(payload):
         use(payload)
-    case .None:
+    case .none:
         pass
 
     match make_optional_string():
-    case .Some(payload):
+    case .some(payload):
         _ = payload
-    case .None:
+    case .none:
         pass
 
 
@@ -838,8 +902,8 @@ struct GuardSearchable:
 
 
 def guard_dependent_bindings(searchable: GuardSearchable):
-    guard case .Some(directive_idx) = searchable.find();
-      case .Some(line_end) = searchable.find(directive_idx) else:
+    guard case .some(directive_idx) = searchable.find();
+      case .some(line_end) = searchable.find(directive_idx) else:
         return
     var line = searchable.slice(directive_idx, line_end)
     _ = line

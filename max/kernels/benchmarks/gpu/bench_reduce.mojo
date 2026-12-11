@@ -25,7 +25,7 @@ from std.benchmark import (
 )
 from layout import Coord, TileTensor, coord_to_index_list, row_major
 from max.gpu.host import DeviceContext
-from std.memory import Layout as AllocLayout, dealloc
+from std.memory import alloc, Layout as AllocLayout, dealloc
 from internal_utils import (
     CacheBustingBuffer,
     get_defined_shape,

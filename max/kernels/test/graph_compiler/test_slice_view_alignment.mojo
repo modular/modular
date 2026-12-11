@@ -32,45 +32,45 @@ comptime BUFFER_ALIGN = 256
 
 # `ComptimeInt[n]` = `Idx[n]` types for the TypeList shape/stride params; a
 # dynamic dim or stride is `Int` (a runtime Scalar[DType.int] component).
-comptime SHAPE_4_10 = TypeList.of[
+comptime SHAPE_4_10 = TypeList.Of[
     Trait=CoordLike, ComptimeInt[4], ComptimeInt[10]
 ]()
-comptime STRIDE_10_1 = TypeList.of[
+comptime STRIDE_10_1 = TypeList.Of[
     Trait=CoordLike, ComptimeInt[10], ComptimeInt[1]
 ]()
-comptime SHAPE_4_64 = TypeList.of[
+comptime SHAPE_4_64 = TypeList.Of[
     Trait=CoordLike, ComptimeInt[4], ComptimeInt[64]
 ]()
-comptime STRIDE_64_1 = TypeList.of[
+comptime STRIDE_64_1 = TypeList.Of[
     Trait=CoordLike, ComptimeInt[64], ComptimeInt[1]
 ]()
-comptime SHAPE_8_258 = TypeList.of[
+comptime SHAPE_8_258 = TypeList.Of[
     Trait=CoordLike, ComptimeInt[8], ComptimeInt[258]
 ]()
-comptime STRIDE_258_1 = TypeList.of[
+comptime STRIDE_258_1 = TypeList.Of[
     Trait=CoordLike, ComptimeInt[258], ComptimeInt[1]
 ]()
-comptime SHAPE_2_3_10 = TypeList.of[
+comptime SHAPE_2_3_10 = TypeList.Of[
     Trait=CoordLike, ComptimeInt[2], ComptimeInt[3], ComptimeInt[10]
 ]()
-comptime STRIDE_30_10_1 = TypeList.of[
+comptime STRIDE_30_10_1 = TypeList.Of[
     Trait=CoordLike, ComptimeInt[30], ComptimeInt[10], ComptimeInt[1]
 ]()
-comptime UNKNOWN_SHAPE_2 = TypeList.of[Trait=CoordLike, Int, Int]()
-comptime UNKNOWN_SHAPE_3 = TypeList.of[Trait=CoordLike, Int, Int, Int]()
-comptime SHAPE_UNKNOWN_8192 = TypeList.of[
+comptime UNKNOWN_SHAPE_2 = TypeList.Of[Trait=CoordLike, Int, Int]()
+comptime UNKNOWN_SHAPE_3 = TypeList.Of[Trait=CoordLike, Int, Int, Int]()
+comptime SHAPE_UNKNOWN_8192 = TypeList.Of[
     Trait=CoordLike, Int, Int, ComptimeInt[8192]
 ]()
-comptime STRIDE_UNKNOWN_8192_1 = TypeList.of[
+comptime STRIDE_UNKNOWN_8192_1 = TypeList.Of[
     Trait=CoordLike, Int, ComptimeInt[8192], ComptimeInt[1]
 ]()
-comptime SHAPE_4_UNKNOWN_10 = TypeList.of[
+comptime SHAPE_4_UNKNOWN_10 = TypeList.Of[
     Trait=CoordLike, ComptimeInt[4], Int, ComptimeInt[10]
 ]()
-comptime STRIDE_UNKNOWN_10_1 = TypeList.of[
+comptime STRIDE_UNKNOWN_10_1 = TypeList.Of[
     Trait=CoordLike, Int, ComptimeInt[10], ComptimeInt[1]
 ]()
-comptime STRIDE_UNKNOWN_160_1 = TypeList.of[
+comptime STRIDE_UNKNOWN_160_1 = TypeList.Of[
     Trait=CoordLike, Int, ComptimeInt[160], ComptimeInt[1]
 ]()
 
@@ -141,7 +141,7 @@ def test_dense_rank3_outer_strides_are_dominated() raises:
 
 def test_permuted_rank3_every_dimension_contributes() raises:
     """Strides stop nesting once a view is permuted, so all of them matter."""
-    comptime strides = TypeList.of[
+    comptime strides = TypeList.Of[
         Trait=CoordLike, ComptimeInt[24], ComptimeInt[64], ComptimeInt[1]
     ]()
     var got = _mogg_slice_view_alignment[
@@ -155,7 +155,7 @@ def test_permuted_rank3_every_dimension_contributes() raises:
 
 def test_dynamic_stride_bails_to_one() raises:
     """With nothing static inside it, a dynamic stride admits no promise."""
-    comptime strides = TypeList.of[Trait=CoordLike, Int, ComptimeInt[1]]()
+    comptime strides = TypeList.Of[Trait=CoordLike, Int, ComptimeInt[1]]()
     var got = _mogg_slice_view_alignment[
         2, DType.float32, UNKNOWN_SHAPE_2, strides, NO_OFFSET_2, UNIT_STEP_2
     ](BUFFER_ALIGN)

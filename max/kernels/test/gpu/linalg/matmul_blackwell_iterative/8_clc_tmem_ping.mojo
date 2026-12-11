@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.hash import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher, DefaultHashBuilder
 from std.math import align_up, ceildiv
 from std.math.uutils import udivmod
 from std.memory import bitcast
@@ -139,8 +139,8 @@ def load_AB[
     b_tma_op: TMATensorTile[b_type, b_tile_shape, b_desc_shape],
     a_smem: SMemTileArray[a_type, _, _, num_pipeline_stages],
     b_smem: SMemTileArray[b_type, _, _, num_pipeline_stages],
-    mma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
-    tma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
+    mma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
+    tma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
     producer_phase: PipelineState[num_pipeline_stages],
     peer_cta_coord: Tuple[Int, Int, Int],
     work_tile_coord: Tuple[Int, Int],
@@ -163,8 +163,8 @@ def load_AB[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
 
     var stage = producer_phase.index()
     var phase = producer_phase.phase()
@@ -234,8 +234,8 @@ def consumer_main_loop[
     tmem_addr: UInt32,
     a_smem_iter: SMemTileArray[a_type, _, _, pipeline_stages],
     b_smem_iter: SMemTileArray[b_type, _, _, pipeline_stages],
-    mma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
-    tma_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
+    mma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
+    tma_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
     consumer_phase: PipelineState[pipeline_stages],
     mma_op: MmaOpSM100_SS[
         c_type,
@@ -279,7 +279,7 @@ def stsm_helper[
     vec_size: Int,
 ](
     vec: Array[Scalar[vec_dtype], vec_size],
-    dst: TileTensor[mut=True, address_space=.SHARED, ...],
+    dst: TileTensor[mut=True, address_space=.shared, ...],
 ):
     # Number of elements in one row per stsmx4 tile, a row is 32B.
     comptime stsmx4_row_size = 32 // size_of[dst.dtype]()
@@ -334,8 +334,8 @@ def multi_stage_store_C[
     c_iter: SMemTileArray[c_type, _, _, _],
     c_tma_op: TMATensorTile[c_type, c_tile_shape, c_desc_shape],
     accum_pipeline_consumer_state: PipelineState[num_accum_pipeline_stages],
-    accum_full_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
-    accum_empty_mbar: MutPointer[SharedMemBarrier, address_space=.SHARED, _],
+    accum_full_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
+    accum_empty_mbar: MutPointer[SharedMemBarrier, address_space=.shared, _],
     tmem_addr: UInt32,
     work_tile_coord: Tuple[Int, Int],
     elect_one_warp: Bool,
@@ -532,8 +532,8 @@ def kernel_8[
 
     comptime a_tma_load_size = _idx_product[a_desc_shape]()
     comptime b_tma_load_size = _idx_product[b_desc_shape]()
-    comptime a_tma_rows = a_desc_shape.element_types[0].static_value
-    comptime b_tma_rows = b_desc_shape.element_types[0].static_value
+    comptime a_tma_rows = a_desc_shape.Ts[0].static_value
+    comptime b_tma_rows = b_desc_shape.Ts[0].static_value
     comptime assert transpose_b, "Only support transposed B"
     comptime a_smem_layout = tile_layout_k_major_typed[
         a_type, BM, BK, a_swizzle
@@ -554,8 +554,8 @@ def kernel_8[
         num_pipeline_stages,
     ]
     comptime c_stage_layout = row_major[
-        output_tile_shape.element_types[0].static_value,
-        output_tile_shape.element_types[1].static_value,
+        output_tile_shape.Ts[0].static_value,
+        output_tile_shape.Ts[1].static_value,
     ]()
     comptime CTileArray = SMemTileArray[
         c_type,
@@ -566,17 +566,15 @@ def kernel_8[
 
     var base_ptr_smem = external_memory[
         Scalar[a_type],
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=128,
     ]()
 
     comptime a_smem_size = BM * BK * num_pipeline_stages
     comptime b_smem_size = BN * BK * num_pipeline_stages
-    comptime c_smem_size = output_tile_shape.element_types[
+    comptime c_smem_size = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
-        1
-    ].static_value * num_output_stages
+    ].static_value * output_tile_shape.Ts[1].static_value * num_output_stages
 
     var a_smem_base = base_ptr_smem
     var b_smem_base = a_smem_base.unsafe_offset(a_smem_size).unsafe_bitcast[
@@ -998,9 +996,9 @@ def blackwell_kernel_8[
     # Support double-buffer for output stages.
     comptime num_output_stages = 2
 
-    comptime c_smem_bytes = output_tile_shape.element_types[
+    comptime c_smem_bytes = output_tile_shape.Ts[
         0
-    ].static_value * output_tile_shape.element_types[
+    ].static_value * output_tile_shape.Ts[
         1
     ].static_value * num_output_stages * size_of[
         c_type
@@ -1255,9 +1253,11 @@ def get_dic_of_shapes(
 
 
 def make_dic_of_shapes() -> (
-    Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher]
+    Dict[Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]]
 ):
-    var dic = Dict[Int, Tuple[Int, Int, Int], default_comp_time_hasher]()
+    var dic = Dict[
+        Int, Tuple[Int, Int, Int], DefaultHashBuilder[DefaultComptimeHasher]
+    ]()
     dic[0] = (4096, 4096, 4096)
     return dic^
 

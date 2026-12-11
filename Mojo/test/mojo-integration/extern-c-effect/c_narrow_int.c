@@ -31,8 +31,6 @@ int32_t c_call_i8_fn(int8_t (*f)(uint32_t), uint32_t x) { return f(x); }
 
 // A struct of one narrow integer is coerced to an integer of its size, which
 // clang neither extends where it produces it nor trusts where it receives it.
-// Mojo can declare these as bare integers, so Mojo must not trust the upper
-// bits of one it receives either.
 struct U8Box {
   uint8_t x;
 };
@@ -57,14 +55,4 @@ uint32_t c_call_box_u8_fn(uint32_t (*f)(uint64_t), uint32_t x) {
 }
 int32_t c_call_box_i8_fn(int32_t (*f)(uint64_t), uint32_t x) {
   return f((uint64_t)x * 7);
-}
-
-struct U8Pair {
-  uint8_t a, b;
-};
-
-uint32_t c_call_pair_box_u8_fn(uint32_t (*f)(struct U8Pair, uint64_t),
-                               uint32_t x) {
-  struct U8Pair p = {(uint8_t)(x * 3), (uint8_t)(x * 5)};
-  return f(p, (uint64_t)x * 7);
 }

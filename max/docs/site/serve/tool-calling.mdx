@@ -1,0 +1,368 @@
+---
+title: Tool calling
+description: Implement OpenAI-compatible tool calling for agentic workflows
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import InstallMAX from '../_includes/install-modular.mdx';
+import InstallOpenAI from '../_includes/install-openai.mdx';
+
+Tool calling lets a model request help from external systems. A model can use a
+tool to look up data or trigger an action, such as starting a workflow.
+
+This page describes how to integrate tool calling into your API requests. In a
+typical workflow, you define a function, run it when the model requests it, and
+send the result back to the model. To create an agentic API application,
+you can build on this workflow to achieve more complex outcomes.
+
+MAX supports a single tool type, `function`, on models that support tool
+calling. The code that sends the inference request defines the available
+functions and handles any calls the model returns. To give a model access to
+web search or file search, expose those capabilities through functions you
+define.
+
+:::note
+
+Tool calling support depends on the model's architecture and training.
+Not all models support tool calling.
+
+:::
+
+## When to use tool calling
+
+Use tool calling when you want your LLM to:
+
+- **Fetch data**: Such as fetch weather data, stock prices, or news updates
+from a database. The model will call a function to get information, and then
+incorporate that data into its final response.
+
+- **Perform actions**: Such as modify application states, invoke workflows, or
+call upon other AI systems. The model will call another tool to perform an
+action, effectively handing off the request after it determines what the user
+wants.
+
+## How tool calling works
+
+When you send an inference request to a model that supports tool calling,
+you can specify which functions are available to the model using the `tools`
+body parameter.
+
+The `tools` parameter provides information that allows the LLM to understand:
+
+- What each function can do
+- How to call each function (the arguments it accepts/requires)
+
+For example, here's a request with the [chat completions
+API](/rest-api/create-chat-completion/) that declares an available
+function named `get_weather()`:
+
+```python
+from openai import OpenAI
+
+def get_weather(city: str) -> str:
+    print("Get weather:", city)
+
+client = OpenAI(base_url="http://0.0.0.0:8000/v1", api_key="EMPTY")
+
+tools = [{
+    "type": "function",
+    "function": {
+        "name": "get_weather",
+        "description": "Get current temperature for a given location.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "location": {
+                    "type": "string",
+                    "description": "City and country e.g. Bogotá, Colombia"
+                }
+            },
+            "required": [
+                "location"
+            ],
+            "additionalProperties": False
+        },
+        "strict": True
+    }
+}]
+
+messages = [
+  {
+    "role": "user",
+    "content": "What's the weather like in San Francisco today?"
+  }
+]
+
+completion = client.chat.completions.create(
+    model="Qwen/Qwen3.8-27B",
+    messages=messages,
+    tools=tools
+)
+```
+
+Let's take a closer look at each parameter shown in the `tools` property:
+
+- `type`: Currently this is always `function`
+- `function`: Definition of the function
+  - `name`: The function name used by the LLM to call it
+  - `description`: A function description that helps the LLM understand when to
+    use it
+  - `parameters`: Definition of the function parameters
+    - `type`: Defines this as an object containing parameters
+    - `properties`: Lists all possible function arguments and their types
+    - `required`: Specifies which function arguments are required
+  - `strict`: Whether to constrain the call's arguments to the `parameters`
+    schema
+
+This format follows the [OpenAI function calling
+specification](https://platform.openai.com/docs/guides/function-calling) to
+specify functions as tools that a model can use.
+
+Using this information, the model will decide whether to call any functions
+specified in `tools`. In this case, we expect the model to call `get_weather()`
+and incorporate that information into its final response. So, the initial
+`completion` response from above includes a `tool_calls` parameter like this:
+
+```python
+print(completion.choices[0].message.tool_calls)
+```
+
+```js
+[ChatCompletionMessageFunctionToolCall(
+  id='call_f95e554ca19f41ff',
+  function=Function(
+    arguments='{"location": "San Francisco, USA"}',
+    name='get_weather'
+  ),
+  type='function'
+)]
+```
+
+Qwen3.8 reasons before it calls a tool, so the message also includes a
+`reasoning` field. For more information, see [Reasoning](/serve/reasoning/).
+
+From here, you must parse the `tool_calls` body and execute the function as
+appropriate. For example:
+
+```py
+import json
+
+tool_call = completion.choices[0].message.tool_calls[0]
+args = json.loads(tool_call.function.arguments)
+
+result = get_weather(args["location"])
+```
+
+If the function is designed to **fetch data** for the model, you should call
+the function and then call the model again with the function results appended
+as a message using the `tool` role. Append the assistant message that contained
+the `tool_calls`, then one message per result with the `tool` role and the
+matching `tool_call_id`:
+
+```json
+"messages": [
+  { "role": "user", "content": "What's the weather in San Francisco?" },
+  {
+    "role": "assistant",
+    "tool_calls": [
+      {
+        "id": "call_abc123",
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "arguments": "{\"location\": \"San Francisco\"}"
+        }
+      }
+    ]
+  },
+  {
+    "role": "tool",
+    "tool_call_id": "call_abc123",
+    "content": "{\"temperature\": 62, \"unit\": \"F\"}"
+  }
+]
+```
+
+Each `tool` message's `tool_call_id` must match the `id` of a tool call in the
+preceding assistant message. A request with a non-JSON `tool_calls` argument, an
+unmatched `tool_call_id`, or only a partial set of tool replies is rejected with
+a 400 error.
+
+If the function is designed to **perform an action**, then you don't need to
+call the model again.
+
+For detail about how to execute the function and feed the results back to the
+model, see the
+[OpenAI docs about handling function calls](https://platform.openai.com/docs/guides/function-calling?api-mode=chat&example=get-weather#handling-function-calls).
+
+The OpenAI function calling spec is compatible with multiple agent frameworks,
+such as [AutoGen](https://github.com/microsoft/autogen),
+[CrewAI](https://github.com/crewAIInc/crewAI), and more.
+
+## Quickstart
+
+Here's how you can quickly try the example code from above using a
+locally-hosted endpoint:
+
+1. Create a virtual environment and install the `max` CLI:
+
+   <InstallMAX folder="tool-calling" />
+
+2. Start an endpoint with a model that supports tool calling:
+
+    ```sh
+    max serve --model Qwen/Qwen3.8-27B
+    ```
+
+3. Wait until you see this message:
+
+    ```output
+    Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
+    ```
+
+   Then open a new terminal and send a request with the `tools` parameter:
+
+   <Tabs groupId="client">
+   <TabItem value="python" label="Python">
+
+   First install the `openai` API (make sure your current working directory is
+   still the `tool-calling` directory):
+
+   <InstallOpenAI />
+
+   Then, create a program to send a request specifying the available
+   `get_weather()` function:
+
+    ```python title="tool-calling.py"
+    from openai import OpenAI
+    import json
+
+    def get_weather(city: str) -> str:
+        print("Get weather:", city)
+
+    client = OpenAI(base_url="http://0.0.0.0:8000/v1", api_key="EMPTY")
+
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "Get current temperature for a given location.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "location": {
+                        "type": "string",
+                        "description": "City and country e.g. Bogotá, Colombia"
+                    }
+                },
+                "required": [
+                    "location"
+                ],
+                "additionalProperties": False
+            },
+            "strict": True
+        }
+    }]
+
+    messages = [
+      {
+        "role": "user",
+        "content": "What's the weather like in San Francisco today?"
+      }
+    ]
+
+    completion = client.chat.completions.create(
+        model="Qwen/Qwen3.8-27B",
+        messages=messages,
+        tools=tools
+    )
+
+    tool_call = completion.choices[0].message.tool_calls[0]
+    args = json.loads(tool_call.function.arguments)
+
+    result = get_weather(args["location"])
+    ```
+
+   Run it and the `get_weather()` function should print the argument received
+   (make sure you're in the virtual environment—for example, first run
+   `pixi shell`):
+
+    ```sh
+    python tool-calling.py
+    ```
+
+    ```output
+    Get weather: San Francisco, USA
+    ```
+
+   </TabItem>
+   <TabItem value="curl" label="curl">
+
+   Use the following `curl` command to send a request specifying the available
+   `get_weather()` function:
+
+    ```bash
+    curl -N http://0.0.0.0:8000/v1/chat/completions \
+    -H "Content-Type: application/json" \
+    -d '{
+        "model": "Qwen/Qwen3.8-27B",
+        "stream": false,
+        "messages": [
+            {"role": "system", "content": "You are a helpful assistant."},
+            {"role": "user", "content": "What is the weather like in Boston today?"}
+        ],
+        "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Get the current weather in a given location",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "location": {
+                  "type": "string",
+                  "description": "The city and state, e.g. Los Angeles, CA"
+                }
+              },
+              "required": ["location"]
+            }
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    }'
+    ```
+
+   You should receive a response similar to this:
+
+    ```json
+    "tool_calls": [
+      {
+        "id": "call_89ce8b7cf87e4714",
+        "function": {
+          "arguments": "{\"location\": \"Boston, MA\"}",
+          "name": "get_weather"
+        },
+        "type": "function"
+      }
+    ]
+    ```
+
+   </TabItem>
+   </Tabs>
+
+For a more complete walkthrough of how to handle a `tool_calls` response and
+send the function results back to the LLM as input, see the
+[OpenAI docs about handling function calls](https://platform.openai.com/docs/guides/function-calling?api-mode=chat&example=get-weather#handling-function-calls).
+
+## Next steps
+
+Now that you know the basics of tool calling, explore these related
+features:
+
+- [Structured output](/serve/structured-output/): Enable structured output
+  with your GenAI deployments for predictable responses.
+- [Reasoning](/serve/reasoning/): Serve reasoning models that separate
+  chain-of-thought tokens from the final answer.

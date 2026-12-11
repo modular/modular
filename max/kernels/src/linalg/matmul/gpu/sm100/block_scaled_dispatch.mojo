@@ -358,8 +358,7 @@ def _heuristic_and_outliers_dispatch_impl[
     )
 
     comptime outlier_configs = outliers.find(
-        rule=lambda (x: TuningConfigSM100) -> Bool: x.K == static_K
-        and x.N == static_N
+        rule=lambda x: x.K == static_K and x.N == static_N
     )
 
     comptime for tuning_config in outlier_configs:

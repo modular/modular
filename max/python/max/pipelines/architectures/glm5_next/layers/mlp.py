@@ -28,12 +28,16 @@ from max import functional as F
 from max.driver import accelerator_architecture_name, accelerator_count
 from max.dtype import DType
 from max.graph import StaticDim
-from max.nn import Module
 from max.nn._graph_ops import _is_sm10x_gpu, moe_sigmoid_gemv_router_supports
 from max.nn.common_layers import quant_ops
 from max.nn.common_layers.moe import MoEGate
 from max.nn.common_layers.quant_linear import QuantizedMLP
-from max.nn.common_layers.quant_moe import ExpertParallelMoE, TensorParallelMoE
+from max.nn.common_layers.quant_moe import (
+    ExpertParallelMoE,
+    ExpertStacks,
+    TensorParallelMoE,
+)
+from max.nn.common_layers.quant_ops import EPDispatchPayload
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import (
     moe_router_group_limited,
@@ -41,14 +45,17 @@ from max.nn.kernels import (
     router_gate_mixed_gemv,
 )
 from max.tensor import Tensor
+from max.tensor.realization_context import ensure_context
 from max.tensor.sharding import DeviceMapping
 from typing_extensions import override
 
 from ..model_config import Glm5NextConfig
+from .draft_moe import draft_grouped_matmul, draft_grouped_matmul_applies
 
 __all__ = [
     "Glm5NextExpertParallelMoE",
     "Glm5NextMLP",
+    "Glm5NextMTPExpertParallelMoE",
     "Glm5NextTensorParallelMoE",
     "Glm5NextTopKRouter",
     "build_mlp",
@@ -172,6 +179,63 @@ class Glm5NextExpertParallelMoE(ExpertParallelMoE):
         # their tiles from that. The base keeps the sum so that no other
         # model's kernel choice changes with this one.
         return F.shape_to_tensor(x_shards[0].shape)[0]
+
+
+class Glm5NextMTPExpertParallelMoE(Glm5NextExpertParallelMoE):
+    """The MTP layer's expert-parallel MoE, with an inline shared expert.
+
+    The fused MTP graph runs this layer once per draft step. On the base
+    class's side stream, an unfused shared expert at the second step reads
+    weight values defined inside the first step's region, and the graph
+    fails to verify.
+    """
+
+    @override
+    def _compute_shared_experts(
+        self, x: Tensor, devices: Sequence[int]
+    ) -> list[Tensor]:
+        return self._shared_experts_inline(x, devices)
+
+    @override
+    def _local_compute(
+        self,
+        payload: EPDispatchPayload,
+        global_scale: Tensor | None,
+        estimated_total_m: Tensor,
+        stacks: ExpertStacks | None = None,
+    ) -> list[Tensor]:
+        # The bf16 draft's experts run the draft's grouped matmul where it
+        # applies; the clamped SwiGLU between is the base chain's.
+        gate_up, down = self.gate_up_proj, self.down_proj
+        if (
+            stacks is not None
+            or payload.usage_stats is None
+            or not all(
+                draft_grouped_matmul_applies(w, payload.expert_ids[0])
+                for w in (gate_up[0], down[0])
+            )
+        ):
+            return super()._local_compute(
+                payload, global_scale, estimated_total_m, stacks
+            )
+        tokens = payload.per_device_tokens(nvfp4_global_scale=global_scale)
+        outputs: list[Tensor] = []
+        with ensure_context():
+            for i, t in enumerate(tokens):
+                group = (
+                    payload.expert_start[i],
+                    payload.expert_ids[i],
+                    payload.usage_stats[i],
+                    estimated_total_m,
+                )
+                h = draft_grouped_matmul(t, gate_up[i], *group)
+                h = quant_ops.grouped_silu(
+                    h,
+                    payload.expert_start[i],
+                    swiglu_limit=self.swiglu_limit,
+                )
+                outputs.append(draft_grouped_matmul(h, down[i], *group))
+        return outputs
 
 
 class Glm5NextTopKRouter(MoEGate):
@@ -335,13 +399,14 @@ def build_mlp(
     config: Glm5NextConfig,
     layer_idx: int,
     ep_config: EPConfig | None,
-) -> Module[..., Tensor]:
+) -> Glm5NextMLP | Glm5NextExpertParallelMoE | Glm5NextTensorParallelMoE:
     """Returns layer ``layer_idx``'s feed-forward block.
 
     Dense below ``first_k_dense_replace``, MoE from there on, quantized as
     the checkpoint stores the layer: the NVFP4 checkpoint's MTP layer is
     bf16. The dense blocks are replicated: the decoder layer runs them on
-    each device's share of the tokens.
+    each device's share of the tokens. The MTP layer, at
+    ``num_hidden_layers``, takes :class:`Glm5NextMTPExpertParallelMoE`.
     """
     scheme = config.quant_scheme
     quant_config = scheme.mlp_config(layer_idx) if scheme else None
@@ -375,9 +440,14 @@ def build_mlp(
         swiglu_limit=config.swiglu_limit,
     )
     if ep_config is not None:
+        moe_cls = (
+            Glm5NextMTPExpertParallelMoE
+            if layer_idx == config.num_hidden_layers
+            else Glm5NextExpertParallelMoE
+        )
         # Under the all-reduce exchange, each rank runs its share of the
         # shared expert instead of rank 0 all of it while the others wait.
-        return Glm5NextExpertParallelMoE(
+        return moe_cls(
             **moe_kwargs,
             ep_config=ep_config,
             shard_shared_expert=True,

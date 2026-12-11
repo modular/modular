@@ -417,23 +417,23 @@ the following table:
 | `__DEBUG_LEVEL`        | `-g` / `--debug-level`          | `String` | `"line-tables"`, `"full"`                           |
 | `__SANITIZE_ADDRESS`   | `--sanitize=address`            | `Int`    | `0` (off, default), `1` (on)                        |
 
-If `-g` is omitted, `__DEBUG_LEVEL` is not injected; `DebugLevel.level`
+If `-g` is omitted, `__DEBUG_LEVEL` is not injected; `debug_level.level`
 returns `"none"` as a library fallback.
 
 `--sanitize` also accepts `thread` (ThreadSanitizer), but only
 `--sanitize=address` injects a compile-time define.
 
 Read these values through `sys.compile`, which exposes them as the
-compile-time values `OptimizationLevel.level` (an `Int`), `DebugLevel.level`
-(a `String`), and `SanitizeAddress` (a `Bool`).
+compile-time values `optimization_level.level` (an `Int`), `debug_level.level`
+(a `String`), and `sanitize_address` (a `Bool`).
 
 For example:
 
 ```mojo
-from std.sys.compile import OptimizationLevel
+from std.sys.compile import optimization_level
 
 def main():
-    comptime if OptimizationLevel.level == 0:
+    comptime if optimization_level.level == 0:
         print("unoptimized build")
 ```
 
@@ -539,19 +539,19 @@ disable them.
 
 The compiler-defined values `__OPTIMIZATION_LEVEL` and
 `__DEBUG_LEVEL` are exposed through `sys.compile` as the compile-time
-values `OptimizationLevel` and `DebugLevel`.
+values `optimization_level` and `debug_level`.
 
 Use these when you need fine control:
 
-- `OptimizationLevel.level` stores an integer from `0` to `3`.
-- `DebugLevel.level` stores one of the strings `"none"`,
+- `optimization_level.level` stores an integer from `0` to `3`.
+- `debug_level.level` stores one of the strings `"none"`,
   `"line-tables"`, or `"full"`.
 
 ```mojo
-from std.sys.compile import DebugLevel
+from std.sys.compile import debug_level
 
 def main():
-    comptime if DebugLevel.level == "full":
+    comptime if debug_level.level == "full":
         print(
             "full debug info emitted: enabling source-aware logging"
         )

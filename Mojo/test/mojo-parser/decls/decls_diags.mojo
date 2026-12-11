@@ -127,7 +127,7 @@ def defaultArgumentUntyped(a=1) raises:
     pass
 
 # expected-error @+1 {{'abi("C")' function may not be marked 'raises'; remove 'raises' or use 'abi("Mojo")'}}
-def c_raises() abi("C") raises:
+def c_raises() abi(.c) raises:
     pass
 
 ##===----------------------------------------------------------------------===##
@@ -196,7 +196,7 @@ def noDefaultVariadics(*a: Int = 42): pass
 
 def exampleVariadic(a: FloatLiteral, *b: Int): pass
 def exampleVariadicAndKeyword(*a: Int, b: Int): pass
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(3) {{function declared here}}
 def exampleByRefVariadic(a: FloatLiteral, mut *b: Int): pass
 # expected-note @+1 {{function declared here}}
 def parameterizedVariadic[T: TrivialRegisterPassable](*args: T): pass
@@ -293,7 +293,7 @@ def invalidArgumentUnpack[*Ts: AnyType](x: *Ts): pass
 # expected-error @+1 {{argument already has a convention specified}}
 def invalidOwned(var var x: Int): pass
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(5) {{function declared here}}
 def examplePack[*Ts: AnyType](*args: *Ts):
   pass
 
@@ -356,11 +356,11 @@ def always_inline_builtin_4(a: Bool):
 def illegal_runtime_where[x: Int](a: Int where a > 1):
   pass
 
-# expected-note @+1 {{function declared here}}
+# expected-note @+1 @times(3) {{function declared here}}
 def simple_constraints[x: Int, y: Int]()
-  # expected-note @+1 {{constraint declared here}}
+  # expected-note @+1 @times(2) {{constraint declared here}}
   where x > 1
-  # expected-note @+1 {{constraint declared here}}
+  # expected-note @+1 @times(2) {{constraint declared here}}
   where y < 10:
     pass
 
@@ -657,7 +657,7 @@ def testAmbiguousConversions(a: Int, b: ConvertibleFromInt):
 # COM: Do not crash when explicitly unbound parameter cannot be deduced due to missing arguments.
 struct Parametric[a: Int](Movable where False): pass
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def takes_same_arg_types[x: Int](a: Parametric[x], b: Parametric[x]): pass
 
 def test_param_deduction_failure[
@@ -1388,16 +1388,16 @@ def bad_raises_fn2() raises:
 
 # expected-error @+1 {{@export can not be applied on parametric functions}}
 @export
-def foo(s: SIMD) abi("Mojo"):
+def foo(s: SIMD) abi(.mojo):
     pass
 
 # expected-error @+1 {{@export can not be applied on parametric functions}}
 @export
-def bar[n: Int]() abi("Mojo"):
+def bar[n: Int]() abi(.mojo):
     pass
 
 @export
-def exported_with_origin_param[a: ImmOrigin](ref [a] x: Int) abi("Mojo"):
+def exported_with_origin_param[a: ImmOrigin](ref [a] x: Int) abi(.mojo):
   pass
 
 

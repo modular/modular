@@ -14,6 +14,7 @@
 
 
 from .info import default_accelerator, get_gpu_target
+from ._dump import dump_kernel
 
 from ._legacy.constant_memory_mapping import ConstantMemoryMapping
 from ._legacy.device_attribute import DeviceAttribute
@@ -42,9 +43,9 @@ from max._driver.max_license.device_context_dispatch.host_types import (
     DeviceStream,
 )
 from max._driver.max_license.device_context_dispatch.backend_names import (
-    DefaultDeviceTypeEncoder,
     CUDA_get_current_context,
 )
+from max.gpu.host._legacy.device_context import DefaultDeviceTypeEncoder
 from max.gpu.host._driver_handles import (
     _CString,
     _DeviceBufferCpp,
@@ -101,7 +102,7 @@ from ._legacy._kernel_load_gate import (
     CollectiveGate,
     KernelLoadScope,
 )
-from ._legacy._metal_capture import (
+from max._driver.max_license.device_context_dispatch.metal_capture import (
     _end_metal_trace_capture,
     _set_metal_gpu_print_enabled,
     _start_metal_trace_capture,

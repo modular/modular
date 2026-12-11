@@ -19,6 +19,7 @@ pre-tuned BF16 lookup table of kernel hyperparameters for specific
 
 from ..tile_scheduler import MatmulSchedule, RasterOrder
 from internal_utils import TuningConfig
+from std.builtin._enum import EnumLike
 from std.collections import OptionalReg
 from max.gpu.host.info import H100
 
@@ -33,7 +34,7 @@ struct TuningGroup(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     comptime LLAMA_3_3_70B = Self(3)
     comptime GEMMA_3_27B = Self(4)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "CORE".value,
         "MISCELLANEOUS".value,
         "INTERNVL".value,
@@ -41,7 +42,7 @@ struct TuningGroup(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         "GEMMA_3_27B".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 

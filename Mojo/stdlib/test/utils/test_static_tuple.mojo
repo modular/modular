@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.testing import TestSuite, assert_equal, assert_true, assert_false
+from test_utils import check_write_to
 
 from std.utils import StaticTuple
 
@@ -99,6 +100,20 @@ def test_comparison() raises:
     assert_false(e1 < e2)
     assert_true(e1 <= e2)
     assert_true(e1 >= e2)
+
+
+def test_write_to() raises:
+    check_write_to(
+        StaticTuple[Int, 3](1, 2, 3), expected="(1, 2, 3)", is_repr=False
+    )
+
+
+def test_write_repr_to() raises:
+    check_write_to(
+        StaticTuple[Int, 2](1, 2),
+        expected="StaticTuple[SIMD[DType.int, 1], 2](Int(1), Int(2))",
+        is_repr=True,
+    )
 
 
 def main() raises:

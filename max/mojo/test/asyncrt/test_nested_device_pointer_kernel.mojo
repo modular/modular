@@ -38,10 +38,10 @@ conversion in `_to_device_type`) — the host struct keeps the full
 `DevicePointer` while the device struct holds only the bare pointer.
 """
 
-from asyncrt_test_utils import create_test_device_context
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from max.gpu import global_idx
-from max.gpu.host import DevicePointer
+from max.gpu.host import DeviceContext, DevicePointer
 from std.testing import TestSuite, assert_equal
 
 
@@ -133,7 +133,7 @@ def write_sentinel_via_reinterpret(arg: DevicePtrAndSentinel[MutAnyOrigin]):
 def test_kernel_receives_encoded_pointer_and_sibling() raises:
     """Precondition A: host wrapper with `DevicePointer` and a sibling field
     encodes correctly and the kernel sees both."""
-    var ctx = create_test_device_context()
+    var ctx = DeviceContext()
     comptime expected: Int32 = 0x1234
 
     var buf = ctx.enqueue_create_buffer[.float32](1)
@@ -150,7 +150,7 @@ def test_kernel_receives_encoded_pointer_and_sibling() raises:
 def test_kernel_reinterpret_first_bytes_as_unsafe_pointer() raises:
     """Precondition B: on the device side, the wrapper's first bytes can be
     reinterpreted as a `Pointer` and used to write through."""
-    var ctx = create_test_device_context()
+    var ctx = DeviceContext()
     comptime expected: Int32 = 0xC0DE
 
     var buf = ctx.enqueue_create_buffer[.float32](1)

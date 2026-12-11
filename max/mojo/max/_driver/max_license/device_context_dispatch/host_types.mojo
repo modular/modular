@@ -21,12 +21,12 @@ from std.builtin.device_passable import DevicePassable
 from std.collections.optional import OptionalReg
 from std.ffi import external_call
 from std.format import Writer
-from std.memory import ArcPointer
+from std.memory import ArcPointer, OpaquePointer
 from std.os import abort
 from std.reflection import SourceLocation, call_location
 from std.sys.info import CompilationTarget
 
-from max._driver.max_license.hal import Event, Stream, get_device_spec
+from max._driver.max_license.hal import Event, Stream
 from max._driver.max_license.hal.extensions.completion_flag import FlagCondition
 from max._driver.max_license.hal.extensions.traits import (
     SupportsCompletionFlagResetV1,
@@ -37,7 +37,10 @@ from max._driver.max_license.hal.extensions.traits import (
     SupportsPeerAccessV1,
 )
 from max._driver.max_license.hal.event import EVENT_FLAG_CPU_VISIBLE
-from max._plugin import MaxPluginForTarget
+from max._driver.max_license.hal.context import (
+    _comptime_assert_known_static_target,
+)
+from max._driver.max_license.hal.execution_config import _config_dumps
 from .device_context import use_legacy_backend
 from max.gpu.host._legacy.device_context import (
     LegacyCompletionFlag,
@@ -65,10 +68,8 @@ from max.gpu.host.launch_config import (
 from max._driver.max_license.device_context_dispatch.device_function import (
     DeviceExternalFunction,
     DeviceFunction,
-    _DispatchEnqueuer,
 )
 from ._hal_launch import (
-    _hal_enqueue_compiled,
     _hal_enqueue_external,
 )
 from max._driver.max_license.device_context_dispatch.device_context import (
@@ -97,11 +98,11 @@ struct _HALDeviceStream[target: CompilationTarget = default_accelerator()](
     the stream, and the HAL stream, which all copies share."""
 
     var _ctx: DeviceContext[Self.target]
-    var _stream: ArcPointer[Stream[get_device_spec[0]()]]
+    var _stream: ArcPointer[Stream[Self.target]]
 
 
-struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
-    ImplicitlyCopyable, _DispatchEnqueuer
+struct DeviceStream[target: CompilationTarget = default_accelerator()](
+    ImplicitlyCopyable
 ):
     """A single stream of execution within a `DeviceContext`, for asynchronous
     GPU operations.
@@ -140,7 +141,8 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
     comptime _HAL = _HALDeviceStream[Self.target]
     comptime _Impl = Self._Legacy if use_legacy_backend() else Self._HAL
 
-    comptime _HALHooks = MaxPluginForTarget[Self.target].HalHooks
+    comptime Unknown = DeviceStream[CompilationTarget._unknown()]
+    """`DeviceStream` type whose static target is erased."""
 
     # ===-------------------------------------------------------------------===#
     # Fields
@@ -164,7 +166,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         comptime if use_legacy_backend():
             self._impl = Self._Legacy(ctx._impl)
         else:
-            self._impl = Self._HAL(ctx, ctx._impl._stream)
+            self._impl = Self._HAL(ctx, ctx._hal_stream())
 
     def __init__(out self, *, var _impl: Self._Impl):
         """Wraps an already-constructed backend stream.
@@ -189,6 +191,27 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         ), "unwrap_legacy is only available in a legacy DeviceContext build"
         return self._impl
 
+    @doc_hidden
+    def __init__(
+        out self, *, try_cast_target: DeviceStream.Unknown
+    ) raises where not use_legacy_backend():
+        """Recovers the static target of a stream with an unknown target.
+
+        Args:
+            try_cast_target: The stream to recover the target of.
+
+        Raises:
+            If the stream's context API does not match `target`.
+        """
+        var hal = try_cast_target.unwrap_hal()
+        # A `Stream` stores no extension set, so `Stream[A]` and `Stream[B]`
+        # have the same layout. The shared pointer has to be retyped, because
+        # its payload cannot move out of the `ArcPointer`.
+        self._impl = Self._HAL(
+            DeviceContext[Self.target](try_cast_target=hal._ctx),
+            rebind_var[ArcPointer[Stream[Self.target]]](hal._stream.copy()),
+        )
+
     def unwrap_hal(self) -> Self._HAL:
         """Returns the underlying HAL stream.
 
@@ -200,22 +223,23 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         ), "unwrap_hal is only available in a HAL DeviceContext build"
         return self._impl
 
-    # ===-------------------------------------------------------------------===#
-    # Function enqueuer
-    # ===-------------------------------------------------------------------===#
+    @doc_hidden
+    def _hal_stream(
+        ref self,
+    ) -> ref[self] ArcPointer[
+        Stream[Self.target]
+    ] where not use_legacy_backend():
+        """Returns the HAL stream this stream wraps.
 
-    comptime _LegacyEnqueuer = LegacyDeviceStream
+        Unlike `unwrap_hal()`, this returns a reference, so it copies no
+        `ArcPointer`.
 
-    def _legacy_enqueuer(self) -> Self._LegacyEnqueuer:
-        comptime assert (
-            use_legacy_backend()
-        ), "this stream is not on the legacy backend"
-        return self._impl
+        Constraints:
+            The build must use the HAL backend.
 
-    def _hal_stream(self) -> ArcPointer[Stream[get_device_spec[0]()]]:
-        comptime assert (
-            not use_legacy_backend()
-        ), "this stream is not on the HAL backend"
+        Returns:
+            A reference to the HAL stream.
+        """
         return self._impl._stream
 
     def _native_stream[
@@ -239,7 +263,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "this stream is not on the HAL backend"
-        if case .Some(handle) = self._impl._stream[].native_handle():
+        if case .some(handle) = self._impl._stream[].native_handle():
             return OpaquePointer[origin](unsafe_from_address=Int(handle))
         raise Error("this device's stream has no native driver handle")
 
@@ -299,7 +323,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
             return
 
         # An event that was never recorded has nothing to wait on.
-        if case .Some(recorded) = event._impl._event[]:
+        if case .some(recorded) = event._impl._event[]:
             self._impl._stream[].wait_for_events(recorded)
 
     def record_event(self, event: DeviceEvent) raises:
@@ -416,7 +440,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         *Ts: DevicePassable
     ](
         self,
-        f: DeviceFunction,
+        f: DeviceFunction[target=Self.target, ...],
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
@@ -463,9 +487,8 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
             )
             return
 
-        _hal_enqueue_compiled[Self.target, "DeviceStream.enqueue_function"](
-            self,
-            f,
+        f._call_with_pack_checked_hal(
+            self._impl._stream[],
             *args,
             grid_dim=grid_dim,
             block_dim=block_dim,
@@ -512,11 +535,12 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         )
         var gpu_f = DeviceFunction[
             func,
-            DeviceContext[Self.target].FunctionWrapper,
+            DeviceContext[Self.target].MaxPlugin.FunctionWrapper,
             target=Self.target,
         ](self._impl._ctx)
+        gpu_f._dump[_config_dumps[ExecutionConfigType]()]()
         gpu_f._do_call_with_pack_checked(
-            self._hal_stream(),
+            self._impl._stream[],
             execution_config,
             *args,
             location=location.or_else(call_location()),
@@ -530,7 +554,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
     ](
         self,
         execution_config: ExecutionConfigType,
-        f: DeviceFunction,
+        f: DeviceFunction[target=Self.target, ...],
         *args: *Ts,
         location: Optional[SourceLocation] = None,
     ) raises:
@@ -555,10 +579,9 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
             "enqueue_function with an execution config is only available on a"
             " HAL DeviceStream"
         )
-        _hal_enqueue_compiled[Self.target, "DeviceStream.enqueue_function"](
-            self,
+        f._do_call_with_pack_checked(
+            self._impl._stream[],
             execution_config,
-            f,
             *args,
             location=location.or_else(call_location()),
         )
@@ -568,7 +591,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         *Ts: AnyType
     ](
         self,
-        f: DeviceExternalFunction,
+        f: DeviceExternalFunction[target=Self.target, ...],
         *args: *Ts,
         grid_dim: Dim,
         block_dim: Dim,
@@ -602,8 +625,8 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
-        _hal_enqueue_external[Self.target, "DeviceStream.enqueue_function"](
-            self,
+        _hal_enqueue_external["DeviceStream.enqueue_function"](
+            self._impl._stream[],
             f,
             *args,
             grid_dim=grid_dim,
@@ -623,7 +646,7 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
     ](
         self,
         execution_config: ExecutionConfigType,
-        f: DeviceExternalFunction,
+        f: DeviceExternalFunction[target=Self.target, ...],
         *args: *Ts,
         location: Optional[SourceLocation] = None,
     ) raises:
@@ -647,17 +670,13 @@ struct DeviceStreamBase[target: CompilationTarget = default_accelerator()](
         comptime assert (
             not use_legacy_backend()
         ), "external functions can only be enqueued on a HAL DeviceStream"
-        _hal_enqueue_external[Self.target, "DeviceStream.enqueue_function"](
-            self,
+        _hal_enqueue_external["DeviceStream.enqueue_function"](
+            self._impl._stream[],
             execution_config,
             f,
             *args,
             location=location.or_else(call_location()),
         )
-
-
-comptime DeviceStream = DeviceStreamBase[]
-"""The stream type on the default accelerator."""
 
 
 @fieldwise_init
@@ -708,7 +727,7 @@ struct DeviceEvent(ImplicitlyCopyable):
 
     var _impl: Self._Impl
 
-    def __init__(out self, ctx: DeviceContext[default_accelerator()]) raises:
+    def __init__(out self, ctx: DeviceContext) raises:
         """Creates a new event recorded on the given context's default stream.
 
         Args:
@@ -721,11 +740,11 @@ struct DeviceEvent(ImplicitlyCopyable):
             self._impl = Self._Legacy(ctx._impl)
             return
 
-        var hal_event = ctx._impl._stream[].record_event[
+        var hal_event = ctx._hal_stream()[].record_event[
             EVENT_FLAG_CPU_VISIBLE
         ]()
         self._impl = Self._HAL(
-            ctx.into_unknown_target(), ArcPointer(Optional(hal_event^))
+            ctx.copy().into_unknown_target(), ArcPointer(Optional(hal_event^))
         )
 
     def __init__(out self, *, var _impl: Self._Impl):
@@ -772,7 +791,7 @@ struct DeviceEvent(ImplicitlyCopyable):
             return
 
         # An event that was never recorded has nothing to wait on.
-        if case .Some(recorded) = self._impl._event[]:
+        if case .some(recorded) = self._impl._event[]:
             recorded.synchronize()
 
 
@@ -784,7 +803,7 @@ struct _CompletionFlagBox(Movable):
 
     @staticmethod
     def _flags[E: SupportsCompletionFlagV1](ext: E) raises -> E.FlagGroup:
-        if case .Some(flags) = ext.completion_flag():
+        if case .some(flags) = ext.completion_flag():
             return flags
         raise Error("completion flags are not supported on this device")
 
@@ -797,7 +816,9 @@ struct _CompletionFlagBox(Movable):
         comptime if conforms_to(Ext, SupportsCompletionFlagV1):
             ref hal_ctx = hal._context[]
             var flags = Self._flags(hal_ctx.extensions())
-            self.flag = flags.create(hal_ctx._raw[], hal_ctx._handle)
+            self.flag = flags.create(
+                hal_ctx._core[]._raw[], hal_ctx._core[]._handle
+            )
             self.ctx = ctx
             return
         raise Error("completion flags are not supported on this device")
@@ -809,7 +830,7 @@ struct _CompletionFlagBox(Movable):
             ref hal_ctx = hal._context[]
             try:
                 Self._flags(hal_ctx.extensions()).destroy(
-                    hal_ctx._raw[], hal_ctx._handle, self.flag
+                    hal_ctx._core[]._raw[], hal_ctx._core[]._handle, self.flag
                 )
             except e:
                 print("warning: failed to destroy completion flag:", e)
@@ -820,7 +841,7 @@ struct _CompletionFlagBox(Movable):
         comptime if conforms_to(Ext, SupportsCompletionFlagV1):
             ref hal_ctx = hal._context[]
             Self._flags(hal_ctx.extensions()).signal(
-                hal_ctx._raw[], self.flag, value
+                hal_ctx._core[]._raw[], self.flag, value
             )
             return
         raise Error("completion flags are not supported on this device")
@@ -831,7 +852,7 @@ struct _CompletionFlagBox(Movable):
         comptime if conforms_to(Ext, SupportsCompletionFlagV1):
             ref hal_ctx = hal._context[]
             return Self._flags(hal_ctx.extensions()).load(
-                hal_ctx._raw[], self.flag
+                hal_ctx._core[]._raw[], self.flag
             )
         raise Error("completion flags are not supported on this device")
 
@@ -840,8 +861,8 @@ struct _CompletionFlagBox(Movable):
         comptime Ext = type_of(hal._context[].extensions())
         comptime if conforms_to(Ext, SupportsCompletionFlagResetV1):
             ref hal_ctx = hal._context[]
-            if case .Some(reset) = hal_ctx.extensions().completion_flag_reset():
-                reset.reset(hal_ctx._raw[], self.flag)
+            if case .some(reset) = hal_ctx.extensions().completion_flag_reset():
+                reset.reset(hal_ctx._core[]._raw[], self.flag)
                 return
         raise Error("completion flag reset is not supported on this device")
 
@@ -1269,6 +1290,7 @@ struct Device[target: CompilationTarget, origin: ImmOrigin]:
         Raises:
             If the plugin query fails.
         """
+        _comptime_assert_known_static_target[Self.target]()
         comptime guard not use_legacy_backend() else:
             return self._impl.can_access_peer(peer._impl)
 
@@ -1329,9 +1351,7 @@ struct DeviceContextArray[
         for i in range(Self.length):
             scratch[i] = DeviceContext[Self.target](device_id=i)
         self.device_contexts = Array[DeviceContext[Self.target], Self.length](
-            fill_with=lambda (i: Int) {ref} -> DeviceContext[
-                Self.target
-            ]: scratch[i].take()
+            fill_with=lambda i {ref}: scratch[i].take()
         )
 
     @inline(.always)

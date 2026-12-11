@@ -14,7 +14,7 @@
 // VERIFY-DAG: Kernel function can have at most one variadic input tensors
 // VERIFY-DAG: Only the borrowed argument (read) convention is supported for trait-bound tensor arguments
 
-// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%tensor_arg_trait_pkg mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers --map-to-mogg --mogg-pipeline --mogg-to-mgp 2>&1 | FileCheck %s
+// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%tensor_arg_trait_pkg mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels --map-to-mogg --mogg-pipeline --mogg-to-mgp 2>&1 | FileCheck %s
 
 // === Baked tensor-arg contracts (distill matrix) ========================== //
 //
@@ -120,6 +120,11 @@
 // caught here. Emitting the dense element-access conformances is a later slice.
 // IMPORT-DAG: registration = "trait_nonfused_load_store_capability"{{.*}}[{access = 3 : i32, capabilities = 3 : i32, fused = false, role = "mutable_input"}, unit, unit, unit]
 
+// MutableInput + Tensor + Loadable + Storable -> the same contract. `Tensor`
+// and both capabilities refine the private parent `_Typed`, which contributes
+// nothing to the contract.
+// IMPORT-DAG: registration = "trait_tensor_load_store"{{.*}}[{access = 3 : i32, capabilities = 3 : i32, fused = false, role = "mutable_input"}, unit, unit, unit]
+
 // --- Shape-function no-role flavor --- //
 
 // `Some[Tensor]` (`trait_tensor_shape_fn`) -> bound = "tensor".
@@ -133,7 +138,7 @@
 // Dense CPU emit: the stub takes raw pointer args and reconstructs each tensor
 // via `mogg_tensor_init`, then assembles `_MoggDenseTensorArg` before
 // forwarding to `execute`.
-// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%tensor_arg_trait_pkg mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers --map-to-mogg --mogg-pipeline --mogg-to-mgp --mogg-outline-async-routines --mogg-add-try-except-blocks --mogg-emit-mojo --mogg-dump-mojo -o /dev/null 2>&1 | FileCheck %s --check-prefix=EMIT
+// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%tensor_arg_trait_pkg mojo-pkg-paths=%kernel_api_test_pkg" --mo-to-map --map-fuse-kernels --map-to-mogg --mogg-pipeline --mogg-to-mgp --mogg-outline-async-routines --mogg-add-try-except-blocks --mogg-emit-mojo --mogg-dump-mojo -o /dev/null 2>&1 | FileCheck %s --check-prefix=EMIT
 //
 // Dense assembly types available inside the stub.
 // EMIT-DAG: struct _MoggTensorIO
@@ -147,7 +152,7 @@
 //
 // The stub receives raw pointers and reconstructs each float32 tensor from
 // them (replacing the former region-boundary buffer-capture structs).
-// EMIT-DAG: arg__{{[0-9]+}}: OpaquePointer[MutAnyOrigin]
+// EMIT-DAG: arg__{{[0-9]+}}: std.memory.OpaquePointer[MutAnyOrigin]
 // EMIT-DAG: mogg_tensor_init[DType.float32
 //
 // EMIT-DAG: layout.Coord(layout.Idx[2], Scalar[DType.int](

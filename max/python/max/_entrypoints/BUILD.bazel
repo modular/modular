@@ -1,8 +1,18 @@
 load("@mojo//:mojo.bzl", "PROD_MOJOPKGS")
 load("//bazel:api.bzl", "modular_py_binary", "modular_py_library", "requirement")
+load("//max/contrib/python/max_contrib:all_deps.bzl", "ALL_CONTRIB_PYTHON_DEPS")
 load("//max/python/max/pipelines/architectures:all_arches.bzl", "ALL_ARCHITECTURES")
 
 package(default_visibility = ["//max:consumers"])
+
+# The Mach workers and runtime, in builds that carry Mach. They are imported by
+# name at run time, so pydeps sees no import of them.
+_MACH = select({
+    "//max/python/max/experimental/cascade:with_mach_enabled": [
+        "//max/python/max/experimental/cascade/mach",
+    ],
+    "//conditions:default": [],
+})
 
 modular_py_library(
     name = "_entrypoints",
@@ -26,14 +36,12 @@ modular_py_library(
         "//max/python/max/pipelines/diffusion",
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
+        "//max/python/max/pipelines/speculative",
         "//max/python/max/pipelines/weights",
         "//max/python/max/profiler",
         "//max/python/max/serve",
         "//max/python/max/serve:config",
-        "//max/python/max/serve:process_control",
-        "//max/python/max/serve/pipelines",
         "//max/python/max/serve/telemetry",
-        "//max/python/max/serve/worker_interface",
         "//max/python/max/support",
         requirement("click"),
         requirement("fastapi"),
@@ -42,7 +50,6 @@ modular_py_library(
         requirement("pydantic"),
         requirement("pydantic-core"),
         requirement("requests"),
-        requirement("sse-starlette"),
         requirement("typing-extensions"),
         requirement("pyyaml"),
         requirement("uvicorn"),
@@ -55,11 +62,13 @@ modular_py_library(
     srcs = [
         "pipelines.py",
     ],
-    deps = [
+    ignore_extra_deps = _MACH,
+    deps = _MACH + [
         ":allocator",
         "//max/python/max/_entrypoints",
         "//max/python/max/_artifact",
         "//max/python/max/_artifact:export",
+        "//max/python/max/_artifact:model_artifact",
         "//max/python/max:_core",
         "//max/python/max:_eager_policy",
         "//max/python/max/engine",
@@ -102,20 +111,23 @@ modular_py_binary(
         "MODULAR_SHMEM_LIB_DIR": "../+http_archive+nvshmem_prebuilt",
     },
     # ALL_ARCHITECTURES: users can select arbitrary arches on the CLI.
+    # ALL_CONTRIB_PYTHON_DEPS: the max[contrib] architectures (Qwen3, Qwen3
+    # MoE, Gemma 3), which max.pipelines registers lazily when installed.
     # _interpreter_ops: Mojo-backed optional dep imported dynamically (see
     # warm-interpreter-cache), so it's in the runfiles but not a static import.
-    ignore_extra_deps = ALL_ARCHITECTURES + [
+    ignore_extra_deps = ALL_ARCHITECTURES + ALL_CONTRIB_PYTHON_DEPS + [
         "//max/python/max/_interpreter_ops",
         requirement("exceptiongroup"),  # only for python < 3.11
-    ],
+    ] + _MACH,
     mojo_deps = PROD_MOJOPKGS,
-    deps = ALL_ARCHITECTURES + [
+    deps = ALL_ARCHITECTURES + ALL_CONTRIB_PYTHON_DEPS + _MACH + [
         ":_entrypoints",
         ":allocator",
         "//max/python/max:_core",
         "//max/python/max:_eager_policy",
         "//max/python/max/_artifact",
         "//max/python/max/_artifact:export",
+        "//max/python/max/_artifact:model_artifact",
         "//max/python/max/_interpreter_ops",
         "//max/python/max/benchmark:benchmark_serving_lib",
         "//max/python/max/engine",

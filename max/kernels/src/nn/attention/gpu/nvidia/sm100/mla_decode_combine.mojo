@@ -45,6 +45,7 @@ from layout import TileTensor
 from std.sys import get_defined_int, size_of
 from std.utils.numerics import min_or_neg_inf
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 from nn.attention.mha_utils import (
     NullPointer,
@@ -391,12 +392,10 @@ def mla_combine_kernel[
     ).as_imm()
 
     # Prefetch first split's data into registers
-    var datas = Array[_, elems_per_thread](
-        fill_with_unrolled=lambda [i: Int]() -> SIMD[
-            output_type, vec_size
-        ]: oaccum_base.unsafe_load[width=vec_size](
-            head_dim_offset + lane_idx * vec_size + i * (WARP_SIZE * vec_size)
-        )
+    var datas = Array[SIMD[output_type, vec_size], elems_per_thread](
+        fill_with_unrolled=lambda [i](): oaccum_base.unsafe_load[
+            width=vec_size
+        ](head_dim_offset + lane_idx * vec_size + i * (WARP_SIZE * vec_size))
     )
 
     # Every split's partials, issued together ahead of the ragged exit. They
@@ -406,9 +405,7 @@ def mla_combine_kernel[
     comptime num_early = num_splits * elems_per_thread if early else 0
     comptime vec_align = vec_size * size_of[output_type]()
     var early_datas = Array[SIMD[output_type, vec_size], num_early](
-        fill_with_unrolled=lambda [j: Int]() -> SIMD[
-            output_type, vec_size
-        ]: oaccum_base.unsafe_load[
+        fill_with_unrolled=lambda [j](): oaccum_base.unsafe_load[
             width=vec_size,
             alignment=vec_align,
             volatile=True,
@@ -479,7 +476,7 @@ def mla_combine_kernel[
     # Compute global LSE
     var global_lse: Float32
     if sum_exp == 0.0:
-        global_lse = Float32.MAX  # +inf placeholder
+        global_lse = Float32.max  # +inf placeholder
     else:
         global_lse = log2(sum_exp) + max_lse
 
@@ -490,7 +487,7 @@ def mla_combine_kernel[
     comptime if has_attn_sink:
         var attn_sink_val = params.attn_sink_ptr.unsafe_value()[head_idx]
         var attn_sink_log2_val = attn_sink_val * Float32(log2e)
-        if global_lse != Float32.MAX:
+        if global_lse != Float32.max:
             # Normal case: merge attn_sink into the global LSE.
             # global_lse += log2(1 + exp2(attn_sink_log2 - global_lse))
             global_lse += log2(
@@ -501,7 +498,7 @@ def mla_combine_kernel[
             # attn_sink alone. If attn_sink is -inf, output is zero
             # (global_lse = +inf makes all scales 0).
             if attn_sink_val == min_or_neg_inf[.float32]():
-                global_lse = Float32.MAX  # +inf => output = 0
+                global_lse = Float32.max  # +inf => output = 0
             else:
                 global_lse = attn_sink_log2_val
 
@@ -825,15 +822,15 @@ def mla_combine_kernel_split_parallel[
     # Shared memory for tree reduction.
     # Layout: smem_result[warp][elem], smem_m[warp], smem_l[warp]
     # =========================================================================
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_result_storage = Array[Float32, NUM_WARPS * head_dim](
         uninitialized=True
     )
     var smem_result = smem_result_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_m_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var smem_m = smem_m_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var smem_l_storage = Array[Float32, NUM_WARPS](uninitialized=True)
     var smem_l = smem_l_storage.unsafe_ptr()
 
@@ -1069,9 +1066,9 @@ def launch_mla_combine_kernel_split_parallel[
     has_attn_sink: Bool = False,
     pdl: Bool = False,
 ](
-    out_accum_split: TileTensor[output_type, address_space=.GENERIC, ...],
-    lse_accum_split: TileTensor[accum_type, address_space=.GENERIC, ...],
-    output: TileTensor[output_type, address_space=.GENERIC, ...],
+    out_accum_split: TileTensor[output_type, address_space=.generic, ...],
+    lse_accum_split: TileTensor[accum_type, address_space=.generic, ...],
+    output: TileTensor[output_type, address_space=.generic, ...],
     input_row_offsets_ptr: MutPointer[UInt32, origin=MutAnyOrigin],
     attn_sink_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]],
     batch_size: Int,
@@ -1195,9 +1192,9 @@ def launch_mla_combine_kernel[
     early_loads: Bool = False,
     LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
 ](
-    out_accum_split: TileTensor[output_type, address_space=.GENERIC, ...],
-    lse_accum_split: TileTensor[accum_type, address_space=.GENERIC, ...],
-    output: TileTensor[output_type, address_space=.GENERIC, ...],
+    out_accum_split: TileTensor[output_type, address_space=.generic, ...],
+    lse_accum_split: TileTensor[accum_type, address_space=.generic, ...],
+    output: TileTensor[output_type, address_space=.generic, ...],
     input_row_offsets_ptr: MutPointer[UInt32, origin=MutAnyOrigin],
     attn_sink_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]],
     batch_size: Int,
@@ -1344,9 +1341,9 @@ def mla_decode_combine_partial_outputs[
     pdl: Bool = False,
     early_loads: Bool = False,
 ](
-    out_accum_split: TileTensor[output_type, address_space=.GENERIC, ...],
-    lse_accum_split: TileTensor[accum_type, address_space=.GENERIC, ...],
-    output: TileTensor[output_type, address_space=.GENERIC, ...],
+    out_accum_split: TileTensor[output_type, address_space=.generic, ...],
+    lse_accum_split: TileTensor[accum_type, address_space=.generic, ...],
+    output: TileTensor[output_type, address_space=.generic, ...],
     input_row_offsets_ptr: MutPointer[UInt32, origin=MutAnyOrigin],
     attn_sink_ptr: AttnSinkPtrType,
     batch_size: Int,

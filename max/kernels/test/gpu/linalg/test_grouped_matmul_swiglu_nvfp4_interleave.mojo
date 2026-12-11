@@ -34,7 +34,6 @@ no FP-noise is expected.
 from std.math import align_up, ceildiv
 from max.gpu.host import DeviceContext
 from std.memory import alloc
-from std.memory.alloc import unsafe_alloc
 from std.random import random_ui64, seed, rand
 from max.gpu.primitives.grid_controls import PDLLevel, pdl_launch_attributes
 
@@ -108,16 +107,16 @@ def _test_swiglu_interleave[
     var b_size = num_experts * N * packed_K
     var c_size = M * N
 
-    var a_host_ptr = unsafe_alloc[Scalar[a_type]](a_size)
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
     var a_host = TileTensor(a_host_ptr, a_shape)
-    var b_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
+    var b_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
     var b_host = TileTensor(b_host_ptr, b_shape)
-    var b_perm_host_ptr = unsafe_alloc[Scalar[b_type]](b_size)
+    var b_perm_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
     var b_perm_host = TileTensor(b_perm_host_ptr, b_shape)
 
-    var c_ref_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
+    var c_ref_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
     var c_ref_host = TileTensor(c_ref_host_ptr, c_shape)
-    var c_perm_host_ptr = unsafe_alloc[Scalar[c_type]](c_size)
+    var c_perm_host_ptr = List(length=c_size, fill=Scalar[c_type](0))
     var c_perm_host = TileTensor(c_perm_host_ptr, c_shape)
 
     var a_device = ctx.enqueue_create_buffer[a_type](a_size)
@@ -133,11 +132,19 @@ def _test_swiglu_interleave[
 
     # ---- Per-expert offsets / IDs (static lengths so the SwiGLU kernel's
     # ----  comptime n_groups = scales_offsets.static_shape[0] resolves) ----
-    var a_offsets_host_ptr = unsafe_alloc[UInt32](num_active_experts + 1)
-    var a_scale_offsets_ptr = unsafe_alloc[UInt32](num_active_experts)
-    var expert_ids_host_ptr = unsafe_alloc[Int32](num_active_experts)
-    var expert_scales_host_ptr = unsafe_alloc[Float32](num_experts)
-    var input_scales_host_ptr = unsafe_alloc[Float32](num_active_experts)
+    var a_offsets_host_ptr = List(length=num_active_experts + 1, fill=UInt32(0))
+    var a_scale_offsets_ptr = List(length=num_active_experts, fill=UInt32(0))
+    var expert_ids_host_ptr = List(length=num_active_experts, fill=Int32(0))
+    var expert_scales_host_ptr = List[Float32](
+        length=num_experts,
+        fill_with=lambda i: (1.0 + Float32(i + 1) / Float32(num_experts)),
+    )
+    # Non-trivial, non-uniform per-expert input scales so the SwiGLU
+    # quant math actually depends on the per-expert path.
+    var input_scales_host_ptr = List[Float32](
+        length=num_active_experts,
+        fill_with=lambda i: 1.0 + Float32(i + 1) * 0.01,
+    )
 
     var a_offsets_device = ctx.enqueue_create_buffer[.uint32](
         num_active_experts + 1
@@ -168,13 +175,6 @@ def _test_swiglu_interleave[
         input_scales_device,
         row_major(Idx[num_active_experts]),
     )
-
-    for i in range(num_experts):
-        expert_scales_host_ptr[i] = 1.0 + Float32(i + 1) / Float32(num_experts)
-    for i in range(num_active_experts):
-        # Non-trivial, non-uniform per-expert input scales so the SwiGLU
-        # quant math actually depends on the per-expert path.
-        input_scales_host_ptr[i] = 1.0 + Float32(i + 1) * 0.01
 
     var a_scale_dim0 = 0
     a_offsets_host_ptr[0] = 0
@@ -211,14 +211,16 @@ def _test_swiglu_interleave[
     var a_scales_total = a_scales_shape.product()
     var b_scales_total = b_scales_shape.product()
 
-    var a_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](a_scales_total)
-    var a_scales_host = TileTensor(a_scales_host_ptr, a_scales_shape)
-    var b_scales_host_ptr = unsafe_alloc[Scalar[scales_dtype]](b_scales_total)
-    var b_scales_host = TileTensor(b_scales_host_ptr, b_scales_shape)
-    var b_scales_perm_host_ptr = unsafe_alloc[Scalar[scales_dtype]](
-        b_scales_total
+    var a_scales_host_ptr = List(
+        length=a_scales_total, fill=Scalar[scales_dtype](0.0)
     )
-    var b_scales_perm_host = TileTensor(b_scales_perm_host_ptr, b_scales_shape)
+    var b_scales_host_ptr = List(
+        length=b_scales_total, fill=Scalar[scales_dtype](0.0)
+    )
+    var b_scales_host = TileTensor(b_scales_host_ptr, b_scales_shape)
+    var b_scales_perm_host_ptr = List(
+        length=b_scales_total, fill=Scalar[scales_dtype](0.0)
+    )
 
     var a_scales_device = ctx.enqueue_create_buffer[scales_dtype](
         a_scales_total
@@ -251,21 +253,17 @@ def _test_swiglu_interleave[
     var S_ref_tensor = TileTensor(S_ref_device, swiglu_scales_shape)
     var S_perm_device = ctx.enqueue_create_buffer[scales_dtype](S_size)
     var S_perm_tensor = TileTensor(S_perm_device, swiglu_scales_shape)
-    var O_ref_host_ptr = unsafe_alloc[Scalar[fp4_dtype]](O_size)
-    var O_perm_host_ptr = unsafe_alloc[Scalar[fp4_dtype]](O_size)
-    var S_ref_host_ptr = unsafe_alloc[Scalar[scales_dtype]](S_size)
-    var S_perm_host_ptr = unsafe_alloc[Scalar[scales_dtype]](S_size)
+    var O_ref_host_ptr = List(length=O_size, fill=Scalar[fp4_dtype](0))
+    var O_perm_host_ptr = List(length=O_size, fill=Scalar[fp4_dtype](0))
+    var S_ref_host_ptr = List(length=S_size, fill=Scalar[scales_dtype](0.0))
+    var S_perm_host_ptr = List(length=S_size, fill=Scalar[scales_dtype](0.0))
 
     # ---- Init data: random uint8 weights/activations, power-of-2 e4m3
     #      input scales, random (zeroed-OOB) e4m3 weight scales ----
     rand(a_host.as_span(), min=0, max=255)
     rand(b_host.as_span(), min=0, max=255)
 
-    for i in range(a_scales_host.num_elements()):
-        a_scales_host._storage[i] = Scalar[scales_dtype](0.0)
     rand(b_scales_host.as_span())
-    for i in range(b_scales_perm_host.num_elements()):
-        b_scales_perm_host._storage[i] = Scalar[scales_dtype](0.0)
 
     var a_scales_tensor_host = TileTensor(a_scales_host_ptr, a_scales_shape)
 
@@ -303,7 +301,7 @@ def _test_swiglu_interleave[
     )
     for e in range(num_experts):
         var expert_view = TileTensor(
-            b_scales_host_ptr.unsafe_offset(e * b_expert_sf_size),
+            b_scales_host_ptr.unsafe_ptr().unsafe_offset(e * b_expert_sf_size),
             row_major(
                 Idx[n_groups_b],
                 Idx[k_groups],
@@ -342,7 +340,7 @@ def _test_swiglu_interleave[
     # [N, align_up(N, SF_MN_GROUP_SIZE)) stay zero (already zero-initialized).
     for e in range(num_experts):
         var src_view = TileTensor(
-            b_scales_host_ptr.unsafe_offset(e * b_expert_sf_size),
+            b_scales_host_ptr.unsafe_ptr().unsafe_offset(e * b_expert_sf_size),
             row_major(
                 Idx[n_groups_b],
                 Idx[k_groups],
@@ -352,7 +350,9 @@ def _test_swiglu_interleave[
             ),
         )
         var dst_view = TileTensor(
-            b_scales_perm_host_ptr.unsafe_offset(e * b_expert_sf_size),
+            b_scales_perm_host_ptr.unsafe_ptr().unsafe_offset(
+                e * b_expert_sf_size
+            ),
             row_major(
                 Idx[n_groups_b],
                 Idx[k_groups],
@@ -629,23 +629,15 @@ def _test_swiglu_interleave[
     print("    PASSED")
 
     # ---- Cleanup ----
-    a_host_ptr.unsafe_free()
-    b_host_ptr.unsafe_free()
-    b_perm_host_ptr.unsafe_free()
-    c_ref_host_ptr.unsafe_free()
-    c_perm_host_ptr.unsafe_free()
-    a_scales_host_ptr.unsafe_free()
-    b_scales_host_ptr.unsafe_free()
-    b_scales_perm_host_ptr.unsafe_free()
-    a_offsets_host_ptr.unsafe_free()
-    a_scale_offsets_ptr.unsafe_free()
-    expert_ids_host_ptr.unsafe_free()
-    expert_scales_host_ptr.unsafe_free()
-    input_scales_host_ptr.unsafe_free()
-    O_ref_host_ptr.unsafe_free()
-    O_perm_host_ptr.unsafe_free()
-    S_ref_host_ptr.unsafe_free()
-    S_perm_host_ptr.unsafe_free()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
+    _ = b_perm_host_ptr^
+    _ = a_scales_host_ptr^
+    _ = b_scales_host_ptr^
+    _ = b_scales_perm_host_ptr^
+    _ = a_scale_offsets_ptr^
+    _ = expert_scales_host_ptr^
+    _ = input_scales_host_ptr^
     _ = a_device^
     _ = b_device^
     _ = b_perm_device^

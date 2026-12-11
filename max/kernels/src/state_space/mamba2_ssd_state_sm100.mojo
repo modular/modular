@@ -36,6 +36,7 @@ ssd_state_varlen_plan.mojo`, statement for statement, with no Moka in it.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv, exp2
+from std.memory import MutOpaquePointer, OpaquePointer
 from std.utils import StaticTuple
 from std.utils.coord import Idx
 
@@ -482,7 +483,7 @@ def ssd_state_sm100_kernel(params: SsdStateParams):
     """Grid min(SMS, items), block THREADS: warps 0-3 scale, 4-7 epilogue, 8
     mma, 9 load, 10-11 B fixup."""
     var smem = external_memory[
-        UInt8, address_space=AddressSpace.SHARED, alignment=1024
+        UInt8, address_space=AddressSpace.shared, alignment=1024
     ]()
     var p = Pointer(to=params).unsafe_origin_cast[ImmUntrackedOrigin]()
     var bars = Bars(smem, OFF_BARS)

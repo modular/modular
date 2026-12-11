@@ -151,6 +151,10 @@ class Qwen3_5ReasoningParser(ReasoningParser):
         from prior assistant turns; only the most-recently-emitted delimiter
         describes the *current* state. Scan right-to-left: the last delimiter
         before generation is the chat template's prefilled ``<think>``.
+
+        The chat template always ends the generation prompt with ``<think>``
+        or ``</think>``, so a prompt with neither had no template applied,
+        such as a raw ``/v1/completions`` prompt. Its output is content.
         """
         end_token_ids: tuple[int, ...]
         if self.tool_call_start_token_id is not None:
@@ -166,8 +170,7 @@ class Qwen3_5ReasoningParser(ReasoningParser):
                 return True
             if token_id in end_token_ids:
                 return False
-        # No delimiters at all: matches the implicit pre-fill seeding.
-        return True
+        return False
 
     @classmethod
     async def from_tokenizer(

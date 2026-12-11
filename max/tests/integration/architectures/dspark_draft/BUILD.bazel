@@ -84,7 +84,6 @@ modular_py_test(
         "//max/python/max/nn/kv_cache",
         "//max/python/max/nn/legacy",
         "//max/python/max/pipelines/architectures/dspark_draft",
-        "//max/python/max/pipelines/architectures/speculators_common",
         requirement("huggingface-hub"),
         requirement("numpy"),
         requirement("safetensors"),

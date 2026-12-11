@@ -13,6 +13,7 @@
 """Provides tracing utilities."""
 
 
+from std.builtin._enum import EnumLike
 from std.collections.list import List
 from std.utils.coord import Coord
 from std.collections.optional import Optional, OptionalReg
@@ -63,7 +64,7 @@ def get_safe_task_id(ctx: DeviceContext.Optional) -> OptionalReg[Int]:
         An `OptionalReg` containing the task ID if `ctx` is set and the
         underlying handle is valid, `None` otherwise.
     """
-    if case .Some(device_ctx) = ctx:
+    if case .some(device_ctx) = ctx:
         return get_safe_task_id(device_ctx)
     return None
 
@@ -98,7 +99,7 @@ struct TraceCategory(EnumLike, Equatable, Intable, TrivialRegisterPassable):
     """The integer value representing the trace category. Used for bitwise operations
     when determining if profiling is enabled for a specific category."""
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "OTHER".value,
         "ASYNCRT".value,
         "MEM".value,
@@ -106,7 +107,7 @@ struct TraceCategory(EnumLike, Equatable, Intable, TrivialRegisterPassable):
         "MAX".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -180,13 +181,13 @@ struct TraceLevel(Comparable, EnumLike, TrivialRegisterPassable):
     - 2 (THREAD): Thread-level tracing
     """
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "ALWAYS".value,
         "OP".value,
         "THREAD".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
+    comptime _enum_case_types = TypeList.Splat[
         ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
@@ -268,7 +269,7 @@ def is_profiling_enabled[type: TraceCategory, level: TraceLevel]() -> Bool:
         return True
 
     comptime max_profiling_level = _build_info_asyncrt_max_profiling_level()
-    comptime if case .Some(max_level) = max_profiling_level:
+    comptime if case .some(max_level) = max_profiling_level:
         return level <= TraceLevel(
             (max_level >> (type.value * kProfilingTypeWidthBits))
             & ((1 << kProfilingTypeWidthBits) - 1)
@@ -318,7 +319,7 @@ def _is_gpu_profiler_detailed_enabled[
 
 @inline(.always)
 def _is_op_logging_enabled[level: TraceLevel]() -> Bool:
-    comptime if logger.DEFAULT_LEVEL == .notset:
+    comptime if logger.default_level == .notset:
         return False
 
     return level <= TraceLevel.OP
@@ -828,7 +829,7 @@ struct Trace[
             self._name_value = _name_value^
             self.detail = detail
 
-            comptime if case .Some(target_name) = Self.target:
+            comptime if case .some(target_name) = Self.target:
                 if self.detail:
                     self.detail += ";"
                 self.detail += String("target=", target_name)
@@ -959,7 +960,7 @@ struct Trace[
             and not _is_gpu_profiler_enabled[Self.category, Self.level]()
         )
         var color_val = self.color.map(
-            lambda (var c: Color) -> UInt32: UInt32(Int(c))
+            lambda (var c) -> UInt32: UInt32(Int(c))
         ).or_else(0)
         var bridges: _BridgeState
         if self._name_value.isa[StaticString]():
@@ -1024,7 +1025,7 @@ struct Trace[
             self.event_id = _time_trace_begin_detail(
                 self._name_value[StaticString], self.detail, self.parent_id
             )
-        elif case .Some(int_payload) = self.int_payload:
+        elif case .some(int_payload) = self.int_payload:
             # 2. If there is a task id, use the profiler API to create task:id
             #    labels without copying.
             self.event_id = _time_trace_begin_task(
@@ -1105,7 +1106,7 @@ struct Trace[
                 _tool_annotation_mark(
                     message,
                     self.color.map(
-                        lambda (var c: Color) -> UInt32: UInt32(Int(c))
+                        lambda (var c) -> UInt32: UInt32(Int(c))
                     ).or_else(0),
                 )
 
@@ -1162,7 +1163,7 @@ struct Trace[
         Emit a log message for op tracing to stderr.
         """
         var detail = self.detail
-        if case .Some(int_payload) = self.int_payload:
+        if case .some(int_payload) = self.int_payload:
             detail += String(":", int_payload)
         log.info(
             op_name,

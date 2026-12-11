@@ -1,4 +1,4 @@
-// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-allocate-accumulating-buffers --map-to-mogg --mogg-outline-routines | FileCheck %s
+// RUN: mo-opt %s --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" --mo-to-map --map-to-mogg --mogg-outline-routines | FileCheck %s
 
 // OutlineRoutines moves each `mogg.routine` body into a module-level
 // `mogg.func` labeled with the MOGG ABI, and replaces the kernel body

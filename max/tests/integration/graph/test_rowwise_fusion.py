@@ -20,6 +20,7 @@ writes the wrong elements fails.
 from __future__ import annotations
 
 import platform
+import re
 from collections.abc import Callable, Sequence
 
 import numpy as np
@@ -260,4 +261,38 @@ def test_rowwise_cache_with_side_output(session: InferenceSession) -> None:
     np.testing.assert_allclose(h_out.to_numpy(), h_np, rtol=1e-5, atol=1e-4)
     np.testing.assert_allclose(
         y.to_numpy(), h_np * h_np.sum(1, keepdims=True), rtol=1e-4, atol=1e-3
+    )
+
+
+def test_layer_norm_with_elementwise_consumer(
+    session: InferenceSession,
+) -> None:
+    """A layer norm and an add that rereads the norm's input fuse into one
+    rowwise kernel."""
+    with Graph(
+        "layer_norm_plus_input",
+        input_types=[_f32([3, 2]), _f32([2]), _f32([2])],
+    ) as graph:
+        x, gamma, beta = (i.tensor for i in graph.inputs)
+        graph.output(ops.layer_norm(x, gamma, beta, epsilon=1e-5) + x)
+    model = session.load(graph)
+    assert any(
+        re.search(
+            r"Rowwise\(mo\.reduce\.mean_var,.*"
+            r"Elementwise\(mo\.sub, mo\.mul, mo\.mul, mo\.add, mo\.add\)",
+            s,
+        )
+        for s in model.kernel_summaries
+    ), model.kernel_summaries
+
+    x_np = np.arange(1, 7, dtype=np.float32).reshape(3, 2)
+    gamma_np = np.array([1.1, 2.1], dtype=np.float32)
+    beta_np = np.array([-1.0, -2.0], dtype=np.float32)
+    result = model(*(Buffer.from_numpy(a) for a in (x_np, gamma_np, beta_np)))
+    assert isinstance(result[0], Buffer)
+    np.testing.assert_allclose(
+        result[0].to_numpy(),
+        [[-1.1, 2.1], [0.9, 4.1], [2.9, 6.1]],
+        rtol=1e-4,
+        atol=1e-4,
     )

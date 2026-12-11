@@ -21,8 +21,8 @@ def test_default() raises:
 
 
 def test_min_max() raises:
-    assert_equal(Bool.MIN, False)
-    assert_equal(Bool.MAX, True)
+    assert_equal(Bool.min, False)
+    assert_equal(Bool.max, True)
 
 
 def test_bool_cast_to_int() raises:
@@ -144,9 +144,9 @@ def test_all() raises:
     assert_true(all(List[Int]()))
 
     var l = [1, 2, 3]
-    assert_true(all(map(l, lambda (x: Int) -> Bool: x > 0)))
+    assert_true(all(map(l, lambda x -> Bool: x > 0)))
     var l2 = [-1, 2, 3]
-    assert_false(all(map(l2, lambda (x: Int) -> Bool: x > 0)))
+    assert_false(all(map(l2, lambda x -> Bool: x > 0)))
 
 
 def test_any() raises:

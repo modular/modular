@@ -200,32 +200,4 @@ void EmitMojoState::addDebugPrintLambdaParam(MOGG::BindLambdaKind lambdaKind,
   });
 }
 
-MojoValue EmitMojoState::mlirOpaqueTypeToMojoType(MO::OpaqueType opaqueType) {
-  // ImportPackagesPass already rewrote the symbol to a qualified Mojo name.
-  return opaqueType.getSymbol().getValue();
-}
-
-SmallVector<MojoValue>
-EmitMojoState::getOpaqueTypeParameters(MO::OpaqueType opaqueType) {
-  SmallVector<MojoValue> params;
-  DictionaryAttr paramDict = opaqueType.getParameters();
-  if (!paramDict || paramDict.empty())
-    return params;
-
-  for (NamedAttribute param : paramDict) {
-    // Emit named parameters like SIMDPair[S0=4, S1=8].
-    StringRef name = param.getName().getValue();
-    std::string valueStr;
-    if (auto intAttr = dyn_cast<IntegerAttr>(param.getValue())) {
-      // getInt() asserts signless or index; this may be signed (e.g. si32).
-      valueStr = std::to_string(intAttr.getValue().getSExtValue());
-    } else {
-      // Fallback: use the attribute's string representation.
-      llvm::raw_string_ostream ss(valueStr);
-      param.getValue().print(ss);
-    }
-    params.push_back(MojoValue(name.str() + "=" + valueStr));
-  }
-  return params;
-}
 } // namespace M::MOGG

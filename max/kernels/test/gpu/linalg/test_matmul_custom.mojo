@@ -12,7 +12,6 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import ceildiv, isclose
-from std.memory.alloc import unsafe_alloc
 from std.random import random_float64
 
 from max.gpu.host import DeviceContext
@@ -27,12 +26,12 @@ from std.testing import assert_almost_equal
 def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
     print("== run_matmul naive kernel")
 
-    var a_host = unsafe_alloc[BFloat16](M * K)
-    var b_host = unsafe_alloc[BFloat16](K * N)
-    var c_host = unsafe_alloc[BFloat16](M * N)
-    var a_host_n = unsafe_alloc[Float32](M * K)
-    var b_host_n = unsafe_alloc[Float32](K * N)
-    var c_host_n = unsafe_alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=BFloat16(0))
+    var b_host = List(length=K * N, fill=BFloat16(0))
+    var c_host = List(length=M * N, fill=BFloat16(0))
+    var a_host_n = List(length=M * K, fill=Float32(0))
+    var b_host_n = List(length=K * N, fill=Float32(0))
+    var c_host_n = List(length=M * N, fill=Float32(0))
 
     var rand_min = -1.0
     var rand_max = 1.0
@@ -46,10 +45,6 @@ def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
         var val = random_float64(rand_min, rand_max).cast[.float32]()
         b_host[i] = val.cast[.bfloat16]()
         b_host_n[i] = b_host[i].cast[.float32]()
-
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_n[i] = 0
 
     var a_device = ctx.enqueue_create_buffer[.bfloat16](M * K)
     var b_device = ctx.enqueue_create_buffer[.bfloat16](K * N)
@@ -155,13 +150,11 @@ def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
+    _ = a_host^
+    _ = b_host^
 
-    _ = a_host_n
-    _ = b_host_n
-    _ = c_host_n
+    _ = a_host_n^
+    _ = b_host_n^
 
 
 def run_matmul[
@@ -178,12 +171,12 @@ def run_matmul[
 ) raises:
     print("== run_matmul kernel => ", dtype, M, N, K)
 
-    var a_host = unsafe_alloc[Scalar[dtype]](M * K)
-    var b_host = unsafe_alloc[Scalar[dtype]](K * N)
-    var c_host = unsafe_alloc[Scalar[dtype]](M * N)
-    var a_host_n = unsafe_alloc[Scalar[dtype]](M * K)
-    var b_host_n = unsafe_alloc[Scalar[dtype]](K * N)
-    var c_host_n = unsafe_alloc[Scalar[dtype]](M * N)
+    var a_host = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host = List(length=M * N, fill=Scalar[dtype](0))
+    var a_host_n = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host_n = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host_n = List(length=M * N, fill=Scalar[dtype](0))
 
     var rand_min = -1 * rng_width
     var rand_max = rng_width
@@ -197,11 +190,6 @@ def run_matmul[
         var val = random_float64(rand_min, rand_max).cast[.float32]()
         b_host[i] = val.cast[dtype]()
         b_host_n[i] = b_host[i]
-
-    for i in range(M * N):
-        var val = Float32(0)
-        c_host[i] = val.cast[dtype]()
-        c_host_n[i] = c_host[i]
 
     var a_device = ctx.enqueue_create_buffer[dtype](M * K)
     var b_device = ctx.enqueue_create_buffer[dtype](K * N)
@@ -280,13 +268,11 @@ def run_matmul[
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
+    _ = a_host^
+    _ = b_host^
 
-    _ = a_host_n
-    _ = b_host_n
-    _ = c_host_n
+    _ = a_host_n^
+    _ = b_host_n^
 
 
 def run_matmul_split_k[
@@ -310,10 +296,10 @@ def run_matmul_split_k[
         K,
     )
 
-    var a_host = unsafe_alloc[Scalar[dtype]](M * K)
-    var b_host = unsafe_alloc[Scalar[dtype]](K * N)
-    var c_host = unsafe_alloc[Scalar[dtype]](M * N)
-    var c_host_n = unsafe_alloc[Scalar[dtype]](M * N)
+    var a_host = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host = List(length=M * N, fill=Scalar[dtype](0))
+    var c_host_n = List(length=M * N, fill=Scalar[dtype](0))
 
     var rand_min = -1 * rng_width
     var rand_max = rng_width
@@ -325,11 +311,6 @@ def run_matmul_split_k[
     for i in range(K * N):
         var val = random_float64(rand_min, rand_max).cast[.float32]()
         b_host[i] = val.cast[dtype]()
-
-    for i in range(M * N):
-        var val = Float32(0)
-        c_host[i] = val.cast[dtype]()
-        c_host_n[i] = c_host[i]
 
     var a_device = ctx.enqueue_create_buffer[dtype](M * K)
     var b_device = ctx.enqueue_create_buffer[dtype](K * N)
@@ -415,10 +396,8 @@ def run_matmul_split_k[
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = c_host_n
+    _ = a_host^
+    _ = b_host^
 
 
 def run_matmul_transpose[
@@ -436,12 +415,12 @@ def run_matmul_transpose[
     print("== run_matmul kernel transpose => ", String(dtype), M, N, K)
 
     comptime transpose_b = True
-    var a_host = unsafe_alloc[Scalar[dtype]](M * K)
-    var b_host = unsafe_alloc[Scalar[dtype]](K * N)
-    var c_host = unsafe_alloc[Scalar[dtype]](M * N)
-    var a_host_n = unsafe_alloc[Scalar[dtype]](M * K)
-    var b_host_n = unsafe_alloc[Scalar[dtype]](K * N)
-    var c_host_n = unsafe_alloc[Scalar[dtype]](M * N)
+    var a_host = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host = List(length=M * N, fill=Scalar[dtype](0))
+    var a_host_n = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host_n = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host_n = List(length=M * N, fill=Scalar[dtype](0))
 
     var rand_min = -1 * rng_width
     var rand_max = rng_width
@@ -455,11 +434,6 @@ def run_matmul_transpose[
         var val = random_float64(rand_min, rand_max).cast[.float32]()
         b_host[i] = val.cast[dtype]()
         b_host_n[i] = b_host[i]
-
-    for i in range(M * N):
-        var val = Float32(0)
-        c_host[i] = val.cast[dtype]()
-        c_host_n[i] = c_host[i]
 
     var a_device = ctx.enqueue_create_buffer[dtype](M * K)
     var b_device = ctx.enqueue_create_buffer[dtype](N * K)
@@ -541,13 +515,11 @@ def run_matmul_transpose[
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
+    _ = a_host^
+    _ = b_host^
 
-    _ = a_host_n
-    _ = b_host_n
-    _ = c_host_n
+    _ = a_host_n^
+    _ = b_host_n^
 
 
 def run_batched_matmul(
@@ -555,12 +527,12 @@ def run_batched_matmul(
 ) raises:
     print("== test_batched_matmul")
 
-    var a_host = unsafe_alloc[BFloat16](B * M * K)
-    var b_host = unsafe_alloc[BFloat16](B * K * N)
-    var c_host = unsafe_alloc[BFloat16](B * M * N)
-    var a_host_n = unsafe_alloc[Float32](B * M * K)
-    var b_host_n = unsafe_alloc[Float32](B * K * N)
-    var c_host_n = unsafe_alloc[Float32](B * M * N)
+    var a_host = List(length=B * M * K, fill=BFloat16(0))
+    var b_host = List(length=B * K * N, fill=BFloat16(0))
+    var c_host = List(length=B * M * N, fill=BFloat16(0))
+    var a_host_n = List(length=B * M * K, fill=Float32(0))
+    var b_host_n = List(length=B * K * N, fill=Float32(0))
+    var c_host_n = List(length=B * M * N, fill=Float32(0))
 
     var rand_min = -100.0
     var rand_max = 100.0
@@ -574,10 +546,6 @@ def run_batched_matmul(
         var val = random_float64(rand_min, rand_max)
         b_host[i] = val.cast[.bfloat16]()
         b_host_n[i] = b_host[i].cast[.float32]()
-
-    for i in range(B * M * N):
-        c_host[i] = 0
-        c_host_n[i] = 0
 
     var a_device = ctx.enqueue_create_buffer[.bfloat16](B * M * K)
     var b_device = ctx.enqueue_create_buffer[.bfloat16](B * K * N)
@@ -653,13 +621,11 @@ def run_batched_matmul(
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
+    _ = a_host^
+    _ = b_host^
 
-    _ = a_host_n
-    _ = b_host_n
-    _ = c_host_n
+    _ = a_host_n^
+    _ = b_host_n^
 
 
 def main() raises:

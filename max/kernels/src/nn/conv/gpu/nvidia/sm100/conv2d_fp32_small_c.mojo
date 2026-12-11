@@ -214,7 +214,7 @@ def conv2d_fp32_small_c_kernel[
     wait_on_dependent_grids()
 
     var patch = tt_stack_allocation[
-        dtype=acc_type, address_space=.SHARED, alignment=16
+        dtype=acc_type, address_space=.shared, alignment=16
     ](row_major[_BLOCK, _PITCH]())
     var patch_v = patch.vectorize[1, 4]()
 
@@ -232,7 +232,7 @@ def conv2d_fp32_small_c_kernel[
 
     barrier()
 
-    var w = tt_stack_allocation[dtype=acc_type, address_space=.LOCAL](
+    var w = tt_stack_allocation[dtype=acc_type, address_space=.local](
         row_major[_NG, _K]()
     )
     comptime for g in range(_NG):
@@ -282,7 +282,7 @@ def conv2d_fp32_small_c_kernel[
         var ho, wo = divmod(rem, out_w)
         for j in range(cnt):
             var row = wid * WARP_SIZE + j
-            var acc = tt_stack_allocation[dtype=acc_type, address_space=.LOCAL](
+            var acc = tt_stack_allocation[dtype=acc_type, address_space=.local](
                 row_major[1, _NG]()
             ).fill(0)
             comptime for kv in range(_PITCH // 4):
@@ -321,9 +321,9 @@ def conv2d_fp32_small_c[
     //,
     has_epilogue_fn: Bool,
 ](
-    input: TileTensor[mut=True, address_space=.GENERIC, ...],
-    filter: TileTensor[address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    input: TileTensor[mut=True, address_space=.generic, ...],
+    filter: TileTensor[address_space=.generic, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     stride_h: Int,
     stride_w: Int,
     dilation_h: Int,

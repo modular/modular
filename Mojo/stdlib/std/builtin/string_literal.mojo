@@ -66,7 +66,7 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
     # Factory methods
     # ===-------------------------------------------------------------------===#
 
-    comptime _from[s: StaticString] = StringLiteral[_get_kgen_string[s]()]
+    comptime _From[s: StaticString] = StringLiteral[_get_kgen_string[s]()]
     """Creates a string literal from a static string at compile time."""
 
     # ===-------------------------------------------------------------------===#
@@ -279,7 +279,9 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
         Notes:
             This does not include the trailing null terminator in the count.
         """
-        return Int(mlir_value=__mlir_op.`pop.string.size`(self.value))
+        return Int(
+            mlir_value=__mlir_attr[`#pop.string_size<`, Self.value, `> : index`]
+        )
 
     @inline(.always)
     def count_codepoints(self) -> Int:
@@ -342,12 +344,13 @@ struct StringLiteral[value: __mlir_type.`!kgen.string`](
             The pointer to the data.
         """
         var ptr = Pointer[_, ImmStaticOrigin](
-            _mlir_value=__mlir_op.`pop.string.address`(self.value)
+            kgen_pointer=__mlir_attr[
+                `#kgen.param.expr<string_address, `,
+                Self.value,
+                `> : !kgen.pointer<scalar<si8>>`,
+            ]
         )
 
-        # TODO(MSTDL-555):
-        #   Remove bitcast after changing pop.string.address
-        #   return type.
         return ptr.unsafe_bitcast[Byte]()
 
     @inline(.always)

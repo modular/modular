@@ -47,7 +47,6 @@ past the last expert are left alone.
 """
 
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.sys._assembly import inlined_assembly
 from std.time import sleep
 
@@ -144,37 +143,31 @@ def copy_back_to_front_after_wait(
 struct Routing(Movable):
     """Host-side routing tables of one ragged expert layout."""
 
-    var row_offsets: MutPointer[UInt32, MutUntrackedOrigin]
-    var scales_offsets: MutPointer[UInt32, MutUntrackedOrigin]
-    var expert_ids: MutPointer[Int32, MutUntrackedOrigin]
-    var sf_tensor: MutPointer[Float32, MutUntrackedOrigin]
+    var row_offsets: List[UInt32]
+    var scales_offsets: List[UInt32]
+    var expert_ids: List[Int32]
+    var sf_tensor: List[Float32]
     var total_tokens: Int
     var total_m_tiles: Int
 
     def __init__(out self, counts: List[Int]):
         var n = len(counts)
-        self.row_offsets = unsafe_alloc[UInt32](n + 1)
-        self.scales_offsets = unsafe_alloc[UInt32](n)
-        self.expert_ids = unsafe_alloc[Int32](n)
-        self.sf_tensor = unsafe_alloc[Float32](n)
+        self.row_offsets = List(length=n + 1, fill=UInt32(0))
+        self.scales_offsets = List(length=n, fill=UInt32(0))
+        self.expert_ids = List[Int32](length=n, fill_with=lambda i: Int32(i))
+        self.sf_tensor = List[Float32](
+            length=n,
+            fill_with=lambda i: Float32(1.5 + 0.5 * Float64(i)),
+        )
         var tile_start = 0
-        self.row_offsets[0] = 0
         for i in range(n):
             self.row_offsets[i + 1] = self.row_offsets[i] + UInt32(counts[i])
             self.scales_offsets[i] = UInt32(
                 tile_start - Int(self.row_offsets[i]) // SF_MN_GROUP_SIZE
             )
             tile_start += ceildiv(counts[i], SF_MN_GROUP_SIZE)
-            self.expert_ids[i] = Int32(i)
-            self.sf_tensor[i] = Float32(1.5 + 0.5 * Float64(i))
         self.total_tokens = Int(self.row_offsets[n])
         self.total_m_tiles = tile_start
-
-    def free(self):
-        self.row_offsets.unsafe_free()
-        self.scales_offsets.unsafe_free()
-        self.expert_ids.unsafe_free()
-        self.sf_tensor.unsafe_free()
 
 
 def _quantize[
@@ -234,12 +227,13 @@ def _quantize[
 def _random_input(
     ctx: DeviceContext, rows: Int, N: Int
 ) raises -> DeviceBuffer[dtype]:
-    var host = unsafe_alloc[Scalar[dtype]](rows * N)
+    var host = List(length=rows * N, fill=Scalar[dtype](0))
     random(TileTensor(host, row_major(rows, N)), min=-1.0, max=1.0)
     var dev = ctx.enqueue_create_buffer[dtype](rows * N)
     ctx.enqueue_copy(dev, host)
     ctx.synchronize()
-    host.unsafe_free()
+    # Keep `host` alive until its async copy completes.
+    _ = host^
     return dev^
 
 
@@ -252,22 +246,18 @@ def _fill_sentinels(
     total_scales: Int,
     total_tokens: Int,
 ) raises:
-    var out_host = unsafe_alloc[Scalar[out_dtype]](out_bytes)
-    for i in range(out_bytes):
-        out_host[i] = SENTINEL
-    var scales_host = unsafe_alloc[Scalar[scales_dtype]](total_scales)
-    for i in range(total_scales):
-        scales_host[i] = Scalar[scales_dtype](-1.0)
-    var row_scales_host = unsafe_alloc[Scalar[DType.bfloat16]](total_tokens)
-    for i in range(total_tokens):
-        row_scales_host[i] = Scalar[DType.bfloat16](-3.0)
+    var out_host = List(length=out_bytes, fill=Scalar[out_dtype](SENTINEL))
+    var scales_host = List(length=total_scales, fill=Scalar[scales_dtype](-1.0))
+    var row_scales_host = List(
+        length=total_tokens, fill=Scalar[DType.bfloat16](-3.0)
+    )
     ctx.enqueue_copy(out_buf, out_host)
     ctx.enqueue_copy(scales_buf, scales_host)
     ctx.enqueue_copy(row_scales_buf, row_scales_host)
     ctx.synchronize()
-    out_host.unsafe_free()
-    scales_host.unsafe_free()
-    row_scales_host.unsafe_free()
+    _ = out_host^
+    _ = scales_host^
+    _ = row_scales_host^
 
 
 def _check_against_reference[
@@ -289,12 +279,12 @@ def _check_against_reference[
     var per_tile = K_tiles * SF_MN_GROUP_SIZE * SF_ATOM_K
     var out_bytes = r.total_tokens * (N // 2)
     var total_scales = (r.total_m_tiles + SPARE_TILES) * per_tile
-    var h_out = unsafe_alloc[Scalar[out_dtype]](out_bytes)
-    var h_ref_out = unsafe_alloc[Scalar[out_dtype]](out_bytes)
-    var h_scales = unsafe_alloc[Scalar[scales_dtype]](total_scales)
-    var h_ref_scales = unsafe_alloc[Scalar[scales_dtype]](total_scales)
-    var h_rs = unsafe_alloc[Scalar[DType.bfloat16]](r.total_tokens)
-    var h_ref_rs = unsafe_alloc[Scalar[DType.bfloat16]](r.total_tokens)
+    var h_out = List(length=out_bytes, fill=Scalar[out_dtype](0))
+    var h_ref_out = List(length=out_bytes, fill=Scalar[out_dtype](0))
+    var h_scales = List(length=total_scales, fill=Scalar[scales_dtype](0))
+    var h_ref_scales = List(length=total_scales, fill=Scalar[scales_dtype](0))
+    var h_rs = List(length=r.total_tokens, fill=Scalar[DType.bfloat16](0))
+    var h_ref_rs = List(length=r.total_tokens, fill=Scalar[DType.bfloat16](0))
     ctx.enqueue_copy(h_out, out_buf)
     ctx.enqueue_copy(h_ref_out, ref_out)
     ctx.enqueue_copy(h_scales, scales_buf)
@@ -336,12 +326,8 @@ def _check_against_reference[
     assert_equal(unwritten, 0, msg="a scale slot of an allocated tile is unset")
     assert_equal(touched_spare, 0, msg="a spare scale tile was written")
 
-    h_out.unsafe_free()
-    h_ref_out.unsafe_free()
-    h_scales.unsafe_free()
-    h_ref_scales.unsafe_free()
-    h_rs.unsafe_free()
-    h_ref_rs.unsafe_free()
+    _ = h_rs^
+    _ = h_ref_rs^
 
 
 def test_operands_from_predecessor_kernel[
@@ -462,7 +448,6 @@ def test_operands_from_predecessor_kernel[
             " published them"
         ),
     )
-    r.free()
 
 
 def test_dependent_sees_finished_quantize[
@@ -604,7 +589,6 @@ def test_dependent_sees_finished_quantize[
                 ")",
             ),
         )
-    r.free()
 
 
 @always_inline
@@ -724,7 +708,6 @@ def test_dependents_released_after_the_wait[
             ")",
         ),
     )
-    r.free()
 
 
 def main() raises:

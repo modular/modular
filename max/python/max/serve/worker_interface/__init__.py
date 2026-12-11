@@ -80,6 +80,20 @@ class ModelWorkerProxy(ABC, Generic[BaseContextType, PipelineOutputType]):
     """The plan the model worker serves with, its max length and batch size
     as the worker sized them; set once the worker is ready."""
 
+    process_task: asyncio.Task[None] | None = None
+    """The task that completes when the model-worker process exits.
+
+    Set by :func:`~max.serve.pipelines.model_worker.start_model_worker` so a
+    caller outside the managed scope (cascade's frontend) can watch worker
+    liveness.
+    """
+
+    heartbeat_task: asyncio.Task[None] | None = None
+    """The task that fails when the worker stops beating.
+
+    ``None`` unless ``Settings.use_heartbeat`` was set.
+    """
+
     def note_awaiting_admission(self, delta: int) -> None:
         """Adjust the ingress backlog (API-side, not yet handed to the worker).
 

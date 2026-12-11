@@ -23,7 +23,7 @@ from std.utils.coord import (
     coord_to_index_list,
     crd2idx,
     idx2crd,
-    _IsNotTuplePredicate,
+    _is_not_tuple_predicate,
     _CeilDiv,
     _CoordToDynamic,
     _Divide,

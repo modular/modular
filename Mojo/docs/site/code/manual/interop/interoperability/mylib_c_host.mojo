@@ -26,7 +26,7 @@ from std.ffi import c_long  # 64-bit on macOS and Linux
 
 
 @export("add")
-def add(x: c_long, y: c_long) abi("C") -> c_long:
+def add(x: c_long, y: c_long) abi(.c) -> c_long:
     return x + y
 
 

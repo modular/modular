@@ -80,7 +80,7 @@ def device_sampling_from_prob[
     u: Float32,
     prob_vec: SIMD[.float32, vec_size],
     aggregate: Float32,
-    sampled_id_sram: MutPointer[Int, _, address_space=.SHARED],
+    sampled_id_sram: MutPointer[Int, _, address_space=.shared],
 ) -> Tuple[Float32, Int]:
     """Device-level sampling from probability distribution with atomic operations.
 
@@ -267,12 +267,12 @@ def _block_reduce_value_count[
     comptime value_width = simd_width_of[Scalar[T]]()
     comptime count_width = simd_width_of[DType.int32]()
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var value_sram_storage = Array[
         Scalar[T], (MAX_BLOCK_SIZE // WARP_SIZE) * value_width
     ](uninitialized=True)
     var value_sram = value_sram_storage.unsafe_ptr()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var count_sram_storage = Array[
         Int32, (MAX_BLOCK_SIZE // WARP_SIZE) * count_width
     ](uninitialized=True)
@@ -438,7 +438,7 @@ def _block_reduce_cutoff_stats[
             max_le_high,
         ),
         initial_vals=StaticTuple[Float32, 6](
-            0, 0, 0, 0, Float32.MAX_FINITE, Float32.MIN_FINITE
+            0, 0, 0, 0, Float32.max_finite, Float32.min_finite
         ),
         warp_reduce_fn=_reduce_fn,
     )
@@ -464,8 +464,8 @@ def _inverse_cdf_draw[
     low: Float32,
     u: Float32,
     load_vec: LoadVecFn,
-    sampled_id_sram: MutPointer[Int, _, address_space=.SHARED],
-    last_valid_id_sram: MutPointer[Int, _, address_space=.SHARED],
+    sampled_id_sram: MutPointer[Int, _, address_space=.shared],
+    last_valid_id_sram: MutPointer[Int, _, address_space=.shared],
 ) -> Int:
     """Draws the first index whose CDF over the weights above `low` passes `u`.
 
@@ -524,12 +524,12 @@ def _inverse_cdf_draw_coop[
     u: Float32,
     mut coop: CoopRow[coop_size],
     coop_ws: MutPointer[Int32, MutAnyOrigin],
-    coop_table: MutPointer[Float32, _, address_space=.SHARED],
+    coop_table: MutPointer[Float32, _, address_space=.shared],
     vec_begin: Int,
     vec_end: Int,
     load_vec: LoadVecFn,
     load_one: LoadOneFn,
-    sampled_id_sram: MutPointer[Int, _, address_space=.SHARED],
+    sampled_id_sram: MutPointer[Int, _, address_space=.shared],
 ) -> Tuple[Int, Float32]:
     """Draws as `_inverse_cdf_draw` does from a row split across blocks.
 
@@ -635,7 +635,7 @@ def _sampling_rejection_loop_coop[
     mut generator: Random,
     mut coop: CoopRow[coop_size],
     coop_ws: MutPointer[Int32, MutAnyOrigin],
-    coop_table: MutPointer[Float32, _, address_space=.SHARED],
+    coop_table: MutPointer[Float32, _, address_space=.shared],
     vec_begin: Int,
     vec_end: Int,
     load_vec: LoadVecFn,
@@ -647,7 +647,7 @@ def _sampling_rejection_loop_coop[
     on the same branch and barrier sequence.
     """
     var tx = thread_idx.x
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var sampled_id_sram_storage = Array[Int, 1](uninitialized=True)
     var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
 
@@ -701,8 +701,8 @@ def _sampling_rejection_loop_coop[
             thread_count_1,
             thread_mass_0,
             thread_mass_1,
-            Float32.MAX_FINITE,
-            Float32.MIN_FINITE,
+            Float32.max_finite,
+            Float32.min_finite,
         )
         var combined = coop.combine[4, _coop_sum](
             coop_ws,
@@ -740,7 +740,7 @@ def _topp_budget(p: Float32, z: Float32) -> Float32:
     Independent reductions can disagree by a few ulps, so using ``z`` as the
     limit can reject a valid pivot.
     """
-    return Float32.MAX if p >= 1.0 else p * z
+    return Float32.max if p >= 1.0 else p * z
 
 
 comptime _CUTOFF_RADIX_BITS = 11
@@ -758,7 +758,7 @@ comptime _CUTOFF_SCRATCH_WORDS = 2 * (
 
 @inline(.always)
 def _cutoff_scratch() -> (
-    MutPointer[UInt64, MutUntrackedOrigin, address_space=.SHARED]
+    MutPointer[UInt64, MutUntrackedOrigin, address_space=.shared]
 ):
     """Allocates the shared-memory histograms of `_topk_topp_cutoff_search`.
 
@@ -767,7 +767,7 @@ def _cutoff_scratch() -> (
     past NVIDIA's 48 KiB static shared-memory limit.
     """
     return unsafe_stack_allocation[
-        _CUTOFF_SCRATCH_WORDS, UInt64, alignment=16, address_space=.SHARED
+        _CUTOFF_SCRATCH_WORDS, UInt64, alignment=16, address_space=.shared
     ]()
 
 
@@ -795,8 +795,8 @@ def _cutoff_exchange[
     hist_ws: MutPointer[UInt64, MutAnyOrigin],
     row: Int,
     mut parity: Int,
-    mass: MutPointer[UInt64, _, address_space=.SHARED],
-    count: MutPointer[UInt64, _, address_space=.SHARED],
+    mass: MutPointer[UInt64, _, address_space=.shared],
+    count: MutPointer[UInt64, _, address_space=.shared],
 ):
     """Replaces this block's `n` masses and counts with the group totals.
 
@@ -832,9 +832,9 @@ def _cutoff_exchange[
 def _cutoff_pick[
     n: Int, block_size: Int, track_count: Bool
 ](
-    mass: MutPointer[UInt64, _, address_space=.SHARED],
-    count: MutPointer[UInt64, _, address_space=.SHARED],
-    pick: MutPointer[UInt64, _, address_space=.SHARED],
+    mass: MutPointer[UInt64, _, address_space=.shared],
+    count: MutPointer[UInt64, _, address_space=.shared],
+    pick: MutPointer[UInt64, _, address_space=.shared],
     above_m: UInt64,
     above_c: UInt64,
     p_fixed: UInt64,
@@ -896,7 +896,7 @@ def _topk_topp_cutoff_search[
     vec_begin: Int,
     vec_end: Int,
     load_dist: LoadFn,
-    scratch: MutPointer[UInt64, MutUntrackedOrigin, address_space=.SHARED],
+    scratch: MutPointer[UInt64, MutUntrackedOrigin, address_space=.shared],
 ) -> Tuple[Float32, Float32]:
     """Finds the exact constraint-set cutoff and kept mass for joint top-k/top-p.
 
@@ -953,7 +953,7 @@ def _topk_topp_cutoff_search[
 
     var p_scaled = p_eff * _CUTOFF_FIXED_SCALE
     var p_fixed = (
-        UInt64(p_scaled) if p_scaled < _CUTOFF_FIXED_LIMIT else UInt64.MAX
+        UInt64(p_scaled) if p_scaled < _CUTOFF_FIXED_LIMIT else UInt64.max
     )
     var k_count = UInt64(max(k, Int32(0)))
     var above_m = UInt64(0)
@@ -1112,16 +1112,16 @@ def TopKTopPSamplingFromProbKernel[
         out_idx_type, OutputLayoutType, output_origin, Engine=OutputEngine
     ],
     out_dist: Optional[MutPointer[Scalar[dist_dtype], MutAnyOrigin]],
-    indices: Optional[ImmPointer[Scalar[out_idx_type], ImmutAnyOrigin]],
-    top_k_arr: Optional[ImmPointer[Scalar[out_idx_type], ImmutAnyOrigin]],
+    indices: Optional[ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]],
+    top_k_arr: Optional[ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]],
     top_k_val: Int32,
-    top_p_arr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    top_p_arr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     top_p_val: Float32,
     d: Int32,
-    rng_seed: Optional[ImmPointer[UInt64, ImmutAnyOrigin]],
+    rng_seed: Optional[ImmPointer[UInt64, ImmAnyOrigin]],
     rng_offset: UInt64,
-    temperature: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
-    min_p: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]],
+    min_p: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     coop_ws: Optional[MutPointer[Int32, MutAnyOrigin]],
     hist_ws: Optional[MutPointer[UInt64, MutAnyOrigin]],
 ):
@@ -1236,17 +1236,17 @@ def TopKTopPSamplingFromProbKernel[
         coop_size * COOP_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     var row_idx = bx
-    if case .Some(indices) = indices:
+    if case .some(indices) = indices:
         row_idx = Int(indices.unsafe_load(bx))
 
     var seed_val = UInt64(0)
 
     with PDL():
-        if case .Some(rng_seed) = rng_seed:
+        if case .some(rng_seed) = rng_seed:
             seed_val = rng_seed[row_idx]
 
         # The per-row seed is the only thing that separates rows: it carries
@@ -1255,7 +1255,7 @@ def TopKTopPSamplingFromProbKernel[
         var generator = Random(seed=seed_val, offset=rng_offset)
 
         var k = _top_k_val
-        if case .Some(top_k_arr) = top_k_arr:
+        if case .some(top_k_arr) = top_k_arr:
             k = Int(top_k_arr.unsafe_load(row_idx))
         if k == -1:
             k = _top_k_val
@@ -1263,10 +1263,10 @@ def TopKTopPSamplingFromProbKernel[
             k = _d
 
         var p = top_p_val
-        if case .Some(top_p_arr) = top_p_arr:
+        if case .some(top_p_arr) = top_p_arr:
             p = top_p_arr[row_idx]
 
-        var probs_ptr = probs.ptr.unsafe_offset(row_idx * _d)
+        var probs_ptr = probs.unsafe_ptr().unsafe_offset(row_idx * _d)
         var probs_row = TileTensor(probs_ptr, row_major(Idx[1], _d))
 
         # A greedy row is one argmax pass, which one block already does without
@@ -1287,8 +1287,8 @@ def TopKTopPSamplingFromProbKernel[
             # wins, even at index 0, and a row with nothing above -inf reports
             # 0. `k` is uniform per block, so the collectives stay legal.
             if k == 1:
-                var best = Float32.MIN
-                var best_id = Int32.MAX
+                var best = Float32.min
+                var best_id = Int32.max
                 for i in range(vec_begin + Int(tx), vec_end, block_size):
                     var v = probs_row.load[width=vec_size](
                         (Idx[0], i * vec_size)
@@ -1302,10 +1302,10 @@ def TopKTopPSamplingFromProbKernel[
                 )
                 var first_id = block.min[
                     block_size=block_size, broadcast=False
-                ](best_id if best == row_best else Int32.MAX)
+                ](best_id if best == row_best else Int32.max)
                 if tx == 0:
                     output[bx] = Scalar[out_idx_type](
-                        0 if first_id == Int32.MAX else Int(first_id)
+                        0 if first_id == Int32.max else Int(first_id)
                     )
                 return
 
@@ -1336,7 +1336,8 @@ def TopKTopPSamplingFromProbKernel[
                         probs_ptr.as_unsafe_any_origin(),
                         scan_begin * vec_size,
                         (scan_end - scan_begin) * vec_size,
-                        _d % vec_size == 0 and Int(probs.ptr) % vec_bytes == 0,
+                        _d % vec_size == 0
+                        and Int(probs.unsafe_ptr()) % vec_bytes == 0,
                         Int(tx),
                         block_size,
                     )
@@ -1360,16 +1361,16 @@ def TopKTopPSamplingFromProbKernel[
 
         comptime if from_logits:
             var temp_val = Float32(1.0)
-            if case .Some(temperature) = temperature:
+            if case .some(temperature) = temperature:
                 temp_val = temperature[row_idx]
             # Clamp to prevent division by zero on greedy (T=0) rows.
             inv_temp = 1.0 / max(temp_val, Float32(1e-6))
-            if case .Some(min_p) = min_p:
+            if case .some(min_p) = min_p:
                 min_p_thresh = min_p[row_idx]
 
             # Every block needs the same row maximum because later control
             # flow contains group barriers.
-            var thread_max = Float32.MIN
+            var thread_max = Float32.min
             for i in range(vec_begin + Int(tx), vec_end, block_size):
                 var v = probs_row.load[width=vec_size](
                     (Idx[0], i * vec_size)
@@ -1485,10 +1486,10 @@ def TopKTopPSamplingFromProbKernel[
             # threads merely hit the per-iteration barrier.
             comptime MAX_ITERS = 64
 
-            @__address_space(.SHARED)
+            @__address_space(.shared)
             var done_sram_storage = Array[Int32, 1](uninitialized=True)
             var done_sram = done_sram_storage.unsafe_ptr()
-            @__address_space(.SHARED)
+            @__address_space(.shared)
             var out_id_sram_storage = Array[Int, 1](uninitialized=True)
             var out_id_sram = out_id_sram_storage.unsafe_ptr()
 
@@ -1639,10 +1640,10 @@ def TopKTopPSamplingFromProbKernel[
                     out_dist.unsafe_value().unsafe_offset(bx * _d),
                     row_major(Idx[1], _d),
                 )
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var sampled_id_sram_storage = Array[Int, 1](uninitialized=True)
                 var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
-                @__address_space(.SHARED)
+                @__address_space(.shared)
                 var last_valid_id_sram_storage = Array[Int, 1](
                     uninitialized=True
                 )
@@ -1732,12 +1733,12 @@ def TopKTopPSamplingFromProbKernel[
                     )
                     sampled_id = drawn[0]
                 else:
-                    @__address_space(.SHARED)
+                    @__address_space(.shared)
                     var sampled_id_sram_storage = Array[Int, 1](
                         uninitialized=True
                     )
                     var sampled_id_sram = sampled_id_sram_storage.unsafe_ptr()
-                    @__address_space(.SHARED)
+                    @__address_space(.shared)
                     var last_valid_id_sram_storage = Array[Int, 1](
                         uninitialized=True
                     )
@@ -1915,32 +1916,32 @@ def topk_topp_sampling_from_prob[
     emit_dist: Bool = False,
     dist_dtype: DType = .float32,
     DistLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
     TopKArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     IndicesLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopPArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     SeedLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TemperatureLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     MinPLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopKArrEngine: TensorEngine = DefaultEngine[element_width=1],
     IndicesEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -1959,14 +1960,14 @@ def topk_topp_sampling_from_prob[
     top_p_val: Float32 = 1.0,
     deterministic: Bool = False,
     rng_seed: Optional[
-        TileTensor[.uint64, SeedLayoutType, ImmutAnyOrigin, Engine=SeedEngine]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
     rng_offset: UInt64 = 0,
     indices: Optional[
         TileTensor[
             out_idx_type,
             IndicesLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=IndicesEngine,
         ]
     ] = None,
@@ -1974,7 +1975,7 @@ def topk_topp_sampling_from_prob[
         TileTensor[
             out_idx_type,
             TopKArrLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopKArrEngine,
         ]
     ] = None,
@@ -1982,7 +1983,7 @@ def topk_topp_sampling_from_prob[
         TileTensor[
             .float32,
             TopPArrLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TopPArrEngine,
         ]
     ] = None,
@@ -1990,12 +1991,12 @@ def topk_topp_sampling_from_prob[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
     min_p: Optional[
-        TileTensor[.float32, MinPLayoutType, ImmutAnyOrigin, Engine=MinPEngine]
+        TileTensor[.float32, MinPLayoutType, ImmAnyOrigin, Engine=MinPEngine]
     ] = None,
     out_dist: Optional[
         TileTensor[
@@ -2109,46 +2110,44 @@ def topk_topp_sampling_from_prob[
         var vec_size = gcd(8, d)
 
         var indices_ptr: Optional[
-            ImmPointer[Scalar[out_idx_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]
         ] = None
-        if case .Some(indices) = indices:
-            indices_ptr = indices.ptr
+        if case .some(indices) = indices:
+            indices_ptr = indices.unsafe_ptr()
 
         var top_k_ptr: Optional[
-            ImmPointer[Scalar[out_idx_type], ImmutAnyOrigin]
+            ImmPointer[Scalar[out_idx_type], ImmAnyOrigin]
         ] = None
-        if case .Some(top_k_arr) = top_k_arr:
-            top_k_ptr = top_k_arr.ptr
+        if case .some(top_k_arr) = top_k_arr:
+            top_k_ptr = top_k_arr.unsafe_ptr()
 
-        var top_p_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-        if case .Some(top_p_arr) = top_p_arr:
-            top_p_ptr = top_p_arr.ptr
+        var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(top_p_arr) = top_p_arr:
+            top_p_ptr = top_p_arr.unsafe_ptr()
 
-        var seed_ptr: Optional[ImmPointer[UInt64, ImmutAnyOrigin]] = None
-        if case .Some(rng_seed) = rng_seed:
-            seed_ptr = rng_seed.ptr
+        var seed_ptr: Optional[ImmPointer[UInt64, ImmAnyOrigin]] = None
+        if case .some(rng_seed) = rng_seed:
+            seed_ptr = rng_seed.unsafe_ptr()
 
-        var temperature_ptr: Optional[
-            ImmPointer[Float32, ImmutAnyOrigin]
-        ] = None
-        if case .Some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
+        var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(temperature) = temperature:
+            temperature_ptr = temperature.unsafe_ptr()
 
-        var min_p_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-        if case .Some(min_p) = min_p:
-            min_p_ptr = min_p.ptr
+        var min_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(min_p) = min_p:
+            min_p_ptr = min_p.unsafe_ptr()
 
         var dist_ptr: Optional[
             MutPointer[Scalar[dist_dtype], MutAnyOrigin]
         ] = None
 
         comptime if emit_dist:
-            guard case .Some(dist) = out_dist else:
+            guard case .some(dist) = out_dist else:
                 raise Error("out_dist is required when emit_dist is set")
             var dist_shape = dist.layout.shape_coord()
             if Int(dist_shape[0]) != batch_size or Int(dist_shape[1]) != d:
                 raise Error("out_dist shape must match probs shape")
-            dist_ptr = dist.ptr
+            dist_ptr = dist.unsafe_ptr()
 
         # A speculative-decoding step that skips its drafter samples zero
         # draft rows, and a zero grid is rejected by `enqueue_function`.
@@ -2164,7 +2163,7 @@ def topk_topp_sampling_from_prob[
         # row with k > 1, so the vector case keeps the split and the kernel's
         # own greedy exit handles the rows that ask for it.
         var greedy_launch = top_k_val == 1
-        if case .Some(_) = top_k_arr:
+        if case .some(_) = top_k_arr:
             greedy_launch = False
         var coop = 1
         comptime if coop_capable:
@@ -2270,11 +2269,11 @@ def TopKTopPMaskedProbsKernel[
     probs: TileTensor[
         .float32, ProbsLayoutType, MutAnyOrigin, Engine=ProbsEngine
     ],
-    top_k_arr: Optional[ImmPointer[Int64, ImmutAnyOrigin]],
+    top_k_arr: Optional[ImmPointer[Int64, ImmAnyOrigin]],
     top_k_val: Int32,
-    top_p_arr: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    top_p_arr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     top_p_val: Float32,
-    temperature: Optional[ImmPointer[Float32, ImmutAnyOrigin]],
+    temperature: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     d: Int32,
     coop_ws: Optional[MutPointer[Int32, MutAnyOrigin]],
     hist_ws: Optional[MutPointer[UInt64, MutAnyOrigin]],
@@ -2343,25 +2342,25 @@ def TopKTopPMaskedProbsKernel[
         coop_size * COOP_SLOT_FLOATS,
         Float32,
         alignment=16,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     wait_on_dependent_grids()
     launch_dependent_grids()
 
     var k = Int(top_k_val)
-    if case .Some(top_k_arr) = top_k_arr:
+    if case .some(top_k_arr) = top_k_arr:
         k = Int(top_k_arr.unsafe_load(bx))
     if k <= 0 or k > _d:
         k = _d
 
     var p = top_p_val
-    if case .Some(top_p_arr) = top_p_arr:
+    if case .some(top_p_arr) = top_p_arr:
         p = top_p_arr[bx]
     p = p.clamp(Float32(0.0), Float32(1.0))
 
     var temp_val = Float32(1.0)
-    if case .Some(temperature) = temperature:
+    if case .some(temperature) = temperature:
         temp_val = temperature[bx]
     # Clamp so a greedy (T=0) row cannot divide by zero.
     var inv_temp = 1.0 / max(temp_val, Float32(1e-6))
@@ -2371,7 +2370,7 @@ def TopKTopPMaskedProbsKernel[
     if k == 1:
         var best = _block_reduce_topk[ascending=True](
             _argmax_block_partial[dtype, vec_size, 1](
-                logits_row.ptr.as_unsafe_any_origin(),
+                logits_row.unsafe_ptr().as_unsafe_any_origin(),
                 vec_begin * vec_size,
                 (vec_end - vec_begin) * vec_size,
                 False,
@@ -2404,7 +2403,7 @@ def TopKTopPMaskedProbsKernel[
 
     # Every block needs the same row maximum because the search contains
     # group barriers.
-    var thread_max = Float32.MIN
+    var thread_max = Float32.min
     for i in range(vec_begin + Int(tx), vec_end, block_size):
         var v = logits_row.load[width=vec_size]((Idx[0], i * vec_size)).cast[
             .float32
@@ -2537,20 +2536,20 @@ def topk_topp_masked_probs[
     dtype: DType,
     block_size: Int = 1024,
     TopKArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopPArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TemperatureLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     ProbsLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
     TopKArrEngine: TensorEngine = DefaultEngine[element_width=1],
     TopPArrEngine: TensorEngine = DefaultEngine[element_width=1],
@@ -2567,19 +2566,19 @@ def topk_topp_masked_probs[
     top_p_val: Float32 = 1.0,
     top_k_arr: Optional[
         TileTensor[
-            .int64, TopKArrLayoutType, ImmutAnyOrigin, Engine=TopKArrEngine
+            .int64, TopKArrLayoutType, ImmAnyOrigin, Engine=TopKArrEngine
         ]
     ] = None,
     top_p_arr: Optional[
         TileTensor[
-            .float32, TopPArrLayoutType, ImmutAnyOrigin, Engine=TopPArrEngine
+            .float32, TopPArrLayoutType, ImmAnyOrigin, Engine=TopPArrEngine
         ]
     ] = None,
     temperature: Optional[
         TileTensor[
             .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=TemperatureEngine,
         ]
     ] = None,
@@ -2645,19 +2644,17 @@ def topk_topp_masked_probs[
 
         var vec_size = gcd(8, d)
 
-        var top_k_ptr: Optional[ImmPointer[Int64, ImmutAnyOrigin]] = None
-        if case .Some(top_k_arr) = top_k_arr:
-            top_k_ptr = top_k_arr.ptr
+        var top_k_ptr: Optional[ImmPointer[Int64, ImmAnyOrigin]] = None
+        if case .some(top_k_arr) = top_k_arr:
+            top_k_ptr = top_k_arr.unsafe_ptr()
 
-        var top_p_ptr: Optional[ImmPointer[Float32, ImmutAnyOrigin]] = None
-        if case .Some(top_p_arr) = top_p_arr:
-            top_p_ptr = top_p_arr.ptr
+        var top_p_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(top_p_arr) = top_p_arr:
+            top_p_ptr = top_p_arr.unsafe_ptr()
 
-        var temperature_ptr: Optional[
-            ImmPointer[Float32, ImmutAnyOrigin]
-        ] = None
-        if case .Some(temperature) = temperature:
-            temperature_ptr = temperature.ptr
+        var temperature_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]] = None
+        if case .some(temperature) = temperature:
+            temperature_ptr = temperature.unsafe_ptr()
 
         # Apple keeps its single-block path; every other target picks a
         # resident group for the row.

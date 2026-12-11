@@ -69,7 +69,7 @@ def tma_swizzle_multicast_load_kernel[
     comptime CLUSTER_SIZE = CLUSTER_M * CLUSTER_N
     var tma_multicast_mask = (1 << CLUSTER_SIZE) - 1
 
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         row_major[cluster_tileM, cluster_tileN]()
     )
 
@@ -78,7 +78,7 @@ def tma_swizzle_multicast_load_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
     if thread_idx.x == 0:
@@ -191,12 +191,8 @@ def test_tma_multicast_swizzle[
 
     ctx.synchronize()
     # Descriptor tile is the copy per tma instruction. One load could have multiple tma copies.
-    comptime descM = Int(
-        type_of(tma_tensor).desc_shape.element_types[0].static_value
-    )
-    comptime descN = Int(
-        type_of(tma_tensor).desc_shape.element_types[1].static_value
-    )
+    comptime descM = Int(type_of(tma_tensor).desc_shape.Ts[0].static_value)
+    comptime descN = Int(type_of(tma_tensor).desc_shape.Ts[1].static_value)
     comptime desc_tile_size = descM * descN
 
     var desc_tile = stack_allocation[dtype](row_major[descM, descN]())

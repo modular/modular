@@ -14,23 +14,14 @@
 
 from .plugin import RawDriver
 from .plugin_spec import DriverPluginEntry
-from .device import Device, get_device_spec, get_machine_definition
+from .device import Device
 from .status import HALError
+
+from max.gpu.host.info import default_accelerator
+
 from std.memory import ArcPointer
 from std.memory.arc_pointer import WeakPointer
-
-
-def _first_accelerator() -> Optional[Int64]:
-    var machine = get_machine_definition()
-    for i in range(len(machine.devices())):
-        ref device = machine.devices()[i]
-        if device.spec.info:
-            # Currently, only accelerators have corresponding GPUInfo.
-            # Once this turns into broader DeviceInfo, this should
-            # instead check if `info.is_accelerator()`
-            return Optional(Int64(i))
-
-    return Optional[Int64]()
+from std.sys import CompilationTarget
 
 
 @fieldwise_init
@@ -41,9 +32,17 @@ struct Driver(Deinitable, Movable):
     The driver handle is destroyed when the Driver is destroyed.
     """
 
+    # ===-------------------------------------------------------------------===#
+    # Fields
+    # ===-------------------------------------------------------------------===#
+
     var _raw: ArcPointer[RawDriver]
     var _self_ref: WeakPointer[Self]
     var _device_count: Int64
+
+    # ===-------------------------------------------------------------------===#
+    # Life cycle methods
+    # ===-------------------------------------------------------------------===#
 
     @staticmethod
     def create(plugin_spec: String) raises HALError -> ArcPointer[Self]:
@@ -86,34 +85,57 @@ struct Driver(Deinitable, Movable):
     def device_count(self) -> Int64:
         return self._device_count
 
+    # TODO(Sawyer: Static Device Info, DRIV-4): The caller's `target` types
+    # the device, `default_accelerator()` unless it names one, whatever the
+    # device's ID. This should pull from the machine topology and use the
+    # device ID.
     def get_device[
-        id: Int64
-    ](self) raises HALError -> ArcPointer[Device[get_device_spec[id]()]]:
+        id: Int64, target: CompilationTarget = default_accelerator()
+    ](self) raises HALError -> Device[target]:
         """Retrieve a device by ID."""
-        return rebind[ArcPointer[Device[get_device_spec[id]()]]](
-            self.get_device_dynamic[id](id)
-        )
+        return self.get_device_dynamic[id, target](id)
 
     def get_device_dynamic[
-        StaticID: Optional[Int64] = _first_accelerator()
-    ](self, dynamic_id: Int64) raises HALError -> ArcPointer[
-        Device[get_device_spec[StaticID.value()]()]
-    ]:
+        static_id: Int64, target: CompilationTarget = default_accelerator()
+    ](self, dynamic_id: Int64) raises HALError -> Device[target]:
         """
-        Allows type-erased contexts to retrieve devices by a dynamic ID by assuming
-        their architecture is equal to (or dynamically compatible with) the ID in `StaticID`.
+        Allows type-erased contexts to retrieve devices by a dynamic ID, typed
+        by `target`, which is assumed to match the device's architecture.
 
         Parameters:
-            StaticID: The ID to assume for the device at compile time. Must be `Some`, `Optional` allows for inferring ID when not provided.
+            static_id: A compile-time device ID, checked only to be
+                non-negative.
+            target: The compilation target to assume for the device.
 
         Arguments:
-            dynamic_id: The ID to assume for runtime execution, regardless of the value of StaticID.
+            dynamic_id: The ID to assume for runtime execution, regardless of the value of static_id.
         """
-
         comptime assert (
-            StaticID
-        ), "No accelerator could be found for the given StaticID"
+            static_id >= 0
+        ), "Negative device indices are not supported"
 
-        return Device[get_device_spec[StaticID.value()]()]._create(
-            self, dynamic_id
-        )
+        # FIXME(DRIV-829): What checks that the runtime device matches the
+        # static target?
+        return Device[target](self, dynamic_id)
+
+    def get_accelerator(
+        self, id: Int64
+    ) raises HALError -> Device[default_accelerator()]:
+        """Returns the accelerator with the given ID.
+
+        Args:
+            id: The accelerator's index on this driver.
+
+        Returns:
+            The accelerator, typed by the default accelerator.
+
+        Raises:
+            If `id` is out of range, or the plugin fails to get the device.
+
+        Constraints:
+            The build must have an accelerator.
+        """
+        comptime assert (
+            default_accelerator().is_accelerator()
+        ), "No accelerator could be found"
+        return self.get_device_dynamic[0](id)

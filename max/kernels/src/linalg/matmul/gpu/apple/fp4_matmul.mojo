@@ -174,12 +174,12 @@ struct AppleM5Fp4MatMul[
         scale_engine: TensorEngine,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
         packed: TileTensor[
-            .uint8, packed_layout, ImmutAnyOrigin, Engine=packed_engine
+            .uint8, packed_layout, ImmAnyOrigin, Engine=packed_engine
         ],
         scales: TileTensor[
-            .float8_e4m3fn, scale_layout, ImmutAnyOrigin, Engine=scale_engine
+            .float8_e4m3fn, scale_layout, ImmAnyOrigin, Engine=scale_engine
         ],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
@@ -229,8 +229,8 @@ struct AppleM5Fp4MatMul[
         comptime assert c.flat_rank == 2, "C must be 2D"
         comptime assert a.flat_rank == 2, "A must be 2D"
 
-        var c_ptr = c.ptr
-        var a_ptr = a.ptr
+        var c_ptr = c.unsafe_ptr()
+        var a_ptr = a.unsafe_ptr()
         var m = Int(c.dim[0]())
         var n = Int(c.dim[1]())
         var k = Int(a.dim[1]())
@@ -274,7 +274,7 @@ struct AppleM5Fp4MatMul[
         # Double-buffered (2, BN, BK) bf16 SMEM weight sub-tile. Wrapped in a
         # TileTensor view so both buffers are addressed by `(buf, nrow, col)`
         # indexing (in-bounds by construction) -- no raw SMEM pointer arithmetic.
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var b_smem_storage = Array[Scalar[Self.in_type], 2 * BN * BK](
             uninitialized=True
         )
@@ -293,7 +293,7 @@ struct AppleM5Fp4MatMul[
         # read on the `coalesce_scales` path.
         comptime NBLK = Self.NBLK_PER_STRIP
         comptime SCALE_SMEM = (2 * BN * NBLK) if Self.coalesce_scales else 1
-        @__address_space(.SHARED)
+        @__address_space(.shared)
         var s_smem_storage = Array[Float32, SCALE_SMEM](uninitialized=True)
         var s_smem = s_smem_storage.unsafe_ptr()
         var s_smem_view = TileTensor(

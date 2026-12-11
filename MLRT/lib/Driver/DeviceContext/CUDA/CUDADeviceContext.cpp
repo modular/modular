@@ -2543,13 +2543,17 @@ bool CUDADeviceContext::flushIdleStreamViews() {
     auto &cudaView = static_cast<CUDADeviceContext &>(*view);
     if (cudaView.isGraphCapturing())
       continue;
-    // A raw stream sync, not `synchronize()`: that also runs the view's event
-    // handlers, which could allocate and re-enter this lock.
-    if (driver_.cuStreamSynchronize(cudaView.stream_) != CUDADriver::SUCCESS)
-      continue;
     // Only the ordinary free list: `graphFreeList` backs captured graphs that
     // may still replay.
-    flushed |= cudaView.freeList().deferCachedToParent();
+    if (!cudaView.freeList().deferCachedToParent())
+      continue;
+    flushed = true;
+    // Sync after the defer, so the event it records on the view's stream has
+    // fired by the time a drain runs. The record also waits on a base-stream
+    // event, so the blocks move only once stream 0 has caught up. A raw stream
+    // sync, not `synchronize()`: that also runs the view's event handlers,
+    // which could allocate and re-enter this lock.
+    (void)driver_.cuStreamSynchronize(cudaView.stream_);
   }
   return flushed;
 }

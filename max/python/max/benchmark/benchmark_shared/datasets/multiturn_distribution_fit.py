@@ -15,19 +15,19 @@
 
 Used when ``--fit-distributions`` is set so real datasets (instruct-coder,
 agentic-code and so on) match ``--random-*`` and ``--delay-between-chat-turns``
-the same way as :class:`RandomBenchmarkDataset` multiturn mode.
+the same way as the random dataset's multiturn mode.
 """
 
 from __future__ import annotations
 
 import itertools
 import logging
-import random
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 import numpy as np
+from max.benchmark.benchmark_shared.seeds import Seeds, Stream
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 from ._tokenizer_pool import TokenizerPool, worker_tokenizer
@@ -88,12 +88,13 @@ class _SessionResult:
 
 logger = logging.getLogger(__name__)
 
-# Match RandomBenchmarkDataset: headroom for template / special-token overhead.
+# Match the random dataset: headroom for template / special-token overhead.
 MAX_CONTEXT_USAGE_RATIO = 0.95
 
 
 def resolve_constant_delay_ms(
     param: DistributionParameter | None,
+    rng: Stream,
 ) -> float | None:
     """Resolve a CLI delay parameter to one non-negative delay in milliseconds.
 
@@ -102,6 +103,7 @@ def resolve_constant_delay_ms(
 
     Args:
         param: Raw ``delay_between_chat_turns`` from config, or None.
+        rng: The random stream the one delay is drawn from.
 
     Returns:
         Delay in ms, or None when unset.
@@ -111,14 +113,14 @@ def resolve_constant_delay_ms(
     dist = BaseDistribution.from_distribution_parameter(param)
     if dist is None:
         return None
-    return max(float(dist.sample_value()), 0.0)
+    return max(float(dist.sample_value(rng)), 0.0)
 
 
 def parse_two_part_distribution(
     param: DistributionParameter,
     label: str,
 ) -> tuple[DistributionParameter, DistributionParameter]:
-    """Split ``first;rest`` specs the same way as :class:`RandomBenchmarkDataset`."""
+    """Split ``first;rest`` specs the same way as the random dataset."""
     if isinstance(param, str):
         parts = param.split(";")
         if len(parts) > 2:
@@ -575,17 +577,6 @@ def _build_session(args: _SessionArgs) -> _SessionResult:
     )
 
 
-def _session_stream(stream_seed: int, session_id: int) -> np.random.RandomState:
-    """Returns the random stream that session ``session_id`` draws from.
-
-    Each session draws only from its own stream, so a session's turns do not
-    depend on how many sessions the run builds.
-    """
-    return np.random.RandomState(
-        np.random.MT19937(np.random.SeedSequence([stream_seed, session_id]))
-    )
-
-
 def _build_sessions(
     *,
     pool: TokenizerPool,
@@ -593,7 +584,7 @@ def _build_sessions(
     tool_text_pool: Sequence[str],
     num_sessions: int,
     num_turns: BaseDistribution,
-    stream_seed: int,
+    seeds: Seeds,
     first_turn_profile: TurnProfile,
     later_turn_profile: TurnProfile,
     tools: Sequence[ToolConfig] | None,
@@ -603,7 +594,6 @@ def _build_sessions(
     sys_prompt_ratio: float,
     max_num_unique_sys_prompt: int,
     min_input_len: int,
-    shuffle_pool: bool,
     log_prefix: str,
 ) -> ChatSamples:
     """Draw each session's turns and build them from the pools.
@@ -611,7 +601,7 @@ def _build_sessions(
     A human turn and an agent-loop round are the same draw from different
     distributions, so both go through one loop. Session ``i`` draws its turn
     count, lengths, delays and agent-loop rounds from
-    ``_session_stream(stream_seed, i)``.
+    ``seeds.conversation(i)``.
     """
     model_max_length = min(
         pool.tokenizer.model_max_length, np.iinfo(np.int64).max
@@ -636,11 +626,8 @@ def _build_sessions(
 
     # A real tool result can be a token or two, so no min-length filter here.
     # Datasets with no recorded tool messages fall back to the user pool; the
-    # copy keeps the two shuffled and cycled independently below.
+    # copy keeps the two cycled independently below.
     tool_texts = list(tool_text_pool or filtered_user_texts)
-    if shuffle_pool:
-        random.shuffle(filtered_user_texts)
-        random.shuffle(tool_texts)
 
     warmup_dict: dict[int, SharedContext] = {}
     max_variant = max(1, max_num_unique_sys_prompt)
@@ -663,7 +650,7 @@ def _build_sessions(
         session_id: int,
         turn_i: int,
         is_agentic: bool,
-        rng: np.random.RandomState,
+        rng: Stream,
     ) -> None:
         """Draw one spec and append it, taking its body from ``body_cycle``.
 
@@ -691,7 +678,7 @@ def _build_sessions(
         )
 
     for session_id in range(num_sessions):
-        rng = _session_stream(stream_seed, session_id)
+        rng = seeds.conversation(session_id).stream()
         n_turns = max(round(num_turns.sample_value(rng)), 1)
         num_user_turns += n_turns
         turn_specs: list[_TurnSpec] = []
@@ -809,7 +796,7 @@ def build_fitted_chat_samples(
     min_output_len: int = 1,
     *,
     max_output_len: int | None = None,
-    shuffle_pool: bool = False,
+    seeds: Seeds,
     tools: Sequence[ToolConfig] | None = None,
     agentic_rounds_per_turn: DistributionParameter | None = None,
     tool_text_pool: Sequence[str] | None = None,
@@ -826,7 +813,9 @@ def build_fitted_chat_samples(
     across the run from zero, so cycled bodies stay cache-distinct. When the
     planned turn count exceeds the available pool it wraps back to the start;
     distribution samples are re-drawn on every turn, so a second pass over the
-    pool produces a freshly fit workload rather than a replay.
+    pool produces a freshly fit workload rather than a replay. Session ``i``
+    draws from ``seeds.conversation(i)``, and the pools are taken in order, so
+    session ``i`` is the same whatever ``num_sessions`` is.
 
     Args:
         pool: Tokenizer process pool used for batched pre-filter encodes
@@ -845,7 +834,7 @@ def build_fitted_chat_samples(
         min_output_len: Floor for sampled output lengths.
         max_output_len: Optional ceiling. Draws above it are clamped to it,
             not redrawn, before context budgeting.
-        shuffle_pool: Whether to randomize the draw order of the text pools.
+        seeds: Seeds of the benchmark's random draws.
         tools: Optional tool profiles for an agent loop after each turn.
         agentic_rounds_per_turn: How many rounds follow each turn. Given with
             ``tools``, or neither.
@@ -886,18 +875,13 @@ def build_fitted_chat_samples(
     num_turns_dist = BaseDistribution.from_distribution_parameter_or_raise(
         num_turns
     )
-    # One draw from the global stream keys every session's own stream. The
-    # count of sessions changes with the load (the warmup pool grows with
-    # concurrency), and session i must stay the same when it does.
-    stream_seed = int(np.random.randint(2**31))
-
     return _build_sessions(
         pool=pool,
         user_text_pool=user_text_pool,
         tool_text_pool=tool_text_pool or [],
         num_sessions=num_sessions,
         num_turns=num_turns_dist,
-        stream_seed=stream_seed,
+        seeds=seeds,
         first_turn_profile=first_turn_profile,
         later_turn_profile=later_turn_profile,
         tools=tools,
@@ -907,6 +891,5 @@ def build_fitted_chat_samples(
         max_output_len=max_output_len,
         sys_prompt_ratio=sys_prompt_ratio,
         max_num_unique_sys_prompt=max_num_unique_sys_prompt,
-        shuffle_pool=shuffle_pool,
         log_prefix=log_prefix,
     )

@@ -16,7 +16,6 @@ from std.random import rand
 from std.sys.info import align_of, simd_width_of
 
 from std.algorithm.functional import vectorize
-from std.memory.alloc import unsafe_alloc
 from layout import Coord, TileTensor, row_major
 from nn.conv.conv import (
     ConvDirectNHWC,
@@ -109,10 +108,9 @@ def test[
     var output_ptr = List(length=output_size, fill=Scalar[dtype](0))
     var output_ref_ptr = List(length=output_size, fill=Scalar[dtype](0))
 
-    # Kept as raw alloc because it's captured by closure bodies, which
-    # require ImplicitlyCopyable.
-    var bias_ptr = unsafe_alloc[Scalar[dtype]](F)
-    rand(bias_ptr, F)
+    var bias = List(length=F, fill=Scalar[dtype](0))
+    rand(bias)
+    var bias_ptr = bias.unsafe_ptr()
 
     # Find the tile size used in packing.
     # alias micro_kernel_height = get_direct_conv_micro_kernel_height()
@@ -274,12 +272,10 @@ def test[
             print("flat output index:", i)
             print("Golden value: ", output_ref_flat[i])
             print("Actual value: ", output_flat[i])
-            bias_ptr.unsafe_free()
             raise Error("test_conv_epilogue: output mismatch")
 
     # CHECK: Succeed
     print("Succeed")
-    bias_ptr.unsafe_free()
     _ = output_ref_ptr^
     _ = output_ptr^
     _ = packed_filter_ptr^

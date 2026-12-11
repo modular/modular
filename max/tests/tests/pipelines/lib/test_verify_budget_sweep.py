@@ -365,7 +365,9 @@ def test_finite_scores_floor_the_pad_row(session: InferenceSession) -> None:
         )
         lengths = out.to_numpy()
         survival = reference_survival(scores, coeffs)
-        _, real = reference_lengths(survival[:1], 2 * width)
+        # The pad row holds no share, so the real row spends only the
+        # live budget.
+        _, real = reference_lengths(survival[:1], width)
         _, other = reference_lengths(survival[2:], width)
         np.testing.assert_array_equal(lengths, [real[0], 0, other[0]])
-        assert lengths[0] == min(2 * width, k)
+        assert lengths[0] == min(width, k)

@@ -77,8 +77,11 @@ in that directory. The architecture matching works the same way.
 ### Quantize for production
 
 For production workloads, a quantized checkpoint typically reduces memory
-requirements and improves throughput. The most common format is GGUF, and two
-tools handle the conversion from safetensors.
+requirements and improves throughput. The experimental
+[`max quantize`](/cli/quantize) command quantizes the linear layers you select
+in a bf16 or block-scaled FP8 checkpoint to NVFP4, MXFP8, or MXFP4 and writes a
+new checkpoint directory. To produce a GGUF checkpoint, the following tools
+convert your merged model from safetensors.
 
 The [gguf-my-repo](https://huggingface.co/spaces/ggml-org/gguf-my-repo) space on
 Hugging Face converts your merged model without any local setup: log in, select
@@ -145,7 +148,7 @@ unloading of adapters while the server is running, see
   inference requests to it.
 - [Using LoRA adapters](/serve/lora-adapters/): Use LoRA adapters with MAX
   to serve task-specific, fine-tuned variants of LLMs.
-- [Quantization](/develop/quantize/): An introduction to the MAX Graph
-  quantization API.
+- [Quantization](/develop/quantize/): Serve a quantized checkpoint with MAX or
+  declare quantization for the layers in your own model.
 - [LLM fine-tuning](https://handbook.modular.com/model-preparation/llm-fine-tuning/):
   Learn more in the LLM Inference Handbook.

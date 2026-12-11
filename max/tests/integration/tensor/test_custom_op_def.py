@@ -44,7 +44,6 @@ from max.graph import (
     default_custom_extensions_scope,
     ops,
 )
-from max.tensor import executor
 from max.tensor import realization_context as rc
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
 from max.tensor.sharding.rules import unary_rule
@@ -106,6 +105,36 @@ def _assert_values(expected: Any, actual: Tensor) -> None:
     assert [int(d) for d in want.shape] == [int(d) for d in actual.shape]
     count = actual.num_elements()
     assert_all_close(want.reshape([count]), actual.reshape([count]))
+
+
+def _interpreter_served(
+    build: Callable[[], Tensor | list[Tensor]],
+) -> list[Tensor]:
+    """Stages *build* into a lazy graph and runs it through the interpreter.
+
+    Fails unless the interpreter accepts the graph, so a case that would
+    otherwise quietly fall back to compilation cannot pass, and returns the
+    built tensors backed by the interpreter's output buffers.
+    """
+    ctx = rc.LazyRealizationContext()
+    with ctx, rc.realization_context(ctx):
+        built = build()
+        outputs, graph = ctx.finalize_graph()
+    assert _interpreter.can_execute(graph), (
+        "the interpreter must serve this graph"
+    )
+    inputs = [
+        ctx.sources[inp._mlir_value].driver_tensor for inp in graph.inputs
+    ]
+    results = _interpreter.execute(graph, inputs)
+    index = {id(tensor): i for i, tensor in enumerate(outputs)}
+    tensors = built if isinstance(built, list) else [built]
+    served = []
+    for tensor in tensors:
+        buffer = results[index[id(tensor)]]
+        assert isinstance(buffer, Buffer)
+        served.append(Tensor(storage=buffer))
+    return served
 
 
 def _zeros(*shape: int) -> Tensor:
@@ -204,18 +233,6 @@ def _clear_binding_cache() -> Iterator[None]:
     custom_gc._CACHE.clear()
     yield
     custom_gc._CACHE.clear()
-
-
-@pytest.fixture
-def force_interpreter_only(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Forces every eager call through the interpreter (no compile
-    fallback) by patching the module-global ``_DEFAULT_EXECUTOR`` directly:
-    it's read once at import time, so ``monkeypatch.setenv`` has no effect."""
-    monkeypatch.setattr(
-        executor,
-        "_DEFAULT_EXECUTOR",
-        executor.InterpreterExecutor(max_ops=None),
-    )
 
 
 def _spy_on_compiles(monkeypatch: pytest.MonkeyPatch) -> list[int]:
@@ -412,9 +429,7 @@ def test_binding_cache_evicts_least_recently_used(
     assert keys[2] in custom_gc._CACHE
 
 
-def test_declared_tier_scenario(
-    force_interpreter_only: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_declared_tier_scenario(monkeypatch: pytest.MonkeyPatch) -> None:
     """One declared-tier pass through the interpreter binding cache:
     rank-polymorphic reuse under exactly-one-compile discipline,
     redeclaration dedup, a `__getitem__` param specialization with its own
@@ -469,24 +484,25 @@ def test_declared_tier_scenario(
     _assert_values([8.0], _one_tensor(outs[1]))
 
 
-def test_distinct_defns_same_kernel_do_not_collide(
-    force_interpreter_only: None,
-) -> None:
+def test_distinct_defns_same_kernel_do_not_collide() -> None:
     """Two `CustomOp`s sharing a kernel name but different params must
     each execute with THEIR OWN params. Regression: the token used to be
     the bare kernel name, so ``_SPEC_REGISTRY``'s last-write-wins keying let
     ``make_scale(8)`` overwrite the entry a staged ``make_scale(4)`` needed."""
     op4, op8 = make_scale(4), make_scale(8)
     x = Tensor.ones([4], dtype=DType.float32, device=CPU())
-    _assert_values([4.0, 4.0, 4.0, 4.0], _one_tensor(op4(x)))
-    _assert_values([8.0, 8.0, 8.0, 8.0], _one_tensor(op8(x)))
+    from4, from8 = _interpreter_served(
+        lambda: [_one_tensor(op4(x)), _one_tensor(op8(x))]
+    )
+    _assert_values([4.0, 4.0, 4.0, 4.0], from4)
+    _assert_values([8.0, 8.0, 8.0, 8.0], from8)
 
 
 def test_spec_token_is_derived_from_the_declaration() -> None:
     """The registry token is a digest of the def's identity, not a counter.
 
     The token is stamped into a discardable attribute, which prints into the
-    module ASM ``executor._eager_model_cache_key`` hashes: a counter gave two
+    module ASM that the eager compile cache key hashes: a counter gave two
     identical declarations different ASM (so two compiles of one graph), and
     made a def's token depend on how many unrelated defs were constructed
     first. A parameter value is part of the identity, so specializations still
@@ -503,28 +519,6 @@ def test_spec_token_is_derived_from_the_declaration() -> None:
     assert unrelated.token != op.token
     assert make_scale(8).token != unrelated.token
     assert make_pinned_scale(4).token != unrelated.token
-
-
-def test_identical_redeclarations_share_one_eager_cache_key() -> None:
-    """Two identical declarations stage byte-identical IR, so the compile
-    fallback compiles the graph once instead of once per declaration.
-
-    This is the consequence the token's content derivation exists for: the
-    stamped token prints into the ASM ``_eager_model_cache_key`` hashes, and
-    nothing else about these two graphs differs.
-    """
-
-    def cache_key(defn: C.CustomOp) -> executor.EagerCacheKey:
-        with Graph(
-            "g_token_asm",
-            input_types=[_f32(2, 8, 3)],
-            custom_extensions=[KERNELS],
-        ) as g:
-            g.output(_one_value(defn(g.inputs[0].tensor)))
-        return executor._eager_model_cache_key(g)
-
-    assert cache_key(make_downsample()) == cache_key(make_downsample())
-    assert cache_key(make_scale(4, rank=3)) != cache_key(make_scale(8, rank=3))
 
 
 def test_resolve_spec_refuses_a_disagreeing_def() -> None:
@@ -640,27 +634,13 @@ def test_can_execute_refuses_mixed_device_operands() -> None:
     assert _interpreter.can_execute(graph) is False
 
 
-def test_undeclared_custom_op_compiles_instead(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_undeclared_custom_op_compiles_instead() -> None:
     """A custom op with no ``CustomOp``, staged via ``F.custom`` directly,
     has no shape contract to build a binding from: the interpreter refuses it
-    and the composite executor compiles it, still computing the right answer
-    and never touching the binding cache. Forcing the interpreter surfaces
-    that refusal as an ``UnsupportedGraphError`` rather than a wrong result."""
+    and the compile fallback runs it, still computing the right answer and
+    never touching the binding cache."""
     _assert_values([8.0, 8.0, 8.0, 8.0], _call_scale(4))
     assert len(custom_gc._CACHE) == 0
-
-    monkeypatch.setattr(
-        executor,
-        "_DEFAULT_EXECUTOR",
-        executor.InterpreterExecutor(max_ops=None),
-    )
-    with pytest.raises(
-        executor.UnsupportedGraphError,
-        match=r"no custom\.declare declaration",
-    ):
-        _call_scale(4)
 
 
 def test_undeclared_custom_op_never_replays_a_mutation() -> None:
@@ -736,14 +716,15 @@ _REALIZED_SHAPE_MISMATCHES: list[tuple[str, str, Callable[[], Buffer]]] = [
 def test_check_realized_shape_raises(
     match: str, realized: Callable[[], Buffer]
 ) -> None:
-    """A hard ``RuntimeError``, deliberately not an ``UnsupportedGraphError``:
-    a kernel contradicting its own staged types is a contract violation, and
-    a mid-execution refusal would let the compile fallback replay whatever
-    the graph had already mutated."""
+    """A hard ``RuntimeError``: a kernel contradicting its own staged types
+    is a contract violation, and a mid-execution refusal would let the
+    compile fallback replay whatever the graph had already mutated."""
     staged = _staged_result_value([2, 4, 3])
     with pytest.raises(RuntimeError, match=match) as excinfo:
         _handlers._check_realized_shape(realized(), staged)
-    assert not isinstance(excinfo.value, executor.UnsupportedGraphError)
+    # Not a subclass: an interpreter refusal (UnsupportedGraphError) here
+    # would let the compile fallback replay an already-mutated buffer.
+    assert type(excinfo.value) is RuntimeError
 
 
 # --- Declaration template grammar -------------------------------------------
@@ -972,7 +953,7 @@ def test_param_in_input_dim_pins_static() -> None:
         op(_full(2.0, 5))
 
 
-def test_param_in_output_dim_resolves(force_interpreter_only: None) -> None:
+def test_param_in_output_dim_resolves() -> None:
     """A `Param` in an output-dim expression resolves through the
     interpreter end to end, and the compiled binding's input types
     (`_binding_types`) share one `Dim` object for a repeated plain symbol,
@@ -1473,9 +1454,7 @@ def test_restaged_dynamic_dims_are_independent(distinct_defs: bool) -> None:
     assert str(g).count("mo.custom<() -> ") == 3
 
 
-def test_dynamic_out_with_shape_function_executes(
-    force_interpreter_only: None,
-) -> None:
+def test_dynamic_out_with_shape_function_executes() -> None:
     """End to end: `mxf353_filter` copies rows whose first column is
     positive, and its output row count is genuinely data-dependent: known
     only by reading the realized buffer, never from the operand shapes alone.
@@ -1492,7 +1471,7 @@ def test_dynamic_out_with_shape_function_executes(
         dtype=DType.float32,
         device=CPU(),
     )
-    y = _one_tensor(op(x))
+    (y,) = _interpreter_served(lambda: _one_tensor(op(x)))
     # Rows 0 and 2 have a positive first column, read off the realized shape.
     assert int(y.shape[0]) == 2
     _assert_values([[1.0, 2.0], [3.0, 4.0]], y)
@@ -1551,9 +1530,7 @@ def test_shape_function_resolves_through_overlay_extensions() -> None:
     ]
 
 
-def test_data_dependent_dim_feeds_a_downstream_op(
-    force_interpreter_only: None,
-) -> None:
+def test_data_dependent_dim_feeds_a_downstream_op() -> None:
     """An allocated dim is unknown only at the op that produces it.
 
     Downstream it is an ordinary bound symbol, which is what lets a filtered or
@@ -1577,28 +1554,31 @@ def test_data_dependent_dim_feeds_a_downstream_op(
         custom_extensions=[KERNELS],
     )
     values = [[1.0] * 32, [-1.0] * 32, [3.0] * 32, [-2.0] * 32]
-    routed = _one_tensor(
-        filter_op(Tensor(values, dtype=DType.float32, device=CPU()))
-    )
+    x = Tensor(values, dtype=DType.float32, device=CPU())
+
+    # Two graphs: the filter's interpreter-allocated row count becomes a
+    # realized [2, 32] input to a fresh graph for the downstream op.
+    (routed,) = _interpreter_served(lambda: _one_tensor(filter_op(x)))
     assert int(routed.shape[0]) == 2
-    packed, scales = _two_tensors(quantize(routed))
+
+    packed, scales = _interpreter_served(
+        lambda: list(_two_tensors(quantize(routed)))
+    )
     assert [int(d) for d in packed.shape] == [2, 16]
     assert [int(d) for d in scales.shape] == [2, 2]
 
 
 def test_data_dependent_dim_feeds_a_downstream_op_staged() -> None:
-    """Same composition as the eager test above, but staged rather than
-    realized -- and only this form actually exercises the fix.
+    """Same composition as the interpreter test above, but staged in one
+    graph rather than realized between the two ops -- and only this form
+    exercises the fix.
 
-    The eager call above realizes `routed` (a concrete `[2, 32]` shape)
-    before `quantize` is ever invoked, since `CustomOp.__call__`'s
-    eager path runs inside an `EagerRealizationContext` whose `__exit__`
-    calls `realize_all()`; `quantize` there only ever sees static operand
-    dims, so `_check_reserved_dim_names` is never reached and the eager
-    test would pass unchanged even without the `__dyn_`/`__co_` prefix
-    split. Staged inside one `Graph`, `routed`'s allocated dim is still
-    symbolic when `quantize` consumes it, which is the case that check
-    guards.
+    The interpreter test realizes `routed` (a concrete `[2, 32]` shape)
+    before `quantize` is invoked. Quantize sees only static operand dims,
+    so the reserved-name check has no symbolic names to inspect; that test
+    would pass unchanged even without the `__dyn_`/`__co_` prefix split.
+    Staged inside one `Graph`, `routed`'s allocated dim is still symbolic
+    when `quantize` consumes it, which is the case that check guards.
     """
     rows, cols, selected = C.Symbols("rows", "cols", "selected")
     filter_op = C.declare(

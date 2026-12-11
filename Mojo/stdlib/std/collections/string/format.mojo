@@ -357,7 +357,7 @@ struct _FormatUtils:
                 skip_next = False
                 continue
             if fmt_bytes.unsafe_get(i) == `{`:
-                if case .Some(start_value) = start:
+                if case .some(start_value) = start:
                     if i - start_value != 1:
                         raise Error(l_err)
                     # python escapes double curlies
@@ -367,7 +367,7 @@ struct _FormatUtils:
                     start = i
                 continue
             elif fmt_bytes.unsafe_get(i) == `}`:
-                guard case .Some(start_value) = start else:
+                guard case .some(start_value) = start else:
                     # python escapes double curlies
                     if (i + 1) < fmt_len and fmt_bytes.unsafe_get(i + 1) == `}`:
                         entries.append(EntryType(i, i + 1, field=True))
@@ -404,11 +404,11 @@ struct _FormatUtils:
 
         if raised_automatic_index:
             raise Error("Automatic indexing require more args in *args")
-        elif case .Some(val) = raised_kwarg_field:
+        elif case .some(val) = raised_kwarg_field:
             raise Error("Index ", val, " not in kwargs")
         elif manual_indexing_count and automatic_indexing_count:
             raise Error("Cannot both use manual and automatic indexing")
-        elif case .Some(val) = raised_manual_index:
+        elif case .some(val) = raised_manual_index:
             raise Error("Index ", val, " not in *args")
         elif start:
             raise Error(l_err)
@@ -543,7 +543,7 @@ struct _FormatCurlyEntry[origin: ImmOrigin](ImplicitlyCopyable):
         var exclamation_index = -1
         var idx = 0
         while idx < field_len:
-            if field_ptr[unsafe_offset=idx] == UInt8(ord("!")):
+            if field_ptr.unsafe_offset(idx)[] == UInt8(ord("!")):
                 exclamation_index = idx
                 break
             idx += 1
@@ -551,7 +551,7 @@ struct _FormatCurlyEntry[origin: ImmOrigin](ImplicitlyCopyable):
         if exclamation_index != -1:
             if new_idx == field_len:
                 raise Error("Empty conversion flag.")
-            var conversion_flag = field_ptr[unsafe_offset=new_idx]
+            var conversion_flag = field_ptr.unsafe_offset(new_idx)[]
             if field_len - new_idx > 1 or (
                 conversion_flag not in Self.supported_conversion_flags
             ):

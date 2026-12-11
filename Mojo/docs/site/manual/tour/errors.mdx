@@ -1,0 +1,315 @@
+---
+title: 'Tour of errors'
+sidebar_label: Errors
+description: >
+  Handle errors: raising and declaring them, handling them, and
+  representing expected absence with Optional.
+---
+
+<!--
+Compiler verified: 2026-11-01, Mojo 1.2.0.dev2026100205.
+Last updated: 2026-11-01 (rewrite as a feature guide).
+Code: /Mojo/docs/site/code/manual/tour/errors/
+Links: std and reference links and anchors checked against mojolang.org.
+-->
+
+To build a reliable program, you need to handle errors that might happen at run
+time. A function can report a failure by raising an error, and its
+callers must either handle that error or pass it along. Mojo provides several
+tools to help you do this.
+
+In this section, you'll raise an error, declare functions that
+raise, handle errors with `try` and `except`, and choose between raising an
+error and returning an `Optional`.
+
+## Raise an error
+
+When you want to report an error, use the `raise` statement. The function that
+raises the error must declare `raises` in its signature. Additionally, any
+function that calls a function that raises must also declare `raises`, unless it
+handles the error. In this example, neither `withdraw()` nor `main()` handles
+the error, so they both declare `raises`:
+
+```mojo
+def withdraw(balance: UInt8, amount: UInt8) raises -> UInt8:
+    if amount > balance:
+        raise Error("insufficient funds")
+    return balance - amount
+
+def main() raises:
+    print(withdraw(30, 50))
+```
+
+This produces an unhandled error at run time:
+
+```output
+Unhandled exception caught during execution: insufficient funds
+```
+
+`main()` doesn't raise an error itself, but it calls `withdraw()`, which does.
+Because `main()` doesn't handle it, the program ends with status 1.
+
+:::note Takeaways
+
+- [`raise`](/docs/reference/simple-statements/#the-raise-statement) ends the
+  function immediately and passes the error to its caller.
+- [`raises`](/docs/reference/function-declarations/#raises) marks functions
+  that can raise an error. Callers must handle the error or declare `raises`
+  to propagate it.
+- [`Error()`](/docs/std/builtin/error/Error/) builds an error from a
+  `String` message.
+- A function without `raises` can't raise an error. The compiler checks this.
+- An unhandled error ends the program with status 1.
+
+:::
+
+## Handle an error with `try` and `except`
+
+To handle an error where it happens, use `try` and `except`. If an error occurs
+inside the `try` block, Mojo skips the rest of the block and runs the `except`
+block. The handler can then report the failure and let the program continue:
+
+```mojo
+def withdraw(balance: UInt8, amount: UInt8) raises -> UInt8:
+    if amount > balance:
+        raise Error("insufficient funds")
+    return balance - amount
+
+def main():
+    var balance: UInt8 = 100
+    var amounts: List[UInt8] = [80, 50, 20]
+    for amount in amounts:
+        try:
+            balance = withdraw(balance, amount)
+            print(t"Withdrawn: {amount}")
+        except e:
+            print(t"Declined withdrawal of {amount}: {e}")
+```
+
+```output
+Withdrawn: 80
+Declined withdrawal of 50: insufficient funds
+Withdrawn: 20
+```
+
+After the first withdrawal, there's not enough left to withdraw 50, but the
+third withdrawal of 20 succeeds.
+
+:::note Takeaways
+
+- [`try`](/docs/reference/compound-statements/#error-handling) runs its
+  block. If a call raises, Mojo skips the rest of the block and runs
+  `except`.
+- `except e` binds the caught error to `e`, an
+  [error binding](/docs/reference/compound-statements/#error-binding).
+- `main()` no longer declares `raises` anymore because it handles the error
+  inside the `except` block. No error can escape `main()`.
+
+:::
+
+## Run more code with `else` and `finally`
+
+You can use `else` and `finally` to run more code after the `try` block succeeds
+or fails:
+
+- `else` runs when the `try` block succeeds.
+- `finally` always runs, whether the `try` block succeeds or fails.
+
+For example:
+
+```mojo
+def withdraw(balance: UInt8, amount: UInt8) raises -> UInt8:
+    if amount > balance:
+        raise Error("insufficient funds")
+    return balance - amount
+
+def main():
+    var balance: UInt8 = 100
+    var amounts: List[UInt8] = [80, 50]
+    for amount in amounts:
+        var new_balance: UInt8
+        try:
+            new_balance = withdraw(balance, amount)
+        except e:
+            print(t"Declined withdrawal of {amount}: {e}")
+        else:
+            balance = new_balance
+            print(t"Withdrawn: {amount}")
+        finally:
+            print(t"Balance: {balance}")
+```
+
+```output
+Withdrawn: 80
+Balance: 20
+Declined withdrawal of 50: insufficient funds
+Balance: 20
+```
+
+On success, `else` updates the balance and reports the withdrawal. On failure,
+`except` reports the error instead. The `finally` block prints the current
+balance after either path.
+
+:::note Takeaways
+
+- [`else`](/docs/reference/compound-statements/#structure) runs when the
+  `try` block finishes without errors. That's your success path. Limit
+  the code in the `try` block to calls whose errors you must handle.
+- Any errors raised inside `else` go to the caller, not this statement's
+  `except`.
+- `finally` runs last, whether the `try` block succeeds or not. It also
+  runs when `except` leaves early with `continue`.
+- Declare a variable before `try` if you need it after the block. A
+  variable declared inside `try` exists only there.
+
+:::
+
+## Choose between `Optional` and an error
+
+As introduced in the section about
+[functions](/docs/manual/tour/functions/#return-none-with-optional),
+you can also return `None` as an `Optional` to indicate that a value is missing.
+This is a good option instead of raising an error if the missing value is an
+ordinary result that the caller can reasonably handle on the spot.
+
+```mojo
+def overdraft_limit(has_overdraft_protection: Bool) -> Optional[UInt8]:
+    if has_overdraft_protection:
+        return UInt8(100)
+    return None
+
+def main():
+    var limit = overdraft_limit(False)
+    print(limit) if limit is not None else print("No overdraft protection")
+```
+
+```output
+No overdraft protection
+```
+
+An account without overdraft protection is an expected outcome, so
+`overdraft_limit()` returns `None` instead of raising an error. `main()` checks
+the `Optional` and prints a message either way.
+
+:::note Takeaways
+
+- Return [`Optional`](/docs/std/collections/optional/Optional/) for expected
+  absence.
+- `... if ... else ...` is a [ternary conditional
+  expression](/docs/reference/expressions/#ternary-conditional). It chooses
+  the value at the beginning or the end based on the condition in the
+  middle.
+
+:::
+
+## What you learned
+
+- **Statements**: `raise` with an `Error`
+- **Functions**: `raises` in a signature, and the rule that every caller
+  handles the error or says `raises` itself
+- **Error handling**: `try`, `except e`, `else`, and `finally`
+- **Types**: `Error`, and `Optional` as the alternative to raising
+
+## Test yourself
+
+Predict the output or solve the problem in each of these examples.
+
+### Add the missing `raises`
+
+What's wrong with this code?
+
+```mojo
+def withdraw(balance: UInt8, amount: UInt8) raises -> UInt8:
+    if amount > balance:
+        raise Error("insufficient funds")
+    return balance - amount
+
+def submit_debit(balance: UInt8, amount: UInt8) -> UInt8:
+    return withdraw(balance, amount)
+```
+
+<details>
+<summary>Answer</summary>
+
+`submit_debit()` calls a raising function, so it must declare `raises` or
+handle the error. The compiler rejects the call until you add `raises`:
+
+```mojo
+def submit_debit(balance: UInt8, amount: UInt8) raises -> UInt8:
+    return withdraw(balance, amount)
+```
+
+</details>
+
+### Trace `else`, `finally`, and `continue`
+
+What does this print?
+
+```mojo
+def withdraw(balance: UInt8, amount: UInt8) raises -> UInt8:
+    if amount > balance:
+        raise Error("insufficient funds")
+    return balance - amount
+
+def main():
+    var balance: UInt8 = 100
+    var amounts: List[UInt8] = [80, 50]
+    for amount in amounts:
+        var new_balance: UInt8
+        try:
+            new_balance = withdraw(balance, amount)
+        except e:
+            print(t"Declined {amount}: {e}")
+            continue
+        else:
+            balance = new_balance
+            print(t"Balance {balance}")
+        finally:
+            print(t"Logged {amount}")
+        print("Next")
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+Balance 20
+Logged 80
+Next
+Declined 50: insufficient funds
+Logged 50
+```
+
+`continue` skips the `print()` after the `try` statement, but `finally`
+still runs first.
+
+</details>
+
+### Choose `Optional` or an error
+
+Is raising an error the best way to handle this situation?
+
+```mojo
+def overdraft_limit(has_overdraft_protection: Bool) raises -> UInt8:
+    if not has_overdraft_protection:
+        raise Error("overdraft unavailable")
+    return 100
+```
+
+<details>
+<summary>Answer</summary>
+
+Not having overdraft protection is an ordinary result the caller can handle on
+the spot, so return `Optional` instead of raising:
+
+```mojo
+def overdraft_limit(has_overdraft_protection: Bool) -> Optional[UInt8]:
+    if has_overdraft_protection:
+        return UInt8(100)
+    return None
+```
+
+Keep `withdraw()` as a raising function because a declined transaction must
+stop and report why it can't continue.
+
+</details>

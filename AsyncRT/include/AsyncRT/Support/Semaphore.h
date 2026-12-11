@@ -55,6 +55,11 @@ public:
   /// Timeouts are generally not the answer!
   bool wait(int64_t timeoutNS);
 
+  /// Decrement the semaphore if its value is positive, without blocking.
+  /// Returns true if the semaphore was decremented. Unlike `wait`, true means
+  /// success.
+  bool tryWait();
+
 private:
   class Impl;
   std::unique_ptr<Impl> impl;

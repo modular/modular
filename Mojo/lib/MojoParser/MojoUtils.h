@@ -38,6 +38,7 @@ class FnTypeGeneratorType;
 class IREmitter;
 class MojoInflightDiag;
 class ParamBindings;
+struct RaiseContext;
 class StructDeclOp;
 class StructMetaType;
 class ASTType;
@@ -110,8 +111,10 @@ CValue materializeAsyncCallAsCoroutine(IREmitter &emitter, AsyncCallOp call,
 CValue getFunctionArgumentValue(Value bbArg, ArgConvention convention);
 
 /// Helper to delete code in a region and mark it as unreachable when it's
-/// determined to be dead code.
-void markRegionUnreachable(Region *deadRegion, Location unreachableLoc);
+/// determined to be dead code. Raise sites in the region are removed from
+/// `raiseContext`, if given, so that no handler refers to an erased raise.
+void markRegionUnreachable(Region *deadRegion, Location unreachableLoc,
+                           RaiseContext *raiseContext);
 
 /// Returns true if an AnyOrigin appears anywhere in `type`.
 bool typeHasAnyOrigin(SharedState &shared, Type type);

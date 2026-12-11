@@ -13,7 +13,7 @@
 """Real by-value GPU launch test for `Coord`'s `DevicePassable` conformance.
 
 `test_device_passable.mojo` covers `Coord`'s host-side encoding (bytes into a
-host buffer via `DefaultDeviceTypeEncoder`). This test closes the remaining gap
+host buffer via the default encoder). This test closes the remaining gap
 by launching a kernel that receives a `Coord` and reads it back on the device,
 so the host->device transfer is exercised end to end.
 
@@ -26,6 +26,7 @@ kernel's parameters reads a wrong value instead of passing.
 """
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal, TestSuite
 from std.utils.coord import Coord, CoordLike, Idx
@@ -94,7 +95,7 @@ def _check_bare_coord_arg(c: Coord, expected: List[Int]) raises:
     with DeviceContext() as ctx:
         var out_dev = ctx.enqueue_create_buffer[.int64](rank + 1)
         out_dev.enqueue_fill(-1)
-        ctx.enqueue_function[_read_back_coord_kernel[type_of(c).element_types]](
+        ctx.enqueue_function[_read_back_coord_kernel[type_of(c).Ts]](
             c, Int64(_TAG), out_dev.unsafe_ptr(), grid_dim=1, block_dim=1
         )
         var out_host = ctx.enqueue_create_host_buffer[.int64](rank + 1)

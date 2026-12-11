@@ -49,7 +49,7 @@ struct SealedCopy(SealingTransferAtom):
 
 
 def main():
-    var src = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
-    var dst = OwnedGPUTensor[.float32, .GENERIC](row_major[1, 4]())
+    var src = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
+    var dst = OwnedGPUTensor[.float32, .generic](row_major[1, 4]())
     # CHECK: type 'Ticket' does not conform to 'Deinitable' and must be explicitly destroyed
     _ = SealedCopy()(TileTensor(dst), TileTensor(src))

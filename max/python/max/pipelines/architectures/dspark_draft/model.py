@@ -29,16 +29,16 @@ from max.pipelines.lib.interfaces.pipeline_model import (
 from max.pipelines.modeling.config_enums import supported_encoding_dtype
 from max.pipelines.speculative import validate_draft_state_dict
 
-from ..speculators_common.draft_config import (
+from .dspark_speculators_draft import DSparkSpeculatorsDraft
+from .model_config import (
     DSparkSpeculatorsDraftArchConfig,
     DSparkSpeculatorsDraftConfig,
 )
-from ..speculators_common.weight_adapters import (
+from .weight_adapters import (
     SKIPPED_DRAFT_KEYS,
     SKIPPED_DRAFT_PREFIXES,
     validate_draft_checkpoint_weights,
 )
-from .dspark_speculators_draft import DSparkSpeculatorsDraft
 
 
 class DSparkDraftArchConfig(DSparkSpeculatorsDraftArchConfig):

@@ -1,6 +1,6 @@
 """One overlay layer: a map of staged relative path -> source File.
 
-Consumers (`overlay_srcs`, `mojo_merged_precompile`, and the
+Consumers (`overlay_srcs` and the
 package-level overlays in `overlay.bzl`) take one or more layers and merge them
 last-writer-wins per staged path, so any number of layers can stack. A layer
 carries the underlying source `File`s (not a generated tree), so one layer

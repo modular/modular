@@ -14,14 +14,18 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import multiprocessing
 import os
 import time
 from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import huggingface_hub
+from max import _core
 from max._kv_cache_ops import (
     ATTN_DISPATCH_UNSET,
     AttnDispatchDesc,
@@ -59,16 +63,43 @@ from max.pipelines.lib.graph_specs import (
 )
 from max.pipelines.lib.interfaces import PipelineModel, PipelineModelWithKVCache
 from max.pipelines.lib.memory_plan import MemoryPlan
+from max.pipelines.lib.pipeline_args import PipelineArgs
+from max.pipelines.lib.pipeline_parallel.build import (
+    POSITIONAL_ROLES,
+    plan_stages,
+)
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    TARGET_KV,
+    SpecDecodeArchConfig,
     SpecDecodePipelineModel,
 )
 from max.pipelines.lib.pipeline_variants.text_generation import (
     TextGenerationPipelineInterface,
 )
+from max.pipelines.lib.registration_draft import (
+    method_has_separate_checkpoint_drafter,
+)
 from max.pipelines.lib.registry import PIPELINE_REGISTRY
+from max.pipelines.lib.shape_dispatch import StepLimits
 from max.pipelines.lib.tokenizer import resolve_token_id_bound
-from max.pipelines.lib.weight_transform import WeightEntry, WeightNaming
-from max.pipelines.modeling.types import InputModality, PipelineTokenizer
+from max.pipelines.lib.weight_transform import (
+    CheckpointRole,
+    WeightEntry,
+    WeightNaming,
+)
+from max.pipelines.modeling.types import (
+    InputModality,
+    PipelineTask,
+    PipelineTokenizer,
+)
+from max.pipelines.speculative.config import (
+    SpeculativeConfig,
+    SpeculativeMethod,
+)
+from max.pipelines.speculative.decoder_replay import (
+    checkpoint_decoder_replay,
+    per_row_verify_replay_refusal,
+)
 from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
 from max.pipelines.weights.hf_utils import HuggingFaceRepo
 from max.tensor.compilation import CompiledCallable
@@ -84,6 +115,7 @@ from .engine_config import (
     EnginePrefillContextParallel,
     EngineSamplingConfig,
     EngineSpeculativeConfig,
+    EngineStepLimits,
     SpecGraphFacts,
 )
 from .format_spec import FormatSpec
@@ -102,6 +134,7 @@ from .kv_cache import (
     SparseKVForm,
     StateRegion,
 )
+from .metadata import ARTIFACT_VERSION
 from .model_artifact import ModelArtifact
 from .overlap_helpers import (
     SpecFeed,
@@ -111,16 +144,25 @@ from .overlap_helpers import (
 )
 from .pipeline_modules import PipelineModules
 from .sampling_defaults import SamplingDefaults
-from .serialization import serialize
+from .serialization import artifact_path, read_metadata, serialize
 from .tokenizer import Tokenizer
 from .value_types import (
-    ARTIFACT_SUFFIX,
     ArtifactError,
     HuggingFaceRef,
+    JsonValue,
     treedef_to_json,
 )
+from .weight_census import CheckpointCensus, WeightCensus
 
 logger = logging.getLogger("max.pipelines")
+
+
+class _Vocabulary(Protocol):
+    """A Hugging Face tokenizer's token ids."""
+
+    def __len__(self) -> int: ...
+
+    def get_vocab(self) -> dict[str, int]: ...
 
 
 @runtime_checkable
@@ -238,6 +280,7 @@ def model_artifact(
     tokenizer: Tokenizer | None = None,
     sampling_defaults: SamplingDefaults | None = None,
     weight_loader: WeightNaming | None = None,
+    weight_census: WeightCensus | None = None,
 ) -> ModelArtifact:
     """Assembles the artifact of a built pipeline's graphs.
 
@@ -256,6 +299,7 @@ def model_artifact(
         tokenizer: The tokenizer the checkpoint is served with.
         sampling_defaults: The sampling a request that sets none gets.
         weight_loader: The entries that name each graph's weights.
+        weight_census: The census of each checkpoint those entries name.
 
     Returns:
         The artifact to serialize.
@@ -280,7 +324,9 @@ def model_artifact(
                 f"{type(pipeline_model).__qualname__} exports a vision graph"
                 f" with no {missing}; a serving engine needs both to serve it"
             )
-        modules = PipelineModules({**modules.roles, **preprocess})
+        modules = PipelineModules(
+            {**modules.roles, **preprocess}, modules.stage_graphs
+        )
     block_diffusion = None
     if pipeline_model is not None and "block_diffusion" in modules.roles:
         metadata = pipeline_model.block_diffusion_metadata()
@@ -300,24 +346,34 @@ def model_artifact(
         kv_cache=kv_cache,
         batch_processor=batch_processor,
         weight_loader=weight_loader,
+        weight_census=weight_census,
         vision=vision,
         sampling_defaults=sampling_defaults,
         block_diffusion=block_diffusion,
     )
 
 
-def ships_overlap_helpers(devices: Sequence[Device]) -> bool:
+def ships_overlap_helpers(
+    devices: Sequence[Device], step_limits: StepLimits | None
+) -> bool:
     """Returns whether an export onto ``devices`` ships the overlap helpers.
 
     Overlap scheduling runs only on accelerators, so a host-only artifact
-    could never load the helpers.
+    could never load the helpers. The engine refuses overlap for a graph
+    that declares step limits, so such an artifact could never load them
+    either.
 
     Args:
         devices: The devices the exported pipeline runs on.
+        step_limits: The steps the pipeline's graph runs, or ``None`` when
+            it runs any step.
 
     Returns:
-        ``True`` if any device is an accelerator.
+        ``True`` if any device is an accelerator and the graph declares no
+        step limits.
     """
+    if step_limits is not None:
+        return False
     return not all(device.is_host for device in devices)
 
 
@@ -389,7 +445,9 @@ and ``return_n_logits`` as direct leaves, which the engine reads as
 def serves_prefix_caching(arch: SupportedArchitecture | None) -> bool:
     """Whether an engine may serve ``arch`` with prefix caching.
 
-    False only where the architecture itself requires prefix caching off. A
+    False only where the architecture itself requires prefix caching off,
+    unless it serves prefix caching in artifacts anyway
+    (``prefix_caching_in_artifacts``). A
     speculative pairing of a recurrent target turns it off for MAX Serve,
     whose pipeline checkpoints the recurrent state at page boundaries only;
     a serving engine that keeps its own checkpoints under speculation serves
@@ -405,6 +463,7 @@ def serves_prefix_caching(arch: SupportedArchitecture | None) -> bool:
     """
     return (
         arch is None
+        or arch.prefix_caching_in_artifacts
         or arch.required_arguments.get("enable_prefix_caching") is not False
     )
 
@@ -448,41 +507,52 @@ def pipeline_overlap_helpers(
     modules: PipelineModules,
     kv_params: CacheLeafParamInterface | None,
 ) -> dict[str, CompiledCallable[..., Any]]:
-    """Compiles the overlap helpers a serving engine may load, by role.
+    """Compiles the overlap feed a serving engine loads, by role.
 
-    A speculative pipeline's in-place feeds are sized from its devices, its
-    data-parallel degree, the attention caches in its KV tree, the dtype of
-    the drafts its ``spec_decoder`` graph returns, and whether that graph
-    takes 3-axis positions.
+    The feed is sized from the pipeline's devices, its data-parallel
+    degree, the attention caches in its KV tree, and whether its forward
+    takes 3-axis positions. A speculative pipeline's feed also lands the
+    drafts its ``spec_decoder`` graph returns, at their dtype, and, when it
+    verifies a per-row prefix, their scores; a sampled decoder's lands
+    tokens only.
 
     Args:
         pipeline_config: The pipeline's configuration.
-        pipeline_model: The built pipeline model, whose devices the helpers
-            compile for.
+        pipeline_model: The built pipeline model, whose devices the feed
+            compiles for.
         modules: The pipeline's graphs, keyed by role.
         kv_params: The pipeline's KV cache parameters, if it has a cache.
 
     Returns:
-        Each helper's graph, keyed by its
+        The feed's graph, keyed by its
         :class:`~.overlap_helpers.HelperRole`, to store beside the
         pipeline's own roles.
     """
     spec_decoder = modules.roles.get(GraphRole.SPEC_DECODER.value)
-    spec_feed = None
-    if spec_decoder is not None and kv_params is not None:
-        outputs = spec_decoder.out_layouts
-        spec_feed = SpecFeed(
-            tp=len(pipeline_model.devices),
-            kv_groups=attention_cache_count(kv_params),
-            dp=pipeline_config.model.data_parallel_degree,
-            # The graph returns its next drafts third.
-            next_draft_dtype=outputs[2].dtype
-            if len(outputs) > 2
-            else DType.int64,
-            positions=_takes_mrope_positions(spec_decoder),
-        )
+    forward = spec_decoder or modules.roles[GraphRole.DECODER.value]
+    outputs = forward.out_layouts
+    feed = SpecFeed(
+        tp=len(pipeline_model.devices),
+        kv_groups=attention_cache_count(kv_params)
+        if kv_params is not None
+        else 0,
+        dp=pipeline_config.model.data_parallel_degree,
+        # A speculative graph returns its next drafts third.
+        next_draft_dtype=outputs[2].dtype
+        if spec_decoder is not None and len(outputs) > 2
+        else DType.int64,
+        positions=_takes_mrope_positions(forward),
+        drafts=spec_decoder is not None,
+    )
     return compile_helpers(
-        pipeline_model.devices, artifact_helper_builds(spec_feed)
+        pipeline_model.devices,
+        artifact_helper_builds(
+            feed,
+            per_row_verify=(
+                pipeline_config.speculative is not None
+                and pipeline_config.speculative.per_row_verify
+            ),
+        ),
     )
 
 
@@ -507,9 +577,17 @@ def batch_processor_dims(
     processor = model.batch_processor
     if processor is None or processor.input_tree is None:
         return None
-    return BatchProcessorDims(
-        processor.max_dims(per_step_dims(decoder.in_layouts), model.kv_params)
-    )
+    dims = [
+        dim
+        for dim in per_step_dims(decoder.in_layouts)
+        if dim not in _BOOT_BOUND_DIMS
+    ]
+    return BatchProcessorDims(processor.max_dims(dims, model.kv_params))
+
+
+# The engine binds the HiSparse host mirror once at boot, at the size
+# --hisparse-host-gb asks for, so its dim has no per-step maximum.
+_BOOT_BOUND_DIMS = frozenset({"hisparse_mirror_bytes"})
 
 
 def per_step_dims(layouts: Sequence[TensorLayout]) -> list[str]:
@@ -525,7 +603,11 @@ def per_step_dims(layouts: Sequence[TensorLayout]) -> list[str]:
     )
 
 
-def _verify_facts(pipeline: object) -> SpecGraphFacts | None:
+def _verify_facts(
+    pipeline: object,
+    kv_cache: KVCacheLayout | None = None,
+    speculative_method: SpeculativeMethod | None = None,
+) -> SpecGraphFacts | None:
     """Returns the fused graph's verify facts off the built pipeline model.
 
     A fused spec-decode model built outside ``SpecDecodePipelineModel``
@@ -539,10 +621,32 @@ def _verify_facts(pipeline: object) -> SpecGraphFacts | None:
     if not isinstance(model, SpecDecodePipelineModel):
         facts = getattr(model, "export_verify_facts", None)
         return facts if isinstance(facts, SpecGraphFacts) else None
+    draft_query_len = None
+    if kv_cache is not None and any(
+        type(cache) is MHAKVCache and cache.num_q_heads is not None
+        for cache in kv_cache.caches
+    ):
+        signature = model.arch_config_as(SpecDecodeArchConfig).input_spec
+        if signature is None:
+            raise ArtifactError(
+                "the fused graph has no built input specification"
+            )
+        draft_query_len = signature.draft_query_len
+    # The model's own config names the method; a spec'd test double or a
+    # model without one falls back to the caller's.
+    speculative = getattr(model, "pipeline_config", None)
+    method = (
+        speculative.speculative.speculative_method
+        if speculative is not None and speculative.speculative is not None
+        else speculative_method
+    )
     return SpecGraphFacts(
         verify_takes_prefill_rows=model.verify_takes_prefill_rows,
         verify_commits_long_rows=model.verify_commits_long_rows,
         successor_replay=model.successor_replay,
+        draft_query_len=draft_query_len,
+        drafter_checkpoint=method_has_separate_checkpoint_drafter(method),
+        synthetic_acceptance_length=model.export_synthetic_acceptance_length,
     )
 
 
@@ -602,7 +706,8 @@ def pipeline_speculative_config(
     The verify widths are the ones the pipeline's width policy can produce;
     a decode step's width of 0, which skips the drafter, is one of them; a
     mixed step's 0, which verifies nothing, is recorded only as its
-    ``mixed_verify_width``.
+    ``mixed_verify_width``. A width policy that declares adaptive widths
+    also records its ladder and the batch size it waits for.
 
     Args:
         pipeline_config: The pipeline's configuration.
@@ -614,6 +719,10 @@ def pipeline_speculative_config(
     Returns:
         The engine config's ``speculative`` section, or ``None`` for a
         pipeline that doesn't decode speculatively.
+
+    Raises:
+        ArtifactError: If the configuration asks for a synthetic verdict
+            the built graph does not record, or the reverse.
     """
     speculative = pipeline_config.speculative
     if speculative is None:
@@ -625,6 +734,23 @@ def pipeline_speculative_config(
         if verify_facts is None
         else verify_facts
     )
+    # A serving engine refuses a synthetic graph unless its operator passes
+    # the recorded length, so the record must describe the built graph.
+    if (speculative.synthetic_acceptance_rate is None) != (
+        facts.synthetic_acceptance_length is None
+    ):
+        rate = speculative.synthetic_acceptance_rate
+        if rate is not None:
+            raise ArtifactError(
+                f"--synthetic-acceptance-rate {rate} needs a graph with a"
+                " synthetic verdict, but this architecture's graph records"
+                " no synthetic acceptance length"
+            )
+        raise ArtifactError(
+            "the built graph's synthetic acceptance length"
+            f" {facts.synthetic_acceptance_length} has no"
+            " --synthetic-acceptance-rate to match"
+        )
     depth = speculative.draft_width
     runtime = pipeline_config.runtime
     # A graph that verifies beside prefill rows records its mixed width: the
@@ -641,6 +767,9 @@ def pipeline_speculative_config(
         mixed_steps_verify=mixed_steps_verify,
     )
     block = speculative.is_block_draft()
+    draft_query_len = facts.draft_query_len
+    if draft_query_len is None:
+        draft_query_len = depth if block else 1
     return EngineSpeculativeConfig(
         speculative_method=speculative.speculative_method,
         num_speculative_tokens=depth,
@@ -649,7 +778,7 @@ def pipeline_speculative_config(
             "greedy" if speculative.use_greedy_acceptance else "stochastic"
         ),
         reasoning_parser=pipeline_config.runtime.reasoning_parser,
-        draft_query_len=depth if block else 1,
+        draft_query_len=draft_query_len,
         proposer="block" if block else "sequential",
         verify_widths=tuple(
             sorted(
@@ -666,6 +795,19 @@ def pipeline_speculative_config(
         verify_commits_long_rows=facts.verify_commits_long_rows,
         successor_replay=facts.successor_replay,
         per_row_verify=speculative.per_row_verify,
+        # The ladder the runtime controller chooses among, with the batch
+        # size it waits for; a static width policy records neither.
+        adaptive_verify_widths=(
+            None if policy.adaptive is None else tuple(policy.adaptive)
+        ),
+        # A floor of 1 is no floor, so the sidecar records none.
+        adaptive_verify_min_batch_size=(
+            None
+            if policy.adaptive is None or policy.adaptive_min_batch_size <= 1
+            else policy.adaptive_min_batch_size
+        ),
+        drafter_checkpoint=facts.drafter_checkpoint,
+        synthetic_acceptance_length=facts.synthetic_acceptance_length,
     )
 
 
@@ -709,6 +851,8 @@ def pipeline_engine_config(
     context_parallel: ContextParallel | None = None,
     prefill_context_parallel: EnginePrefillContextParallel | None = None,
     host_inputs: Mapping[str, CapturedHostInput] | None = None,
+    pipeline_partition: Sequence[int] | None = None,
+    step_limits: StepLimits | None = None,
 ) -> EngineConfig:
     """Returns the settings a pipeline is built with, for its artifact.
 
@@ -744,6 +888,11 @@ def pipeline_engine_config(
             the decode context degree.
         host_inputs: How a replay gets each host input the captured graphs
             read (:func:`captured_host_inputs`).
+        pipeline_partition: Each stage's decoder layer count, for a decoder
+            cut into pipeline stages, or ``None`` for the whole decoder.
+        step_limits: The steps the pipeline model's graphs run, as its
+            ``step_limits`` declares, or ``None`` for graphs that run any
+            step. A graph with step limits records no capture shapes.
 
     Returns:
         The artifact's ``engine_config`` component.
@@ -779,6 +928,7 @@ def pipeline_engine_config(
     prefill_tokens = (
         capacity if prefill_token_budget is None else prefill_token_budget
     )
+    captures = step_limits is None
     return EngineConfig(
         max_batch_size=max_batch_size,
         max_length=max_length,
@@ -788,8 +938,10 @@ def pipeline_engine_config(
         devices=devices,
         parallel=parallel,
         capture=EngineCaptureConfig(
-            max_batch_size=max_batch_size,
-            prefill_max_tokens=min(prefill_capture_tokens, prefill_tokens),
+            max_batch_size=max_batch_size if captures else 0,
+            prefill_max_tokens=min(prefill_capture_tokens, prefill_tokens)
+            if captures
+            else 0,
             host_inputs=dict(host_inputs or {}),
         ),
         sampling=EngineSamplingConfig(
@@ -802,6 +954,12 @@ def pipeline_engine_config(
             pipeline_config, max_batch_size, verify_facts
         ),
         prefill_context_parallel=prefill_context_parallel,
+        pipeline_partition=tuple(pipeline_partition)
+        if pipeline_partition is not None
+        else None,
+        step_limits=None
+        if step_limits is None
+        else engine_step_limits(step_limits),
     )
 
 
@@ -852,6 +1010,32 @@ def _warn_unhonored_context_parallel(
         )
 
 
+def _check_hisparse_offload(
+    pipeline_config: PipelineConfig,
+    architecture: str,
+    kv_cache: KVCacheLayout | None,
+) -> None:
+    """Refuses a HiSparse export whose architecture built no host mirror.
+
+    An architecture that doesn't read ``hisparse_offload`` builds its usual
+    graphs, which a serving engine would boot without the mirror asked for.
+    """
+    offloaded = [
+        leaf.leaf_id
+        for cache in (kv_cache.caches if kv_cache is not None else ())
+        for leaf in cache.leaves
+        if leaf.sparse_offload
+    ]
+    assert len(offloaded) <= 1, f"more than one sparse leaf: {offloaded}"
+    if pipeline_config.model.kv_cache.hisparse_offload and not offloaded:
+        raise ArtifactError(
+            f"--hisparse-offload asks for a host mirror, but {architecture}"
+            " builds no sparse latent cache that offloads to one. Only the"
+            " GLM-5.x and DeepSeek-V3.2 ModuleV3 architectures do: export"
+            " with --prefer-module-v3, or leave --hisparse-offload off."
+        )
+
+
 def _prefill_context_parallel(
     pipeline_config: PipelineConfig, kv_cache: KVCacheLayout | None
 ) -> EnginePrefillContextParallel | None:
@@ -872,6 +1056,35 @@ def _prefill_context_parallel(
     )
 
 
+def engine_step_limits(limits: StepLimits) -> EngineStepLimits:
+    """Returns the step limits an artifact records for ``limits``.
+
+    The batch caps are the rows and tokens of the largest step the limits
+    hold.
+
+    Raises:
+        ArtifactError: If the limits hold no step, or rows of more than one
+            token, which Mach's scheduler does not run.
+    """
+    if any(n != 1 for n in limits.rows_by_row_tokens):
+        raise ArtifactError(
+            f"step_limits rows_by_row_tokens {dict(limits.rows_by_row_tokens)}"
+            " must hold only one-token rows"
+        )
+    rows = max(
+        limits.rows_by_row_tokens.get(1, 0), int(limits.one_row_tokens > 0)
+    )
+    if rows == 0:
+        raise ArtifactError("the graph's step limits hold no step")
+    tokens = max(rows, limits.one_row_tokens)
+    return EngineStepLimits(
+        one_row_tokens=limits.one_row_tokens,
+        rows_by_row_tokens=dict(limits.rows_by_row_tokens),
+        max_batch_size=rows,
+        max_batch_input_tokens=tokens,
+    )
+
+
 _SPARSE_KV_FORMS: dict[MLASparseKVForm, SparseKVForm] = {
     MLASparseKVForm.PLAIN: "plain",
     MLASparseKVForm.SCALED_FP8: "scaled_fp8",
@@ -884,7 +1097,11 @@ def pipeline_kv_cache(params: CacheLeafParamInterface) -> KVCacheLayout:
 
     Each cache in the tree is recorded with every parameter its graphs are
     built with and the pool leaves it occupies, in the order the graphs take
-    the caches as inputs and named by its path in the tree.
+    the caches as inputs and named by its path in the tree. A pool leaf is
+    named by the cache it holds, not by where the graph takes it, so every
+    artifact that holds a cache names its leaves alike: a spec decoding
+    tree's target caches, under :data:`TARGET_KV`, record the leaf ids the
+    target's own tree gives them.
 
     Args:
         params: The pipeline's KV cache parameters.
@@ -896,10 +1113,13 @@ def pipeline_kv_cache(params: CacheLeafParamInterface) -> KVCacheLayout:
         ArtifactError: If the tree holds a cache of a type the component
             doesn't record.
     """
-    caches = tuple(_caches(params, ""))
-    recorded = {leaf.leaf_id for cache in caches for leaf in cache.leaves}
-    assert recorded == set(params.leaves()), (
-        "each cache's pool leaves must be the tree's"
+    caches = tuple(_caches(params, "", ""))
+    recorded = [leaf.leaf_id for cache in caches for leaf in cache.leaves]
+    tree = {
+        leaf_id.removeprefix(f"{TARGET_KV}.") for leaf_id in params.leaves()
+    }
+    assert len(set(recorded)) == len(recorded) and set(recorded) == tree, (
+        "each cache's pool leaves must be the tree's, each named once"
     )
     return KVCacheLayout(page_size=params.page_size, caches=caches)
 
@@ -929,15 +1149,38 @@ _MHA_RECORDS: dict[type[CacheLeafParamInterface], type[MHAKVCache]] = {
 }
 
 
-def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
+def _caches(
+    params: CacheLeafParamInterface, path: str, leaf_prefix: str
+) -> Iterator[KVCache]:
     if isinstance(params, MultiKVCacheParams):
         for key, child in params.children.items():
-            yield from _caches(child, f"{path}.{key}" if path else key)
+            # A tree passes each child its path as the prefix of its leaf
+            # ids, except a spec decoding tree's target, whose leaves keep
+            # the target's own ids.
+            target = not path and key == TARGET_KV
+            yield from _caches(
+                child,
+                f"{path}.{key}" if path else key,
+                leaf_prefix if target else f"{leaf_prefix}{key}.",
+            )
         return
-    # A tree passes each child its path as the prefix of its leaf ids.
+    request_private = (
+        isinstance(params, KVCacheParams) and params.request_private
+    )
+    # The host mirror holds the latent's value pages; a scales leaf stays
+    # resident.
+    offloaded = (
+        params.leaf_id(leaf_prefix)
+        if isinstance(params, MLAKVCacheParams) and params.sparse_offload
+        else None
+    )
     leaves = tuple(
-        _pool_leaf(region)
-        for region in params.leaves(f"{path}." if path else "").values()
+        _pool_leaf(
+            region,
+            request_private=request_private,
+            sparse_offload=region.leaf_id == offloaded,
+        )
+        for region in params.leaves(leaf_prefix).values()
     )
     # Exact types: MSA subclasses MHA, and a subclass this function doesn't
     # know may carry parameters the component doesn't record.
@@ -948,6 +1191,8 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
             dtype=params.dtype,
             num_layers=params.num_layers,
             n_kv_heads=params.n_kv_heads,
+            num_q_heads=params.num_q_heads,
+            attention_mask_window=params.attention_mask_window,
             head_dim=params.head_dim,
             v_head_dim=params.v_head_dim,
             window_size=params.window_size,
@@ -1009,14 +1254,20 @@ def _caches(params: CacheLeafParamInterface, path: str) -> Iterator[KVCache]:
         )
 
 
-def _pool_leaf(region: KVLeafRegion) -> KVPoolLeaf:
+def _pool_leaf(
+    region: KVLeafRegion, *, request_private: bool, sparse_offload: bool
+) -> KVPoolLeaf:
     group = region.group_id
+    window = group.is_sliding_window()
     return KVPoolLeaf(
         leaf_id=region.leaf_id,
         group=group.type,
-        window_size=group.window_size if group.is_sliding_window() else None,
+        window_size=group.window_size if window else None,
         bytes_per_page=region.bytes_per_page,
         stride_alignment=region.stride_alignment,
+        # Only window pages can rebuild by replaying the window.
+        request_private=request_private and window,
+        sparse_offload=sparse_offload,
     )
 
 
@@ -1164,18 +1415,118 @@ def checkpoint_tokenizer(
     if callable(named):
         named = named(repo)
     family, flavor = named or (None, None)
-    vocab_size = resolve_token_id_bound(delegate, pipeline_config)
+    vocab_size, sampleable = _vocab_bounds(delegate, pipeline_config)
     return Tokenizer(
         family=family,
         flavor=flavor,
         files=files,
         chat_templates=templates,
         vocab_size=vocab_size,
-        sampleable_vocab_size=min(
-            max(delegate.get_vocab().values()) + 1, vocab_size
-        ),
+        sampleable_vocab_size=sampleable,
         eos_token_ids=tuple(sorted(tokenizer.eos_token_ids)),
     )
+
+
+def _vocab_bounds(
+    delegate: _Vocabulary, pipeline_config: PipelineConfig | None
+) -> tuple[int, int]:
+    """Returns the model's token id bound and the ids the tokenizer defines.
+
+    The second value is less than the first when ``lm_head`` has padding rows.
+    """
+    vocab_size = resolve_token_id_bound(delegate, pipeline_config)
+    return vocab_size, min(max(delegate.get_vocab().values()) + 1, vocab_size)
+
+
+def _with_padding_masked(
+    pipeline_config: PipelineConfig, task: PipelineTask
+) -> PipelineConfig:
+    """Returns the config with the bitmask graphs if ``lm_head`` is padded.
+
+    Mach keeps the sampler off the padding rows through the bitmask input,
+    and refuses an artifact whose sampler has none.
+    """
+    if (
+        task is not PipelineTask.TEXT_GENERATION
+        or pipeline_config.needs_bitmask_constraints
+    ):
+        return pipeline_config
+    tokenizer = PIPELINE_REGISTRY.retrieve_tokenizer(pipeline_config, task=task)
+    delegate = getattr(tokenizer, "delegate", None)
+    if delegate is None:
+        return pipeline_config
+    vocab_size, sampleable = _vocab_bounds(delegate, pipeline_config)
+    if sampleable == vocab_size:
+        return pipeline_config
+    logger.info(
+        "lm_head has %d padding rows past the tokenizer's %d ids, so the"
+        " export compiles the structured-output bitmask that masks them.",
+        vocab_size - sampleable,
+        sampleable,
+    )
+    sampling = pipeline_config.sampling.model_copy(
+        update={"enable_structured_output": True}
+    )
+    return pipeline_config.model_copy(update={"sampling": sampling})
+
+
+def pipeline_weight_census(
+    pipeline_config: PipelineConfig, naming: WeightNaming
+) -> WeightCensus | None:
+    """Returns the census of each checkpoint the artifact's weights come from.
+
+    The target is the pipeline's model. The draft is the speculative-decoding
+    draft model's own checkpoint, when an entry names the draft and its files
+    are not the target's. Only the safetensors headers are read, and only of
+    the files directly in the checkpoint's directory: a serving engine loads
+    no file from its subdirectories, such as a drafter's or an audio
+    tokenizer's, which MAX's weight discovery also finds. A checkpoint
+    that is not all safetensors files is left out, since a serving engine
+    loads none other; with none left there is no census, and the engine
+    serves the artifact unchecked.
+
+    Args:
+        pipeline_config: The pipeline's configuration, its weights resolved.
+        naming: The entries that name each graph's weights.
+
+    Returns:
+        The census, or ``None`` when no checkpoint can be recorded.
+
+    Raises:
+        ArtifactError: If a checkpoint's headers cannot be read.
+    """
+    named = {
+        entry.checkpoint
+        for entries in naming.graphs.values()
+        for entry in entries
+    }
+    sources: dict[CheckpointRole, list[Path]] = {}
+    if CheckpointRole.TARGET in named:
+        sources[CheckpointRole.TARGET] = (
+            pipeline_config.model.resolved_weight_paths()
+        )
+    draft = pipeline_config.draft_model
+    if draft is not None and CheckpointRole.DRAFT in named:
+        paths = draft.resolved_weight_paths()
+        if paths and sorted(paths) != sorted(
+            sources.get(CheckpointRole.TARGET, [])
+        ):
+            sources[CheckpointRole.DRAFT] = paths
+    checkpoints: dict[CheckpointRole, CheckpointCensus] = {}
+    for role, paths in sources.items():
+        if not paths or any(p.suffix != ".safetensors" for p in paths):
+            logger.warning(
+                "The %s checkpoint is not all safetensors files, so the"
+                " artifact records no census of it and a serving engine does"
+                " not check the checkpoint it serves against it.",
+                role.value,
+            )
+            continue
+        top = min((p.parent for p in paths), key=lambda d: len(d.parts))
+        checkpoints[role] = CheckpointCensus.from_safetensors(
+            p for p in paths if p.parent == top
+        )
+    return WeightCensus(checkpoints) if checkpoints else None
 
 
 def _check_batch_context_window(
@@ -1205,6 +1556,120 @@ def _check_batch_context_window(
         )
 
 
+def export_input_changes(
+    path: str | os.PathLike[str], inputs: Mapping[str, JsonValue]
+) -> list[str]:
+    """Lists how the artifact at ``path`` differs from an export of ``inputs``.
+
+    Another MAX version, or no recorded settings, also counts as a difference.
+
+    Args:
+        path: An existing artifact directory.
+        inputs: The settings of the new export, as its artifact records them.
+
+    Returns:
+        The differences, empty when the export would build the same artifact.
+
+    Raises:
+        ArtifactError: If ``path`` is not an artifact.
+    """
+    metadata = read_metadata(path)
+    changes = []
+    if metadata.max_version != _core.__version__:
+        changes.append(
+            f"MAX version: {metadata.max_version} -> {_core.__version__}"
+        )
+    if metadata.export_inputs is None:
+        changes.append("it has no record of its settings")
+        return changes
+    recorded = _flatten(dict(metadata.export_inputs))
+    current = _flatten(json.loads(json.dumps(inputs)))
+    for key in sorted(recorded.keys() | current.keys()):
+        old, new = recorded.get(key), current.get(key)
+        if old != new:
+            name = key.removeprefix("pipeline.")
+            changes.append(f"{name}: {_show(old)} -> {_show(new)}")
+    return changes
+
+
+def _flatten(value: JsonValue, prefix: str = "") -> dict[str, JsonValue]:
+    if not isinstance(value, dict) or not value:
+        return {prefix: value} if prefix else {}
+    flat: dict[str, JsonValue] = {}
+    for key, child in value.items():
+        flat.update(_flatten(child, f"{prefix}.{key}" if prefix else key))
+    return flat
+
+
+def _show(value: JsonValue) -> str:
+    return "unset" if value is None else json.dumps(value)
+
+
+def _narrows_below_draft_width(
+    speculative: SpeculativeConfig, num_speculative_tokens: int
+) -> bool:
+    """Whether a width source the config carries narrows.
+
+    The engine boot's ``narrows_decode_verify`` reads the same two sources
+    (``engine_core::verify_width::narrows_below_k``): the batch-size
+    schedule narrows when any of its counts is below the drafts a step
+    carries, and the adaptive ladder when its smallest width is.
+    """
+    schedule = speculative.num_speculative_tokens_per_batch_size
+    if schedule is not None and any(
+        entry.num_tokens < num_speculative_tokens for entry in schedule
+    ):
+        return True
+    ladder = speculative.adaptive_verify_widths
+    return ladder is not None and ladder[0] < num_speculative_tokens
+
+
+def _check_per_row_verify(pipeline_config: PipelineConfig) -> None:
+    """Refuses, before the build, the per-row combinations no boot serves.
+
+    The per-row export lift removed the blanket refusal, but two refusals
+    still stand around a per-row export: gen_mef refuses one over the
+    decoder-replay kept-row inputs its checkpoint resolves, and the engine
+    boot refuses one with no width below its drafts in effect. Both are
+    checked here, before a build that can take minutes, so a bad export
+    fails in seconds.
+
+    Raises:
+        ArtifactError: If the configuration asks for a per-row verify no
+            boot serves.
+    """
+    speculative = pipeline_config.speculative
+    if speculative is None or not speculative.per_row_verify:
+        return
+    # The replay resolves the same way the architecture's own config path
+    # resolves it; only a per-row export pays the checkpoint lookup.
+    arch = PIPELINE_REGISTRY.retrieve_architecture(
+        pipeline_config.models.main_architecture_name,
+        prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
+    )
+    if arch is not None and checkpoint_decoder_replay(
+        pipeline_config.models["main"].huggingface_config,
+        artifact_export=pipeline_config.artifact_export,
+        arch_plans_replay=arch.plans_decoder_replay,
+    ):
+        raise ArtifactError(
+            per_row_verify_replay_refusal(
+                ", or omits the key, which an artifact export resolves on"
+            )
+        )
+    # A block draft's width is resolved from its checkpoint at build, so
+    # the narrowing check reads it only once it is known.
+    k = speculative.num_speculative_tokens
+    if k is not None and not _narrows_below_draft_width(speculative, k):
+        raise ArtifactError(
+            f"--per-row-verify is exported with no width below its"
+            f" num_speculative_tokens {k} in effect, so its per-row graph"
+            " would run at full budget on every step; re-export it without"
+            " per-row verify, or pass --num-speculative-tokens-per-batch-size"
+            " or a width list in --num-speculative-tokens that narrows"
+        )
+
+
 def export_pipeline(
     pipeline_config: PipelineConfig,
     path: str | os.PathLike[str],
@@ -1212,6 +1677,8 @@ def export_pipeline(
     *,
     prefill_token_budget: int | None = None,
     prefill_capture_tokens: int = 0,
+    inputs: Mapping[str, JsonValue] | None = None,
+    overwrite: bool = False,
 ) -> Path:
     """Builds the pipeline for a config and writes it as a ``.m`` artifact.
 
@@ -1240,34 +1707,123 @@ def export_pipeline(
         prefill_capture_tokens: The most tokens a captured prefill step
             holds, capped at the prefill tokens a step takes; 0 captures no
             prefill step.
+        inputs: The settings the export runs with, recorded as given in
+            the artifact's metadata.
+        overwrite: Whether to replace an artifact at ``path``.
 
     Returns:
         The path of the written artifact.
 
     Raises:
-        ArtifactError: If the pipeline cannot be exported, the destination
-            exists, or the configuration asks for a per-row verify.
+        ArtifactError: If the pipeline cannot be exported, the
+            destination exists and ``overwrite`` is unset or it is not an
+            artifact, or the configuration asks for a synthetic verdict
+            beside a grammar or an adaptive width list.
     """
-    dest = Path(path)
-    if dest.suffix != ARTIFACT_SUFFIX:
-        dest = dest.with_name(dest.name + ARTIFACT_SUFFIX)
-    # Fail before the build, which can take minutes; serialize checks again.
-    if dest.exists():
-        raise ArtifactError(f"artifact destination {dest} already exists")
-    # The artifact boot stages no draft scores, so it refuses a per-row export.
-    spec = pipeline_config.speculative
-    if spec is not None and spec.per_row_verify:
-        raise ArtifactError(
-            "--per-row-verify is not exported for an artifact: the artifact"
-            " boot does not serve a per-row verify"
-        )
+    dest = _destination(path, overwrite)
     # An architecture whose artifact graphs differ from MAX Serve's reads
     # this when it initializes its config; the caller's config is unchanged.
     pipeline_config = pipeline_config.model_copy(
         update={"artifact_export": True}
     )
+    artifact = _assemble(
+        [_build(pipeline_config)],
+        format_spec,
+        prefill_token_budget=prefill_token_budget,
+        prefill_capture_tokens=prefill_capture_tokens,
+    )
+    written = serialize(
+        artifact, dest, export_inputs=inputs, overwrite=overwrite
+    )
+    assert artifact.model is not None
+    logger.info(
+        "Exported graphs %s to %s", sorted(artifact.model.roles), written
+    )
+    return written
+
+
+def _destination(path: str | os.PathLike[str], overwrite: bool) -> Path:
+    """Returns the artifact path for ``path``, with ``.m`` appended.
+
+    Raises:
+        ArtifactError: If it exists and ``overwrite`` is unset or it is not
+            an artifact, before a build that can take minutes;
+            :func:`serialize` checks again.
+    """
+    dest = artifact_path(path)
+    if dest.exists():
+        if not overwrite:
+            raise ArtifactError(f"artifact destination {dest} already exists")
+        read_metadata(dest)
+    return dest
+
+
+@dataclass(frozen=True)
+class _Build:
+    """One pipeline build: what only the build knows of its artifact.
+
+    Args:
+        config: The config it built, with the export's settings.
+        arch: The architecture it built.
+        checkpoint_arch: The architecture its checkpoint names.
+        pipeline_model: The text-generation pipeline's model, or ``None``
+            for another pipeline.
+        tokenizer: The tokenizer it was built with.
+        memory_plan: The memory plan it was built with.
+        graphs: Its graphs, keyed by role: those its pipeline stage runs.
+        kv_cache: The layout of its KV cache, if it has one.
+        dims: The bounds of its decoder's per-step dims, or ``None`` when
+            its model has not named its graph inputs to its batch processor.
+        naming: The entries that name its graphs' weights, by role.
+        verify_facts: Its fused spec-decode graph's verify facts, if it
+            builds one that states them.
+    """
+
+    config: PipelineConfig
+    arch: SupportedArchitecture | None
+    checkpoint_arch: SupportedArchitecture | None
+    pipeline_model: PipelineModel[Any, Any, Any] | None
+    tokenizer: PipelineTokenizer[Any, Any, Any]
+    memory_plan: MemoryPlan
+    graphs: PipelineModules
+    kv_cache: KVCacheLayout | None
+    dims: Mapping[str, int] | None
+    naming: Mapping[str, Sequence[WeightEntry]]
+    verify_facts: SpecGraphFacts | None
+
+
+def _build(pipeline_config: PipelineConfig) -> _Build:
+    """Builds the pipeline for a config with the export's settings.
+
+    Raises:
+        ArtifactError: If the pipeline cannot be exported, or the
+            configuration asks for a per-row verify no boot serves.
+    """
+    # The per-row combinations no boot serves refuse here too, before the
+    # build; the check reads the artifact config, as the build does.
+    _check_per_row_verify(pipeline_config)
     architecture = pipeline_config.models.main_architecture_name
     task = PIPELINE_REGISTRY.retrieve_pipeline_task(architecture)
+    pipeline_config = _with_padding_masked(pipeline_config, task)
+    spec = pipeline_config.speculative
+    if spec is not None and spec.synthetic_acceptance_rate is not None:
+        if spec.adaptive_verify_widths is not None:
+            raise ArtifactError(
+                "--synthetic-acceptance-rate draws for every draft position,"
+                " so it cannot serve an adaptive --num-speculative-tokens"
+                " width list; pass a single width"
+            )
+        # After the padding mask, which turns the bitmask on for a padded
+        # lm_head.
+        if pipeline_config.needs_bitmask_constraints:
+            raise ArtifactError(
+                "--synthetic-acceptance-rate ignores the grammar bitmask, so"
+                " it cannot serve structured output, tool-call grammars or an"
+                " lm_head with padding rows: drop --enable-structured-output"
+                " and --tool-parser, or pass --tool-call-policy"
+                " force_unconstrained. A padded lm_head cannot export a"
+                " synthetic verdict."
+            )
     arch = PIPELINE_REGISTRY.architecture_for_config(pipeline_config, task)
     # Export records graphs; probing would load and warm the model twice.
     with compile_roles_separately(), memory_ledger.measuring_off():
@@ -1284,59 +1840,73 @@ def export_pipeline(
             f"{architecture} builds a {type(pipeline).__name__}, which does"
             " not record its compiled graphs by role"
         )
-    model = pipeline_modules(pipeline, architecture)
+    graphs = pipeline_modules(pipeline, architecture)
+    stage = pipeline_config.model.pipeline_stage
+    # TODO(MAX-1033): A graph API model can build its vision graph on every
+    # stage, so this filter drops it after the first. ModuleV3 models build
+    # only the graphs a stage runs. Remove the filter when no graph API model
+    # builds stages.
+    if stage is not None and not stage.is_first:
+        graphs = PipelineModules(
+            {
+                role: graph
+                for role, graph in graphs.roles.items()
+                if role != GraphRole.VISION
+            }
+        )
     checkpoint_arch = PIPELINE_REGISTRY.retrieve_architecture(
         architecture_name=architecture,
         prefer_module_v3=pipeline_config.runtime.prefer_module_v3,
         task=task,
     )
+    # A pipeline stage after the first holds no vision graph by design.
     if (
         checkpoint_arch is not None
         and InputModality.IMAGE in checkpoint_arch.input_modalities
-        and GraphRole.VISION not in model.roles
+        and GraphRole.VISION not in graphs.roles
+        and (stage is None or stage.is_first)
     ):
         logger.warning(
             "%s takes images, but its artifact holds no vision graph, so a"
             " serving engine serves it text only.",
             architecture,
         )
-    decoder = model.roles.get("decoder") or model.roles.get("spec_decoder")
+    pipeline_model = (
+        pipeline._pipeline_model
+        if isinstance(pipeline, TextGenerationPipelineInterface)
+        else None
+    )
+    decoder = graphs.roles.get("decoder") or graphs.roles.get("spec_decoder")
     dims = (
         batch_processor_dims(pipeline._pipeline_model, decoder)
         if isinstance(pipeline, TextGenerationPipelineInterface)
         and decoder is not None
         else None
     )
-    repo = pipeline_config.model.huggingface_model_repo
-    if format_spec is None:
-        format_spec = checkpoint_format_spec(arch, repo)
     naming = (
         pipeline.weight_naming
         if isinstance(pipeline, SupportsWeightNaming)
         else {}
     )
-    # Only the graphs the artifact holds are named.
-    named_graphs = {
-        role: entries for role, entries in naming.items() if role in model.roles
-    }
     kv_params = (
         pipeline.kv_manager.params
         if isinstance(pipeline, SupportsKVManager)
         else None
     )
-    pipeline_model = (
-        pipeline._pipeline_model
-        if isinstance(pipeline, TextGenerationPipelineInterface)
-        else None
-    )
-    if pipeline_model is not None and ships_overlap_helpers(
-        pipeline_model.devices
+    # A pipeline stage overlaps its steps by microbatches, which take no
+    # helper graph.
+    if (
+        pipeline_model is not None
+        and stage is None
+        and ships_overlap_helpers(
+            pipeline_model.devices, pipeline_model.step_limits
+        )
     ):
         started = time.monotonic()
         helpers = pipeline_overlap_helpers(
-            pipeline_config, pipeline_model, model, kv_params
+            pipeline_config, pipeline_model, graphs, kv_params
         )
-        if clash := sorted(set(helpers) & set(model.roles)):
+        if clash := sorted(set(helpers) & set(graphs.roles)):
             raise ArtifactError(
                 f"{architecture} registers graphs under the overlap helper"
                 f" roles {clash}"
@@ -1346,44 +1916,255 @@ def export_pipeline(
             sorted(helpers),
             time.monotonic() - started,
         )
-        model = PipelineModules({**model.roles, **helpers})
+        graphs = PipelineModules({**graphs.roles, **helpers})
     kv_cache = pipeline_kv_cache(kv_params) if kv_params is not None else None
     _warn_unhonored_context_parallel(pipeline_config, architecture, kv_cache)
-    artifact = model_artifact(
-        model,
-        pipeline_model,
-        dims,
-        engine_config=pipeline_engine_config(
-            pipeline_config,
-            retrieved.memory_plan,
-            verify_facts=_verify_facts(pipeline),
-            prefix_caching=serves_prefix_caching(checkpoint_arch),
-            prefill_token_budget=prefill_token_budget,
-            prefill_capture_tokens=prefill_capture_tokens,
-            context_parallel=_position_split(kv_cache),
-            prefill_context_parallel=_prefill_context_parallel(
-                pipeline_config, kv_cache
-            ),
-            host_inputs=captured_host_inputs(
-                graph
-                for role, graph in model.roles.items()
-                if role
-                in (GraphRole.DECODER.value, GraphRole.SPEC_DECODER.value)
-            ),
+    _check_hisparse_offload(pipeline_config, architecture, kv_cache)
+    return _Build(
+        config=pipeline_config,
+        arch=arch,
+        checkpoint_arch=checkpoint_arch,
+        pipeline_model=pipeline_model,
+        tokenizer=retrieved.tokenizer,
+        memory_plan=retrieved.memory_plan,
+        graphs=graphs,
+        kv_cache=kv_cache,
+        dims=dims.dims if dims is not None else None,
+        # Only the graphs the artifact holds are named.
+        naming={
+            role: entries
+            for role, entries in naming.items()
+            if role in graphs.roles
+        },
+        verify_facts=_verify_facts(
+            pipeline,
+            kv_cache,
+            pipeline_config.speculative.speculative_method
+            if pipeline_config.speculative is not None
+            else None,
         ),
+    )
+
+
+def _assemble(
+    builds: Sequence[_Build],
+    format_spec: Path | None,
+    *,
+    prefill_token_budget: int | None,
+    prefill_capture_tokens: int,
+    partition: Sequence[int] | None = None,
+) -> ModelArtifact:
+    """Returns the artifact of one build, or of a decoder cut into stages.
+
+    A decoder cut into pipeline stages has one build per stage, in stage
+    order, and ``partition``. Its artifact is laid out as one of the whole
+    decoder, except that each stage's own graphs and KV caches are listed per
+    stage. The graphs a stage runs by its position
+    (:data:`~max.pipelines.lib.pipeline_parallel.build.POSITIONAL_ROLES`)
+    are listed once, and the first stage's model, which runs the vision
+    graphs, gives their media layout. The per-step dims, the weight entries
+    and the captured host inputs cover every build's graphs. The tokenizer,
+    format spec and sampling defaults come from the first build, and the
+    engine config from the last, which speculates.
+
+    Args:
+        builds: The builds, in stage order.
+        format_spec: As for :func:`export_pipeline`.
+        prefill_token_budget: As for :func:`export_pipeline`.
+        prefill_capture_tokens: As for :func:`export_pipeline`.
+        partition: Each stage's decoder layer count, in stage order, or
+            ``None`` for the build of the whole decoder.
+    """
+    first, last = builds[0], builds[-1]
+    if partition is None:
+        graphs, kv_cache = first.graphs, first.kv_cache
+    else:
+        roles: dict[str, CompiledCallable[..., Any]] = {}
+        stage_graphs: dict[str, list[CompiledCallable[..., Any] | None]] = {}
+        for index, build in enumerate(builds):
+            for role, graph in build.graphs.roles.items():
+                if role in POSITIONAL_ROLES:
+                    roles[role] = graph
+                else:
+                    held = stage_graphs.setdefault(role, [None] * len(builds))
+                    held[index] = graph
+        graphs = PipelineModules(
+            roles, {role: tuple(held) for role, held in stage_graphs.items()}
+        )
+        caches = []
+        for build in builds:
+            assert build.kv_cache is not None
+            caches.append(build.kv_cache.caches)
+        assert first.kv_cache is not None
+        kv_cache = KVCacheLayout(
+            first.kv_cache.page_size, caches=(), stage_caches=tuple(caches)
+        )
+    # A per-step input is sized for the largest step any graph that reads
+    # it takes.
+    dims: dict[str, int] = {}
+    naming: dict[str, Sequence[WeightEntry]] = {}
+    for build in builds:
+        for dim, size in (build.dims or {}).items():
+            dims[dim] = max(dims.get(dim, size), size)
+        naming.update(build.naming)
+    repo = first.config.model.huggingface_model_repo
+    if format_spec is None:
+        format_spec = checkpoint_format_spec(first.arch, repo)
+    engine_config = pipeline_engine_config(
+        last.config,
+        last.memory_plan,
+        verify_facts=last.verify_facts,
+        prefix_caching=serves_prefix_caching(last.checkpoint_arch),
+        prefill_token_budget=prefill_token_budget,
+        prefill_capture_tokens=prefill_capture_tokens,
+        context_parallel=_position_split(last.kv_cache),
+        prefill_context_parallel=_prefill_context_parallel(
+            last.config, last.kv_cache
+        ),
+        host_inputs=captured_host_inputs(
+            graph
+            for build in builds
+            for role, graph in build.graphs.roles.items()
+            if role in (GraphRole.DECODER.value, GraphRole.SPEC_DECODER.value)
+        ),
+        pipeline_partition=partition,
+        step_limits=None
+        if last.pipeline_model is None
+        else last.pipeline_model.step_limits,
+    )
+    return model_artifact(
+        graphs,
+        first.pipeline_model,
+        BatchProcessorDims(dims)
+        if any(build.dims is not None for build in builds)
+        else None,
+        engine_config=engine_config,
         kv_cache=kv_cache,
         format_spec=FormatSpec(format_spec)
         if format_spec is not None
         else None,
         tokenizer=checkpoint_tokenizer(
-            arch, repo, retrieved.tokenizer, pipeline_config
+            first.arch, repo, first.tokenizer, first.config
         ),
-        sampling_defaults=pipeline_sampling_defaults(pipeline_config),
-        weight_loader=WeightNaming(named_graphs) if named_graphs else None,
+        sampling_defaults=pipeline_sampling_defaults(first.config),
+        weight_loader=WeightNaming(naming) if naming else None,
+        weight_census=pipeline_weight_census(last.config, WeightNaming(naming))
+        if naming
+        else None,
     )
-    written = serialize(artifact, dest)
-    assert artifact.model is not None
-    logger.info(
-        "Exported graphs %s to %s", sorted(artifact.model.roles), written
+
+
+def export_pipeline_parallel(
+    pipeline_config: PipelineConfig,
+    target_config: PipelineConfig | None,
+    path: str | os.PathLike[str],
+    partition: Sequence[int],
+    format_spec: Path | None = None,
+    *,
+    prefill_token_budget: int | None = None,
+    prefill_capture_tokens: int = 0,
+    inputs: Mapping[str, JsonValue] | None = None,
+    overwrite: bool = False,
+) -> Path:
+    """Builds a pipeline's decoder cut into stages and writes one artifact.
+
+    :func:`~max.pipelines.lib.pipeline_parallel.build.plan_stages` plans
+    the stages and gives each stage's config, and each stage builds as
+    :func:`export_pipeline` builds a pipeline. The artifact holds every
+    stage (:func:`_assemble`).
+
+    Args:
+        pipeline_config: The pipeline's configuration, for the whole model.
+        target_config: With a draft model, ``pipeline_config`` validated
+            without its speculative decoding or draft model, so the target
+            keeps its own architecture, which a stage that does not
+            speculate builds. ``None`` without one.
+        path: Where to write the artifact. ``.m`` is appended unless present.
+        partition: Each stage's decoder layer count, in stage order.
+        format_spec: As for :func:`export_pipeline`.
+        prefill_token_budget: As for :func:`export_pipeline`.
+        prefill_capture_tokens: As for :func:`export_pipeline`.
+        inputs: As for :func:`export_pipeline`.
+        overwrite: As for :func:`export_pipeline`.
+
+    Returns:
+        The path of the written artifact.
+
+    Raises:
+        ArtifactError: If the destination exists and ``overwrite`` is unset
+            or it is not an artifact, or
+            :func:`~max.pipelines.lib.pipeline_parallel.build.plan_stages`
+            refuses the partition or the draft.
+    """
+    dest = _destination(path, overwrite)
+    # A stage's trace builds from these configs too, so it builds the graphs
+    # the export does.
+    pipeline_config = pipeline_config.model_copy(
+        update={"artifact_export": True}
     )
+    if target_config is not None:
+        target_config = target_config.model_copy(
+            update={"artifact_export": True}
+        )
+    try:
+        plan = plan_stages(pipeline_config, target_config, partition)
+    except (TypeError, ValueError) as e:
+        raise ArtifactError(str(e)) from e
+    builds = [_build(config) for config in plan.configs()]
+    artifact = _assemble(
+        builds,
+        format_spec,
+        prefill_token_budget=prefill_token_budget,
+        prefill_capture_tokens=prefill_capture_tokens,
+        partition=plan.partition,
+    )
+    written = serialize(
+        artifact, dest, export_inputs=inputs, overwrite=overwrite
+    )
+    logger.info("Exported %d pipeline stages to %s", len(builds), written)
     return written
+
+
+def _export_for_serve(args: PipelineArgs, destination: str) -> None:
+    """Exports *args*'s artifact to *destination*, in a child process."""
+    PIPELINE_REGISTRY._import_custom_architectures(
+        args.runtime.custom_architectures
+    )
+    export_pipeline(PipelineConfig.from_args(args), destination)
+
+
+class SubprocessExporter:
+    """Exports ``max serve``'s pipeline artifact in a child process.
+
+    The export compiles and initializes graphs on every device. Running it
+    in a child that exits leaves the serving process with no device context
+    or buffers, so whichever server ``max serve`` then starts plans its
+    memory as it would without the export.
+    """
+
+    format_version = str(ARTIFACT_VERSION)
+    """The artifact format version, part of the cache key."""
+
+    def __call__(self, args: PipelineArgs, destination: Path) -> None:
+        """Exports *args*'s pipeline artifact to *destination*.
+
+        Raises:
+            RuntimeError: If the export fails. The child logs its traceback.
+        """
+        process = multiprocessing.get_context("spawn").Process(
+            target=_export_for_serve,
+            args=(args, str(destination)),
+            name="max-serve-export",
+        )
+        logger.info("Exporting the pipeline artifact to %s", destination)
+        started = time.monotonic()
+        process.start()
+        process.join()
+        if process.exitcode != 0:
+            raise RuntimeError(
+                f"max export exited with code {process.exitcode}"
+            )
+        logger.info(
+            "Exported the pipeline artifact in %.1f s",
+            time.monotonic() - started,
+        )

@@ -677,6 +677,31 @@ modular_cc_test(
 )
 
 modular_cc_test(
+    name = "EmptyDeviceBufferTest",
+    size = "small",
+    srcs = ["EmptyDeviceBufferTest.cpp"],
+    # The HAL backend creates even the CPU context through a driver plugin;
+    # the legacy backend ignores the variable.
+    data = ["//Target:CPUPlugin.so"],
+    dynamic_deps = [
+        "//AsyncRT:RuntimeGlobals",
+        "//MLRT:Driver/DeviceContext",
+        "//MLRT:Driver/Runtime",
+        "//Mojo:CompilerRT",
+    ],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "CPU@$(rootpath //Target:CPUPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    deps = [
+        ":TestUtils",
+        "//AsyncRT:RuntimeGlobals.static",
+        "//MLRT:Driver/DeviceContext.static",
+        "//Support:Base",
+    ],
+)
+
+modular_cc_test(
     name = "VirtualDeviceContextTest",
     size = "small",
     srcs = [
@@ -923,6 +948,60 @@ modular_cc_test(
     ],
 )
 
+# Device-to-device copies reach the plugin's inter- or intra-device copy.
+# HAL-only, like HALBridgeErrorTest.
+modular_cc_test(
+    name = "HALPeerCopyTest",
+    size = "small",
+    srcs = [
+        "HALPeerCopyTest.cpp",
+        "ScopedEnvVar.h",
+    ],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# A device-to-device batch through the C API from a device the stream's
+# device cannot access reaches the plugin's inter-device copy. HAL-only, like
+# HALPeerCopyTest.
+modular_cc_test(
+    name = "HALCAPIPeerBatchTest",
+    size = "small",
+    srcs = [
+        "CAPITestHelpers.h",
+        "HALCAPIPeerBatchTest.cpp",
+    ],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
 modular_cc_test(
     name = "HALContextEqualityTest",
     size = "small",
@@ -940,6 +1019,34 @@ modular_cc_test(
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     deps = [
+        "//MLRT:Driver/DeviceContextAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//Support:Base",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+# A driver plugin's refusals surface as statuses through the driver C API.
+# HAL-only, like HALBridgeErrorTest.
+modular_cc_test(
+    name = "HALCAPIBridgeErrorTest",
+    size = "small",
+    srcs = [
+        "CAPITestHelpers.h",
+        "HALCAPIBridgeErrorTest.cpp",
+        "ScopedEnvVar.h",
+    ],
+    data = ["//MLRT/test/Driver/HAL:MockPlugin.so"],
+    env = {
+        "MODULAR_DRIVER_PLUGINS": "Mock@$(rootpath //MLRT/test/Driver/HAL:MockPlugin.so)",
+    },
+    tags = ["ci-mojo-hal"],
+    target_compatible_with = select({
+        "//:hal_device_context_enabled": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/CAPI",
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
         "//Support:Base",
@@ -1118,10 +1225,7 @@ modular_cc_test(
 modular_cc_test(
     name = "GPUDeviceContextTest",
     size = "small",
-    srcs = [
-        "GPUDeviceContextTest.cpp",
-        "HostMapping.h",
-    ],
+    srcs = ["GPUDeviceContextTest.cpp"],
     # Setup environment ensuring that the memory manager is properly configured
     # for the tests being run.
     env = {
@@ -1156,10 +1260,7 @@ modular_cc_test(
 modular_cc_test(
     name = "MetalGPUDeviceContextTest",
     size = "small",
-    srcs = [
-        "GPUDeviceContextTest.cpp",
-        "HostMapping.h",
-    ],
+    srcs = ["GPUDeviceContextTest.cpp"],
     gpu_constraints = ["//:apple_gpu"],
     tags = ["gpu"],
     target_compatible_with = select({
@@ -1290,6 +1391,7 @@ modular_cc_test(
         ":TestUtils",
         "//AsyncRT:Runtime",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@bazel_tools//tools/cpp/runfiles",
         "@llvm-project//llvm:Support",
@@ -1315,6 +1417,7 @@ modular_cc_test(
         ":TestUtils",
         "//AsyncRT:Runtime",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@bazel_tools//tools/cpp/runfiles",
         "@llvm-project//llvm:Support",
@@ -1571,6 +1674,7 @@ modular_cc_test(
         "//MLRT:Driver/CAPI",
         "//MLRT:Driver/DeviceContextAPI",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
 )
@@ -1682,6 +1786,36 @@ modular_cc_test(
     ]
 ]
 
+# Metal gets its own target: //:has_gpu does not include Metal yet.
+[
+    modular_cc_test(
+        name = name,
+        size = "small",
+        srcs = [
+            "HostMapping.h",
+            "WrapHostMemoryTest.cpp",
+        ],
+        data = _CAPI_TEST_PLUGINS,
+        env = _CAPI_TEST_PLUGIN_ENV,
+        gpu_constraints = [gpu],
+        tags = ["gpu"],
+        target_compatible_with = select({
+            incompatible: ["@platforms//:incompatible"],
+            "//conditions:default": [],
+        }),
+        deps = [
+            ":TestUtils",
+            "//MLRT:Driver/DeviceContextAPI",
+            "//MLRT:Driver/DeviceContextImpl",
+            "//Support:Base",
+        ],
+    )
+    for name, gpu, incompatible in [
+        ("WrapHostMemoryTest", "//:has_gpu", "@platforms//os:macos"),
+        ("MetalWrapHostMemoryTest", "//:apple_gpu", "//:asan"),
+    ]
+]
+
 # Meant for --config=hal-device-context; also passes under the legacy driver.
 mojo_test(
     name = "test_completion_flag_graph_handle.mojo.test",
@@ -1703,9 +1837,28 @@ mojo_test(
     ],
 )
 
-# The C API and virtual device parity tests under --config=hal-device-context,
-# which no CI lane runs on a GPU. Run with that config plus a remote GPU
-# config, for example `--config=hal-device-context --config=remote-b200`.
+# Not legacy Metal: a kernel on another context cannot reach the C API's range.
+mojo_test(
+    name = "test_host_register_kernel.mojo.test",
+    srcs = ["test_host_register_kernel.mojo"],
+    data = _CAPI_TEST_PLUGINS,
+    env = _CAPI_TEST_PLUGIN_ENV,
+    tags = ["gpu"],
+    target_compatible_with = select({
+        "//:nvidia_gpu": [],
+        ":capi_test_hal_apple": [],
+        "//:amd_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        "//MLRT:Driver/CAPI",
+        "//MLRT:Driver/DeviceContextImpl",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)
+
+# No CI GPU lane runs these; use --config=hal-device-context + a remote GPU.
 test_suite(
     name = "CAPIHALTests",
     tags = ["manual"],
@@ -1715,6 +1868,7 @@ test_suite(
         ":CAPIPeerTest",
         ":CAPITest",
         ":VirtualDeviceParityTest",
+        ":WrapHostMemoryTest",
     ],
 )
 

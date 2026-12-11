@@ -2,12 +2,12 @@
 
 // Recursive expansions.
 
-// expected-note @below {{function instantiation failed}}
+// expected-note @below @times(129) {{function instantiation failed}}
 // expected-note-re @below {{elaborator expansion is {{[0-9]+}} levels deep - infinite recursion?}}
-// expected-note-re @below {{error recurses {{[0-9]+}} times}}
-// expected-note @below {{remaining errors after}}
+// expected-note-re @below @times(128) {{error recurses {{[0-9]+}} times}}
+// expected-note @below @times(128) {{remaining errors after}}
 kgen.generator @genItf3<x>() {
-  // expected-note @+1 {{call expansion failed}}
+  // expected-note @+1 @times(128) {{call expansion failed}}
   kgen.call @genItf3<add(x, 1)>() : () -> ()
   hlcf.return
 }

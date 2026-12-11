@@ -35,6 +35,7 @@ from max.pipelines.lib._model_components import (
 from max.pipelines.lib.arch_lookup import (
     SupportedArchitecture,
     find_architecture,
+    find_architecture_task,
     import_custom_architectures,
 )
 from max.pipelines.lib.graph_specs import GraphRole
@@ -47,6 +48,7 @@ from max.pipelines.lib.pipeline_runtime_config import (
     PipelineRuntimeConfig,
 )
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
+    legacy_spec_pair,
     spec_decode_architecture,
 )
 from max.pipelines.lora import LoRAConfig
@@ -448,8 +450,6 @@ def _resolve_overlap_and_device_graph_capture(
             and _is_eligible_for_overlap_serve_optimizations(
                 sampling, lora, model, arch
             )
-            # Device graph capture is not supported for prefill-only workers.
-            and runtime.pipeline_role != "prefill_only"
         ):
             device_graph_capture = True
             logger.info(
@@ -493,12 +493,6 @@ def _resolve_overlap_and_device_graph_capture(
 
     # Raise errors when we detect features that are not compatible with the overlap scheduler.
     if enable_overlap_scheduler:
-        if runtime.is_disaggregated:
-            logger.info(
-                "Overlap scheduling enabled for %s worker "
-                "(Disaggregated Inference). THIS IS EXPERIMENTAL.",
-                runtime.pipeline_role,
-            )
         if sampling.enable_variable_logits:
             raise ValueError(
                 "Variable logits are not supported with the Overlap scheduler. "
@@ -820,6 +814,21 @@ def _is_nemotron_h_dspark_pair(models: Mapping[str, MAXModelConfig]) -> bool:
     )
 
 
+def _is_glm_without_nextn(models: Mapping[str, MAXModelConfig]) -> bool:
+    """Whether the target is a GLM-5.x checkpoint with no NextN layer.
+
+    GLM-5.2 and later bake a NextN MTP layer into the target checkpoint.
+    GLM-5.1 shares their architecture name but has no layer to draft with.
+    """
+    target = models["main"].huggingface_config
+    return (
+        models.get("draft") is None
+        and bool(target.architectures)
+        and target.architectures[0] == "GlmMoeDsaForCausalLM"
+        and not getattr(target, "num_nextn_predict_layers", 0)
+    )
+
+
 def _require_dspark(speculative: SpeculativeConfig, draft_arch: str) -> None:
     """Refuses a DSpark draft under any method but ``dspark``.
 
@@ -854,6 +863,8 @@ def _apply_speculative_target_architecture(
     if _is_nemotron_h_dspark_pair(models):
         # The unified model would also pair this draft under a DFlash method.
         _require_dspark(speculative, "Qwen3DSparkModel")
+    if _is_glm_without_nextn(models):
+        return None
     spec_arch = _select_spec_decode_architecture(
         speculative, models, prefer_module_v3=prefer_module_v3
     )
@@ -865,40 +876,21 @@ def _apply_speculative_target_architecture(
     if not target_archs:
         # Nothing to rewrite; the lookup below reports the real problem.
         return None
-    if target_archs[0] == "MiniMaxM3SparseForConditionalGeneration":
-        draft_archs = (
-            draft_model.huggingface_config.architectures
-            if draft_model is not None
-            else None
+    draft_archs = (
+        draft_model.huggingface_config.architectures
+        if draft_model is not None
+        else None
+    )
+    draft_arch = draft_archs[0] if draft_archs else None
+    if draft_arch is not None or draft_model is None:
+        pair_arch, required_method = legacy_spec_pair(
+            target_archs[0], speculative.speculative_method, draft_arch
         )
-        if speculative.is_mtp() and models.get("draft") is None:
-            target_archs[0] = (
-                "UnifiedMTPMiniMaxM3SparseForConditionalGeneration"
-            )
-        elif draft_archs and draft_archs[0] == "LlamaForCausalLMEagle3":
-            # M3 target + MHA (Llama-style) Eagle3 draft. The v0 Eagle3
-            # path forbids block-sparse attention.
-            target_archs[0] = "Eagle3MHAMiniMaxM3SparseForConditionalGeneration"
-        elif draft_archs and draft_archs[0] == "DSparkMiniMaxDraftModel":
-            _require_dspark(speculative, draft_archs[0])
-            target_archs[0] = (
-                "UnifiedDSparkMiniMaxM3SparseForConditionalGeneration"
-            )
-    if target_archs[0] == "GlmMoeDsaForCausalLM":
-        # GLM-5.2 bakes a NextN MTP layer into the target checkpoint, so
-        # there is no separate draft model. GLM-5.1 shares the arch name
-        # but has no MTP layer; only override when MTP weights exist.
-        has_mtp = (
-            getattr(
-                models["main"].huggingface_config,
-                "num_nextn_predict_layers",
-                0,
-            )
-            or 0
-        ) > 0
-        if models.get("draft") is None and has_mtp:
-            target_archs[0] = "UnifiedMTPGlmMoeDsaForCausalLM"
-
+        if required_method == "dspark":
+            assert draft_arch is not None
+            _require_dspark(speculative, draft_arch)
+        if pair_arch is not None:
+            target_archs[0] = pair_arch
     # The legacy branches above rewrote the name in place; there is no
     # unified architecture to hand back.
     return None
@@ -1300,20 +1292,11 @@ class PipelineConfig(ConfigFileModel):
         of generated text, but no grammar is generated and the bitmask path is
         not needed on its account.
 
-        Always ``False`` on a ``prefill_only`` worker. Under disaggregated
-        inference the decode worker discards prefill's token for a
-        constrained request and re-samples it under its own matcher, so any grammar prefill
-        enforced would be discarded. Returning ``False`` here also keeps a
-        prefill worker launched without ``--enable-structured-output`` from
-        raising on a ``json_schema`` request the decode worker admitted.
-
         Drives whether model / sampler graphs are compiled with a bitmask
         input and whether the D2H pinned buffer is allocated. Distinct from
         ``sampling.enable_structured_output``, which is the user-facing
         flag and only gates honoring user-supplied JSON schemas.
         """
-        if self.runtime.pipeline_role == "prefill_only":
-            return False
         return self.sampling.enable_structured_output or (
             self.runtime.tool_parser is not None
             and self.sampling.tool_call_policy
@@ -1632,11 +1615,16 @@ class PipelineConfig(ConfigFileModel):
                 exc_info=True,
             )
             denoising_arch_name = None
-        resolved_task = (
-            args.task
-            if args.task != PipelineTask.UNDEFINED
-            else PipelineTask.TEXT_GENERATION
-        )
+        # An unset ``--task`` constrains lookups by the task the checkpoint's
+        # architecture actually serves, because a task-specific lookup rejects
+        # a declaration registered for another one. Text generation is the
+        # fallback for a name that registers no task yet.
+        resolved_task = args.task
+        if resolved_task == PipelineTask.UNDEFINED:
+            resolved_task = (
+                find_architecture_task(denoising_arch_name)
+                or PipelineTask.TEXT_GENERATION
+            )
         # Resolve the preference before the first lookup, so the denoising
         # arch, the arch below, and the registry all select the same variant.
         prefer_module_v3 = _resolve_prefer_module_v3(
@@ -1760,9 +1748,19 @@ class PipelineConfig(ConfigFileModel):
                 if arch is not None and arch.checkpoint_draft_width is not None
                 else None
             )
+            ladder = args.speculative.adaptive_verify_widths
+            if ladder is not None and width is not None and ladder[-1] != width:
+                raise ValueError(
+                    f"--num-speculative-tokens widths must end at the "
+                    f"resolved draft width {width}; got {ladder[-1]}"
+                )
             speculative = _construct_from_user_fields(
                 args.speculative,
-                **({"num_speculative_tokens": width} if width else {}),
+                **(
+                    {"num_speculative_tokens": width}
+                    if width and ladder is None
+                    else {}
+                ),
             )
 
         _check_eager(
@@ -1841,10 +1839,13 @@ class PipelineConfig(ConfigFileModel):
                     config._validate_speculative_model_configs(
                         target_arch=arch, draft_arch=draft_arch
                     )
-                    config._validate_pipeline_config_for_speculative_decoding(
-                        target_arch=arch,
-                        draft_arch=draft_arch,
-                    )
+                    # A draft without a speculative config only has its
+                    # context written, by pipeline stages; nothing decodes.
+                    if config.speculative is not None:
+                        config._validate_pipeline_config_for_speculative_decoding(
+                            target_arch=arch,
+                            draft_arch=draft_arch,
+                        )
             else:
                 config._validate_model_config_against_arch(config.model, arch)
         return config

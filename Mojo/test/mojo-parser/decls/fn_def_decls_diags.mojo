@@ -50,11 +50,11 @@ def invalid_thin_effect() thin:
     pass
 
 # expected-error @+1 {{function effect 'thin' must only be used on function types}}
-def invalid_thin_before_abi() thin abi("C"):
+def invalid_thin_before_abi() thin abi(.c):
     pass
 
 # expected-error @+1 {{function effect 'thin' must only be used on function types}}
-def invalid_abi_before_thin() abi("C") thin:
+def invalid_abi_before_thin() abi(.c) thin:
     pass
 
 # expected-error @below {{expected argument name}}
@@ -225,7 +225,7 @@ def return_ref_type_error(a: def (x: MemoryType) thin -> ref [x] MemoryType):
 
 def ref_address_space_type_error[o: Origin[mut=True], addr_space: AddressSpace](
     a: def (ref [o, addr_space] x: MemoryType) thin -> None,
-    b: def (ref [o, AddressSpace.SHARED] x: MemoryType) thin -> None,
+    b: def (ref [o, AddressSpace.shared] x: MemoryType) thin -> None,
 ):
     # expected-error @+1 {{cannot implicitly convert 'def(ref[o, addr_space] x: MemoryType) thin -> None' value to 'Int'}}
     var c: Int = a

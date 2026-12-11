@@ -34,10 +34,10 @@ from std.ffi import (
 comptime CABI_INCLUDES: List[StaticString] = ["<stddef.h>", "<sys/types.h>"]
 """The headers that declare the C side."""
 
-comptime CABI_STRUCTS = TypeList.of[Trait=AnyType]()
+comptime CABI_STRUCTS = TypeList.Of[Trait=AnyType]()
 """The struct mirrors to check."""
 
-comptime CABI_TYPEDEFS = TypeList.of[
+comptime CABI_TYPEDEFS = TypeList.Of[
     Trait=AbiTypedefLike,
     AbiTypedef["char", c_char],
     AbiTypedef["short", c_short],

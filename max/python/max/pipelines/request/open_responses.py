@@ -1616,10 +1616,9 @@ class OpenResponsesRequestBody(BaseModel):
     provider_options: ProviderOptions = Field(
         default_factory=lambda: ProviderOptions(image=ImageProviderOptions()),
         description=(
-            "Provider-specific options for MAX platform and modalities. "
-            "Structure: 'max' for universal MAX options (target_endpoint, etc.), "
-            "and modality-specific fields like 'image' for image generation or 'video' for video generation. "
-            "Example: {'max': {'target_endpoint': 'instance-123'}, 'image': {'width': 1024, 'height': 768}}. "
+            "Provider-specific options for MAX modalities: 'image' for image "
+            "generation or 'video' for video generation. "
+            "Example: {'image': {'width': 1024, 'height': 768}}. "
             "Defaults to empty ProviderOptions with default ImageProviderOptions."
         ),
     )

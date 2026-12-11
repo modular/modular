@@ -1358,11 +1358,12 @@ struct PythonObject(
             A pointer for the underlying Python data.
 
         Raises:
-            If the operation fails.
+            If the object is not an integer, or is `0`.
         """
-        return Pointer[Scalar[dtype], MutAnyOrigin](
-            unsafe_from_address=Int(py=self)
-        )
+        var address = Int(py=self)
+        if address == 0:
+            raise Error("cannot convert a null address to a `Pointer`")
+        return Pointer[Scalar[dtype], MutAnyOrigin](unsafe_from_address=address)
 
     def downcast_value_ptr[
         T: Deinitable
@@ -1396,7 +1397,7 @@ struct PythonObject(
         if opt:
             return opt.unsafe_take()
 
-        if case .Some(func_name) = func:
+        if case .some(func_name) = func:
             raise Error(
                 String.format(
                     (

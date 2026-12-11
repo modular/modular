@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests that an `Optional` of a pointer crosses `abi("C")` in one pointer-sized
+# Tests that an `Optional` of a pointer crosses `abi(.c)` in one pointer-sized
 # integer register, so that C can declare it as a nullable pointer. `None` is
 # the null pointer, so the `Optional` has the pointer's size and alignment.
 
@@ -23,7 +23,7 @@ comptime NullablePointer = Optional[MutPointer[NoneType, MutUntrackedOrigin]]
 
 # CHECK: declare i64 @echo_nullable_pointer(i64)
 @extern("echo_nullable_pointer")
-def echo(value: NullablePointer) abi("C") -> NullablePointer:
+def echo(value: NullablePointer) abi(.c) -> NullablePointer:
     ...
 
 
@@ -31,7 +31,7 @@ def echo(value: NullablePointer) abi("C") -> NullablePointer:
 @export
 def forward_nullable_pointer(
     value: NullablePointer,
-) abi("C") -> NullablePointer:
+) abi(.c) -> NullablePointer:
     return echo(value)
 
 
@@ -40,5 +40,5 @@ def forward_nullable_pointer(
 @export
 def pass_nullable_pointer(
     value: NullablePointer,
-) abi("Mojo") -> NullablePointer:
+) abi(.mojo) -> NullablePointer:
     return value

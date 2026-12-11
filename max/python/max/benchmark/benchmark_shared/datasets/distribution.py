@@ -52,43 +52,13 @@ from __future__ import annotations
 import math
 import re
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Protocol
 
 import numpy as np
+from max.benchmark.benchmark_shared.seeds import Stream
 
 DistributionParameter = int | float | str
 """Type alias for parameters that accept a float, an int, or a distribution string."""
-
-
-class _RandomStream(Protocol):
-    """The random draws that the distributions make.
-
-    ``np.random.RandomState`` and the ``np.random`` module both satisfy it.
-    """
-
-    def choice(
-        self, a: Sequence[float], *, p: Sequence[float] | None = ...
-    ) -> float: ...
-
-    def normal(self, loc: float = ..., scale: float = ...) -> float: ...
-
-    def uniform(self, low: float = ..., high: float = ...) -> float: ...
-
-    def gamma(self, shape: float, scale: float = ...) -> float: ...
-
-    def lognormal(self, mean: float = ..., sigma: float = ...) -> float: ...
-
-    def randint(self, low: int, high: int | None = ...) -> int: ...
-
-    def negative_binomial(self, n: float, p: float) -> int: ...
-
-
-def _stream(rng: np.random.RandomState | None) -> _RandomStream:
-    """Returns ``rng``, or the global stream that ``np.random.seed`` seeds."""
-    # The np.random module functions draw from that global stream.
-    return rng if rng is not None else np.random
 
 
 def _match_distribution_args(
@@ -121,14 +91,11 @@ class BaseDistribution(ABC):
     """Abstract base class for probability distributions used in benchmarks."""
 
     @abstractmethod
-    def sample_value(
-        self, rng: np.random.RandomState | None = None
-    ) -> float | int:
+    def sample_value(self, rng: Stream) -> float | int:
         """Sample a single value from this distribution.
 
         Args:
-            rng: The random stream to draw from, or ``None`` for NumPy's
-                global stream.
+            rng: The random stream to draw from.
 
         Returns:
             A sampled value (float for continuous, int for discrete).
@@ -231,7 +198,7 @@ class ContinuousDistribution(BaseDistribution):
     """Abstract base for continuous distributions that sample float values."""
 
     @abstractmethod
-    def sample_value(self, rng: np.random.RandomState | None = None) -> float:
+    def sample_value(self, rng: Stream) -> float:
         """Draws one sample from the continuous distribution."""
         ...
 
@@ -240,7 +207,7 @@ class DiscreteDistribution(BaseDistribution):
     """Abstract base for discrete distributions that sample integer values."""
 
     @abstractmethod
-    def sample_value(self, rng: np.random.RandomState | None = None) -> int:
+    def sample_value(self, rng: Stream) -> int:
         """Draws one sample from the discrete distribution."""
         ...
 
@@ -251,7 +218,7 @@ class ConstantDistribution(BaseDistribution):
 
     value: float
 
-    def sample_value(self, rng: np.random.RandomState | None = None) -> float:
+    def sample_value(self, rng: Stream) -> float:
         """Returns the configured constant."""
         return self.value
 
@@ -285,8 +252,8 @@ class CategoricalDistribution(BaseDistribution):
                 f" ({len(self.weights)} entries) must have the same length"
             )
         # nan slips past every comparison below (nan < 0 and nan <= 0 are both
-        # False), so it would reach np.random.choice and fail there instead of
-        # at the typo that produced it.
+        # False), so it would reach the stream's ``choice`` and fail there
+        # instead of at the typo that produced it.
         if any(not math.isfinite(v) for v in self.values):
             raise ValueError("Values must be finite")
         if any(not math.isfinite(w) for w in self.weights):
@@ -296,7 +263,7 @@ class CategoricalDistribution(BaseDistribution):
         if sum(self.weights) <= 0:
             raise ValueError("Weights must sum to a positive value")
 
-    def sample_value(self, rng: np.random.RandomState | None = None) -> float:
+    def sample_value(self, rng: Stream) -> float:
         """Draws a category from the configured weights."""
         # Individually finite weights can still sum to inf, which would send
         # every probability to 0. Scaling by the max preserves the ratios and
@@ -305,7 +272,7 @@ class CategoricalDistribution(BaseDistribution):
         normalized = [w / scale for w in self.weights]
         total = sum(normalized)
         probabilities = [w / total for w in normalized]
-        return float(_stream(rng).choice(self.values, p=probabilities))
+        return float(rng.choice(self.values, p=probabilities))
 
     @classmethod
     def parse_from_str_schema(cls, schema: str) -> CategoricalDistribution:
@@ -364,9 +331,9 @@ class NormalDistribution(ContinuousDistribution):
                 f"Standard deviation must be non-negative, got {self.std}"
             )
 
-    def sample_value(self, rng: np.random.RandomState | None = None) -> float:
+    def sample_value(self, rng: Stream) -> float:
         """Draws one sample from the normal distribution."""
-        return float(_stream(rng).normal(loc=self.mean, scale=self.std))
+        return float(rng.normal(loc=self.mean, scale=self.std))
 
     @classmethod
     def parse_from_str_schema(cls, schema: str) -> NormalDistribution:
@@ -411,9 +378,9 @@ class UniformDistribution(ContinuousDistribution):
                 f" ({self.upper})"
             )
 
-    def sample_value(self, rng: np.random.RandomState | None = None) -> float:
+    def sample_value(self, rng: Stream) -> float:
         """Draws one sample from the uniform distribution."""
-        return float(_stream(rng).uniform(low=self.lower, high=self.upper))
+        return float(rng.uniform(low=self.lower, high=self.upper))
 
     @classmethod
     def parse_from_str_schema(cls, schema: str) -> UniformDistribution:
@@ -457,9 +424,9 @@ class GammaDistribution(ContinuousDistribution):
         if self.scale <= 0:
             raise ValueError(f"Scale must be positive, got {self.scale}")
 
-    def sample_value(self, rng: np.random.RandomState | None = None) -> float:
+    def sample_value(self, rng: Stream) -> float:
         """Draws one sample from the gamma distribution."""
-        return float(_stream(rng).gamma(shape=self.shape, scale=self.scale))
+        return float(rng.gamma(shape=self.shape, scale=self.scale))
 
     @classmethod
     def parse_from_str_schema(cls, schema: str) -> GammaDistribution:
@@ -510,9 +477,9 @@ class LogNormalDistribution(ContinuousDistribution):
                 f"Standard deviation must be non-negative, got {self.std}"
             )
 
-    def sample_value(self, rng: np.random.RandomState | None = None) -> float:
+    def sample_value(self, rng: Stream) -> float:
         """Draws one sample from the log-normal distribution."""
-        return float(_stream(rng).lognormal(mean=self.mean, sigma=self.std))
+        return float(rng.lognormal(mean=self.mean, sigma=self.std))
 
     @classmethod
     def parse_from_str_schema(cls, schema: str) -> LogNormalDistribution:
@@ -573,9 +540,9 @@ class Burr12Distribution(ContinuousDistribution):
         if self.scale <= 0:
             raise ValueError(f"scale must be positive, got {self.scale}")
 
-    def sample_value(self, rng: np.random.RandomState | None = None) -> float:
+    def sample_value(self, rng: Stream) -> float:
         """Draws one sample by inverse-CDF transform on a uniform draw."""
-        u = _stream(rng).uniform(low=0.0, high=1.0)
+        u = rng.uniform(low=0.0, high=1.0)
         # expm1/log1p form of (1 - u)**(-1/d) - 1; avoids cancellation when u ~ 0.
         inner = np.expm1(-np.log1p(-u) / self.d)
         return float(self.scale * inner ** (1.0 / self.c))
@@ -616,9 +583,9 @@ class Burr12Distribution(ContinuousDistribution):
 class DiscreteUniformDistribution(DiscreteDistribution):
     """A discrete uniform distribution over integers in [lower, upper].
 
-    Uses ``np.random.randint`` internally, which samples from ``[low, high)``.
-    The ``upper`` bound stored here is *inclusive*, so ``randint`` is called with
-    ``high=upper + 1``.
+    Draws with the stream's ``randint``, which samples from ``[low, high)``.
+    The ``upper`` bound stored here is *inclusive*, so ``randint`` is called
+    with ``high=upper + 1``.
     """
 
     lower: int
@@ -631,9 +598,9 @@ class DiscreteUniformDistribution(DiscreteDistribution):
                 f" ({self.upper})"
             )
 
-    def sample_value(self, rng: np.random.RandomState | None = None) -> int:
+    def sample_value(self, rng: Stream) -> int:
         """Draws an integer in ``[lower, upper]``."""
-        return int(_stream(rng).randint(low=self.lower, high=self.upper + 1))
+        return int(rng.randint(low=self.lower, high=self.upper + 1))
 
     @classmethod
     def parse_from_str_schema(cls, schema: str) -> DiscreteUniformDistribution:
@@ -669,10 +636,11 @@ class DiscreteUniformDistribution(DiscreteDistribution):
 class NegativeBinomialDistribution(DiscreteDistribution):
     """A 1-shifted negative binomial distribution parameterized by n and p.
 
-    ``np.random.negative_binomial(n, p)`` counts the number of failures before
-    ``n`` successes, yielding values in {0, 1, 2, ...}. This class adds 1 to
-    every sample so the support becomes {1, 2, 3, ...}, which is appropriate
-    for quantities that must be at least 1 (such as number of turns).
+    The stream's ``negative_binomial(n, p)`` counts the number of failures
+    before ``n`` successes, yielding values in {0, 1, 2, ...}. This class adds
+    1 to every sample so the support becomes {1, 2, 3, ...}, which is
+    appropriate for quantities that must be at least 1 (such as number of
+    turns).
 
     String schema: ``NB(n, p)``
     """
@@ -690,9 +658,9 @@ class NegativeBinomialDistribution(DiscreteDistribution):
                 f"p (success probability) must be in [0, 1], got {self.p}"
             )
 
-    def sample_value(self, rng: np.random.RandomState | None = None) -> int:
+    def sample_value(self, rng: Stream) -> int:
         """Draws a sample, shifted so the minimum value is 1."""
-        return int(_stream(rng).negative_binomial(n=self.n, p=self.p)) + 1
+        return int(rng.negative_binomial(n=self.n, p=self.p)) + 1
 
     @classmethod
     def parse_from_str_schema(cls, schema: str) -> NegativeBinomialDistribution:

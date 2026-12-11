@@ -51,9 +51,9 @@ def _nan_check_gpu_kernel[
     out_inf: MutPointer[Int32, MutUntrackedOrigin],
 ):
     """GPU kernel: count NaN/Inf values via parallel reduction."""
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var nan_local = Array[Int32, 1](uninitialized=True)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var inf_local = Array[Int32, 1](uninitialized=True)
     if thread_idx.x == 0:
         nan_local[0] = Int32(0)
@@ -188,8 +188,8 @@ def nan_check_raise[
     Reads two single-element int32 tensors on the host and raises a
     diagnostic error if either is > 0.
     """
-    var nans = Int(nan_count.ptr[])
-    var infs = Int(inf_count.ptr[])
+    var nans = Int(nan_count.unsafe_ptr()[])
+    var infs = Int(inf_count.unsafe_ptr()[])
     if nans > 0 or infs > 0:
         raise Error(
             String(

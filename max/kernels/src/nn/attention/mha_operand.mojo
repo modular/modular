@@ -60,6 +60,7 @@ from layout.coord import Idx, Coord, coord
 from std.math import ceildiv
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 
 
 trait MHAOperand(DevicePassable, TrivialRegisterPassable):
@@ -95,7 +96,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
     @inline(.always)
     def indexed_row_ptr(
         self, batch_idx: UInt32, key_idx: UInt32
-    ) -> ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.dtype], ImmAnyOrigin]:
         """Returns the start of key `key_idx`'s row for `batch_idx`.
 
         Only read when `rows_indexed` is set. The default is the dense row,
@@ -113,7 +114,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
     @inline(.always)
     def indexed_row(
         self, batch_idx: UInt32, key_idx: UInt32
-    ) -> Tuple[ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin], Bool]:
+    ) -> Tuple[ImmPointer[Scalar[Self.dtype], ImmAnyOrigin], Bool]:
         """Returns key `key_idx`'s row start and whether its slot names a row.
 
         Only read when `rows_predicated` is set; the caller applies
@@ -142,7 +143,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
         Returns:
             The entry's valid key count.
         """
-        return Int.MAX
+        return Int.max
 
     @inline(.always)
     def check_indexed_rows(self, batch_idx: UInt32):
@@ -165,7 +166,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmAnyOrigin, AddressSpace.generic
     ]:
         ...
 
@@ -179,7 +180,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
         start_tok_idx: UInt32,
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
-    ) -> ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.dtype], ImmAnyOrigin]:
         ...
 
     @inline(.always)
@@ -194,7 +195,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
         head_idx: UInt32,
         layout_val: layout_t,
         head_dim_idx: UInt32 = 0,
-    ) -> TileTensor[Self.dtype, layout_t, ImmutAnyOrigin, Engine=Self.Engine]:
+    ) -> TileTensor[Self.dtype, layout_t, ImmAnyOrigin, Engine=Self.Engine]:
         """Wraps block_paged_ptr in a TileTensor with the caller's layout.
 
         Parameters:
@@ -212,7 +213,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
             head_dim_idx: Index along the head dimension (defaults to 0).
         """
         return TileTensor[
-            Self.dtype, layout_t, ImmutAnyOrigin, Engine=Self.Engine
+            Self.dtype, layout_t, ImmAnyOrigin, Engine=Self.Engine
         ](
             self.block_paged_storage[tile_size](
                 batch_idx, start_tok_idx, head_idx, head_dim_idx
@@ -227,7 +228,7 @@ trait MHAOperand(DevicePassable, TrivialRegisterPassable):
         start_tok_idx: Int,
         head_idx: Int,
         head_dim_idx: Int = 0,
-    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmAnyOrigin]:
         ...
 
     @inline(.always)
@@ -645,10 +646,10 @@ struct SparseRowsMHAOperand[
     """Base of the cache storage that `base.get_tma_row` rows index."""
     var zero_row: ImmPointer[Scalar[Self.dtype], ImmUntrackedOrigin]
     """A `row_width`-element row of zeros; unused when `predicated`."""
-    var indices: ImmPointer[Int32, ImmUntrackedOrigin, address_space=.GLOBAL]
+    var indices: ImmPointer[Int32, ImmUntrackedOrigin, address_space=.global]
     """Encoded physical indices, `[batch, indices_stride]`, `-1` unused."""
     var valid_lengths: ImmPointer[
-        UInt32, ImmUntrackedOrigin, address_space=.GLOBAL
+        UInt32, ImmUntrackedOrigin, address_space=.global
     ]
     """Per-entry count of leading valid slots; unused when `predicated`."""
     var topk_lengths: ImmPointer[Int32, ImmUntrackedOrigin]
@@ -703,12 +704,12 @@ struct SparseRowsMHAOperand[
         self.indices = (
             indices.as_imm()
             .unsafe_origin_cast[ImmUntrackedOrigin]()
-            .unsafe_address_space_cast[.GLOBAL]()
+            .unsafe_address_space_cast[.global]()
         )
         self.valid_lengths = (
             valid_lengths.as_imm()
             .unsafe_origin_cast[ImmUntrackedOrigin]()
-            .unsafe_address_space_cast[.GLOBAL]()
+            .unsafe_address_space_cast[.global]()
         )
         self.topk_lengths = ImmPointer[
             Int32, ImmUntrackedOrigin
@@ -758,10 +759,10 @@ struct SparseRowsMHAOperand[
         self.indices = (
             indices.as_imm()
             .unsafe_origin_cast[ImmUntrackedOrigin]()
-            .unsafe_address_space_cast[.GLOBAL]()
+            .unsafe_address_space_cast[.global]()
         )
         self.valid_lengths = ImmPointer[
-            UInt32, ImmUntrackedOrigin, address_space=.GLOBAL
+            UInt32, ImmUntrackedOrigin, address_space=.global
         ].unsafe_dangling()
         self.topk_lengths = topk_lengths.as_imm().unsafe_origin_cast[
             ImmUntrackedOrigin
@@ -816,7 +817,7 @@ struct SparseRowsMHAOperand[
     @inline(.always)
     def indexed_row_ptr(
         self, batch_idx: UInt32, key_idx: UInt32
-    ) -> ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.dtype], ImmAnyOrigin]:
         # Branch-free so a caller resolving many keys can issue all the index
         # loads before using any: the slot is clamped in range, both addresses
         # are formed, and the result is a select.
@@ -833,7 +834,7 @@ struct SparseRowsMHAOperand[
     @inline(.always)
     def indexed_row(
         self, batch_idx: UInt32, key_idx: UInt32
-    ) -> Tuple[ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin], Bool]:
+    ) -> Tuple[ImmPointer[Scalar[Self.dtype], ImmAnyOrigin], Bool]:
         comptime assert Self.predicated, "only a predicated operand skips rows"
         # 32-bit slot math and a global-space load: the decode issues these
         # on its critical path, and flat loads plus 64-bit clamps cost more
@@ -888,7 +889,7 @@ struct SparseRowsMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmAnyOrigin, AddressSpace.generic
     ]:
         return self.base.block_paged_storage[tile_size](
             batch_idx, start_tok_idx, head_idx, head_dim_idx
@@ -903,7 +904,7 @@ struct SparseRowsMHAOperand[
         start_tok_idx: UInt32,
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
-    ) -> ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.dtype], ImmAnyOrigin]:
         return self.base.block_paged_ptr[tile_size](
             batch_idx, start_tok_idx, head_idx, head_dim_idx
         )
@@ -915,7 +916,7 @@ struct SparseRowsMHAOperand[
         start_tok_idx: Int,
         head_idx: Int,
         head_dim_idx: Int = 0,
-    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmAnyOrigin]:
         return self.base.scales_block_paged_ptr(
             batch_idx, start_tok_idx, head_idx, head_dim_idx
         )
@@ -1060,7 +1061,7 @@ struct SparseRowsMHAOperand[
 struct KVCacheMHAOperand[
     cache_t: KVCacheT,
 ](MHAOperand, TrivialRegisterPassable):
-    """An implementation for `mo.opaque` KVCacheT arguments to MHA kernels.
+    """An `MHAOperand` backed by a `KVCacheT` argument to an MHA kernel.
 
     We can eventually remove this trait and just add it as a sub-trait in the
     KVCacheT type, but we need to solve some cyclic dependencies first.
@@ -1098,7 +1099,7 @@ struct KVCacheMHAOperand[
         start_tok_idx: UInt32,
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
-    ) -> ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.dtype], ImmAnyOrigin]:
         return self.cache.block_paged_ptr[tile_size](
             Int(batch_idx), Int(start_tok_idx), Int(head_idx), Int(head_dim_idx)
         )
@@ -1113,11 +1114,11 @@ struct KVCacheMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmAnyOrigin, AddressSpace.generic
     ]:
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, ImmAnyOrigin, AddressSpace.generic
             ]
         ](
             self.cache.block_paged_storage[tile_size](
@@ -1135,7 +1136,7 @@ struct KVCacheMHAOperand[
         start_tok_idx: Int,
         head_idx: Int,
         head_dim_idx: Int = 0,
-    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmAnyOrigin]:
         return self.cache.scales_block_paged_ptr(
             batch_idx, start_tok_idx, head_idx, head_dim_idx
         )
@@ -1546,7 +1547,7 @@ struct KVCacheScalesMHAOperand[
         start_tok_idx: UInt32,
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
-    ) -> ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.dtype], ImmAnyOrigin]:
         # Forward to scales_block_paged_ptr instead of block_paged_ptr
         return self.cache.scales_block_paged_ptr(
             Int(batch_idx), Int(start_tok_idx), Int(head_idx), Int(head_dim_idx)
@@ -1562,11 +1563,11 @@ struct KVCacheScalesMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmAnyOrigin, AddressSpace.generic
     ]:
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, ImmAnyOrigin, AddressSpace.generic
             ]
         ](
             self.cache.scales_block_paged_ptr(
@@ -1584,11 +1585,11 @@ struct KVCacheScalesMHAOperand[
         start_tok_idx: Int,
         head_idx: Int,
         head_dim_idx: Int = 0,
-    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmAnyOrigin]:
         # SAFETY: KVCacheScalesMHAOperand doesn't support block-paged scales;
         # callers only dereference behind comptime quantization guards.
         return ImmPointer[
-            Scalar[Self.scale_dtype], ImmutAnyOrigin
+            Scalar[Self.scale_dtype], ImmAnyOrigin
         ].unsafe_dangling()
 
     @inline(.always)
@@ -1819,23 +1820,21 @@ struct KVCacheScalesMHAOperand[
 def _null_scale_tile_tensor[
     scale_dtype: DType,
     scale_layout: TensorLayout,
-]() -> TileTensor[scale_dtype, scale_layout, ImmutAnyOrigin]:
+]() -> TileTensor[scale_dtype, scale_layout, ImmAnyOrigin]:
     """Builds a null (dangling) scale `TileTensor` for the no-scale path.
 
     `scale_layout` is trait-typed, so re-materialize the concrete `Layout` to
     construct the value, then implicitly convert to the trait-typed slot. Used
     as the default `scale_buffer` argument so `scale_origin` binds to
-    `ImmutAnyOrigin` (matching the legacy default-arg behavior).
+    `ImmAnyOrigin` (matching the legacy default-arg behavior).
     """
     comptime NullScaleLayout = MixedLayout[
         shape_types=scale_layout._shape_types,
         stride_types=scale_layout._stride_types,
     ]
-    return rebind[TileTensor[scale_dtype, scale_layout, ImmutAnyOrigin]](
-        TileTensor[scale_dtype, NullScaleLayout, ImmutAnyOrigin](
-            ptr=ImmPointer[
-                Scalar[scale_dtype], ImmutAnyOrigin
-            ].unsafe_dangling(),
+    return rebind[TileTensor[scale_dtype, scale_layout, ImmAnyOrigin]](
+        TileTensor[scale_dtype, NullScaleLayout, ImmAnyOrigin](
+            ptr=ImmPointer[Scalar[scale_dtype], ImmAnyOrigin].unsafe_dangling(),
             layout=NullScaleLayout(),
         )
     )
@@ -1849,8 +1848,8 @@ struct TileTensorMHAOperand[
     buffer_layout: TensorLayout,
     scale_dtype_: DType = .float32,
     scale_buffer_layout: TensorLayout = MixedLayout[
-        shape_types=Coord[].element_types,
-        stride_types=Coord[].element_types,
+        shape_types=Coord[].Ts,
+        stride_types=Coord[].Ts,
     ],
     buffer_engine: TensorEngine = DefaultEngine[element_width=1],
     scale_buffer_engine: TensorEngine = DefaultEngine[element_width=1],
@@ -1939,8 +1938,8 @@ struct TileTensorMHAOperand[
         start_tok_idx: UInt32,
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
-    ) -> ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin]:
-        var ret_ptr = self.buffer.ptr.unsafe_offset(
+    ) -> ImmPointer[Scalar[Self.dtype], ImmAnyOrigin]:
+        var ret_ptr = self.buffer.unsafe_ptr().unsafe_offset(
             self.buffer.layout[
                 linear_idx_type=type_of(self.buffer).linear_idx_type
             ](
@@ -1964,11 +1963,11 @@ struct TileTensorMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmAnyOrigin, AddressSpace.generic
     ]:
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, ImmAnyOrigin, AddressSpace.generic
             ]
         ](
             self.buffer._offset_storage(
@@ -1996,8 +1995,8 @@ struct TileTensorMHAOperand[
         start_tok_idx: Int,
         head_idx: Int,
         head_dim_idx: Int = 0,
-    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmutAnyOrigin]:
-        var ret_ptr = self.scale_buffer.ptr.unsafe_offset(
+    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmAnyOrigin]:
+        var ret_ptr = self.scale_buffer.unsafe_ptr().unsafe_offset(
             self.scale_buffer.layout[
                 linear_idx_type=type_of(self.scale_buffer).linear_idx_type
             ](
@@ -2093,7 +2092,7 @@ struct TileTensorMHAOperand[
             row_major=row_major,
         ](
             ctx,
-            self.buffer.ptr.as_imm().as_unsafe_any_origin(),
+            self.buffer.unsafe_ptr().as_imm().as_unsafe_any_origin(),
             rows,
             Int(self.buffer.dim[2]()),
         )
@@ -2127,7 +2126,7 @@ struct TileTensorMHAOperand[
         """
         tma = create_flat_kv_tma_tile[BN=BN, BK=BK, swizzle_mode=swizzle_mode](
             ctx,
-            self.buffer.ptr.as_imm().as_unsafe_any_origin(),
+            self.buffer.unsafe_ptr().as_imm().as_unsafe_any_origin(),
             Int(self.buffer.dim[0]()) * Int(self.buffer.dim[1]()),
             Int(self.buffer.dim[2]()),
             depth,
@@ -2247,7 +2246,11 @@ struct TileTensorMHAOperand[
             tile_stride=tile_stride,
             swizzle_mode=swizzle_mode,
             l2_promotion=l2_promotion,
-        ](ctx, self.buffer.ptr.unsafe_bitcast[Scalar[tma_dtype]](), rows)
+        ](
+            ctx,
+            self.buffer.unsafe_ptr().unsafe_bitcast[Scalar[tma_dtype]](),
+            rows,
+        )
 
     @inline(.always)
     def create_rope_gather4_tma_tile[
@@ -2314,9 +2317,7 @@ struct RaggedMHAOperand[
     cache_row_offsets_engine: TensorEngine,
     scale_buffer_engine: TensorEngine,
     scale_dtype_: DType = dtype_,
-    scale_layout: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
-    ],
+    scale_layout: TensorLayout = RowMajorLayout[*Coord[Int64, Int64].Ts],
 ](MHAOperand, TrivialRegisterPassable) where (
     buffer_engine.element_size == 1
     and scale_buffer_engine.element_size == 1
@@ -2337,7 +2338,7 @@ struct RaggedMHAOperand[
     var scale_buffer: TileTensor[
         Self.scale_dtype,
         Self.scale_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=Self.scale_buffer_engine,
     ]
     var cache_row_offsets: TileTensor[
@@ -2398,9 +2399,9 @@ struct RaggedMHAOperand[
             stride_types=Self.scale_layout._stride_types,
         ]
         self.scale_buffer = rebind[type_of(self.scale_buffer)](
-            TileTensor[Self.scale_dtype, NullScaleLayout, ImmutAnyOrigin](
+            TileTensor[Self.scale_dtype, NullScaleLayout, ImmAnyOrigin](
                 ptr=ImmPointer[
-                    Scalar[Self.scale_dtype], ImmutAnyOrigin
+                    Scalar[Self.scale_dtype], ImmAnyOrigin
                 ].unsafe_dangling(),
                 layout=NullScaleLayout(),
             )
@@ -2414,7 +2415,7 @@ struct RaggedMHAOperand[
         scale_buffer: TileTensor[
             Self.scale_dtype,
             Self.scale_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=Self.scale_buffer_engine,
         ],
         cache_row_offsets: TileTensor[
@@ -2437,11 +2438,11 @@ struct RaggedMHAOperand[
         start_tok_idx: UInt32,
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
-    ) -> ImmPointer[Scalar[Self.dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.dtype], ImmAnyOrigin]:
         var global_token_idx = Int(
             self.cache_row_offsets[Int(batch_idx)] + start_tok_idx
         )
-        var ret_ptr = self.buffer.ptr.unsafe_offset(
+        var ret_ptr = self.buffer.unsafe_ptr().unsafe_offset(
             self.buffer.layout[
                 linear_idx_type=type_of(self.buffer).linear_idx_type
             ](
@@ -2464,14 +2465,14 @@ struct RaggedMHAOperand[
         head_idx: UInt32,
         head_dim_idx: UInt32 = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, ImmAnyOrigin, AddressSpace.generic
     ]:
         var global_token_idx = Int(
             self.cache_row_offsets[Int(batch_idx)] + start_tok_idx
         )
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, ImmutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, ImmAnyOrigin, AddressSpace.generic
             ]
         ](
             self.buffer._offset_storage(
@@ -2498,11 +2499,11 @@ struct RaggedMHAOperand[
         start_tok_idx: Int,
         head_idx: Int,
         head_dim_idx: Int = 0,
-    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmutAnyOrigin]:
+    ) -> ImmPointer[Scalar[Self.scale_dtype], ImmAnyOrigin]:
         # SAFETY: Ragged operands don't support quantization; callers only
         # dereference behind comptime quantization guards.
         return ImmPointer[
-            Scalar[Self.scale_dtype], ImmutAnyOrigin
+            Scalar[Self.scale_dtype], ImmAnyOrigin
         ].unsafe_dangling()
 
     @inline(.always)
@@ -2583,7 +2584,7 @@ struct RaggedMHAOperand[
             row_major=row_major,
         ](
             ctx,
-            self.buffer.ptr.as_imm().as_unsafe_any_origin(),
+            self.buffer.unsafe_ptr().as_imm().as_unsafe_any_origin(),
             rows,
             Int(self.buffer.dim[1]()),
         )
@@ -2617,7 +2618,7 @@ struct RaggedMHAOperand[
         """
         tma = create_flat_kv_tma_tile[BN=BN, BK=BK, swizzle_mode=swizzle_mode](
             ctx,
-            self.buffer.ptr.as_imm().as_unsafe_any_origin(),
+            self.buffer.unsafe_ptr().as_imm().as_unsafe_any_origin(),
             Int(self.buffer.dim[0]()),
             Int(self.buffer.dim[1]()),
             depth,
@@ -2706,7 +2707,7 @@ struct RaggedMHAOperand[
         )
         return create_flat_scale_tma_tile[
             Self.dtype, flat_scale_window[Self.dtype, TILE]()
-        ](ctx, self.buffer.ptr, total_elements)
+        ](ctx, self.buffer.unsafe_ptr(), total_elements)
 
     @inline(.always)
     def create_rope_tma_tile[
@@ -2761,7 +2762,11 @@ struct RaggedMHAOperand[
             tile_stride=tile_stride,
             swizzle_mode=swizzle_mode,
             l2_promotion=l2_promotion,
-        ](ctx, self.buffer.ptr.unsafe_bitcast[Scalar[tma_dtype]](), rows)
+        ](
+            ctx,
+            self.buffer.unsafe_ptr().unsafe_bitcast[Scalar[tma_dtype]](),
+            rows,
+        )
 
     @inline(.always)
     def create_rope_gather4_tma_tile[

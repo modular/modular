@@ -62,11 +62,11 @@ def wgmma_f16_kernel[
     comptime assert type_of(operand_b).LayoutType.shape_known
     comptime assert result_c.rank == result_c.flat_rank == 2
     var smem_operand_a = stack_allocation[
-        dtype=a_type, address_space=.SHARED, alignment=128
+        dtype=a_type, address_space=.shared, alignment=128
     ](smem_operand_a_layout)
 
     var smem_operand_b = stack_allocation[
-        dtype=b_type, address_space=.SHARED, alignment=128
+        dtype=b_type, address_space=.shared, alignment=128
     ](smem_operand_b_layout)
 
     var c_reg = SIMD[.uint32, 2](0)
@@ -83,8 +83,12 @@ def wgmma_f16_kernel[
 
         barrier()
 
-        var mat_a_desc = WGMMADescriptor.create[8, 64](operand_a_sm_tile.ptr)
-        var mat_b_desc = WGMMADescriptor.create[1, 8](operand_b_sm_tile.ptr)
+        var mat_a_desc = WGMMADescriptor.create[8, 64](
+            operand_a_sm_tile.unsafe_ptr()
+        )
+        var mat_b_desc = WGMMADescriptor.create[1, 8](
+            operand_b_sm_tile.unsafe_ptr()
+        )
 
         wgmma_fence_aligned()
 

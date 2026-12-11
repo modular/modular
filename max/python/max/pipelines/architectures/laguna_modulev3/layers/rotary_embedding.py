@@ -30,31 +30,49 @@ from max.driver import CPU, Device
 from max.dtype import DType
 from max.graph import Dim
 from max.nn.common_layers.rotary_embedding import (
+    RotaryEmbedding,
     YarnRotaryEmbedding,
 )
 from max.nn.rope_scaling import YarnScalingParams
-from max.pipelines.architectures.gemma4_modulev3.layers.rotary_embedding import (
-    ProportionalRotaryEmbedding,
-)
 from max.tensor import Tensor
 
 
-class LagunaRotaryEmbedding(ProportionalRotaryEmbedding):
+class LagunaRotaryEmbedding(RotaryEmbedding):
     """Partial RoPE whose inverse frequencies are normalized by the rotary dim.
 
-    Gemma4 computes ``1 / theta^(iota / head_dim)``; Laguna's reference
-    computes ``1 / theta^(iota / rotary_dim)``. The two agree at
-    ``partial_rotary_factor == 1``, which every released Laguna sliding table
-    is.
+    The first ``partial_rotary_factor * head_dim`` lanes rotate at
+    ``1 / theta^(iota / rotary_dim)``. Every released Laguna sliding table
+    rotates the whole head.
+
+    Args:
+        dim: The model's hidden dimension.
+        n_heads: The number of attention heads.
+        theta: The base for computing RoPE frequencies.
+        max_seq_len: The maximum sequence length for model input.
+        device: The device the table is built on.
+        head_dim: The per-head dimension.
+        interleaved: Whether the rotated lanes are interleaved pairs.
+        partial_rotary_factor: Fraction of ``head_dim`` that is rotated.
     """
 
-    def _compute_inv_freqs(self) -> Tensor:
-        partial_rotary_factor = (
-            self.scaling_params.partial_rotary_factor
-            if self.scaling_params is not None
-            else 1.0
+    def __init__(
+        self,
+        dim: int,
+        n_heads: int,
+        theta: float,
+        max_seq_len: int,
+        device: Device,
+        head_dim: int | None = None,
+        interleaved: bool = False,
+        partial_rotary_factor: float = 1.0,
+    ) -> None:
+        super().__init__(
+            dim, n_heads, theta, max_seq_len, device, head_dim, interleaved
         )
-        rotary_dim = int(partial_rotary_factor * self.head_dim)
+        self.partial_rotary_factor = partial_rotary_factor
+
+    def _compute_inv_freqs(self) -> Tensor:
+        rotary_dim = int(self.partial_rotary_factor * self.head_dim)
         iota = F.arange(
             0, rotary_dim, step=2, dtype=DType.float64, device=CPU()
         )

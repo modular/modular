@@ -103,7 +103,7 @@ struct KBufferRDNA[
         Self.cache_dtype,
         type_of(Self.load_layout),
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -114,7 +114,7 @@ struct KBufferRDNA[
         Self.cache_dtype,
         type_of(Self.mma_tile_layout),
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -127,7 +127,7 @@ struct KBufferRDNA[
         Self.cache_dtype,
         type_of(Self.smem_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -136,7 +136,7 @@ struct KBufferRDNA[
     # DRAM tile + strip iterator state.
     @__allow_legacy_any_origin_fields
     var gmem_tile: TileTensor[
-        Self.cache_dtype, Self.gmem_layout, ImmutAnyOrigin, Engine=Self.Engine
+        Self.cache_dtype, Self.gmem_layout, ImmAnyOrigin, Engine=Self.Engine
     ]
     var strip_idx: Int
     var load_tile_id: Int
@@ -147,18 +147,18 @@ struct KBufferRDNA[
         gmem_tile: TileTensor[
             Self.cache_dtype,
             Self.gmem_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=Self.Engine,
         ],
         shared_ptr: MutPointer[
-            Scalar[Self.cache_dtype], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.cache_dtype], MutAnyOrigin, address_space=.shared
         ],
     ):
         self.load_tile = tt_stack_allocation[
-            Self.cache_dtype, address_space=.LOCAL
+            Self.cache_dtype, address_space=.local
         ](Self.load_layout)
         self.mma_tile = tt_stack_allocation[
-            Self.cache_dtype, address_space=.LOCAL
+            Self.cache_dtype, address_space=.local
         ](Self.mma_tile_layout)
         self.smem_tile = Self.SmemTileType(shared_ptr, Self.smem_layout)
         self.gmem_tile = gmem_tile
@@ -316,7 +316,7 @@ struct VBufferRDNA[
         Self.cache_dtype,
         type_of(Self.load_layout),
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -329,7 +329,7 @@ struct VBufferRDNA[
         Self.cache_dtype,
         type_of(Self.mma_tile_layout),
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -348,7 +348,7 @@ struct VBufferRDNA[
         Self.cache_dtype,
         type_of(Self.smem_layout),
         MutAnyOrigin,
-        address_space=.SHARED,
+        address_space=.shared,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -358,7 +358,7 @@ struct VBufferRDNA[
     # `strip_idx` over BK strips internally on each load_from_dram.
     @__allow_legacy_any_origin_fields
     var gmem_tile: TileTensor[
-        Self.cache_dtype, Self.gmem_layout, ImmutAnyOrigin, Engine=Self.Engine
+        Self.cache_dtype, Self.gmem_layout, ImmAnyOrigin, Engine=Self.Engine
     ]
     var strip_idx: Int
     var current_stage: Int
@@ -370,11 +370,11 @@ struct VBufferRDNA[
         gmem_tile: TileTensor[
             Self.cache_dtype,
             Self.gmem_layout,
-            ImmutAnyOrigin,
+            ImmAnyOrigin,
             Engine=Self.Engine,
         ],
         shared_ptr: MutPointer[
-            Scalar[Self.cache_dtype], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.cache_dtype], MutAnyOrigin, address_space=.shared
         ],
         total_rows: OptionalReg[Int] = None,
     ):
@@ -386,16 +386,16 @@ struct VBufferRDNA[
         ), "depth must be 64, 128, 256, or 512"
 
         self.load_tile = tt_stack_allocation[
-            Self.cache_dtype, address_space=.LOCAL
+            Self.cache_dtype, address_space=.local
         ](Self.load_layout)
         self.mma_tile = tt_stack_allocation[
-            Self.cache_dtype, address_space=.LOCAL
+            Self.cache_dtype, address_space=.local
         ](Self.mma_tile_layout)
         self.smem_tile = Self.SmemTileType(shared_ptr, Self.smem_layout)
         self.gmem_tile = gmem_tile
         self.strip_idx = 0
         self.current_stage = 0
-        self.remaining_rows = total_rows.or_else(Int.MAX)
+        self.remaining_rows = total_rows.or_else(Int.max)
 
     @inline(.always)
     @staticmethod
@@ -611,7 +611,7 @@ struct QRegisterBufferRDNA[
         Self.dtype,
         type_of(Self.reg_tile_layout),
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     comptime mma_tile_layout = row_major[Self.num_mmas, Self.rdna_frag_size]()
@@ -619,7 +619,7 @@ struct QRegisterBufferRDNA[
         Self.dtype,
         type_of(Self.mma_tile_layout),
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -636,9 +636,7 @@ struct QRegisterBufferRDNA[
         q_engine: TensorEngine,
     ](
         out self,
-        tensor: TileTensor[
-            Self.dtype, q_layout, ImmutAnyOrigin, Engine=q_engine
-        ],
+        tensor: TileTensor[Self.dtype, q_layout, ImmAnyOrigin, Engine=q_engine],
         valid_rows: Int,
     ):
         """Load each warp's Q sub-tile from DRAM into register MMA
@@ -654,7 +652,7 @@ struct QRegisterBufferRDNA[
                 size for decode or the clamped sequence tile size for
                 prefill.
         """
-        self.reg_tile = tt_stack_allocation[Self.dtype, address_space=.LOCAL](
+        self.reg_tile = tt_stack_allocation[Self.dtype, address_space=.local](
             Self.reg_tile_layout
         )
 
@@ -761,7 +759,7 @@ struct OutputRegisterBufferRDNA[
         Self.dtype,
         type_of(Self.reg_tile_layout),
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -769,7 +767,7 @@ struct OutputRegisterBufferRDNA[
 
     @inline(.always)
     def __init__(out self):
-        self.reg_tile = tt_stack_allocation[Self.dtype, address_space=.LOCAL](
+        self.reg_tile = tt_stack_allocation[Self.dtype, address_space=.local](
             Self.reg_tile_layout
         )
 
@@ -838,14 +836,14 @@ struct PRegisterBufferRDNA[
         Self.accum_type_,
         type_of(Self.reg_tile_layout),
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     comptime MMATileType = TileTensor[
         Self.mma_dtype,
         type_of(Self.mma_tile_layout),
         MutAnyOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -853,18 +851,18 @@ struct PRegisterBufferRDNA[
 
     @__allow_legacy_any_origin_fields
     var shared_memory_ptr: MutPointer[
-        Scalar[Self.dtype], MutAnyOrigin, address_space=.SHARED
+        Scalar[Self.dtype], MutAnyOrigin, address_space=.shared
     ]
 
     @inline(.always)
     def __init__(
         out self,
         shared_ptr: MutPointer[
-            Scalar[Self.dtype], MutAnyOrigin, address_space=.SHARED
+            Scalar[Self.dtype], MutAnyOrigin, address_space=.shared
         ],
     ):
         self.reg_tile = tt_stack_allocation[
-            Self.accum_type_, address_space=.LOCAL
+            Self.accum_type_, address_space=.local
         ](Self.reg_tile_layout)
         self.shared_memory_ptr = shared_ptr
 
@@ -880,7 +878,7 @@ struct PRegisterBufferRDNA[
                 BK chunk.
         """
         var mma_reg_tile = tt_stack_allocation[
-            Self.mma_dtype, address_space=.LOCAL
+            Self.mma_dtype, address_space=.local
         ](Self.mma_tile_layout)
         var warp_row = get_warp_coords[Self.BN, Self.WN]()[0]
         var warp_base_seq = warp_row * Self.WM
@@ -941,7 +939,7 @@ struct PRegisterBufferRDNA[
         var lane = lane_id()
         var lane_key_group, lane_seq_offset = divmod(lane, 16)
 
-        var reg_ptr = self.reg_tile.ptr
+        var reg_ptr = self.reg_tile.unsafe_ptr()
 
         comptime for m_mma in range(Self.num_m_mmas):
             comptime for n_mma_local in range(num_n_mmas_per_bk):

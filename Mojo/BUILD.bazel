@@ -1040,9 +1040,9 @@ modular_shared_library(
         "//Mojo/stdlib/std:__pkg__",
         "//Mojo/test/max_license/profiling:__pkg__",
         "//Mojo/test/tracy:__pkg__",
-        "//mach/crates/max-sys-internal:__pkg__",
         "//max/examples/capi:__pkg__",
         "//max/lib/max_license:__pkg__",
+        "//max/mach/crates/max-sys-internal:__pkg__",
         "//max/python/max:__pkg__",
         "//max/python/max/_mlir/_mlir_libs:__pkg__",
         "//max/tests/integration/c:__pkg__",
@@ -1195,14 +1195,21 @@ modular_cc_library(
 modular_cc_library(
     name = "TargetTraits",
     # TargetLowering.{cpp,h} live in this same directory but belong to the
-    # separate :TargetLowering target, so exclude them from this recursive glob.
+    # separate :TargetLowering target, and NVPTX belongs to :NVPTXTraits, so
+    # exclude them from this recursive glob.
     srcs = glob(
         ["lib/Target/**/*.cpp"],
-        exclude = ["lib/Target/TargetLowering.cpp"],
+        exclude = [
+            "lib/Target/TargetLowering.cpp",
+            "lib/Target/max_license/NVPTX/**",
+        ],
     ),
     hdrs = glob(
         ["lib/Target/**/*.h"],
-        exclude = ["lib/Target/TargetLowering.h"],
+        exclude = [
+            "lib/Target/TargetLowering.h",
+            "lib/Target/max_license/NVPTX/**",
+        ],
     ),
     strip_include_prefix = "lib",
     visibility = [
@@ -1221,6 +1228,27 @@ modular_cc_library(
     alwayslink = True,
 )
 
+# NVPTX is built outside the per-target globs so a compiler plugin can link it
+# too. :ObjectCompiler links :NVPTXLowering and :NVPTXBackend, so every binary
+# with a codegen stack keeps NVPTX.
+modular_cc_library(
+    name = "NVPTXTraits",
+    srcs = glob(
+        ["lib/Target/max_license/NVPTX/*.cpp"],
+        # Owned by :mojo-compiler-nvptx-plugin.
+        exclude = ["lib/Target/max_license/NVPTX/NVPTXPlugin.cpp"],
+    ),
+    hdrs = glob(["lib/Target/max_license/NVPTX/*.h"]),
+    strip_include_prefix = "lib",
+    deps = [
+        ":TargetTraits",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+    ],
+    # Self-registered via static initializer, never referenced directly.
+    alwayslink = True,
+)
+
 modular_cc_library(
     name = "KGENToLLVM",
     srcs = glob(
@@ -1228,16 +1256,16 @@ modular_cc_library(
             "lib/KGENToLLVM/*.cpp",
             "lib/KGENToLLVM/Target/**/*.cpp",
         ],
-        # For OSS
-        allow_empty = True,
+        # Owned by :NVPTXLowering.
+        exclude = ["lib/KGENToLLVM/Target/max_license/NVPTX/**"],
     ),
     hdrs = glob(
         [
             "lib/KGENToLLVM/*.h",
             "lib/KGENToLLVM/Target/**/*.h",
         ],
-        # For OSS
-        allow_empty = True,
+        # Owned by :NVPTXLowering.
+        exclude = ["lib/KGENToLLVM/Target/max_license/NVPTX/**"],
     ),
     strip_include_prefix = "lib",
     visibility = [
@@ -1261,6 +1289,31 @@ modular_cc_library(
     # TargetLowering implementations self-register via a static initializer and
     # aren't referenced directly, so the linker would drop them. Force them to
     # be linked.
+    alwayslink = True,
+)
+
+modular_cc_library(
+    name = "NVPTXLowering",
+    srcs = glob(["lib/KGENToLLVM/Target/max_license/NVPTX/*.cpp"]),
+    hdrs = glob(["lib/KGENToLLVM/Target/max_license/NVPTX/*.h"]),
+    strip_include_prefix = "lib",
+    deps = [
+        ":KGENDialect",
+        ":KGENToLLVM",
+        ":NVPTXTraits",
+        ":POPDialect",
+        ":TargetLowering",
+        "//Support:Compiler",
+        "//Support:DebugInfoDialect",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:LLVMDialect",
+        "@llvm-project//mlir:NVVMDialect",
+        "@llvm-project//mlir:NVVMToLLVM",
+        "@llvm-project//mlir:Pass",
+    ],
+    # Self-registered via static initializer, never referenced directly.
     alwayslink = True,
 )
 
@@ -1377,8 +1430,14 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/LLVM/Transforms/*.h",
             "lib/Compiler/ObjectCompiler/Target/**/*.h",
         ],
-        # Owned by :HostBackend.
-        exclude = ["lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h"],
+        exclude = [
+            # Owned by :ObjectCompiler.SetFunctionAttributes.
+            "lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.h",
+            # Owned by :HostBackend.
+            "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
+            # Owned by :NVPTXBackend.
+            "lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/**",
+        ],
     ),
     strip_include_prefix = "lib/Compiler/ObjectCompiler",
     tags = ["no-clang-tidy-headers"],
@@ -1442,6 +1501,46 @@ modular_cc_library(
     alwayslink = True,
 )
 
+# Split out to break the :ObjectCompiler -> :NVPTXBackend -> :ObjectCompiler
+# cycle.
+modular_cc_library(
+    name = "ObjectCompiler.SetFunctionAttributes",
+    srcs = ["lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.cpp"],
+    hdrs = ["lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.h"],
+    strip_include_prefix = "lib/Compiler/ObjectCompiler",
+    visibility = ["//visibility:private"],
+    deps = [
+        "@llvm-project//llvm:CodeGen",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
+modular_cc_library(
+    name = "NVPTXBackend",
+    srcs = glob(["lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/*.cpp"]),
+    hdrs = glob(["lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/*.h"]),
+    strip_include_prefix = "lib/Compiler/ObjectCompiler",
+    deps = [
+        ":HostBackend",
+        ":NVPTXTraits",
+        ":ObjectCompiler.SetFunctionAttributes",
+        ":TargetBackend.headers",
+        ":ToolCommon",
+        "//Support:Buffer",
+        "//Support:DebugInfoDialect",
+        "@llvm-project//llvm:Core",
+        "@llvm-project//llvm:Passes",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//llvm:Target",
+        "@llvm-project//llvm:TargetParser",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:NVVMDialect",
+    ],
+    # Self-registered via static initializer, never referenced directly.
+    alwayslink = True,
+)
+
 modular_cc_library(
     name = "ObjectCompiler",
     srcs = glob(
@@ -1452,21 +1551,25 @@ modular_cc_library(
             "lib/Compiler/ObjectCompiler/Target/**/*.cpp",
             "lib/Compiler/ObjectCompiler/Target/**/*.h",
         ],
-        # Owned by :HostBackend.
         exclude = [
+            # Owned by :ObjectCompiler.SetFunctionAttributes.
+            "lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.cpp",
+            # Owned by :HostBackend.
             "lib/Compiler/ObjectCompiler/Target/TargetBackend.cpp",
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.cpp",
             "lib/Compiler/ObjectCompiler/Target/Host/HostBackend.h",
+            # Owned by :NVPTXBackend.
+            "lib/Compiler/ObjectCompiler/Target/max_license/NVPTX/**",
         ],
     ),
-    data = [
-        "@llvm-project//lld:lld",
-    ],
     deps = [
         ":Compiler",
         ":HostBackend",
         ":KGENToLLVM",
+        ":NVPTXBackend",
+        ":NVPTXLowering",
         ":ObjectCompiler.BitcodeWriter",
+        ":ObjectCompiler.SetFunctionAttributes",
         ":Pipeline",
         ":TargetBackend.headers",
         ":TargetTraits",
@@ -1481,6 +1584,27 @@ modular_cc_library(
     # static initializer and aren't referenced directly, so the linker would
     # drop them. Force them to be linked.
     alwayslink = True,
+)
+
+# The NVPTX target as a compiler plugin.
+# The compiler loads it only when modular.cfg or
+# MODULAR_COMPILER_PLUGINS names it.
+modular_shared_library(
+    name = "mojo-compiler-nvptx-plugin",
+    srcs = glob(["lib/Target/max_license/NVPTX/NVPTXPlugin*.cpp"]),
+    dynamic_deps = [
+        ":KGENPassCLOptions",
+        "@llvm-project//clang:clangBasic",
+        "@llvm-project//llvm:LLVM",
+        "//MLRT:Driver/Compilation",
+        "//bazel/internal:MLIR",
+    ],
+    deps = [
+        ":NVPTXBackend",
+        ":NVPTXLowering",
+        ":NVPTXTraits",
+        "//Support:SymbolExport",
+    ],
 )
 
 modular_cc_library(
@@ -1587,10 +1711,47 @@ modular_cc_library(
     ],
 )
 
+# Process-wide KGEN command-line state. A shared library, so the host and every
+# compiler plugin it loads use one copy. Every image that can load a compiler
+# plugin takes this in `dynamic_deps`.
+modular_shared_library(
+    name = "KGENPassCLOptions",
+    srcs = [
+        "lib/ToolCommon/Debug.cpp",
+        "lib/ToolCommon/KGENPassCLOptions.cpp",
+    ],
+    hdrs = [
+        "include/Mojo/ToolCommon/Debug.h",
+        "include/Mojo/ToolCommon/KGENPassCLOptions.h",
+    ],
+    dynamic_deps = ["@llvm-project//llvm:LLVM"],
+    includes = ["include"],
+    visibility = [
+        "//Mojo:consumers",
+        "//Mojo:plugin_consumers",
+    ],
+    deps = [
+        "//Support:SymbolExport",
+        "@llvm-project//llvm:Support",
+    ],
+)
+
 modular_cc_library(
     name = "ToolCommon",
-    srcs = glob(["lib/ToolCommon/**/*.cpp"]),
-    hdrs = glob(["include/Mojo/ToolCommon/**/*.h"]),
+    srcs = glob(
+        ["lib/ToolCommon/**/*.cpp"],
+        exclude = [
+            "lib/ToolCommon/Debug.cpp",
+            "lib/ToolCommon/KGENPassCLOptions.cpp",
+        ],
+    ),
+    hdrs = glob(
+        ["include/Mojo/ToolCommon/**/*.h"],
+        exclude = [
+            "include/Mojo/ToolCommon/Debug.h",
+            "include/Mojo/ToolCommon/KGENPassCLOptions.h",
+        ],
+    ),
     visibility = [
         "//Mojo:consumers",
         "//Mojo:plugin_consumers",
@@ -1601,6 +1762,7 @@ modular_cc_library(
         ":ExecutionEngine",
         ":HLCFDialect",
         ":Interpreter",
+        ":KGENPassCLOptions.static",
         ":KGENPassesIncGen",
         ":LITDialect",
         ":POPDialect",

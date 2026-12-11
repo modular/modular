@@ -64,6 +64,13 @@ Graph constants
 
    ConstantInputs
 
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   allocate_static_buffers
+
 Batch context lengths
 ---------------------
 

@@ -168,7 +168,7 @@ class Qwen25VLEncoderModel(ComponentModel):
     def __call__(self, token_input: Any) -> tuple[Any]:
         """Run text encoder: embed_tokens → transformer → normed output.
 
-        Accepts both Buffer (v2) and experimental Tensor (v3 compat).
+        Accepts a :class:`~max.driver.Buffer` or a :class:`~max.tensor.Tensor`.
         Returns a tuple wrapping the result in the same type as input.
         """
         # Extract Buffer from _Tensor if needed

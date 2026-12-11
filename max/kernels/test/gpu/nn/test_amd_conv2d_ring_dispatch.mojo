@@ -71,13 +71,13 @@ def _exec[
     pad: Int,
 ](
     ctx: DeviceContext,
-    x: TileTensor[mut=True, dt, address_space=.GENERIC, ...],
-    w: TileTensor[dt, address_space=.GENERIC, ...],
-    ref_tt: TileTensor[mut=True, dt, address_space=.GENERIC, ...],
-    got: TileTensor[mut=True, dt, address_space=.GENERIC, ...],
-    bias_tt: TileTensor[dt, address_space=.GENERIC, ...],
-    src: TileTensor[mut=True, dt, address_space=.GENERIC, ...],
-    flags: TileTensor[mut=True, .int32, address_space=.GENERIC, ...],
+    x: TileTensor[mut=True, dt, address_space=.generic, ...],
+    w: TileTensor[dt, address_space=.generic, ...],
+    ref_tt: TileTensor[mut=True, dt, address_space=.generic, ...],
+    got: TileTensor[mut=True, dt, address_space=.generic, ...],
+    bias_tt: TileTensor[dt, address_space=.generic, ...],
+    src: TileTensor[mut=True, dt, address_space=.generic, ...],
+    flags: TileTensor[mut=True, .int32, address_space=.generic, ...],
 ) raises:
     """MIOpen's convolution into `ref_tt`, and `conv_gpu`'s into `got` with the
     epilogue `mode` names."""
@@ -257,7 +257,7 @@ def run_case[
     ctx.enqueue_copy(src_buf, src_host)
     ctx.enqueue_copy(bias_buf, bias_host)
     # a poisoned output: a path that never stores must not match
-    got_buf.enqueue_fill(Scalar[dt].MAX_FINITE)
+    got_buf.enqueue_fill(Scalar[dt].max_finite)
 
     var x = TileTensor(x_buf, row_major[N, H, W, C]())
     var ref_tt = TileTensor(ref_buf, row_major[N, H_out, W_out, F]())

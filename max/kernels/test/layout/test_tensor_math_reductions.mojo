@@ -85,9 +85,7 @@ def test_vector_elements() raises:
 
 
 def test_nested_outer_dimensions() raises:
-    var storage = Array[Float32, 16](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var storage = Array[Float32, 16](fill_with=lambda i: Float32(i))
     var inp = TileTensor(
         storage,
         Layout(

@@ -180,23 +180,23 @@ struct HopperMatmulSM90Kernel_SMem[
 
     # Accessor functions (like SM100 pattern)
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.ATileArray:
         """Get A tile array accessor (TileTensor-based)."""
         return Self.ATileArray(self.a_tiles_storage.unsafe_ptr())
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.BTileArray:
         """Get B tile array accessor (TileTensor-based)."""
         return Self.BTileArray(self.b_tiles_storage.unsafe_ptr())
 
     @inline(.always)
-    def c_tile(ref[AddressSpace.SHARED] self) -> Self.CTile:
+    def c_tile(ref[AddressSpace.shared] self) -> Self.CTile:
         """Get C tile accessor (TileTensor-based)."""
         return Self.CTileArray(self.c_tile_storage.unsafe_ptr())[0]
 
     @inline(.always)
     def create_pipeline(
-        ref[AddressSpace.SHARED] self,
+        ref[AddressSpace.shared] self,
     ) -> ProducerConsumerPipeline[Self._num_barrier_stages]:
         """Create producer-consumer pipeline from barrier storage."""
         return self.barriers.create_pipeline()
@@ -345,7 +345,7 @@ struct HopperMatmulSM90Kernel[
         Self.accum_type,
         type_of(Self.AccumRegTileLayout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     comptime cluster_size = Int(
@@ -510,7 +510,7 @@ struct HopperMatmulSM90Kernel[
     @inline(.always)
     def allocate_accum_reg_tile() -> Self.AccumRegTile:
         """Allocates one WGMMA accumulator tile in registers."""
-        return stack_allocation[Self.accum_type, address_space=.LOCAL](
+        return stack_allocation[Self.accum_type, address_space=.local](
             Self.AccumRegTileLayout
         )
 
@@ -616,7 +616,7 @@ struct HopperMatmulSM90Kernel[
         has_compute_fn: Bool = False,
     ](
         c_tma_op: TMATensorTile[Self.c_type, _, _],
-        c: TileTensor[mut=True, Self.c_type, address_space=.GENERIC, ...],
+        c: TileTensor[mut=True, Self.c_type, address_space=.generic, ...],
         c_tile: Self.SMem.CTile,
         output_reg_tile: Self.AccumRegTile,
         warp_group_thread_idx: Int,
@@ -744,10 +744,10 @@ struct HopperMatmulSM90Kernel[
         ](),
     ](
         a: TileTensor[
-            Self.a_type, Self.a_layout, ImmutAnyOrigin, Engine=Self.a_engine
+            Self.a_type, Self.a_layout, ImmAnyOrigin, Engine=Self.a_engine
         ],
         b: TileTensor[
-            Self.b_type, Self.b_layout, ImmutAnyOrigin, Engine=Self.b_engine
+            Self.b_type, Self.b_layout, ImmAnyOrigin, Engine=Self.b_engine
         ],
     ) -> Tuple[
         TileLoaderCPAsync[
@@ -901,10 +901,10 @@ struct HopperMatmulSM90Kernel[
         b_tma_op: TMATensorTile[Self.b_type, b_tile_shape, b_desc_shape],
         c_tma_op: TMATensorTile[Self.c_type, c_tile_shape, c_desc_shape],
         a: TileTensor[
-            Self.a_type, a_tensor_layout, ImmutAnyOrigin, Engine=Self.a_engine
+            Self.a_type, a_tensor_layout, ImmAnyOrigin, Engine=Self.a_engine
         ],
         b: TileTensor[
-            Self.b_type, b_tensor_layout, ImmutAnyOrigin, Engine=Self.b_engine
+            Self.b_type, b_tensor_layout, ImmAnyOrigin, Engine=Self.b_engine
         ],
         c: TileTensor[
             Self.c_type, c_tensor_layout, MutAnyOrigin, Engine=Self.c_engine
@@ -963,7 +963,7 @@ struct HopperMatmulSM90Kernel[
         var wgmma_op = Self.WgmmaOp()
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SMem]()[]
 
@@ -1150,7 +1150,7 @@ struct HopperMatmulSM90Kernel[
         var wgmma_op = Self.WgmmaOp()
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SMem]()[]
 
@@ -1406,7 +1406,7 @@ struct HopperMatmulSM90Kernel[
         var wgmma_op = Self.WgmmaOp()
         ref smem = external_memory[
             UInt8,
-            address_space=.SHARED,
+            address_space=.shared,
             alignment=128,
         ]().unsafe_bitcast[Self.SMem]()[]
 
@@ -1519,7 +1519,7 @@ struct HopperMatmulSM90Kernel[
             comptime if has_compute_fn or has_epilogue_fn:
                 # `c_by_expert` indexes this group's rows from 0; the
                 # epilogues take rows of all of `c`.
-                var c_ptr = c.ptr
+                var c_ptr = c.unsafe_ptr()
 
                 @inline(.always)
                 @__allow_legacy_any_origin_fields

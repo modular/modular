@@ -119,6 +119,36 @@ kgen.generator @field_attr<life: !lit.origin<false>>
   hlcf.return
 }
 
+// CHECK-LABEL: kgen.generator @element_attr<life: origin<false>, index>(
+// CHECK-SAME: %arg0: !lit.ref<!lit.struct<@Foo>, imm life[idx index]>)
+kgen.generator @element_attr<life: !lit.origin<false>, index: index>(
+    %arg0: !lit.ref<@Foo, imm life[idx index]>) {
+  // CHECK-NEXT: "constant_element"() {attr = #lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, 0 : index> : !lit.origin<false>} : () -> ()
+  "constant_element"() {
+    attr = #lit.origin.element<
+      #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+      0 : index> : !lit.origin<false>
+  } : () -> ()
+
+  // CHECK-NEXT: "parametric_element"() {attr = #lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>} : () -> ()
+  "parametric_element"() {
+    attr = #lit.origin.element<
+      #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+      #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>
+  } : () -> ()
+
+  // CHECK-NEXT: "nested_element"() {attr = #lit.origin.element<#lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>, 1 : index> : !lit.origin<false>} : () -> ()
+  "nested_element"() {
+    attr = #lit.origin.element<
+      #lit.origin.element<
+        #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+        #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>,
+      1 : index> : !lit.origin<false>
+  } : () -> ()
+
+  hlcf.return
+}
+
 // CHECK-LABEL: kgen.generator @interior_origin_attr<orig: origin<false>>(
 // CHECK-SAME: %arg0: !lit.ref<!lit.struct<@Foo>, imm orig["interior"]->field>
 // CHECK-SAME: %arg1: !lit.ref<!lit.struct<@Foo>, imm orig["interior"]->a["pointee"]>)
@@ -178,6 +208,16 @@ kgen.generator @lifetime_union<x: !lit.origin<false>, y: !lit.origin<false>>() {
                                :origin<false> #lit.origin.field<#kgen.param.decl.ref<"x"> : !lit.origin<false>, "field0">,
                                :origin<false> #kgen.param.decl.ref<"x">>
         : !lit.origin<false>} : () -> ()
+
+  // CHECK-NEXT: "element_absorbed"() {a = #kgen.param.decl.ref<"x"> : !lit.origin<false>} : () -> ()
+  "element_absorbed"() {
+    a = #lit.origin.union<
+      :origin<false> #kgen.param.decl.ref<"x">,
+      :origin<false> #lit.origin.element<
+        #kgen.param.decl.ref<"x"> : !lit.origin<false>,
+        0 : index> : !lit.origin<false>>
+      : !lit.origin<false>
+  } : () -> ()
 
   // CHECK-NEXT: "e"() {a = #lit<origin.union <:origin<false> *[0,1], :origin<false> *[1,0]>> : !lit.origin<false>}
   "e"() {a = #lit.origin.union<:origin<false> #lit.implicit.origin.ref<1, 0>,

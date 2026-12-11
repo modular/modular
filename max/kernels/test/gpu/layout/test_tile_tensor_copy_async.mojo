@@ -62,7 +62,7 @@ def async_kernel[
 
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
 
@@ -91,7 +91,7 @@ def async_swizzled_kernel[
 
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
 
@@ -119,7 +119,7 @@ def async_vectorized_kernel[
 
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
 
@@ -149,7 +149,7 @@ def _async_masked_kernel[
 
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
 
@@ -207,7 +207,7 @@ def async_masked_nan_fill_kernel[
 
     var src = TileTensor(src_ptr, row_major[_N, _N]())
     var dst = TileTensor(dst_ptr, row_major[_N, _N]())
-    var smem = stack_allocation[dtype=DType.float32, address_space=.SHARED](
+    var smem = stack_allocation[dtype=DType.float32, address_space=.shared](
         row_major[_N, _N]()
     )
 

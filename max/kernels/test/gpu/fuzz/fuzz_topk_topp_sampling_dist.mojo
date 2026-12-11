@@ -186,9 +186,7 @@ def _above(
     """
     var lo = bisect_left(
         len(sorted_e),
-        lambda (i: Int) {sorted_e, threshold} -> Bool: (
-            sorted_e[i] > threshold
-        ),
+        lambda i {sorted_e, threshold}: (sorted_e[i] > threshold),
     )
     return Tuple[Int, Float64](lo, prefix[lo - 1] if lo > 0 else 0.0)
 
@@ -263,7 +261,7 @@ def _check_row(
         acc += sorted_e[i]
         prefix.append(acc)
 
-    var min_kept = Float64.MAX_FINITE
+    var min_kept = Float64.max_finite
     var max_zeroed = Float64(-1)
     var kept_mass = Float64(0)
     var n_kept = 0

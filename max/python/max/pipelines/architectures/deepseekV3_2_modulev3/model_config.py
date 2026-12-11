@@ -36,6 +36,7 @@ from max.nn.kv_cache import (
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
+from max.pipelines.lib.data_parallel import check_data_parallel_experts
 from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.pipeline_parallel import (
     PartitionSpec,
@@ -285,8 +286,9 @@ def check_replica_layout(
 
     Raises:
         NotImplementedError: If replicas of several devices run without
-            expert parallelism or with allreduce EP, or the DCP degree does
-            not divide the attention tensor-parallel degree.
+            expert parallelism, any data-parallel layout runs allreduce EP,
+            or the DCP degree does not divide the attention tensor-parallel
+            degree.
     """
     n_devices = len(runtime.mesh.devices)
     dp = max(1, runtime.data_parallel_degree)
@@ -296,9 +298,10 @@ def check_replica_layout(
             "tensor-parallel replicas on a (dp, tp) mesh, which needs expert "
             "parallelism; without it, use one replica per device."
         )
-    if 1 < dp < n_devices and (
-        runtime.ep_use_allreduce
-        or (runtime.ep is not None and runtime.ep.use_allreduce)
+    if (
+        1 < dp < n_devices
+        and runtime.ep is not None
+        and runtime.ep.use_allreduce
     ):
         raise NotImplementedError(
             f"data_parallel_degree={dp} over {n_devices} devices runs "
@@ -309,6 +312,7 @@ def check_replica_layout(
             "tp group. Turn off ep_use_allreduce, or use one replica per "
             "device."
         )
+    check_data_parallel_experts(dp, runtime.ep)
     attention_tp = n_devices // dp
     dcp = config.decode_context_parallel_degree
     if dcp > 1 and attention_tp % dcp:
@@ -317,6 +321,26 @@ def check_replica_layout(
             f"tensor-parallel degree ({attention_tp}: {n_devices} devices "
             f"over {dp} replicas), so that its groups tile each replica."
         )
+
+
+# K3.1: the indexer's K-cache storage dtypes, shared with any other
+# architecture that reuses :class:`~.layers.indexer.Indexer`.
+def resolve_indexer_cache_dtypes() -> tuple[DType, DType]:
+    """Returns the indexer K cache's ``(values, scales)`` storage dtypes.
+
+    The indexer stores its keys in float8_e4m3fn and one power-of-two E8M0
+    scale per token per layer; the scales ride in a float32 buffer, which is
+    what ``KVCacheParams.quantized_kv_cache``, the runtime ``kv_scales``
+    buffers and ``store_k_scale_cache_ragged`` all expect.
+
+    One function so a second architecture reusing this indexer cannot
+    disagree with :meth:`DeepseekV3_2Config.construct_kv_params` about them:
+    that method builds its leaf from the same two dtypes.
+
+    Returns:
+        The ``(value, scale)`` dtypes of the indexer K cache.
+    """
+    return DType.float8_e4m3fn, DType.float32
 
 
 def resolve_dcp_q_replicate(value: bool | None) -> bool:
@@ -349,7 +373,7 @@ def hisparse_params_for(
     model_config: MAXModelConfig,
     huggingface_config: AutoConfig,
 ) -> HiSparseParams | None:
-    """The Hybrid HiSparse sizes a ``--hisparse`` export compiles in.
+    """The Hybrid HiSparse sizes a ``--hisparse-offload`` export compiles in.
 
     ``None`` unless the export asked for HiSparse, which leaves the config —
     and so the graph — exactly what it is today. The hot buffer holds one
@@ -362,14 +386,14 @@ def hisparse_params_for(
         pipeline_config: The export's config, read for the speculative draft
             count.
         model_config: The target's model config, read for the KV page size
-            and the ``sparse_offload`` flag the exporter sets.
+            and the ``hisparse_offload`` flag the exporter sets.
         huggingface_config: The checkpoint's config, read for the top-k and
             the indexer schedule.
 
     Returns:
         The sizes, or ``None`` when the export leaves every page resident.
     """
-    if not model_config.kv_cache.sparse_offload:
+    if not model_config.kv_cache.hisparse_offload:
         return None
     speculative = pipeline_config.speculative
     query_rows = 1 + (
@@ -800,6 +824,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
             ),
             sparse_physical_indices=True,
             context_parallel=context_parallel,
+            sparse_offload=kv_cache_config.hisparse_offload,
         )
         # Always store the indexer's K cache in float8_e4m3fn.
         indexer_cache_dtype = DType.float8_e4m3fn
@@ -900,15 +925,9 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
             cache_dtype=cache_dtype,
         )
 
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
-        # Set only by the exporter's ``--hisparse``; ``None`` otherwise, so
-        # every existing export builds the same config it always did.
+        # ``None`` unless ``kv_cache.hisparse_offload`` is set (``max export
+        # --hisparse-offload`` or gen-mef's ``--hisparse``), so every other
+        # build gets the same config it always did.
         hisparse = hisparse_params_for(
             pipeline_config=pipeline_config,
             model_config=model_config,
@@ -953,7 +972,7 @@ class DeepseekV3_2Config(DeepseekV3Config, ExpertParallelDeploymentConfig):
             scoring_func=config.scoring_func,
             attention_bias=config.attention_bias,
             attention_dropout=config.attention_dropout,
-            graph_mode=graph_mode,
+            graph_mode="auto",
             data_parallel_degree=model_config.data_parallel_degree,
             decode_context_parallel_degree=(
                 model_config.decode_context_parallel_degree

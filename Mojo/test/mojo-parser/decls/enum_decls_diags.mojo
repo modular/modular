@@ -89,8 +89,9 @@ __enum NotImplicitlyCopyable(not ImplicitlyCopyable):
 
 
 def materialize_not_implicitly_copyable() -> NotImplicitlyCopyable:
-    # expected-error @+2 {{cannot materialize comptime value of type 'NotImplicitlyCopyable' to runtime because it is not 'ImplicitlyCopyable'}}
-    # expected-note @+1 {{use 'materialize' to explicitly materialize the value}}
+    # expected-error @+3 {{cannot materialize comptime value of type 'NotImplicitlyCopyable' to runtime because it is not 'ImplicitlyCopyable'}}
+    # expected-note @+2 {{use 'materialize' to materialize into a mutable stack object}}
+    # expected-note @+1 {{or use 'global_constant' to materialize into global constant memory}}
     return NotImplicitlyCopyable.a
 
 

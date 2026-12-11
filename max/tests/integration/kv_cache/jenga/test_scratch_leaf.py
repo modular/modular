@@ -418,12 +418,13 @@ def test_a_paged_view_scratch_leaf_stages_its_block_in_column_zero() -> None:
     plan = bm.groups[paged_ring].forward_blocks([ctx], [8])
     ((shape, _),) = ring.staged_input_shapes(1, 8).values()
     table = np.full(shape, 7, dtype=np.uint32)
-    ring.write_staged_inputs(plan[paged_ring], {paged_ring: table})
+    null = bm.pools[0].null_little_blocks[paged_ring].bid
+    ring.write_staged_inputs(plan[paged_ring], {paged_ring: table}, null)
 
     group = bm.groups[paged_ring]
     assert isinstance(group, ScratchKVGroupCoordinator)
     (block,) = group.rows[ctx.request_id][paged_ring]
     assert table[0, 0] == block.bid
-    assert not table[0, 1:].any()
+    assert (table[0, 1:] == null).all()
     assert ring.blocks_to_reserve(8, enable_prefix_caching=True) == 1
     assert not ring.cacheable

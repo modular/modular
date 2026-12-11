@@ -19,6 +19,7 @@
 # 1. Diagnose payload requirements for derived equality and hashing.
 # 2. Format a hand-written tuple payload through EnumLike.
 
+from std.builtin._enum import EnumLike
 from std.sys import get_defined_int
 
 
@@ -39,8 +40,8 @@ __union Compared(Equatable, Hashable):
 struct HandWritten(EnumLike, ImplicitlyCopyable, Writable):
     var payload: Tuple[Int]
 
-    comptime _enum_case_names = ParameterList.of["number".value].values
-    comptime _enum_case_types = TypeList.of[Trait=AnyType, Tuple[Int]].values
+    comptime _enum_case_names = ParameterList.Of["number".value].values
+    comptime _enum_case_types = TypeList.Of[Trait=AnyType, Tuple[Int]].values
 
     def _get_enum_discriminant(self) -> Int:
         return 0

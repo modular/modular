@@ -309,7 +309,7 @@ M_driver_queue::waitFlag(M_driver_flag_t flag, uint64_t value,
     hipCondition = hipStreamWaitValueEq;
     break;
   default:
-    return M_DRIVER_STATUS_UNIMPLEMENTED;
+    return M_DRIVER_STATUS_UNSUPPORTED;
   }
   M_driver_driver &driver = context.getDevice().getDriver();
   if (hipError_t r = driver.hip().hipStreamWaitValue64(

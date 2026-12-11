@@ -93,7 +93,7 @@ indexes every row once; larger steps take that launch instead, since every
 CTA's scan would grow with the step."""
 
 comptime _SharedPtr[dtype: DType] = MutPointer[
-    Scalar[dtype], MutUntrackedOrigin, address_space=.SHARED
+    Scalar[dtype], MutUntrackedOrigin, address_space=.shared
 ]
 
 
@@ -217,7 +217,7 @@ def _count_kernel[
         my_rank: The rank of this device.
     """
     comptime assert topk_ids.flat_rank == 2
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var hist_storage = Array[Int32, n_local](uninitialized=True)
     var hist = hist_storage.unsafe_ptr()
     var tid = thread_idx.x
@@ -756,9 +756,9 @@ def _dispatch_kernel[
     comptime assert expert_ids.flat_rank == 1
     comptime assert src_info.flat_rank == 2
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var layout_storage = Array[UInt32, Tables.layout_words](uninitialized=True)
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var slot_storage = Array[UInt32, Tables.slot_words](uninitialized=True)
     var tables = Tables(
         layout_storage.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
@@ -993,7 +993,7 @@ def ep_local_dispatch[
         src_info,
         EPLocalSyncCounters[n_local](
             MutPointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=Int(atomic_counters.ptr)
+                unsafe_from_address=Int(atomic_counters.unsafe_ptr())
             )
         ),
         chunk_counts,
@@ -1142,12 +1142,12 @@ def _combine_index_kernel[
         num_tokens: Tokens on this device.
     """
     comptime assert src_info.flat_rank == 2
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var row_start_storage = Array[Int32, n_local](uninitialized=True)
     var row_start = row_start_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var row_prefix_storage = Array[Int32, n_local + 1](uninitialized=True)
     var row_prefix = row_prefix_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
@@ -1270,17 +1270,17 @@ def _combine_kernel[
     comptime assert input_tokens.flat_rank == 2
     comptime assert src_info.flat_rank == 2
 
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var row_start_storage = Array[Int32, n_local](uninitialized=True)
     var row_start = row_start_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var row_prefix_storage = Array[Int32, n_local + 1](uninitialized=True)
     var row_prefix = row_prefix_storage.unsafe_ptr().unsafe_origin_cast[
         MutUntrackedOrigin
     ]()
-    @__address_space(.SHARED)
+    @__address_space(.shared)
     var mine_storage = Array[Int32, _EP_SELF_MAX_TOKENS_PER_CTA * top_k](
         uninitialized=True
     )
@@ -1487,7 +1487,7 @@ def ep_local_combine[
     comptime sm_count = gpu_ctx.default_device_info.sm_count
     var ep_counters = EPLocalSyncCounters[n_local](
         MutPointer[Int32, MutUntrackedOrigin](
-            unsafe_from_address=Int(atomic_counters.ptr)
+            unsafe_from_address=Int(atomic_counters.unsafe_ptr())
         )
     )
     var slot_rows = MutPointer[Int32, MutUntrackedOrigin](

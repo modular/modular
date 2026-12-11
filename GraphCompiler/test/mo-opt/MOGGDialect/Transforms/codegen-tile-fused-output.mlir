@@ -1,7 +1,7 @@
 // RUN: rm -rf %t && mkdir -p %t
 // RUN: env MODULAR_DEBUG=ir-output-dir=%t mo-opt %s \
 // RUN:   --mogg-import-packages="mojo-pkg-paths=%kernel_api_test_lib" \
-// RUN:   --mo-to-map --map-fuse-kernels --map-allocate-accumulating-buffers \
+// RUN:   --mo-to-map --map-fuse-kernels \
 // RUN:   --map-outline-structured-kernel-bodies \
 // RUN:   --canonicalize --cse --map-to-mogg \
 // RUN:   --mogg-conform-call-operands \
@@ -22,11 +22,11 @@
 // CHECK: struct FusionStruct_{{[0-9]+}}[spec_0: {{.*}}, spec_1: {{.*}}](managed_tensor_slice.ComputeOutputFusionTile):
 // CHECK:   var tile_0: layout.TileTensor[DType.float32, {{.*}}]
 // CHECK:   var tile_1: layout.TileTensor[DType.float32, {{.*}}]
-// CHECK:   def compute[dtype : DType, rank : Int, LayoutType : layout.TensorLayout, Copier : layout.tile_io.TileCopier](self, tile_coords: {{.*}}IndexList[rank], copier: Copier, val: layout.TileTensor[dtype, LayoutType, MutAnyOrigin]) -> layout.TileTensor[dtype, LayoutType, MutAnyOrigin]:
+// CHECK:   def compute[dtype : DType, rank : Int, LayoutType : layout.TensorLayout, Copier : layout.tile_io.TileCopier](self, tile_coords: std.utils.coord.DynamicCoord[DType.int, rank], copier: Copier, val: layout.TileTensor[dtype, LayoutType, MutAnyOrigin]) -> layout.TileTensor[dtype, LayoutType, MutAnyOrigin]:
 // CHECK:     var [[STAGE:.*]] = layout.TileTensor({{.*}}, val.layout)
 // CHECK:     var [[SRC:.*]] = self.tile_1.tile[{{.*}}](layout.Coord(Int(tile_coords[0]), Int(tile_coords[1])))
 // CHECK:     copier.copy([[STAGE]], [[SRC]].unsafe_address_space_cast[Copier.src_address_space]())
-// CHECK:     var [[RHS:.*]] = layout.TileTensor({{.*}}AddressSpace.GENERIC{{.*}}, val.layout)
+// CHECK:     var [[RHS:.*]] = layout.TileTensor({{.*}}AddressSpace.generic{{.*}}, val.layout)
 // CHECK:     var [[SUM:.*]] = builtin_kernels.elementwise.Add.elementwise(val, [[RHS]])
 // CHECK:     return rebind[layout.TileTensor[dtype, LayoutType, MutAnyOrigin]]([[SUM]])
 // CALL: var [[W:var__[0-9]+]] = _MoggLegacyTileTransformFusionTensor[DType.float32, {{.*}}](var__{{[0-9]+}}, var__{{[0-9]+}}, var__{{[0-9]+}})
@@ -46,7 +46,7 @@ mo.graph @matmul_residual_add(%a: !mo.tensor<[256, 256], f32, gpu:0>, %b: !mo.te
 // store copier. The kernel gets it wrapped in
 // `_MoggLegacyTileStoreFusionTensor`.
 // STORE: struct FusionStruct_{{[0-9]+}}[{{.*}}](managed_tensor_slice.OutputFusionTile):
-// STORE:   def store[dtype : DType, rank : Int, LayoutType : layout.TensorLayout, Copier : layout.tile_io.TileCopier, StoreCopier : layout.tile_io.TileCopier](self, tile_coords: {{.*}}IndexList[rank], copier: Copier, store_copier: StoreCopier, val: layout.TileTensor[dtype, LayoutType, MutAnyOrigin]):
+// STORE:   def store[dtype : DType, rank : Int, LayoutType : layout.TensorLayout, Copier : layout.tile_io.TileCopier, StoreCopier : layout.tile_io.TileCopier](self, tile_coords: std.utils.coord.DynamicCoord[DType.int, rank], copier: Copier, store_copier: StoreCopier, val: layout.TileTensor[dtype, LayoutType, MutAnyOrigin]):
 // STORE:     copier.copy(
 // STORE:     var [[PROD:.*]] = builtin_kernels.elementwise.Mul.elementwise(val, {{.*}})
 // STORE:     var [[OUT:.*]] = self.tile_0.tile[{{.*}}](layout.Coord(Int(tile_coords[0]), Int(tile_coords[1])))
@@ -65,7 +65,7 @@ mo.graph @rms_norm_mul(%x: !mo.tensor<[256, 256], f32, gpu:0>, %gamma: !mo.tenso
 // `compute` stages every input like the driver's `dst` and returns the tile
 // `foreach_fusion_tile` stores.
 // EW: struct FusionStruct_{{[0-9]+}}[spec_0: {{.*}}, spec_1: {{.*}}, spec_2: {{.*}}](managed_tensor_slice.ElementwiseFusionTile):
-// EW:   def compute[dtype : DType, rank : Int, LayoutType : layout.TensorLayout, Copier : layout.tile_io.TileCopier](self, tile_coords: {{.*}}IndexList[rank], copier: Copier, dst: layout.TileTensor[dtype, LayoutType, MutAnyOrigin]) -> layout.TileTensor[dtype, LayoutType, MutAnyOrigin]:
+// EW:   def compute[dtype : DType, rank : Int, LayoutType : layout.TensorLayout, Copier : layout.tile_io.TileCopier](self, tile_coords: std.utils.coord.DynamicCoord[DType.int, rank], copier: Copier, dst: layout.TileTensor[dtype, LayoutType, MutAnyOrigin]) -> layout.TileTensor[dtype, LayoutType, MutAnyOrigin]:
 // EW:     layout.TileTensor({{.*}}, dst.layout)
 // EW:     copier.copy(
 // EW:     var [[SUM:.*]] = builtin_kernels.elementwise.Add.elementwise(

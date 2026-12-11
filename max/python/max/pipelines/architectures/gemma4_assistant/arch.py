@@ -50,4 +50,5 @@ gemma4_assistant_arch = SupportedArchitecture(
     # signature declares. Its pairing encodes images eagerly, so it isn't
     # captured.
     supports_device_graph_capture=False,
+    per_row_sampling_acceptance=True,
 )

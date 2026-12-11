@@ -28,7 +28,7 @@ the output slot is written ``-1``.
 
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from max.gpu.host.info import is_cpu
@@ -426,9 +426,9 @@ def _find_batch_for_row(
 
 @__name(t"paged_sparse_kv_index_remap_row_offs_kernel")
 def _paged_sparse_kv_index_remap_row_offs_kernel(
-    logical: ImmPointer[Int32, ImmutAnyOrigin],
-    row_offsets: ImmPointer[UInt32, ImmutAnyOrigin],
-    lut: ImmPointer[UInt32, ImmutAnyOrigin],
+    logical: ImmPointer[Int32, ImmAnyOrigin],
+    row_offsets: ImmPointer[UInt32, ImmAnyOrigin],
+    lut: ImmPointer[UInt32, ImmAnyOrigin],
     physical_out: MutPointer[Int32, MutAnyOrigin],
     num_indices: Int32,
     lut_cols: Int32,
@@ -560,9 +560,9 @@ def paged_sparse_kv_index_remap[
     indices_stride: Int,
 ](
     physical_out: MutPointer[Int32, _],
-    sparse_indices: TileTensor[DType.int32, address_space=.GENERIC, ...],
-    input_row_offsets: TileTensor[DType.uint32, address_space=.GENERIC, ...],
-    kv_lookup_table: TileTensor[DType.uint32, address_space=.GENERIC, ...],
+    sparse_indices: TileTensor[DType.int32, address_space=.generic, ...],
+    input_row_offsets: TileTensor[DType.uint32, address_space=.generic, ...],
+    kv_lookup_table: TileTensor[DType.uint32, address_space=.generic, ...],
     kv_blocks: TileTensor,
     ctx: DeviceContext,
 ) raises:
@@ -598,15 +598,15 @@ def paged_sparse_kv_index_remap[
         page_size
     ](
         physical_out,
-        sparse_indices.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ](),
-        input_row_offsets.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ](),
-        kv_lookup_table.ptr.unsafe_mut_cast[True]().unsafe_origin_cast[
-            MutAnyOrigin
-        ](),
+        sparse_indices.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
+        input_row_offsets.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
+        kv_lookup_table.unsafe_ptr()
+        .unsafe_mut_cast[True]()
+        .unsafe_origin_cast[MutAnyOrigin](),
         sparse_indices.num_elements(),
         Int(kv_lookup_table.dim[1]()),
         Int(kv_lookup_table.dim[0]()),

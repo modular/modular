@@ -46,7 +46,7 @@ from max.pipelines.lib.log_probabilities import LogProbabilitiesMixin
 from max.pipelines.lib.memory_plan import MemoryPlan
 from max.profiler import traced
 
-from .batch_processor import Llama3BatchProcessor
+from .batch_processor import Llama3BatchProcessor, Llama3BatchProcessorBase
 from .data_parallel_llama import create_model as create_data_parallel_model
 from .distributed_llama import DistributedLlama3
 from .llama3 import Llama3
@@ -135,7 +135,9 @@ class LlamaModelBase(
     """Base Llama pipeline model implementation."""
 
     model_config_cls: ClassVar[type[Any]] = Llama3Config
-    batch_processor_cls: ClassVar[type[Llama3BatchProcessor]] = (
+    # Typed on the generic base so a model whose inputs are a sibling of
+    # :class:`Llama3Inputs` (Qwen3) can bind its own batch processor.
+    batch_processor_cls: ClassVar[type[Llama3BatchProcessorBase[Any]]] = (
         Llama3BatchProcessor
     )
 

@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Tests for max.nn.legacy.Module."""
 
+from collections.abc import Callable
 from typing import Generic, TypeVar, get_args, get_origin
 
 import numpy as np
@@ -242,3 +243,23 @@ def test_trace_into_one_module(session: InferenceSession) -> None:
 
     models = session.load_all(module, weights_registry=first.state_dict())
     assert set(models) == {"first", "second"}
+
+
+class AddPair(Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.layer = TestLayer()
+
+    def __call__(self, pair: tuple[TensorValue, TensorValue]) -> TensorValue:
+        first, second = pair
+        return first + second + self.layer()
+
+    def graph_forward(self) -> Callable[..., TensorValue]:
+        return lambda first, second: self((first.tensor, second.tensor))
+
+
+def test_trace_calls_graph_forward() -> None:
+    graph = AddPair().trace(_INPUT_TYPE, _INPUT_TYPE)
+
+    assert [i.type for i in graph.inputs] == [_INPUT_TYPE, _INPUT_TYPE]
+    assert graph.output_types == [_INPUT_TYPE]

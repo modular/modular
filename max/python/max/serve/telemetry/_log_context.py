@@ -41,7 +41,7 @@ batch_id_ctx: ContextVar[int | None] = ContextVar(
 )
 """The ID of the forward pass the text-generation scheduler is executing or
 logging batch_metrics for, or None. It is set only when tracing is enabled; the
-API process and the disaggregated workers never set it."""
+API process never sets it."""
 
 
 def tracing_enabled() -> bool:

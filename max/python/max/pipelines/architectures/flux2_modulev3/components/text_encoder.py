@@ -37,7 +37,8 @@ class TextEncoder(Module[[Tensor], Tensor]):
     Built directly from a HuggingFace config dict, quantization encoding,
     and device specs.  Constructs the underlying
     :class:`Mistral3TextEncoderTransformer` and places itself on
-    ``device_specs[0]`` so the caller only needs to wrap construction
+    ``device_specs``, tensor parallel over them when there are several,
+    so the caller only needs to wrap construction
     in :func:`max.functional.lazy` and drive compilation.
 
     Weight loading is decoupled from construction.  :meth:`adapt_loader`
@@ -69,7 +70,6 @@ class TextEncoder(Module[[Tensor], Tensor]):
         mistral_config.output_seq_len = FLUX2_TEXT_SEQ_LEN
 
         self.encoder = Mistral3TextEncoderTransformer(mistral_config)
-        self.to(devices[0])
 
     def forward(self, tokens: Tensor) -> Tensor:
         """Encode token IDs into fused prompt embeddings.

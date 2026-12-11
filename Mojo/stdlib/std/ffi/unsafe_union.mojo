@@ -27,9 +27,9 @@ type-checked sum types.
 
 from std.format._utils import FormatStruct, Named, TypeNames
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.sys import align_of, size_of
 
@@ -66,13 +66,13 @@ def _check_union_types[*Ts: AnyType]():
         *Ts
     ](), "UnsafeUnion requires all types to be unique"
     comptime assert Ts.all[
-        IsTriviallyDeinitable
+        is_trivially_deinitable
     ](), "UnsafeUnion requires all types to have trivial destructors"
     comptime assert Ts.all[
-        IsTriviallyCopyable
+        is_trivially_copyable
     ](), "UnsafeUnion requires all types to have trivial copy constructors"
     comptime assert Ts.all[
-        IsTriviallyMovable
+        is_trivially_movable
     ](), "UnsafeUnion requires all types to have trivial move constructors"
 
 
@@ -140,9 +140,9 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
 
     # Union uses bitwise copy/move and has no destructor, so all operations
     # are trivial regardless of element types.
-    comptime __del__is_trivial = True
-    comptime __copy_ctor_is_trivial = True
-    comptime __move_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_deinitable = True
+    comptime __unsafe_is_trivially_copyable = True
+    comptime __unsafe_is_trivially_movable = True
 
     # Use pop.union directly for C-compatible memory layout
     comptime _union_type = __mlir_type[
@@ -232,11 +232,12 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
         comptime assert Self._is_element[
             T
         ](), "type is not a union element type"
-        var ptr = Pointer(to=self._storage)._get_kgen_pointer()
-        var typed_ptr = __mlir_op.`pop.union.bitcast`[
-            _type=Pointer[T, origin, address_space=address_space]._mlir_type,
-        ](ptr)
-        return {_mlir_value = typed_ptr}
+        # Every union member starts at the address of the storage.
+        return (
+            Pointer(to=self._storage)
+            .unsafe_bitcast[T]()
+            .unsafe_origin_cast[origin]()
+        )
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders

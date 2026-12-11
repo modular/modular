@@ -2694,13 +2694,13 @@ def mla_decode_sm100_dispatch[
     # Presence of `lse_out` (inferred from it).
     LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
 ](
-    q: TileTensor[q_type, address_space=.GENERIC, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     k: k_t,
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     scale: Float32,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     mask: mask_t,
-    scalar_args_buf: NullableTileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: NullableTileTensor[.int64, address_space=.generic, ...],
     batch_size: Int,
     q_max_seq_len: Int,
     max_cache_valid_length: Int,
@@ -2784,7 +2784,7 @@ def mla_decode_sm100_dispatch[
             or scale_block_size_override >= depth
         )
     var scales_ptr = k.scales_raw_ptr()
-    if case .Some(ptr) = scales_ptr_override:
+    if case .some(ptr) = scales_ptr_override:
         scales_ptr = ptr
 
     var effective_max_cache_len = max_cache_valid_length
@@ -2834,7 +2834,7 @@ def mla_decode_sm100_dispatch[
     var num_partitions = _split[0]
     var use_small_split_pages = _split[1] == 64
 
-    if case .Some(num_partitions_in) = num_partitions_in:
+    if case .some(num_partitions_in) = num_partitions_in:
         num_partitions = num_partitions_in
 
     # =========================================================================
@@ -3015,14 +3015,14 @@ def _mla_decode_sm100_dispatch_impl[
     # Presence of `lse_out` (inferred from it).
     LseOutPtrType: OptionalPointer = NullPointer[DType.float32],
 ](
-    q: TileTensor[q_type, address_space=.GENERIC, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     k: k_t,
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     scale: Float32,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     mask: mask_t,
     scales_ptr: MutPointer[Float32, origin=MutAnyOrigin],
-    scalar_args_buf: NullableTileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: NullableTileTensor[.int64, address_space=.generic, ...],
     batch_size: Int,
     q_max_seq_len: Int,
     num_partitions: Int,
@@ -3115,7 +3115,7 @@ def _mla_decode_sm100_dispatch_impl[
         # Get input_row_offsets pointer for combine kernel's ragged output writes.
         var input_row_offsets_ptr = rebind[
             MutPointer[UInt32, origin=MutAnyOrigin]
-        ](valid_length.ptr)
+        ](valid_length.unsafe_ptr())
 
         @__allow_legacy_any_origin_fields
         def _launch_split_k_path() raises {imm}:
@@ -3484,19 +3484,19 @@ def mla_decode_sm100_sink_split_k[
     scale_block_size_override: Int = -1,
     prepared_bounds: Bool = False,
 ](
-    q: TileTensor[q_type, address_space=.GENERIC, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     k: k_t,
-    output: TileTensor[mut=True, address_space=.GENERIC, ...],
+    output: TileTensor[mut=True, address_space=.generic, ...],
     lse_accum_split_ptr: SplitAccumType,
     scale: Float32,
     batch_size: Int,
     block_z: Int,
     num_partitions: Int,
     q_max_seq_len: Int,
-    valid_length: TileTensor[.uint32, address_space=.GENERIC, ...],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     mask: mask_t,
     scales_ptr: MutPointer[Float32, origin=MutAnyOrigin],
-    scalar_args_buf: NullableTileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: NullableTileTensor[.int64, address_space=.generic, ...],
     ctx: DeviceContext,
     q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]] = None,
     d_indices: OptionalReg[MutPointer[Int32, MutAnyOrigin]] = None,
@@ -3790,7 +3790,7 @@ def mla_decode_sm100_sink_split_k[
         swizzle_mode=mla_config.kv_tma_swizzle_mode,
     ](ctx)
     var o_ptr = rebind[MutPointer[Scalar[output_type], origin=MutAnyOrigin]](
-        output.ptr
+        output.unsafe_ptr()
     )
     var num_rows_o = num_matrix_view_rows_decode(output)
     var o_tma_op = tma_tile_o[
@@ -3806,7 +3806,7 @@ def mla_decode_sm100_sink_split_k[
     # =========================================================================
     comptime if sparse:
         var q_ptr = rebind[MutPointer[Scalar[q_type], origin=MutAnyOrigin]](
-            q.ptr
+            q.unsafe_ptr()
         )
 
         comptime assert (
@@ -4042,7 +4042,7 @@ def mla_decode_sm100_sink_split_k[
         # Q_nope TMA: FP8 content, SWIZZLE_64B, BM x padded_depth (512)
         var q_ptr_fp8_content = rebind[
             MutPointer[Float8_e4m3fn, origin=MutAnyOrigin]
-        ](q.ptr)
+        ](q.unsafe_ptr())
         var q_nope_tma = tma_tile_qo[
             swizzle_mode=mla_config.content_swizzle_mode,  # SWIZZLE_64B
             BM=mla_config.BM,
@@ -4053,7 +4053,7 @@ def mla_decode_sm100_sink_split_k[
         # Q_rope TMA: BF16 rope, SWIZZLE_128B, BM x rope_depth (64)
         # Rope starts at byte offset padded_depth (512) from Q row start.
         var q_ptr_bf16_rope = rebind[MutPointer[BFloat16, origin=MutAnyOrigin]](
-            q.ptr.unsafe_offset(mla_config.padded_depth)
+            q.unsafe_ptr().unsafe_offset(mla_config.padded_depth)
         )
         var q_rope_tma = tma_tile_qo[
             swizzle_mode=mla_config.rope_swizzle_mode,  # SWIZZLE_128B
@@ -4163,7 +4163,7 @@ def mla_decode_sm100_sink_split_k[
     elif _native_fp8:
         var q_ptr_fp8 = rebind[
             MutPointer[Scalar[k_t.dtype], origin=MutAnyOrigin]
-        ](q.ptr)
+        ](q.unsafe_ptr())
         var q_tma_fp8 = tma_tile_qo[
             swizzle_mode=mla_config.kv_tma_swizzle_mode,  # SWIZZLE_64B
             BM=mla_config.BM,
@@ -4406,7 +4406,7 @@ def mla_decode_sm100_sink_split_k[
     else:
         # BF16 / old FP8 converter path: Q is BF16, create BF16 Q TMA.
         var q_ptr = rebind[MutPointer[Scalar[q_type], origin=MutAnyOrigin]](
-            q.ptr
+            q.unsafe_ptr()
         )
         var q_tma_op = tma_tile_qo[
             swizzle_mode=mla_config.swizzle_mode,
@@ -4517,7 +4517,7 @@ def launch_mla_sm100_decode_enqueue_kernel[
     valid_len: ValidLengthType,
     mask: MaskType,
     scales_ptr: MutPointer[Float32, origin=MutAnyOrigin],
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     var mla_decode_pack = MLA_Decode_Pack[
@@ -4692,7 +4692,7 @@ def launch_mla_sm100_decode_native_fp8[
     valid_len: ValidLengthType,
     mask: MaskType,
     scales_ptr: MutPointer[Float32, origin=MutAnyOrigin],
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Launch the native FP8 MLA decode kernel with FP8 Q TMA.
@@ -4800,7 +4800,7 @@ def launch_mla_sm100_decode_native_fp8_layout_g[
     valid_len: ValidLengthType,
     mask: MaskType,
     scales_ptr: MutPointer[Float32, origin=MutAnyOrigin],
-    scalar_args_buf: TileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: TileTensor[.int64, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Launch the Layout G native FP8 MLA decode kernel (BM=32, 5-stage)."""
@@ -4923,7 +4923,7 @@ def launch_mla_sm100_decode_fp8_per_token_scale_rope_aware[
     valid_len: ValidLengthType,
     mask: MaskType,
     q_scale_ptr: OptionalReg[MutPointer[Float32, MutAnyOrigin]],
-    scalar_args_buf: TileTensor[DType.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: TileTensor[DType.int64, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     """Launch the FP8 per-token-scale rope-aware MLA decode kernel with split content/rope TMAs.
@@ -5039,7 +5039,7 @@ def launch_mla_sm100_decode_sparse_qkv_fp8[
     extra_topk_lengths: TopkLengthsPtrType,
     extra_indices_stride: Int,
     extra_scales_ptr: OptionalReg[Pointer[Float32, MutAnyOrigin]],
-    scalar_args_buf: NullableTileTensor[.int64, address_space=.GENERIC, ...],
+    scalar_args_buf: NullableTileTensor[.int64, address_space=.generic, ...],
     ctx: DeviceContext,
     # Logical sparse indices for position-based causal masking; `None` keeps
     # the prior slot-count behavior. See mla_decode_utils.mojo.
@@ -5360,7 +5360,7 @@ def launch_mla_sm100_decode_sparse_qkv_fp8[
         ](ctx)
         comptime assert (
             type_of(k_tma).dtype == KernelType.k_tma_dtype
-            and type_of(k_tma).tile_shape.element_types[1].static_value
+            and type_of(k_tma).tile_shape.Ts[1].static_value
             == KernelType.kv_gather4_box_w
         ), "k_tma does not match the kernel's gather descriptor"
         ctx.enqueue_function[KernelType.kernel](

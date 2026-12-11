@@ -13,23 +13,28 @@
 """Registers Gemma 4 with the ModuleV3 registry."""
 
 import dataclasses
+import re
+from pathlib import Path
 
 from max.experimental.cascade.pipelines.common_textgen import (
     CommonTextGenPipeline,
 )
 from max.graph.weights import WeightsFormat
-from max.pipelines.architectures.gemma4.arch import gemma4_arch
-from max.pipelines.architectures.gemma4.context import Gemma4Context
-from max.pipelines.architectures.gemma4.tokenizer import Gemma4Tokenizer
-from max.pipelines.architectures.gemma4.weight_adapters import (
-    gemma4_weight_rules,
-)
-from max.pipelines.lib import GraphRole, SupportedArchitecture
+from max.pipelines.context import TextContext
+from max.pipelines.lib import GraphRole, SupportedArchitecture, WeightTransform
 from max.pipelines.modeling.types import InputModality, PipelineTask
 
+from .assistant_config import Gemma4AssistantConfig
+from .assistant_model import Gemma4AssistantModuleV3DraftArchConfig
+from .context import Gemma4Context
 from .model_config import Gemma4Config
 from .modules import Gemma4Decoder, Gemma4Vision
 from .registered_batch_processor import Gemma4ModuleV3BatchProcessor
+from .tokenizer import Gemma4Tokenizer
+from .weight_adapters import (
+    GEMMA4_ASSISTANT_WEIGHT_RULES,
+    gemma4_weight_rules,
+)
 
 gemma4_modulev3_arch = SupportedArchitecture(
     name="Gemma4ForConditionalGeneration_ModuleV3",
@@ -56,8 +61,13 @@ gemma4_modulev3_arch = SupportedArchitecture(
     use_weight_rules=True,
     config=Gemma4Config,
     tool_parser="gemma4",
-    format_spec=gemma4_arch.format_spec,
-    tokenizer_family=gemma4_arch.tokenizer_family,
+    format_spec=Path(__file__).parent / "formatspec.json",
+    tokenizer_family=lambda repo: (
+        "gemma4",
+        "nonthinking"
+        if re.search(r"(?<![a-z0-9])e[24]b(?![a-z0-9])", repo.repo_id.lower())
+        else "thinking",
+    ),
     reasoning_parser="gemma4",
     batching=Gemma4ModuleV3BatchProcessor,
     supports_overlap_scheduler=True,
@@ -76,4 +86,32 @@ gemma4_unified_modulev3_arch = dataclasses.replace(
     name="Gemma4UnifiedForConditionalGeneration_ModuleV3",
     example_repo_ids=["google/gemma-4-12B-it"],
     input_modalities={InputModality.TEXT},
+)
+
+gemma4_assistant_modulev3_arch = SupportedArchitecture(
+    name="Gemma4AssistantForCausalLM_ModuleV3",
+    example_repo_ids=[
+        "google/gemma-4-31B-it-assistant",
+        "google/gemma-4-26B-A4B-it-assistant",
+    ],
+    default_encoding=Gemma4AssistantConfig.DEFAULT_ENCODING,
+    supported_encodings=Gemma4AssistantConfig.SUPPORTED_ENCODINGS,
+    pipeline_model=None,
+    tokenizer=Gemma4Tokenizer,
+    context_type=TextContext,
+    default_weights_format=WeightsFormat.safetensors,
+    weight_adapters={
+        WeightsFormat.safetensors: WeightTransform(
+            GEMMA4_ASSISTANT_WEIGHT_RULES
+        ),
+    },
+    task=PipelineTask.TEXT_GENERATION,
+    multi_gpu_supported=True,
+    tool_parser="gemma4",
+    reasoning_parser="gemma4",
+    config=Gemma4AssistantModuleV3DraftArchConfig,
+    # The assistant reads the host's row offsets, which only the distributed
+    # signature declares. Its pairing encodes images eagerly, so it isn't
+    # captured.
+    supports_device_graph_capture=False,
 )

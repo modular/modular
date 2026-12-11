@@ -908,7 +908,8 @@ class MAXModelConfig(MAXModelConfigBase):
     huggingface_weight_revision: str = Field(
         default=hf_hub_constants.DEFAULT_REVISION,
         description=(
-            "Branch or Git revision of Hugging Face model repository to use."
+            "Branch or Git revision of the Hugging Face repository to load"
+            " the weights from."
         ),
     )
     """The branch or Git revision of the Hugging Face weights repository."""
@@ -1096,6 +1097,11 @@ class MAXModelConfig(MAXModelConfigBase):
         # but explicitly drop `_huggingface_config` to avoid serializing possibly
         # non-picklable / remote-code-derived transformer objects.
         state = self.__dict__.copy()
+        # Which fields were set explicitly is read after unpickling, as in
+        # ``draft_model.model_fields_set`` when a spawned exporter rebuilds
+        # the config.
+        state["__pydantic_fields_set__"] = set(self.__pydantic_fields_set__)
+        state["__pydantic_extra__"] = self.__pydantic_extra__
         private = getattr(self, "__pydantic_private__", None)
         if private is not None:
             private_state = dict(private)
@@ -1115,6 +1121,14 @@ class MAXModelConfig(MAXModelConfigBase):
         loading behavior defined in its property.
         """
         private_state = dict(state.pop("__pydantic_private__", None) or {})
+        object.__setattr__(
+            self,
+            "__pydantic_fields_set__",
+            state.pop("__pydantic_fields_set__", set()),
+        )
+        object.__setattr__(
+            self, "__pydantic_extra__", state.pop("__pydantic_extra__", None)
+        )
 
         self.__dict__.update(state)
 

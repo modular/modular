@@ -60,6 +60,7 @@ from std.utils.coord import dyn_coord
 from std.sys import size_of
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import ceildiv
+from std.memory import MutOpaquePointer
 
 
 @inline(.always)
@@ -241,7 +242,7 @@ def create_flat_kv_tma_tile[
     dtype: DType, //, BN: Int, BK: Int, swizzle_mode: TensorMapSwizzle
 ](
     ctx: DeviceContext,
-    ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     rows: Int,
     heads: Int,
     depth: Int,
@@ -382,11 +383,11 @@ def _compute_kv_cache_dynamic_shape_strides[
             comptime out_index = _kv_cache_out_slot[
                 drop_list, kv_cache_rank, blocks.flat_rank, i
             ]()
-            kv_cache_shape[out_index] = rebind[
-                kv_cache_shape.element_types[out_index]
-            ](Int64(dim))
+            kv_cache_shape[out_index] = rebind[kv_cache_shape.Ts[out_index]](
+                Int64(dim)
+            )
             kv_cache_strides[out_index] = rebind[
-                kv_cache_strides.element_types[out_index]
+                kv_cache_strides.Ts[out_index]
             ](Int64(stride))
             comptime if out_index == 0:
                 packed_page_stride = stride
@@ -408,9 +409,7 @@ def _compute_kv_cache_dynamic_shape_strides[
             page_stride >= packed_page_stride,
             "page_stride below the packed distance would overlap pages",
         )
-        kv_cache_strides[0] = rebind[kv_cache_strides.element_types[0]](
-            Int64(page_stride)
-        )
+        kv_cache_strides[0] = rebind[kv_cache_strides.Ts[0]](Int64(page_stride))
 
     return (kv_cache_shape, kv_cache_strides)
 
@@ -446,14 +445,10 @@ def _make_cache_tt[
     var shape_c = Coord[*ConcLayout.shape_types]()
     var stride_c = Coord[*ConcLayout.stride_types]()
     comptime for i in range(rank):
-        comptime if not shape_c.element_types[i].is_static_value:
-            shape_c[i] = rebind[shape_c.element_types[i]](
-                rebind[Int64](shape[i])
-            )
-        comptime if not stride_c.element_types[i].is_static_value:
-            stride_c[i] = rebind[stride_c.element_types[i]](
-                rebind[Int64](strides[i])
-            )
+        comptime if not shape_c.Ts[i].is_static_value:
+            shape_c[i] = rebind[shape_c.Ts[i]](rebind[Int64](shape[i]))
+        comptime if not stride_c.Ts[i].is_static_value:
+            stride_c[i] = rebind[stride_c.Ts[i]](rebind[Int64](strides[i]))
     return TileTensor[dtype, ConcLayout, ptr.origin, Engine=Engine](
         ptr=ptr, layout=ConcLayout(shape_c, stride_c)
     )
@@ -463,7 +458,7 @@ def _make_cache_tt[
 def _as_cache_tt[
     ResultLayout: TensorLayout,
     Engine: TensorEngine,
-](tt: TileTensor[address_space=.GENERIC, ...]) -> TileTensor[
+](tt: TileTensor[address_space=.generic, ...]) -> TileTensor[
     tt.dtype,
     InternalLayout[
         shape_types=ResultLayout._shape_types,
@@ -498,11 +493,11 @@ def _as_cache_tt[
                 Int(stride) == ResultLayout.static_stride[i],
                 "tensor stride does not match the cache's static stride",
             )
-        shape[i] = rebind[shape.element_types[i]](dim)
-        strides[i] = rebind[strides.element_types[i]](stride)
+        shape[i] = rebind[shape.Ts[i]](dim)
+        strides[i] = rebind[strides.Ts[i]](stride)
 
     return _make_cache_tt[tt.dtype, ResultLayout, rank, Engine=Engine](
-        tt.ptr, shape, strides
+        tt.unsafe_ptr(), shape, strides
     )
 
 
@@ -583,13 +578,13 @@ struct KVCacheStaticParams(Equatable, TrivialRegisterPassable):
 # bypassing the typed-layout alias chain where the compiler can't
 # simplify TypeList[_Flattened[...]].length to 1.
 comptime _1d_tt_layout = InternalLayout[
-    shape_types=Coord[Int64].element_types,
-    stride_types=Coord[ComptimeInt[1]].element_types,
+    shape_types=Coord[Int64].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
 ]
 
 comptime _2d_row_major_tt_layout = InternalLayout[
-    shape_types=Coord[Int64, Int64].element_types,
-    stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+    shape_types=Coord[Int64, Int64].Ts,
+    stride_types=Coord[Int64, ComptimeInt[1]].Ts,
 ]
 
 
@@ -877,8 +872,8 @@ struct PagedRowIndices[
     ](
         self,
         tma_op: TMATensorTile[dtype, tile_shape, desc_shape, True],
-        stage_base: MutPointer[Scalar[dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        stage_base: MutPointer[Scalar[dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         *,
         kv_head_idx: UInt32,
         elect: Int32,
@@ -912,9 +907,9 @@ struct PagedRowIndices[
         `expect_bytes` to the full (non-partial) byte count, since every
         `pages_per_iter * num_depth_chunks` TMA arrives at the mbar.
         """
-        comptime swizzle_gran = desc_shape.element_types[2].static_value
+        comptime swizzle_gran = desc_shape.Ts[2].static_value
         comptime num_depth_chunks = ceildiv(
-            tile_shape.element_types[2].static_value, swizzle_gran
+            tile_shape.Ts[2].static_value, swizzle_gran
         )
 
         comptime tile_rows = (
@@ -934,9 +929,7 @@ struct PagedRowIndices[
         # transaction count underflows into the next phase, and the consumer's
         # ring accounting desyncs into a hang (SM100 FA4 Layout-E, where the V
         # box row source is a reduction chunk rather than the whole tile).
-        comptime assert (
-            tile_shape.element_types[0].static_value == tma_per_issue_rows
-        ), (
+        comptime assert tile_shape.Ts[0].static_value == tma_per_issue_rows, (
             "kv TMA descriptor box rows must equal the issue-site per-issue"
             " rows; a descriptor whose box was not split by page_size was"
             " paired with a page-split issue loop"
@@ -1227,8 +1220,8 @@ struct PagedRowIndices[
     ](
         self,
         tma_op: TMATensorTile[dtype, tile_shape, desc_shape, True],
-        stage_base: MutPointer[Scalar[dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        stage_base: MutPointer[Scalar[dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         *,
         kv_head_idx: UInt32,
         elect: Int32,
@@ -1380,13 +1373,14 @@ struct PagedRowIndices[
         smem_BN: Int = Self.BN,
         eviction_policy: CacheEviction = CacheEviction.EVICT_NORMAL,
         num_iters: Int = -1,
+        oob_fill_pages: Bool = False,
         fold_chunks: Int = 1,
         row_major: Bool = False,
     ](
         self,
         tma_op: TMATensorTile[dtype, tile_shape, desc_shape, True],
-        stage_base: MutPointer[Scalar[dtype], _, address_space=.SHARED],
-        ref[AddressSpace.SHARED] mbar: SharedMemBarrier,
+        stage_base: MutPointer[Scalar[dtype], _, address_space=.shared],
+        ref[AddressSpace.shared] mbar: SharedMemBarrier,
         *,
         kv_head_idx: UInt32,
         elect: Int32,
@@ -1432,7 +1426,8 @@ struct PagedRowIndices[
         form with `num_iters=_p_k` so the actual TMA issues always
         emit as a straight-line, fully static unroll of exactly
         `k_num_valid_pages` issues. Callers must guarantee
-        `1 <= k_num_valid_pages <= k_pages_per_cta`.
+        `1 <= k_num_valid_pages <= k_pages_per_cta`, or
+        `0 <= k_num_valid_pages` when `oob_fill_pages` is set.
 
         `num_iters` is an internal dispatch knob: `-1` (default) means
         "unroll `k_pages_per_cta` iterations"; any other value fully
@@ -1460,6 +1455,12 @@ struct PagedRowIndices[
             num_iters: Internal dispatch knob controlling the unrolled
                 iteration count; `-1` means unroll all `k_pages_per_cta`
                 entries (defaults to `-1`).
+            oob_fill_pages: When `True` with `needs_partial`, also issue
+                out-of-bounds (zero-filling) TMAs for the page slots past
+                `k_num_valid_pages`, so the copy always delivers the full
+                per-CTA byte count. Callers that set it must expect the full
+                byte count, and may then pass `k_num_valid_pages == 0`
+                (defaults to `False`).
             fold_chunks: Depth-chunk fold factor; `1` emits a per-chunk loop,
                 `>= 2` folds all depth chunks into one rank-4 TMA (defaults to
                 `1`).
@@ -1486,6 +1487,7 @@ struct PagedRowIndices[
             smem_BN=smem_BN,
             eviction_policy=eviction_policy,
             num_iters=num_iters,
+            oob_fill_pages=oob_fill_pages,
             fold_chunks=fold_chunks,
             row_major=row_major,
         ](
@@ -1550,7 +1552,7 @@ trait KVCacheT(DevicePassable, TrivialRegisterPassable):
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, MutAnyOrigin, AddressSpace.generic
     ]:
         ...
 
@@ -1559,7 +1561,7 @@ trait KVCacheT(DevicePassable, TrivialRegisterPassable):
     ) -> TileTensor[
         .uint32,
         _1d_tt_layout,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
         Engine=Self.cache_lengths_engine,
     ]:
         """Returns the cache lengths as a TileTensor."""
@@ -2083,13 +2085,13 @@ struct ContinuousBatchingKVCache[
             Int64,
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.kv_params.head_size],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             ComptimeInt[Self.kv_params.num_heads * Self.kv_params.head_size],
             ComptimeInt[Self.kv_params.head_size],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime blocks_tt_type = TileTensor[
         Self.dtype,
@@ -2568,7 +2570,7 @@ struct ContinuousBatchingKVCache[
             swizzle_mode,
             fold_chunks=fold_chunks,
             row_major=row_major,
-        ](ctx, self.blocks.ptr, Int(rows))
+        ](ctx, self.blocks.unsafe_ptr(), Int(rows))
 
     @inline(.always)
     def create_gather4_tma_tile[
@@ -2631,7 +2633,7 @@ struct ContinuousBatchingKVCache[
             l2_promotion=l2_promotion,
         ](
             ctx,
-            self.blocks.ptr.unsafe_bitcast[Scalar[tma_dtype]](),
+            self.blocks.unsafe_ptr().unsafe_bitcast[Scalar[tma_dtype]](),
             self.num_kv_rows(),
         )
 
@@ -2717,7 +2719,7 @@ struct ContinuousBatchingKVCache[
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> Self.Engine.StorageType[
-        Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, MutAnyOrigin, AddressSpace.generic
     ]:
         """Offsets the blocks handle to a block through the engine.
 
@@ -2739,7 +2741,7 @@ struct ContinuousBatchingKVCache[
         )
         return rebind[
             Self.Engine.StorageType[
-                Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, MutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.blocks._offset_storage(
@@ -2785,7 +2787,7 @@ struct ContinuousBatchingKVCache[
         self,
     ) -> MutPointer[Scalar[Self.dtype], MutAnyOrigin]:
         """Returns the base pointer to the blocks tensor."""
-        return self.blocks.ptr.as_unsafe_any_origin()
+        return self.blocks.unsafe_ptr().as_unsafe_any_origin()
 
 
 struct PagedKVCache[
@@ -2850,13 +2852,13 @@ struct PagedKVCache[
             ComptimeInt[Self.page_size],
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.kv_params.head_size],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             ComptimeInt[Self.kv_params.num_heads * Self.kv_params.head_size],
             ComptimeInt[Self.kv_params.head_size],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime blocks_tt_type = TileTensor[
         Self.dtype,
@@ -2918,13 +2920,13 @@ struct PagedKVCache[
             ComptimeInt[Self.page_size],
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.head_dim_granularity],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             ComptimeInt[Self.kv_params.num_heads * Self.head_dim_granularity],
             ComptimeInt[Self.head_dim_granularity],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime scales_tt_type = TileTensor[
         Self.scale_dtype,
@@ -3021,7 +3023,7 @@ struct PagedKVCache[
         self.max_seq_length = max_seq_length
         self.max_cache_length = max_cache_length
         self.scales = scales
-        if case .Some(scales_lookup_table) = scales_lookup_table:
+        if case .some(scales_lookup_table) = scales_lookup_table:
             self.scales_lookup_table = scales_lookup_table
         else:
             self.scales_lookup_table = self.lookup_table
@@ -3036,7 +3038,7 @@ struct PagedKVCache[
         # FIXME: Origin projection cannot yet rebind both writable nested
         # origins together, so this must rebuild the cache view field by field.
         var scales: OptionalReg[Self.UntrackedOriginType.scales_tt_type] = None
-        if case .Some(value) = self.scales:
+        if case .some(value) = self.scales:
             scales = value.unsafe_origin_cast[MutUntrackedOrigin]()
 
         return Self.UntrackedOriginType(
@@ -3260,7 +3262,13 @@ struct PagedKVCache[
 
     @inline(.always)
     def row_idx(self, batch_idx: UInt32, tok_idx: UInt32) -> UInt32:
-        """Returns the row idx when viewing the memory as a matrix."""
+        """Returns the row idx when viewing the memory as a matrix.
+
+        The fold `block * stride + row` is 32 bits wide, so a leaf MAX does
+        not cap at int32 rows (`int32_value_row_ids=False`) must not be
+        addressed through it; use :meth:`kv_tma_coords` or a 64-bit offset
+        there. Its low bits stay exact, so an alignment residue is safe.
+        """
         var lut_block_index, tok_in_block_idx = divmod(
             Int(tok_idx), Self.page_size
         )
@@ -3528,7 +3536,7 @@ struct PagedKVCache[
             swizzle_mode,
             fold_chunks=fold_chunks,
             row_major=row_major,
-        ](ctx, self.blocks.ptr, rows)
+        ](ctx, self.blocks.unsafe_ptr(), rows)
 
     @inline(.always)
     def create_paged_tma_tile[
@@ -3733,7 +3741,7 @@ struct PagedKVCache[
             l2_promotion=l2_promotion,
         ](
             ctx,
-            self.blocks.ptr.unsafe_bitcast[Scalar[tma_dtype]](),
+            self.blocks.unsafe_ptr().unsafe_bitcast[Scalar[tma_dtype]](),
             self.num_kv_rows(),
         )
 
@@ -3780,9 +3788,11 @@ struct PagedKVCache[
         )
         # Offset past the FP8 content to reach the BF16 rope data,
         # then reinterpret the pointer as BF16.
-        var rope_ptr = self.blocks.ptr.unsafe_offset(
-            padded_depth
-        ).unsafe_bitcast[BFloat16]()
+        var rope_ptr = (
+            self.blocks.unsafe_ptr()
+            .unsafe_offset(padded_depth)
+            .unsafe_bitcast[BFloat16]()
+        )
         comptime smem_dim = coord[BN, 1, BK]
         comptime gmem_dim = coord[-1, Self.kv_params.num_heads, bf16_row_stride]
         tma = create_split_tma[smem_dim, gmem_dim, swizzle_mode](
@@ -3820,9 +3830,11 @@ struct PagedKVCache[
         reinterprets as BF16, and creates a gather4 TMA descriptor whose row
         stride is the full row width in BF16 elements.
         """
-        var rope_ptr = self.blocks.ptr.unsafe_offset(
-            padded_depth
-        ).unsafe_bitcast[BFloat16]()
+        var rope_ptr = (
+            self.blocks.unsafe_ptr()
+            .unsafe_offset(padded_depth)
+            .unsafe_bitcast[BFloat16]()
+        )
         return create_tma_tile_gather4[
             .bfloat16,
             tile_height=tile_height,
@@ -4126,7 +4138,7 @@ struct PagedKVCache[
         head_idx: Int,
         head_dim_idx: Int = 0,
     ) -> Self.blocks_engine.StorageType[
-        Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+        Self.dtype, MutAnyOrigin, AddressSpace.generic
     ]:
         """Offsets the blocks handle to a paged block through the engine.
 
@@ -4157,7 +4169,7 @@ struct PagedKVCache[
         )
         return rebind[
             Self.blocks_engine.StorageType[
-                Self.dtype, MutAnyOrigin, AddressSpace.GENERIC
+                Self.dtype, MutAnyOrigin, AddressSpace.generic
             ]
         ](
             self.blocks._offset_storage(
@@ -4185,7 +4197,7 @@ struct PagedKVCache[
         assert self.scales is not None, "Quantization scale factors not set."
         var scales_block = self.scales.value()
 
-        var scales_ptr = scales_block.ptr.unsafe_offset(
+        var scales_ptr = scales_block.unsafe_ptr().unsafe_offset(
             Int(scales_block.layout(full_scale_block_idx))
         )
         return scales_ptr.as_unsafe_any_origin()
@@ -4198,7 +4210,7 @@ struct PagedKVCache[
         dangling pointer if scales are not set."""
 
         comptime if Self.quantization_enabled:
-            return self.scales.value().ptr.as_unsafe_any_origin()
+            return self.scales.value().unsafe_ptr().as_unsafe_any_origin()
         # SAFETY: Only reached when quantization is disabled; callers guard
         # scales access behind comptime `quantization_enabled` checks.
         return MutPointer[
@@ -4210,7 +4222,7 @@ struct PagedKVCache[
         self,
     ) -> MutPointer[Scalar[Self.dtype], MutAnyOrigin]:
         """Returns the base pointer to the blocks tensor."""
-        return self.blocks.ptr.as_unsafe_any_origin()
+        return self.blocks.unsafe_ptr().as_unsafe_any_origin()
 
 
 trait KVCollectionT(ImplicitlyCopyable):
@@ -4295,7 +4307,7 @@ struct ContinuousBatchingKVCacheCollection[
             Int64,
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.kv_params.head_size],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             Int64,
@@ -4303,7 +4315,7 @@ struct ContinuousBatchingKVCacheCollection[
             ComptimeInt[Self.kv_params.num_heads * Self.kv_params.head_size],
             ComptimeInt[Self.kv_params.head_size],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime blocks_tt_type = TileTensor[
         Self.dtype, Self.blocks_tt_layout, Self.blocks_origin
@@ -4387,7 +4399,7 @@ struct ContinuousBatchingKVCacheCollection[
                 4,
                 Engine=Self.CacheType.blocks_engine,
             ](
-                self.blocks.ptr.unsafe_offset(offset),
+                self.blocks.unsafe_ptr().unsafe_offset(offset),
                 self.kv_cache_dynamic_shape,
                 self.kv_cache_dynamic_strides,
             ),
@@ -4518,7 +4530,7 @@ struct PagedKVCacheCollection[
             ComptimeInt[Self.page_size],
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.kv_params.head_size],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             Int64,
@@ -4530,7 +4542,7 @@ struct PagedKVCacheCollection[
             ComptimeInt[Self.kv_params.num_heads * Self.kv_params.head_size],
             ComptimeInt[Self.kv_params.head_size],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime blocks_tt_type = TileTensor[
         Self.dtype, Self.blocks_tt_layout, Self.blocks_origin
@@ -4552,7 +4564,7 @@ struct PagedKVCacheCollection[
             ComptimeInt[Self.page_size],
             ComptimeInt[Self.kv_params.num_heads],
             ComptimeInt[Self.head_dim_granularity],
-        ].element_types,
+        ].Ts,
         stride_types=Coord[
             Int64,
             Int64,
@@ -4564,7 +4576,7 @@ struct PagedKVCacheCollection[
             ComptimeInt[Self.kv_params.num_heads * Self.head_dim_granularity],
             ComptimeInt[Self.head_dim_granularity],
             ComptimeInt[1],
-        ].element_types,
+        ].Ts,
     ]
     comptime scales_tt_type = TileTensor[
         Self.scale_dtype, Self.scales_tt_layout, Self.scales_origin
@@ -4627,7 +4639,7 @@ struct PagedKVCacheCollection[
             Self.CacheType.lookup_table_tt_layout,
             Self.CacheType.lookup_table_tt_type.Engine,
         ](lookup_table)
-        if case .Some(scales_lookup_table) = scales_lookup_table:
+        if case .some(scales_lookup_table) = scales_lookup_table:
             self.scales_lookup_table = scales_lookup_table
         else:
             self.scales_lookup_table = self.lookup_table
@@ -4638,7 +4650,7 @@ struct PagedKVCacheCollection[
                 self.blocks, page_stride
             )
         )
-        if case .Some(scales) = scales:
+        if case .some(scales) = scales:
             self.scales = scales
             self.kv_cache_scales_dynamic_shape, self.kv_cache_scales_dynamic_strides = _compute_kv_cache_dynamic_shape_strides[
                 4, [1, 2]
@@ -4745,7 +4757,7 @@ struct PagedKVCacheCollection[
 
         var scales_tt: OptionalReg[Self.CacheType.scales_tt_type] = None
         comptime if Self.CacheType.quantization_enabled:
-            if case .Some(scales) = self.scales:
+            if case .some(scales) = self.scales:
                 var scale_offset = Int(scales.layout(kv_layer_coord))
                 scales_tt = _make_cache_tt[
                     Self.CacheType.scale_dtype,
@@ -4753,7 +4765,7 @@ struct PagedKVCacheCollection[
                     4,
                     Engine=Self.CacheType.scales_engine,
                 ](
-                    scales.ptr.unsafe_offset(scale_offset),
+                    scales.unsafe_ptr().unsafe_offset(scale_offset),
                     self.kv_cache_scales_dynamic_shape,
                     self.kv_cache_scales_dynamic_strides,
                 )
@@ -4766,7 +4778,7 @@ struct PagedKVCacheCollection[
                 4,
                 Engine=Self.CacheType.blocks_engine,
             ](
-                self.blocks.ptr.unsafe_offset(blocks_offset),
+                self.blocks.unsafe_ptr().unsafe_offset(blocks_offset),
                 self.kv_cache_dynamic_shape,
                 self.kv_cache_dynamic_strides,
             ),

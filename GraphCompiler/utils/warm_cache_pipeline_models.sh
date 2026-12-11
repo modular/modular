@@ -185,7 +185,8 @@ declare -a PIPELINES=(
   "Qwen/Qwen2.5-VL-3B-Instruct|gpu||Qwen2.5 VL 3B bfloat16"
   "Qwen/Qwen2.5-VL-7B-Instruct|gpu|nvidia-multi|Qwen2.5 VL 7B bfloat16"
   "Qwen/Qwen2.5-VL-32B-Instruct|gpu|nvidia-multi|Qwen2.5 VL 32B bfloat16"
-  "Qwen/Qwen3-8B|gpu|big,nvidia-only|Qwen3 8B bfloat16"
+  # Qwen3 text generation lives in max[contrib], which this binary does not
+  # depend on, so `max warm-cache` refuses it by design.
 
   # Other models
   "allenai/olmOCR-2-7B-1025-FP8|gpu|nvidia-only|OLMoOCR 7B FP8"
@@ -202,12 +203,8 @@ declare -a PIPELINES=(
   "kathywu95/deepseek-v3-small-random-fp8|gpu|nvidia-only,no-h100|DeepSeek V3 small FP8"
   "deepseek-ai/DeepSeek-R1|gpu|nvidia-multi,8xb200|DeepSeek R1 FP8"
 
-  # Gemma family
-  "google/gemma-3-1b-it|gpu||Gemma 3 1B bfloat16"
-  "google/gemma-3-12b-it|gpu|big|Gemma 3 12B bfloat16"
-  "google/gemma-3-27b-it|gpu|nvidia-multi|Gemma 3 27B bfloat16"
-  "RedHatAI/gemma-3-27b-it-FP8-dynamic|gpu|big,float8-support|Gemma 3 27B FP8 single GPU"
-  "RedHatAI/gemma-3-27b-it-FP8-dynamic|gpu|big,float8-support,nvidia-multi|Gemma 3 27B FP8 multi GPU"
+  # Gemma family: Gemma 3 lives in max[contrib], which this binary does not
+  # depend on, so `max warm-cache` refuses it by design.
 
   # Misc
   "HKUSTAudio/Llasa-8B|gpu|big,tts|Llasa 8B bfloat16"

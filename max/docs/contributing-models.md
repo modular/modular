@@ -1,15 +1,29 @@
 # Contributing new model architectures
 
 MAX comes with built-in support for many popular model architectures like
-`Gemma3ForCausalLM`, `Qwen2ForCausalLM`, and `LlamaForCausalLM`. You can also
-contribute new model architectures you can then serve natively with MAX
-using the `max serve` command.
+`Gemma4ForConditionalGeneration`, `Qwen2ForCausalLM`, and `LlamaForCausalLM`.
+You can also contribute new model architectures you can then serve natively
+with MAX using the `max serve` command.
 
 This document walks through the process to create a new model architecture and
 register it with MAX for serving. It's focused on the project setup and
 developer workflow—for an API programming guide using the MAX Python API, see
 the
 [custom model architectures tutorial](https://max.modular.com/develop/serve-custom-model-architectures/).
+
+## Choose where the architecture ships
+
+An architecture ships in one of two places:
+
+- **Built in**: the model serves from every MAX installation, and its package
+  lives under `max/python/max/pipelines/architectures/`. The steps below
+  register a built-in architecture.
+- **Community**: the model serves from installs that add the `max[contrib]`
+  extra. The family lives under
+  `max/contrib/python/max_contrib/architectures/`. Qwen3 and Gemma 3 text
+  generation ship this way. A config or layer that built-in architectures also
+  read lives in a neutral built-in package, such as
+  `architectures/gemma_common/`, which both trees import.
 
 ## 1. Set up your development environment
 
@@ -137,7 +151,7 @@ verification workflow:
 ./bazelw run //max/tests/integration/tools:generate_llm_logits -- \
   --device gpu \
   --framework max \
-  --pipeline gemma3-1b \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct \
   --encoding bfloat16 \
   --output /tmp/max-logits.json
 
@@ -145,7 +159,7 @@ verification workflow:
 ./bazelw run //max/tests/integration/tools:generate_llm_logits -- \
   --device gpu \
   --framework torch \
-  --pipeline gemma3-1b \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct \
   --encoding bfloat16 \
   --output /tmp/torch-logits.json
 
@@ -160,7 +174,7 @@ verification workflow:
 
 # Run verification pipeline directly (combines all steps)
 ./bazelw run //max/tests/integration/accuracy:verify_pipelines -- \
-  --pipeline Gemma-3-1B-bfloat16 \
+  --pipeline meta-llama/Llama-3.1-8B-Instruct-bfloat16 \
   --devices='gpu'
 ```
 
@@ -288,8 +302,10 @@ the [`max/pipelines/architectures/`](/max/python/max/pipelines/architectures/)
 directory, such as:
 
   - **LLaMA family**: `llama3/` - Popular open-source language models.
-  - **Gemma family**: `gemma3/` - Google's Gemma models.
-  - **Qwen family**: `qwen3/` - Alibaba's Qwen models.
+  - **Gemma family**: `gemma4/`, with the shared Gemma 3 pieces in
+    `gemma_common/` - Google's Gemma models.
+  - **Qwen family**: `qwen3_5/`, with the shared Qwen3 config and layers in
+    `qwen3_common/` - Alibaba's Qwen models.
 
   Each subdirectory represents a different model family with its own
   implementation that you can study and adapt for your custom architecture.

@@ -59,6 +59,15 @@ class KVPoolLeaf:
         bytes_per_page: The bytes one page of the leaf holds on one device.
         stride_alignment: What a padded page stride must be a multiple of, or
             ``None`` when the leaf's readers need packed pages.
+        request_private: Whether a prefix hit rebuilds the ``sliding_window``
+            leaf's pages by replaying the window below it instead of sharing
+            them. An artifact recorded before the field existed reads as
+            ``False``.
+        sparse_offload: Whether a decoding request may give up the leaf's
+            older pages to a pinned host mirror (Hybrid HiSparse), as MAX's
+            ``MLAKVCacheParams.sparse_offload`` sets it. At most one leaf of
+            an artifact sets it, a ``full`` one. An artifact recorded before
+            the field existed reads as ``False``.
     """
 
     leaf_id: str
@@ -66,6 +75,8 @@ class KVPoolLeaf:
     window_size: int | None
     bytes_per_page: int
     stride_alignment: int | None
+    request_private: bool = False
+    sparse_offload: bool = False
 
 
 @dataclass(frozen=True)
@@ -165,6 +176,11 @@ class MHAKVCache:
         dtype: The dtype the cache stores its values in.
         num_layers: The layers the cache holds.
         n_kv_heads: The key-value heads, across every device.
+        num_q_heads: The global query heads of the attention that reads the
+            cache, or ``None`` when the model does not record them.
+        attention_mask_window: The causal mask window in tokens of the
+            attention that reads the cache, which can differ from
+            ``window_size``, or ``None`` when the model does not record it.
         head_dim: The width of one key head.
         v_head_dim: The width of one value head when it differs from
             ``head_dim``, else ``None``.
@@ -212,6 +228,8 @@ class MHAKVCache:
     leaves: tuple[KVPoolLeaf, ...]
     context_parallel: ContextParallel | None = None
     dispatch: CacheDispatch | None = None
+    num_q_heads: int | None = None
+    attention_mask_window: int | None = None
 
 
 @dataclass(frozen=True)
@@ -357,16 +375,40 @@ class KVCacheLayout:
     theirs does. Each cache records its ``kind``, every parameter its graphs
     were built with, and the pool leaves MAX computes for it.
 
+    An artifact of a decoder cut into pipeline stages records each stage's
+    caches in ``stage_caches`` in place of ``caches``.
+
     Args:
         page_size: The tokens one page holds, which every cache shares.
         caches: The caches, in the order the graphs take them as inputs.
+        stage_caches: Each pipeline stage's caches, in stage order, each in
+            the order the stage's graphs take them as inputs.
+
+    Raises:
+        ArtifactError: If the layout records both ``caches`` and
+            ``stage_caches``, or fewer than two stages.
     """
 
     page_size: int
     caches: tuple[KVCache, ...]
+    stage_caches: tuple[tuple[KVCache, ...], ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.stage_caches and (self.caches or len(self.stage_caches) < 2):
+            raise ArtifactError(
+                "a layout records its caches, or two or more stages' caches"
+            )
 
     def __serialize__(self) -> Mapping[str, ArtifactType]:
         """Returns the layout as a JSON object."""
+        if self.stage_caches:
+            return {
+                "page_size": self.page_size,
+                "stage_caches": [
+                    [_serialize_cache(cache) for cache in caches]
+                    for caches in self.stage_caches
+                ],
+            }
         return {
             "page_size": self.page_size,
             "caches": [_serialize_cache(cache) for cache in self.caches],
@@ -382,10 +424,25 @@ class KVCacheLayout:
         """
         if unknown := unknown_fields(value, cls):
             raise ArtifactError(f"unknown fields {unknown}")
+        staged = "stage_caches" in value
         return cls(
             page_size=decode_field(value, "page_size", _int),
-            caches=decode_field(value, "caches", _tuple(_cache)),
+            caches=decode_field(value, "caches", _tuple(_cache))
+            if "caches" in value or not staged
+            else (),
+            stage_caches=decode_field(
+                value, "stage_caches", _tuple(_tuple(_cache))
+            )
+            if staged
+            else (),
         )
+
+
+def _check_mha_geometry(kind: str, fields: Mapping[str, ArtifactType]) -> None:
+    if kind != MHAKVCache.kind:
+        for field in ("num_q_heads", "attention_mask_window"):
+            if field in fields:
+                raise ArtifactError(f"unexpected field {field} on {kind} cache")
 
 
 def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
@@ -434,6 +491,11 @@ def _serialize_cache(cache: KVCache) -> dict[str, ArtifactType]:
                 "sparse_kv_form": cache.sparse_kv_form,
             }
         )
+    if cache.num_q_heads is not None:
+        attention["num_q_heads"] = cache.num_q_heads
+    if cache.attention_mask_window is not None:
+        attention["attention_mask_window"] = cache.attention_mask_window
+    _check_mha_geometry(cache.kind, attention)
     return (
         common
         | attention
@@ -460,13 +522,20 @@ def _serialize_dispatch(
 
 
 def _serialize_leaf(leaf: KVPoolLeaf) -> dict[str, ArtifactType]:
-    return {
+    fields: dict[str, ArtifactType] = {
         "leaf_id": leaf.leaf_id,
         "group": leaf.group,
         "window_size": leaf.window_size,
         "bytes_per_page": leaf.bytes_per_page,
         "stride_alignment": leaf.stride_alignment,
     }
+    # Written only when set, so a leaf that shares its pages serializes as
+    # it did before the field existed.
+    if leaf.request_private:
+        fields["request_private"] = True
+    if leaf.sparse_offload:
+        fields["sparse_offload"] = True
+    return fields
 
 
 def _serialize_quantization(
@@ -541,12 +610,17 @@ def _cache(value: ArtifactType) -> KVCache:
 
 
 def _mha(value: dict[str, ArtifactType], cls: type[MHAKVCache]) -> MHAKVCache:
+    _check_mha_geometry(cls.kind, value)
     obj = decode_object(value, cls)
     return cls(
         name=_str(obj["name"]),
         dtype=_dtype(obj["dtype"]),
         num_layers=_int(obj["num_layers"]),
         n_kv_heads=_int(obj["n_kv_heads"]),
+        num_q_heads=decode_optional(_int)(obj.get("num_q_heads")),
+        attention_mask_window=decode_optional(_int)(
+            obj.get("attention_mask_window")
+        ),
         head_dim=_int(obj["head_dim"]),
         v_head_dim=decode_optional(_int)(obj["v_head_dim"]),
         window_size=decode_optional(_int)(obj["window_size"]),
@@ -647,6 +721,8 @@ def _leaf(value: ArtifactType) -> KVPoolLeaf:
         window_size=decode_optional(_int)(obj["window_size"]),
         bytes_per_page=_int(obj["bytes_per_page"]),
         stride_alignment=decode_optional(_int)(obj["stride_alignment"]),
+        request_private=_bool(obj.get("request_private", False)),
+        sparse_offload=_bool(obj.get("sparse_offload", False)),
     )
 
 

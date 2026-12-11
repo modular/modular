@@ -44,7 +44,6 @@
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.math import ceildiv
-from std.memory.alloc import unsafe_alloc
 from std.random import randint, randn, seed
 from std.sys import size_of
 from std.sys.defines import get_defined_int
@@ -160,7 +159,7 @@ def bad_indices(dist: Int) raises -> Tuple[Int32, Int32]:
     if dist == SI_SENTINEL:
         return (Int32(-1), Int32(-1))
     if dist == SI_INTMAX:
-        return (Int32.MAX, Int32(0))
+        return (Int32.max, Int32(0))
     # SI_VALID: caller skips corruption.
     return (Int32(0), Int32(0))
 
@@ -186,7 +185,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         max_recv_num_tokens * msg_bytes
     )
     var dispatch_recv_count = ctx.enqueue_create_buffer[.uint64](n_experts)
-    ctx.enqueue_memset(dispatch_recv_count, UInt64.MAX_FINITE)
+    ctx.enqueue_memset(dispatch_recv_count, UInt64.max_finite)
 
     var combine_send = ctx.enqueue_create_buffer[.uint8](
         max_recv_num_tokens * combine_msg_bytes
@@ -197,7 +196,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         n_tokens_per_rank * top_k * combine_msg_bytes
     )
     var combine_recv_count = ctx.enqueue_create_buffer[.uint64](n_experts)
-    ctx.enqueue_memset(combine_recv_count, UInt64.MAX_FINITE)
+    ctx.enqueue_memset(combine_recv_count, UInt64.max_finite)
 
     var atomic_counters = ctx.enqueue_create_buffer[.int32](
         EPLocalSyncCounters[n_experts].total_size()
@@ -222,16 +221,16 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     )
 
     # ----- legitimate inputs: random unique top-k expert ids + token values
-    var host_topk = unsafe_alloc[Int32](n_tokens_per_rank * top_k)
-    var host_tokens = unsafe_alloc[Scalar[input_type]](
-        n_tokens_per_rank * hidden_size
+    var host_topk = List(length=n_tokens_per_rank * top_k, fill=Int32(0))
+    var host_tokens = List(
+        length=n_tokens_per_rank * hidden_size, fill=Scalar[input_type](0)
     )
     seed(0)
-    randint(host_topk, n_tokens_per_rank * top_k, 0, n_experts - 1)
+    randint(host_topk, 0, n_experts - 1)
     # Make each token's top-k expert ids unique (a token isn't sent to one
     # expert twice).
     for tok in range(n_tokens_per_rank):
-        var base = host_topk.unsafe_offset(tok * top_k)
+        var base = host_topk.unsafe_ptr().unsafe_offset(tok * top_k)
 
         def dup() {imm} -> Int:
             for i in range(top_k):
@@ -244,7 +243,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         while d != -1:
             randint(base.unsafe_offset(d), 1, 0, n_experts - 1)
             d = dup()
-    randn(host_tokens, n_tokens_per_rank * hidden_size)
+    randn(host_tokens)
     ctx.enqueue_copy(topk_ids_dev, host_topk)
     ctx.enqueue_copy(input_tokens_dev, host_tokens)
 
@@ -398,8 +397,9 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     )
     ctx.synchronize()
 
-    host_topk.unsafe_free()
-    host_tokens.unsafe_free()
+    # These lists' last use is an async copy; keep them alive past the sync.
+    _ = host_topk^
+    _ = host_tokens^
     _ = dispatch_send
     _ = dispatch_recv
     _ = dispatch_recv_count

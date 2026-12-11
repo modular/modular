@@ -1859,39 +1859,35 @@ std::optional<int64_t> StructType::getTypeAlign(TargetInfoAttr target) const {
   if (!naturalAlign)
     return std::nullopt;
 
-  // Respect explicit minimum alignment from @align(N) decorator.
-  // minAlignment is a TypedAttr to support future parametric alignment.
-  // For now, it should always be a concrete IntegerAttr with default value 1.
-  auto intAttr = dyn_cast<IntegerAttr>(getMinAlignment());
-  assert(intAttr && "minAlignment should be IntegerAttr until parametric "
-                    "alignment is implemented");
+  // Respect the minimum alignment an @align(N) decorator states. A
+  // parametric alignment states no number, and the optional result exists
+  // to report that.
+  auto intAttr = dyn_cast_if_present<IntegerAttr>(getMinAlignment());
+  if (!intAttr)
+    return std::nullopt;
   return std::max(*naturalAlign, intAttr.getInt());
 }
 
 ErrorOrSuccess StructType::writeTo(TypedAttr value, int64_t addr,
                                    InterpreterState &state) const {
-  int64_t offset = 0;
-  if (auto sv = dyn_cast_if_present<StructAttr>(value)) {
-    for (TypedAttr value : sv.getValues()) {
-      auto dl = ::cast<DataLayoutInterface>(value.getType());
-      // Store each element spaced apart by padding according to its alignment.
-      std::optional<int64_t> align = dl.getTypeAlign(state.getTarget());
-      std::optional<int64_t> size = dl.getTypeSize(state.getTarget());
-      if (!align || !size)
-        return Error(kStructElemLayoutError);
-      offset = llvm::alignTo(offset, *align);
-
-      ErrorOrSuccess result =
-          state.writeAttributeToMemory(addr + offset, value);
-      if (result.isError())
-        return result.takeError();
-      offset += *size;
-    }
-    return success();
+  auto sv = dyn_cast_if_present<StructAttr>(value);
+  if (!sv) {
+    return Error("struct not a writeable type, got " +
+                 mlir::debugString(value) + " instead");
   }
-
-  return Error("struct not a writeable type, got " + mlir::debugString(value) +
-               " instead");
+  // `getElementOffsets` is the layout the GEP and `getTypeSize` use. Walking
+  // the fields by store size put field 1 of `struct<(si24, si8)>` at 3, not 4.
+  std::optional<SmallVector<int64_t>> offsets =
+      getElementOffsets(state.getTarget());
+  ArrayRef<TypedAttr> values = sv.getValues();
+  if (!offsets || offsets->size() != values.size())
+    return Error(kStructElemLayoutError);
+  for (auto [offset, field] : llvm::zip_equal(*offsets, values)) {
+    ErrorOrSuccess result = state.writeAttributeToMemory(addr + offset, field);
+    if (result.isError())
+      return result.takeError();
+  }
+  return success();
 }
 
 ErrorOr<TypedAttr> StructType::readFrom(int64_t addr,
@@ -1899,21 +1895,17 @@ ErrorOr<TypedAttr> StructType::readFrom(int64_t addr,
   std::optional<SmallVector<Type>> elementTypes = getElementTypes();
   if (!elementTypes)
     return Error("cannot read from parametric struct type");
+  std::optional<SmallVector<int64_t>> offsets =
+      getElementOffsets(state.getTarget());
+  if (!offsets || offsets->size() != elementTypes->size())
+    return Error(kStructElemLayoutError);
   SmallVector<TypedAttr> values;
-  int64_t offset = 0;
-  for (Type elType : *elementTypes) {
-    auto dl = llvm::cast<DataLayoutInterface>(elType);
-    std::optional<int64_t> align = dl.getTypeAlign(state.getTarget());
-    std::optional<int64_t> size = dl.getTypeSize(state.getTarget());
-    if (!align || !size)
-      return Error(kStructElemLayoutError);
-    offset = llvm::alignTo(offset, *align);
+  for (auto [offset, elType] : llvm::zip_equal(*offsets, *elementTypes)) {
     ErrorOr<TypedAttr> value =
         state.readAttributeFromMemory(addr + offset, elType);
     if (value.isError())
       return value.takeError();
     values.push_back(value.takeValue());
-    offset += *size;
   }
   return StructAttr::get(values, *this);
 }

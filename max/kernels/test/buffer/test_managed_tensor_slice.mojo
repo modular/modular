@@ -192,9 +192,7 @@ def test_simd_load_store_2d() raises:
 
 def test_to_tile_tensor() raises:
     """Test to_tile_tensor() conversion preserves dtype, layout, and pointer."""
-    var storage = Array[Float32, 3 * 4](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
+    var storage = Array[Float32, 3 * 4](fill_with=lambda i: Float32(i))
     comptime spec = get_row_major_tensor_spec_static[.float32, 2, 3, 4]()
     var tensor = ManagedTensorSlice[
         mut=True, io_spec=IOSpec.Unknown, static_spec=spec
@@ -239,8 +237,8 @@ def test_shape_coord_static() raises:
 
     # Every dimension is statically known, so this is a compile-time fact.
     comptime assert shape.all_dims_known
-    comptime assert shape.element_types[0].static_value == 3
-    comptime assert shape.element_types[1].static_value == 4
+    comptime assert shape.Ts[0].static_value == 3
+    comptime assert shape.Ts[1].static_value == 4
 
     # The runtime values still round-trip correctly.
     var index_list = coord_to_index_list(shape)
@@ -257,7 +255,7 @@ def test_shape_coord_mixed() raises:
     ]
     comptime mixed_spec = StaticTensorSpec[
         DType.float32, 2, static_layout=mixed_layout
-    ](align_of[DType.float32](), AddressSpace.GENERIC)
+    ](align_of[DType.float32](), AddressSpace.generic)
     var tensor = ManagedTensorSlice[
         io_spec=IOSpec.Unknown, static_spec=mixed_spec
     ](storage.unsafe_ptr(), (2, 4))
@@ -266,9 +264,9 @@ def test_shape_coord_mixed() raises:
 
     # The static/dynamic structure is preserved in the Coord's type.
     comptime assert not shape.all_dims_known
-    comptime assert not shape.element_types[0].is_static_value
-    comptime assert shape.element_types[1].is_static_value
-    comptime assert shape.element_types[1].static_value == 4
+    comptime assert not shape.Ts[0].is_static_value
+    comptime assert shape.Ts[1].is_static_value
+    comptime assert shape.Ts[1].static_value == 4
 
     # The dynamic dimension is filled from the runtime shape.
     var index_list = coord_to_index_list(shape)
@@ -288,8 +286,8 @@ def test_strides_coord_static() raises:
 
     # Row-major strides are statically known, so this is a compile-time fact.
     comptime assert strides.all_dims_known
-    comptime assert strides.element_types[0].static_value == 4
-    comptime assert strides.element_types[1].static_value == 1
+    comptime assert strides.Ts[0].static_value == 4
+    comptime assert strides.Ts[1].static_value == 1
 
     # The runtime values still round-trip correctly.
     var index_list = coord_to_index_list(strides)
@@ -307,7 +305,7 @@ def test_strides_coord_mixed() raises:
     ]
     comptime mixed_spec = StaticTensorSpec[
         DType.float32, 2, static_layout=mixed_layout
-    ](align_of[DType.float32](), AddressSpace.GENERIC)
+    ](align_of[DType.float32](), AddressSpace.generic)
     var tensor = ManagedTensorSlice[
         io_spec=IOSpec.Unknown, static_spec=mixed_spec
     ](storage.unsafe_ptr(), (2, 4), (4, 1))
@@ -316,9 +314,9 @@ def test_strides_coord_mixed() raises:
 
     # The static/dynamic structure is preserved in the Coord's type.
     comptime assert not strides.all_dims_known
-    comptime assert not strides.element_types[0].is_static_value
-    comptime assert strides.element_types[1].is_static_value
-    comptime assert strides.element_types[1].static_value == 1
+    comptime assert not strides.Ts[0].is_static_value
+    comptime assert strides.Ts[1].is_static_value
+    comptime assert strides.Ts[1].static_value == 1
 
     # The dynamic stride is filled from the runtime strides.
     var index_list = coord_to_index_list(strides)
@@ -760,7 +758,7 @@ def _check_view[
     comptime layout = _IndexListToTileLayout[
         IndexList[2](-1, -1), IndexList[2](-1, stride)
     ]
-    comptime spec = StaticTensorSpec[dtype, 2, layout](1, AddressSpace.GENERIC)
+    comptime spec = StaticTensorSpec[dtype, 2, layout](1, AddressSpace.generic)
     var view = ManagedTensorSlice[io_spec=IOSpec.Input, static_spec=spec](
         ptr, (rows, cols), (row_stride, stride)
     )

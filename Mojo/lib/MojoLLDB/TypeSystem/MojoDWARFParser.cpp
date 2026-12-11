@@ -203,8 +203,10 @@ struct MemberAttributes {
   DWARFFormValue type;
 };
 
+char MojoDWARFParser::ID;
+
 MojoDWARFParser::MojoDWARFParser(MojoTypeSystem &typeSystem)
-    : DWARFASTParser(Kind::DWARFASTParserClang), typeSystem(typeSystem) {}
+    : typeSystem(typeSystem) {}
 
 MojoDWARFParser::~MojoDWARFParser() = default;
 

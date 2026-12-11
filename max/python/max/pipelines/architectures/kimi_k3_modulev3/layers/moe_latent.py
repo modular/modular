@@ -66,11 +66,15 @@ never in the latent, and is added last.
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Callable, Iterator, Sequence
+
 from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import (
     BufferType,
+    BufferValue,
     DeviceRef,
     Graph,
     TensorType,
@@ -81,7 +85,6 @@ from max.graph.dim import StaticDim
 from max.nn import Linear, Module
 from max.nn._graph_ops import (
     amd_mega_ffn_workspace_words,
-    grouped_dynamic_block_scaled_matmul_amd,
     grouped_ffn_block_scaled_amd,
     moe_sort_gather_quantize_dynamic_block_scaled,
     quantize_dynamic_block_scaled,
@@ -93,6 +96,7 @@ from max.nn.common_layers.mesh_axis import EP, TP
 from max.nn.ep import EPBuffers, combine, dispatch
 from max.nn.ep_config import EPConfig
 from max.nn.kernels import (
+    grouped_dynamic_block_scaled_matmul_amd,
     grouped_matmul_ragged,
     moe_create_indices,
     moe_finalize,
@@ -327,38 +331,39 @@ def _moe_exit_act_concat(
 moe_exit_act_concat = F.functional(_moe_exit_act_concat)
 
 
-def _amd_w4a8_grouped_matmul(
-    activations: Tensor,
-    weight: Tensor,
-    a_scales: Tensor,
-    b_scales: Tensor,
-    expert_start_indices: Tensor,
-    expert_ids: Tensor,
-    usage_stats: Tensor,
-    *,
-    out_dtype: DType,
-) -> TensorValue:
-    """E4M3 activations against packed-MXFP4 weights, row-major (no preshuffle).
-
-    It does not use the ``preshuffled_b`` option, an optimization not yet
-    measured here.
-    """
-    return grouped_dynamic_block_scaled_matmul_amd(
-        TensorValue(activations),
-        TensorValue(weight),
-        TensorValue(a_scales),
-        TensorValue(b_scales),
-        TensorValue(expert_start_indices),
-        TensorValue(expert_ids),
-        TensorValue(usage_stats),
-        out_type=out_dtype,
-        preshuffled_b=False,
-    )
-
-
-amd_w4a8_grouped_matmul = F.functional(_amd_w4a8_grouped_matmul)
-
 stack_mega_ffn_b = F.functional(stack_a8w4_mega_ffn_b)
+
+
+_SHARED_MEGAFFN_WORKSPACES: dict[tuple[str, int], BufferValue] = {}
+"""MegaFFN workspaces a caller minted once for many inline call sites, by
+(device, words); empty outside :func:`shared_megaffn_workspaces`."""
+
+
+@contextlib.contextmanager
+def shared_megaffn_workspaces(
+    moe: KimiK3LatentMoE, devices: Sequence[DeviceRef]
+) -> Iterator[None]:
+    """Gives every MegaFFN call inside the block one workspace per device.
+
+    The shared ``moe_block`` subgraph has one MegaFFN call site, so all
+    layers share its workspace; a graph that calls the block inline (the
+    fused decode MoE's fallback) would otherwise mint one per layer. Layers
+    run one after another, which is all the counters need.
+    """
+    words = amd_mega_ffn_workspace_words(
+        moe.num_experts,
+        2304,
+        moe.max_tokens_per_expert * moe.num_experts_per_token,
+        grids=2,
+    )
+    for d in devices:
+        _SHARED_MEGAFFN_WORKSPACES[str(d), words] = ops.buffer_create(
+            BufferType(DType.uint32, shape=[words], device=d), init_value=0
+        )
+    try:
+        yield
+    finally:
+        _SHARED_MEGAFFN_WORKSPACES.clear()
 
 
 def _amd_w4a8_ffn(
@@ -389,21 +394,15 @@ def _amd_w4a8_ffn(
     # DSpark-7 verify step at concurrency 16.
     band_rows = 2304
     hidden = TensorValue(activations)
-    workspace = ops.buffer_create(
-        BufferType(
-            DType.uint32,
-            shape=[
-                amd_mega_ffn_workspace_words(
-                    int(gate_up.shape[0]),
-                    band_rows,
-                    max_rows,
-                    grids=2,
-                )
-            ],
-            device=hidden.device,
-        ),
-        init_value=0,
+    words = amd_mega_ffn_workspace_words(
+        int(gate_up.shape[0]), band_rows, max_rows, grids=2
     )
+    workspace = _SHARED_MEGAFFN_WORKSPACES.get((str(hidden.device), words))
+    if workspace is None:
+        workspace = ops.buffer_create(
+            BufferType(DType.uint32, shape=[words], device=hidden.device),
+            init_value=0,
+        )
     return grouped_ffn_block_scaled_amd(
         hidden,
         TensorValue(gate_up),
@@ -627,6 +626,37 @@ class KimiK3LatentMoE(Module[..., Tensor]):
         return self._stacked("weight_scale", gate_up=False)
 
     def _stacked(self, leaf: str, *, gate_up: bool) -> Tensor:
+        return self._memoized(
+            (leaf, gate_up),
+            lambda: self._stack_experts(leaf, gate_up=gate_up),
+        )
+
+    def _memoized(
+        self, key: tuple[str, bool], build: Callable[[], Tensor]
+    ) -> Tensor:
+        memo: dict[tuple[str, bool], Tensor] | None = getattr(
+            self, "_stacked_memo", None
+        )
+        if memo is None:
+            return build()
+        if key not in memo:
+            memo[key] = build()
+        return memo[key]
+
+    @contextlib.contextmanager
+    def shared_expert_stacks(self) -> Iterator[None]:
+        """Builds each stacked expert weight and the merged entry weight once.
+
+        Inside the block each is built once however many readers it has (the
+        fused decode MoE and its chain fallback).
+        """
+        object.__setattr__(self, "_stacked_memo", {})
+        try:
+            yield
+        finally:
+            object.__setattr__(self, "_stacked_memo", None)
+
+    def _stack_experts(self, leaf: str, *, gate_up: bool) -> Tensor:
         """Stacks every expert's ``leaf`` and places it on the layer's mesh.
 
         Under tensor parallelism each device's gate/up holds, per expert, its
@@ -818,7 +848,7 @@ class KimiK3LatentMoE(Module[..., Tensor]):
                 )
             else:
                 gate_up = ffn_sharded(
-                    amd_w4a8_grouped_matmul(
+                    grouped_dynamic_block_scaled_matmul_amd(
                         quantized,
                         self.experts_gate_up_proj,
                         act_scales,
@@ -826,7 +856,7 @@ class KimiK3LatentMoE(Module[..., Tensor]):
                         expert_start_indices,
                         expert_ids,
                         usage_stats,
-                        out_dtype=self.dtype,
+                        out_type=self.dtype,
                     )
                 )
                 # SiTU hands back BF16, so the down projection re-quantizes
@@ -842,7 +872,7 @@ class KimiK3LatentMoE(Module[..., Tensor]):
                     ffn_sharded(quantized),
                     ffn_sharded(act_scales),
                 )
-                expert_out = amd_w4a8_grouped_matmul(
+                expert_out = grouped_dynamic_block_scaled_matmul_amd(
                     quantized,
                     self.experts_down_proj,
                     act_scales,
@@ -850,7 +880,7 @@ class KimiK3LatentMoE(Module[..., Tensor]):
                     expert_start_indices,
                     expert_ids,
                     usage_stats,
-                    out_dtype=self.dtype,
+                    out_type=self.dtype,
                 )
             # `experts_down_proj` is split on its K (FFN) axis, so this is a
             # PARTIAL sum over the latent axis, same as the dense row-parallel
@@ -987,6 +1017,39 @@ class KimiK3LatentMoE(Module[..., Tensor]):
             axis=-1,
         )
 
+    def merged_entry_weight(self) -> tuple[Tensor, list[int], bool]:
+        """Returns the weight of :meth:`_merged_entry`'s single GEMM.
+
+        Also returns its output widths and whether the router joined it.
+        """
+        entry = self.routed_expert_down_proj.weight
+        router = self.gate.gate_score.weight
+        mesh = entry.mesh
+        dtype = entry.dtype
+        tp_size = mesh.axis_size(TP)
+        weights = [
+            entry,
+            self.shared_experts.gate_proj.weight,
+            self.shared_experts.up_proj.weight,
+        ]
+        widths = [
+            tp_size * self.latent_size,
+            2 * self.shared_experts.intermediate_size,
+        ]
+        router_joins = router.dtype == dtype
+        if router_joins:
+            weights.append(router)
+            widths.append(tp_size * self.num_experts)
+        weight = self._memoized(
+            ("merged_entry", True),
+            lambda: F.call_on_mesh(
+                lambda *parts: ops.concat(parts, axis=0),
+                mesh,
+                out_specs=NamedMapping(mesh, (TP, None)),
+            )(*weights),
+        )
+        return weight, widths, router_joins
+
     def _merged_entry(
         self, hidden_states: Tensor
     ) -> tuple[Tensor, Tensor, Tensor, Tensor | None]:
@@ -1020,29 +1083,9 @@ class KimiK3LatentMoE(Module[..., Tensor]):
             slice keeps the GEMM's dtype; the W4A8 routing-glue op narrows
             it.
         """
-        entry = self.routed_expert_down_proj.weight
-        router = self.gate.gate_score.weight
-        mesh = entry.mesh
-        dtype = entry.dtype
-        tp_size = mesh.axis_size(TP)
-        weights = [
-            entry,
-            self.shared_experts.gate_proj.weight,
-            self.shared_experts.up_proj.weight,
-        ]
-        widths = [
-            tp_size * self.latent_size,
-            2 * self.shared_experts.intermediate_size,
-        ]
-        router_joins = router.dtype == dtype
-        if router_joins:
-            weights.append(router)
-            widths.append(tp_size * self.num_experts)
-        weight = F.call_on_mesh(
-            lambda *parts: ops.concat(parts, axis=0),
-            mesh,
-            out_specs=NamedMapping(mesh, (TP, None)),
-        )(*weights)
+        weight, widths, router_joins = self.merged_entry_weight()
+        dtype = self.routed_expert_down_proj.weight.dtype
+        mesh = weight.mesh
         out = F.matmul(
             hidden_states.cast(dtype),
             weight.T,

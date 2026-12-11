@@ -30,8 +30,7 @@ from extensibility import (
 from layout import ImmTileTensor, TensorEngine, TensorLayout
 from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
-from std.utils.coord import Coord, coord_to_index_list
-from std.utils.index import IndexList
+from std.utils.coord import Coord, DynamicCoord, coord_to_index_list
 
 
 @extensibility.register("mxf353_downsample")
@@ -69,8 +68,8 @@ struct Mxf353Scale[factor: Int]:
         comptime assert type_of(x).dtype == dtype
         comptime assert type_of(x).rank == type_of(output).rank
         var out_tile = output.to_tile_tensor[dtype]()
-        var out_ptr = out_tile.ptr
-        var x_ptr = x.to_tile_tensor[dtype]().as_imm().ptr
+        var out_ptr = out_tile.unsafe_ptr()
+        var x_ptr = x.to_tile_tensor[dtype]().as_imm().unsafe_ptr()
         for i in range(out_tile.num_elements()):
             out_ptr[unsafe_offset=i] = x_ptr[unsafe_offset=i] * Scalar[dtype](
                 Self.factor
@@ -165,17 +164,19 @@ struct Mxf353Filter:
 
 
 @extensibility.register_shape_function("mxf353_filter")
-def mxf353_filter_shape(x: Some[TileTensorable]) raises -> IndexList[2]:
+def mxf353_filter_shape(
+    x: Some[TileTensorable],
+) raises -> DynamicCoord[.int, 2]:
     """Counts the rows of `x` whose first column is positive: the
     data-dependent output row count for `mxf353_filter`.
     """
     var input = x.to_tile_tensor()
-    var shape = coord_to_index_list(x.shape())
+    var shape = x.shape()
     var count = 0
-    for row in range(shape[0]):
+    for row in range(Int(shape[0])):
         if input[row, 0] > 0:
             count += 1
-    return IndexList[2](count, shape[1])
+    return DynamicCoord[.int, 2](count, Int(shape[1]))
 
 
 # --- Device-portable NVFP4 pipeline ops -------------------------------------

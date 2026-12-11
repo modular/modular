@@ -26,6 +26,7 @@ from .value_types import (
     ArtifactError,
     ArtifactType,
     decode_field,
+    decode_float,
     decode_optional,
     expect,
     unknown_fields,
@@ -78,20 +79,13 @@ class SamplingDefaults:
         if unknown := unknown_fields(value, cls):
             raise ArtifactError(f"unknown fields {unknown}")
         return cls(
-            temperature=decode_field(value, "temperature", _float),
+            temperature=decode_field(value, "temperature", decode_float),
             top_k=decode_field(value, "top_k", decode_optional(_int)),
-            top_p=decode_field(value, "top_p", _float),
+            top_p=decode_field(value, "top_p", decode_float),
             repetition_penalty=decode_field(
-                value, "repetition_penalty", _float
+                value, "repetition_penalty", decode_float
             ),
         )
-
-
-def _float(value: ArtifactType) -> float:
-    # JSON writes a whole float such as 1.0 as 1.
-    if isinstance(value, int) and not isinstance(value, bool):
-        return float(value)
-    return expect(value, float)
 
 
 def _int(value: ArtifactType) -> int:

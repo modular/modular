@@ -135,7 +135,7 @@ def _row_of_token[
         bisect_right(
             batch_size,
             flat_token_idx,
-            lambda (i: Int) {input_row_offsets} -> Int: Int(
+            lambda i {input_row_offsets}: Int(
                 input_row_offsets.load[width=1]((i,))
             ),
         )

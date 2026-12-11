@@ -15,7 +15,6 @@ from max.gpu.host import DeviceContext, DeviceContextArray
 from std.atomic import Atomic
 from std.benchmark import keep
 from std.memory import OwnedPointer, alloc
-from std.memory.alloc import unsafe_alloc
 from std.testing import assert_equal, assert_false, assert_true
 
 
@@ -28,67 +27,59 @@ def test_empty_func(ctx: DeviceContext) raises:
 
 
 def test_func_writes_to_memory(ctx: DeviceContext) raises:
-    var ptr = unsafe_alloc[Int](1)
-    ptr[] = 0
+    var ptr: List[Int] = [0]
 
-    def write_42() {imm} -> None:
-        ptr[] = 42
+    def write_42() {mut} -> None:
+        ptr[0] = 42
 
     ctx.enqueue_cpu_function(write_42)
     ctx.synchronize()
-    assert_equal(ptr[], 42)
-    ptr.unsafe_free()
+    assert_equal(ptr[0], 42)
 
 
 def test_func_closure_writes_to_memory(ctx: DeviceContext) raises:
-    var ptr = unsafe_alloc[Int](1)
-    ptr[] = 0
+    var ptr: List[Int] = [0]
     var expected = 42
 
-    def write_val() {imm}:
-        ptr[] = expected
+    def write_val() {mut}:
+        ptr[0] = expected
 
     ctx.enqueue_cpu_function(write_val)
     ctx.synchronize()
-    assert_equal(ptr[], 42)
-    ptr.unsafe_free()
+    assert_equal(ptr[0], 42)
 
 
 def test_multiple_funcs_execute_in_order(ctx: DeviceContext) raises:
-    var ptr = unsafe_alloc[Int](1)
-    ptr[] = 0
+    var ptr: List[Int] = [0]
 
-    def write_1() {imm} -> None:
-        ptr[] = 1
+    def write_1() {mut} -> None:
+        ptr[0] = 1
 
-    def write_2() {imm} -> None:
-        ptr[] = 2
+    def write_2() {mut} -> None:
+        ptr[0] = 2
 
-    def write_3() {imm} -> None:
-        ptr[] = 3
+    def write_3() {mut} -> None:
+        ptr[0] = 3
 
     ctx.enqueue_cpu_function(write_1)
     ctx.enqueue_cpu_function(write_2)
     ctx.enqueue_cpu_function(write_3)
     ctx.synchronize()
     # Stream semantics: functions execute in order, last write wins.
-    assert_equal(ptr[], 3)
-    ptr.unsafe_free()
+    assert_equal(ptr[0], 3)
 
 
 def test_func_accumulates(ctx: DeviceContext) raises:
-    var ptr = unsafe_alloc[Int](1)
-    ptr[] = 0
+    var ptr: List[Int] = [0]
 
-    def increment() {imm} -> None:
-        ptr[] += 1
+    def increment() {mut} -> None:
+        ptr[0] += 1
 
     ctx.enqueue_cpu_function(increment)
     ctx.enqueue_cpu_function(increment)
     ctx.enqueue_cpu_function(increment)
     ctx.synchronize()
-    assert_equal(ptr[], 3)
-    ptr.unsafe_free()
+    assert_equal(ptr[0], 3)
 
 
 @inline(.never)
@@ -110,7 +101,7 @@ def _overwrite_stack():
 def test_func_outlives_enqueuing_frame(ctx: DeviceContext) raises:
     # The task must not read the closure from `_enqueue_increment`'s frame,
     # which is gone and overwritten before the gate lets the task run.
-    var gate = OwnedPointer(init_with=lambda () -> Atomic[Int64]: {0})
+    var gate = OwnedPointer[Atomic[Int64]](init_with=lambda (): {0})
     var counter = OwnedPointer[Int](0)
 
     def wait_for_gate() {imm} -> None:
@@ -139,7 +130,7 @@ def _enqueue_marks(
 
 def test_range_outlives_enqueuing_frame(ctx: DeviceContext) raises:
     comptime count = 8
-    var gate = OwnedPointer(init_with=lambda () -> Atomic[Int64]: {0})
+    var gate = OwnedPointer[Atomic[Int64]](init_with=lambda (): {0})
     var marks = List[Int](length=count, fill=0)
 
     def wait_for_gate() {imm} -> None:
@@ -159,9 +150,7 @@ def test_range_outlives_enqueuing_frame(ctx: DeviceContext) raises:
 
 def test_range_writes_indices(ctx: DeviceContext) raises:
     comptime count = 16
-    var ptr = unsafe_alloc[Int](count)
-    for i in range(count):
-        ptr[i] = -1
+    var ptr = List(length=count, fill=-1)
 
     def write_index(i: Int) {mut} -> None:
         ptr[i] = i
@@ -170,14 +159,11 @@ def test_range_writes_indices(ctx: DeviceContext) raises:
     ctx.synchronize()
     for i in range(count):
         assert_equal(ptr[i], i)
-    ptr.unsafe_free()
 
 
 def test_range_large(ctx: DeviceContext) raises:
     comptime count = 1024
-    var ptr = unsafe_alloc[Int](count)
-    for i in range(count):
-        ptr[i] = 0
+    var ptr = List(length=count, fill=0)
 
     def write_squared(i: Int) {mut} -> None:
         ptr[i] = i * i
@@ -186,16 +172,13 @@ def test_range_large(ctx: DeviceContext) raises:
     ctx.synchronize()
     for i in range(count):
         assert_equal(ptr[i], i * i)
-    ptr.unsafe_free()
 
 
 def test_func_then_range(ctx: DeviceContext) raises:
     comptime count = 8
-    var ptr = unsafe_alloc[Int](count)
-    for i in range(count):
-        ptr[i] = 0
+    var ptr = List(length=count, fill=0)
 
-    def set_all_to_one() {imm} -> None:
+    def set_all_to_one() {mut} -> None:
         for j in range(count):
             ptr[j] = 1
 
@@ -208,14 +191,11 @@ def test_func_then_range(ctx: DeviceContext) raises:
     ctx.synchronize()
     for i in range(count):
         assert_equal(ptr[i], 1 + i)
-    ptr.unsafe_free()
 
 
 def test_two_ranges_sequential(ctx: DeviceContext) raises:
     comptime count = 8
-    var ptr = unsafe_alloc[Int](count)
-    for i in range(count):
-        ptr[i] = 0
+    var ptr = List(length=count, fill=0)
 
     def write_index(i: Int) {mut} -> None:
         ptr[i] = i
@@ -228,7 +208,6 @@ def test_two_ranges_sequential(ctx: DeviceContext) raises:
     ctx.synchronize()
     for i in range(count):
         assert_equal(ptr[i], i * 2)
-    ptr.unsafe_free()
 
 
 def test_device_context_array(ctx: DeviceContext) raises:

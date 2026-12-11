@@ -22,9 +22,9 @@
 from std.hash import Hasher
 from std.iter import map
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 
 
@@ -337,9 +337,9 @@ def test_trivial_register_passable():
     # CHECK-NEXT: trivial_register_passable: True True True
     print(
         "trivial_register_passable:",
-        IsTriviallyCopyable[Trivial[Pixel]],
-        IsTriviallyMovable[Trivial[Pixel]],
-        IsTriviallyDeinitable[Trivial[Pixel]],
+        is_trivially_copyable[Trivial[Pixel]],
+        is_trivially_movable[Trivial[Pixel]],
+        is_trivially_deinitable[Trivial[Pixel]],
     )
 
 
@@ -359,16 +359,16 @@ def test_register_passable():
     # CHECK-NEXT: register_passable: True True True
     print(
         "register_passable:",
-        IsTriviallyCopyable[Shape],
-        IsTriviallyMovable[Shape],
-        IsTriviallyDeinitable[Shape],
+        is_trivially_copyable[Shape],
+        is_trivially_movable[Shape],
+        is_trivially_deinitable[Shape],
     )
     # CHECK-NEXT: register_passable: False True False
     print(
         "register_passable:",
-        IsTriviallyCopyable[Key],
-        IsTriviallyMovable[Key],
-        IsTriviallyDeinitable[Key],
+        is_trivially_copyable[Key],
+        is_trivially_movable[Key],
+        is_trivially_deinitable[Key],
     )
 
 
@@ -376,8 +376,8 @@ struct BitwiseTracked(ImplicitlyCopyable, Movable):
     """A payload that declares a trivial copy and move, so storage copies it
     bitwise and its constructors print only if storage calls them anyway."""
 
-    comptime __copy_ctor_is_trivial = True
-    comptime __move_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_copyable = True
+    comptime __unsafe_is_trivially_movable = True
 
     var id: Int
 
@@ -594,7 +594,7 @@ def classify(pair: Pair) -> String:
             return String("diagonal:", x)
         case .ints(x, _):
             return String("ints:", x)
-        case .maybe(.Some(x), n):
+        case .maybe(.some(x), n):
             return String("some:", x, ",", n)
         case .maybe(_, n):
             return String("none:", n)

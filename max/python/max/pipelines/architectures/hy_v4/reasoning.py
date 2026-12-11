@@ -116,14 +116,16 @@ class HYV4ReasoningParser(ReasoningParser):
         Scans right to left because multi-turn prompts carry closed think
         blocks from earlier assistant turns. Unlike :meth:`stream`, it need
         not stop at ``<tool_calls:opensource>``: the chat template always
-        ends the generation prompt with a think tag.
+        ends the generation prompt with a think tag. A prompt with no think
+        tag therefore had no template applied, such as a raw
+        ``/v1/completions`` prompt, and its output is content.
         """
         for token_id in reversed(prompt_token_ids):
             if token_id == self.think_start_token_id:
                 return True
             if token_id == self.think_end_token_id:
                 return False
-        return True
+        return False
 
     @classmethod
     async def from_tokenizer(

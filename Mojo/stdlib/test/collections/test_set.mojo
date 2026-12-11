@@ -237,8 +237,8 @@ def test_iter() raises:
     elem = next(it)
     assert_equal(elem[0], 2)
     assert_equal(elem[1], 6)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_add() raises:

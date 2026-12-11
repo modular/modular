@@ -32,7 +32,7 @@
 #    9. Matching fields in C order get C's padding  -> test_struct_layout
 #   10. `external_call()` needs a `RegisterPassable` return type, so
 #       `DivT` conforms (`div()`)                    -> test_struct_layout
-#   10a. An exported `abi("C")` function can return a struct that isn't
+#   10a. An exported `abi(.c)` function can return a struct that isn't
 #        `RegisterPassable`, such as one with an `Array` field
 #                        -> passing-data-to-mojo/exports_c_host.mojo (2b)
 #   11. A struct you only pass to C needs no particular trait
@@ -57,7 +57,7 @@
 #                                                     -> test_strlen
 #   21. `from_utf8` raises on invalid bytes, `from_utf8_lossy` substitutes
 #       U+FFFD, `unsafe_from_utf8` keeps valid bytes  -> test_utf8_choices
-#   22. A thin `abi("C")` function type, with a `void*` context, can be stored
+#   22. A thin `abi(.c)` function type, with a `void*` context, can be stored
 #       and called                                    -> test_function_types
 #   23. Different callbacks passed directly share one `external_call()`
 #       signature                              -> test_callbacks_share_signature
@@ -80,7 +80,7 @@
 #     value is checked in the other direction by
 #     passing-data-to-mojo/exports_c_host.mojo.
 #   - The callback rules: a capturing or mismatched function at a typed
-#     `abi("C")` parameter is a compile error, and `external_call()`
+#     `abi(.c)` parameter is a compile error, and `external_call()`
 #     accepting a capturing closure ends in undefined behavior when C calls
 #     it.
 #   - Struct by-value limits for floating-point array fields and nested
@@ -91,7 +91,7 @@
 #   - Passing a union through a pointer versus by value, and the distinct
 #     member-type rule: the first needs a C library that takes a union, and
 #     the second is a compile error.
-#   - Callback rules (`abi("C")` required, no capturing lambdas, no
+#   - Callback rules (`abi(.c)` required, no capturing lambdas, no
 #     `raises`): undefined behavior or compile errors.
 #   - The "Ownership at a glance" table summarizes the sections above.
 from std.ffi import (
@@ -113,6 +113,7 @@ from std.ffi import (
     external_call,
 )
 from std.ffi.cstring import CStringSpan
+from std.memory import MutOpaquePointer, OpaquePointer
 from std.sys import align_of, size_of
 from std.sys.info import CompilationTarget, platform_map
 from std.testing import (
@@ -184,7 +185,7 @@ def test_platform_map() raises:
 
 # --- Opaque handles ---
 
-comptime FILE = Optional[MutOpaquePointer[MutUntrackedOrigin]]
+comptime FILE = Optional[MutOpaquePointer[MutUnsafeUntrackedOrigin]]
 
 
 def test_file_alias() raises:
@@ -234,7 +235,7 @@ def test_nested_fields() raises:
     assert_equal(size_of[Device](), 24)
     var device = Device(name=Array[c_char, 16](fill=0), pair=DivT(0, 0))
     # char *strcpy(char *dst, const char *src);
-    _ = external_call["strcpy", Pointer[c_char, MutUntrackedOrigin]](
+    _ = external_call["strcpy", Pointer[c_char, MutUnsafeUntrackedOrigin]](
         device.name.unsafe_ptr(), "sensor0".as_c_string_span()
     )
     var name = CStringSpan(unsafe_from_ptr=device.name.unsafe_ptr())
@@ -251,9 +252,9 @@ def test_pass_any_struct() raises:
     # 127.0.0.1 in network byte order, read as a little-endian UInt32.
     var addr = InAddr(s_addr=0x0100007F)
     # char *inet_ntoa(struct in_addr in);
-    var text = external_call["inet_ntoa", Pointer[c_char, ImmUntrackedOrigin]](
-        addr
-    )
+    var text = external_call[
+        "inet_ntoa", Pointer[c_char, ImmUnsafeUntrackedOrigin]
+    ](addr)
     var span = CStringSpan(unsafe_from_ptr=text)
     assert_equal(String(from_utf8=span.as_bytes()), "127.0.0.1")
 
@@ -363,22 +364,22 @@ def test_utf8_choices() raises:
 
 # --- Function pointers ---
 
-comptime Context = MutOpaquePointer[MutUntrackedOrigin]
-comptime Progress = def(c_double, Context) thin abi("C")
+comptime Context = MutOpaquePointer[MutUnsafeUntrackedOrigin]
+comptime Progress = def(c_double, Context) thin abi(.c)
 
 
-def record(fraction: c_double, context: Context) abi("C"):
+def record(fraction: c_double, context: Context) abi(.c):
     context.unsafe_bitcast[c_double]()[] = fraction
 
 
-comptime ConstIntPointer = Pointer[c_int, ImmUntrackedOrigin]
+comptime ConstIntPointer = Pointer[c_int, ImmUnsafeUntrackedOrigin]
 
 
-def ascending(left: ConstIntPointer, right: ConstIntPointer) abi("C") -> c_int:
+def ascending(left: ConstIntPointer, right: ConstIntPointer) abi(.c) -> c_int:
     return c_int(left[] > right[]) - c_int(left[] < right[])
 
 
-def descending(left: ConstIntPointer, right: ConstIntPointer) abi("C") -> c_int:
+def descending(left: ConstIntPointer, right: ConstIntPointer) abi(.c) -> c_int:
     return c_int(left[] < right[]) - c_int(left[] > right[])
 
 
@@ -418,7 +419,7 @@ def test_function_types() raises:
         Pointer(to=latest)
         .unsafe_bitcast[NoneType]()
         .unsafe_mut_cast[True]()
-        .unsafe_origin_cast[MutUntrackedOrigin](),
+        .unsafe_origin_cast[MutUnsafeUntrackedOrigin](),
     )
     assert_equal(latest, 0.5)
 

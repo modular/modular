@@ -18,10 +18,10 @@ from std.builtin.globals import global_constant
 # TODO: Generate those at compile-time when the interpreter
 # is able to do so.
 
-comptime MANTISSA_EXPLICIT_BITS = 52
-comptime SMALLEST_POWER_OF_5 = -342
+comptime mantissa_explicit_bits = 52
+comptime smallest_power_of_5 = -342
 
-comptime POWERS_OF_10: Array[Float64, 23] = [
+comptime powers_of_10: Array[Float64, 23] = [
     1,
     10,
     100,

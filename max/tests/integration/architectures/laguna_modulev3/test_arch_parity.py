@@ -33,7 +33,6 @@ def test_request_handling_matches_the_graph_architecture() -> None:
     assert laguna_modulev3_arch.tool_parser == laguna_arch.tool_parser
     assert laguna_modulev3_arch.reasoning_parser == laguna_arch.reasoning_parser
     assert laguna_modulev3_arch.tokenizer is laguna_arch.tokenizer
-    assert issubclass(laguna_modulev3_arch.config, laguna_arch.config)
     assert (
         laguna_modulev3_arch.supported_encodings
         == laguna_arch.supported_encodings

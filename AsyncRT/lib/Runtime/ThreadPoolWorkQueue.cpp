@@ -856,6 +856,12 @@ void WorkQueueThread::runItemsImpl(EarlyStopPredicateFn earlyStopPredicate,
       TimeTraceScope scope(InternalProfilerEntry::create(
           sleepingLabel, (uint64_t)localWorkerID));
       sema.wait();
+      // Wakes are posted whether or not the worker was asleep (await() posts
+      // on every completion), so extra posts pile up while it runs. Each one
+      // would end a later sleep at once and cost another busy-wait round. The
+      // queues are rechecked after this, so draining them cannot hide work.
+      while (sema.tryWait()) {
+      }
 #if ASYNCRT_WORKER_STATS
       auto end = std::chrono::high_resolution_clock::now();
       sleepTime += (end - start);

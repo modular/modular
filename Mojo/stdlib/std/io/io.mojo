@@ -21,6 +21,7 @@ from std.format._utils import _FixedWriteBuffer, _FlushingWriteBuffer
 from std.sys import _libc as libc
 from std.ffi import (
     c_char,
+    c_int,
     c_size_t,
     c_ssize_t,
     external_call,
@@ -39,7 +40,7 @@ from std.sys._libc import (
     fclose,
     fdopen,
     fflush,
-    FILE_ptr,
+    FilePtr,
     setvbuf,
 )
 from std.sys.info import CompilationTarget
@@ -48,18 +49,18 @@ from .file_descriptor import BorrowedFileDescriptor, RawFileDescriptor
 
 
 # FIXME(MOCO-3871): Alias is to workaround function type comparison bug.
-comptime _PrintEmitPluginHookFnType = def[O: Origin](
-    cstr: CStringSpan[O],
+comptime _PrintEmitPluginHookFnType = def[origin: Origin](
+    cstr: CStringSpan[origin],
     file_value: RawFileDescriptor,
 ) thin -> None
 """Plugin-hook signature for `PluginHooks.print_emit_fn`; keep in sync with the `print` emit path."""
 
 
 # TODO(OSSMDLR-2752): Drop `fmt: off` once mblack stops splitting
-# `*args: *types` into `* args: * types`.
+# `*args: *Ts` into `* args: * Ts`.
 # fmt: off
-comptime _PrintfEmitPluginHookFnType[*types: AnyType] = def(
-    *args: *types, file: RawFileDescriptor
+comptime _PrintfEmitPluginHookFnType[*Ts: AnyType] = def(
+    *args: *Ts, file: RawFileDescriptor
 ) thin -> None
 """Plugin-hook signature for `PluginHooks.printf_emit_fn`; keep in sync with `_printf`."""
 # fmt: on
@@ -70,7 +71,7 @@ comptime _PrintfEmitPluginHookFnType[*types: AnyType] = def(
 # ===----------------------------------------------------------------------=== #
 
 
-struct _fdopen[mode: StaticString = "a"](Movable):
+struct _FDOpen[mode: StaticString = "a"](Movable):
     """Owning C stream over a duplicate of a borrowed descriptor.
 
     The descriptor is duplicated so that closing the stream never closes the
@@ -80,7 +81,7 @@ struct _fdopen[mode: StaticString = "a"](Movable):
     block.
     """
 
-    var handle: FILE_ptr
+    var handle: FilePtr
     """The C stream, or null if the stream could not be opened."""
 
     def __init__(out self, stream: BorrowedFileDescriptor[_]):
@@ -123,10 +124,10 @@ struct _fdopen[mode: StaticString = "a"](Movable):
         Examples:
 
         ```mojo
-        from std.io.io import _fdopen
+        from std.io.io import _FDOpen
         from std.sys import stdin
 
-        var line = _fdopen["r"](stdin).readline()
+        var line = _FDOpen["r"](stdin).readline()
         print(line)
         ```
 
@@ -139,31 +140,30 @@ struct _fdopen[mode: StaticString = "a"](Movable):
         Hello, World
         ```
         """
-        return self.read_until_delimiter("\n")
+        return self.read_until_delimiter(Byte(ord("\n")))
 
-    def read_until_delimiter(self, delimiter: StringSpan) raises -> String:
+    def read_until_delimiter(self, delimiter: Byte) raises -> String:
         """Reads an entire line from a stream, up to the `delimiter`.
-        Does not include the delimiter in the result.
+        Does not include the delimiter in the result. The last line of the
+        stream may end at EOF without a delimiter.
 
         Args:
-            delimiter: The delimiter to read until. Must be a single
-                codepoint.
+            delimiter: The byte to read until. Must be ASCII.
 
         Returns:
             The text read from the stdin.
 
         Raises:
-            Error: If `delimiter` is empty or contains more than one
-                codepoint, or if reading fails or reaches EOF before any
-                input.
+            Error: If `delimiter` isn't ASCII, or if reading fails or reaches
+                EOF before any input.
 
         Examples:
 
         ```mojo
-        from std.io.io import _fdopen
+        from std.io.io import _FDOpen
         from std.sys import stdin
 
-        var line = _fdopen["r"](stdin).read_until_delimiter(",")
+        var line = _FDOpen["r"](stdin).read_until_delimiter(Byte(ord(",")))
         print(line)
         ```
 
@@ -176,6 +176,9 @@ struct _fdopen[mode: StaticString = "a"](Movable):
         Hello
         ```
         """
+        # Any other byte can split a multi-byte UTF-8 character.
+        if delimiter >= 128:
+            raise Error(t"delimiter must be an ASCII byte, got {delimiter}")
         if not self.handle:
             raise Error("stream is not open")
         # getdelim will allocate the buffer using malloc().
@@ -186,7 +189,7 @@ struct _fdopen[mode: StaticString = "a"](Movable):
         var bytes_read = external_call["getdelim", c_ssize_t](
             Pointer(to=buffer),
             Pointer(to=n),
-            ord(delimiter),
+            c_int(delimiter),
             self.handle,
         )
         # Per man getdelim(3), getdelim will return -1 if an error occurs
@@ -197,14 +200,11 @@ struct _fdopen[mode: StaticString = "a"](Movable):
             libc.free(unsafe_cast[Type=NoneType](buffer))
             # TODO: check errno to ensure we haven't encountered EINVAL or ENOMEM instead
             raise Error("EOF")
-        # Copy the buffer (excluding the delimiter itself) into a Mojo String.
-        var s = String(
-            StringSpan(
-                unsafe_from_utf8=Span(
-                    unsafe_ptr=buffer.unsafe_value(), length=bytes_read - 1
-                )
-            )
-        )
+        var line = Span(unsafe_ptr=buffer.unsafe_value(), length=bytes_read)
+        # At EOF `getdelim` returns the last line without a delimiter.
+        if line[len(line) - 1] == delimiter:
+            line = line[: len(line) - 1]
+        var s = String(unsafe_from_utf8=line)
         # Explicitly free the buffer using free() instead of the Mojo allocator.
         libc.free(unsafe_cast[Type=NoneType](buffer))
         return s^
@@ -217,7 +217,7 @@ struct _fdopen[mode: StaticString = "a"](Movable):
 
 @inline(.never)
 def _flush(file: BorrowedFileDescriptor[_] = stdout):
-    with _fdopen(file) as fd:
+    with _FDOpen(file) as fd:
         _ = fflush(fd.handle)
 
 
@@ -227,9 +227,9 @@ def _flush(file: BorrowedFileDescriptor[_] = stdout):
 
 
 def _printf_cpu[
-    fmt: StaticString, *types: AnyType
-](*args: *types, file: BorrowedFileDescriptor[_] = stdout):
-    with _fdopen(file) as fd:
+    fmt: StaticString, *Ts: AnyType
+](*args: *Ts, file: BorrowedFileDescriptor[_] = stdout):
+    with _FDOpen(file) as fd:
         # int fprintf(FILE *restrict stream, const char *restrict fmt, ...);
         _ = external_call["KGEN_CompilerRT_fprintf", Int32, num_fixed_args=2](
             fd,
@@ -240,17 +240,17 @@ def _printf_cpu[
 
 @inline(.never)
 def _printf[
-    fmt: StaticString, *types: AnyType
-](*args: *types, file: BorrowedFileDescriptor[_] = stdout):
+    fmt: StaticString, *Ts: AnyType
+](*args: *Ts, file: BorrowedFileDescriptor[_] = stdout):
     if __is_run_in_comptime_interpreter:
         _printf_cpu[fmt](*args, file=file)
         return
 
-    comptime if case .Some(_printf_emit) = CurrentPlugin.printf_emit_fn[
-        fmt, *types
+    comptime if case .some(_printf_emit) = CurrentPlugin.printf_emit_fn[
+        fmt, *Ts
     ]:
         _printf_emit(*args, file=file._value)
-    elif case .Some(_emit) = CurrentPlugin.print_emit_fn:
+    elif case .some(_emit) = CurrentPlugin.print_emit_fn:
         # Checked before the host path so an accelerator that is not a GPU
         # still prints through its plugin rather than through a libc it may not
         # have. The hook takes a formatted byte buffer and there is no printf
@@ -276,13 +276,13 @@ def _printf[
 
 @inline(.never)
 def _snprintf[
-    fmt: StaticString, *types: AnyType
-](str: MutPointer[UInt8, _], size: Int, *args: *types) -> Int:
+    fmt: StaticString, *Ts: AnyType
+](str: MutPointer[UInt8, _], size: Int, *args: *Ts) -> Int:
     """Writes a format string into an output pointer.
 
     Parameters:
         fmt: A format string.
-        types: The types of arguments interpolated into the format string.
+        Ts: The types of arguments interpolated into the format string.
 
     Args:
         str: A pointer into which the format string is written.
@@ -373,7 +373,7 @@ def print[
 
         return
 
-    comptime if case .Some(_emit) = CurrentPlugin.print_emit_fn:
+    comptime if case .some(_emit) = CurrentPlugin.print_emit_fn:
         var buffer = _FixedWriteBuffer()
         values._write_to(buffer, sep=sep, end=end)
 
@@ -424,7 +424,7 @@ def input(prompt: String = "") raises -> String:
     """
     if prompt != "":
         print(prompt, end="")
-    with _fdopen["r"](stdin) as fd:
+    with _FDOpen["r"](stdin) as fd:
         # Each call opens a fresh stream on stdin, so it must be unbuffered:
         # a buffered stream reads past the newline and those bytes are lost
         # when it closes, starving the next `input()` call.

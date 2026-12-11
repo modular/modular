@@ -38,18 +38,7 @@ from .paged_kv_cache.jenga_cache_manager import JengaKVCacheManager
 logger = logging.getLogger("max.pipelines")
 
 
-def jenga_supports_di(params: KVCacheParamInterface) -> bool:
-    """Whether disaggregated serving can transfer this cache under Jenga.
-
-    A sliding window leaf nulls the pages its window slid past, so its block
-    ids are not the contiguous prefix a transfer moves.
-    """
-    return all(leaf.group_id.is_full() for leaf in params.leaves().values())
-
-
-def _use_jenga_kv_cache(
-    params: KVCacheParamInterface, is_di_enabled: bool, model_name: str
-) -> bool:
+def _use_jenga_kv_cache(params: KVCacheParamInterface, model_name: str) -> bool:
     """Whether the Jenga KV cache serves this cache.
 
     Jenga is the default for all models. A recurrent state can only live on
@@ -58,9 +47,7 @@ def _use_jenga_kv_cache(
 
     Raises:
         ValueError: If no manager can serve the configuration. The legacy
-            manager supports neither disaggregated inference, a KV connector
-            nor a scratch leaf, and disaggregated inference on Jenga supports
-            only full attention caches.
+            manager supports neither a KV connector nor a scratch leaf.
 
     TODO: temporary flag for the Jenga cutover. Delete once the transition is complete.
     """
@@ -79,12 +66,6 @@ def _use_jenga_kv_cache(
                 " manager selected by MODULAR_USE_LEGACY_KV_CACHE cannot hold."
                 " Unset MODULAR_USE_LEGACY_KV_CACHE."
             )
-        if is_di_enabled:
-            raise ValueError(
-                "Disaggregated inference is incompatible with the legacy KV"
-                " manager selected by MODULAR_USE_LEGACY_KV_CACHE. Unset"
-                " MODULAR_USE_LEGACY_KV_CACHE."
-            )
         connector = params.kv_connector_config.type
         if connector != KVConnectorType.null:
             raise ValueError(
@@ -94,19 +75,12 @@ def _use_jenga_kv_cache(
                 " MODULAR_USE_LEGACY_KV_CACHE."
             )
         return False
-    if is_di_enabled and not jenga_supports_di(params):
-        raise ValueError(
-            "Disaggregated inference supports only full-attention KV caches,"
-            " but this model has a sliding-window, recurrent or scratch KV"
-            " cache leaf."
-        )
     return True
 
 
 def max_seq_len_fitting_in_cache(
     params: KVCacheParamInterface,
     available_cache_memory: int,
-    is_di_enabled: bool,
     model_name: str,
 ) -> int | None:
     """Returns the longest request the manager for this cache holds.
@@ -117,7 +91,7 @@ def max_seq_len_fitting_in_cache(
     Returns:
         The longest sequence, or ``None`` when no length exhausts the cache.
     """
-    if _use_jenga_kv_cache(params, is_di_enabled, model_name):
+    if _use_jenga_kv_cache(params, model_name):
         return JengaKVCacheManager.max_seq_len_fitting_in_cache(
             params, available_cache_memory
         )
@@ -133,7 +107,6 @@ def kv_cache_memory_size(
     available_cache_memory: int,
     max_batch_size: int,
     max_seq_len: int,
-    is_di_enabled: bool,
     model_name: str,
 ) -> int:
     """Returns the KV bytes the manager for this cache needs for a full batch.
@@ -151,7 +124,7 @@ def kv_cache_memory_size(
         max_seq_len=max_seq_len,
         include_null_block=True,
     )
-    if not _use_jenga_kv_cache(params, is_di_enabled, model_name):
+    if not _use_jenga_kv_cache(params, model_name):
         return generic
     exact = JengaKVCacheManager.memory_size(
         params, available_cache_memory, max_batch_size, max_seq_len
@@ -214,7 +187,6 @@ def load_kv_manager(
     max_seq_len: int,
     session: InferenceSession,
     available_cache_memory: int | None,
-    is_di_enabled: bool,
     model_name: str,
     max_num_input_tokens: int | None,
 ) -> PagedKVCacheManagerInterface:
@@ -224,8 +196,6 @@ def load_kv_manager(
     (multiple caches).  The returned manager natively handles all caches
     with a single ``BlockManager`` and ``KVConnector``. Under virtual devices
     it returns a :class:`CompileOnlyKVCacheManager`, which allocates nothing.
-
-    TODO: remove `is_di_enabled` once Jenga supports DI.
     """
     if isinstance(params, MagicMock):
         return MagicMock()
@@ -261,7 +231,7 @@ def load_kv_manager(
             "Page size must be a multiple of 128 and at least 128."
         )
 
-    if _use_jenga_kv_cache(params, is_di_enabled, model_name):
+    if _use_jenga_kv_cache(params, model_name):
         if recurrent_leaf(params) is not None:
             logger.info(
                 "Using Jenga KV cache: this model keeps recurrent state, whose"
@@ -278,6 +248,12 @@ def load_kv_manager(
             max_batch_size=max_batch_size,
             max_num_input_tokens=max_num_input_tokens,
             max_seq_len=max_seq_len,
+        )
+
+    if any(leaf.num_pages is not None for leaf in params.leaves().values()):
+        raise ValueError(
+            "Static KV pages need the Jenga KV cache, which"
+            " MODULAR_USE_LEGACY_KV_CACHE turned off."
         )
 
     logger.info("Using legacy KV cache")

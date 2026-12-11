@@ -35,7 +35,7 @@ def _fa2_kernel[
     keys: Int,
     query_rows: Int,
 ](
-    q: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    q: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     k: k_t,
     v: v_t,
     output: MutPointer[Scalar[dtype], MutAnyOrigin],

@@ -44,7 +44,7 @@ Moka in it: its rings are LDS counters, as the component binds them.
 from std.atomic import Atomic, Ordering
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.math import exp2
-from std.memory import bitcast
+from std.memory import MutOpaquePointer, bitcast
 from std.sys import llvm_intrinsic
 from std.utils import StaticTuple
 
@@ -86,14 +86,14 @@ comptime Acc = SIMD[DType.float32, 4]
 comptime F4 = SIMD[DType.float32, 4]
 
 comptime LPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+    _, MutUntrackedOrigin, address_space=AddressSpace.shared
 ]
 comptime Lds = LPtr[UInt8]
 comptime GPtr = Pointer[
-    _, ImmUntrackedOrigin, address_space=AddressSpace.GLOBAL
+    _, ImmUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime GMutPtr = Pointer[
-    _, MutUntrackedOrigin, address_space=AddressSpace.GLOBAL
+    _, MutUntrackedOrigin, address_space=AddressSpace.global
 ]
 comptime LdsAtomic = Atomic[UInt32, scope="workgroup"]
 
@@ -739,7 +739,7 @@ def ssd_out_mi355_kernel(params: SsdMi355Params):
     """Persistent: workgroup c takes items c, c + grid, ... Waves 0-1 load,
     2-9 compute."""
     var lds = external_memory[
-        UInt8, address_space=AddressSpace.SHARED, alignment=128
+        UInt8, address_space=AddressSpace.shared, alignment=128
     ]()
     zero_words(lds_at[UInt32](lds, OFF_WORDS), NWORDS)
     var tab = Table(params, 2)

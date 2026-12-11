@@ -157,7 +157,7 @@ def conv3d_pointwise_kernel[
     comptime assert filter.is_row_major
 
     var w = tt_stack_allocation[
-        dtype=.float32, address_space=.SHARED, alignment=16
+        dtype=.float32, address_space=.shared, alignment=16
     ](row_major[_C, _F]())
     var w_ptr = w.unsafe_ptr()
     var filter_ptr = filter.unsafe_ptr()

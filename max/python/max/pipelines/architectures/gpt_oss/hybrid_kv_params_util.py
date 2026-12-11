@@ -33,6 +33,7 @@ def hybrid_swa_full_kv_params(
     cache_dtype: DType,
     n_kv_heads: int,
     head_dim: int,
+    mha_num_q_heads: int | None = None,
     allow_kv_head_replication: bool = False,
     sliding_n_kv_heads: int | None = None,
     sliding_head_dim: int | None = None,
@@ -73,8 +74,12 @@ def hybrid_swa_full_kv_params(
         data_parallel_degree=pipeline_config.model.data_parallel_degree,
         speculative_method=speculative_method,
         num_draft_tokens=num_spec_tokens,
+        mha_num_q_heads=mha_num_q_heads,
         allow_kv_head_replication=allow_kv_head_replication,
         window_size=sliding_window,
+        mha_attention_mask_window=sliding_window
+        if mha_num_q_heads is not None
+        else None,
         v_head_dim=sliding_v_head_dim,
     )
     full_kv_params = kv_cache_config.to_params(
@@ -86,6 +91,7 @@ def hybrid_swa_full_kv_params(
         data_parallel_degree=pipeline_config.model.data_parallel_degree,
         speculative_method=speculative_method,
         num_draft_tokens=num_spec_tokens,
+        mha_num_q_heads=mha_num_q_heads,
         allow_kv_head_replication=allow_kv_head_replication,
         window_size=None,
         v_head_dim=full_v_head_dim,

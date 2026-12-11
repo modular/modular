@@ -144,18 +144,16 @@ def bench_scatter[
         )
         list_of_ctx[gpu_idx].enqueue_memset[.uint8](signal_buffers[gpu_idx], 0)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Build TileTensor arrays for the scatter API.
     comptime InputTileType = TileTensor[
-        dtype, type_of(row_major(num_elems)), ImmutAnyOrigin
+        dtype, type_of(row_major(num_elems)), ImmAnyOrigin
     ]
     var tt_in_bufs = Array[InputTileType, dp_size](
-        fill_with=lambda (dp_idx: Int) -> InputTileType: TileTensor(
+        fill_with=lambda dp_idx: TileTensor(
             cb_inputs[dp_idx].device_buffer(), row_major(num_elems)
         ).as_imm()
     )

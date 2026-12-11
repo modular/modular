@@ -50,10 +50,10 @@ from std.sys._kqueue.macos import (
 comptime CABI_INCLUDES: List[StaticString] = ["<sys/event.h>"]
 """The headers that declare the C side."""
 
-comptime CABI_STRUCTS = TypeList.of[Trait=AnyType, kevent_s]()
+comptime CABI_STRUCTS = TypeList.Of[Trait=AnyType, kevent_s]()
 """The struct mirrors to check."""
 
-comptime CABI_TYPEDEFS = TypeList.of[Trait=AbiTypedefLike]()
+comptime CABI_TYPEDEFS = TypeList.Of[Trait=AbiTypedefLike]()
 """The type aliases to check."""
 
 comptime CABI_CONSTANTS = [

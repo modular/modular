@@ -373,13 +373,16 @@ class Qwen3_5ToolParser:
         self._tool_schemas = schemas
 
     def _decode_param(self, function: str, key: str, raw: str) -> object:
-        parameters = self._tool_schemas.get(function)
-        properties = (
-            parameters.get("properties") if parameters is not None else None
-        )
+        parameters = self._tool_schemas.get(function) or {}
+        properties = parameters.get("properties")
         schema = (
             properties.get(key) if isinstance(properties, Mapping) else None
         )
+        if schema is None:
+            # An undeclared key takes the `additionalProperties` schema; `true`
+            # or absent admits any value, so it stays untyped.
+            additional = parameters.get("additionalProperties")
+            schema = additional if isinstance(additional, Mapping) else None
         return _decode_value(raw, schema, parameters)
 
     def parse_complete(self, response: str) -> ParsedToolResponse:
