@@ -145,14 +145,14 @@ struct POPToLLVMTypeConverter : public mlir::LLVMTypeConverter,
   /// type, return it. Otherwise `memoryType` must be a type from
   /// convertMemoryType() with tail padding added. The result holds `value` in
   /// field 0, and its padding bytes are undefined.
-  Value padMemoryValue(OpBuilder &b, Location loc, Value value,
-                       Type memoryType) const;
+  Value convertToMemoryValue(OpBuilder &b, Location loc, Value value,
+                             Type memoryType) const;
 
   /// Return the value of `valueType` that `value` holds. If `value` already has
   /// that type, return it. Otherwise `value` must have a type from
   /// convertMemoryType() with tail padding added, and the result is field 0.
-  Value unpadMemoryValue(OpBuilder &b, Location loc, Value value,
-                         Type valueType) const;
+  Value convertFromMemoryValue(OpBuilder &b, Location loc, Value value,
+                               Type valueType) const;
 
   /// Get the LLVM field index for a logical KGEN struct field.
   /// When struct types are converted to LLVM, padding fields may be inserted

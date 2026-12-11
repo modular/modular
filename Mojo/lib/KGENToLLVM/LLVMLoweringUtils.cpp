@@ -892,24 +892,24 @@ Type POPToLLVMTypeConverter::convertMemoryType(Type type) const {
   if (compactSize == *allocSize)
     return compact;
   // Field 0 holds the value and field 1 holds the tail padding.
-  // padMemoryValue() and unpadMemoryValue() use field 0.
+  // convertToMemoryValue() and convertFromMemoryValue() use field 0.
   Type padding = LLVM::LLVMArrayType::get(IntegerType::get(&getContext(), 8),
                                           *allocSize - compactSize);
   return LLVM::LLVMStructType::getLiteral(&getContext(), {compact, padding});
 }
 
-Value POPToLLVMTypeConverter::padMemoryValue(OpBuilder &b, Location loc,
-                                             Value value,
-                                             Type memoryType) const {
+Value POPToLLVMTypeConverter::convertToMemoryValue(OpBuilder &b, Location loc,
+                                                   Value value,
+                                                   Type memoryType) const {
   if (value.getType() == memoryType)
     return value;
   Value storage = LLVM::UndefOp::create(b, loc, memoryType);
   return LLVM::InsertValueOp::create(b, loc, storage, value, int64_t(0));
 }
 
-Value POPToLLVMTypeConverter::unpadMemoryValue(OpBuilder &b, Location loc,
-                                               Value value,
-                                               Type valueType) const {
+Value POPToLLVMTypeConverter::convertFromMemoryValue(OpBuilder &b, Location loc,
+                                                     Value value,
+                                                     Type valueType) const {
   if (value.getType() == valueType)
     return value;
   return LLVM::ExtractValueOp::create(b, loc, value, int64_t(0));
@@ -1732,8 +1732,8 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
   if (auto simd = dyn_cast<KGEN::SIMDAttr>(attr))
     return convertSIMDAttr(b, tc, simd);
 
-  // Convert array constants to LLVM array constants. padMemoryValue() adds
-  // the tail padding of an untagged union element.
+  // Convert array constants to LLVM array constants. convertToMemoryValue()
+  // adds the tail padding of an untagged union element.
   if (auto arrayAttr = dyn_cast<POP::ArrayAttr>(attr)) {
     Type type = tc.convertType(arrayAttr.getType());
     if (!type)
@@ -1745,8 +1745,8 @@ ErrorOr<Value> KGEN::convertParameterToLLVM(
       if (loweredValue.isError())
         return loweredValue;
       auto elementType = cast<LLVM::LLVMArrayType>(type).getElementType();
-      Value element =
-          tc.padMemoryValue(b, b.getLoc(), loweredValue.get(), elementType);
+      Value element = tc.convertToMemoryValue(b, b.getLoc(), loweredValue.get(),
+                                              elementType);
       aggregate = LLVM::InsertValueOp::create(b, aggregate, element, idx);
     }
     return aggregate;
