@@ -19,6 +19,7 @@ from max.pipelines.modeling.types import PipelineTask
 
 from .ergo import Ergo
 from .model_config import ErgoConfig
+from .weight_adapters import ergo_weight_rules
 
 ergo_modulev3_arch = SupportedArchitecture(
     name="ErgoForCausalLM_ModuleV3",
@@ -30,6 +31,8 @@ ergo_modulev3_arch = SupportedArchitecture(
     modules={GraphRole.DECODER: Ergo},
     tokenizer=TextTokenizer,
     context_type=TextContext,
+    weight_rules=ergo_weight_rules,
+    use_weight_rules=True,
     config=ErgoConfig,
     multi_gpu_supported=True,
 )
