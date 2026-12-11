@@ -9153,6 +9153,11 @@ def mla_decode_graph(
     # tensors so the input order matches the MoGG op signature
     # (see graph_compiler/builtin_kernels/attention.mojo).
     input_values += [num_partitions_scalar]
+    if op_name == "attention.mla.graph.decode.paged.sparse":
+        # This arm runs a mixed step's decode and prompt rows as two views.
+        input_values.append(
+            _mixed_step_split_value(kv_collection.mixed_step_split)
+        )
     if sparse:
         # A runtime input rather than an op parameter, so draft steps that
         # differ only in their lag share one compiled kernel.

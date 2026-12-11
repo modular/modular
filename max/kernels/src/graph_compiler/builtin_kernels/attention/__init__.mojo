@@ -1491,9 +1491,9 @@ def _mla_indexer_ragged_float8_paged_execute[
         _imm_pointer_tile(k_scales_lookup_table),
     )
 
-    # A pooled arm's indices count pools, not tokens, so the record's split
-    # cannot cut it; AMD keeps one whole-batch route.
-    comptime if kpool == 1 and ctx.target.is_nvidia_gpu():
+    # The split cuts only query rows, and a pooled row's pool ids are its own
+    # request's, so pooled arms split too. AMD keeps one whole-batch route.
+    comptime if ctx.target.is_nvidia_gpu():
         if case .some(record) = mixed_step_split:
             var batch = Int(input_row_offsets.dim[0]()) - 1
             var max_q_len = Int(k_collection.max_seq_length)
@@ -7409,6 +7409,11 @@ trait _MLADecodeGraphBF16PagedSparseOp:
     rank's local slot. `dcp_rank` is a host scalar after `selection_lag`;
     outside a group (`dcp_size == 1`) the caller passes 0 and the layout never
     reads it.
+
+    `mixed_step_split` is the KV cache's split record
+    (`kv_cache.mixed_step_split`): on NVIDIA a valid one runs the decode
+    rows and the prompt rows of a mixed step as two views, each with its own
+    launch; elsewhere, and with zeros, the batch runs whole.
     """
 
     comptime kernels: MLAGraphKernels
@@ -7465,6 +7470,7 @@ trait _MLADecodeGraphBF16PagedSparseOp:
         topk_lengths: Some[Input & Tensor],
         attn_sink: Some[Input & Tensor],
         num_partitions_scalar: Some[Input & Tensor],
+        mixed_step_split: Some[Input & Tensor],
         selection_lag: Int32,
         dcp_rank: Int32,
         context: DeviceContext,
@@ -7505,6 +7511,11 @@ trait _MLADecodeGraphBF16PagedSparseOp:
         comptime assert type_of(topk_lengths).rank == 1
         comptime assert type_of(attn_sink).rank == 1
         comptime assert type_of(num_partitions_scalar).rank == 1
+        comptime assert conforms_to(
+            type_of(num_partitions_scalar), TileTensorable
+        )
+        comptime assert conforms_to(type_of(mixed_step_split), TileTensorable)
+        comptime assert type_of(mixed_step_split).rank == 1
         comptime assert type_of(kv).dtype == DType.bfloat16
         comptime if dcp_size > 1:
             if dcp_rank < 0 or Int(dcp_rank) >= dcp_size:
@@ -7572,6 +7583,18 @@ trait _MLADecodeGraphBF16PagedSparseOp:
                 num_tokens,
                 context,
             )
+            # The decode view's split-K count is discarded: this op sizes
+            # split-K from its own bound, not the host's count.
+            var split, _ = _mla_mixed_split(
+                mixed_step_split.to_tile_tensor[.uint32](),
+                num_partitions_scalar.to_tile_tensor[.int64](),
+                input_row_offsets.to_tile_tensor[.uint32](),
+                scalar_args.to_tile_tensor[.int64](),
+                num_tokens,
+                Int(kv_collection.max_seq_length),
+                Int(kv_collection.max_cache_length),
+                context,
+            )
             mla_decode_branch_bf16[
                 mask_str=mask_str,
                 sparse_mla=True,
@@ -7609,6 +7632,7 @@ trait _MLADecodeGraphBF16PagedSparseOp:
                 num_partitions_in=None,
                 selection_lag=Int(selection_lag),
                 dcp_rank=Int(dcp_rank),
+                mixed_split=split,
             )
             _ = scratch_sparse_indices^
 
