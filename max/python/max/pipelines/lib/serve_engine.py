@@ -442,11 +442,6 @@ def _architecture_gap(arch: SupportedArchitecture) -> str | None:
         return (
             "the Mach engine feeds Qwen3-VL's M-RoPE positions from the device"
         )
-    if arch.name.startswith("Lfm3"):
-        # TODO(MXSERV-1267): LFM3 decodes faster than cascade's event loop
-        # consumes tokens, so its longer replies overflow Mach's stream. Its
-        # audio, omni and vision variants share the decoder.
-        return "the cascade event loop can't keep up with LFM3's token rate"
     return _image_gap(arch)
 
 
