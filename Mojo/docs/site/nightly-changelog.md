@@ -29,3 +29,7 @@ This version is still a work in progress.
 - Fixed a hang in `gcd()` when an input is `Int.MIN`. Contributed by
   [@MSedgeMC](https://github.com/MSedgeMC) in
   [#7980](https://github.com/modular/modular/pull/7980).
+
+- [#7787](https://github.com/modular/modular/issues/7787) - A field can now be
+  moved out of a value before a nested loop when an assignment restores the
+  field after the loop. Previously the compiler rejected this.

@@ -4900,6 +4900,7 @@ struct DestructorInsertion {
     result.breakSet = existing.breakSet;
     result.continueSet = existing.continueSet;
     result.dryRun = existing.dryRun;
+    result.enclosingContinueSetUnknown = existing.enclosingContinueSetUnknown;
     return result;
   }
 
@@ -4949,6 +4950,12 @@ private:
   /// because we need to iterate to a fixed point of values live in from
   /// continue blocks before inserting destructors.
   bool dryRun = false;
+
+  /// True while the continue set of some enclosing loop is still the
+  /// unreachable placeholder that its fixed point starts from.  A set computed
+  /// in this state can be unreachable only because it leads to that
+  /// placeholder, and the enclosing loop computes it again.
+  bool enclosingContinueSetUnknown = false;
 
   /// When analyzing the body of a try, this stack indicates what a
   /// 'raise' should intersect with. It is indexed with a raise label.
@@ -5654,6 +5661,9 @@ void DestructorInsertion::checkLoopOp(Operation &loopOp) {
   // Iteratively scan the loop body until continueSet covers header demand.
   [[maybe_unused]] unsigned numIters = 0;
   while (true) {
+    loopBodySets.enclosingContinueSetUnknown =
+        enclosingContinueSetUnknown || !continueSet[0];
+
     // Scan the body: any breaks will intersect their live-out set with
     // 'breakSet', and any continues will intersect their live-out set with
     // 'continueSet'.
@@ -5662,7 +5672,7 @@ void DestructorInsertion::checkLoopOp(Operation &loopOp) {
     // If we scanned the body and didn't find any live code, then we know
     // there must not be any break statements in it.  Just consider the
     // continue point reachable for the next iteration.
-    if (!loopBodySets.consumedValues[0])
+    if (!loopBodySets.consumedValues[0] && !enclosingContinueSetUnknown)
       loopBodySets.consumedValues[0] = true;
 
     // Extra 1s in continueSet are leftover from an unreachable break meet.

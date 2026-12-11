@@ -811,6 +811,19 @@ def test_control_flow_invalidation(var d : MiniDict) raises:
   use_two_strings(d[entry], entry)
 
 
+# MOCO-5529: nested loops between a field move and its reassignment are fine
+# (see ownership_cf.mojo), but a path that never reaches the reassignment still
+# has to destroy the whole value.
+def field_move_before_nested_infinite_loop(var x: MoreComplexExample):
+    # expected-error @below {{value 'x.mem' cannot be consumed, because 'x' is used later}}
+    x.mem^.consume()
+    for _ in TrivialRange():
+        while True:
+            pass
+    x.mem = MemExample()
+    use(x)
+
+
 # MOCO-4908: a use on a path ending in a no-return call is a real use, so no
 # "never used" warning fires.
 def use_only_before_noreturn(n: Int, flag: Bool):
