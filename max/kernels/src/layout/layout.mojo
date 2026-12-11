@@ -331,6 +331,7 @@ struct Layout[
     shape_types: TypeList[Trait=CoordLike, ...],
     stride_types: TypeList[Trait=CoordLike, ...],
 ](
+    Defaultable,
     DevicePassable,
     ImplicitlyCopyable,
     TensorLayout,

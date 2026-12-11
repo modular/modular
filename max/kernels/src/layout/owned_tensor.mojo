@@ -24,6 +24,7 @@ and `OwnedGPUTensor` names an `OwnedTensor` that uses it.
 from layout import TensorLayout, TileTensor, row_major
 from layout.tensor_engine import DefaultEngine, TensorEngine
 from layout.tile_tensor import _IndexOrSlice, _IndexOrSliceLike
+from std.builtin.rebind import downcast
 from std.memory import stack_allocation
 from std.sys import align_of
 
@@ -93,9 +94,10 @@ struct OwnedTensor[
     *,
     Engine: OwnedTensorEngine,
 ](
+    Defaultable where conforms_to(LayoutType, Defaultable),
     Movable where conforms_to(
         Engine.StorageType[dtype, address_space, LayoutType], Movable
-    )
+    ),
 ):
     """Owns the storage for a tensor whose layout is known at compile time.
 
@@ -131,6 +133,21 @@ struct OwnedTensor[
     var _storage: Self.Storage
     var layout: Self.LayoutType
     """The layout that maps coordinates to offsets in the storage."""
+
+    @inline(.always)
+    def __init__(out self) where conforms_to(Self.LayoutType, Defaultable):
+        """Allocates storage for a tensor whose layout comes from its type.
+
+        The elements are not initialized.
+
+        Constraints:
+            Every dimension of `LayoutType` must be known at compile time.
+        """
+        comptime assert Self.LayoutType.all_dims_known
+        self._storage = {}
+        self.layout = rebind[Self.LayoutType](
+            downcast[Self.LayoutType, Defaultable]()
+        )
 
     @inline(.always)
     def __init__(out self, layout: Self.LayoutType):

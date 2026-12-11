@@ -17,8 +17,9 @@ from std._plugin.selector import Plugin
 from std.collections.string.string_span import _get_kgen_string
 from std.memory import AddressSpace
 
-from ..tensor_engine import DefaultEngine, TensorEngine
 from ..layout import TensorLayout
+from ..owned_tensor import OwnedGPUEngine, OwnedTensorEngine
+from ..tensor_engine import DefaultEngine, TensorEngine
 
 
 trait LayoutPluginHooks(Plugin):
@@ -42,6 +43,19 @@ trait LayoutPluginHooks(Plugin):
     # address space names mean on it.
     comptime global_address_space: AddressSpace = AddressSpace.generic
     """The address space a kernel sees device global memory in."""
+
+    comptime OwnedEngineFor[
+        LayoutType: TensorLayout, address_space: AddressSpace
+    ]: OwnedTensorEngine = OwnedGPUEngine[]
+    """The `OwnedTensorEngine` that allocates a tile of layout `LayoutType` that
+    a kernel owns, in address space `address_space`."""
+
+    comptime stage_shape[tile_shape: Tuple[Int, Int]]: Tuple[Int, Int] = (1, 1)
+    """The shape of the part of a `tile_shape` tile that one thread stages.
+
+    By default, each thread of a block stages one element of the tile, so the
+    shape is `(1, 1)`.
+    """
 
 
 struct DefaultLayoutPlugin(LayoutPluginHooks):
