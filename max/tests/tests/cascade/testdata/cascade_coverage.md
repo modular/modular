@@ -44,6 +44,7 @@ it. `--legacy` serves every model on the legacy server.
 | ErgoForCausalLM_ModuleV3                       | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | FlintForCausalLM_ModuleV3                      | text_generation       | mach   | CommonTextGenPipeline    | text generation                                                                                   |
 | Flux2KleinPipeline                             | pixel_generation      | python | standard server handling | the Mach worker serves text generation, not pixel_generation                                      |
+| Flux2KleinPipeline_ModuleV3                    | pixel_generation      | python | standard server handling | the Mach worker serves text generation, not pixel_generation                                      |
 | Flux2Pipeline                                  | pixel_generation      | python | standard server handling | the Mach worker serves text generation, not pixel_generation                                      |
 | Flux2Pipeline_ModuleV3                         | pixel_generation      | python | standard server handling | the Mach worker serves text generation, not pixel_generation                                      |
 | Gemma4AssistantForCausalLM                     | text_generation       | python | standard server handling | Gemma4AssistantForCausalLM registers no decoder graph by role, which max export needs             |

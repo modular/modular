@@ -18,7 +18,6 @@ from max import functional as F
 from max.nn import Module
 from max.nn.linear import Linear
 from max.nn.sequential import ModuleList
-from max.pipelines.architectures.flux2.model_config import Flux2Config
 from max.tensor import Tensor
 
 from .layers import (
@@ -27,6 +26,7 @@ from .layers import (
     Flux2PosEmbed,
     Flux2TimestepGuidanceEmbeddings,
 )
+from .model_config import Flux2BlockQuant, Flux2Config
 from .transformer_blocks import (
     Flux2SingleTransformerBlock,
     Flux2TransformerBlock,
@@ -39,7 +39,12 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
     Mirrors :class:`max.pipelines.architectures.flux2.flux2.Flux2Transformer2DModel`
     single-device path: the legacy ``Allreduce`` / ``Signals`` plumbing
     and per-device stream replication are out of scope for the
-    single-GPU + BF16 first port.
+    single-GPU port.  Unlike the legacy model, the per-Linear NVFP4
+    quantization plan (``Flux2BlockQuant.resolve``) is honored here:
+    where the plan says quantized, the Linear is a
+    :class:`~max.nn.common_layers.quant_linear.QuantizedLinear` whose
+    ``NVFP4Tensor`` weight binds the checkpoint's packed uint8 weights
+    plus ``weight_scale`` / ``weight_scale_2`` / ``input_scale`` leaves.
     """
 
     def __init__(self, config: Flux2Config) -> None:
@@ -56,6 +61,8 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
         axes_dims_rope = config.axes_dims_rope
         rope_theta = config.rope_theta
         eps = config.eps
+        quant_config = config.quant_config
+        nvfp4_layers_bfl = config.nvfp4_layers_bfl
 
         self.patch_size = patch_size
         self.out_channels = out_channels or in_channels
@@ -70,7 +77,7 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
             in_channels=timestep_guidance_channels,
             embedding_dim=self.inner_dim,
             bias=False,
-            guidance_embeds=getattr(config, "guidance_embeds", True),
+            guidance_embeds=config.guidance_embeds,
         )
         self.double_stream_modulation_img = Flux2Modulation(
             self.inner_dim, mod_param_sets=2, bias=False
@@ -94,8 +101,11 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
                     mlp_ratio=mlp_ratio,
                     eps=eps,
                     bias=False,
+                    quant=Flux2BlockQuant.resolve(
+                        i, quant_config, nvfp4_layers_bfl
+                    ),
                 )
-                for _ in range(num_layers)
+                for i in range(num_layers)
             ]
         )
         self.single_transformer_blocks = ModuleList[
@@ -109,6 +119,7 @@ class Flux2Transformer2DModel(Module[..., Tensor]):
                     mlp_ratio=mlp_ratio,
                     eps=eps,
                     bias=False,
+                    quant_config=quant_config,
                 )
                 for _ in range(num_single_layers)
             ]

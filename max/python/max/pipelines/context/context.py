@@ -1400,10 +1400,14 @@ class PixelContext:
     )
     """Precomputed initial noise (latents) for generation."""
 
-    latent_image_ids: npt.NDArray[np.float32] = field(
+    latent_image_ids: npt.NDArray[Any] = field(
         default_factory=lambda: np.array([], dtype=np.float32)
     )
-    """Precomputed latent image IDs for generation."""
+    """Precomputed latent image IDs for generation. FLUX.2 builds 4D
+    ``(T, H, W, L)`` int64 ids; other pipelines keep the float32 layout.
+    Typed ``NDArray[Any]`` (not a float32|int64 union) because msgspec
+    rejects unions of two custom types when building the PixelContext
+    decoder; the wire format carries the dtype, so decoding is exact."""
 
     text_ids: npt.NDArray[np.int64] = field(
         default_factory=lambda: np.array([], dtype=np.int64)

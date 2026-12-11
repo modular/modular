@@ -85,6 +85,7 @@ modular_py_test(
     ignore_extra_deps = [
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/flux2",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
         "//max/python/max/pipelines/architectures/wan",
     ],
     tags = ["skip-external-ci"],
@@ -92,6 +93,7 @@ modular_py_test(
         "//max/python/max/driver",
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/flux2",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
         "//max/python/max/pipelines/architectures/wan",
         "//max/python/max/pipelines/diffusion",
         "//max/python/max/pipelines/lib",
@@ -220,6 +222,7 @@ modular_py_test(
     # runtime.
     ignore_extra_deps = [
         "//max/python/max/pipelines/architectures/flux2",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
         "//max/python/max/pipelines/architectures/wan",
         "//max/python/max/pipelines/architectures/z_image_modulev3",
     ],
@@ -227,6 +230,7 @@ modular_py_test(
     deps = [
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/flux2",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
         "//max/python/max/pipelines/architectures/wan",
         "//max/python/max/pipelines/architectures/z_image_modulev3",
         "//max/python/max/pipelines/lib",
@@ -253,6 +257,8 @@ modular_py_test(
     ignore_extra_deps = [
         # Resolves FLUX.2 Klein by name at runtime.
         "//max/python/max/pipelines/architectures/flux2",
+        # Resolves FLUX.2 Klein ModuleV3 by name at runtime.
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
         # Renders the text encoder's chat template.
         requirement("jinja2"),
     ],
@@ -266,6 +272,7 @@ modular_py_test(
     deps = [
         "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures/flux2",
+        "//max/python/max/pipelines/architectures/flux2_modulev3",
         "//max/python/max/pipelines/modeling",
         "//max/python/max/pipelines/request",
         requirement("huggingface-hub"),

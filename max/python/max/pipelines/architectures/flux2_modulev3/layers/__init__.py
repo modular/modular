@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Leaf layers for the FLUX.2 ModuleV3 transformer port."""
+"""Leaf layers for the FLUX.2 transformer."""
 
 from .attention import (
     Flux2Attention,

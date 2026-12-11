@@ -251,6 +251,7 @@ class PixelGenerationPipeline(
                     model_inputs.guidance,
                     model_inputs.text_ids,
                     model_inputs.latent_image_ids,
+                    model_inputs.image_latent_ids,
                 )
             except Exception:
                 _logger.error(
@@ -259,7 +260,16 @@ class PixelGenerationPipeline(
                     len(flat_batch),
                 )
                 raise
-            module_outputs = self._module.from_outputs(list(compiled_outputs))
+            # The compiled Module returns one Tensor (the decoded image
+            # batch); ``list()`` would iterate it through ``__getitem__``,
+            # which builds a graph slice per element. Unwrap the single
+            # output's driver buffer instead.
+            output_buffers = (
+                [compiled_outputs.driver_tensor]
+                if isinstance(compiled_outputs, Tensor)
+                else list(compiled_outputs)
+            )
+            module_outputs = self._module.from_outputs(output_buffers)
             # The response carries pixels, so the host has to read them. One
             # bulk read of the finished image is the cheapest shape this can
             # take, which is what the validator wants to hear.

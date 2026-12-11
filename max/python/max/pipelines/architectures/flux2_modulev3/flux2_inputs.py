@@ -10,15 +10,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Input struct for the Flux2 ModuleV3 executor.
+"""Input struct for the Flux2 executor.
 
 Mirrors :class:`~max.pipelines.architectures.flux2.Flux2ExecutorInputs`
 directly: noise is pre-generated on CPU in ``prepare_inputs`` using
-``np.random.RandomState(seed).standard_normal()`` so V3 inherits bit-
-identical noise from V2.  Earlier revisions of this struct exposed a
+``np.random.RandomState(seed).standard_normal()`` so the noise is
+bit-identical to the legacy pipeline.  Earlier revisions of this struct exposed a
 ``seed`` scalar so the graph could sample noise in-graph via
 ``ops.random``, but MAX's in-graph RNG diverges from numpy's
-``RandomState`` for the same seed, which broke V2/V3 accuracy parity.
+``RandomState`` for the same seed, which broke accuracy parity with the legacy pipeline.
 """
 
 from __future__ import annotations
@@ -33,13 +33,13 @@ from typing_extensions import Self
 
 
 @dataclass(frozen=True)
-class Flux2ModuleV3Inputs(TensorStruct):
-    """Structured inputs for the Flux2 ModuleV3 executor.
+class Flux2ModelInputs(TensorStruct):
+    """Structured inputs for the Flux2 executor.
 
     Mirrors :class:`Flux2ExecutorInputs` directly: ``latents`` carries
     the patchified + packed initial noise tensor.  ``prepare_inputs``
     populates it from ``np.random.RandomState(seed).standard_normal()``
-    so V3 inherits bit-identical noise from V2.
+    so the noise is bit-identical to the legacy pipeline.
     """
 
     # -- Core (always present) ------------------------------------------------
@@ -58,6 +58,12 @@ class Flux2ModuleV3Inputs(TensorStruct):
 
     latent_image_ids: Buffer
     """Latent positional identifiers, shape ``(B, seq, 4)`` int64."""
+
+    image_latent_ids: Buffer
+    """Image-latent positional identifiers, shape ``(B, img_seq, 4)``
+    int64.  ``(1, 0, 4)`` for text-to-image so the denoiser's ID
+    concat is a no-op; built from the input image's packed grid for
+    image-to-image, matching the V2 executor."""
 
     timesteps: Buffer
     """Precomputed timesteps from the sigma schedule, shape ``(num_steps,)``

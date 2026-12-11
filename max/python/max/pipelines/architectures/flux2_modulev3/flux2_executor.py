@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Flux2 single-``Module`` model (ModuleV3 scaffold)."""
+"""Flux2 single-``Module`` model."""
 
 from __future__ import annotations
 
@@ -24,9 +24,6 @@ from max.driver import CPU, Buffer, Device, load_devices
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.nn import Module
-from max.pipelines.architectures.flux2.flux2_executor import (
-    Flux2ExecutorOutputs,
-)
 from max.pipelines.context import PixelContext
 from max.pipelines.diffusion.vae import Vae
 from max.pipelines.lib import float32_array_to_buffer
@@ -40,12 +37,13 @@ from max.profiler import traced
 from max.tensor import Tensor
 
 from .components import Denoiser, TextEncoder
-from .flux2_inputs import Flux2ModuleV3Inputs
+from .flux2_inputs import Flux2ModelInputs
+from .flux2_outputs import Flux2ExecutorOutputs
 
 logger = logging.getLogger("max.pipelines")
 
 
-class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
+class FLUXModule(Module[..., Tensor]):
     """Single-``Module`` implementation of the FLUX.2 pipeline.
 
     Expresses the entire FLUX.2 forward pass -- text encode, optional
@@ -166,7 +164,8 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
         guidance: Tensor,
         text_ids: Tensor,
         latent_image_ids: Tensor,
-    ) -> tuple[Tensor, Tensor, Tensor]:
+        image_latent_ids: Tensor,
+    ) -> Tensor:
         """Forward pass through the Module tree.
 
         Runs the text encoder and VAE image encoder unconditionally,
@@ -176,10 +175,10 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
 
         Initial noise is pre-generated on CPU by :meth:`prepare_inputs`
         using ``np.random.RandomState(seed).standard_normal()``,
-        matching the legacy V2 executor.  Sampling in the graph (via
-        ``ops.random``) would diverge from V2 because MAX's in-graph
+        matching the legacy executor.  Sampling in the graph (via
+        ``ops.random``) would diverge from the legacy executor because MAX's in-graph
         RNG produces different values than numpy's ``RandomState`` for
-        the same seed, breaking V2/V3 accuracy parity.
+        the same seed, breaking accuracy parity.
 
         ``h_carrier`` and ``w_carrier`` carry the latent grid shape:
         ``packed_h = h_carrier.shape[0]``,
@@ -193,7 +192,7 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
         captured by closure.
 
         Returns:
-            ``(text_embeddings, image_latents, final_latents)``.
+            The decoded ``(B, H, W, 3)`` uint8 image.
         """
         text_embeddings = self.text_encoder(tokens)
         image_latents = self.vae.encode(input_image)
@@ -271,6 +270,7 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
             guidance: Tensor,
             text_ids: Tensor,
             latent_image_ids: Tensor,
+            image_latent_ids: Tensor,
             timesteps: Tensor,
             dts: Tensor,
         ) -> Tensor:
@@ -285,6 +285,7 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
             guidance: Tensor,
             text_ids: Tensor,
             latent_image_ids: Tensor,
+            image_latent_ids: Tensor,
             timesteps: Tensor,
             dts: Tensor,
         ) -> list[Tensor]:
@@ -299,6 +300,7 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
                 dt,
                 guidance,
                 latent_image_ids,
+                image_latent_ids,
                 text_ids,
             )
             return [
@@ -310,6 +312,7 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
                 guidance,
                 text_ids,
                 latent_image_ids,
+                image_latent_ids,
                 timesteps,
                 dts,
             ]
@@ -324,6 +327,7 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
                 guidance,
                 text_ids,
                 latent_image_ids,
+                image_latent_ids,
                 timesteps,
                 dts,
             ],
@@ -335,9 +339,7 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
         # the callback and result sides.
         final_latents = results[0]
 
-        image = self.vae.decode(final_latents, h_carrier, w_carrier)
-
-        return text_embeddings, image_latents, image
+        return self.vae.decode(final_latents, h_carrier, w_carrier)
 
     def input_types(self) -> tuple[TensorType, ...]:
         """Input tensor types for compilation, sourced from sub-Modules."""
@@ -378,14 +380,20 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
                 ["batch", "image_seq", 4],
                 device=transformer_ref,
             ),
+            # image_latent_ids: image-latent position IDs on the
+            # transformer device, loop-invariant.  ``(batch, 0, 4)``
+            # for text-to-image so the denoiser's ID concat is a no-op.
+            TensorType(
+                DType.int64,
+                ["batch", "img_seq", 4],
+                device=transformer_ref,
+            ),
         )
 
     # -- Pipeline I/O contract -----------------------------------------------
 
     @traced(message="prepare_inputs")
-    def prepare_inputs(
-        self, contexts: list[PixelContext]
-    ) -> Flux2ModuleV3Inputs:
+    def prepare_inputs(self, contexts: list[PixelContext]) -> Flux2ModelInputs:
         """Build the device buffers the graph consumes from one pixel context."""
         if len(contexts) != 1:
             raise ValueError(
@@ -426,10 +434,10 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
         )
         # Generate initial noise on CPU matching V2's executor:
         # ``np.random.RandomState(seed).standard_normal()`` produces
-        # the bit-identical noise the V2 path uses (and matches the
+        # the bit-identical noise the legacy path uses (and matches the
         # legacy tokenizer's ``_randn_tensor``).  The MAX in-graph RNG
         # produces different values for the same seed, which is why
-        # the previous ``random.gaussian`` path broke V2/V3 parity.
+        # the previous ``random.gaussian`` path broke parity.
         latents = self._patchify_and_pack(
             self._sample_latents(context),
         )
@@ -481,11 +489,30 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
             input_image_array = np.empty((0, 0, 3), dtype=np.uint8)
         input_image = Buffer.from_dlpack(input_image_array).to(self._vae_device)
 
-        return Flux2ModuleV3Inputs(
+        # Image-latent position IDs, matching the V2 executor: a real
+        # ID grid for image-to-image, ``(1, 0, 4)`` for text-to-image
+        # so the denoiser's ID concat is a no-op.
+        if context.input_image is not None:
+            img_packed_h = context.input_image.shape[0] // (
+                self._vae_scale_factor * 2
+            )
+            img_packed_w = context.input_image.shape[1] // (
+                self._vae_scale_factor * 2
+            )
+            image_latent_ids = self._build_image_ids(
+                img_packed_h, img_packed_w
+            ).to(self._transformer_device)
+        else:
+            image_latent_ids = Buffer.from_dlpack(
+                np.zeros((1, 0, 4), dtype=np.int64)
+            ).to(self._transformer_device)
+
+        return Flux2ModelInputs(
             tokens=tokens,
             text_ids=text_ids,
             latents=latents,
             latent_image_ids=latent_image_ids,
+            image_latent_ids=image_latent_ids,
             timesteps=timesteps,
             dts=dts,
             guidance=guidance,
@@ -502,14 +529,39 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
     def from_outputs(self, buffers: list[Buffer]) -> Flux2ExecutorOutputs:
         """Translate compiled-call output buffers into pipeline-facing outputs.
 
-        The compiled :class:`~max.nn.Module` returns
-        ``(text_embeddings, image_latents, image)`` where ``image`` is
-        a decoded ``(B, H, W, 3)`` uint8 buffer on CPU.  Only the last
-        output is surfaced; the intermediates exist for diagnostic
-        purposes today and will be dropped once the pipeline is fully
-        verified.
+        The compiled :class:`~max.nn.Module` returns the decoded
+        ``(B, H, W, 3)`` uint8 image buffer on CPU.
         """
-        return Flux2ExecutorOutputs(images=buffers[-1])
+        return Flux2ExecutorOutputs(images=buffers[0])
+
+    @staticmethod
+    def _build_image_ids(
+        packed_h: int,
+        packed_w: int,
+        scale: int = 10,
+    ) -> Buffer:
+        """Create 4D image position IDs in ``(T, H, W, L)`` format.
+
+        Matches the V2 executor's ``ImageEncoder._build_image_ids``:
+        ``T=scale``, ``H=arange(packed_h)``, ``W=arange(packed_w)``,
+        ``L=0``.
+
+        Returns:
+            Buffer of shape ``(1, packed_h * packed_w, 4)`` int64.
+        """
+        t_coords = np.full((packed_h, packed_w), scale, dtype=np.int64)
+        h_coords, w_coords = np.meshgrid(
+            np.arange(packed_h, dtype=np.int64),
+            np.arange(packed_w, dtype=np.int64),
+            indexing="ij",
+        )
+        l_coords = np.zeros((packed_h, packed_w), dtype=np.int64)
+
+        coords = np.stack(
+            [t_coords, h_coords, w_coords, l_coords], axis=-1
+        )  # (packed_h, packed_w, 4)
+        coords = coords.reshape(1, -1, 4)  # (1, seq, 4)
+        return Buffer.from_dlpack(np.ascontiguousarray(coords))
 
     @staticmethod
     def adapt_loader(loader: WeightLoader) -> WeightLoader:
@@ -527,7 +579,7 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
 
         The ``vae.*`` role lands directly on :attr:`FLUXModule.vae`
         without alias surgery: a single
-        :class:`~max.pipelines.diffusion.vae.Vae`
+        :class:`~max.pipelines.architectures.flux_modulev3.vae.Vae`
         Module owns both encoder and decoder, with the shared BN
         parameters shared by construction rather than duplicated across
         sibling Modules.
@@ -555,8 +607,8 @@ class FLUXModule(Module[..., tuple[Tensor, Tensor, Tensor]]):
         """Sample initial Gaussian noise on CPU using the request seed.
 
         Prefers the latents already cooked by the FLUX.2 tokenizer
-        (``context.latents``) so V3 inherits bit-identical noise from
-        V2's :class:`Flux2Tokenizer` path.  Falls back to seeding a
+        (``context.latents``) so the noise is bit-identical to the
+        legacy :class:`Flux2Tokenizer` path.  Falls back to seeding a
         ``np.random.RandomState`` locally when the tokenizer hasn't
         populated the field (defensive: every production call site
         currently sets it).

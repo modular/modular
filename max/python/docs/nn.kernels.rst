@@ -30,6 +30,7 @@ Attention
    fused_rope_qkv_store_ragged
    rms_norm_key_cache
    rope_ragged
+   rope_ragged_with_position_ids
    rope_split_store_ragged
    store_k_cache_ragged
    store_k_scale_cache_ragged

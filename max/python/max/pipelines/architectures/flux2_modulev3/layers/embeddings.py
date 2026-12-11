@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""FLUX.2 ModuleV3 timestep, guidance, and rotary position embeddings."""
+"""FLUX.2 timestep, guidance, and rotary position embeddings."""
 
 from __future__ import annotations
 

@@ -68,7 +68,7 @@ class QwenImageEditModelInputs:
     latents: npt.NDArray[np.float32] = field(
         default_factory=lambda: np.array([], dtype=np.float32)
     )
-    latent_image_ids: npt.NDArray[np.float32] = field(
+    latent_image_ids: npt.NDArray[np.float32] | npt.NDArray[np.int64] = field(
         default_factory=lambda: np.array([], dtype=np.float32)
     )
     true_cfg_scale: float = 1.0
@@ -841,7 +841,7 @@ class QwenImageEditPipeline(DiffusionPipeline):
     def preprocess_latents(
         self,
         latents: npt.NDArray[np.float32],
-        latent_image_ids: npt.NDArray[np.float32],
+        latent_image_ids: npt.NDArray[np.float32] | npt.NDArray[np.int64],
     ) -> tuple[Buffer, Buffer]:
         """Scales and packs the latents for the transformer."""
         latents_np = np.asarray(latents)
