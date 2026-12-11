@@ -395,3 +395,28 @@ def test_ternary_like_inside_brackets_not_joined():
         "    var x = foo(value if cond else other)\n"
     )
     assert_mojo_format(source, expected)
+
+
+def test_long_ternary_splits_at_if_else():
+    """A ternary that does not fit on one line splits at `if`/`else`.
+
+    `if`/`else` are ternary delimiters with TERNARY_PRIORITY, so they are
+    preferred over an inner delimiter such as a call's opening bracket.
+    """
+    source = (
+        "def main():\n"
+        "    var cond = True\n"
+        "    var x = f(\n"
+        '        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" if cond else "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"\n'
+        "    )\n"
+    )
+    expected = (
+        "def main():\n"
+        "    var cond = True\n"
+        "    var x = f(\n"
+        '        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"\n'
+        "        if cond\n"
+        '        else "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"\n'
+        "    )\n"
+    )
+    assert_mojo_format(source, expected)

@@ -319,7 +319,7 @@ def is_split_before_delimiter(
     if (
         leaf.value in {"if", "else"}
         and leaf.parent
-        and leaf.parent.type == syms.test
+        and leaf.parent.type in {syms.test, syms.if_else_test}
     ):
         return TERNARY_PRIORITY
 

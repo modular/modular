@@ -768,7 +768,9 @@ class A:
         return (
             (  # xx -x xxxxxxx xx xxx xxxxxxx.
                 "{{xxx_xxxxxxxxxx_xxxxxxxx}} xxx xxxx {} {{xxxx}} >&2".format(
-                    "{xxxx} {xxxxxx}" if xxxxx.xx_xxxxxxxxxx else (  # Disappearing Comment
+                    "{xxxx} {xxxxxx}"
+                    if xxxxx.xx_xxxxxxxxxx
+                    else (  # Disappearing Comment
                         "--xxxxxxx --xxxxxx=x --xxxxxx-xxxxx=xxxxxx"
                         " --xxxxxx-xxxx=xxxxxxxxxxx.xxx"
                     )

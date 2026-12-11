@@ -108,6 +108,7 @@ class _python_symbols(Symbols):
     global_stmt: int
     guard: int
     guard_stmt: int
+    if_else_test: int
     if_stmt: int
     inline_if_conditions: int
     import_as_name: int

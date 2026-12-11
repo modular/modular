@@ -499,9 +499,13 @@ def main(  # noqa: C901
         out(main.get_usage(ctx) + "\n\nOne of 'SRC' or 'code' is required.")
         ctx.exit(1)
 
-    root, method = find_project_root(src, stdin_filename) if code is None else (
-        None,
-        None,
+    root, method = (
+        find_project_root(src, stdin_filename)
+        if code is None
+        else (
+            None,
+            None,
+        )
     )
     ctx.obj["root"] = root
 
@@ -514,8 +518,9 @@ def main(  # noqa: C901
 
             normalized = [
                 (
-                    (source, source) if source
-                    == "-" else (
+                    (source, source)
+                    if source == "-"
+                    else (
                         normalize_path_maybe_ignore(Path(source), root),
                         source,
                     )
@@ -525,7 +530,9 @@ def main(  # noqa: C901
             srcs_string = ", ".join(
                 [
                     (
-                        f'"{_norm}"' if _norm else f'\033[31m"{source} (skipping - invalid)"\033[34m'
+                        f'"{_norm}"'
+                        if _norm
+                        else f'\033[31m"{source} (skipping - invalid)"\033[34m'
                     )
                     for _norm, source in normalized
                 ]
@@ -684,8 +691,9 @@ def get_sources(
 
     using_default_exclude = exclude is None
     exclude = (
-        re_compile_maybe_verbose(DEFAULT_EXCLUDES) if exclude
-        is None else exclude
+        re_compile_maybe_verbose(DEFAULT_EXCLUDES)
+        if exclude is None
+        else exclude
     )
     gitignore: Optional[PathSpec] = None
     root_gitignore = get_gitignore(root)
