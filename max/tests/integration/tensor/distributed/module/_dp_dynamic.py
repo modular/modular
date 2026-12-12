@@ -25,6 +25,7 @@ from __future__ import annotations
 from typing import ClassVar
 
 import numpy as np
+import pytest
 from max.driver import CPU
 from max.dtype import DType
 from max.functional import (
@@ -37,6 +38,7 @@ from max.functional import (
     transpose,
     unsqueeze,
 )
+from max.nn.common_layers.lm_head import vocab_parallel_logits
 from max.nn.module import Module, module_dataclass
 from max.tensor import Tensor
 from max.tensor.sharding import (
@@ -216,3 +218,33 @@ class DPDynamicTests:
         np.testing.assert_allclose(
             result.to_numpy(), expected, rtol=1e-2, atol=1e-3
         )
+
+    def test_vocab_parallel_logits_varying_batch(self) -> None:
+        """Each replica gets its own rows' logits over the whole vocabulary
+        from a head split by vocabulary, for an uneven split of the batch."""
+        mesh = self.MESH_DP
+
+        @module_dataclass
+        class Head(Module[[Tensor], Tensor]):
+            W: Tensor
+
+            def forward(self, x: Tensor) -> Tensor:
+                return vocab_parallel_logits(x, self.W)
+
+        rng = np.random.default_rng(6)
+        w_np = rng.standard_normal((6, H)).astype(np.float32)
+        w = transfer_to(Tensor(w_np), DeviceMapping(mesh, (Sharded(0),)))
+        compiled = Head(W=w).compile(_sym_dp_input(mesh))
+        for batch in (7, 2):  # 7 rows split 4 and 3
+            x_np = rng.standard_normal((batch, H)).astype(np.float32)
+            result = compiled(_presharded_input(mesh, x_np))
+            assert result.placements == (Sharded(0),)
+            np.testing.assert_allclose(
+                result.to_numpy(), x_np @ w_np.T, rtol=1e-2, atol=1e-3
+            )
+
+        x = _presharded_input(mesh, x_np)
+        with pytest.raises(ValueError, match="one replica per device"):
+            vocab_parallel_logits(_replicated_w(mesh, x_np), w)
+        with pytest.raises(ValueError, match="split by vocabulary"):
+            vocab_parallel_logits(x, _replicated_w(mesh, w_np))

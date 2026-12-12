@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Tests GPU selection and replay filtering for collective fuzz targets."""
 
+import dataclasses
 import json
 from pathlib import Path
 
@@ -45,10 +46,22 @@ def test_oracle_preserves_device_list(oracle: str) -> None:
         assert env[name] == "2,4"
 
 
+def _collective(monkeypatch: pytest.MonkeyPatch) -> str:
+    """Registers a stand-in target that needs two devices."""
+    name = "collective"
+    monkeypatch.setitem(
+        fuzz._TARGETS,
+        name,
+        dataclasses.replace(fuzz._TARGETS["argsort"], name=name, min_gpus=2),
+    )
+    return name
+
+
 def test_collective_requires_multiple_devices(
-    capsys: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert fuzz.main(["--target", "allgather_rows_slice", "--gpu", "0"]) == 1
+    target = _collective(monkeypatch)
+    assert fuzz.main(["--target", target, "--gpu", "0"]) == 1
     assert "requires at least 2 devices" in capsys.readouterr().err
 
 
@@ -56,10 +69,11 @@ def test_collective_requires_multiple_devices(
 def test_replay_with_insufficient_devices(
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
     explicit: bool,
     expected: int,
 ) -> None:
-    target = "allgather_rows_slice"
+    target = _collective(monkeypatch)
     corpus = tmp_path / target
     corpus.mkdir()
     (corpus / "pass.json").write_text(json.dumps({"target": target}))

@@ -52,7 +52,6 @@ from max.driver import Buffer
 from max.dtype import DType
 from max.graph import (
     BufferType,
-    BufferValue,
     Dim,
     TensorType,
     TensorValue,
@@ -60,6 +59,7 @@ from max.graph import (
     ops,
 )
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.lm_head import vocab_parallel_logits
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import KVCacheInputsPerDevice, MultiKVCacheParams
 from max.nn.kv_cache import PagedCacheValues as UpstreamPagedCacheValues
@@ -417,56 +417,6 @@ def _replica_rows(
     return placed
 
 
-def _delivered_replica_logits(
-    rows: Sequence[TensorValue],
-    head_shards: Sequence[TensorValue],
-    signal_buffers: Sequence[BufferValue],
-    name: str,
-) -> list[TensorValue]:
-    """Returns each replica's float32 logits for its own normalized ``rows``.
-
-    Every device scores every replica's rows against its own vocabulary
-    shard of the head. ``allgather_rows_slice`` then hands each device only
-    its own replica's rows over the whole vocabulary. At decode widths the
-    head GEMM is bound by its weight reads, so a vocabulary shard per device
-    costs a fraction of a whole head per device. The collective needs equal
-    blocks, so each replica's rows are zero-padded to the widest replica's
-    first and cut back after.
-    """
-    lengths = [ops.shape_to_tensor([value.shape[0]]) for value in rows]
-    widest = ops.max(ops.concat(lengths), axis=0)
-    padded = []
-    for rank, value in enumerate(rows):
-        width = value.shape[1]
-        fill = ops.range(
-            0,
-            (widest - lengths[rank])[0],
-            1,
-            out_dim=f"{name}_fill_{rank}",
-            dtype=DType.int64,
-            device=value.device,
-        )
-        zero_row = ops.broadcast_to(
-            ops.constant(0, value.dtype, device=value.device), [1, width]
-        )
-        # The pad's row count is a run-time value, not a shape a broadcast
-        # can take, so the gather repeats the zero row once per fill index.
-        zeros = ops.gather(zero_row, fill * 0, axis=0)
-        padded.append(ops.concat([value, zeros]).rebind([name, width]))
-    every_row = ops.allgather(padded, signal_buffers)
-    logits = [
-        replica_rows @ shard.T
-        for replica_rows, shard in zip(every_row, head_shards, strict=True)
-    ]
-    own = ops.allgather_rows_slice(logits, signal_buffers, axis=-1)
-    return [
-        ops.slice_tensor(
-            block.rebind([name, block.shape[1]]), [slice(0, value.shape[0])]
-        ).cast(DType.float32)
-        for block, value in zip(own, rows, strict=True)
-    ]
-
-
 def _sample_next(
     sampler: DraftSampler, mesh: DeviceMesh
 ) -> Callable[[Tensor, int], Tensor]:
@@ -512,7 +462,6 @@ class DeepseekV41BlockTarget:
         self.kv_params = kv_params
         self.takes_distributed_inputs = target.dp > 1
         self.replica_logits = False
-        self.delivers_replica_rows = False
 
     def __call__(
         self, batch: SequentialBatch | BlockBatch
@@ -625,18 +574,13 @@ class DeepseekV41BlockTarget:
                 target.mesh,
             )
         per_replica = (
-            _delivered_replica_logits(
-                as_graph_values(var_h.local_shards),
-                as_graph_values(target.head.weight.local_shards),
-                batch.signal_buffers,
-                "variable_logits_replica_rows",
-            )
-            if self.delivers_replica_rows
-            else [
-                as_graph_values(value)
-                for value in target.logits_per_replica(var_h).local_shards
+            [
+                as_graph_values(logits)
+                for logits in vocab_parallel_logits(var_h, target.head.weight)
+                .cast(DType.float32)
+                .local_shards
             ]
-            if self.replica_logits
+            if self.replica_logits and dp > 1
             else None
         )
         return Verified(
@@ -761,7 +705,6 @@ class DSparkDeepseekV41Proposer:
         *,
         per_replica_head: bool = False,
         per_replica_probs: bool = False,
-        delivers_replica_rows: bool = False,
         scores: bool = False,
         head_scores: bool = False,
     ) -> None:
@@ -780,7 +723,6 @@ class DSparkDeepseekV41Proposer:
         self.config = config
         self.per_replica_head = per_replica_head
         self.per_replica_probs = per_replica_probs
-        self.delivers_replica_rows = delivers_replica_rows
         self.mesh = drafter.mesh
         self.block_size = config.dspark_block_size
         self.mask_token_id = config.dspark_noise_token_id
@@ -1093,29 +1035,11 @@ class DSparkDeepseekV41Proposer:
             for rank in range(self.dp)
         ]
         replica_logits = (
-            as_tensors(
-                _delivered_replica_logits(
-                    [
-                        as_graph_values(view.norm(shard))
-                        for view, shard in zip(
-                            views, hidden.local_shards, strict=True
-                        )
-                    ],
-                    as_graph_values(self.target.head.weight.local_shards),
-                    batch.signal_buffers,
-                    "dspark_head_replica_rows",
-                )
+            vocab_parallel_logits(
+                self.drafter.norm(hidden), self.target.head.weight
             )
-            if self.delivers_replica_rows
-            else [
-                view.logits(shard, weight)
-                for view, shard, weight in zip(
-                    views,
-                    hidden.local_shards,
-                    self.target.replicated_head_weight().local_shards,
-                    strict=True,
-                )
-            ]
+            .cast(DType.float32)
+            .local_shards
         )
         drafted = []
         scored = []
@@ -1201,14 +1125,12 @@ def block_proposer(
     assert isinstance(draft, DSparkDrafter)
     assert isinstance(draft_config, DeepseekV41Config)
     verify.replica_logits = speculative.draft_probs_layout == "replica"
-    verify.delivers_replica_rows = speculative.logits_delivery == "replica"
     return DSparkDeepseekV41Proposer(
         draft,
         verify.target,
         draft_config,
         per_replica_head=speculative.draft_head_parallelism == "replica",
         per_replica_probs=verify.replica_logits,
-        delivers_replica_rows=verify.delivers_replica_rows,
         scores=speculative.per_row_verify,
         head_scores=speculative.draft_score_source == "head",
     )

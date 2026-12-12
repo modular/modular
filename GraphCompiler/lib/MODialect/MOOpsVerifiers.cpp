@@ -2434,11 +2434,6 @@ LogicalResult AllGatherOp::verify() {
         "number of outputs must be num_inputs * group_size for all-gather; "
         "expected {0} outputs, found {1} (num_inputs={2}, group_size={3})",
         expectedOutputs, outputs.size(), inputs.size(), groupSize));
-  if (getSliceRows() && groupSize != numInputs)
-    return emitError(llvm::formatv(
-        "slice_rows requires one full-world group, but group_size is {0} "
-        "for {1} inputs",
-        groupSize, numInputs));
   return success();
 }
 

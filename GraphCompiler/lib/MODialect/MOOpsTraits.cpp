@@ -716,10 +716,6 @@ LogicalResult AllGatherOp::replaceWithBundledOps(IRRewriter &rewriter) {
            << numDevices << "), but group_size is " << groupSize
            << ": a grouped allgather routes part of a shard through a paired "
               "group's buffers, which a device graph cannot express";
-  if (getSliceRows())
-    return emitOpError()
-           << "a device graph has no per-device form of a row-sliced "
-              "allgather (slice_rows)";
 
   Location loc = getLoc();
   Value inChain = getInChain();

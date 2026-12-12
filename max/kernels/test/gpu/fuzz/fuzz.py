@@ -68,14 +68,6 @@ class FuzzTarget:
 
 
 _TARGETS: dict[str, FuzzTarget] = {
-    "allgather_rows_slice": FuzzTarget(
-        name="allgather_rows_slice",
-        bazel_target="//max/kernels/test/gpu/fuzz:fuzz_allgather_rows_slice.mojo.test",
-        binary="bazel-bin/max/kernels/test/gpu/fuzz/fuzz_allgather_rows_slice.mojo.test",
-        description="multi-GPU row windows, exact host-slice oracle and barrier reuse",
-        default_oracle="ref",
-        min_gpus=2,
-    ),
     "argsort": FuzzTarget(
         name="argsort",
         bazel_target="//max/kernels/test/gpu/fuzz:fuzz_argsort.mojo.test",

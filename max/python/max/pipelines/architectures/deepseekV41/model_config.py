@@ -59,10 +59,7 @@ from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
-from max.pipelines.speculative.config import (
-    SpeculativeConfig,
-    SpeculativeMethod,
-)
+from max.pipelines.speculative.config import SpeculativeMethod
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
@@ -336,19 +333,6 @@ def forward_row_bound(pipeline_config: PipelineConfig, max_length: int) -> int:
     )
 
 
-def replicates_spec_head(speculative: SpeculativeConfig | None) -> bool:
-    """Returns whether every DP rank loads the whole LM head for its draft head.
-
-    A per-replica draft head reads the whole head on its own device, unless
-    the replica logits delivery scores its rows against a vocabulary shard.
-    """
-    return (
-        speculative is not None
-        and speculative.draft_head_parallelism == "replica"
-        and speculative.logits_delivery != "replica"
-    )
-
-
 class RoutedExpertFormat(Enum):
     """How the trunk's routed experts are quantized.
 
@@ -562,8 +546,6 @@ class DeepseekV41Config(ArchConfigWithKVCache):
     max_seq_len: int
     quantization_encoding: SupportedEncoding | None = None
     data_parallel_degree: int = 1
-    replicate_spec_head: bool = False
-    """Load a full LM head per DP rank for replica-local speculative logits."""
     raw_checkpoint_weights: bool = False
     """Declare stored checkpoint tensors; weight-only transforms run in init."""
     routed_expert_format: RoutedExpertFormat = RoutedExpertFormat.NVFP4
@@ -957,9 +939,6 @@ class DeepseekV41Config(ArchConfigWithKVCache):
             data_parallel_degree=model_config.data_parallel_degree,
             max_batch_rows=forward_row_bound(pipeline_config, max_seq_len),
             artifact_export=pipeline_config.artifact_export,
-            replicate_spec_head=replicates_spec_head(
-                pipeline_config.speculative
-            ),
             routed_expert_format=RoutedExpertFormat.of(hf_config),
             has_vision=interface.has_vision_tower(hf_config),
             vision=vision_config(pipeline_config),

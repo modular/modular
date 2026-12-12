@@ -27,7 +27,7 @@ import extensibility
 # ===-----------------------------------------------------------------------===#
 # Kernel imports
 # ===-----------------------------------------------------------------------===#
-from comm.allgather import allgather, allgather_rows_slice
+from comm.allgather import allgather
 from comm.allreduce import allreduce
 from comm.alltoall import all_to_all
 
@@ -792,7 +792,6 @@ struct DistributedAllGather:
         //,
         _trace_name: StaticString,
         group_size: Int = 0,
-        slice_rows: Bool = False,
     ](
         outputs: TensorTuple[*Outs],
         inputs: TensorTuple[*Ins],
@@ -809,10 +808,6 @@ struct DistributedAllGather:
             group_size: Number of devices per allgather group; must be at
                 least 1 and must evenly divide the total number of devices
                 (defaults to 0).
-            slice_rows: Whether each device receives only its own contiguous
-                block of `dim0 / num_devices` rows of every gathered piece
-                rather than the whole piece (see `allgather_rows_slice`).
-                Requires one full-world group.
 
         Args:
             outputs: Output tensors (one per GPU) to store gathered results.
@@ -903,89 +898,27 @@ struct DistributedAllGather:
                 row_major(Int(outputs[i].shape().product())),
             )
 
-        comptime if slice_rows:
-            comptime assert (
-                group_size == num_devices
-            ), "slice_rows requires one full-world allgather group"
-            comptime assert rank >= 2, "slice_rows needs a row axis to slice"
-            var rows = Int(inputs[0].shape()[0].value())
-            var row_elems = 1
-            comptime for dim in range(1, rank):
-                row_elems *= Int(inputs[0].shape()[dim].value())
-            if row_elems == 0:
-                if rows % num_devices != 0:
-                    raise Error(
-                        "allgather_rows_slice requires the row count to be a"
-                        " multiple of the device count"
-                    )
-                comptime for i in range(num_devices):
-                    if (
-                        Int(inputs[i].shape()[0].value()) != rows
-                        or Int(inputs[i].shape().product()) != 0
-                    ):
-                        raise Error(
-                            "allgather_rows_slice requires empty shards with"
-                            " the same row count on every device"
-                        )
-                comptime for i in range(num_devices * group_size):
-                    if Int(outputs[i].shape().product()) != 0:
-                        raise Error(
-                            "allgather_rows_slice: an output buffer is not"
-                            " one row block"
-                        )
-                return
-            # `group_size == num_devices` here, which the array length can't
-            # see through.
-            var slice_out_tensors = Array[
-                OutputTensorType, num_devices * num_devices
-            ](fill_with_unrolled=lambda [i](): (out_tensors[i]))
-
-            @inline(.always)
-            @__allow_legacy_any_origin_fields
-            def launch_rows_slice[
-                index: Int
-            ]() raises {
-                imm in_tensors,
-                imm slice_out_tensors,
-                imm rank_sigs,
-                imm dev_ctxs_input,
-                imm row_elems,
-            }:
-                allgather_rows_slice[ngpus=num_devices](
-                    in_tensors,
-                    slice_out_tensors,
-                    rank_sigs,
-                    row_elems,
-                    dev_ctxs_input[index],
-                    index,
-                )
-
-            _launch_device_collective[num_devices](
-                launch_rows_slice, dev_ctxs_input.copy()
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
+        def launch_allgather[
+            index: Int
+        ]() raises {
+            imm in_tensors,
+            imm out_tensors,
+            imm rank_sigs,
+            imm dev_ctxs_input,
+        }:
+            allgather[ngpus=num_devices, group_size=group_size](
+                in_tensors,
+                out_tensors,
+                rank_sigs,
+                dev_ctxs_input[index],
+                index,
             )
-        else:
 
-            @inline(.always)
-            @__allow_legacy_any_origin_fields
-            def launch_allgather[
-                index: Int
-            ]() raises {
-                imm in_tensors,
-                imm out_tensors,
-                imm rank_sigs,
-                imm dev_ctxs_input,
-            }:
-                allgather[ngpus=num_devices, group_size=group_size](
-                    in_tensors,
-                    out_tensors,
-                    rank_sigs,
-                    dev_ctxs_input[index],
-                    index,
-                )
-
-            _launch_device_collective[num_devices](
-                launch_allgather, dev_ctxs_input.copy()
-            )
+        _launch_device_collective[num_devices](
+            launch_allgather, dev_ctxs_input.copy()
+        )
 
 
 @extensibility.register("mo.distributed.broadcast")
