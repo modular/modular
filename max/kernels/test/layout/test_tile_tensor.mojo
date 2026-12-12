@@ -322,6 +322,17 @@ def test_tensor_span_constructor() raises:
     )
 
 
+def test_tensor_unsafe_from_uninit_constructor() raises:
+    var storage = Array[UInt32, 16].uninitialized()
+    var tensor = TileTensor(
+        unsafe_from_uninit=storage, layout=row_major[4, 4]()
+    ).fill(7)
+
+    for i in range(Int(tensor.dim[0]())):
+        for j in range(Int(tensor.dim[1]())):
+            assert_equal(tensor[i, j], 7)
+
+
 def test_fill() raises:
     var stack = Array[UInt32, 16](fill=0)
     var tensor = TileTensor(stack, row_major[4, 4]()).fill(1)

@@ -29,7 +29,7 @@ from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.int import index as _index
 from std.builtin.rebind import downcast
 from std.collections._conditional import _ComptimeConditional
-from std.memory import MutOpaquePointer
+from std.memory import MaybeUninit, MutOpaquePointer
 from std.memory import unsafe_stack_allocation as _std_stack_allocation
 from std.memory.pointer import unsafe_cast
 from max.gpu.host import DeviceBuffer, DeviceContext, DevicePointer, HostBuffer
@@ -784,8 +784,8 @@ struct TileTensor[
     from layout import Idx
 
     # Create a 4x4 tensor with row-major layout
-    var storage = Array[Float32, 16](uninitialized=True)
-    var tensor = TileTensor(storage, row_major[4, 4]()).fill(0.0)
+    var storage = Array[Float32, 16](fill=0.0)
+    var tensor = TileTensor(storage, row_major[4, 4]())
 
     # Access elements using flat indices
     tensor[0, 0] = 1.0
@@ -1088,6 +1088,54 @@ struct TileTensor[
             Self.Engine == DefaultEngine[element_width=1]
         ), "TileTensor.__init__ from Span requires DefaultEngine"
         self._storage = rebind[type_of(self._storage)](span.unsafe_ptr())
+        self.layout = layout
+
+    @inline(.always)
+    def __init__(
+        out self,
+        *,
+        var unsafe_from_uninit: Span[
+            MaybeUninit[Scalar[Self.dtype]],
+            Self.origin,
+            address_space=Self.address_space,
+        ],
+        var layout: Self.LayoutType,
+    ):
+        """Creates a TileTensor over uninitialized storage.
+
+        Use this to write a tensor's elements through the tensor itself, for
+        example with a copy or a store, into storage from
+        `Array.uninitialized()`.
+
+        Args:
+            unsafe_from_uninit: The uninitialized elements the tensor views. The
+                tensor has the span's address space.
+            layout: The layout defining the tensor's shape and strides.
+
+        Safety:
+
+        - The tensor's elements start uninitialized. Reading an element before
+          writing it is undefined behavior.
+
+        Examples:
+
+        ```mojo
+        from layout import TileTensor, row_major
+
+        var storage = Array[Float32, 16].uninitialized()
+        var tensor = TileTensor(
+            unsafe_from_uninit=storage, layout=row_major[4, 4]()
+        )
+        # The contents must be initialized before they're read.
+        ```
+        """
+        comptime assert Self.Engine == DefaultEngine[element_width=1], (
+            "TileTensor.__init__ from uninitialized storage requires"
+            " DefaultEngine"
+        )
+        self._storage = rebind[type_of(self._storage)](
+            unsafe_from_uninit.unsafe_ptr().unsafe_assume_init()
+        )
         self.layout = layout
 
     @inline(.always)
@@ -2728,12 +2776,12 @@ struct TileTensor[
         from layout.layout import row_major
 
         def main():
-            var storage = Array[Float32, 4](uninitialized=True)
-            var vec = TileTensor(storage, row_major[4]()).fill(1.0)
+            var storage = Array[Float32, 4](fill=1.0)
+            var vec = TileTensor(storage, row_major[4]())
             print(vec)   # [1.0, 1.0, 1.0, 1.0]
 
-            var storage2 = Array[Float32, 6](uninitialized=True)
-            var mat = TileTensor(storage2, row_major[2, 3]()).fill(1.0)
+            var storage2 = Array[Float32, 6](fill=1.0)
+            var mat = TileTensor(storage2, row_major[2, 3]())
             print(mat)   # [[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]
         ```
         """
@@ -2862,8 +2910,8 @@ struct TileTensor[
         from layout import TileTensor
         from layout.coord import coord
 
-        var storage = Array[Float32, 16](uninitialized=True)
-        var tensor = TileTensor(storage, row_major[4, 4]()).fill(1.0)
+        var storage = Array[Float32, 16](fill=1.0)
+        var tensor = TileTensor(storage, row_major[4, 4]())
 
         # Extract the tile at position (1, 0) with tile size 2x2
         var t = tensor.tile(coord[2, 2], coord[1, 0])
@@ -3052,8 +3100,8 @@ struct TileTensor[
         from layout.layout import row_major
         from layout import TileTensor
 
-        var storage = Array[Float32, 16](uninitialized=True)
-        var tensor = TileTensor(storage, row_major[4, 4]()).fill(1.0)
+        var storage = Array[Float32, 16](fill=1.0)
+        var tensor = TileTensor(storage, row_major[4, 4]())
 
         # Extract the tile at position (1, 0) with tile size 2x2
         var t = tensor.tile[2, 2](1, 0)
@@ -3196,7 +3244,7 @@ struct TileTensor[
         from layout import TileTensor
 
         def main() raises:
-            var storage = Array[Float32, 3 * 4](uninitialized=True)
+            var storage = Array[Float32, 3 * 4](fill=1.0)
             var tensor = TileTensor(storage, row_major[3,4]()).fill(0.0)
             print(tensor)
         ```
@@ -3209,8 +3257,8 @@ struct TileTensor[
         from layout.layout import row_major
         from layout import TileTensor
 
-        var storage = Array[Float32, 3 * 4](uninitialized=True)
-        var tensor = TileTensor(storage, row_major[3,4]()).fill(0.0)
+        var storage = Array[Float32, 3 * 4](fill=1.0)
+        var tensor = TileTensor(storage, row_major[3,4]())
         tensor = tensor.fill(0.0)
         # or
         _ = tensor.fill(0.0)
@@ -3789,8 +3837,8 @@ struct TileTensor[
         from layout.layout import row_major
         from layout import TileTensor
 
-        var storage = Array[Float32, 12](uninitialized=True)
-        var tensor = TileTensor(storage, row_major[3, 4]()).fill(1.0)
+        var storage = Array[Float32, 12](fill=1.0)
+        var tensor = TileTensor(storage, row_major[3, 4]())
         # tensor has shape (3, 4)
 
         var reshaped = tensor.reshape[2, 6]()
@@ -3852,8 +3900,8 @@ struct TileTensor[
         from layout import TileTensor
         from layout import Idx, Coord
 
-        var storage = Array[Float32, 12](uninitialized=True)
-        var tensor = TileTensor(storage, row_major[3, 4]()).fill(1.0)
+        var storage = Array[Float32, 12](fill=1.0)
+        var tensor = TileTensor(storage, row_major[3, 4]())
 
         # Reshape with runtime-determined dimensions
         var rows = 2
@@ -3947,8 +3995,8 @@ struct TileTensor[
             ```mojo
             from layout import TileTensor
             from layout.layout import row_major
-            var storage = Array[Float32, 12](uninitialized=True)
-            var tensor = TileTensor(Span(storage), row_major[3, 4]())
+            var storage = Array[Float32, 12](fill=0.0)
+            var tensor = TileTensor(storage, row_major[3, 4]())
             var dynamic = tensor.make_dynamic[.int64]()
             # dynamic has Int64 for all shape/stride dimensions
             ```
