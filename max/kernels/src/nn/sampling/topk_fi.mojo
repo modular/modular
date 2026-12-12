@@ -2228,8 +2228,9 @@ def topk_topp_sampling_from_prob[
                 attributes=pdl_launch_attributes(PDLLevel.ON),
             )
 
+        # `vec_size = gcd(8, d)`, so 8 is the widest case.
         def dispatch_vec_size[deterministic: Bool]() raises {imm}:
-            comptime for param_vec_size in [16, 8, 4, 2, 1]:
+            comptime for param_vec_size in [8, 4, 2, 1]:
                 if vec_size == param_vec_size:
                     comptime if coop_capable:
                         comptime for param_coop in [2, 4, 8, 16]:
@@ -2706,7 +2707,8 @@ def topk_topp_masked_probs[
                 attributes=pdl_launch_attributes(PDLLevel.ON),
             )
 
-        comptime for param_vec_size in [16, 8, 4, 2, 1]:
+        # `vec_size = gcd(8, d)`, so 8 is the widest case.
+        comptime for param_vec_size in [8, 4, 2, 1]:
             if vec_size == param_vec_size:
                 comptime if coop_capable:
                     comptime for param_coop in [2, 4, 8, 16]:

@@ -856,18 +856,11 @@ def mha_sm100_dispatch[
             fold_chunks=v_fold_chunks,
             row_major=v_row_major,
         ](ctx)
-        comptime if fuse_gqa:
-            var q_tma_op = q_tma_fused[
-                swizzle_mode,
-                BM=BM_per_mma,
-                depth=fa4_config.qk_depth,
-                q_num_heads=fa4_config.num_q_heads,
-                group=fa4_config.group,
-                decoding=False,
-                fuse_gqa=True,
-                num_qk_stages=fa4_config.num_qk_stages,
-            ](ctx, q, num_rows_q)
 
+        @inline(.always)
+        def launch_with_q_tma(
+            q_tma_op: TMATensorTile[...],
+        ) raises {imm}:
             @inline(.always)
             def with_sink[
                 SinkType: OptionalPointer
@@ -1066,213 +1059,30 @@ def mha_sm100_dispatch[
                 )
             else:
                 with_sink[NullPointer[KVType.dtype]]({})
+
+        comptime if fuse_gqa:
+            launch_with_q_tma(
+                q_tma_fused[
+                    swizzle_mode,
+                    BM=BM_per_mma,
+                    depth=fa4_config.qk_depth,
+                    q_num_heads=fa4_config.num_q_heads,
+                    group=fa4_config.group,
+                    decoding=False,
+                    fuse_gqa=True,
+                    num_qk_stages=fa4_config.num_qk_stages,
+                ](ctx, q, num_rows_q)
+            )
         else:
-            var q_tma_op = q_tma_prefill[
-                swizzle_mode,
-                BM=BM_per_mma,
-                depth=fa4_config.qk_depth,
-                q_num_heads=fa4_config.num_q_heads,
-                num_qk_stages=fa4_config.num_qk_stages,
-            ](ctx, q, num_rows_q)
-
-            @inline(.always)
-            def with_sink_q[
-                SinkType: OptionalPointer
-            ](sink_ptr: SinkType) raises {imm}:
-                @inline(.always)
-                def with_kv_offsets[
-                    KVRowOffsetsType: OptionalPointer
-                ](kv_row_offsets: KVRowOffsetsType) raises {imm}:
-                    @inline(.always)
-                    def with_valid_length[
-                        ValidLengthType: OptionalPointer
-                    ](valid_len: ValidLengthType) raises {imm}:
-                        # the pack contains all possibly 0-sized objects
-                        comptime PackType = Pack[
-                            MaskType,
-                            SchedulerType,
-                            ValidLengthType,
-                            SinkType,
-                            KVRowOffsetsType,
-                            MaxPromptLenType,
-                            PartitionType,
-                        ]
-                        var pack: PackType = {
-                            mask,
-                            scheduler,
-                            valid_len,
-                            sink_ptr,
-                            kv_row_offsets,
-                            max_prompt_len_arg,
-                            partition,
-                        }
-
-                        var max_num_prompt_tiles: UInt32 = ceildiv(
-                            max_prompt_len_arg.as_uint32(), UInt32(PairBM_eff)
-                        )
-                        # Over-launch the prompt-tile (x) axis by the partition count
-                        # for the traditional (workspace) split-K scheme. For
-                        # `NoPartition` this is `*1` (byte-identical to the non-split
-                        # launch); for `SplitKPartition` it widens x by `P` so the grid
-                        # has one CTA per (tile, partition). This matches `get_seq_info`,
-                        # which inflates the scheduler tile space by the runtime
-                        # `partition.num_partitions()` (see `common.mojo`). No cluster is
-                        # formed (workspace split-K keeps `splitk_partitions == 1`, so
-                        # `cluster_size()==1` and `cluster_dim=None`); over-launched CTAs
-                        # that map past the real prompt are marked invalid by
-                        # `SeqInfo.is_valid` and early-return.
-                        var block_x: UInt32 = (
-                            max_num_prompt_tiles
-                            * partition.max_num_partitions()
-                        )
-                        logger.info(
-                            "------ Dispatching to SM100 FMHA-",
-                            fa4_config.num_q,
-                            "Q ------",
-                        )
-                        logger.info(
-                            "QKV Type:",
-                            KVType.dtype,
-                            "Depth:",
-                            fa4_config.qk_depth,
-                            "Number of Q // KV Heads:",
-                            fa4_config.num_q_heads,
-                            "//",
-                            fa4_config.num_kv_heads,
-                            "Batch Size:",
-                            batch_size,
-                            "Max Num Prompt Tiles:",
-                            max_num_prompt_tiles,
-                        )
-
-                        # Covers the in-kernel 1Q/2Q switch: when
-                        # `can_switch_to_1q()` the kernel constructs the 1Q smem
-                        # layout over the same dynamic smem region, so this is the
-                        # max of both footprints (see `FA4Config.launch_smem_used`).
-                        comptime smem_use = fa4_config.launch_smem_used()
-
-                        comptime KernelStruct = SM100MHA2Q[
-                            q_tma_op.tile_shape,
-                            q_tma_op.desc_shape,
-                            KVType,
-                            output_type,
-                            MaskType,
-                            SchedulerType,
-                            fa4_config,
-                            ValidLengthType,
-                            SinkType,
-                            KVRowOffsetsType,
-                            _is_cache_length_accurate,
-                            MaxPromptLenType,
-                            PartitionType,
-                        ]
-                        # Every config uses the static `kernel` entry; the cluster
-                        # size is baked into its `nvvm.cluster_dim` metadata.
-                        comptime kernel = KernelStruct.kernel
-
-                        comptime name = String(
-                            "nq",
-                            fa4_config.num_q,
-                            "d",
-                            fa4_config.qk_depth,
-                            "qh",
-                            fa4_config.num_q_heads,
-                            "kvh",
-                            fa4_config.num_kv_heads,
-                            ".",
-                        )
-                        var grid_dim = Dim(
-                            SchedulerType.grid_dim(
-                                batch_size,
-                                block_x,
-                                num_partitions.as_uint32(),
-                            )
-                        )
-                        # Unifies pair-CTA (cluster_size==2) and num_q==1 split-K
-                        # (cluster_size==P): both are the comptime `cluster_size()`,
-                        # matching the static `nvvm.cluster_dim` metadata on the
-                        # `kernel` entry (split-K is compiled once per static P).
-                        comptime if fa4_config.cluster_size() > 1:
-                            ctx.enqueue_function[kernel](
-                                q_tma_op,
-                                k_tma_op,
-                                v_tma_op,
-                                ragged_tma_store,
-                                k,
-                                scale,
-                                batch_size,
-                                max_cache_valid_length,
-                                pack,
-                                # Total query-row count, used only by the workspace
-                                # (traditional/unfused) split-K egress as the per-partition
-                                # `o_partial`/`lse_partial` row stride; harmless (unused)
-                                # for every other config.
-                                UInt32(num_rows_q),
-                                execution_config=ClusterAttributeLaunchConfig(
-                                    grid_dim=grid_dim,
-                                    block_dim=(num_threads, 1, 1),
-                                    cluster_dim=Dim(
-                                        fa4_config.cluster_size(), 1, 1
-                                    ),
-                                    shared_mem_bytes=smem_use,
-                                    attributes=pdl_launch_attributes(
-                                        MHA_PDL_LEVEL
-                                    ),
-                                ),
-                            )
-                        else:
-                            ctx.enqueue_function[kernel](
-                                q_tma_op,
-                                k_tma_op,
-                                v_tma_op,
-                                ragged_tma_store,
-                                k,
-                                scale,
-                                batch_size,
-                                max_cache_valid_length,
-                                pack,
-                                # Total query-row count, used only by the workspace
-                                # (traditional/unfused) split-K egress as the per-partition
-                                # `o_partial`/`lse_partial` row stride; harmless (unused)
-                                # for every other config.
-                                UInt32(num_rows_q),
-                                execution_config=GridBlockAttributeLaunchConfig(
-                                    grid_dim=grid_dim,
-                                    block_dim=(num_threads, 1, 1),
-                                    shared_mem_bytes=smem_use,
-                                    attributes=pdl_launch_attributes(
-                                        MHA_PDL_LEVEL
-                                    ),
-                                ),
-                            )
-
-                    # --- ragged dispatch ---
-                    comptime if ragged:
-                        with_valid_length[NonNullPointer[.uint32]](
-                            {valid_length.as_imm().as_unsafe_any_origin()}
-                        )
-                    else:
-                        with_valid_length[NullPointer[.uint32]]({})
-
-                # --- kv_input_row_offsets dispatch ---
-                if case .some(kv_input_row_offsets) = kv_input_row_offsets:
-                    with_kv_offsets[NonNullPointer[.uint32]](
-                        {kv_input_row_offsets.unsafe_ptr()}
-                    )
-                else:
-                    with_kv_offsets[NullPointer[.uint32]]({})
-
-            # --- sink dispatch ---
-            comptime if sink:
-                with_sink_q[NonNullPointer[KVType.dtype]](
-                    {
-                        rebind[ImmPointer[Scalar[KVType.dtype], ImmAnyOrigin]](
-                            sink_weights.value().unsafe_ptr()
-                        )
-                    }
-                )
-            else:
-                with_sink_q[NullPointer[KVType.dtype]]({})
+            launch_with_q_tma(
+                q_tma_prefill[
+                    swizzle_mode,
+                    BM=BM_per_mma,
+                    depth=fa4_config.qk_depth,
+                    q_num_heads=fa4_config.num_q_heads,
+                    num_qk_stages=fa4_config.num_qk_stages,
+                ](ctx, q, num_rows_q)
+            )
 
     @inline(.always)
     def launch_workspace[

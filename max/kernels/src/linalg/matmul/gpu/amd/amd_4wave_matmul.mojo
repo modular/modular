@@ -224,12 +224,6 @@ struct MatmulKernelConfig(ImplicitlyCopyable, Movable, Writable):
         self.write_to(writer)
 
 
-# Back-compat alias for older sources/tests that imported the legacy
-# name (e.g. `test_amd_matmul_asm.mojo`). New code should prefer
-# `MatmulKernelConfig`.
-comptime KernelConfig = MatmulKernelConfig
-
-
 struct Conv2DKernelConfig(ImplicitlyCopyable, Movable, Writable):
     """Conv-specific geometry for `AMD4WaveMatmul`'s conv2d entry point.
 

@@ -20,8 +20,7 @@ share the same struct, the same 4-warp 2x2 quadrant layout, the same
 MFMA shapes, and the same software-pipeline schedule. They differ
 only in the A-operand loader: matmul uses `TileLoaderLDS` (linear
 `[M, K]`); conv uses `TileLoaderLDSIm2col` (NHWC input + in-line
-im2col address math). This file just bundles the launcher and the
-HK chiplet/L2-swizzle helper.
+im2col address math). This file holds only the launcher.
 
 Supported configuration space:
 
@@ -74,64 +73,6 @@ from linalg.matmul.gpu.amd.amd_4wave_matmul import (
     Conv2DKernelConfig,
     MatmulKernelConfig,
 )
-
-
-# ===----------------------------------------------------------------------=== #
-# HK chiplet / L2 swizzle (XCD-stride remap + WGM=4 column-major grouping)
-# ===----------------------------------------------------------------------=== #
-
-
-@inline(.always)
-def _xcd_wgm_swizzle(
-    wgid_raw: Int, num_pid_m: Int, num_pid_n: Int
-) -> Tuple[Int, Int]:
-    """HipKittens chiplet + L2 swizzle for MI355X (CDNA4).
-
-    Stage 1 (XCD remap): MI355X has 8 chiplets (XCDs) with their own
-    L2 slices. Raw block_idx maps adjacent wgids to adjacent CUs which
-    typically share an XCD; this remap spreads adjacent wgids across
-    XCDs.
-
-    Stage 2 (WGM column-major group): walks WGM=4 row-blocks together
-    before advancing N. Improves L2 reuse on the shared operand when
-    each CU processes multiple WGs of a row-group.
-
-    Mirrors `4_wave.cu` lines 117-136 / 353-372 in HipKittens.
-
-    The swizzle's L2 reuse only pays off when the WG count is large
-    enough that each CU runs multiple WGs in one kernel launch, i.e.
-    `num_wgs > num_CUs`. For our decode/prefill shapes (typically
-    32-1024 WGs vs 304 CUs), the swizzle math would just add overhead
-    without any L2 benefit. We gate on `num_wgs > 4 * num_CUs` to
-    skip the swizzle on those shapes; only at the largest shapes
-    (e.g. 16k³ at BM=BN=128 = 16384 WGs) does it actually help.
-    """
-    comptime NUM_XCDS = 8
-    comptime WGM = 4
-    comptime NUM_CUS = 304  # MI355X
-    comptime SWIZZLE_THRESHOLD = 4 * NUM_CUS
-
-    var num_wgs = num_pid_m * num_pid_n
-
-    # Trivial row-major decode for small grids: skip the XCD remap +
-    # WGM grouping (one divmod here, three on the full path).
-    if num_wgs <= SWIZZLE_THRESHOLD or num_wgs % NUM_XCDS != 0:
-        var pid_m, pid_n = divmod(wgid_raw, num_pid_n)
-        return (pid_m, pid_n)
-
-    # Full HK swizzle: XCD remap + WGM=4 column-major group.
-    # intra_xcd is the wg's position within the XCD's allocation
-    # (consecutive wgs every NUM_XCDS apart); xcd is which XCD the wg
-    # lands on (adjacent raw wgids spread across XCDs).
-    var intra_xcd, xcd = divmod(wgid_raw, NUM_XCDS)
-    var wgid = xcd * (num_wgs // NUM_XCDS) + intra_xcd
-    var num_wgid_in_group = WGM * num_pid_n
-    var group_id, intra_group = divmod(wgid, num_wgid_in_group)
-    var first_pid_m = group_id * WGM
-    var group_size_m = min(num_pid_m - first_pid_m, WGM)
-    var pid_n, intra_group_m = divmod(intra_group, group_size_m)
-    var pid_m = first_pid_m + intra_group_m
-    return (pid_m, pid_n)
 
 
 @inline(.always)

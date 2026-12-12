@@ -1534,12 +1534,7 @@ struct BlackwellMatmulSM100Kernel[
         Engine=Self.BiasEngine,
     ]
 
-    comptime WorkIter = WorkIterator[
-        Self.num_clc_pipeline_stages,
-        Self.config.cluster_shape,
-        Self.config.raster_order,
-        Self.config.block_swizzle_size,
-    ]
+    comptime WorkIter = WorkIterator[Self.Scheduler]
 
     @staticmethod
     @inline(.always)
