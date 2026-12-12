@@ -323,7 +323,9 @@ def _shift_mask[size: Int, shift: Int]() -> Array[SIMDLength, size]:
 # ===----------------------------------------------------------------------=== #
 
 
-enum FastMathFlag(Equatable, ImplicitlyCopyable, RegisterPassable, Writable):
+enum FastMathFlag(
+    Equatable, Hashable, ImplicitlyCopyable, TrivialRegisterPassable, Writable
+):
     """Flags for controlling fast-math optimizations in floating-point operations.
 
     FastMathFlag provides compile-time controls for various floating-point math
@@ -443,14 +445,6 @@ enum FastMathFlag(Equatable, ImplicitlyCopyable, RegisterPassable, Writable):
                 writer.write_string("reassoc")
             case .fast:
                 writer.write_string("fast")
-
-    def write_repr_to(self, mut writer: Some[Writer]):
-        """Writes a repr string of the `FastMathFlag` to the provided writer.
-
-        Args:
-            writer: The object to write to.
-        """
-        writer.write("FastMathFlag.", self)
 
     def _mlir_attr(self) -> __mlir_type.`!kgen.deferred`:
         match self:
