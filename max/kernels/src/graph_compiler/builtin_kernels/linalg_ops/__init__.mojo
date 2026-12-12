@@ -3350,7 +3350,15 @@ struct Struct_router_gate_mixed_gemv:
         # window: a caller whose chain still reduces with the fp32 GEMV further
         # up gets the same bits either way, but a caller whose chain crosses to
         # the TF32 tile GEMM at 64 pins the window there to stay bit-identical.
-        comptime window = min(max_m, 64 if context.target.is_amd_gpu() else 128)
+        # A positive `precise_max_m` widens it for an fp32 weight: the fused
+        # GEMV is the same IEEE-fp32 split-K product the precise matmul route
+        # runs, bit for bit, and it reads the weight once per row block where
+        # that route also pays the activation widening launch.
+        comptime precise_window = precise_max_m if b_type == .float32 else 0
+        comptime window = max(
+            min(max_m, 64 if context.target.is_amd_gpu() else 128),
+            precise_window,
+        )
         if router_gate_use_mixed_gemv(M, window):
             # Tiny-M decode: fused mixed bf16-A GEMV against the fp32 or
             # bf16 weight, one launch.

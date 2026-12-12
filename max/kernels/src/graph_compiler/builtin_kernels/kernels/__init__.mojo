@@ -2780,6 +2780,70 @@ struct Struct_moe_single_group_router:
         )
 
 
+@extensibility.register("moe.single.group.router.softmax")
+struct Struct_moe_single_group_router_softmax:
+    """Registers the `moe.single.group.router.softmax` graph op.
+
+    The `moe.single.group.router` op on logits: each token's warp softmaxes
+    its row before selecting, so no softmax launch precedes the router.
+    """
+
+    @inline(.always)
+    @staticmethod
+    def execute[
+        n_routed_experts: Int,
+        n_experts_per_tok: Int,
+        norm_weights: Bool,
+    ](
+        expert_indices: Some[Output & Tensor],
+        expert_weights: Some[Output & Tensor],
+        expert_scores: Some[Input & Fused & LoadAccess & Tensor],
+        expert_bias: Some[Input & Tensor],
+        routed_scaling_factor: Float32,
+        context: DeviceContext,
+    ) raises:
+        comptime assert conforms_to(type_of(expert_indices), TileTensorable)
+        comptime assert conforms_to(type_of(expert_weights), TileTensorable)
+        comptime assert conforms_to(type_of(expert_bias), TileTensorable)
+        comptime scores_type = type_of(expert_scores).dtype
+        comptime assert type_of(expert_indices).rank == 2
+        comptime assert type_of(expert_weights).rank == 2
+        comptime assert type_of(expert_scores).rank == 2
+        comptime assert type_of(expert_bias).rank == 1
+
+        # Project the host proxy to its access-enabled view so the closure can
+        # load on the GPU lane.
+        comptime assert conforms_to(type_of(expert_scores), UnsafeFusedView)
+        var scores_view = unsafe_fused_view(expert_scores)
+        comptime assert conforms_to(type_of(scores_view), Loadable)
+
+        @inline(.always)
+        def scores_input_fn[
+            width: Int
+        ](coords: Coord) {var scores_view} -> SIMD[scores_type, width]:
+            comptime assert (
+                coords.rank == 2
+            ), "the expert-scores lambda contract is rank 2"
+            return rebind[SIMD[scores_type, width]](
+                scores_view.load[width=width](coords)
+            )
+
+        single_group_router[
+            n_routed_experts,
+            n_experts_per_tok,
+            norm_weights=norm_weights,
+            softmax_scores=True,
+        ](
+            expert_indices.to_tile_tensor[.int32](),
+            expert_weights.to_tile_tensor[scores_type](),
+            row_major(expert_scores.shape()),
+            scores_input_fn,
+            expert_bias.to_tile_tensor().as_imm(),
+            routed_scaling_factor,
+            context,
+        )
+
+
 @extensibility.register("moe.single.group.router.packed")
 struct Struct_moe_single_group_router_packed:
     """Registers the `moe.single.group.router.packed` graph op.

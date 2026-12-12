@@ -9818,6 +9818,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         # prefill kernel for a prefill batch; see
         # `mla_sm100_prefill_sparse_window`.
         index_is_window: Bool = False,
+        # Whether `q` is unscaled and the op applies SSMax from the three
+        # trailing operands; absent operands are placeholders never read.
+        has_ssmax: Bool = False,
     ](
         output: Some[Output & Tensor],
         q: Some[Input & Tensor],
@@ -9847,6 +9850,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         num_partitions_scalar: Some[Input & Tensor],
         selection_lag: Int32,
         mixed_step_split: Some[Input & Tensor],
+        ssmax_log: Some[Input & Tensor],
+        ssmax_s: Some[Input & Tensor],
+        ssmax_b: Some[Input & Tensor],
         context: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(output), TileTensorable)
@@ -9871,6 +9877,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         comptime assert conforms_to(type_of(sparse_indices), TileTensorable)
         comptime assert conforms_to(type_of(topk_lengths), TileTensorable)
         comptime assert conforms_to(type_of(attn_sink), TileTensorable)
+        comptime assert conforms_to(type_of(ssmax_log), TileTensorable)
+        comptime assert conforms_to(type_of(ssmax_s), TileTensorable)
+        comptime assert conforms_to(type_of(ssmax_b), TileTensorable)
         comptime assert type_of(output).rank == 3
         comptime assert type_of(q).rank == 3
         comptime assert type_of(kv).rank == 2
@@ -9892,6 +9901,10 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         comptime assert type_of(sparse_indices).rank == 2
         comptime assert type_of(topk_lengths).rank == 1
         comptime assert type_of(attn_sink).rank == 1
+        comptime if has_ssmax:
+            comptime assert type_of(ssmax_log).rank == 1
+            comptime assert type_of(ssmax_s).rank == 1
+            comptime assert type_of(ssmax_b).rank == 1
         comptime assert type_of(num_partitions_scalar).rank == 1
         comptime assert type_of(kv).dtype == DType.bfloat16
         comptime cache_dtype = type_of(kv_blocks).dtype
@@ -9945,6 +9958,15 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
         )
         var attn_sink_ptr = maybe_null_pointer[has_attn_sink](
             attn_sink.to_tile_tensor[.float32]().unsafe_ptr()
+        )
+        var ssmax_log_ptr = maybe_null_pointer[has_ssmax](
+            ssmax_log.to_tile_tensor[.bfloat16]().unsafe_ptr()
+        )
+        var ssmax_s_ptr = maybe_null_pointer[has_ssmax](
+            ssmax_s.to_tile_tensor[.bfloat16]().unsafe_ptr()
+        )
+        var ssmax_b_ptr = maybe_null_pointer[has_ssmax](
+            ssmax_b.to_tile_tensor[.bfloat16]().unsafe_ptr()
         )
 
         with Trace[TraceLevel.OP, target=context.target.device_kind_label()](
@@ -10047,6 +10069,9 @@ trait _MLAPrefillGraphDecodePagedSparseOp:
                 selection_lag=Int(selection_lag),
                 mixed_split=split,
                 decode_num_partitions=decode_num_partitions,
+                ssmax_log=ssmax_log_ptr,
+                ssmax_s=ssmax_s_ptr,
+                ssmax_b=ssmax_b_ptr,
             )
             _ = scratch_decode_indices^
             _ = scratch_sparse_indices^

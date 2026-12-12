@@ -9491,6 +9491,9 @@ def mla_prefill_decode_graph(
     kv_norm_multiply_before_cast: bool = False,
     index_kpool_own_group: bool = False,
     sparse_indices_window: bool = False,
+    ssmax_log: TensorValue | None = None,
+    ssmax_s: TensorValue | None = None,
+    ssmax_b: TensorValue | None = None,
 ) -> TensorValue:
     """Computes MLA prefill or decode attention over a paged latent cache.
 
@@ -9612,6 +9615,15 @@ def mla_prefill_decode_graph(
             result is the same. Requires ``sparse_indices``, BF16 weights, a
             plain top-k row layout, a stride that is a multiple of 128, and a
             cache that isn't NVFP4. Defaults to ``False``.
+        ssmax_log: Each row's ``log(pos + 1)`` for SSMax, bfloat16,
+            ``[total_seq_len]``. Set it with ``ssmax_s`` and ``ssmax_b`` and
+            pass ``q`` unscaled: the op multiplies each head of ``q`` by
+            ``bf16(ssmax_log * ssmax_s + ssmax_b)`` (one fused multiply-add,
+            as the graph compiler fuses ``scale_by_log``), which a decode step
+            does inside its absorbed-query launch. Requires the sparse op with
+            BF16 weights and an FP8 cache. Defaults to ``None``.
+        ssmax_s: Each head's SSMax scale, bfloat16, ``[num_heads]``.
+        ssmax_b: Each head's SSMax bias, bfloat16, ``[num_heads]``.
 
     Returns:
         The attention output, ``[total_seq_len, num_heads, v_head_dim]``, in
@@ -9646,6 +9658,9 @@ def mla_prefill_decode_graph(
             cache.
         ValueError: If ``sparse_indices_window`` is set on a call that does
             not meet its requirements.
+        ValueError: If only some of ``ssmax_log``, ``ssmax_s`` and ``ssmax_b``
+            are set, one is not a bfloat16 vector, or the call does not
+            resolve to the sparse op with BF16 weights and an FP8 cache.
     """
     _validate_mla_prefill_decode_graph_inputs(
         q,
@@ -9687,6 +9702,27 @@ def mla_prefill_decode_graph(
                 f" {output_gate.shape[1]}"
             )
         parameters["has_output_gate"] = True
+
+    ssmax_operands = (ssmax_log, ssmax_s, ssmax_b)
+    has_ssmax = ssmax_log is not None
+    if any(v is not None for v in ssmax_operands) and not all(
+        v is not None for v in ssmax_operands
+    ):
+        raise ValueError(
+            "ssmax_log, ssmax_s and ssmax_b are set together or not at all"
+        )
+    if has_ssmax:
+        for name, operand in zip(
+            ("ssmax_log", "ssmax_s", "ssmax_b"), ssmax_operands, strict=True
+        ):
+            assert operand is not None
+            if operand.dtype != DType.bfloat16 or operand.rank != 1:
+                raise ValueError(
+                    f"{name} must be a bfloat16 vector, got {operand.dtype}"
+                    f" of rank {operand.rank}"
+                )
+        # Emitted only when set, so every other caller's op is unchanged.
+        parameters["has_ssmax"] = True
 
     input_values: MutableSequence[Value[Any]] = [q]
     if folds_output_gate:
@@ -9791,6 +9827,14 @@ def mla_prefill_decode_graph(
         parameters["nvfp4_convert_max_rows"] = (
             nvfp4_mla_prefill_convert_max_rows()
         )
+    if has_ssmax and (
+        op_name != "attention.mla.graph.prefill.decode.paged.sparse"
+        or kv_params.dtype != DType.float8_e4m3fn
+    ):
+        raise ValueError(
+            "ssmax_log needs the sparse op with BF16 weights and an FP8"
+            f" cache; {op_name} over a {kv_params.dtype} cache cannot take it"
+        )
     if sparse_split_rows_per_request:
         if op_name != "attention.mla.graph.prefill.decode.paged.sparse":
             raise ValueError(
@@ -9823,6 +9867,12 @@ def mla_prefill_decode_graph(
         input_values.append(
             _mixed_step_split_value(kv_collection.mixed_step_split)
         )
+    if op_name == "attention.mla.graph.prefill.decode.paged.sparse":
+        # The sparse op always takes the three SSMax operands. Absent ones
+        # reuse `kv`, a bf16 operand the op never reads for them, so a call
+        # without SSMax stages no extra ops.
+        for operand in ssmax_operands:
+            input_values.append(operand if operand is not None else kv)
 
     return ops.inplace_custom(
         op_name,
@@ -11341,6 +11391,85 @@ def moe_router_group_limited(
         parameters=parameters,
     )
 
+    return (results[0].tensor, results[1].tensor)
+
+
+def moe_router_softmax_single_group(
+    expert_logits: TensorValue,
+    expert_bias: TensorValue,
+    n_routed_experts: int,
+    n_experts_per_tok: int,
+    norm_weights: bool,
+    routed_scaling_factor: float,
+) -> tuple[TensorValue, TensorValue]:
+    """Softmaxes each token's logits and selects its top-k experts.
+
+    Equal to :func:`moe_router_group_limited` with ``n_groups=1`` on
+    ``softmax(expert_logits, axis=-1)``, computed in one launch: each token's
+    warp softmaxes its row, then selects from it, so no softmax launch runs
+    first. The row must be 128 wide. The op requires a GPU.
+
+    Args:
+        expert_logits: The logit of each expert for each token, float32,
+            ``[num_tokens, 128]``.
+        expert_bias: The selection bias of each expert, ``[128]``.
+        n_routed_experts: The total number of experts, 128.
+        n_experts_per_tok: The number of experts selected per token.
+        norm_weights: Whether to normalize each token's selected weights to
+            sum to 1 before scaling.
+        routed_scaling_factor: The factor multiplied into every weight after
+            normalization.
+
+    Returns:
+        The int32 expert indices and the float32 expert weights, each
+        ``[num_tokens, n_experts_per_tok]``.
+
+    Raises:
+        ValueError: If ``expert_bias`` is not rank 1 or does not match the
+            logits' expert count, or if the logits are not float32.
+    """
+    if expert_bias.rank != 1:
+        raise ValueError(
+            f"expected expert_bias of rank 1 but got {expert_bias.rank}"
+        )
+    if expert_bias.shape[0] != expert_logits.shape[1]:
+        raise ValueError(
+            "expected expert_bias of shape [num_experts] but got"
+            f" {expert_bias.shape}"
+        )
+    if expert_logits.dtype != DType.float32:
+        raise ValueError(
+            f"expected float32 logits but got {expert_logits.dtype}"
+        )
+
+    results = ops.custom(
+        "moe.single.group.router.softmax",
+        device=expert_logits.device,
+        values=[
+            expert_logits,
+            expert_bias,
+            ops.constant(
+                routed_scaling_factor, DType.float32, device=DeviceRef.CPU()
+            ),
+        ],
+        out_types=[
+            TensorType(
+                dtype=DType.int32,
+                shape=[expert_logits.shape[0], n_experts_per_tok],
+                device=expert_logits.device,
+            ),
+            TensorType(
+                dtype=expert_logits.dtype,
+                shape=[expert_logits.shape[0], n_experts_per_tok],
+                device=expert_logits.device,
+            ),
+        ],
+        parameters={
+            "n_routed_experts": n_routed_experts,
+            "n_experts_per_tok": n_experts_per_tok,
+            "norm_weights": norm_weights,
+        },
+    )
     return (results[0].tensor, results[1].tensor)
 
 

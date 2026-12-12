@@ -453,6 +453,11 @@ _EXTRA_CONSTRAINTS = {
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
     }),
+    # The fused absorb kernel stages Q in FP8 for the SM100 native sparse decode.
+    "test_mla_decode_absorb_q.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The merge cases run the backend's own sparse decode: SM10x through the
     # `.cp` op's kernels, gfx950 through the graph's AMD sparse arm, whose
     # in-place and gather sub-arms write `lse_out` per S=1 row.
@@ -614,6 +619,11 @@ _EXTRA_CONSTRAINTS = {
     "test_moe_routing_pdl.mojo": select({
         "//:b200_gpu": [],
         "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    # TODO(GEX-3342): the router's warp bitonic top-k is wrong on Metal.
+    "test_moe_routing_softmax.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
     }),
     # The router's warp-bitonic top-k and lane-group reductions have never
     # been exercised on Metal; opt out until someone confirms them there.

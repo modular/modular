@@ -476,6 +476,28 @@ def test_decode_launches_take_the_verify_kernels(
     )
 
 
+@pytest.mark.parametrize("arm", ["base", "spec"])
+def test_the_combined_sparse_op_applies_ssmax_itself(
+    staged_combined_graphs: dict[str, str], arm: str
+) -> None:
+    """Each combined sparse MLA op takes the SSMax operands and the query
+    unscaled, so no layer multiplies the query by the factor in its own
+    launch."""
+    graph = staged_combined_graphs[arm]
+    sparse = [
+        line
+        for line in graph.splitlines()
+        if '"attention.mla.graph.prefill.decode.paged.sparse"' in line
+    ]
+    assert sparse, "no combined sparse MLA op in the graph"
+    unfolded = [
+        line.strip() for line in sparse if "has_ssmax = true" not in line
+    ]
+    assert not unfolded, (
+        "sparse MLA ops that leave SSMax outside:\n" + "\n".join(unfolded)
+    )
+
+
 def _graph_cache_leaves(
     module: MistralLarge4Decoder,
 ) -> dict[str, MLAKVCacheParams]:
@@ -770,7 +792,7 @@ def test_the_router_moves_the_activation_cast_into_its_gemv(
         ("decode", staged_decode_graph),
         ("DSpark", staged_tap_graph),
     ):
-        routers = graph.count('"moe.single.group.router"')
+        routers = graph.count('"moe.single.group.router.softmax"')
         assert routers, f"the {name} graph stages no router"
         fused = graph.count('"moe.router.gate.mixed.gemv"')
         assert fused == routers, (
@@ -828,7 +850,7 @@ def test_a_target_without_that_gemv_keeps_the_cast(
     assert '"moe.router.gate.mixed.gemv"' not in graph
     assert '"mo.mixed.gemv.epilogue"' not in graph
     assert _FP32_ACTIVATION_CAST.search(graph)
-    assert '"moe.single.group.router"' in graph
+    assert '"moe.single.group.router.softmax"' in graph
 
 
 def test_the_indexer_takes_the_fused_epilogues(
