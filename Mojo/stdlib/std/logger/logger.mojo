@@ -19,7 +19,7 @@ logging level can be set via the LOGGING_LEVEL environment variable.
 
 The main components are:
 
-- `Level`: An enum-like struct defining the available logging levels
+- `Level`: An enum defining the available logging levels
 - `Logger`: A struct that handles logging messages with different severity levels
 
 Example:
@@ -65,8 +65,7 @@ comptime DEFAULT_LEVEL = default_level
 # ===-----------------------------------------------------------------------===#
 
 
-@fieldwise_init
-struct Level(
+enum Level(
     Comparable,
     ImplicitlyCopyable,
     Writable,
@@ -76,29 +75,27 @@ struct Level(
     Defines the available logging levels in ascending order of severity.
     """
 
-    var _value: Int
-
-    comptime notset = Self(0)
+    case notset
     """Lowest level, used when no level is set."""
 
-    comptime trace = Self(10)
+    case trace
     """Repetitive trace information, Indicates repeated execution or IO-coupled
     activity, typically only of interest when diagnosing hangs or ensuring a
     section of code is executing."""
 
-    comptime debug = Self(20)
+    case debug
     """Detailed information, typically of interest only when diagnosing problems."""
 
-    comptime info = Self(30)
+    case info
     """Confirmation that things are working as expected."""
 
-    comptime warning = Self(40)
+    case warning
     """Indication that something unexpected happened, or may happen in the near future."""
 
-    comptime error = Self(50)
+    case error
     """Due to a more serious problem, the software has not been able to perform some function."""
 
-    comptime critical = Self(60)
+    case critical
     """A serious error indicating that the program itself may be unable to continue running."""
 
     @deprecated(use=notset)
@@ -139,7 +136,7 @@ struct Level(
         Returns:
             Bool: True if the levels are equal, False otherwise.
         """
-        return self._value == other._value
+        return self._get_enum_discriminant() == other._get_enum_discriminant()
 
     def __lt__(self, other: Self) -> Bool:
         """Returns True if this level is less than the other level.
@@ -150,7 +147,7 @@ struct Level(
         Returns:
             Bool: True if this level is less than the other level, False otherwise.
         """
-        return self._value < other._value
+        return self._get_enum_discriminant() < other._get_enum_discriminant()
 
     def color(self) -> Color:
         """Returns the ANSI color of the level.
@@ -158,20 +155,21 @@ struct Level(
         Returns:
             The corresponding Color of the level.
         """
-        if self == Self.trace:
-            return .green
-        if self == Self.debug:
-            return .green
-        if self == Self.info:
-            return .yellow
-        if self == Self.warning:
-            return .blue
-        if self == Self.error:
-            return .magenta
-        if self == Self.critical:
-            return .red
-
-        return .none
+        match self:
+            case .notset:
+                return .none
+            case .trace:
+                return .green
+            case .debug:
+                return .green
+            case .info:
+                return .yellow
+            case .warning:
+                return .blue
+            case .error:
+                return .magenta
+            case .critical:
+                return .red
 
     @staticmethod
     def _from_str(name: StringSpan) -> Self:
@@ -221,8 +219,6 @@ struct Level(
                 writer.write_string("error")
             case .critical:
                 writer.write_string("critical")
-            case _:
-                pass
 
 
 # ===-----------------------------------------------------------------------===#
