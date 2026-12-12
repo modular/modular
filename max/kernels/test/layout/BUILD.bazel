@@ -27,6 +27,8 @@ _LIT_TESTS = [
     "test_tileops_load_grouped_engine_fail.mojo",
     "test_tileops_load_routeless_engine_fail.mojo",
     "test_two_level_layout_bad_box_fail.mojo",
+    "test_two_level_layout_rank_box_fail.mojo",
+    "test_two_level_layout_runtime_box_fail.mojo",
 ]
 
 _EXTRA_DEPS = {
