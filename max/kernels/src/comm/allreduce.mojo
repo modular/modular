@@ -106,7 +106,6 @@ For the naive allreduce (no P2P) per-device flow and staging details, see the
 """
 
 from std.atomic import fence
-from std.builtin._enum import EnumLike
 from std.collections import Array
 from std.math.uutils import ualign_down
 from std.math import ceildiv, clamp
@@ -257,8 +256,7 @@ def _lamport_max_bytes[ngpus: Int]() -> Int:
 # Tuning table to get num_blocks for allreduce.
 
 
-@fieldwise_init
-struct AllReduceAlgorithm(EnumLike, TrivialRegisterPassable, Writable):
+enum AllReduceAlgorithm(Equatable, TrivialRegisterPassable, Writable):
     """Selects which P2P allreduce kernel `_allreduce_p2p` launches.
 
     Replaces the former pair of `use_2stage` / `use_lamport` booleans with a
@@ -266,44 +264,12 @@ struct AllReduceAlgorithm(EnumLike, TrivialRegisterPassable, Writable):
     combinations such as "2-stage and Lamport").
     """
 
-    var _value: Int
-
-    comptime ONE_STAGE = Self(0)
+    case ONE_STAGE
     """Latency-bound: every block reads all peers and reduces directly."""
-    comptime TWO_STAGE = Self(1)
+    case TWO_STAGE
     """Bandwidth-bound: reduce-scatter into peer payloads, then all-gather."""
-    comptime LAMPORT = Self(2)
+    case LAMPORT
     """Barrier-free negative-zero sentinel path (small messages only)."""
-
-    comptime _enum_case_names = ParameterList.Of[
-        "ONE_STAGE".value,
-        "TWO_STAGE".value,
-        "LAMPORT".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "AllReduceAlgorithm has no payload"
-
-    @inline(.always)
-    def __eq__(self, other: Self) -> Bool:
-        return self._value == other._value
-
-    @inline(.always)
-    def __ne__(self, other: Self) -> Bool:
-        return self._value != other._value
 
     def write_to(self, mut writer: Some[Writer]):
         """Writes the human-readable algorithm name.
@@ -316,7 +282,7 @@ struct AllReduceAlgorithm(EnumLike, TrivialRegisterPassable, Writable):
                 writer.write("1_stage")
             case .TWO_STAGE:
                 writer.write("2_stage")
-            case _:
+            case .LAMPORT:
                 writer.write("lamport")
 
 

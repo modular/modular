@@ -5151,6 +5151,13 @@ struct Struct_ep_fused_silu_mxfp6:
         comptime assert (
             max_padded_M > 0 and max_padded_M % 32 == 0
         ), "max_padded_M must be a positive multiple of 32"
+        comptime assert FP6_FORMAT in (
+            0,
+            1,
+        ), "FP6_FORMAT must be 0 (E2M3) or 1 (E3M2)"
+        comptime fp6_format = (
+            FP6Format.E2M3 if FP6_FORMAT == 0 else FP6Format.E3M2
+        )
 
         var output_tensor = output.to_tile_tensor[.uint8]()
         var scales_tensor = scales.to_tile_tensor()
@@ -5177,7 +5184,7 @@ struct Struct_ep_fused_silu_mxfp6:
             row_offsets_tensor.LayoutType,
             hw_info.max_thread_block_size,
             hw_info.sm_count,
-            fp6_format=FP6Format(FP6_FORMAT),
+            fp6_format=fp6_format,
             activation=act,
         ]
 

@@ -13,7 +13,6 @@
 
 """Provides general matrix-vector (GEMV) and general vector-matrix (GEVM) kernels for CPU and GPU."""
 
-from std.builtin._enum import EnumLike
 from std.math import align_down, align_up, ceildiv
 from std.math.uutils import ufloordiv
 from std.sys import (
@@ -91,10 +90,7 @@ from .utils import (
 comptime logger = Logger()
 
 
-@fieldwise_init
-struct GEMVAlgorithm(
-    EnumLike, Equatable, Hashable, TrivialRegisterPassable, Writable
-):
+enum GEMVAlgorithm(Equatable, Hashable, TrivialRegisterPassable, Writable):
     """Enumerates the GEMV kernel algorithm variants used by the GPU dispatcher.
 
     Each variant targets a distinct operand shape, memory access pattern, or
@@ -102,50 +98,40 @@ struct GEMVAlgorithm(
     on runtime shape information and target architecture.
     """
 
-    comptime _enum_case_types = TypeList.Of[
-        Tuple[],
-        Tuple[],
-        Tuple[],
-        Tuple[],
-        Tuple[],
-        Tuple[],
-        Tuple[],
-    ].values
-    comptime _enum_case_names = ParameterList.Of[
-        "GemvKernel".value,
-        "GemvKernelVector".value,
-        "GemvSplitK".value,
-        "GevmKernelVector".value,
-        "GevmKernel".value,
-        "MatmulNaive".value,
-        "GemmMmaCpasync".value,
-    ].values
+    case GemvKernel
+    case GemvKernelVector
+    case GemvSplitK
+    case GevmKernelVector
+    case GevmKernel
+    case MatmulNaive
+    case GemmMmaCpasync
 
-    var _value: Int
+    @inline(.nodebug)
+    def value(self) -> Int:
+        """Returns the integer code for this matrix-vector algorithm.
 
-    comptime GemvKernel = Self(0)
-    comptime GemvKernelVector = Self(1)
-    comptime GemvSplitK = Self(2)
-    comptime GevmKernelVector = Self(3)
-    comptime GevmKernel = Self(4)
-    comptime MatmulNaive = Self(5)
-    comptime GemmMmaCpasync = Self(6)
+        Returns:
+            The code used to hash the algorithm.
+        """
+        match self:
+            case .GemvKernel:
+                return 0
+            case .GemvKernelVector:
+                return 1
+            case .GemvSplitK:
+                return 2
+            case .GevmKernelVector:
+                return 3
+            case .GevmKernel:
+                return 4
+            case .MatmulNaive:
+                return 5
+            case .GemmMmaCpasync:
+                return 6
 
     @inline(.nodebug)
     def __int__(self) -> Int:
-        return self._value
-
-    @inline(.nodebug)
-    def _get_enum_discriminant(self) -> Int:
-        return self._value
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "GEMVAlgorithm has no payload"
+        return self.value()
 
     @inline(.always)
     def write_to(self, mut writer: Some[Writer]):
