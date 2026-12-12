@@ -65,19 +65,19 @@ def bench_heap_alloc_parallel(mut b: Bencher) raises:
                 if n_elems < 1:
                     n_elems = 1
 
-                var allocation = alloc[Int]({count = n_elems}).into_managed()
+                var allocation = alloc[Int]({length = n_elems}).into_managed()
                 var p = allocation.unsafe_ptr()
                 var seed = Int(black_box(task_id + j))
 
                 var k = 0
                 while k < n_elems:
-                    p[unsafe_offset=k] = seed ^ k
+                    p.unsafe_offset(k)[] = seed ^ k
                     k += 1
 
                 var fold = Int64(0)
                 k = 0
                 while k < n_elems:
-                    fold ^= Int64(p[unsafe_offset=k])
+                    fold ^= Int64(p.unsafe_offset(k)[])
                     k += 1
                 acc += fold
 

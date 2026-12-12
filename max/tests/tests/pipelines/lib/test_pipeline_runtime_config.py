@@ -14,10 +14,7 @@
 
 import pytest
 from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
-from max.pipelines.modeling.config_enums import (
-    EagerValidatorMode,
-    PipelineRole,
-)
+from max.pipelines.modeling.config_enums import EagerValidatorMode
 from max.pipelines.modeling.eager_validation import (
     Phase,
     eager_usage_validator,
@@ -97,36 +94,12 @@ def test_vision_cache_utilization_accepts_in_range_values(
     )
 
 
-@pytest.mark.parametrize(
-    ("pipeline_role", "expected"),
-    [
-        ("prefill_and_decode", False),
-        ("prefill_only", True),
-        ("decode_only", True),
-    ],
-)
-def test_is_disaggregated(pipeline_role: PipelineRole, expected: bool) -> None:
-    runtime = PipelineRuntimeConfig(pipeline_role=pipeline_role)
-    assert runtime.is_disaggregated is expected
-
-
-@pytest.mark.parametrize(
-    ("pipeline_role", "expected"),
-    [
-        ("prefill_and_decode", 1024),
-        ("prefill_only", 1024),
-        ("decode_only", None),
-    ],
-)
-def test_max_num_input_tokens_uncapped_on_decode(
-    pipeline_role: PipelineRole, expected: int | None
-) -> None:
+def test_max_num_input_tokens_follows_chunked_prefill() -> None:
     runtime = PipelineRuntimeConfig(
-        pipeline_role=pipeline_role,
         enable_chunked_prefill=True,
         max_batch_input_tokens=1024,
     )
-    assert runtime.max_num_input_tokens == expected
+    assert runtime.max_num_input_tokens == 1024
 
 
 @pytest.mark.parametrize("utilization", [-0.01, -1, 1.01, 2, 100])
@@ -186,3 +159,55 @@ def test_eager_usage_validator_enables_the_configured_phases(
     mode: EagerValidatorMode, phase: Phase, expected: bool
 ) -> None:
     assert eager_usage_validator(mode, phase).enabled is expected
+
+
+def test_shape_bucketing_defaults_off() -> None:
+    config = PipelineRuntimeConfig()
+    assert config.enable_shape_bucketing is False
+    assert config.prefill_seq_len_buckets == []
+    assert config.decode_batch_buckets == []
+
+
+def test_shape_bucketing_accepts_irregular_buckets() -> None:
+    config = PipelineRuntimeConfig(
+        enable_shape_bucketing=True,
+        prefill_seq_len_buckets=[3, 100, 4096],
+        decode_batch_buckets=[1, 4, 64, 128],
+        max_batch_input_tokens=4096,
+        max_batch_size=128,
+    )
+    assert config.prefill_seq_len_buckets == [3, 100, 4096]
+    assert config.decode_batch_buckets == [1, 4, 64, 128]
+
+
+def test_shape_buckets_are_unchecked_when_bucketing_is_off() -> None:
+    config = PipelineRuntimeConfig(
+        prefill_seq_len_buckets=[64], decode_batch_buckets=[2, 1]
+    )
+    assert config.enable_shape_bucketing is False
+
+
+@pytest.mark.parametrize(
+    ("prefill", "decode", "match"),
+    [
+        ([], [1, 2], "prefill_seq_len_buckets must list at least one"),
+        ([128], [], "decode_batch_buckets must list at least one"),
+        ([128, 64], [1], "prefill_seq_len_buckets must be strictly increasing"),
+        ([128], [2, 2], "decode_batch_buckets must be strictly increasing"),
+        ([0, 128], [1], "prefill_seq_len_buckets must contain positive"),
+        ([128], [-1, 2], "decode_batch_buckets must contain positive"),
+        ([64], [1], r"largest prefill bucket \(64\)"),
+        ([128], [1, 2], r"largest decode bucket \(2\)"),
+    ],
+)
+def test_shape_bucketing_rejects_invalid_buckets(
+    prefill: list[int], decode: list[int], match: str
+) -> None:
+    with pytest.raises(ValidationError, match=match):
+        PipelineRuntimeConfig(
+            enable_shape_bucketing=True,
+            prefill_seq_len_buckets=prefill,
+            decode_batch_buckets=decode,
+            max_batch_input_tokens=128,
+            max_batch_size=4,
+        )

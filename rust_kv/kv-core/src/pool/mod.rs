@@ -24,16 +24,14 @@
 //!
 //! Three things differ from the deleted Python pool:
 //!
-//! - The null block is optional. MAX's device pool always reserves huge block
-//!   0, and block 0 of every cache, for the block that dummy and padding
+//! - The null block is optional. MAX's device pool always pins a huge block
+//!   per cache whose first page is the block that cache's dummy and padding
 //!   requests share. [`block_pool::PoolOptions::null_block`] does the same; a
-//!   host tier has no dummy requests, so it leaves the option off, every huge
-//!   block is allocatable, ids start at 0, and one huge block is a pool.
+//!   host tier has no dummy requests, so it leaves the option off.
 //! - A block is addressed by the `(cache, bid)` pair that the Python block
 //!   object carries in its fields, and a `bid` is an index into that cache's
-//!   `little_blocks`, so the block itself needs no back-pointers. Huge block 0
-//!   stays in those arrays when it holds the null block, so a `bid` is its page
-//!   index into the cache's view of the buffer either way.
+//!   `little_blocks`, so the block itself needs no back-pointers, and a `bid`
+//!   is its page index into the cache's view of the buffer.
 //! - A huge block tracks how many of its little blocks are referenced, kept
 //!   current on the 0-to-1 transitions. Python recomputes the sum of their
 //!   reference counts on every read, which is O(ratio) per free -- and a ratio

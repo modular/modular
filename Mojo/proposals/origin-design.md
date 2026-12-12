@@ -287,6 +287,33 @@ Origin syntax uses postfix `->field` chains (`life->names`) or dotted paths in
   : !lit.origin<mut>
 ```
 
+**`#lit.origin.element<base, index>`** — a sub-origin selected by a typed
+compile-time index. Element origins model direct elements of inline aggregates
+such as tuples and variadic packs. They differ from interior origins: an
+element is part of the base value itself, while an interior origin usually
+names separately managed storage owned by the base.
+
+Distinct constant indices are disjoint, so the exclusivity checker can permit
+simultaneous mutable access to `tuple[0]` and `tuple[1]`. Parametric indices are
+treated conservatively because two index parameters can specialize to the same
+value. An element origin still overlaps its base.
+
+The compact LIT type syntax renders an element as
+`base[idx <index-param>]`. `Origin._get_element[index]` constructs the
+attribute. `Tuple` and `VariadicPack` use this helper so their compile-time
+indexing methods return references with element-specific origins.
+
+```mlir
+#lit.origin.element<
+  #kgen.param.decl.ref<"tuple"> : !lit.origin<mut>,
+  0 : index>
+  : !lit.origin<mut>
+```
+
+`CheckLifetimes` maps constant tuple element origins to distinct liveness bits.
+Other element origins conservatively access the whole base value when their
+inline layout or index is not statically known.
+
 **`#lit.interior.origin<base, userName>`** — an interior sub-origin of a base
 origin. Unlike `#lit.origin.field`, which names a struct member stored inline
 in the parent value, an interior origin names storage that is usually (but not
@@ -334,10 +361,10 @@ entire origin subtree rooted at the base origin.
 
 A reference whose origin is `#lit.origin.subtree<x>` may refer to storage
 governed by `x` itself or by any origin formed by applying field or interior
-origin projections beneath `x`. This allows APIs to abstract over the precise
-interior region being referenced while still preserving ownership and
-invalidation semantics. In this document we will use the syntax `x~` as a
-shorthand for `origin_of(x).subtree`.
+origin projections beneath `x`, including indexed elements. This allows APIs
+to abstract over the precise interior region being referenced while still
+preserving ownership and invalidation semantics. In this document we will use
+the syntax `x~` as a shorthand for `origin_of(x).subtree`.
 
 For example, given the origin:
 
@@ -461,17 +488,18 @@ can treat syntactically different forms as equivalent.
 The short version of the invariants is that you'll see attributes in the
 following canonical form:
 
-1) Unions (if present) on the outside.
-2) MutCast within that.
-3) Subtree within that.
-4) Field references and interior origins within that.
-5) Singletons and declaration references within that.
+1. Unions (if present) on the outside.
+2. MutCast within that.
+3. Subtree within that.
+4. Field references, element references, and interior origins within that.
+5. Singletons and declaration references within that.
 
 ### Unions on the outside
 
-`#lit.origin.field` and `#lit.origin.mutcast` distribute through each other
-so that `#lit.origin.union` is never nested inside a field or cast. Field
-selection into a union becomes a union of field selections:
+`#lit.origin.field`, `#lit.origin.element`, and `#lit.origin.mutcast`
+distribute through each other so that `#lit.origin.union` is never nested
+inside a projection or cast. Selecting a field from a union becomes a union of
+field selections:
 
 ```text
 field(union(x, y), "f")  →  union(field(x, "f"), field(y, "f"))
@@ -500,7 +528,7 @@ When `#lit.origin.union<…>` is built:
 - If the operand already has the requested mutability, the cast is omitted.
 - `#lit.any.origin` and `#lit.comptime.origin` never keep a cast wrapper; the
   builder returns the singleton at the target mutability.
-- Mutcasts are pushed out of field references:
+- Mutcasts are pushed out of field and element references:
   `mutcast(x).field` → `mutcast(x.field)`.
 
 For equality and exclusivity checks, use `OriginMutCastAttr::strip()` — outer

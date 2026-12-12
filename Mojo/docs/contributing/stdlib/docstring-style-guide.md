@@ -348,7 +348,7 @@ Safety:
 - The returned memory is uninitialized; reading before writing is
   undefined.
 - The returned pointer has an empty mutable origin; you must call
-  `free()` to release it.
+  `unsafe_free()` to release it.
 ```
 
 Don't use `Safety:` for conditions the runtime already checks. A checked
@@ -570,7 +570,7 @@ to docstrings:
 # Get the libc `strlen` function from the process handle
 var c_strlen = proc.get_function[
     def(Pointer[c_char, line_origin])
-    thin abi("C") -> c_size_t
+    thin abi(.c) -> c_size_t
 ]("strlen")
 ```
 

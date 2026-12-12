@@ -36,10 +36,6 @@ RopeType = Literal["none", "normal", "neox", "longrope", "yarn"]
 """The rotary position embedding (RoPE) implementation a model configures."""
 
 
-PipelineRole = Literal["prefill_and_decode", "prefill_only", "decode_only"]
-"""Indicates whether the pipeline should do prefill and/or decode."""
-
-
 class EagerValidatorMode(str, Enum):
     """Configures when the eager usage validator runs."""
 
@@ -104,7 +100,7 @@ _SUPPORTED_ENCODING_TO_QUANTIZATION_ENCODING: dict[
 _SUPPORTED_DEVICES: dict[SupportedEncoding, tuple[str, ...]] = {
     "float32": ("cpu", "gpu"),
     "float16": ("gpu",),
-    "bfloat16": ("gpu",),
+    "bfloat16": ("cpu", "gpu"),
     "float8_e4m3fn": ("gpu",),
     "float4_e2m1fnx2": ("gpu",),
     "float6_e2m3fn": ("gpu",),

@@ -62,7 +62,7 @@ def preload_gpu_libs() -> None:
             pass  # not available on this machine; ignore silently
 
 
-# TODO(MXSERV-576): Remove once test_send_recv_concurrent_gpu and test_di pass
+# TODO(MXSERV-576): Remove once test_send_recv_concurrent_gpu passes
 # on the verbs flavor on an InfiniBand host.
 def _force_plain_flavor() -> None:
     """Repoints NIXL_PLUGIN_DIR from a ``*-verbs`` flavor to its plain sibling.

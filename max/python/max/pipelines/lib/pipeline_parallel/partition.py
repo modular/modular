@@ -21,8 +21,9 @@ serves the stages runs them on their own devices.
 from __future__ import annotations
 
 import math
+from collections import Counter
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from ..pipeline_stage import PipelineStage
 
@@ -37,11 +38,8 @@ if TYPE_CHECKING:
 class PartitionSpec:
     """Where a checkpoint's decoder may be cut into pipeline stages.
 
-    An architecture config returns one from an optional
-    ``construct_partition_spec(huggingface_config)`` classmethod, which it
-    defines only when some cut is forbidden or its decoder counts layers
-    other than ``get_num_layers`` does. Returning ``None`` refuses pipeline
-    parallelism for that checkpoint.
+    An architecture config that runs as pipeline stages returns one by
+    implementing :class:`ArchConfigWithPartitionSpec`.
     """
 
     num_layers: int
@@ -50,6 +48,46 @@ class PartitionSpec:
     forbidden_cuts: frozenset[int] = frozenset()
     """Layer ids no stage may start at, such as a layer that reads a cache an
     earlier layer writes."""
+
+    layer_kinds: tuple[str, ...] = ()
+    """Each decoder layer's KV cache kind, such as Gemma 4's sliding and full
+    attention, or empty when every layer holds the same caches. The stages
+    share one KV pool whose page proportions follow a stage's mix of kinds,
+    so every stage must hold the kinds in the model's proportion."""
+
+    draft_slots: int = 0
+    """Cache slots a speculating last stage holds past its layers for the
+    layers it drafts with inside the model's own caches, such as
+    GLM-5.3-Flash's MTP layer: the :attr:`PipelineStage.draft_slots` of a
+    speculating partition's stages."""
+
+
+@runtime_checkable
+class ArchConfigWithPartitionSpec(Protocol):
+    """An architecture config whose decoder may be cut into pipeline stages.
+
+    :func:`partition_spec` checks an architecture's config class against
+    this protocol with :func:`issubclass`, which passes for any class that
+    defines :meth:`construct_partition_spec`.
+    """
+
+    @classmethod
+    def construct_partition_spec(
+        cls, huggingface_config: AutoConfig
+    ) -> PartitionSpec:
+        """Returns where the checkpoint's decoder may be cut.
+
+        Args:
+            huggingface_config: The checkpoint's Hugging Face config.
+
+        Returns:
+            The decoder's layer count and the layers no stage may start at.
+
+        Raises:
+            ValueError: If the checkpoint cannot be split into pipeline
+                stages.
+        """
+        ...
 
 
 def partition_spec(
@@ -62,30 +100,18 @@ def partition_spec(
         huggingface_config: The checkpoint's config.
 
     Raises:
-        TypeError: If the architecture's config class defines neither
-            ``construct_partition_spec`` nor ``get_num_layers``.
+        TypeError: If the architecture's config does not implement
+            :class:`ArchConfigWithPartitionSpec`.
         ValueError: If the checkpoint cannot be split into pipeline stages.
     """
-    arch_config = arch.config
-    construct = getattr(arch_config, "construct_partition_spec", None)
-    if construct is not None:
-        spec = construct(huggingface_config)
-        assert spec is None or isinstance(spec, PartitionSpec)
-    else:
-        get_num_layers = getattr(arch_config, "get_num_layers", None)
-        if get_num_layers is None:
-            raise TypeError(
-                f"{arch_config.__name__} needs construct_partition_spec to run"
-                " as pipeline stages, since it does not define"
-                " get_num_layers."
-            )
-        spec = PartitionSpec(num_layers=int(get_num_layers(huggingface_config)))
-    if spec is None:
-        raise ValueError(
-            f"{arch.name} does not allow this checkpoint to be split into"
-            " pipeline stages."
+    config = arch.config
+    if not issubclass(config, ArchConfigWithPartitionSpec):
+        raise TypeError(
+            f"{arch.name} does not run as pipeline stages, since"
+            f" {config.__name__} does not implement"
+            " ArchConfigWithPartitionSpec."
         )
-    return spec
+    return config.construct_partition_spec(huggingface_config)
 
 
 def split_layers(
@@ -137,7 +163,43 @@ def split_layers(
                 f"The pipeline partition {sizes} starts a stage at layer"
                 f" {start}, where the architecture forbids a cut."
             )
+    _check_layer_mix(spec, sizes)
     return list(sizes)
+
+
+def _check_layer_mix(spec: PartitionSpec, sizes: list[int]) -> None:
+    """Checks that every stage holds the model's mix of layer kinds.
+
+    Raises:
+        ValueError: If a stage's mix of :attr:`PartitionSpec.layer_kinds`
+            differs from the model's.
+    """
+    kinds = spec.layer_kinds
+    if not kinds:
+        return
+    if len(kinds) != spec.num_layers:
+        raise ValueError(
+            f"The architecture names {len(kinds)} layer kinds for"
+            f" {spec.num_layers} decoder layers."
+        )
+    model = Counter(kinds)
+
+    def mix(counts: Counter[str]) -> str:
+        return ", ".join(f"{counts[k]} {k}" for k in sorted(model))
+
+    start = 0
+    for index, size in enumerate(sizes):
+        stage = Counter(kinds[start : start + size])
+        start += size
+        if any(
+            stage[k] * spec.num_layers != n * size for k, n in model.items()
+        ):
+            raise ValueError(
+                f"The pipeline partition {sizes} gives stage {index}"
+                f" {mix(stage)} layers, but the model holds {mix(model)}. The"
+                " stages share one KV pool, so every stage must hold each"
+                " layer kind in the model's proportion."
+            )
 
 
 def _closest_cuts(spec: PartitionSpec, even: list[int]) -> list[int]:
@@ -179,17 +241,26 @@ def _closest_cuts(spec: PartitionSpec, even: list[int]) -> list[int]:
     return cuts
 
 
-def pipeline_stages(sizes: list[int]) -> list[PipelineStage]:
+def pipeline_stages(
+    sizes: list[int], draft_slots: int = 0
+) -> list[PipelineStage]:
     """Returns the stages of a partition, in order.
 
     Args:
         sizes: Each stage's layer count, as :func:`split_layers` returns.
+        draft_slots: :attr:`PipelineStage.draft_slots` of every stage.
     """
     stages = []
     start = 0
     for index, size in enumerate(sizes):
         stages.append(
-            PipelineStage(index, len(sizes), range(start, start + size))
+            PipelineStage(
+                index,
+                len(sizes),
+                range(start, start + size),
+                partition=tuple(sizes),
+                draft_slots=draft_slots,
+            )
         )
         start += size
     return stages
@@ -207,7 +278,9 @@ def stage_layers(pipeline_config: PipelineConfig, num_layers: int) -> range:
     Raises:
         ValueError: If the stage's layers do not fit the decoder.
     """
-    stage = pipeline_config.model.pipeline_stage
+    # A model config without the field (an older or a test config) is the
+    # whole model.
+    stage = getattr(pipeline_config.model, "pipeline_stage", None)
     if stage is None:
         return range(num_layers)
     layers = stage.layers

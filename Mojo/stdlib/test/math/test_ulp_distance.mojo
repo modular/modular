@@ -67,15 +67,15 @@ def _check_class_and_sign_safe[dtype: DType]() raises:
     # NaN against anything else, infinity against finite, and sign
     # mismatches are maximally far apart.
     for other in [one, -one, S(0.0), infinity, -infinity]:
-        assert_equal(ulp_distance(qnan, other), Int.MAX)
-        assert_equal(ulp_distance(other, qnan), Int.MAX)
-    assert_equal(ulp_distance(infinity, max_finite), Int.MAX)
-    assert_equal(ulp_distance(max_finite, infinity), Int.MAX)
+        assert_equal(ulp_distance(qnan, other), Int.max)
+        assert_equal(ulp_distance(other, qnan), Int.max)
+    assert_equal(ulp_distance(infinity, max_finite), Int.max)
+    assert_equal(ulp_distance(max_finite, infinity), Int.max)
     assert_equal(ulp_distance(infinity, infinity), 0)
-    assert_equal(ulp_distance(infinity, -infinity), Int.MAX)
-    assert_equal(ulp_distance(S(-4.0), one), Int.MAX)
-    assert_equal(ulp_distance(one, S(-4.0)), Int.MAX)
-    assert_equal(ulp_distance(S(0.0), S(-0.0)), Int.MAX)
+    assert_equal(ulp_distance(infinity, -infinity), Int.max)
+    assert_equal(ulp_distance(S(-4.0), one), Int.max)
+    assert_equal(ulp_distance(one, S(-4.0)), Int.max)
+    assert_equal(ulp_distance(S(0.0), S(-0.0)), Int.max)
     assert_equal(ulp_distance(S(-0.0), S(-0.0)), 0)
 
 
@@ -86,7 +86,7 @@ def test_ulp_distance_class_and_sign_safe() raises:
     _check_class_and_sign_safe[.float64]()
     # The -4.0 result checked against +1.0 must never pass a tolerance.
     assert_true(ulp_distance(Float64(-4.0), Float64(1.0)) > 1000)
-    assert_true(ulp_distance(Float32(-1), Float32(4)) == Int.MAX)
+    assert_true(ulp_distance(Float32(-1), Float32(4)) == Int.max)
 
 
 def main() raises:

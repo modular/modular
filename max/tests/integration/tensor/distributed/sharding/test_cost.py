@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests for :mod:`max.experimental.sharding.cost`."""
+"""Tests for :mod:`max.tensor.sharding.cost`."""
 
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ import math
 import pytest
 from max.driver import CPU
 from max.dtype import DType
-from max.experimental.sharding import (
+from max.tensor.sharding import (
     AxisAssignment,
     DeviceMapping,
     DeviceMesh,
@@ -31,17 +31,18 @@ from max.experimental.sharding import (
     Unknown,
     match_operand_placement,
     replicated_rows,
+    row_sharded_rows,
 )
-from max.experimental.sharding._auto_reshard import pick_reshard_action
-from max.experimental.sharding.action import Action
-from max.experimental.sharding.cost import (
+from max.tensor.sharding._auto_reshard import pick_reshard_action
+from max.tensor.sharding.action import Action
+from max.tensor.sharding.cost import (
     P,
     R,
     feasible_rows_at_axis,
     tensor_byte_count,
     transition_cost,
 )
-from max.experimental.sharding.placements import Placement
+from max.tensor.sharding.placements import Placement
 
 
 def mesh_1d(n: int) -> DeviceMesh:
@@ -115,6 +116,20 @@ class TestReplicatedRows:
     def test_requires_at_least_one_layout(self) -> None:
         with pytest.raises(ValueError):
             replicated_rows()
+
+
+class TestRowShardedRows:
+    def test_emits_a_single_row_keeping_each_devices_rows(self) -> None:
+        mesh = mesh_1d(2)
+        a = layout(mesh, (4, 3), (Sharded(0),))
+        b = layout(mesh, (4,), (Sharded(0),))
+        assert row_sharded_rows(a, b, 3, output_count=2) == [
+            AxisAssignment((Sharded(0), Sharded(0)), (Sharded(0), Sharded(0)))
+        ]
+
+    def test_requires_at_least_one_layout(self) -> None:
+        with pytest.raises(ValueError):
+            row_sharded_rows()
 
 
 class TestMatchOperandPlacement:

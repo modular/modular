@@ -109,7 +109,7 @@ struct StackTrace(ImplicitlyCopyable, Movable, Writable):
             writer: The object to write to.
         """
         writer.write_string(
-            StringSlice(
+            StringSpan(
                 unsafe_from_utf8=CStringSpan(
                     unsafe_from_ptr=self._data[].ptr().unsafe_bitcast[c_char]()
                 )
@@ -235,7 +235,7 @@ struct Error(
             collected, or `None` if stack trace collection was disabled
             or unavailable.
         """
-        if case .Some(stack_trace) = self._stack_trace:
+        if case .some(stack_trace) = self._stack_trace:
             return String(stack_trace)
         return None
 

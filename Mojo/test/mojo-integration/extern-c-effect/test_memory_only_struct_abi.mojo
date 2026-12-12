@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Tests that a memory-only struct crosses an abi("C") boundary under the
+# Tests that a memory-only struct crosses an abi(.c) boundary under the
 # platform C ABI, as both argument and return value, identically to a
 # register-passable struct of the same layout.
 #
@@ -37,37 +37,37 @@ struct Big:
     var c: Int64
 
 
-def mojo_add_one(p: Pair) abi("C") -> Pair:
+def mojo_add_one(p: Pair) abi(.c) -> Pair:
     return Pair(p.x + 1.0, p.y + 1.0)
 
 
-def mojo_big_add_one(p: Big) abi("C") -> Big:
+def mojo_big_add_one(p: Big) abi(.c) -> Big:
     return Big(p.a + 1, p.b + 1, p.c + 1)
 
 
 # Declared rather than called through external_call[], whose return_type
 # parameter is bounded RegisterPassable and so cannot name a memory-only struct.
 @extern("c_add_one")
-def c_add_one(p: Pair) abi("C") -> Pair:
+def c_add_one(p: Pair) abi(.c) -> Pair:
     ...
 
 
 @extern("c_big_struct_add_one")
-def c_big_struct_add_one(p: Big) abi("C") -> Big:
+def c_big_struct_add_one(p: Big) abi(.c) -> Big:
     ...
 
 
 @extern("c_apply_float_pair_fn")
 def c_apply_float_pair_fn(
-    fp: def(Pair) thin abi("C") -> Pair, p: Pair
-) abi("C") -> Pair:
+    fp: def(Pair) thin abi(.c) -> Pair, p: Pair
+) abi(.c) -> Pair:
     ...
 
 
 @extern("c_apply_big_struct_fn")
 def c_apply_big_struct_fn(
-    fp: def(Big) thin abi("C") -> Big, p: Big
-) abi("C") -> Big:
+    fp: def(Big) thin abi(.c) -> Big, p: Big
+) abi(.c) -> Big:
     ...
 
 
@@ -87,7 +87,7 @@ def test_direct():
 
 
 def test_through_pointer():
-    var fp: def(Pair) thin abi("C") -> Pair = mojo_add_one
+    var fp: def(Pair) thin abi(.c) -> Pair = mojo_add_one
     var r = fp(Pair(3.0, 4.0))
     print(r.x, r.y)
 
@@ -105,7 +105,7 @@ def test_mojo_calls_c():
 
 
 def test_c_calls_mojo():
-    # Definition-side coercion: C invokes the Mojo-defined abi("C") function,
+    # Definition-side coercion: C invokes the Mojo-defined abi(.c) function,
     # so the Mojo entry block must reconstruct the argument from the C ABI form
     # and return in the class the C ABI assigns.
     var r = c_apply_float_pair_fn(mojo_add_one, Pair(7.0, 8.0))
@@ -129,7 +129,7 @@ def test_direct_big():
 
 
 def test_through_pointer_big():
-    var fp: def(Big) thin abi("C") -> Big = mojo_big_add_one
+    var fp: def(Big) thin abi(.c) -> Big = mojo_big_add_one
     var r = fp(Big(10, 20, 30))
     print(r.a, r.b, r.c)
 

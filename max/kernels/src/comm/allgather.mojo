@@ -33,8 +33,8 @@ from std.math.uutils import ualign_down
 from std.math import ceildiv
 from std.sys import simd_width_of, align_of, size_of
 
-from layout import TensorEngine, TileTensor
-from layout.tile_layout import TensorLayout
+from layout import DefaultEngine, TensorEngine, TileTensor
+from layout.layout import TensorLayout
 from layout.tma_async import SharedMemBarrier
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -59,7 +59,12 @@ from max.gpu.primitives.grid_controls import (
     pdl_launch_attributes,
 )
 from max.gpu.sync import cp_async_bulk_commit_group, cp_async_bulk_wait_group
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    GridBlockLaunchConfig,
+    get_gpu_target,
+)
 from max.gpu.host.info import _is_sm10x_gpu
 
 from std.utils import StaticTuple
@@ -88,8 +93,9 @@ from .sync import (
 # The global default (sm_version="default") is the ultimate fallback for
 # unknown architectures -- dispatch_select_comm_config prefers arch-specific
 # defaults when available.
-comptime allgather_tuning_table = Table(
-    [
+def _allgather_default_configs() -> List[DefaultCommTuningConfig]:
+    """Returns the arch defaults every all-gather tuning table starts from."""
+    return [
         # default for sm90 (encoded with ngpus=-1, num_bytes=-1)
         DefaultCommTuningConfig(
             ngpus=-1, num_bytes=-1, sm_version="sm_90a", num_blocks=216
@@ -112,8 +118,37 @@ comptime allgather_tuning_table = Table(
         DefaultCommTuningConfig(
             ngpus=-1, num_bytes=-1, sm_version="default", num_blocks=512
         ),
+    ]
+
+
+comptime allgather_tuning_table = Table(
+    _allgather_default_configs(), "allgather_table"
+)
+
+# The plain P2P all-gather's own table. Other kernels size their grids from
+# `allgather_tuning_table` (the fused all-gather + RMSNorm, which wants one
+# block per row, and the all-to-all), so a row tuned only against
+# `bench_allgather` lives here instead.
+comptime allgather_p2p_tuning_table = Table(
+    _allgather_default_configs()
+    + [
+        # TP4 shards up to 8 MiB are barrier-bound rather than link-bound, so a
+        # smaller grid wins: every block waits at the cross-rank barrier, and at
+        # these sizes the copy is shorter than that fixed cost (~33 us per call,
+        # the intercept of the size fit). On 4xMI355X 32 blocks reached 137 GB/s
+        # per direction at a 4 MiB shard, +9 % over the 128-block default, +8 % at
+        # 6-8 MiB, +13 % at 1 MiB and +25 % at 512 KiB, while tying it at 8 MiB;
+        # from 16 MiB up 128 stays the peak (32 blocks loses 2 %). The MoE row
+        # all-gather of a mixed step is a 5.9 MiB shard (719 rows/rank); the
+        # 8160-row prefill batch is 16.7 MB and keeps the default.
+        DefaultCommTuningConfig(
+            ngpus=4,
+            num_bytes=(8 * 1024 * KB),
+            sm_version="CDNA4",
+            num_blocks=32,
+        ),
     ],
-    "allgather_table",
+    "allgather_p2p_table",
 )
 
 
@@ -197,8 +232,8 @@ def _allgather_naive[
         device_buffers.append(
             DeviceBuffer(
                 rctx,
-                rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-                    input_buffers[i].ptr
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+                    input_buffers[i].unsafe_ptr()
                 ),
                 input_buffers[i].num_elements(),
                 owning=False,
@@ -209,7 +244,7 @@ def _allgather_naive[
         var output_device_buffer = DeviceBuffer(
             ctx,
             rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
-                output_buffers[input_idx].ptr
+                output_buffers[input_idx].unsafe_ptr()
             ),
             output_buffers[input_idx].num_elements(),
             owning=False,
@@ -225,18 +260,24 @@ def _allgather_naive[
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(BLOCK_SIZE))
 )
 @__name(t"allgather_p2p_{dtype}")
+@__allow_legacy_any_origin_fields
 def _allgather_p2p_kernel[
     dtype: DType,
     rank: Int,
     ngpus: Int,
+    in_layout: TensorLayout,
+    in_origin: ImmOrigin,
+    in_engine: TensorEngine,
     *,
     BLOCK_SIZE: Int,
     domain_id: Int = 0,
 ](
-    outputs: StaticTuple[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
-    src_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
+    outputs: Array[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[dtype, in_layout, in_origin, Engine=in_engine], ngpus
+    ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
-    lengths: StaticTuple[Int32, ngpus],
+    lengths: Array[Int32, ngpus],
     max_num_blocks: Int32,
     my_rank: Int32,
 ):
@@ -253,21 +294,21 @@ def _allgather_p2p_kernel[
     var _my_rank = Int(my_rank)
     var my_sig = rank_sigs[_my_rank]
 
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
-    var src_ptrs_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> SrcPtrType: src_ptrs[
-            circular_add[ngpus](_my_rank, i)
-        ]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
+    var src_ptrs_rr = Array[SrcPtrType, ngpus](
+        fill_with_unrolled=lambda [i](): rebind[SrcPtrType](
+            src_tensors[circular_add[ngpus](_my_rank, i)].unsafe_ptr()
+        )
     )
 
     comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    var out_ptrs_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> OutPtrType: outputs[
+    var out_ptrs_rr = Array[OutPtrType, ngpus](
+        fill_with_unrolled=lambda [i](): outputs[
             circular_add[ngpus](_my_rank, i)
         ]
     )
-    var lengths_rr = Array[_, ngpus](
-        fill_with_unrolled=lambda [i: Int]() -> Int: Int(
+    var lengths_rr = Array[Int, ngpus](
+        fill_with_unrolled=lambda [i](): Int(
             lengths[circular_add[ngpus](_my_rank, i)]
         )
     )
@@ -298,15 +339,17 @@ def _allgather_p2p_kernel[
                 if idx < num_simd_vectors[gpu_idx]:
                     data[gpu_idx] = (
                         src_ptrs_rr[gpu_idx]
-                        .address_space_cast[_target_address_space]()
-                        .load[width=simd_width, alignment=alignment](elem_idx)
+                        .unsafe_address_space_cast[_target_address_space]()
+                        .unsafe_load[width=simd_width, alignment=alignment](
+                            elem_idx
+                        )
                     )
             # Then store each peer's data.
             comptime for gpu_idx in range(ngpus):
                 if idx < num_simd_vectors[gpu_idx]:
-                    out_ptrs_rr[gpu_idx].address_space_cast[
+                    out_ptrs_rr[gpu_idx].unsafe_address_space_cast[
                         _target_address_space
-                    ]().store[width=simd_width, alignment=alignment](
+                    ]().unsafe_store[width=simd_width, alignment=alignment](
                         elem_idx, data[gpu_idx]
                     )
 
@@ -325,9 +368,9 @@ def _allgather_p2p_kernel[
                         ]
 
         # Synchronize after writing.
-        _multi_gpu_barrier[ngpus, is_start=False, domain_id=domain_id](
-            rank_sigs, my_sig, _my_rank
-        )
+        _multi_gpu_barrier[
+            ngpus, is_start=False, sync_after_wait=True, domain_id=domain_id
+        ](rank_sigs, my_sig, _my_rank)
 
 
 @__llvm_metadata(
@@ -337,15 +380,20 @@ def _allgather_p2p_kernel[
 def _allgather_tma_kernel[
     dtype: DType,
     ngpus: Int,
+    in_layout: TensorLayout,
+    in_origin: ImmOrigin,
+    in_engine: TensorEngine,
     *,
     BLOCK_SIZE: Int,
     BYTES_PER_COPY: Int,
     domain_id: Int = 0,
 ](
-    outputs: StaticTuple[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
-    src_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
+    outputs: Array[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[dtype, in_layout, in_origin, Engine=in_engine], ngpus
+    ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
-    lengths: StaticTuple[Int32, ngpus],
+    lengths: Array[Int32, ngpus],
     my_rank: Int32,
 ):
     """Allgather using cp.async.bulk TMA instructions.
@@ -363,11 +411,11 @@ def _allgather_tma_kernel[
     var my_sig = rank_sigs[_my_rank]
 
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
-    var mbar_base = (smem_base + NUM_WARPS * BYTES_PER_COPY).bitcast[
-        SharedMemBarrier
-    ]()
+    var mbar_base = smem_base.unsafe_offset(
+        NUM_WARPS * BYTES_PER_COPY
+    ).unsafe_bitcast[SharedMemBarrier]()
 
     var warp = warp_id()
     var is_leader = elect_one_sync()
@@ -381,14 +429,19 @@ def _allgather_tma_kernel[
     var my_src_idx = warp % ngpus
 
     var src_g = (
-        src_ptrs[my_src_idx].bitcast[UInt8]().address_space_cast[.GLOBAL]()
+        src_tensors[my_src_idx]
+        .unsafe_ptr()
+        .unsafe_bitcast[UInt8]()
+        .unsafe_address_space_cast[.global]()
     )
     var dst_g = (
-        outputs[my_src_idx].bitcast[UInt8]().address_space_cast[.GLOBAL]()
+        outputs[my_src_idx]
+        .unsafe_bitcast[UInt8]()
+        .unsafe_address_space_cast[.global]()
     )
     var nbytes = Int(lengths[my_src_idx]) * size_of[dtype]()
-    var smem = smem_base + warp * BYTES_PER_COPY
-    var mbar = mbar_base + warp
+    var smem = smem_base.unsafe_offset(warp * BYTES_PER_COPY)
+    var mbar = mbar_base.unsafe_offset(warp)
 
     # Grid-strided chunk distribution across warps handling the same source.
     var warps_per_src_per_block = NUM_WARPS // ngpus
@@ -412,35 +465,41 @@ def _allgather_tma_kernel[
                 # Async NVLink read: global → shared.
                 mbar[].expect_bytes(Int32(copy_bytes))
                 cp_async_bulk_shared_cluster_global(
-                    smem, src_g + offset, Int32(copy_bytes), mbar[].unsafe_ptr()
+                    smem,
+                    src_g.unsafe_offset(offset),
+                    Int32(copy_bytes),
+                    mbar[].unsafe_ptr(),
                 )
                 mbar[].wait(phase=phase)
                 phase ^= 1
 
                 # Async local write: shared → global.
                 cp_async_bulk_global_shared_cta(
-                    dst_g + offset, smem, Int32(copy_bytes)
+                    dst_g.unsafe_offset(offset), smem, Int32(copy_bytes)
                 )
                 cp_async_bulk_commit_group()
                 cp_async_bulk_wait_group[0]()
 
-        _multi_gpu_barrier[ngpus, is_start=False, domain_id=domain_id](
-            rank_sigs, my_sig, _my_rank
-        )
+        _multi_gpu_barrier[
+            ngpus, is_start=False, sync_after_wait=True, domain_id=domain_id
+        ](rank_sigs, my_sig, _my_rank)
 
 
 @inline(.always)
 def _allgather_p2p_tma[
     dtype: DType,
     ngpus: Int,
+    in_layout: TensorLayout,
+    in_origin: ImmOrigin,
+    in_engine: TensorEngine,
     domain_id: Int = 0,
 ](
-    output_ptrs: StaticTuple[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
-    list_of_in_ptrs: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus
+    output_ptrs: Array[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[dtype, in_layout, in_origin, Engine=in_engine], ngpus
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
-    lengths: StaticTuple[Int32, ngpus],
+    lengths: Array[Int32, ngpus],
     ctx: DeviceContext,
     my_rank: Int,
 ) raises:
@@ -448,7 +507,7 @@ def _allgather_p2p_tma[
     """
     comptime TMA_BLOCK_SIZE = 256
     comptime TMA_BYTES_PER_COPY = 16384
-    comptime NUM_WARPS = TMA_BLOCK_SIZE // WARP_SIZE
+    comptime NUM_WARPS = TMA_BLOCK_SIZE // ctx.default_device_info.warp_size
     comptime tma_smem = (
         NUM_WARPS * TMA_BYTES_PER_COPY + NUM_WARPS * size_of[SharedMemBarrier]()
     )
@@ -473,13 +532,16 @@ def _allgather_p2p_tma[
     comptime tma_kernel = _allgather_tma_kernel[
         dtype,
         ngpus,
+        in_layout,
+        in_origin,
+        in_engine,
         BLOCK_SIZE=TMA_BLOCK_SIZE,
         BYTES_PER_COPY=TMA_BYTES_PER_COPY,
         domain_id=domain_id,
     ]
     ctx.enqueue_function[tma_kernel](
         output_ptrs,
-        list_of_in_ptrs,
+        src_tensors,
         rank_sigs,
         lengths,
         Int32(my_rank),
@@ -495,24 +557,30 @@ def _allgather_p2p_tma[
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(BLOCK_SIZE))
 )
 @__name(t"allgather_relay_{dtype}")
+@__allow_legacy_any_origin_fields
 def _allgather_relay_kernel[
     dtype: DType,
     ngpus: Int,
+    in_layout: TensorLayout,
+    in_origin: ImmOrigin,
+    in_engine: TensorEngine,
     *,
     BLOCK_SIZE: Int,
     domain_id: Int = 0,
 ](
-    outputs: StaticTuple[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
-    src_ptrs: StaticTuple[ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus],
-    peer_src_ptrs: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus
+    outputs: Array[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[dtype, in_layout, in_origin, Engine=in_engine], ngpus
     ],
-    peer_out_ptrs: StaticTuple[
+    peer_src_tensors: Array[
+        TileTensor[dtype, in_layout, in_origin, Engine=in_engine], ngpus
+    ],
+    peer_out_ptrs: Array[
         MutPointer[Scalar[dtype], MutAnyOrigin], ngpus * ngpus
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], 2 * ngpus],
-    lengths: StaticTuple[Int32, ngpus],
-    peer_lengths: StaticTuple[Int32, ngpus],
+    lengths: Array[Int32, ngpus],
+    peer_lengths: Array[Int32, ngpus],
     relay_percent: Int32,
     num_direct_blocks: Int32,
     my_rank: Int32,
@@ -553,10 +621,10 @@ def _allgather_relay_kernel[
         var blocks_per_stream = Int(num_direct_blocks) // ngpus
         var stream_block = bid // ngpus
         var src_idx = circular_add[ngpus](group_rank, stream)
-        var src_ptr = src_ptrs[src_idx].address_space_cast[
+        var src = src_tensors[src_idx].address_space_cast[
             _target_address_space
         ]()
-        var out_ptr = outputs[src_idx].address_space_cast[
+        var out_ptr = outputs[src_idx].unsafe_address_space_cast[
             _target_address_space
         ]()
         # Each shard is split on its own length, so the group may be
@@ -577,11 +645,9 @@ def _allgather_relay_kernel[
             BLOCK_SIZE,
         ):
             var elem_idx = idx * simd_width
-            out_ptr.store[width=simd_width, alignment=alignment](
+            out_ptr.unsafe_store[width=simd_width, alignment=alignment](
                 elem_idx,
-                src_ptr.load[
-                    width=simd_width, alignment=alignment, invariant=True
-                ](elem_idx),
+                src.raw_load[width=simd_width, alignment=alignment](elem_idx),
             )
 
         # Scalar remainder. It sits past the last whole vector, so it is
@@ -591,7 +657,7 @@ def _allgather_relay_kernel[
             for i in range(
                 num_simd_vectors * simd_width + tid, length, WARP_SIZE
             ):
-                out_ptr[i] = src_ptr[i]
+                out_ptr[i] = src.raw_load(i)
     else:
         # Relay role: forward the trailing slices of the *other* group's
         # shards over links that a grouped collective leaves idle. This GPU
@@ -607,7 +673,7 @@ def _allgather_relay_kernel[
         var src_idx = relay_bid % ngpus
         var blocks_per_src = (grid_dim.x - Int(num_direct_blocks)) // ngpus
         var src_block = relay_bid // ngpus
-        var src_ptr = peer_src_ptrs[src_idx].address_space_cast[
+        var src = peer_src_tensors[src_idx].address_space_cast[
             _target_address_space
         ]()
 
@@ -617,8 +683,8 @@ def _allgather_relay_kernel[
         # comptime-indexed Array of the `ngpus - 1` live destinations stays
         # in registers and drops the skip-self test from the inner loop.
         comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-        var dst_ptrs = Array[_, ngpus - 1](
-            fill_with_unrolled=lambda [k: Int]() -> OutPtrType: peer_out_ptrs[
+        var dst_ptrs = Array[OutPtrType, ngpus - 1](
+            fill_with_unrolled=lambda [k](): peer_out_ptrs[
                 circular_add[ngpus](src_idx, k + 1) * ngpus + src_idx
             ]
         )
@@ -650,19 +716,17 @@ def _allgather_relay_kernel[
             )
             comptime for u in range(UNROLL):
                 if idx + u * BLOCK_SIZE < end:
-                    data[u] = src_ptr.load[
-                        width=simd_width,
-                        alignment=alignment,
-                        invariant=True,
+                    data[u] = src.raw_load[
+                        width=simd_width, alignment=alignment
                     ]((idx + u * BLOCK_SIZE) * simd_width)
 
             comptime for u in range(UNROLL):
                 var elem_idx = (idx + u * BLOCK_SIZE) * simd_width
                 if idx + u * BLOCK_SIZE < end:
                     comptime for k in range(ngpus - 1):
-                        dst_ptrs[k].address_space_cast[
+                        dst_ptrs[k].unsafe_address_space_cast[
                             _target_address_space
-                        ]().store[width=simd_width, alignment=alignment](
+                        ]().unsafe_store[width=simd_width, alignment=alignment](
                             elem_idx, data[u]
                         )
 
@@ -677,17 +741,20 @@ def _allgather_relay_kernel[
 def _allgather_p2p_relay[
     dtype: DType,
     ngpus: Int,
+    in_layout: TensorLayout,
+    in_origin: ImmOrigin,
+    in_engine: TensorEngine,
 ](
-    output_ptrs: StaticTuple[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
-    list_of_in_ptrs: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus
+    output_ptrs: Array[MutPointer[Scalar[dtype], MutAnyOrigin], ngpus],
+    src_tensors: Array[
+        TileTensor[dtype, in_layout, in_origin, Engine=in_engine], ngpus
     ],
-    lengths: StaticTuple[Int32, ngpus],
-    peer_input_ptrs: StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], ngpus
+    lengths: Array[Int32, ngpus],
+    peer_src_tensors: Array[
+        TileTensor[dtype, in_layout, in_origin, Engine=in_engine], ngpus
     ],
-    peer_lengths: StaticTuple[Int32, ngpus],
-    peer_output_ptrs: StaticTuple[
+    peer_lengths: Array[Int32, ngpus],
+    peer_output_ptrs: Array[
         MutPointer[Scalar[dtype], MutAnyOrigin], ngpus * ngpus
     ],
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], 2 * ngpus],
@@ -715,13 +782,16 @@ def _allgather_p2p_relay[
     Parameters:
         dtype: Data type of the tensor elements.
         ngpus: Number of GPUs in one group; the relay world holds `2 * ngpus`.
+        in_layout: Layout of the input shards.
+        in_origin: Origin of the input shards.
+        in_engine: Engine of the input shards.
 
     Args:
         output_ptrs: This GPU's output buffers, by group-local source rank.
-        list_of_in_ptrs: This group's input shards, by group-local rank.
+        src_tensors: This group's input shards, by group-local rank.
         lengths: Elements in each of this group's shards.
-        peer_input_ptrs: The other group's input shards, by that group's local
-            rank. This GPU reads them when it acts as a relay.
+        peer_src_tensors: The other group's input shards, by that group's
+            local rank. This GPU reads them when it acts as a relay.
         peer_lengths: Elements in each of those shards, which is what tells a
             relay how much of each to forward.
         peer_output_ptrs: The other group's output buffers, with
@@ -770,12 +840,18 @@ def _allgather_p2p_relay[
 
     comptime BLOCK_SIZE = 256
     comptime relay_kernel = _allgather_relay_kernel[
-        dtype, ngpus, BLOCK_SIZE=BLOCK_SIZE, domain_id=relay_domain_id
+        dtype,
+        ngpus,
+        in_layout,
+        in_origin,
+        in_engine,
+        BLOCK_SIZE=BLOCK_SIZE,
+        domain_id=relay_domain_id,
     ]
     ctx.enqueue_function[relay_kernel](
         output_ptrs,
-        list_of_in_ptrs,
-        peer_input_ptrs,
+        src_tensors,
+        peer_src_tensors,
         peer_output_ptrs,
         rank_sigs,
         lengths,
@@ -783,12 +859,15 @@ def _allgather_p2p_relay[
         Int32(recipe.relay_percent),
         Int32(num_direct_blocks),
         Int32(my_rank),
-        grid_dim=num_direct_blocks + num_relay_blocks,
-        block_dim=BLOCK_SIZE,
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=num_direct_blocks + num_relay_blocks,
+            block_dim=BLOCK_SIZE,
+        ),
     )
 
 
 @inline(.always)
+@__allow_legacy_any_origin_fields
 def _allgather_p2p[
     dtype: DType,
     rank: Int,
@@ -834,39 +913,36 @@ def _allgather_p2p[
     var group_start = ualign_down(my_rank, group_size)
     var loc_rank = my_rank - group_start
 
-    var list_of_in_ptrs = StaticTuple[
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin], group_size
-    ]()
-    var lengths = StaticTuple[Int, group_size]()
-
-    comptime for i in range(group_size):
-        list_of_in_ptrs[i] = rebind[ImmPointer[Scalar[dtype], ImmutAnyOrigin]](
-            input_buffers[group_start + i].ptr
-        )
-        lengths[i] = input_buffers[group_start + i].num_elements()
+    comptime SrcType = TileTensor[
+        dtype, in_layout, ImmOrigin(in_origin), Engine=in_engine
+    ]
+    var group_srcs = Array[SrcType, group_size](
+        fill_with_unrolled=lambda [i](): input_buffers[group_start + i].as_imm()
+    )
+    var lengths = Array[Int, group_size](
+        fill_with_unrolled=lambda [i](): input_buffers[
+            group_start + i
+        ].num_elements()
+    )
 
     # Prepare output pointers: this device's own slice of the world outputs.
-    var output_ptrs = StaticTuple[
-        MutPointer[Scalar[dtype], MutAnyOrigin], group_size
-    ]()
-
-    comptime for src_idx in range(group_size):
-        output_ptrs[src_idx] = rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
-            output_buffers[my_rank * group_size + src_idx].ptr
+    comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
+    var output_ptrs = Array[OutPtrType, group_size](
+        fill_with_unrolled=lambda [i](): rebind[OutPtrType](
+            output_buffers[my_rank * group_size + i].unsafe_ptr()
         )
+    )
 
     # This device's GROUP's signal pointers, re-indexed to [0, group_size).
     # Byte-identical to `rank_sigs` for a full-world collective.
-    var group_sigs = Array[_, group_size](
-        fill_with_unrolled=lambda [i: Int]() -> Pointer[
-            Signal, MutAnyOrigin
-        ]: rank_sigs[group_start + i]
+    var group_sigs = Array[Pointer[Signal, MutAnyOrigin], group_size](
+        fill_with_unrolled=lambda [i](): rank_sigs[group_start + i]
     )
 
     # Build Int32 versions for passing to GPU kernels.
-    var lengths_i32 = StaticTuple[Int32, group_size]()
-    comptime for i in range(group_size):
-        lengths_i32[i] = Int32(lengths[i])
+    var lengths_i32 = Array[Int32, group_size](
+        fill_with_unrolled=lambda [i](): Int32(lengths[i])
+    )
 
     # Relay path: with an even number of groups, adjacent groups pair up and
     # relay for each other, so part of every shard can travel over the
@@ -885,31 +961,34 @@ def _allgather_p2p[
             pair_base + group_size if group_start == pair_base else pair_base
         )
 
-        comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
-        comptime OutPtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-        var peer_input_ptrs = StaticTuple[SrcPtrType, group_size]()
-        var peer_lengths = StaticTuple[Int32, group_size]()
-        var peer_output_ptrs = StaticTuple[
-            OutPtrType, group_size * group_size
-        ]()
+        var peer_srcs = Array[SrcType, group_size](
+            fill_with_unrolled=lambda [i](): input_buffers[
+                peer_start + i
+            ].as_imm()
+        )
+        var peer_lengths = Array[Int32, group_size](
+            fill_with_unrolled=lambda [i](): Int32(
+                input_buffers[peer_start + i].num_elements()
+            )
+        )
+        # `[d * group_size + s]`: the buffer on the peer group's rank `d` that
+        # receives its rank `s`.
+        var peer_output_ptrs = Array[OutPtrType, group_size * group_size](
+            fill_with_unrolled=lambda [k](): rebind[OutPtrType](
+                output_buffers[
+                    (peer_start + k // group_size) * group_size + k % group_size
+                ].unsafe_ptr()
+            )
+        )
 
         # Every rank in the pair must reach the same verdict, so the lookup is
         # keyed on the largest shard anywhere in it rather than on this group's
         # shards, which the two groups see differently.
         var pair_max_length = 0
         comptime for i in range(group_size):
-            peer_input_ptrs[i] = rebind[SrcPtrType](
-                input_buffers[peer_start + i].ptr
-            )
-            var peer_length = input_buffers[peer_start + i].num_elements()
-            peer_lengths[i] = Int32(peer_length)
-            pair_max_length = max(pair_max_length, peer_length)
+            var input_length = input_buffers[peer_start + i].num_elements()
+            pair_max_length = max(pair_max_length, input_length)
             pair_max_length = max(pair_max_length, lengths[i])
-
-            comptime for src_idx in range(group_size):
-                peer_output_ptrs[i * group_size + src_idx] = rebind[OutPtrType](
-                    output_buffers[(peer_start + i) * group_size + src_idx].ptr
-                )
 
         comptime relay_sm_version = ctx.default_device_info.version
         var recipe = dispatch_select_comm_config[
@@ -917,17 +996,15 @@ def _allgather_p2p[
         ](pair_max_length * size_of[dtype]())
 
         if pair_max_length > 0 and recipe.relay_percent > 0:
-            var relay_sigs = Array[_, 2 * group_size](
-                fill_with=lambda (i: Int) -> Pointer[
-                    Signal, MutAnyOrigin
-                ]: rank_sigs[pair_base + i]
-            )
+            var relay_sigs = Array[
+                Pointer[Signal, MutAnyOrigin], 2 * group_size
+            ](fill_with=lambda i: rank_sigs[pair_base + i])
 
             return _allgather_p2p_relay(
                 output_ptrs,
-                list_of_in_ptrs,
+                group_srcs,
                 lengths_i32,
-                peer_input_ptrs,
+                peer_srcs,
                 peer_lengths,
                 peer_output_ptrs,
                 relay_sigs,
@@ -948,7 +1025,7 @@ def _allgather_p2p[
         if tma_ok:
             return _allgather_p2p_tma[domain_id=domain_id](
                 output_ptrs,
-                list_of_in_ptrs,
+                group_srcs,
                 group_sigs,
                 lengths_i32,
                 ctx,
@@ -970,7 +1047,7 @@ def _allgather_p2p[
     comptime sm_version = ctx.default_device_info.version
     var max_num_blocks = _max_num_blocks.or_else(
         dispatch_select_comm_config[
-            group_size, sm_version, allgather_tuning_table
+            group_size, sm_version, allgather_p2p_tuning_table
         ](max_length * size_of[dtype]()).get_num_blocks()
     )
 
@@ -986,12 +1063,15 @@ def _allgather_p2p[
         dtype,
         rank,
         group_size,
+        in_layout,
+        in_origin,
+        in_engine,
         BLOCK_SIZE=BLOCK_SIZE,
         domain_id=domain_id,
     ]
     ctx.enqueue_function[allgather_p2p_kernel](
         output_ptrs,
-        list_of_in_ptrs,
+        group_srcs,
         group_sigs,
         lengths_i32,
         Int32(max_num_blocks),
@@ -1082,6 +1162,10 @@ def allgather[
         Error: `group_size != ngpus` (a grouped collective) and P2P access is
             not available -- the non-P2P fallback assumes a full-world,
             contiguous `0..ngpus-1` device layout and cannot be grouped.
+        Error: P2P access is not available and the input engine does not
+            expose a host-visible data pointer -- the non-P2P fallback stages
+            each peer's input through a `DeviceBuffer`, which needs that
+            pointer on the host.
     """
     comptime assert (
         group_size >= 2
@@ -1123,13 +1207,24 @@ def allgather[
                 "grouped allgather (group_size != ngpus) requires P2P access"
                 " between GPUs"
             )
-        comptime OutputTensorType = type_of(output_buffers[0])
-        var my_outputs = Array[_, ngpus](
-            fill_with_unrolled=lambda [i: Int]() -> OutputTensorType: (
-                output_buffers[my_rank * ngpus + i]
+        # The fallback stages each peer's input through a `DeviceBuffer`,
+        # which needs the input's data pointer on the host; engines that
+        # resolve their storage on the device (a stable address slot) cannot
+        # provide it. The check also prunes the naive branch: instantiating
+        # it for them trips `.ptr`'s comptime assert even with P2P available.
+        comptime if in_engine != DefaultEngine[element_width=1]:
+            raise Error(
+                "allgather without P2P access requires pointer-backed"
+                " input tensors"
             )
-        )
-        return _allgather_naive(input_buffers, my_outputs, ctx)
+        else:
+            comptime OutputTensorType = type_of(output_buffers[0])
+            var my_outputs = Array[OutputTensorType, ngpus](
+                fill_with_unrolled=lambda [i](): (
+                    output_buffers[my_rank * ngpus + i]
+                )
+            )
+            return _allgather_naive(input_buffers, my_outputs, ctx)
 
     # P2P path: hand the collective the whole world plus the group width, and
     # let it derive the group-local slice, rank, and barrier domain itself.

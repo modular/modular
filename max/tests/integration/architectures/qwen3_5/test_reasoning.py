@@ -119,15 +119,28 @@ def test_will_reason_after_prompt_disabled_thinking() -> None:
     assert parser.will_reason_after_prompt(prompt) is False
 
 
-def test_will_reason_after_prompt_empty_prompt_open() -> None:
+def test_will_reason_after_prompt_empty_prompt_is_content() -> None:
     parser = _make_parser()
-    assert parser.will_reason_after_prompt([]) is True
+    assert parser.will_reason_after_prompt([]) is False
 
 
-def test_will_reason_after_prompt_no_delimiters_open() -> None:
-    """No delimiters at all: matches the implicit pre-fill seeding."""
+def test_will_reason_after_prompt_raw_completion_prompt_is_content() -> None:
+    """A prompt no chat template rendered has no pre-filled <think>.
+
+    Regression: a raw ``/v1/completions`` prompt started in the reasoning
+    state, so every generated token was classified as reasoning and the
+    response ``text`` came back empty (MXSERV-1212).
+    """
     parser = _make_parser()
-    assert parser.will_reason_after_prompt([10, 11, 12]) is True
+    prompt = [10, 11, 12]
+    assert parser.will_reason_after_prompt(prompt) is False
+    assert parser.may_reason_after_prompt(prompt) is False
+    tokens = [13, 14]
+    delta = parser.stream(
+        tokens, is_currently_reasoning=parser.will_reason_after_prompt(prompt)
+    )
+    assert delta.span.extract_content(tokens) == tokens
+    assert delta.is_still_reasoning is False
 
 
 @pytest.mark.asyncio

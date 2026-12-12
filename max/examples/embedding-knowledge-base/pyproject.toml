@@ -1,7 +1,7 @@
 [project]
 authors = [{name = "Modular", email = "hello@modular.com"}]
 dependencies = []
-description = "Run an embeddings model using the all-mpnet-base-v2 model"
+description = "Run an embeddings model using the Qwen3-Embedding-0.6B model"
 name = "embeddings"
 requires-python = ">= 3.11"
 version = "0.1.0"
@@ -12,7 +12,7 @@ requires = ["hatchling"]
 
 [tool.pixi.workspace]
 channels = ["https://conda.modular.com/max-nightly", "https://conda.modular.com/max", "https://repo.prefix.dev/modular-community", "conda-forge"]
-platforms = ["osx-arm64"]
+platforms = ["linux-64", "osx-arm64"]
 
 [tool.pixi.pypi-dependencies]
 embeddings = { path = ".", editable = true }

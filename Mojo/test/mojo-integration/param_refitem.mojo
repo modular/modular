@@ -18,7 +18,7 @@ from std.utils import Variant
 
 # CHECK-LABEL: func export @param_refitem
 @export
-def param_refitem() abi("Mojo") -> Int:
+def param_refitem() abi(.mojo) -> Int:
     comptime vec = Variant[Int](42)
     comptime value = vec[Int]
     # CHECK-NEXT: constant: scalar<index> = <42>

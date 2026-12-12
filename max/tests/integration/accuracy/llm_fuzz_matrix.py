@@ -41,14 +41,18 @@ PIPELINES: Final[list[PipelineEntry]] = [
         gpu_flag="--devices gpu:0",
         instance_type="bm.gpu.b200.1",
         timeout=60,
+        # Mach only, serving the export artifact over an FP8 KV cache.
+        mach_key="google/gemma-4-31B-it__fp8_kv",
     ),
+    # Mach only: the NVFP4 target with the DSpark draft, 7 speculative tokens.
     PipelineEntry(
-        pipeline="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
+        pipeline="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__dspark-tp2",
         model_path="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
-        runner="modrunner-b200",
-        gpu_flag="--devices gpu:0",
-        instance_type="bm.gpu.b200.1",
+        runner="modrunner-b200-efa-2x",
+        gpu_flag="--devices gpu:0,1",
+        instance_type="bm.gpu.b200.2",
         timeout=90,
+        mach_key="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4__modulev3_dspark",
     ),
     PipelineEntry(
         pipeline="meta-models/Muse-Glimmer-30B",
@@ -56,7 +60,79 @@ PIPELINES: Final[list[PipelineEntry]] = [
         runner="modrunner-b200",
         gpu_flag="--devices gpu:0",
         instance_type="bm.gpu.b200.1",
-        timeout=60,
+        timeout=90,
+        # Mach only.
+        mach_key="meta-models/Muse-Glimmer-30B",
+    ),
+    PipelineEntry(
+        pipeline="XiaomiMiMo/MiMo-V2.6-Flash-RL",
+        model_path="XiaomiMiMo/MiMo-V2.6-Flash-RL",
+        runner="modrunner-b200-2x",
+        gpu_flag="--devices gpu:0,1",
+        instance_type="bm.gpu.b200.2",
+        timeout=90,
+        # Mach only, serving the export artifact at TP2. MAX Serve declares
+        # no reasoning or tool parser for MiMo, so its lane fails on parsing.
+        mach_key="XiaomiMiMo/MiMo-V2.6-Flash-RL",
+    ),
+    # Qwen3-VL's two architecture names on one B200 each, serving their
+    # ModuleV3 `max export` artifacts: the dense 4B is
+    # Qwen3VLForConditionalGeneration and the MoE 30B-A3B is
+    # Qwen3VLMoeForConditionalGeneration. Each artifact records the vision
+    # graph, its preprocessing graphs and the media layout; the orchestrator
+    # takes the format spec by name instead of reading it from the artifact,
+    # as the Mach entry passes `--format-spec qwen3_vl`. Only the Kimi-K3 row
+    # passes `--pipeline-artifact`.
+    PipelineEntry(
+        pipeline="Qwen/Qwen3-VL-4B-Instruct-FP8",
+        model_path="Qwen/Qwen3-VL-4B-Instruct-FP8",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
+        # Mach only.
+        mach_key="Qwen/Qwen3-VL-4B-Instruct-FP8",
+    ),
+    PipelineEntry(
+        pipeline="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
+        model_path="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
+        timeout=90,
+        # Mach only.
+        mach_key="Qwen/Qwen3-VL-30B-A3B-Instruct-FP8",
+    ),
+    PipelineEntry(
+        pipeline="meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
+        model_path="meta-models/Muse-Spark-Open-816B-A42B-NVFP4",
+        runner="modrunner-b200-efa-8x",
+        gpu_flag="--devices gpu:0,1,2,3,4,5,6,7",
+        instance_type="bm.gpu.b200.8",
+        timeout=210,
+        # Mach serves the shipped recipe, with the DSpark drafter.
+        mach_key="meta-models/Muse-Spark-Open-816B-A42B-NVFP4__dspark",
+    ),
+    PipelineEntry(
+        pipeline="reflection/Beam-1.0-501B-A23B-NVFP4",
+        model_path="reflection/Beam-1.0-501B-A23B-NVFP4",
+        runner="modrunner-b200-4x",
+        gpu_flag="--devices gpu:0,1,2,3",
+        instance_type="bm.gpu.b200.4",
+        timeout=210,
+        # Mach only, serving the export artifact with the DFlash2 drafter the
+        # model ships with.
+        mach_key="reflection/Beam-1.0-501B-A23B-NVFP4__dflash2",
+    ),
+    PipelineEntry(
+        pipeline="tencent/Hy4-FP8",
+        model_path="tencent/Hy4-FP8",
+        runner="modrunner-b200-efa-8x",
+        gpu_flag="--devices gpu:0,1,2,3,4,5,6,7",
+        instance_type="bm.gpu.b200.8",
+        timeout=210,
+        # Mach only, serving the export artifact.
+        mach_key="tencent/Hy4-FP8",
     ),
     PipelineEntry(
         pipeline="minimax/MiniMax-M3-MXFP8-ep-tp",
@@ -77,6 +153,29 @@ PIPELINES: Final[list[PipelineEntry]] = [
         instance_type="bm.gpu.b200.8",
         timeout=90,
     ),
+    # Mirrors the production MiniMax-M3.1-Flash recipe (kadabra-m31-prod-7):
+    # DP=2 x EP=8, NVFP4 KV, DSpark draft from the target repo's dspark/
+    # folder, with the tiered connector standing in for dKV. The longer
+    # timeout covers the draft model's warm-up on top of the target's.
+    PipelineEntry(
+        pipeline="minimax/MiniMax-M3.1-Flash",
+        model_path="MiniMaxAI/MiniMax-M3.1-Flash",
+        runner="modrunner-b200-efa-8x",
+        gpu_flag="--devices gpu:0,1,2,3,4,5,6,7",
+        instance_type="bm.gpu.b200.8",
+        timeout=120,
+    ),
+    # 8x B200: TP8 attention, EP8 MoE.
+    PipelineEntry(
+        pipeline="zai-org/GLM-5.3-Flash-FP8-ep-tp",
+        model_path="zai-org/GLM-5.3-Flash",
+        runner="modrunner-b200-efa-8x",
+        gpu_flag="--devices gpu:0,1,2,3,4,5,6,7",
+        instance_type="bm.gpu.b200.8",
+        timeout=120,
+        # Mach only.
+        mach_key="zai-org/GLM-5.3-Flash__tpep_8xb200",
+    ),
     PipelineEntry(
         pipeline="amd/MiniMax-M3-MXFP4-ep-tp",
         model_path="amd/MiniMax-M3-MXFP4",
@@ -96,6 +195,26 @@ PIPELINES: Final[list[PipelineEntry]] = [
         runner="modrunner-mi355-8x",
         gpu_flag="--devices gpu:0,1,2,3,4,5,6,7",
         instance_type="bm.gpu.mi355x.8",
+        timeout=90,
+    ),
+    PipelineEntry(
+        pipeline="zai-org/GLM-5.3-Flash-ep-tp",
+        model_path="zai-org/GLM-5.3-Flash",
+        runner="modrunner-mi355-2x",
+        gpu_flag="--devices gpu:0,1",
+        instance_type="bm.gpu.mi355x.2",
+        timeout=120,
+        # Mach only.
+        mach_key="zai-org/GLM-5.3-Flash__tpep_mi355",
+    ),
+    # No mach_key: this fuzzes the MAX lane's max serve, which serves it on
+    # cascade with Mach unless the dispatch's server input forces legacy.
+    PipelineEntry(
+        pipeline="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
+        model_path="nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-NVFP4",
+        runner="modrunner-b200",
+        gpu_flag="--devices gpu:0",
+        instance_type="bm.gpu.b200.1",
         timeout=90,
     ),
     # Tiny model on CPU: a cheap end-to-end check of the fuzz harness and the

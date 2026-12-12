@@ -18,6 +18,14 @@ functional changes) should contain tests.
 | `Mojo/test/kgen/transforms/`  | Individual optimization pass tests                    | `kgen-opt`             |
 | `Mojo/test/test-packages/`    | Standard library stubs for isolated tests             | N/A                    |
 
+### When to use mojo-parser vs mojo-integration
+
+**mojo-parser**: Primary location for front-end tests. Uses isolated parser
+without full compiler.
+
+**mojo-integration**: Use only when mojo-parser tests won't work (e.g.,
+elaborator, codegen, back-end tests). Requires code owner approval.
+
 ## Running Tests
 
 ```bash
@@ -51,7 +59,7 @@ functional changes) should contain tests.
 defined in `Mojo/test/mojo-parser/lit.cfg.py`. It expands to:
 
 ```bash
-kgen-translate -import-mojo -mojo-enable-prebuilt-packages -mojo-search-paths=Mojo/test/test-packages
+kgen-translate -import-mojo -mojo-enable-prebuilt-packages -mojo-search-paths=<absolute path to Mojo/test/test-packages>
 ```
 
 This runs the parser with minimal stdlib stubs instead of the full standard
@@ -110,7 +118,7 @@ library, making tests faster and more isolated.
 | `-mlir-print-debuginfo`           | Include debug info in IR output                        |
 | `--kgen-print-inline-type-values` | Pretty-print type values                               |
 | `-o /dev/null`                    | Discard output (for error-only tests)                  |
-| `--mojo-disable-builtins`         | Don't use stdlib stubs                                 |
+| `--disable-builtins`              | Don't use stdlib stubs                                 |
 | `-allow-unregistered-dialect`     | Accept unregistered MLIR dialects                      |
 
 ## FileCheck Conventions
@@ -193,14 +201,6 @@ def broken():
 Name tests after features, not ticket numbers (mention tickets in comments).
 Group related tests in one file to reduce overhead. Split files exceeding ~200
 lines. Use feature names for folders.
-
-### When to use mojo-parser vs mojo-integration
-
-**mojo-parser**: Primary location for front-end tests. Uses isolated parser
-without full compiler.
-
-**mojo-integration**: Use only when mojo-parser tests won't work (e.g.,
-elaborator, codegen, back-end tests). Requires code owner approval.
 
 ### Standard library stubs
 

@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from layout import TileTensor, row_major
-from nn.argmaxmin import argmax, argmin
+from nn.argmaxmin import argmax
 
 
 # CHECK-LABEL: test_argn
@@ -23,7 +23,7 @@ def test_argn() raises:
 
     comptime vector_shape = row_major[size]()
     var vector_stack = Array[Int32, vector_shape.product()](
-        fill_with=lambda (i: Int) -> Int32: Int32(i)
+        fill_with=lambda i: Int32(i)
     )
     var vector = TileTensor(vector_stack, vector_shape)
 
@@ -40,15 +40,6 @@ def test_argn() raises:
     # CHECK: argmax = 92
     print("argmax = ", output[0])
 
-    argmin(
-        vector.make_dynamic[.int64](),
-        0,
-        output.make_dynamic[.int64](),
-    )
-
-    # CHECK: argmin = 0
-    print("argmin = ", output[0])
-
 
 # CHECK-LABEL: test_argn_2
 def test_argn_2() raises:
@@ -59,7 +50,7 @@ def test_argn_2() raises:
 
     comptime vector_shape = row_major[batch_size, size]()
     var vector_stack = Array[Float32, vector_shape.product()](
-        fill_with=lambda (idx: Int) -> Float32: Float32(idx % size)
+        fill_with=lambda idx: Float32(idx % size)
     )
     var vector = TileTensor(vector_stack, vector_shape)
 
@@ -79,19 +70,6 @@ def test_argn_2() raises:
     # CHECK: argmax = 90
     for i in range(batch_size):
         print("argmax = ", output[i, 0])
-
-    argmin(
-        vector.make_dynamic[.int64](),
-        1,
-        output.make_dynamic[.int64](),
-    )
-
-    # CHECK: argmin = 0
-    # CHECK: argmin = 0
-    # CHECK: argmin = 0
-    # CHECK: argmin = 0
-    for i in range(batch_size):
-        print("argmin = ", output[i, 0])
 
 
 # CHECK-LABEL: test_argn_2_test_2
@@ -103,7 +81,7 @@ def test_argn_2_test_2() raises:
 
     comptime vector_shape = row_major[batch_size, size]()
     var vector_stack = Array[Float32, vector_shape.product()](
-        fill_with=lambda (idx: Int) -> Float32: (
+        fill_with=lambda idx: (
             Float32(idx) if (idx // size) % 2 == 0 else Float32(-idx)
         )
     )
@@ -123,17 +101,6 @@ def test_argn_2_test_2() raises:
     # CHECK: argmax = 0
     for i in range(batch_size):
         print("argmax = ", output[i, 0])
-
-    argmin(
-        vector.make_dynamic[.int64](),
-        1,
-        output.make_dynamic[.int64](),
-    )
-
-    # CHECK: argmin = 0
-    # CHECK: argmin = 2
-    for i in range(batch_size):
-        print("argmin = ", output[i, 0])
 
 
 # CHECK-LABEL: test_argn_2_neg_axis
@@ -145,7 +112,7 @@ def test_argn_2_neg_axis() raises:
 
     comptime vector_shape = row_major[batch_size, size]()
     var vector_stack = Array[Float32, vector_shape.product()](
-        fill_with=lambda (idx: Int) -> Float32: (
+        fill_with=lambda idx: (
             Float32(idx) if (idx // size) % 2 == 0 else Float32(-idx)
         )
     )
@@ -165,17 +132,6 @@ def test_argn_2_neg_axis() raises:
     # CHECK: argmax = 0
     for i in range(batch_size):
         print("argmax = ", output[i, 0])
-
-    argmin(
-        vector.make_dynamic[.int64](),
-        -1,
-        output.make_dynamic[.int64](),
-    )
-
-    # CHECK: argmin = 0
-    # CHECK: argmin = 2
-    for i in range(batch_size):
-        print("argmin = ", output[i, 0])
 
 
 # CHECK-LABEL: test_argn_test_zeros
@@ -202,16 +158,6 @@ def test_argn_test_zeros() raises:
     # CHECK: argmax = 0
     for i in range(batch_size):
         print("argmax = ", output[i, 0])
-
-    argmin(
-        vector.make_dynamic[.int64](),
-        1,
-        output.make_dynamic[.int64](),
-    )
-
-    # CHECK: argmin = 0
-    for i in range(batch_size):
-        print("argmin = ", output[i, 0])
 
 
 # CHECK-LABEL: test_argn_test_identity
@@ -245,18 +191,6 @@ def test_argn_test_identity() raises:
     print("argmax = ", output[1, 0])
     # CHECK: argmax = 3
     print("argmax = ", output[2, 0])
-
-    argmin(
-        vector.make_dynamic[.int64](),
-        1,
-        output.make_dynamic[.int64](),
-    )
-
-    # CHECK: argmin = 0
-    # CHECK: argmin = 0
-    # CHECK: argmin = 0
-    for i in range(batch_size):
-        print("argmin = ", output[i, 0])
 
 
 # CHECK-LABEL: test_argn_3d_identity
@@ -295,20 +229,6 @@ def test_argn_3d_identity() raises:
     # CHECK: argmax = 3
     print("argmax = ", output[1, 1, 0])
 
-    argmin(
-        vector.make_dynamic[.int64](),
-        2,
-        output.make_dynamic[.int64](),
-    )
-
-    # CHECK: argmin = 0
-    # CHECK: argmin = 0
-    # CHECK: argmin = 0
-    # CHECK: argmin = 0
-    for i in range(batch_size):
-        for j in range(seq_len):
-            print("argmin = ", output[i, j, 0])
-
 
 def test_argn_less_than_simd() raises:
     print("== test_argn_less_than_simd")
@@ -341,17 +261,6 @@ def test_argn_less_than_simd() raises:
     print("argmax = ", output[0, 0])
     # CHECK: argmax = 0
     print("argmax = ", output[1, 0])
-
-    argmin(
-        vector.make_dynamic[.int64](),
-        1,
-        output.make_dynamic[.int64](),
-    )
-
-    # CHECK: argmin = 0
-    print("argmin = ", output[0, 0])
-    # CHECK: argmin = 2
-    print("argmin = ", output[1, 0])
 
 
 # CHECK-LABEL: test_argn_simd_edge_case
@@ -388,15 +297,6 @@ def test_argn_simd_index_order() raises:
 
     # CHECK: argmax = 5
     print("argmax = ", output[0])
-
-    argmin(
-        vector.make_dynamic[.int64](),
-        0,
-        output.make_dynamic[.int64](),
-    )
-
-    # CHECK: argmin = 4
-    print("argmin = ", output[0])
 
 
 # CHECK-LABEL: test_argn_parallelize
@@ -454,25 +354,6 @@ def test_argn_parallelize() raises:
     print("argmax = ", output[6, 0])
     # CHECK: argmax = 400
     print("argmax = ", output[7, 0])
-
-    argmin(input.make_dynamic[.int64](), 1, output.make_dynamic[.int64]())
-
-    # CHECK: argmin = 100
-    print("argmin = ", output[0, 0])
-    # CHECK: argmin = 20
-    print("argmin = ", output[1, 0])
-    # CHECK: argmin = 300
-    print("argmin = ", output[2, 0])
-    # CHECK: argmin = 40
-    print("argmin = ", output[3, 0])
-    # CHECK: argmin = 100
-    print("argmin = ", output[4, 0])
-    # CHECK: argmin = 200
-    print("argmin = ", output[5, 0])
-    # CHECK: argmin = 300
-    print("argmin = ", output[6, 0])
-    # CHECK: argmin = 40
-    print("argmin = ", output[7, 0])
     _ = input_ptr^
 
 

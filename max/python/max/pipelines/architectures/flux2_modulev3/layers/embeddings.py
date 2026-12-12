@@ -10,17 +10,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""FLUX.2 ModuleV3 timestep, guidance, and rotary position embeddings."""
+"""FLUX.2 timestep, guidance, and rotary position embeddings."""
 
 from __future__ import annotations
 
 import math
 
+from max import functional as F
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn import Module
-from max.experimental.nn.linear import Linear
-from max.experimental.tensor import Tensor
+from max.nn import Module
+from max.nn.linear import Linear
+from max.tensor import Tensor
 
 
 def get_timestep_embedding(

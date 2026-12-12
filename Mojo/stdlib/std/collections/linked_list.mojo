@@ -23,18 +23,17 @@ from std.builtin.rebind import downcast
 from std.collections import check_bounds
 from std.reflection import call_location
 import std.format._utils as fmt
-from std.hashlib.hasher import Hasher
+from std.hash.hasher import Hasher
 from std.memory.alloc import alloc, dealloc, ThinAllocation, Layout
 
 
-@explicit_destroy(
-    "A `Node` with a non-`Deinitable` element must be consumed with"
-    " `_into_value()`; its owning `LinkedList` manages this."
-)
 struct Node[
     T: Movable,
 ](
-    Deinitable where conforms_to(T, Deinitable),
+    Deinitable where conforms_to(T, Deinitable) else (
+        "A `Node` with a non-`Deinitable` element must be consumed with"
+        " `_into_value()`; its owning `LinkedList` manages this."
+    ),
     Movable,
 ):
     """A node in a linked list data structure.
@@ -147,16 +146,14 @@ struct _LinkedListIter[
     def __next__(
         mut self,
     ) raises StopIteration -> ref[Self.origin] Self.Element:
-        if not self.curr:
+        guard case .some(var curr) = self.curr else:
             raise StopIteration()
-        var old = self.curr
-
         comptime if Self.forward:
-            self.curr = self.curr.value()[].next()
+            self.curr = curr[].next()
         else:
-            self.curr = self.curr.value()[].prev()
+            self.curr = curr[].prev()
 
-        return old.value()[].value
+        return curr[].value
 
 
 @fieldwise_init
@@ -200,7 +197,7 @@ struct _LinkedListIterOwned[T: Movable & Deinitable](
                 Self.T
             ]._NodePointer()
         dealloc(
-            ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout({count = 1})
+            ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout({length = 1})
         )
         return node^._into_value()
 
@@ -210,15 +207,14 @@ struct _LinkedListIterOwned[T: Movable & Deinitable](
         return (sz, {sz})
 
 
-@explicit_destroy(
-    "Use `deinit_with()` to explicitly destroy a `LinkedList` with"
-    " non-`Deinitable` elements"
-)
 struct LinkedList[ElementType: Movable](
     Boolable,
     Copyable where conforms_to(ElementType, Copyable),
     Defaultable,
-    Deinitable where conforms_to(ElementType, Deinitable),
+    Deinitable where conforms_to(ElementType, Deinitable) else (
+        "Use `deinit_with()` to explicitly destroy a `LinkedList` with"
+        " non-`Deinitable` elements"
+    ),
     Equatable where conforms_to(ElementType, Equatable),
     Hashable where conforms_to(ElementType, Hashable),
     Iterable,
@@ -313,7 +309,7 @@ struct LinkedList[ElementType: Movable](
         """
         self = Self()
         var curr = copy._head
-        while case .Some(nn) = curr:
+        while case .some(nn) = curr:
             self.append(nn[].value.copy())
             curr = nn[].next()
 
@@ -335,12 +331,12 @@ struct LinkedList[ElementType: Movable](
             Time Complexity: O(n) in len(self).
         """
         var curr = self._head
-        while case .Some(nn) = curr:
+        while case .some(nn) = curr:
             var next = nn[].next()
             destroy_func(nn.unsafe_take_pointee()._into_value())
             dealloc(
                 ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout(
-                    {count = 1}
+                    {length = 1}
                 )
             )
             curr = next
@@ -371,6 +367,7 @@ struct LinkedList[ElementType: Movable](
         """
         self._delete_list_elements(deinit_func)
 
+    @__unsafe_nested_origins_read_only
     def append(mut self, var value: Self.ElementType):
         """Add an element to the end of the list.
 
@@ -387,13 +384,14 @@ struct LinkedList[ElementType: Movable](
         value_ptr.unsafe_write(value^)
         addr[].prev() = self._tail
         addr[].next() = Self._NodePointer()
-        if case .Some(tail) = self._tail:
+        if case .some(tail) = self._tail:
             tail[].next() = addr
         else:
             self._head = addr
         self._tail = addr
         self._size += 1
 
+    @__unsafe_nested_origins_read_only
     def prepend(mut self, var value: Self.ElementType):
         """Add an element to the beginning of the list.
 
@@ -423,7 +421,7 @@ struct LinkedList[ElementType: Movable](
         """
         var prev = Self._NodePointer()
         var curr = self._head
-        while case .Some(nn) = curr:
+        while case .some(nn) = curr:
             var next = nn[].next()
             nn[].next() = prev
             nn[].prev() = next
@@ -444,10 +442,8 @@ struct LinkedList[ElementType: Movable](
         Raises:
             If the operation fails.
         """
-        if not self._tail:
+        guard case .some(var nn) = self._tail else:
             raise "Pop on empty list."
-
-        var nn = self._tail.value()
         var node = nn.unsafe_take_pointee()
         self._tail = node.prev()
         self._size -= 1
@@ -456,7 +452,7 @@ struct LinkedList[ElementType: Movable](
         else:
             self._tail.value()[].next() = Self._NodePointer()
         dealloc(
-            ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout({count = 1})
+            ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout({length = 1})
         )
         return node^._into_value()
 
@@ -485,26 +481,23 @@ struct LinkedList[ElementType: Movable](
         var idx = index(i)
         var current = self._get_node_ptr(idx)
 
-        if case .Some(nn) = current:
-            var node = nn.unsafe_take_pointee()
-            if case .Some(prev_node) = node.prev():
-                prev_node[].next() = node.next()
-            else:
-                self._head = node.next()
-            if case .Some(next_node) = node.next():
-                next_node[].prev() = node.prev()
-            else:
-                self._tail = node.prev()
+        guard case .some(nn) = current else:
+            raise Error("Invalid index for pop: ", idx)
+        var node = nn.unsafe_take_pointee()
+        if case .some(var prev_node) = node.prev():
+            prev_node[].next() = node.next()
+        else:
+            self._head = node.next()
+        if case .some(var next_node) = node.next():
+            next_node[].prev() = node.prev()
+        else:
+            self._tail = node.prev()
 
-            dealloc(
-                ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout(
-                    {count = 1}
-                )
-            )
-            self._size -= 1
-            return node^._into_value()
-
-        raise Error("Invalid index for pop: ", idx)
+        dealloc(
+            ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout({length = 1})
+        )
+        self._size -= 1
+        return node^._into_value()
 
     def maybe_pop(mut self) -> Optional[Self.ElementType]:
         """Removes the tail of the list and returns it, if it exists.
@@ -515,9 +508,8 @@ struct LinkedList[ElementType: Movable](
         Notes:
             Time Complexity: O(1).
         """
-        if not self._tail:
+        guard case .some(var nn) = self._tail else:
             return Optional[Self.ElementType]()
-        var nn = self._tail.value()
         var node = nn.unsafe_take_pointee()
         self._tail = node.prev()
         self._size -= 1
@@ -526,7 +518,7 @@ struct LinkedList[ElementType: Movable](
         else:
             self._tail.value()[].next() = Self._NodePointer()
         dealloc(
-            ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout({count = 1})
+            ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout({length = 1})
         )
         return node^._into_value()
 
@@ -551,26 +543,23 @@ struct LinkedList[ElementType: Movable](
         """
         var current = self._get_node_ptr(index(i))
 
-        if case .Some(nn) = current:
-            var node = nn.unsafe_take_pointee()
-            if case .Some(prev_node) = node.prev():
-                prev_node[].next() = node.next()
-            else:
-                self._head = node.next()
-            if case .Some(next_node) = node.next():
-                next_node[].prev() = node.prev()
-            else:
-                self._tail = node.prev()
-
-            dealloc(
-                ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout(
-                    {count = 1}
-                )
-            )
-            self._size -= 1
-            return Optional[Self.ElementType](node^._into_value())
-        else:
+        guard case .some(nn) = current else:
             return Optional[Self.ElementType]()
+        var node = nn.unsafe_take_pointee()
+        if case .some(var prev_node) = node.prev():
+            prev_node[].next() = node.next()
+        else:
+            self._head = node.next()
+        if case .some(var next_node) = node.next():
+            next_node[].prev() = node.prev()
+        else:
+            self._tail = node.prev()
+
+        dealloc(
+            ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout({length = 1})
+        )
+        self._size -= 1
+        return Optional[Self.ElementType](node^._into_value())
 
     def clear(
         mut self,
@@ -581,12 +570,12 @@ struct LinkedList[ElementType: Movable](
             Time Complexity: O(n) in len(self).
         """
         var current = self._head
-        while case .Some(var nn) = current:
+        while case .some(var nn) = current:
             current = nn[].next()
             nn.unsafe_deinit_pointee()
             dealloc(
                 ThinAllocation(unsafe_owned_ptr=nn).unsafe_with_layout(
-                    {count = 1}
+                    {length = 1}
                 )
             )
 
@@ -594,6 +583,7 @@ struct LinkedList[ElementType: Movable](
         self._tail = Self._NodePointer()
         self._size = 0
 
+    @__unsafe_nested_origins_read_only
     @inline(.always)
     def insert[I: Indexer](mut self, idx: I, var elem: Self.ElementType):
         """Insert an element `elem` into the list at index `idx`.
@@ -612,7 +602,7 @@ struct LinkedList[ElementType: Movable](
 
         # Valid range is `[0, len(self)]` (an index of `len(self)` appends).
         var i = index(idx)
-        check_bounds(i, len(self) + 1)
+        check_bounds(i, length=len(self) + 1)
 
         if i == 0:
             var node: Pointer[
@@ -624,7 +614,7 @@ struct LinkedList[ElementType: Movable](
                 )
             )
 
-            if case .Some(head) = self._head:
+            if case .some(head) = self._head:
                 node[].next() = self._head
                 head[].prev() = node
 
@@ -649,7 +639,7 @@ struct LinkedList[ElementType: Movable](
         data.unsafe_write(elem^)
         node[].next() = next
         node[].prev() = current
-        if case .Some(next) = next:
+        if case .some(next) = next:
             next[].prev() = node
         curr_nn[].next() = node
         if node[].next() == Self._NodePointer():
@@ -667,9 +657,9 @@ struct LinkedList[ElementType: Movable](
         Notes:
             Time Complexity: O(1).
         """
-        if case .Some(tail) = self._tail:
+        if case .some(tail) = self._tail:
             tail[].next() = other._head
-            if case .Some(head) = other._head:
+            if case .some(head) = other._head:
                 head[].prev() = self._tail
             if other._tail:
                 self._tail = other._tail
@@ -696,7 +686,7 @@ struct LinkedList[ElementType: Movable](
         """
         var current = self._head
         var count = 0
-        while case .Some(nn) = current:
+        while case .some(nn) = current:
             if nn[].value == elem:
                 count += 1
 
@@ -727,7 +717,7 @@ struct LinkedList[ElementType: Movable](
         """
         var current = self._head
         var i = 0
-        while case .Some(nn) = current:
+        while case .some(nn) = current:
             if nn[].value == value:
                 return i
             current = nn[].next()
@@ -750,7 +740,7 @@ struct LinkedList[ElementType: Movable](
             Time Complexity: O(n) in len(self) compares.
         """
         var current = self._head
-        while case .Some(nn) = current:
+        while case .some(nn) = current:
             if nn[].value == value:
                 return True
             current = nn[].next()
@@ -778,7 +768,7 @@ struct LinkedList[ElementType: Movable](
         var self_curr = self._head
         var other_curr = other._head
 
-        while case .Some(self_nn) = self_curr:
+        while case .some(self_nn) = self_curr:
             if self_nn[].value != other_curr.value()[].value:
                 return False
 
@@ -796,11 +786,10 @@ struct LinkedList[ElementType: Movable](
             hasher: The hasher instance.
         """
         var curr = self._head
-        while case .Some(nn) = curr:
+        while case .some(nn) = curr:
             nn[].value.__hash__(hasher)
             curr = nn[].next()
 
-    @__unsafe_nested_origins_read_only
     @inline(.always)
     def get_nth[
         I: Indexer
@@ -846,7 +835,7 @@ struct LinkedList[ElementType: Movable](
         """
         var i = index(idx)
         var l = len(self)
-        check_bounds(i, l, call_location[inline_count=2]())
+        check_bounds(i, length=l, location=call_location[inline_count=2]())
         var mid = l // 2
         if i <= mid:
             var curr = self._head

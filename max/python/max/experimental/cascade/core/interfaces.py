@@ -47,10 +47,29 @@ from max.experimental.cascade.core.type_hints import (
     return_type,
     stream_elem_type,
 )
+from typing_extensions import TypeForm
 
 T = TypeVar("T")
 R = TypeVar("R")
 P = ParamSpec("P")
+
+
+class InvalidRequestError(ValueError):
+    """A worker refused a request that the caller can fix.
+
+    Serving answers it with a 400; any other worker error is a 500.
+    """
+
+    def __init__(
+        self, message: str, code: str | None = None, param: str | None = None
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        """The OpenAI error code, such as ``context_length_exceeded``, or
+        ``None`` for a plain 400."""
+        self.param = param
+        """The request field at fault, such as ``tool_choice``, or ``None``
+        when no single field is."""
 
 
 @dataclass
@@ -159,7 +178,7 @@ class Runtime(AsyncExitStack, ABC):
         ...
 
     def make_result(
-        self, result_id: str, type_hint: object | None
+        self, result_id: str, type_hint: TypeForm[Any] | None
     ) -> Result[T]:
         """Build the :py:class:`Result` a proxy returns for a call.
 
@@ -170,7 +189,7 @@ class Runtime(AsyncExitStack, ABC):
         return Result(result_id, self, type_hint)
 
     def make_result_iter(
-        self, result_id: str, type_hint: object | None
+        self, result_id: str, type_hint: TypeForm[Any] | None
     ) -> ResultIter[T]:
         """Build the :py:class:`ResultIter` a proxy returns for a stream.
 

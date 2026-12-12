@@ -18,7 +18,7 @@ first device creation, so the recording process cannot also be the replaying
 one, nor the process running these assertions.
 
 The suite below is a GPU test in miniature -- one test that loads and executes,
-one that reaches for hardware before compiling anything, one that opts out, one
+two that reach for hardware before compiling anything, one that opts out, one
 that compiles two graphs a name and a signature cannot tell apart, one that
 builds a graph after executing another. Its graphs
 are CPU graphs and it asks torch rather than MAX for the accelerator it does not
@@ -75,6 +75,11 @@ def test_loads_and_executes() -> None:
 
 def test_stages_a_device_tensor_first() -> None:
     torch.zeros(WIDTH, device="cuda")
+    InferenceSession(devices=[CPU()]).load(_graph(1.0))
+
+
+def test_seeds_a_cuda_generator_first() -> None:
+    torch.Generator(device="cuda").manual_seed(0)
     InferenceSession(devices=[CPU()]).load(_graph(1.0))
 
 
@@ -248,6 +253,7 @@ def test_record_classifies_each_test(recorded: _Run) -> None:
     assert recorded.outcomes() == {
         "test_loads_and_executes": "recorded",
         "test_stages_a_device_tensor_first": "no_compile",
+        "test_seeds_a_cuda_generator_first": "no_compile",
         "test_opts_out": "opted_out",
         "test_compiles_two_graphs_of_one_name": "passed",
         "test_builds_after_executing": "recorded",
@@ -303,13 +309,13 @@ def test_replay_compiles_what_came_after_the_record_stopped(
 def test_replay_compiles_what_the_record_run_could_not(
     suite: Path, recorded: _Run, tmp_path_factory: pytest.TempPathFactory
 ) -> None:
-    # The test that reached for hardware first, and the one that opted out:
-    # both compile here, and the summary says so rather than leaving a reader
+    # The tests that reached for hardware first, and the one that opted out:
+    # all compile here, and the summary says so rather than leaving a reader
     # to wonder why the GPU time did not drop. Whether they then pass is the
-    # host's business -- one of them wants a GPU this may not have.
+    # host's business -- two of them want a GPU this may not have.
     replayed = _replay(suite, recorded, tmp_path_factory, {})
 
-    assert "2 tests and 0 fixtures compiled on the GPU" in replayed.output
+    assert "3 tests and 0 fixtures compiled on the GPU" in replayed.output
     assert "::test_opts_out" in replayed.output
 
 
@@ -336,7 +342,7 @@ def test_replay_reports_a_graph_whose_body_changed(
     replayed = _replay(suite, recorded, tmp_path_factory, {"SUITE_ADDEND": "7"})
 
     assert replayed.returncode != 0
-    assert "describes a different graph" in replayed.output
+    assert "compiled from a different program" in replayed.output
     assert "MEF replay" in replayed.output
 
 

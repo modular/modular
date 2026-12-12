@@ -59,7 +59,8 @@ struct WhereFalseSpelling(Movable where False):
 # `Deinitable` is injected unconditionally, so opting out makes the struct
 # linear -- the same outcome the `where False` spelling reaches.
 # CHECK-LABEL: lit.struct.decl @NotDeinitable
-# CHECK-SAME: does not conform to 'Deinitable' and must be explicitly destroyed
+# CHECK-SAME: (!AnyType_Movable)
+# CHECK-NOT: __deinit__
 struct NotDeinitable(not Deinitable):
     var x: Int
 
@@ -146,9 +147,9 @@ struct NotCompositionWithReason(not (Base & Other) else "not a plain payload"):
 
 # Opting out of `Deinitable` makes the struct linear, and the reason becomes
 # the message for abandoning one -- the replacement for `@explicit_destroy`.
-# See `explicit_destroy_errors.mojo` for the diagnostic it reaches.
+# See `explicit_destroy_diags.mojo` for the diagnostic it reaches.
 # CHECK-LABEL: lit.struct.decl @NotDeinitableWithReason
-# CHECK-SAME: call `close()` instead
+# CHECK: } <{{.*}}call `close()` instead
 struct NotDeinitableWithReason(not Deinitable else "call `close()` instead"):
     var x: Int
 

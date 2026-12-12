@@ -10,267 +10,213 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Weight adapter for GLM-5.3-Flash (``glm5_next``) safetensors checkpoints.
+"""Maps a GLM-5.3-Flash checkpoint onto the ModuleV3 module tree.
 
-Four transforms beyond prefix stripping:
-
-* **The QKV conv concat.** The checkpoint stores ``q_conv1d`` / ``k_conv1d`` /
-  ``v_conv1d`` separately, but the KDA layer runs one depthwise convolution
-  over the concatenated QKV. The reference's conversion mapping is the
-  authority on order -- ``Concatenate(dim=0)`` over ``[q, k, v]`` in that
-  order, ``src/transformers/conversion_mapping.py``, the ``"Glm5Next"`` entry.
-  Permuting them produces a model that runs and answers slightly badly, so the
-  order is pinned by test rather than by comment.
-* **``weight_scale_inv`` to ``weight_scale``**, matching the DeepSeek naming
-  MAX's blockscaled-FP8 path reads. :mod:`.quantization` derives the whole
-  precision map from which tensors have one.
-* **float32 promotion** for the parameters the model computes in float32:
-  ``A_log``, ``dt_bias``, the mHC ``base`` and ``scale``, the router's
-  correction bias, and the KDA output gated norm.
-* **Conv3d patch embedding to Linear** for the vision tower.
+The modules hold every tensor as the checkpoint stores it, in its dtype and
+shape, so the rules only rename and drop. The vision tower's weights land
+under ``vision_encoder.``, the prefix the config's ``weight_prefixes`` hands
+the ``VISION`` module.
 """
 
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping, Sequence
+from typing import Any
 
-import numpy as np
-from max.driver import Buffer
-from max.dtype import DType
-from max.graph.weights import WeightData, Weights
-from max.graph.weights.weights import Shape
-from transformers import AutoConfig
+from max.pipelines.lib import Ignore, WeightRenaming, WeightRule
+from transformers import PretrainedConfig
 
-__all__ = ["convert_glm5_next_state_dict"]
+from .checkpoint import mtp_quantization_config
 
-# Checkpoint prefix for the vision tower, and the MAX module it loads into.
-_VISION_CHECKPOINT_PREFIX = "model.visual."
-_VISION_MAX_PREFIX = "vision_encoder."
+__all__ = [
+    "VISION_WEIGHT_PREFIX",
+    "glm5_next_mtp_weight_rules",
+    "glm5_next_weight_rules",
+    "glm5_next_with_mtp_weight_rules",
+    "mtp_checkpoint_layer",
+]
 
-# Language-model prefix map, longest match first: the multimodal prefix has to
-# be tried before the plain one or `model.` would strip only half of it.
-_LM_PREFIX_MAP = (
-    ("model.language_model.", ""),
-    ("model.", ""),
+VISION_WEIGHT_PREFIX = "vision_encoder."
+"""Where the vision tower's weights land, for the ``VISION`` module."""
+
+_MLA_RAW = ("q_a_proj", "q_b_proj", "kv_a_proj_with_mqa", "kv_b_proj")
+"""MLA projections the module holds as raw tensors."""
+
+_UNQUANTIZED_RAW = re.compile(
+    rf"layers\.(\d+)\.self_attn\.({'|'.join(_MLA_RAW)})$"
 )
 
-# Parameters the model computes in float32. `A_log` and `dt_bias` already are;
-# the casts are no-ops there and guard against a variant that stored bf16.
-# `o_norm` backs the KDA output gated RMSNorm, which normalises in float32 --
-# without this it would be downcast by a global bf16 cast.
-_FLOAT32_SUFFIXES = (
-    ".A_log",
-    ".dt_bias",
-    "_base",
-    "_scale",
-    ".o_norm.weight",
-    ".e_score_correction_bias",
+_VISION_RULES: tuple[WeightRule, ...] = (
+    WeightRenaming(r"^model\.visual\.", VISION_WEIGHT_PREFIX),
+    # The tower's fused QKV loads into the attention's `qkv_proj`.
+    WeightRenaming(r"^(vision_encoder\..*)\.attn\.qkv\.", r"\1.attn.qkv_proj."),
 )
 
-# Ordered, and the order is load-bearing. See the module docstring.
-_CONV_PARTS = ("q_conv1d", "k_conv1d", "v_conv1d")
-
-_KDA_CONV = re.compile(r"^(layers\.\d+\.self_attn)\.([qkv])_conv1d\.weight$")
-
-
-def _concat_conv_channels(parts: list[WeightData], new_name: str) -> WeightData:
-    """Concatenates depthwise conv weights ``[C, 1, K]`` along the channel axis.
-
-    bfloat16 is reinterpreted as uint16 for the numpy concat -- numpy has no
-    native bfloat16, and a concat along the leading axis of contiguous tensors
-    is a pure byte append -- then reinterpreted back. No values change.
-    """
-    dtype = parts[0].dtype
-    tail = tuple(int(d) for d in parts[0].shape[1:])
-    for part in parts[1:]:
-        if tuple(int(d) for d in part.shape[1:]) != tail:
-            raise ValueError(
-                f"Cannot concatenate '{new_name}': parts disagree on the "
-                f"non-channel dims, {tail} vs "
-                f"{tuple(int(d) for d in part.shape[1:])}."
-            )
-        if part.dtype != dtype:
-            raise ValueError(
-                f"Cannot concatenate '{new_name}': mixed dtypes "
-                f"{dtype} and {part.dtype}."
-            )
-    total = sum(int(p.shape[0]) for p in parts)
-    arrays = [
-        np.from_dlpack(
-            Buffer.from_dlpack(p.data).view(DType.uint16)
-            if dtype == DType.bfloat16
-            else Buffer.from_dlpack(p.data)
-        )
-        for p in parts
-    ]
-    concatenated = np.ascontiguousarray(np.concatenate(arrays, axis=0))
-    shape = (total, *tail)
-    return WeightData(
-        data=Buffer.from_dlpack(concatenated).view(dtype=dtype, shape=shape),
-        name=new_name,
-        dtype=dtype,
-        shape=Shape(list(shape)),
-        quantization_encoding=parts[0].quantization_encoding,
-    )
+_PREFIX_RULES: tuple[WeightRule, ...] = (
+    WeightRenaming(r"^model\.language_model\.", "language_model."),
+    WeightRenaming(r"^model\.", "language_model."),
+    WeightRenaming(r"^lm_head\.", "language_model.lm_head."),
+)
 
 
-def _as_depthwise_conv(weight: WeightData) -> WeightData:
-    """Reshapes a 2-D ``[C, K]`` conv weight to the ``[C, 1, K]`` MAX expects.
-
-    GLM-5.3-Flash ships the conv weights already 3-D; this covers a variant
-    that flattened the singleton group axis away.
-    """
-    if len(weight.shape) != 2:
-        return weight
-    channels, kernel = (int(d) for d in weight.shape)
-    shape = (channels, 1, kernel)
-    return WeightData(
-        data=Buffer.from_dlpack(weight.data).view(
-            dtype=weight.dtype, shape=shape
-        ),
-        name=weight.name,
-        dtype=weight.dtype,
-        shape=Shape(list(shape)),
-        quantization_encoding=weight.quantization_encoding,
-    )
+def _num_hidden_layers(huggingface_config: PretrainedConfig) -> int:
+    text_config = getattr(huggingface_config, "text_config", huggingface_config)
+    return int(text_config.num_hidden_layers)
 
 
-def _conv3d_to_linear(weight: WeightData) -> WeightData:
-    """Flattens the Conv3d patch projection into a Linear weight.
+def mtp_checkpoint_layer(huggingface_config: PretrainedConfig) -> str:
+    """Returns the pattern the MTP layer's checkpoint names start with.
 
-    HuggingFace stores ``(out_channels, in_channels, kT, kH, kW)``; the MAX
-    patch embedding is an equivalent Linear over the flattened patch.
-    """
-    if len(weight.shape) != 5:
-        return weight
-    out_c, in_c, kt, kh, kw = (int(d) for d in weight.shape)
-    flat = in_c * kt * kh * kw
-    return WeightData(
-        data=Buffer.from_dlpack(weight.data).view(
-            dtype=weight.dtype, shape=(out_c, flat)
-        ),
-        name=weight.name,
-        dtype=weight.dtype,
-        shape=Shape([out_c, flat]),
-        quantization_encoding=weight.quantization_encoding,
-    )
-
-
-def _strip_lm_prefix(name: str) -> str:
-    for before, after in _LM_PREFIX_MAP:
-        if name.startswith(before):
-            return after + name[len(before) :]
-    return name
-
-
-def _rename(name: str) -> str:
-    """Applies the MAX-side renames to an already-prefix-stripped name."""
-    # The checkpoint stores the pool-compression gate as a bare `[128, 4096]`
-    # tensor, which the reference applies as `F.linear(hidden_states, gate)`.
-    # MAX declares it as a bias-less `Linear`, so it needs the `.weight` leaf.
-    # Its sibling `index_kpool_compress_ape` is genuinely a bare parameter --
-    # it is *added* to the gate logits, not multiplied -- and keeps its name.
-    name = name.replace(
-        "indexer.index_kpool_compress_gate",
-        "indexer.index_kpool_compress_gate.weight",
-    )
-    # The MoE router lives behind `gate_score` in MAX's MoE gate. Anchored on
-    # `mlp.gate.` so it cannot touch a dense layer's `mlp.gate_proj.weight`
-    # or the router's `mlp.gate.e_score_correction_bias`.
-    name = name.replace("mlp.gate.weight", "mlp.gate.gate_score.weight")
-    return name.replace("weight_scale_inv", "weight_scale")
-
-
-def convert_glm5_next_state_dict(
-    state_dict: dict[str, Weights],
-    huggingface_config: AutoConfig,
-    **unused_kwargs: object,
-) -> dict[str, WeightData]:
-    """Converts a GLM-5.3-Flash checkpoint to MAX weight names.
+    The layer ships past the decoder's last one.
 
     Args:
-        state_dict: The raw checkpoint weights.
-        huggingface_config: The checkpoint's HuggingFace config, read for the
-            layer count that identifies the MTP draft layer.
-
-    Returns:
-        The transformed weights.
-
-    Raises:
-        ValueError: If a KDA layer is missing one of its three conv tensors,
-            or if the three disagree on dtype or kernel width.
+        huggingface_config: The checkpoint's config.
     """
-    text_config = getattr(huggingface_config, "text_config", huggingface_config)
-    new_state_dict: dict[str, WeightData] = {}
-    # Buffered per-layer conv parts, keyed by the `layers.N.self_attn` prefix.
-    conv_parts: dict[str, dict[str, WeightData]] = {}
+    return (
+        rf"^model\.(?:language_model\.)?layers\."
+        rf"{_num_hidden_layers(huggingface_config)}\."
+    )
 
-    for checkpoint_name, value in state_dict.items():
-        weight = value.data()
 
-        if checkpoint_name.startswith(_VISION_CHECKPOINT_PREFIX):
-            max_name = (
-                _VISION_MAX_PREFIX
-                + checkpoint_name[len(_VISION_CHECKPOINT_PREFIX) :]
+def _listed_raw_projections(
+    quantization: Mapping[str, Any],
+) -> dict[str, set[str]]:
+    """Returns the layers ``modules_to_not_convert`` lists, by MLA projection."""
+    layers: dict[str, set[str]] = {}
+    for module in quantization.get("modules_to_not_convert") or ():
+        if (match := _UNQUANTIZED_RAW.search(module)) is not None:
+            layers.setdefault(match.group(2), set()).add(match.group(1))
+    return layers
+
+
+def _raw_projection_rules(
+    huggingface_config: PretrainedConfig,
+) -> tuple[WeightRule, ...]:
+    """Returns the renames of the MLA projections held as bare tensors.
+
+    A quantized projection keeps its checkpoint names beside its scales. An
+    FP8 checkpoint is mixed precision layer by layer and lists the
+    projections it leaves unquantized. Any other checkpoint quantizes none,
+    but in an MTP layer its ``mtp_quantization_config`` quantizes.
+    """
+    quantization = getattr(huggingface_config, "quantization_config", None)
+    if not quantization or quantization.get("quant_method") != "fp8":
+        rules: list[WeightRule] = [
+            WeightRenaming(
+                rf"(\.self_attn\.(?:{'|'.join(_MLA_RAW)}))\.weight$", r"\1"
             )
-            # The tower's stacked QKV loads into a StackedLinear.
-            max_name = max_name.replace("attn.qkv.", "attn.qkv_proj.")
-            if max_name == f"{_VISION_MAX_PREFIX}patch_embed.proj.weight":
-                weight = _conv3d_to_linear(weight)
-            # NOTE: `downsample.weight` is left 4-D, `[out, in, 2, 2]`. The 2x2
-            # strided conv is flattened into a matmul in the tower, but whether
-            # the flattened layout is (c, h, w) or (h, w, c) depends on how the
-            # module gathers each merge patch -- a wrong guess here is a silent
-            # accuracy loss, not a shape error. The vision lane owns that
-            # contract and reshapes there.
-            new_state_dict[max_name] = weight
-            continue
-
-        max_name = _rename(_strip_lm_prefix(checkpoint_name))
-
-        conv_match = _KDA_CONV.match(max_name)
-        if conv_match is not None:
-            prefix, which = conv_match.groups()
-            conv_parts.setdefault(prefix, {})[f"{which}_conv1d"] = (
-                _as_depthwise_conv(weight)
-            )
-            continue
-
-        if max_name.endswith(_FLOAT32_SUFFIXES):
-            weight = weight.astype(DType.float32)
-
-        new_state_dict[max_name] = weight
-
-    for prefix, parts in conv_parts.items():
-        missing = [name for name in _CONV_PARTS if name not in parts]
-        if missing:
-            raise ValueError(
-                f"KDA layer '{prefix}' is missing {missing}. All three conv "
-                "tensors are needed to build the concatenated-QKV convolution."
-            )
-        new_state_dict[f"{prefix}.conv1d.weight"] = _concat_conv_channels(
-            [parts[name] for name in _CONV_PARTS], f"{prefix}.conv1d.weight"
+        ]
+        if (mtp := mtp_quantization_config(huggingface_config)) is not None:
+            layer = str(_num_hidden_layers(huggingface_config))
+            raw = _listed_raw_projections(mtp)
+            quantized = [p for p in _MLA_RAW if layer not in raw.get(p, ())]
+            if quantized:
+                # Gives the MTP layer's quantized projections back the name
+                # the rename above took.
+                rules.append(
+                    WeightRenaming(
+                        rf"(\.layers\.{layer}\.self_attn\."
+                        rf"(?:{'|'.join(quantized)}))$",
+                        r"\1.weight",
+                    )
+                )
+        return tuple(rules)
+    layers = _listed_raw_projections(quantization)
+    return tuple(
+        WeightRenaming(
+            rf"(\.layers\.(?:{'|'.join(sorted(ids, key=int))})"
+            rf"\.self_attn\.{projection})\.weight$",
+            r"\1",
         )
+        for projection, ids in sorted(layers.items())
+    )
 
-    # TODO(GLM53-MTP): the MTP draft layer's weights are dropped here, matching
-    # DeepSeek-V3.2 and GLM-5.2, whose MTP lives in a separate registered
-    # architecture (`unified_mtp_glm5_2`) that consumes them. The GLM-5.3-Flash
-    # equivalent needs the KDA state rollback from `unified_mtp_qwen3_5`, so
-    # until that lands these weights have no consumer and a strict load would
-    # reject them.
-    # TODO(GLM53-VISION): the graph is text-only -- the architecture is
-    # registered as TEXT_GENERATION with a `TextContext`, and no vision tower
-    # or placeholder substitution is wired. Dropping these keeps a strict load
-    # honest about what the graph actually declares; the alternative is a
-    # non-strict load that would also hide real regressions.
-    vision_keys = [
-        key for key in new_state_dict if key.startswith(_VISION_MAX_PREFIX)
-    ]
-    for key in vision_keys:
-        del new_state_dict[key]
 
-    mtp_prefix = f"layers.{text_config.num_hidden_layers}."
-    for key in [k for k in new_state_dict if k.startswith(mtp_prefix)]:
-        del new_state_dict[key]
+def _layer_rules(
+    huggingface_config: PretrainedConfig,
+) -> tuple[WeightRule, ...]:
+    """Returns the renames of a decoder layer's weights."""
+    return (
+        # The mHC sites are flat tensors in the checkpoint, modules here.
+        WeightRenaming(r"\.(hc_attn|hc_ffn)_(fn|base|scale)$", r".\1.hc_\2"),
+        WeightRenaming(r"\.mlp\.gate\.weight$", ".mlp.gate.gate_score.weight"),
+        WeightRenaming(
+            r"\.self_attn\.kv_a_layernorm\.weight$",
+            ".self_attn.kv_a_proj_layernorm",
+        ),
+        # The k-pool gate is a bare `[128, 4096]` tensor applied as a linear.
+        WeightRenaming(
+            r"\.indexer\.index_kpool_compress_gate$",
+            ".indexer.index_kpool_compress_gate.weight",
+        ),
+        # KDA's depthwise convs are held as raw tensors.
+        WeightRenaming(
+            r"\.self_attn\.([qkv])_conv1d\.weight$", r".self_attn.\1_conv1d"
+        ),
+        *_raw_projection_rules(huggingface_config),
+    )
 
-    return new_state_dict
+
+def glm5_next_with_mtp_weight_rules(
+    huggingface_config: PretrainedConfig,
+) -> Sequence[WeightRule]:
+    """Returns the decoder's and the vision tower's rules, keeping the MTP layer.
+
+    The layer stays under ``language_model.layers.{num_hidden_layers}.``, so
+    the draft's builder reads the precision map off the whole checkpoint.
+
+    Args:
+        huggingface_config: The checkpoint's config.
+    """
+    return (
+        *_VISION_RULES,
+        *_layer_rules(huggingface_config),
+        *_PREFIX_RULES,
+    )
+
+
+def glm5_next_weight_rules(
+    huggingface_config: PretrainedConfig,
+) -> Sequence[WeightRule]:
+    """Returns the rules that map a GLM-5.3-Flash checkpoint onto the model.
+
+    The checkpoint's MTP layer, past the decoder's last one, is left out:
+    the draft loads it.
+
+    Args:
+        huggingface_config: The checkpoint's config.
+    """
+    return (
+        Ignore(
+            mtp_checkpoint_layer(huggingface_config),
+            reason="the MTP layer, which the draft loads",
+        ),
+        *glm5_next_with_mtp_weight_rules(huggingface_config),
+    )
+
+
+def glm5_next_mtp_weight_rules(
+    huggingface_config: PretrainedConfig,
+) -> Sequence[WeightRule]:
+    """Returns the rules that name the MTP layer as the draft's module does.
+
+    The layer ships in the target's checkpoint, past the target's last
+    layer. Its own embedding and head are left to the target's.
+
+    Args:
+        huggingface_config: The checkpoint's config.
+    """
+    layer = mtp_checkpoint_layer(huggingface_config)
+    return (
+        # Before the layer moves, while the unquantized projections still
+        # carry its index.
+        *_layer_rules(huggingface_config),
+        WeightRenaming(layer + r"shared_head\.norm\.", "shared_head_norm."),
+        WeightRenaming(layer + r"(enorm|hnorm|eh_proj)\.", r"\1."),
+        WeightRenaming(layer, "decoder_layer."),
+        Ignore(
+            r"^(?:model|lm_head)\.",
+            reason="the target's weights, which the target's rules name",
+        ),
+    )

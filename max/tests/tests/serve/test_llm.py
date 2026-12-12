@@ -45,6 +45,7 @@ from max.pipelines.modeling.types import (
     Pipeline,
     PipelinesFactory,
     PipelineTask,
+    ReasoningParser,
     RequestID,
     TextGenerationInputs,
     TextGenerationRequest,
@@ -302,6 +303,9 @@ async def test_ttft_recorded_once_per_chunk() -> None:
 
     # Verify TTFT called exactly once, ITL called for remaining 2 chunks
     assert mock_metrics.ttft.call_count == 1
+    mock_metrics.ttft_by_prompt_length.assert_called_once_with(
+        mock_metrics.ttft.call_args.args[0], 10
+    )
     assert mock_metrics.itl.call_count == 2
     assert len(chunks) == 3
 
@@ -564,6 +568,7 @@ async def _run_reasoning_pipeline(
     stop: list[str] | None = None,
     top_log_probs: AsyncMock | None = None,
     parse_reasoning: bool = True,
+    reasoning_parser: ReasoningParser | None = None,
 ) -> list[TokenGeneratorOutput]:
     """Build a mock TokenGeneratorPipeline with reasoning and collect all chunks."""
     from max.pipelines.architectures.kimik2_5.reasoning import (
@@ -604,7 +609,8 @@ async def _run_reasoning_pipeline(
     # Match the real ctor contract: coalescing is off by default (floor == 1).
     pipeline._min_chunk_tokens = 1
     pipeline._reasoning_parser = AsyncMock(
-        return_value=KimiK2_5ReasoningParser(
+        return_value=reasoning_parser
+        or KimiK2_5ReasoningParser(
             think_start_token_id=THINK_START_TOKEN_ID,
             think_end_token_id=THINK_END_TOKEN_ID,
             tool_section_start_token_id=TOOL_SECTION_START_TOKEN_ID,
@@ -724,6 +730,37 @@ async def test_next_token_chunk_reasoning(
         assert chunk.token_count == t_count
         assert chunk.decoded_reasoning_tokens == r_text
         assert chunk.decoded_tokens == t_text
+
+
+@pytest.mark.asyncio
+async def test_next_token_chunk_hy_v4_call_inside_open_reasoning() -> None:
+    """Hy4 can open a forced tool call inside still-open reasoning; the call
+    must stream as content, where the tool parser reads it."""
+    from max.pipelines.architectures.hy_v4.reasoning import (
+        HYV4ReasoningParser,
+    )
+
+    # Token ids from the published Hy4 checkpoint's tokenizer.
+    think_start, think_end, section_start, eos = 120029, 120030, 120035, 120025
+    call = [section_start, 120033, 7, 120034, 120036]
+
+    async def decode_ids(token_array: Any, **kwargs: Any) -> str:
+        return ",".join(map(str, token_array.tolist()))
+
+    chunks = await _run_reasoning_pipeline(
+        _make_responses([[10, 20], [30, *call[:2]], [*call[2:], eos]]),
+        prompt_tokens=[99, think_start],
+        decode=decode_ids,
+        reasoning_parser=HYV4ReasoningParser(
+            think_start, think_end, section_start
+        ),
+    )
+    assert [c.decoded_reasoning_tokens for c in chunks] == ["10,20", "30", None]
+    assert [c.decoded_tokens for c in chunks] == [
+        None,
+        "120035,120033",
+        "7,120034,120036,120025",
+    ]
 
 
 @pytest.mark.asyncio
@@ -1147,6 +1184,41 @@ async def test_fully_stripped_chunks_are_billed_once(
     ) == len(generated)
     assert sum(chunk.token_count for chunk in chunks) == sum(
         1 for t in generated if t == 30
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "token_lists",
+    [
+        pytest.param([[THINK_END_TOKEN_ID, 30]], id="close_with_content"),
+        pytest.param([[THINK_END_TOKEN_ID], [30]], id="close_then_content"),
+        pytest.param([[THINK_END_TOKEN_ID]], id="close_only"),
+    ],
+)
+async def test_skipped_reasoning_reports_zero_reasoning_tokens(
+    token_lists: list[list[int]],
+) -> None:
+    """A reply that skips thinking bills its bare ``</think>`` as a plain
+    completion token, not a reasoning token.
+
+    With the think span opened by the template (here: the prompt ends in
+    ``<think>``; MiniMax adaptive mode prefills nothing but behaves the same)
+    a model that chooses not to think closes it at once. The parser strips
+    that delimiter, so the reply has no reasoning text; billing it as a
+    reasoning token reported reasoning_tokens=1 against an empty
+    reasoning_content, which clients read as inconsistent. The token was
+    still generated, so completion_tokens keeps counting it.
+    """
+    chunks = await _run_reasoning_pipeline(
+        _make_responses(token_lists),
+        prompt_tokens=[99, THINK_START_TOKEN_ID],
+    )
+
+    assert all(chunk.decoded_reasoning_tokens is None for chunk in chunks)
+    assert sum(chunk.reasoning_token_count or 0 for chunk in chunks) == 0
+    assert sum(chunk.token_count for chunk in chunks) == sum(
+        len(tokens) for tokens in token_lists
     )
 
 

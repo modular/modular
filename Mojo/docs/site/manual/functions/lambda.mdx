@@ -339,6 +339,7 @@ ascending order:
 
 ```mojo
 from std.ffi import external_call, c_int, c_size_t
+from std.memory import MutOpaquePointer
 from std.sys import size_of
 
 def main():
@@ -354,9 +355,9 @@ def main():
         c_size_t(len(c_values)),
         c_size_t(size_of[c_int]()),
         lambda (
-            a: MutOpaquePointer[MutUntrackedOrigin],
-            b: MutOpaquePointer[MutUntrackedOrigin],
-        ) abi("C") -> c_int: a.unsafe_bitcast[c_int]()[]
+            a: MutOpaquePointer[MutUnsafeUntrackedOrigin],
+            b: MutOpaquePointer[MutUnsafeUntrackedOrigin],
+        ) abi(.c) -> c_int: a.unsafe_bitcast[c_int]()[]
         - b.unsafe_bitcast[c_int]()[]
     )
     # Bitcasting retrieves the `c_int` values from the opaque pointer

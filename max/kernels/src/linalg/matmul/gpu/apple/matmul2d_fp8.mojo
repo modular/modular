@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Apple M5 weight-only FP8 (W8A16) tiled matmul: bf16 A x fp8 B -> fp32.
 
-Target: Apple M5 (`compute_capability == 5`) only.
+Target: Apple M5 and newer (`compute_capability >= 5`).
 
 The DENSE W8A16 path (`enqueue_matmul2d_fp8`) now runs on the shared
 `AppleM5MatMul` simdgroup-tiled GEMM body (`matmul_kernel.mojo`) specialized on
@@ -62,16 +62,16 @@ accumulators.
 """
 
 from max.gpu import WARP_SIZE, block_idx, warp_id
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from std.math import ceildiv
 from std.sys import align_of
 
 from layout import Idx, TensorEngine, TileTensor
 from layout.coord import Coord
-from layout.tile_layout import Layout, TensorLayout
+from layout.layout import Layout, TensorLayout
 
 from linalg.arch.apple.mma import MmaOpApple
-from linalg.matmul.gpu.apple.matmul2d_fp4 import _require_apple_m5
+from linalg.matmul.gpu.apple.matmul2d_fp4 import _require_apple_m5_or_newer
 from linalg.matmul.gpu.apple.matmul_kernel import AppleM5MatMul
 from linalg.utils import (
     ElementwiseComputeFn,
@@ -79,7 +79,6 @@ from linalg.utils import (
     no_compute_fn,
     no_epilogue_fn,
 )
-from std.utils import IndexList
 
 
 struct Matmul2dFp8[
@@ -144,8 +143,8 @@ struct Matmul2dFp8[
         has_epilogue_fn: Bool,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=_],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=_],
-        weight: TileTensor[Self.b_type, w_layout, ImmutAnyOrigin, Engine=_],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=_],
+        weight: TileTensor[Self.b_type, w_layout, ImmAnyOrigin, Engine=_],
         M: Int,
         N: Int,
         K: Int,
@@ -200,11 +199,11 @@ struct Matmul2dFp8[
         # `(K, N)` (stride (1, K)) -> the K axis is the contiguous fast axis of the
         # B-fragment load (coalesced), and hw_transpose_b = True feeds it as the
         # right operand. This simdgroup's `(K, SG_N)` col slab.
-        var a_ptr = a.ptr.unsafe_origin_cast[ImmUntrackedOrigin]()
+        var a_ptr = a.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
         var a_mat = TileTensor(a_ptr, Layout(Coord(M, K), Coord(K, Idx[1])))
         var a_slab = a_mat.tile(Coord(Idx[SG_M], K), Coord(Int(sg_row_idx), 0))
 
-        var w_ptr = weight.ptr.unsafe_origin_cast[ImmUntrackedOrigin]()
+        var w_ptr = weight.unsafe_ptr().unsafe_origin_cast[ImmUntrackedOrigin]()
         var b_mat = TileTensor(w_ptr, Layout(Coord(K, N), Coord(Idx[1], K)))
         var b_slab = b_mat.tile(Coord(K, Idx[SG_N]), Coord(0, Int(sg_col_idx)))
 
@@ -278,6 +277,7 @@ struct Matmul2dFp8[
         # does), which the TileTensor-idioms-only rule forbids here. `_write4`
         # reaches the same 2-vector-store result.
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _apply_epilogue[bounded: Bool]() {imm}:
             var c_sub = c.tile[SG_M, SG_N](Int(sg_row_idx), Int(sg_col_idx))
             # 4 contiguous out cols = one SIMD unit; element alignment only (the
@@ -312,17 +312,14 @@ struct Matmul2dFp8[
                     return
                 comptime if bounded:
                     if acol + 3 < N:
-                        c_vec.store[alignment=elem_align](
-                            Coord(lrow, lcol // 4), y
-                        )
+                        c_vec.store[alignment=elem_align]((lrow, lcol // 4), y)
                     else:
                         for e in range(min(4, N - acol)):
-                            c_sub.store[width=1, alignment=elem_align](
-                                Coord(lrow, lcol + e),
-                                SIMD[Self.c_type, 1](y[e]),
+                            c_sub.store[alignment=elem_align](
+                                (lrow, lcol + e), y[e]
                             )
                 else:
-                    c_vec.store[alignment=elem_align](Coord(lrow, lcol // 4), y)
+                    c_vec.store[alignment=elem_align]((lrow, lcol // 4), y)
 
             comptime for mi in range(Self.NUM_MMA_M):
                 comptime for ni in range(Self.NUM_MMA_N):
@@ -366,8 +363,8 @@ struct Matmul2dFp8[
         has_compute_fn: Bool,
     ](
         c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin, Engine=a_engine],
-        b: TileTensor[Self.b_type, b_layout, ImmutAnyOrigin, Engine=b_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        b: TileTensor[Self.b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
         a_offsets: TileTensor[
             mut=False, .uint32, ao_layout, MutAnyOrigin, Engine=ao_engine
         ],
@@ -422,9 +419,10 @@ struct Matmul2dFp8[
         var w_group = b[w_expert, :, :]
         # `c_group` indexes this group's rows from 0; the epilogues take rows
         # of all of `c`.
-        var c_ptr = c.ptr
+        var c_ptr = c.unsafe_ptr()
 
         @inline(.always)
+        @__allow_legacy_any_origin_fields
         def group_epilogue_fn[
             dtype: DType, width: SIMDLength, *, alignment: Int
         ](idx: Coord, val: SIMD[dtype, width]) {
@@ -433,11 +431,13 @@ struct Matmul2dFp8[
             comptime assert (
                 idx.rank == 2
             ), "the matmul epilogue contract is rank 2"
-            var row = a_start + Int(idx[0].value())
-            var col = Int(idx[1].value())
+            var row = a_start + Int(idx[0])
+            var col = Int(idx[1])
             var row_idx = Coord(row, col)
             comptime if has_compute_fn:
-                (c_ptr + row * N + col).store[alignment=alignment](
+                c_ptr.unsafe_offset(row * N).unsafe_offset(col).unsafe_store[
+                    alignment=alignment
+                ](
                     rebind[SIMD[Self.c_type, width]](
                         compute_fn[dtype, width, alignment=alignment](
                             row_idx, val
@@ -489,9 +489,9 @@ def enqueue_matmul2d_fp8[
     `(row, col)` in `c` instead.
 
     Raises:
-        If the attached GPU is not Apple M5 (`compute_capability == 5`).
+        If the attached GPU is older than Apple M5 (`compute_capability >= 5`).
     """
-    _require_apple_m5(ctx)
+    _require_apple_m5_or_newer(ctx)
 
     comptime assert (
         c_type == .float16 or c_type == .bfloat16 or c_type == .float32
@@ -555,9 +555,11 @@ def enqueue_matmul2d_fp8[
             weight.as_imm(),
             log2_m,
             log2_n,
-            host_arg=epilogue_fn,
-            grid_dim=(side_m * side_n),
-            block_dim=(MM.THREADS_PER_BLOCK),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(side_m * side_n),
+                block_dim=(MM.THREADS_PER_BLOCK),
+            ),
+            host_args=(epilogue_fn,),
         )
     else:
         comptime kernel = MM.run[
@@ -574,8 +576,10 @@ def enqueue_matmul2d_fp8[
             weight.as_imm(),
             log2_m,
             log2_n,
-            grid_dim=(side_m * side_n),
-            block_dim=(MM.THREADS_PER_BLOCK),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(side_m * side_n),
+                block_dim=(MM.THREADS_PER_BLOCK),
+            ),
         )
 
 
@@ -621,9 +625,9 @@ def enqueue_grouped_matmul2d_fp8[
     `has_compute_fn`, `compute_fn` maps each output before it is stored.
 
     Raises:
-        If the attached GPU is not Apple M5 (`compute_capability == 5`).
+        If the attached GPU is older than Apple M5 (`compute_capability >= 5`).
     """
-    _require_apple_m5(ctx)
+    _require_apple_m5_or_newer(ctx)
 
     comptime assert (
         c_type == .float16 or c_type == .bfloat16 or c_type == .float32
@@ -674,8 +678,9 @@ def enqueue_grouped_matmul2d_fp8[
         expert_ids,
         Int32(n),
         Int32(k),
-        host_arg=epilogue_fn,
-        host_arg2=compute_fn,
-        grid_dim=(grid_n, grid_m, num_active_experts),
-        block_dim=(MM.THREADS_PER_BLOCK),
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(grid_n, grid_m, num_active_experts),
+            block_dim=(MM.THREADS_PER_BLOCK),
+        ),
+        host_args=(epilogue_fn, compute_fn),
     )

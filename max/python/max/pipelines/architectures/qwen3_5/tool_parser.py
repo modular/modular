@@ -246,9 +246,12 @@ _STATE_AFTER_FUNCTION_CLOSE = 4  # After </function>, before </tool_call>.
 
 
 def _max_holdback(buffer: str, sentinel: str) -> int:
-    """Return the length of the longest suffix of ``buffer`` that is a
-    proper prefix of ``sentinel``. We hold back exactly that many
-    characters so a sentinel split across deltas is still recognized."""
+    """Returns the number of characters to hold back.
+
+    That is the length of the longest suffix of ``buffer`` that is a proper
+    prefix of ``sentinel``, so a sentinel split across deltas is still
+    recognized.
+    """
     max_keep = min(len(buffer), len(sentinel) - 1)
     for n in range(max_keep, 0, -1):
         if sentinel.startswith(buffer[-n:]):
@@ -263,7 +266,7 @@ def _max_holdback(buffer: str, sentinel: str) -> int:
 
 
 def _without_mandatory_call_separator(node: Any) -> Any:
-    """Rewrites ``"\n"``-separated tag sections to end each call in a newline."""
+    """Rewrites newline-separated tag sections so each call ends in a newline."""
     if isinstance(node, list):
         return [_without_mandatory_call_separator(item) for item in node]
     if not isinstance(node, dict):
@@ -370,13 +373,16 @@ class Qwen3_5ToolParser:
         self._tool_schemas = schemas
 
     def _decode_param(self, function: str, key: str, raw: str) -> object:
-        parameters = self._tool_schemas.get(function)
-        properties = (
-            parameters.get("properties") if parameters is not None else None
-        )
+        parameters = self._tool_schemas.get(function) or {}
+        properties = parameters.get("properties")
         schema = (
             properties.get(key) if isinstance(properties, Mapping) else None
         )
+        if schema is None:
+            # An undeclared key takes the `additionalProperties` schema; `true`
+            # or absent admits any value, so it stays untyped.
+            additional = parameters.get("additionalProperties")
+            schema = additional if isinstance(additional, Mapping) else None
         return _decode_value(raw, schema, parameters)
 
     def parse_complete(self, response: str) -> ParsedToolResponse:

@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import pickle
+from collections import OrderedDict
 from dataclasses import replace
 from typing import Any
 from unittest.mock import Mock
@@ -24,8 +25,17 @@ import pytest
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
-from max.graph import DeviceRef, Graph, TensorType, TensorValue, Weight, ops
-from max.nn import LayerList, MissingLayer, Module
+from max.graph import (
+    BufferType,
+    DeviceRef,
+    Graph,
+    TensorType,
+    TensorValue,
+    Weight,
+    ops,
+)
+from max.nn.legacy import LayerList, MissingLayer, Module
+from max.nn.legacy.graph_groups import StageBoundary
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     MAXModelConfig,
@@ -35,16 +45,22 @@ from max.pipelines.lib import (
     PipelineConfig,
 )
 from max.pipelines.lib.pipeline_parallel import (
+    ArchConfigWithPartitionSpec,
     PartitionSpec,
     PipelinedModel,
     PipelineStage,
     StageTraced,
     partition_spec,
     pipeline_stages,
+    raise_stage_traced,
     split_layers,
+    stage_graph,
+    stage_input_types,
     stage_layers,
+    stage_outputs,
     stage_pipeline_config,
 )
+from max.tree import Tree
 
 NUM_LAYERS = 4
 HIDDEN = 4
@@ -121,7 +137,7 @@ class ToyModel(PipelinedModel[TextContext]):
         self,
         stage: int | None = None,
         num_stages: int = 1,
-        boundary_types: object = None,
+        boundary_types: Tree[TensorType] | None = None,
         trace_only: bool = False,
     ) -> None:
         config = PipelineConfig.model_construct(
@@ -149,7 +165,7 @@ class ToyModel(PipelinedModel[TextContext]):
     def build(self) -> tuple[Graph, dict[str, Any]]:
         stage = self.pipeline_config.model.pipeline_stage
         index = stage.index if stage else 0
-        with self.stage_graph(f"toy_{index}", INPUT_TYPES) as (
+        with stage_graph(stage, f"toy_{index}", INPUT_TYPES) as (
             graph,
             inputs,
             boundary_inputs,
@@ -158,7 +174,7 @@ class ToyModel(PipelinedModel[TextContext]):
             outputs = self.decoder(
                 tokens, scale, bias, boundary_inputs=boundary_inputs
             )
-            graph.output(*self.stage_outputs(outputs))
+            graph.output(stage_outputs(stage, outputs))
         return graph, dict(self.decoder.state_dict())
 
 
@@ -188,7 +204,9 @@ def _host(array: np.ndarray) -> Buffer:
     return Buffer.from_numpy(array)
 
 
-def _traced(stage: int, num_stages: int, boundary_types: object = None) -> Any:
+def _traced(
+    stage: int, num_stages: int, boundary_types: Tree[TensorType] | None = None
+) -> Any:
     with pytest.raises(StageTraced) as traced:
         ToyModel(stage, num_stages, boundary_types, trace_only=True).build()
     return traced.value.boundary_types
@@ -248,6 +266,16 @@ def test_pipeline_stage_is_not_a_config_field() -> None:
     assert pickle.loads(pickle.dumps(config)).pipeline_stage == stage
 
 
+def test_a_pickled_model_config_keeps_its_set_fields() -> None:
+    # A spawned exporter rebuilds the serve config from pickled args and
+    # reads which draft-model fields the user set.
+    # A field with no repo to resolve, so the test needs no network.
+    config = MAXModelConfig(trust_remote_code=True)
+    restored = pickle.loads(pickle.dumps(config))
+    assert restored.model_fields_set == config.model_fields_set
+    assert "trust_remote_code" in restored.model_fields_set
+
+
 def test_even_split_puts_the_remainder_first() -> None:
     assert split_layers(PartitionSpec(num_layers=10), 4) == [3, 3, 2, 2]
 
@@ -279,6 +307,15 @@ def test_given_split_must_avoid_forbidden_cuts() -> None:
 def test_given_split_must_cover_every_layer() -> None:
     with pytest.raises(ValueError, match="covers 7"):
         split_layers(PartitionSpec(num_layers=8), 2, [3, 4])
+
+
+def test_every_stage_holds_the_models_mix_of_layer_kinds() -> None:
+    # Gemma 4 26B-A4B's pattern: a full layer after every five sliding ones.
+    kinds = tuple("full" if i % 6 == 5 else "sliding" for i in range(30))
+    spec = PartitionSpec(num_layers=30, layer_kinds=kinds)
+    assert split_layers(spec, 2, [12, 18]) == [12, 18]
+    with pytest.raises(ValueError, match="stage 0 2 full, 13 sliding"):
+        split_layers(spec, 2, [15, 15])
 
 
 def test_pipeline_stages_cover_the_partition_in_order() -> None:
@@ -318,21 +355,23 @@ def test_stage_layers_must_fit_the_decoder() -> None:
         stage_layers(last, 9)
 
 
+SPEC = PartitionSpec(num_layers=8, forbidden_cuts=frozenset({1}))
+
+
+class _CutConfig(ArchConfigWithPartitionSpec):
+    @classmethod
+    def construct_partition_spec(cls, huggingface_config: Any) -> PartitionSpec:
+        return SPEC
+
+
+class _UncutConfig:
+    pass
+
+
 def test_partition_spec_comes_from_the_architecture() -> None:
-    spec = PartitionSpec(num_layers=8, forbidden_cuts=frozenset({1}))
-    arch = Mock(config=Mock(construct_partition_spec=Mock(return_value=spec)))
-    assert partition_spec(arch, Mock()) is spec
-    counted = Mock(
-        config=Mock(
-            spec=["get_num_layers"], get_num_layers=Mock(return_value=6)
-        )
-    )
-    assert partition_spec(counted, Mock()) == PartitionSpec(num_layers=6)
-    refused = Mock(
-        config=Mock(construct_partition_spec=Mock(return_value=None))
-    )
-    with pytest.raises(ValueError, match="does not allow"):
-        partition_spec(refused, Mock())
+    assert partition_spec(Mock(config=_CutConfig), Mock()) is SPEC
+    with pytest.raises(TypeError, match="ArchConfigWithPartitionSpec"):
+        partition_spec(Mock(config=_UncutConfig), Mock())
 
 
 def test_a_traced_stage_carries_its_boundary_types() -> None:
@@ -347,15 +386,28 @@ def test_a_traced_stage_carries_its_boundary_types() -> None:
     assert len(list(graph.inputs)) == 4 + len(INPUT_TYPES)
 
 
+def test_a_later_stage_takes_its_boundary_in_its_one_input_tree() -> None:
+    hidden = TensorType(DType.float32, ["seq", HIDDEN], CPU_REF)
+    stage = replace(pipeline_stages([2, 2])[1], boundary_types=(hidden,))
+    (named,) = stage_input_types(stage, [OrderedDict(tokens=INPUT_TYPES[0])])
+    assert list(named) == ["tokens", "stage_boundary"]
+    assert named["stage_boundary"] == StageBoundary(values=(hidden,))
+
+
 def test_a_later_stage_needs_boundary_types() -> None:
     with pytest.raises(ValueError, match="needs the types"):
         ToyModel(1, 2).build()
 
 
 def test_an_algebraic_dim_cannot_cross_a_cut() -> None:
-    model = ToyModel(0, 2, trace_only=True)
+    stage = replace(pipeline_stages([2, 2])[0], trace_only=True)
     with Graph("cut", input_types=INPUT_TYPES[:1]) as graph:
         tokens = graph.inputs[0].tensor
         doubled = ops.concat([tokens, tokens])
         with pytest.raises(ValueError, match="algebraic dim"):
-            model.stage_outputs(doubled)
+            stage_outputs(stage, doubled)
+
+
+def test_only_tensors_cross_a_cut() -> None:
+    with pytest.raises(ValueError, match="Only tensors"):
+        raise_stage_traced((BufferType(DType.float32, [HIDDEN], CPU_REF),))

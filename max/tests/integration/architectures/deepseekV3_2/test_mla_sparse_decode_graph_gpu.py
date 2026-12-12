@@ -20,10 +20,17 @@ build the sparse ``mla_decode_graph`` graph only (no execution).
 layout masks the ``-1`` padding inside the scan, including for a reused row.
 ``test_mla_graph_sparse_plain_topk_selection_lag`` checks the same for a
 reused plain top-k row, through the decode and the combined op.
+``test_mla_decode_graph_sparse_bf16_nope_inputs_match_padded`` checks that
+unpadded inputs with ``nope_inputs`` match zero-padded ones bit for bit, and
+``test_mla_decode_graph_sparse_bf16_nope_inputs_poisoned_scratch`` reruns it
+with every device allocation NaN-filled.
 ``test_mla_decode_graph_sparse_bf16_gfx950_matches_dense`` checks the gfx950
-gather arm against dense attention, and
+BF16 sparse arm, which reads the selected rows in place, against dense
+attention, and
 ``test_mla_decode_graph_sparse_bf16_gfx950_topk_lengths_bound`` checks that it
 drops slots past ``topk_lengths``.
+``test_mla_decode_graph_sparse_bf16_gfx950_poisoned_scratch`` reruns both with
+every device allocation NaN-filled.
 ``test_mla_decode_graph_sparse_multi_step_smoke`` runs prefill and decode through
 :class:`SparseLatentAttentionWithRopeFp8` and :class:`PagedKVCacheManager`.
 The prefill-routing tests live in ``test_mla_sparse_prefill_graph_gpu.py``.
@@ -33,6 +40,10 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import os
+import re
+import subprocess
+import sys
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -40,6 +51,7 @@ import numpy as np
 import pytest
 import torch
 from _mla_sparse_test_utils import (
+    make_deepseek_rope,
     paged_kv_from_flat_graph_inputs,
     random_weights,
 )
@@ -48,18 +60,21 @@ from max.driver import Accelerator, Buffer, accelerator_api
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import DeviceRef, Graph, TensorType, ops
-from max.nn.attention.mask_config import MHAMaskVariant
-from max.nn.attention.multi_latent_attention import LatentAttentionWithRope
-from max.nn.attention.multi_latent_attention_fp8 import (
-    LatentAttentionWithRopeFp8,
-)
-from max.nn.kernels import mla_decode_graph, mla_prefill_decode_graph
+from max.nn._graph_ops import mla_decode_graph, mla_prefill_decode_graph
+from max.nn.attention_mask import MHAMaskVariant
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     KVCacheQuantizationConfig,
     MLAKVCacheParams,
     MultiKVCacheParams,
 )
+from max.nn.legacy.attention.multi_latent_attention import (
+    LatentAttentionWithRope,
+)
+from max.nn.legacy.attention.multi_latent_attention_fp8 import (
+    LatentAttentionWithRopeFp8,
+)
+from max.nn.legacy.rotary_embedding import DeepseekYarnRotaryEmbedding
 from max.nn.quant_config import (
     InputScaleSpec,
     QuantConfig,
@@ -68,10 +83,7 @@ from max.nn.quant_config import (
     ScaleOrigin,
     WeightScaleSpec,
 )
-from max.nn.rotary_embedding import (
-    DeepseekYarnRopeScalingParams,
-    DeepseekYarnRotaryEmbedding,
-)
+from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.pipelines.architectures.deepseekV3_2.layers.sparse_mla import (
     SparseLatentAttentionWithRopeFp8,
 )
@@ -477,9 +489,9 @@ def _sparse_decode_fixture(
     topk: int,
     variants: Sequence[_Fp8DecodeVariant],
     cache_len: int = _SPARSE_CACHE_LEN,
+    num_heads: int = _SPARSE_NUM_HEADS,
 ) -> _SparseDecodeFixture:
     """Builds one single-token decode graph per variant over one cache."""
-    num_heads = _SPARSE_NUM_HEADS
     hidden_size = 1024
     q_lora_rank = 256
     kv_lora_rank = 512
@@ -662,6 +674,153 @@ def _sparse_decode_fixture(
     return _SparseDecodeFixture(models, kv_inputs, q, kv, row_offsets)
 
 
+def _bf16_sparse_decode_fixture(
+    topk: int,
+    cache_len: int = _SPARSE_CACHE_LEN,
+    num_heads: int = 128,
+) -> _SparseDecodeFixture:
+    """Builds one single-token BF16-cache decode graph at ``num_heads``.
+
+    The BF16 cache takes the V-gather CTA pair at 128 heads (the promoted
+    default), so this exercises the only BF16 cluster launch under capture
+    and replay.
+    """
+    hidden_size = 1024
+    q_lora_rank = 256
+    kv_lora_rank = 512
+    qk_nope_head_dim = 128
+    qk_rope_head_dim = 64
+    v_head_dim = 128
+
+    kv_params = MLAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=kv_lora_rank + qk_rope_head_dim,
+        num_layers=1,
+        page_size=_SPARSE_PAGE_SIZE,
+        devices=[DeviceRef.GPU()],
+        num_q_heads=num_heads,
+    )
+    rope = make_deepseek_rope(num_heads, 2 * cache_len)
+    attn = LatentAttentionWithRope(
+        rope=rope,
+        num_attention_heads=num_heads,
+        num_key_value_heads=1,
+        hidden_size=hidden_size,
+        kv_params=kv_params,
+        dtype=DType.bfloat16,
+        devices=[DeviceRef.GPU()],
+        graph_mode="decode",
+        q_lora_rank=q_lora_rank,
+        kv_lora_rank=kv_lora_rank,
+        qk_nope_head_dim=qk_nope_head_dim,
+        qk_rope_head_dim=qk_rope_head_dim,
+        v_head_dim=v_head_dim,
+        buffer_size=4096,
+    )
+
+    gpu = DeviceRef.GPU()
+    q_type = TensorType(
+        DType.bfloat16,
+        ["total_tokens", num_heads, qk_nope_head_dim + qk_rope_head_dim],
+        gpu,
+    )
+    kv_type = TensorType(
+        DType.bfloat16,
+        ["total_tokens", kv_lora_rank + qk_rope_head_dim],
+        gpu,
+    )
+    row_off_type = TensorType(DType.uint32, ["row_offsets_len"], gpu)
+    sparse_idx_type = TensorType(DType.int32, ["total_tokens", topk], gpu)
+    topk_len_type = TensorType(DType.int32, ["batch"], gpu)
+    sink_type = TensorType(DType.float32, ["batch"], gpu)
+    kv_sym = tree.leaves(kv_params.get_symbolic_inputs()[0])
+
+    def construct() -> Graph:
+        with Graph(
+            "mla_decode_sparse_bf16_pair",
+            input_types=[
+                q_type,
+                kv_type,
+                row_off_type,
+                sparse_idx_type,
+                topk_len_type,
+                sink_type,
+                *kv_sym,
+            ],
+        ) as g:
+            q = g.inputs[0].tensor
+            kv = g.inputs[1].tensor
+            input_row_offsets = g.inputs[2].tensor
+            sparse_indices = g.inputs[3].tensor
+            sparse_topk_lengths = g.inputs[4].tensor
+            sparse_attn_sink = g.inputs[5].tensor
+            kv_collection = paged_kv_from_flat_graph_inputs(
+                kv_params, list(g.inputs[6:])
+            )
+            assert kv_collection.attention_dispatch_metadata is not None
+            assert kv_collection.mla_num_partitions is not None
+            out = mla_decode_graph(
+                q,
+                kv,
+                input_row_offsets,
+                ops.cast(rope.freqs_cis, q.dtype).to(q.device),
+                attn.kv_a_proj_layernorm,
+                attn.w_uk,
+                attn.w_uv,
+                kv_params,
+                kv_collection,
+                ops.constant(0, DType.uint32, device=DeviceRef.CPU()),
+                MHAMaskVariant.CAUSAL_MASK,
+                attn.scale,
+                1e-6,
+                v_head_dim,
+                kv_collection.attention_dispatch_metadata,
+                kv_collection.mla_num_partitions,
+                sparse_indices=sparse_indices,
+                physical_indices=False,
+                sparse_topk_lengths=sparse_topk_lengths,
+                sparse_attn_sink=sparse_attn_sink,
+                sparse_indices_stride=topk,
+            )
+            g.output(out)
+        return g
+
+    device = Accelerator(0)
+    session = InferenceSession(devices=[Accelerator()])
+    weights = random_weights(attn)
+    model = session.load(construct(), weights_registry=weights)
+
+    kv_inputs = paged_kv_cache_inputs(kv_params, [1], cache_lengths=[cache_len])
+    blocks = (
+        torch.randn(tuple(kv_inputs.kv_blocks.shape), dtype=torch.float32) * 0.5
+    )
+    kv_inputs = dataclasses.replace(
+        kv_inputs,
+        kv_blocks=Buffer.from_dlpack(blocks.to(torch.bfloat16)).to(device),
+    )
+    q = Buffer.from_dlpack(
+        (
+            torch.randn(
+                (1, num_heads, qk_nope_head_dim + qk_rope_head_dim),
+                dtype=torch.float32,
+            )
+            * 0.1
+        ).to(torch.bfloat16)
+    ).to(device)
+    kv = Buffer.from_dlpack(
+        (
+            torch.randn(
+                (1, kv_lora_rank + qk_rope_head_dim), dtype=torch.float32
+            )
+            * 0.1
+        ).to(torch.bfloat16)
+    ).to(device)
+    row_offsets = Buffer.from_numpy(np.array([0, 1], dtype=np.uint32)).to(
+        device
+    )
+    return _SparseDecodeFixture([model], kv_inputs, q, kv, row_offsets)
+
+
 @pytest.mark.skipif(
     accelerator_api() == "hip",
     reason="Sparse MLA decode graph is only wired for NVIDIA GPUs.",
@@ -781,14 +940,123 @@ def test_mla_decode_graph_sparse_page_placement_invariant() -> None:
     not is_b100_b200(),
     reason="Sparse MLA decode kernel is SM100-class (B100/B200); skip elsewhere.",
 )
+@pytest.mark.parametrize(
+    "topk",
+    [
+        200,  # one partition, a partial follower half in the last tile
+        2048,  # split-K against a 4096 cache, reduced by the combine kernel
+    ],
+)
+def test_mla_decode_graph_sparse_h128_pair_capture_replay(topk: int) -> None:
+    """The 128-head decode replays bit-identically from a device graph.
+
+    At 128 heads the FP8 sparse decode launches as a 2-CTA cluster, the
+    only cluster launch on this path, so this pins that launch under
+    capture and replay. The -1 slots fall in the last tile's halves.
+    """
+    fx = _sparse_decode_fixture(topk, [_Fp8DecodeVariant()], num_heads=128)
+    (model,) = fx.models
+    device = Accelerator(0)
+
+    rng = np.random.default_rng(1)
+    logical = rng.choice(
+        _SPARSE_CACHE_LEN + 1, size=(1, topk), replace=False
+    ).astype(np.int32)
+    logical[0, -3:] = -1
+    logical[0, topk - 70] = -1
+    indices = Buffer.from_numpy(logical).to(device)
+
+    want = fx.run(model, indices)
+    assert torch.isfinite(torch.from_numpy(want).view(torch.bfloat16)).all()
+    inputs = (
+        fx.q,
+        fx.kv,
+        fx.row_offsets,
+        indices,
+        *tree.leaves(fx.kv_inputs),
+    )
+    (captured,) = model.capture(1, *inputs)
+    for _ in range(2):
+        model.replay(1, *inputs)
+        got = from_dlpack(captured).cpu().view(torch.int16).numpy()
+        assert np.array_equal(got, want)
+
+
+@pytest.mark.skipif(
+    accelerator_api() == "hip",
+    reason="Sparse MLA decode graph is only wired for NVIDIA GPUs.",
+)
+@pytest.mark.skipif(
+    not is_b100_b200(),
+    reason="Sparse MLA decode kernel is SM100-class (B100/B200); skip elsewhere.",
+)
+@pytest.mark.parametrize(
+    "topk",
+    [
+        200,  # one partition, a partial follower half in the last tile
+        2048,  # split-K against a 4096 cache, reduced by the combine kernel
+    ],
+)
+def test_mla_decode_graph_sparse_bf16_h128_pair_capture_replay(
+    topk: int,
+) -> None:
+    """The 128-head BF16-cache pair replays bit-identically from a device graph.
+
+    The promoted BF16 default launches the 2-CTA V-gather pair, the only
+    BF16 cluster launch on this path. This pins that launch (and its graph
+    capture key) under capture and replay; the -1 slots fall in the last
+    tile's halves.
+    """
+    fx = _bf16_sparse_decode_fixture(topk)
+    (model,) = fx.models
+    device = Accelerator(0)
+
+    rng = np.random.default_rng(1)
+    logical = rng.choice(
+        _SPARSE_CACHE_LEN + 1, size=(1, topk), replace=False
+    ).astype(np.int32)
+    logical[0, -3:] = -1
+    logical[0, topk - 70] = -1
+    indices = Buffer.from_numpy(logical).to(device)
+    topk_lengths = Buffer.from_numpy(np.array([topk], dtype=np.int32)).to(
+        device
+    )
+    sink = Buffer.from_numpy(np.array([0.0], dtype=np.float32)).to(device)
+
+    want = fx.run(model, indices, topk_lengths, sink)
+    assert torch.isfinite(torch.from_numpy(want).view(torch.bfloat16)).all()
+    inputs = (
+        fx.q,
+        fx.kv,
+        fx.row_offsets,
+        indices,
+        topk_lengths,
+        sink,
+        *tree.leaves(fx.kv_inputs),
+    )
+    (captured,) = model.capture(1, *inputs)
+    for _ in range(2):
+        model.replay(1, *inputs)
+        got = from_dlpack(captured).cpu().view(torch.int16).numpy()
+        assert np.array_equal(got, want)
+
+
+@pytest.mark.skipif(
+    accelerator_api() == "hip",
+    reason="Sparse MLA decode graph is only wired for NVIDIA GPUs.",
+)
+@pytest.mark.skipif(
+    not is_b100_b200(),
+    reason="Sparse MLA decode kernel is SM100-class (B100/B200); skip elsewhere.",
+)
 def test_mla_decode_graph_sparse_index_share_single_token() -> None:
     """``index_share`` at one query token matches the per-position op.
 
     The draft steps that set ``index_share`` decode one token, where the
     shared-index fold does not launch and the reused row is bounded by
     ``selection_lag`` alone. The output must be bit-identical to the plain
-    op with the same lag. The negative control drops the lag, which scores
-    the row's ``-1`` padding.
+    op with the same lag, and without the lag too: the decode bounds the row
+    by its first ``-1``.
     """
     width, cache_len, lag = 128, 100, 2
     fx = _sparse_decode_fixture(
@@ -811,7 +1079,7 @@ def test_mla_decode_graph_sparse_index_share_single_token() -> None:
 
     want = fx.run(plain, indices)
     assert np.array_equal(fx.run(shared, indices), want)
-    assert not np.array_equal(fx.run(unbounded, indices), want)
+    assert np.array_equal(fx.run(unbounded, indices), want)
 
 
 @dataclasses.dataclass
@@ -1038,7 +1306,8 @@ def test_mla_decode_graph_sparse_kpool_row_bound() -> None:
     ``4 * 2 + 3 = 11`` slots. A token that sees 4096 keys fills only 8 of them
     (both pools, no tail), so slots 8 to 10 are ``-1`` while still below the
     causal limit. With the layout, the BF16 op must match the plain op given
-    ``topk_lengths = 8``; without it, the op scores the padding as zero keys.
+    ``topk_lengths = 8``; without it too, as the decode bounds the row by
+    its first ``-1``.
     A row reused two positions later (``selection_lag = 2``) was computed for
     4094 keys and holds ``8 + 4094 % 4 = 10``.
     """
@@ -1059,8 +1328,7 @@ def test_mla_decode_graph_sparse_kpool_row_bound() -> None:
     fresh = h.row(8)
     want = h.run(plain, fresh, 8)
     assert np.array_equal(h.run(pooled, fresh, h.width), want)
-    # Without the layout the padding is scored, so the output must move.
-    assert not np.array_equal(h.run(plain, fresh, h.width), want)
+    assert np.array_equal(h.run(plain, fresh, h.width), want)
 
     stale = h.row(10)
     assert np.array_equal(
@@ -1085,8 +1353,9 @@ def test_mla_graph_sparse_plain_topk_selection_lag(
     An MTP draft step reuses the selection step 0 made for the token
     ``selection_lag`` positions earlier. Below ``top_k`` keys that row holds
     one entry per key that token saw, so the slots between its length and
-    this token's causal limit are ``-1`` and must not be scored. Both the
-    decode op and the combined op's decode branch must take the lag.
+    this token's causal limit are ``-1`` and must not be scored. The decode
+    op and the combined op's decode branch match the plain op with the lag,
+    and without it too: the decode bounds the row by its first ``-1``.
     """
     lag = 2
     h = _bf16_sparse_row_harness(width=128, cache_len=100)
@@ -1097,8 +1366,233 @@ def test_mla_graph_sparse_plain_topk_selection_lag(
     stale = h.row(valid)
     want = h.run(plain, stale, valid)
     assert np.array_equal(h.run(reused, stale, h.width), want)
-    # Without the lag the padding below the causal limit is scored.
-    assert not np.array_equal(h.run(plain, stale, h.width), want)
+    assert np.array_equal(h.run(plain, stale, h.width), want)
+
+
+@dataclasses.dataclass
+class _NopeInputsHarness:
+    """One sparse MLA decode graph over zero-padded inputs, one over unpadded
+    inputs with ``nope_inputs``, sharing weights."""
+
+    padded: Model
+    nope: Model
+    run: Callable[..., tuple[np.ndarray, np.ndarray]]
+
+
+@functools.cache
+def _nope_inputs_harness() -> _NopeInputsHarness:
+    # GLM-5.3-Flash's per-rank geometry at TP4: a 512-wide latent and 256
+    # query columns a head, no rope, in the kernels' 576-wide cache.
+    num_heads = 16
+    hidden_size = 1024
+    q_lora_rank = 256
+    kv_lora_rank = 512
+    qk_nope_head_dim = 256
+    rope_pad = 64
+    v_head_dim = 256
+    page_size = 128
+    width = 256
+    cache_head_dim = kv_lora_rank + rope_pad
+
+    kv_params = MLAKVCacheParams(
+        dtype=DType.bfloat16,
+        head_dim=cache_head_dim,
+        num_layers=1,
+        page_size=page_size,
+        devices=[DeviceRef.GPU()],
+        num_q_heads=num_heads,
+    )
+
+    def make_layers() -> tuple[
+        DeepseekYarnRotaryEmbedding, LatentAttentionWithRope
+    ]:
+        # Fresh layers per graph: weight values bind to the first graph. The
+        # rope table multiplies only zeros here; its signs set their bits.
+        rope = make_deepseek_rope(num_heads, 4096)
+        attn = LatentAttentionWithRope(
+            rope=rope,
+            num_attention_heads=num_heads,
+            num_key_value_heads=1,
+            hidden_size=hidden_size,
+            kv_params=kv_params,
+            dtype=DType.bfloat16,
+            devices=[DeviceRef.GPU()],
+            graph_mode="auto",
+            q_lora_rank=q_lora_rank,
+            kv_lora_rank=kv_lora_rank,
+            qk_nope_head_dim=qk_nope_head_dim,
+            qk_rope_head_dim=rope_pad,
+            v_head_dim=v_head_dim,
+            buffer_size=4096,
+        )
+        _ = attn.state_dict()
+        return rope, attn
+
+    gpu = DeviceRef.GPU()
+
+    def construct(nope_inputs: bool) -> Graph:
+        pad = 0 if nope_inputs else rope_pad
+        input_types = [
+            TensorType(
+                DType.bfloat16,
+                ["total_tokens", num_heads, qk_nope_head_dim + pad],
+                gpu,
+            ),
+            TensorType(
+                DType.bfloat16, ["total_tokens", kv_lora_rank + pad], gpu
+            ),
+            TensorType(DType.uint32, ["row_offsets_len"], gpu),
+            TensorType(DType.int32, ["total_tokens", width], gpu),
+            TensorType(DType.int32, ["batch"], gpu),
+            *tree.leaves(kv_params.get_symbolic_inputs()[0]),
+        ]
+        name = "nope_inputs" if nope_inputs else "padded"
+        with Graph(name, input_types=input_types) as g:
+            q, kv, input_row_offsets, sparse_indices, topk_lengths = (
+                x.tensor for x in g.inputs[:5]
+            )
+            kv_collection = paged_kv_from_flat_graph_inputs(
+                kv_params, list(g.inputs[5:])
+            )
+            assert kv_collection.attention_dispatch_metadata is not None
+            assert kv_collection.mla_num_partitions is not None
+            rope, attn = make_layers()
+            out = mla_decode_graph(
+                q,
+                kv,
+                input_row_offsets,
+                ops.cast(rope.freqs_cis, q.dtype).to(q.device),
+                attn.kv_a_proj_layernorm,
+                attn.w_uk,
+                attn.w_uv,
+                kv_params=kv_params,
+                kv_collection=kv_collection,
+                layer_idx=ops.constant(0, DType.uint32, device=DeviceRef.CPU()),
+                mask_variant=MHAMaskVariant.CAUSAL_MASK,
+                scale=attn.scale,
+                epsilon=1e-6,
+                v_head_dim=v_head_dim,
+                scalar_args=kv_collection.attention_dispatch_metadata,
+                num_partitions_scalar=kv_collection.mla_num_partitions,
+                sparse_indices=sparse_indices,
+                physical_indices=False,
+                sparse_topk_lengths=topk_lengths,
+                sparse_indices_stride=width,
+                nope_inputs=nope_inputs,
+            )
+            g.output(out)
+        return g
+
+    device = Accelerator(0)
+    session = InferenceSession(devices=[Accelerator()])
+    weights = random_weights(make_layers()[1])
+    padded = session.load(construct(False), weights_registry=weights)
+    nope = session.load(construct(True), weights_registry=weights)
+
+    def run(
+        model: Model, seq_lens: Sequence[int], cache_lens: Sequence[int]
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Returns the output's and the cache's bits after one decode step.
+
+        Every input is seeded by the batch shape, so both models see the same
+        query, latent, cache and selection; the padded model gets zeros in
+        the rope columns.
+        """
+        gen = torch.Generator().manual_seed(
+            sum(seq_lens) * 7919 + sum(cache_lens) + len(seq_lens)
+        )
+        kv_inputs = paged_kv_cache_inputs(
+            kv_params, list(seq_lens), cache_lengths=list(cache_lens)
+        )
+        blocks = (
+            torch.randn(tuple(kv_inputs.kv_blocks.shape), generator=gen) * 0.5
+        ).to(torch.bfloat16)
+        kv_inputs = dataclasses.replace(
+            kv_inputs, kv_blocks=Buffer.from_dlpack(blocks).to(device)
+        )
+        total = sum(seq_lens)
+        q = (
+            torch.randn((total, num_heads, qk_nope_head_dim), generator=gen)
+            * 0.1
+        ).to(torch.bfloat16)
+        kv = (torch.randn((total, kv_lora_rank), generator=gen) * 0.1).to(
+            torch.bfloat16
+        )
+        if model is padded:
+            q = torch.cat(
+                [q, torch.zeros((total, num_heads, rope_pad), dtype=q.dtype)],
+                dim=-1,
+            )
+            kv = torch.cat(
+                [kv, torch.zeros((total, rope_pad), dtype=kv.dtype)], dim=-1
+            )
+        indices = np.full((total, width), -1, dtype=np.int32)
+        lengths = np.zeros(len(seq_lens), dtype=np.int32)
+        row = 0
+        for b, (n, c) in enumerate(zip(seq_lens, cache_lens, strict=True)):
+            valid = min(width, c + 1)
+            lengths[b] = valid
+            for _ in range(n):
+                picks = torch.randperm(c + 1, generator=gen)[:valid]
+                indices[row, :valid] = picks.numpy()
+                row += 1
+        offsets = np.concatenate([[0], np.cumsum(seq_lens)]).astype(np.uint32)
+        out = model.execute(
+            Buffer.from_dlpack(q).to(device),
+            Buffer.from_dlpack(kv).to(device),
+            Buffer.from_numpy(offsets).to(device),
+            Buffer.from_numpy(indices).to(device),
+            Buffer.from_numpy(lengths).to(device),
+            *tree.leaves(kv_inputs),
+        )[0]
+        out_bits = from_dlpack(out).cpu().view(torch.int16).numpy()
+        cache_bits = (
+            from_dlpack(kv_inputs.kv_blocks).cpu().view(torch.int16).numpy()
+        )
+        return out_bits, cache_bits
+
+    return _NopeInputsHarness(padded, nope, run)
+
+
+@pytest.mark.skipif(
+    accelerator_api() == "hip",
+    reason="Sparse MLA decode graph is only wired for NVIDIA GPUs.",
+)
+@pytest.mark.skipif(
+    not is_b100_b200(),
+    reason="Sparse MLA decode kernel is SM100-class (B100/B200); skip elsewhere.",
+)
+@pytest.mark.parametrize(
+    "seq_lens, cache_lens",
+    [
+        # One row.
+        ([1], [300]),
+        # A prime row count in one request.
+        ([7], [129]),
+        # Ragged requests, one of them with an empty cache.
+        ([3, 1, 5, 2], [0, 37, 260, 1000]),
+        # The largest decode batch: 32 requests of 6 rows (an MTP 5 verify).
+        ([6] * 32, [64 * i + 11 for i in range(32)]),
+    ],
+)
+def test_mla_decode_graph_sparse_bf16_nope_inputs_match_padded(
+    seq_lens: list[int], cache_lens: list[int]
+) -> None:
+    """``nope_inputs`` matches zero-padded inputs bit for bit.
+
+    A model without rope whose latent cache keeps the kernels' rope geometry
+    either zero-pads its query and latent or passes them unpadded with
+    ``nope_inputs``, and the op then rotates the zeros itself. The output and
+    every cache row the step stores, rope columns included (a rotated zero
+    keeps the sign its rope coefficients give it), must be the same bits.
+    """
+    h = _nope_inputs_harness()
+    want_out, want_cache = h.run(h.padded, seq_lens, cache_lens)
+    got_out, got_cache = h.run(h.nope, seq_lens, cache_lens)
+    # The stored rope columns hold negative zeros, so the sign check can fail.
+    assert (want_cache == np.int16(-0x8000)).any()
+    assert np.array_equal(got_out, want_out)
+    assert np.array_equal(got_cache, want_cache)
 
 
 _GFX950_SPARSE_WIDTH = 320
@@ -1319,13 +1813,15 @@ def _scattered_rows(
 
 
 @pytest.mark.skipif(
-    not is_gfx950(), reason="Exercises the gfx950 sparse MLA gather arm."
+    not is_gfx950(), reason="Exercises the gfx950 BF16 sparse MLA arm."
 )
 @pytest.mark.parametrize(
     "cache_len, seq_len",
     [
         (200, 1),
-        # Past one 256-token gather chunk, so the second chunk's offsets apply.
+        # A few keys per row, so one extra masked-in slot is visible.
+        (2, 3),
+        # Several hundred query tokens in one launch, each with its own row.
         (8, 290),
     ],
 )
@@ -1366,7 +1862,7 @@ def test_mla_decode_graph_sparse_bf16_gfx950_matches_dense(
 
 
 @pytest.mark.skipif(
-    not is_gfx950(), reason="Exercises the gfx950 sparse MLA gather arm."
+    not is_gfx950(), reason="Exercises the gfx950 BF16 sparse MLA arm."
 )
 def test_mla_decode_graph_sparse_bf16_gfx950_topk_lengths_bound() -> None:
     """Slots past ``topk_lengths`` are dropped even when they hold keys.
@@ -1394,6 +1890,125 @@ def test_mla_decode_graph_sparse_bf16_gfx950_topk_lengths_bound() -> None:
         np.array([_GFX950_SPARSE_WIDTH], dtype=np.int32),
     )
     assert np.array_equal(got, want)
+
+
+_POISON_ENV = "MODULAR_DEBUG_DEVICE_ALLOCATOR"
+_POISONED_CHILD_TIMEOUT_S = 600
+# The child's cases: three `matches_dense` shapes and `topk_lengths_bound`.
+_POISONED_CHILD_CASES = 4
+
+
+@pytest.mark.compile_on_gpu(
+    "Compiles nothing itself; its child pytest replays the recorded cases"
+)
+@pytest.mark.skipif(
+    not is_gfx950(), reason="Exercises the gfx950 BF16 sparse MLA arm."
+)
+@pytest.mark.skipif(
+    os.environ.get(_POISON_ENV) == "poison-all",
+    reason="Already running under the poisoned allocator.",
+)
+def test_mla_decode_graph_sparse_bf16_gfx950_poisoned_scratch() -> None:
+    """The gfx950 checks pass when every allocation starts as NaN.
+
+    The sparse arm allocates its zero row inside the op, and fresh memory there
+    is usually zero or finite, so an arm that skips clearing it still passes.
+    ``poison-all`` fills each allocation with 0xFF, a BF16 NaN, so the masked
+    reads of an uncleared zero row turn the output NaN. The allocator reads
+    the setting when the device is created, hence the child process.
+    """
+    # Under bazel the child inherits the replay environment; loading the
+    # plugin too lets it reuse the recorded compiles instead of compiling
+    # every case again on the GPU.
+    replay = (
+        ["-p", "precompile_mefs_plugin"]
+        if os.environ.get("PRECOMPILE_MEFS_MODE") == "replay"
+        else []
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            __file__,
+            "-q",
+            "--tb=line",
+            "-p",
+            "no:cacheprovider",
+            *replay,
+            "-k",
+            "bf16_gfx950_matches_dense or bf16_gfx950_topk_lengths_bound",
+        ],
+        env=os.environ | {_POISON_ENV: "poison-all"},
+        capture_output=True,
+        text=True,
+        timeout=_POISONED_CHILD_TIMEOUT_S,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # A child that skipped or deselected cases would exit 0 too.
+    assert re.search(rf"\b{_POISONED_CHILD_CASES} passed\b", result.stdout), (
+        result.stdout
+    )
+
+
+# The child's cases: every `nope_inputs_match_padded` shape.
+_NOPE_POISONED_CHILD_CASES = 4
+
+
+@pytest.mark.compile_on_gpu(
+    "Compiles nothing itself; its child pytest replays the recorded cases"
+)
+@pytest.mark.skipif(
+    accelerator_api() == "hip",
+    reason="Sparse MLA decode graph is only wired for NVIDIA GPUs.",
+)
+@pytest.mark.skipif(
+    not is_b100_b200(),
+    reason="Sparse MLA decode kernel is SM100-class (B100/B200); skip elsewhere.",
+)
+@pytest.mark.skipif(
+    os.environ.get(_POISON_ENV) == "poison-all",
+    reason="Already running under the poisoned allocator.",
+)
+def test_mla_decode_graph_sparse_bf16_nope_inputs_poisoned_scratch() -> None:
+    """``nope_inputs`` matches the padded inputs when allocations start NaN.
+
+    The rope columns of the op's staged query are only multiplied by the
+    cache's zero rope columns, so a finite value left there changes nothing:
+    a kernel that skips writing them passes on fresh, usually zeroed memory.
+    ``poison-all`` fills each allocation with 0xFF, a BF16 NaN, which turns
+    such an output NaN. The allocator reads the setting when the device is
+    created, hence the child process.
+    """
+    replay = (
+        ["-p", "precompile_mefs_plugin"]
+        if os.environ.get("PRECOMPILE_MEFS_MODE") == "replay"
+        else []
+    )
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pytest",
+            __file__,
+            "-q",
+            "--tb=line",
+            "-p",
+            "no:cacheprovider",
+            *replay,
+            "-k",
+            "bf16_nope_inputs_match_padded",
+        ],
+        env=os.environ | {_POISON_ENV: "poison-all"},
+        capture_output=True,
+        text=True,
+        timeout=_POISONED_CHILD_TIMEOUT_S,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    # A child that skipped or deselected cases would exit 0 too.
+    assert re.search(
+        rf"\b{_NOPE_POISONED_CHILD_CASES} passed\b", result.stdout
+    ), result.stdout
 
 
 @pytest.mark.skipif(

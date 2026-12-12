@@ -1,5 +1,4 @@
 // RUN: kgen-opt -lower-async-functions -split-input-file %s | FileCheck %s
-// RUN: kgen-opt -lower-async-functions='use-liveness-frame-evaluation=true' -split-input-file %s | FileCheck %s
 
 // COM: Verify Ramp + Resume + Async Calls are transformed correctly.
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
@@ -78,26 +77,26 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 // CHECK-LABEL: kgen.func @coroutine1_resume
 kgen.func @coroutine1(%arg0: i1, %arg1: index, %arg2: index, %arg3: index) async -> index {
   // CHECK-NEXT: %idx3 = index.constant 3
-  // CHECK-NEXT: [[V5:%.*]] = kgen.struct.gep %arg0[[[#FRAME8:]]]
+  // CHECK-NEXT: [[V5:%.*]] = kgen.struct.gep %arg0[[[#FRAME9:]]]
   // CHECK-NEXT: [[V6:%.*]] = pop.load [[V5]] : !kgen.pointer<index>
 
   // CHECK-NEXT: [[V7:%.*]] = kgen.call @foo(%idx3, [[V6]]) : (index, index) -> index
-  // CHECK-NEXT: [[V8:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 - 1]]]
+  // CHECK-NEXT: [[V8:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 2]]]
   // CHECK-NEXT: pop.store [[V7]], [[V8]] : !kgen.pointer<index>
   %idx3 = index.constant 3
   %result = kgen.call @foo(%idx3, %arg1) : (index,index) -> index
 
   // CHECK-NEXT: hlcf.loop
   hlcf.loop "_loop_0" {
-    // CHECK-NEXT: [[V19:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 - 1]]]
+    // CHECK-NEXT: [[V19:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 2]]]
     // CHECK-NEXT: [[V20:%.*]] = pop.load [[V19]] : !kgen.pointer<index>
-    // CHECK-NEXT: [[V21:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 + 1]]]
+    // CHECK-NEXT: [[V21:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 + 2]]]
     // CHECK-NEXT: [[V22:%.*]] = pop.load [[V21]] : !kgen.pointer<index>
     // CHECK-NEXT: [[V23:%.*]] = kgen.call @bar([[V20]], [[V22]]) : (index, index) -> index
     %result4 = kgen.call @bar(%result, %arg3): (index,index) -> index
 
 
-    // CHECK-NEXT: [[V24:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 + 2]]]
+    // CHECK-NEXT: [[V24:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 1]]]
     // CHECK-NEXT: [[V25:%.*]] = pop.load [[V24]] : !kgen.pointer<i1>
     // CHECK-NEXT: [[V25SB:%.*]] = pop.cast_from_builtin [[V25]] : i1 to !kgen.scalar<bool>
     // CHECK-NEXT: hlcf.if [[V25SB]] {
@@ -121,7 +120,7 @@ kgen.func @coroutine1(%arg0: i1, %arg1: index, %arg2: index, %arg3: index) async
        hlcf.break "_loop_0"
     }
     // CHECK-NEXT: %idx3_0 = index.constant 3
-    // CHECK-NEXT: [[V28:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 + 3]]]
+    // CHECK-NEXT: [[V28:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 + 1]]]
     // CHECK-NEXT: [[V29:%.*]] = pop.load [[V28]] : !kgen.pointer<index>
     // CHECK-NEXT: [[V30:%.*]] = kgen.call @foo(%idx3_0, [[V29]]) : (index, index) -> index
     %result6 = kgen.call @foo(%idx3, %arg2) : (index,index) -> index
@@ -130,9 +129,9 @@ kgen.func @coroutine1(%arg0: i1, %arg1: index, %arg2: index, %arg3: index) async
     hlcf.continue
   }
   // CHECK-NEXT: }
-  // CHECK-NEXT: [[V9:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 - 1]]]
+  // CHECK-NEXT: [[V9:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 2]]]
   // CHECK-NEXT: [[V10:%.*]] = pop.load [[V9]] : !kgen.pointer<index>
-  // CHECK-NEXT: [[V11:%.*]] = kgen.struct.gep %arg0[[[#FRAME8]]]
+  // CHECK-NEXT: [[V11:%.*]] = kgen.struct.gep %arg0[[[#FRAME9]]]
   // CHECK-NEXT: [[V12:%.*]] = pop.load [[V11]] : !kgen.pointer<index>
   // CHECK-NEXT: kgen.call @bar([[V10]], [[V12]]) : (index, index) -> index
   %result5 = kgen.call @bar(%result, %arg1): (index,index) -> index
@@ -159,7 +158,7 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 // CHECK-LABEL: kgen.func @coroutine5_resume
 kgen.func @coroutine5(%arg0: i1, %arg1: index, %arg3: index) async -> index {
   // CHECK-NEXT: %idx3 = index.constant 3
-  // CHECK-NEXT: [[V4:%.*]] = kgen.struct.gep %arg0[[[#FRAME8:]]]
+  // CHECK-NEXT: [[V4:%.*]] = kgen.struct.gep %arg0[[[#FRAME9:]]]
   // CHECK-NEXT: [[V5:%.*]] = pop.load [[V4]] : !kgen.pointer<index>
   // CHECK-NEXT: [[NOT_IN_FRAME:%.*]] = kgen.call @foo(%idx3, [[V5]]) : (index, index) -> index
   %idx3 = index.constant 3
@@ -170,7 +169,7 @@ kgen.func @coroutine5(%arg0: i1, %arg1: index, %arg3: index) async -> index {
        hlcf.yield
      } else {
        // CHECK: } else {
-       // CHECK-NEXT: [[V17:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 + 2]]]
+       // CHECK-NEXT: [[V17:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 + 1]]]
        // CHECK-NEXT: [[V18:%.*]] = pop.load [[V17]] : !kgen.pointer<index>
        // CHECK-NEXT: [[V19:%.*]] = kgen.call @bar([[NOT_IN_FRAME]], [[V18]]) : (index, index) -> index
        // CHECK-NEXT: kgen.param.constant
@@ -185,7 +184,7 @@ kgen.func @coroutine5(%arg0: i1, %arg1: index, %arg3: index) async -> index {
      }
      hlcf.continue
   }
-  // CHECK:      [[V8:%.*]] = kgen.struct.gep %arg0[[[#FRAME8 - 1]]]
+  // CHECK:      [[V8:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 - 2]]]
   // CHECK-NEXT: [[V9:%.*]] = pop.load [[V8]] : !kgen.pointer<index>
   // CHECK-NEXT: [[V10:%.*]] = kgen.struct.gep %arg0[[[#PROMISE_IDX:]]]
   // CHECK-NEXT: [[PTR:%.*]] = kgen.struct.gep [[V10]][0]
@@ -214,16 +213,16 @@ kgen.func @coroutine3(%arg0: i1, %arg1: index, %arg3: index) async -> index {
   %result = kgen.call @foo(%idx3, %arg1) : (index,index) -> index
   // CHECK: hlcf.loop "_loop_0"
   hlcf.loop "_loop_0" {
-    // CHECK-NEXT: [[V13:%.*]] = kgen.struct.gep %arg0[[[#FRAME11:]]]
+    // CHECK-NEXT: [[V13:%.*]] = kgen.struct.gep %arg0[[[#FRAME9:]]]
     // CHECK-NEXT: [[V14:%.*]] = pop.load [[V13]] : !kgen.pointer<i1>
     // CHECK-NEXT: [[V14SB:%.*]] = pop.cast_from_builtin [[V14]] : i1 to !kgen.scalar<bool>
     // CHECK-NEXT: hlcf.if [[V14SB]] {
     // CHECK-NEXT:   hlcf.yield
     // CHECK-NEXT: } else {
-    // CHECK-NEXT: [[V15:%.*]] = kgen.struct.gep %arg0[[[#FRAME11 + 1]]]
+    // CHECK-NEXT: [[V15:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 + 2]]]
     // CHECK-NEXT: [[V16:%.*]] = pop.load [[V15]] : !kgen.pointer<index>
     // CHECK-NEXT: [[V17:%.*]] = kgen.call @bar([[NIF]], [[V16]]) : (index, index) -> index
-    // CHECK-NEXT: [[V18:%.*]] = kgen.struct.gep %arg0[[[#FRAME11 - 3]]]
+    // CHECK-NEXT: [[V18:%.*]] = kgen.struct.gep %arg0[[[#RESULT4:]]]
     // CHECK-NEXT: pop.store [[V17]], [[V18]] : !kgen.pointer<index>
     // CHECK-NEXT: kgen.param.constant
     // CHECK-NEXT: kgen.struct.gep
@@ -231,9 +230,9 @@ kgen.func @coroutine3(%arg0: i1, %arg1: index, %arg3: index) async -> index {
     // CHECK-NEXT: co.suspend {
     // CHECK-NEXT:   co.suspend.end
     // CHECK-NEXT: }
-    // CHECK-NEXT: [[V19:%.*]] = kgen.struct.gep %arg0[[[#FRAME11 - 3]]]
+    // CHECK-NEXT: [[V19:%.*]] = kgen.struct.gep %arg0[[[#RESULT4]]]
     // CHECK-NEXT: [[V20:%.*]] = pop.load [[V19]] : !kgen.pointer<index>
-    // CHECK-NEXT: [[V21:%.*]] = kgen.struct.gep %arg0[[[#FRAME11 + 1]]]
+    // CHECK-NEXT: [[V21:%.*]] = kgen.struct.gep %arg0[[[#FRAME9 + 2]]]
     // CHECK-NEXT: [[V22:%.*]] = pop.load [[V21]] : !kgen.pointer<index>
     // CHECK-NEXT: [[V23:%.*]] = kgen.call @bar([[V20]], [[V22]]) : (index, index) -> index
     // CHECK-NEXT: kgen.param.constant
@@ -298,18 +297,18 @@ kgen.func @coroutine_nested(%arg0: i1, %arg1: index, %arg3: index) async -> inde
          // CHECK-NEXT:   co.suspend {
          // CHECK-NEXT:     co.suspend.end
          // CHECK-NEXT:   }
-         // CHECK-NEXT:   [[V25:%.*]] = kgen.struct.gep %arg0[[[#FRAME10 - 2]]]
+         // CHECK-NEXT:   [[V25:%.*]] = kgen.struct.gep %arg0[[[#FRAME10 - 1]]]
          // CHECK-NEXT:   [[V26:%.*]] = pop.load [[V25]] : !kgen.pointer<index>
-         // CHECK-NEXT:   [[V27:%.*]] = kgen.struct.gep %arg0[[[#FRAME10 + 1]]]
+         // CHECK-NEXT:   [[V27:%.*]] = kgen.struct.gep %arg0[[[#FRAME10 + 2]]]
          // CHECK-NEXT:   [[V28:%.*]] = pop.load [[V27]] : !kgen.pointer<index>
          // CHECK-NEXT:   [[V29:%.*]] = kgen.call @bar([[V26]], [[V28]]) : (index, index) -> index
          // CHECK-NEXT:   hlcf.break "_loop_1"
          // CHECK-NEXT: }
          // CHECK-NEXT: hlcf.continue
          // CHECK-NEXT: }
-         // CHECK-NEXT: [[V18:%.*]] = kgen.struct.gep %arg0[[[#FRAME10 - 2]]]
+         // CHECK-NEXT: [[V18:%.*]] = kgen.struct.gep %arg0[[[#FRAME10 - 1]]]
          // CHECK-NEXT: [[V19:%.*]] = pop.load [[V18]] : !kgen.pointer<index>
-         // CHECK-NEXT: [[V20:%.*]] = kgen.struct.gep %arg0[[[#FRAME10 + 1]]]
+         // CHECK-NEXT: [[V20:%.*]] = kgen.struct.gep %arg0[[[#FRAME10 + 2]]]
          // CHECK-NEXT: [[V21:%.*]] = pop.load [[V20]] : !kgen.pointer<index>
          // CHECK-NEXT: [[V22:%.*]] = kgen.call @bar([[V19]], [[V21]]) : (index, index) -> index
          // CHECK-NEXT: hlcf.break "_loop_0"
@@ -365,9 +364,9 @@ kgen.func @coroutine_block_args3(%arg0: index) async -> index {
   // CHECK-NEXT:    }
   // CHECK-NEXT:    hlcf.yield
   // CHECK-NEXT:  } else {
-  // CHECK-NEXT:    [[V14:%.*]] = kgen.struct.gep %arg0[[[#FRAME6 - 1]]]
-  // CHECK-NEXT:    [[V15:%.*]] = pop.load [[V14]] : !kgen.pointer<index>
-  // CHECK-NEXT:    hlcf.break [[V15]] : index
+  // COM: No suspend lies between the loop head and the break, so the frame
+  // COM: evaluation reads %arg1 directly.
+  // CHECK-NEXT: hlcf.break %arg1 : index
   // CHECK-NEXT:  }
   // CHECK-NEXT:  [[V12:%.*]] = kgen.struct.gep %arg0[[[#FRAME6 - 1]]]
   // CHECK-NEXT:  [[V13:%.*]] = pop.load [[V12]] : !kgen.pointer<index>
@@ -549,9 +548,9 @@ kgen.func @coroutine_nested(%arg0: i1, %arg1: index, %arg3: index, %arg4: i1) as
   hlcf.loop "_loop_0" {
      hlcf.loop "_loop_1" {
        // CHECK: hlcf.loop "_loop_1" {
-       // CHECK-NEXT: [[V6:%.*]] = kgen.struct.gep %arg0[[[#FRAME7:]]]
+       // CHECK-NEXT: [[V6:%.*]] = kgen.struct.gep %arg0[[[#FRAME8:]]]
        // CHECK-NEXT: [[V7:%.*]] = pop.load [[V6]] : !kgen.pointer<index>
-       // CHECK-NEXT: [[V8:%.*]] = kgen.struct.gep %arg0[[[#FRAME7+2]]]
+       // CHECK-NEXT: [[V8:%.*]] = kgen.struct.gep %arg0[[[#FRAME8+3]]]
        // CHECK-NEXT: [[V9:%.*]] = pop.load [[V8]] : !kgen.pointer<index>
        // CHECK-NEXT: [[V10:%.*]] = kgen.call @bar([[V7]], [[V9]]) : (index, index) -> index
        %isThisDetected = kgen.call @bar(%result, %arg3): (index,index) -> index
@@ -598,7 +597,7 @@ kgen.func @coroutine_nested(%arg0: i1, %arg1: index, %arg3: index, %arg4: i1) as
   hlcf.loop "_loop_1" {
     // CHECK-NEXT: [[V6:%.*]] = kgen.struct.gep %arg0[[[#FRAME7:]]]
     // CHECK-NEXT: [[V7:%.*]] = pop.load [[V6]]
-    // CHECK-NEXT: [[V8:%.*]] = kgen.struct.gep %arg0[[[#FRAME7 + 2]]]
+    // CHECK-NEXT: [[V8:%.*]] = kgen.struct.gep %arg0[[[#FRAME7 + 3]]]
     // CHECK-NEXT: [[V9:%.*]] = pop.load [[V8]]
     // CHECK-NEXT: kgen.call @bar([[V7]], [[V9]])
     %isThisDetected = kgen.call @bar(%result, %arg3): (index,index) -> index
@@ -749,13 +748,13 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
   }
   kgen.func @offset(%arg0: i1 imm, %arg1: !kgen.pointer<none> byref_result) async no_inline {
     // CHECK-LABEL: kgen.func @offset_resume
-    // CHECK:      [[V1:%.*]] = index.constant 1
+    // CHECK:      [[V1:%.*]] = kgen.param.constant: scalar<index> = <1>
     // CHECK-NEXT: [[V3:%.*]] = kgen.struct.gep %arg0[[[#FRAME8:]]]
     // CHECK-NEXT: [[V4:%.*]] = pop.pointer.bitcast [[V3]]
     // CHECK-NEXT: [[V5:%.*]] = pop.offset [[V4]][[[V1]]] : !kgen.pointer<index>
     %0 = pop.stack_allocation 2 x index marked
     pop.stack_alloc.lifetime.start(%0) : !kgen.pointer<index>
-    %idx1 = index.constant 1
+    %idx1 = kgen.param.constant: scalar<index> = <1>
     %1 = pop.offset %0[%idx1] : !kgen.pointer<index>
     hlcf.loop {
       %arg0_sb = pop.cast_from_builtin %arg0 : i1 to !kgen.scalar<bool>
@@ -767,7 +766,7 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
       co.suspend (%hdl) {
         co.suspend.end
       }
-      // CHECK:      [[V6:%.*]] = index.constant 1
+      // CHECK:      [[V6:%.*]] = kgen.param.constant: scalar<index> = <1>
       // CHECK-NEXT: [[V7:%.*]] = kgen.struct.gep %arg0[[[#FRAME8]]]
       // CHECK-NEXT: [[V8:%.*]] = pop.pointer.bitcast [[V7]]
       // CHECK-NEXT: [[V9:%.*]] = pop.offset [[V8]][[[V6]]] : !kgen.pointer<index>
@@ -777,7 +776,7 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
       %3 = kgen.call @doSomething(%4) : (index) -> index
       hlcf.continue
     }
-    // CHECK:      [[V12:%.*]] = index.constant 1
+    // CHECK:      [[V12:%.*]] = kgen.param.constant: scalar<index> = <1>
     // CHECK-NEXT: [[V13:%.*]] = kgen.struct.gep %arg0[[[#FRAME8]]]
     // CHECK-NEXT: [[V14:%.*]] = pop.pointer.bitcast [[V13]]
     // CHECK-NEXT: [[V15:%.*]] = pop.offset [[V14]][[[V12]]] : !kgen.pointer<index>
@@ -872,8 +871,10 @@ kgen.func @trigger_creation(%arg0: i1, %arg1: index, %__result__: !kgen.pointer<
 
 // -----
 
+// COM: Verify a value defined before a loop is not passed to a nested loop directly across a suspend.
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
 kgen.func @coroutine(%arg0: i1, %arg1: index, %__result__: !kgen.pointer<index> byref_result) async -> index {
+  // CHECK-LABEL: kgen.func @coroutine_resume
   // CHECK: [[V2:%.*]] = kgen.call @doSomething({{.*}}) : (index) -> index
   // CHECK-NOT: hlcf.loop "_loop_1" (%arg2 = [[V2]] : index) {
   %x = kgen.call @doSomething(%arg1) : (index) -> index
@@ -902,6 +903,42 @@ kgen.func @coroutine(%arg0: i1, %arg1: index, %__result__: !kgen.pointer<index> 
 kgen.func @triggerCold(%arg0: i1, %arg1: index) {
    %coro = co.invoke[(i1, index, !kgen.pointer<index> byref_result) async -> index: @coroutine](%arg0, %arg1)
    hlcf.return
+}
+
+}
+
+// -----
+
+// COM: Verify that a loop operand defined in an earlier state is a use of that
+// COM: value, so the value is framed and seeded into the resume.
+module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
+kgen.func @block_arg_seed(%arg0: index) async -> index {
+  // CHECK-LABEL: kgen.func @block_arg_seed_hot_ramp
+  // CHECK: [[SEED:%.*]] = index.add
+  // CHECK-NEXT: kgen.struct.gep
+  // CHECK-NEXT: pop.store [[SEED]]
+  %x = index.add %arg0, %arg0
+  co.suspend (%hdl) {
+    co.suspend.end
+  }
+  hlcf.loop "_loop_0" (%lc = %x : index) {
+    co.suspend (%hdl) {
+      co.suspend.end
+    }
+    kgen.call @print(%lc) : (index) -> ()
+    hlcf.continue %lc : index
+  }
+  %c0 = index.constant 0
+  hlcf.return %c0 : index
+}
+
+// CHECK-LABEL: kgen.func @block_arg_seed_resume
+// CHECK: [[SEED_SLOT:%.*]] = kgen.struct.gep %arg0[8]
+// CHECK-NEXT: [[SEED:%.*]] = pop.load [[SEED_SLOT]] : !kgen.pointer<index>
+// CHECK-NEXT: hlcf.loop "_loop_0" ([[BLOCK_ARG:%.*]] = [[SEED]] : index)
+kgen.func @trigger(%arg0: index) async {
+  %coro = co.hot_invoke[(index) async -> index: @block_arg_seed](%arg0)
+  hlcf.return
 }
 
 }

@@ -14,15 +14,15 @@
 # RUN: %parse-mojo-isolated -mojo-search-paths=%S -verify-diagnostics %s
 
 # Test that @stable members cannot be declared in unstable structs/traits.
-# The actual warnings are defined in test_std_mock/__init__.mojo, which is an
-# opted-in package. This test triggers parsing of that package.
+# The actual warnings are defined in test_std_mock/declaration_diags.mojo, in
+# an opted-in package. This test triggers parsing of that package.
 #
 # In an opted-in package, types without @stable are considered unstable.
 # Declaring a @stable member inside an unstable type emits a warning because
 # users cannot rely on the member's stability if the containing type isn't
 # stable.
 
-from test_std_mock import *
+from test_std_mock.declaration_diags import *
 
 
 # To trigger the trait error, we need to implement the unstable trait.

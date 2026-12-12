@@ -161,16 +161,16 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
         """
         writer.write(self._file_name, ":", self._line, ":", self._col)
 
-    comptime _LineNiche = -1
-    comptime _LineByteOffset = reflect[Self].field_offset[name="_line"]()
+    comptime _line_niche = -1
+    comptime _line_byte_offset = reflect[Self].field_offset[name="_line"]()
 
     @staticmethod
     @inline(.always)
     @doc_hidden
     def write_niche(memory: MutPointer[MaybeUninit[Self], _]):
         memory.unsafe_bitcast[Byte]().unsafe_offset(
-            Self._LineByteOffset
-        ).unsafe_bitcast[Int]().write(Self._LineNiche)
+            Self._line_byte_offset
+        ).unsafe_bitcast[Int]().write(Self._line_niche)
 
     @staticmethod
     @inline(.always)
@@ -178,9 +178,9 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
     def isa_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> Bool:
         return (
             memory.unsafe_bitcast[Byte]()
-            .unsafe_offset(Self._LineByteOffset)
+            .unsafe_offset(Self._line_byte_offset)
             .unsafe_bitcast[Int]()[]
-            == Self._LineNiche
+            == Self._line_niche
         )
 
 
@@ -206,19 +206,25 @@ def source_location() -> SourceLocation:
         log_message("hello")  # Prints: [ /path/to/file.mojo : 4 ] hello
     ```
     """
-    var line, col, file_name = __mlir_op.`kgen.source_loc`[
+    var line, col, file_name, file_size = __mlir_op.`kgen.source_loc`[
         inlineCount=Int(0).__mlir_index__(),
         _type=Tuple[
             __mlir_type.index,
             __mlir_type.index,
-            __mlir_type.`!kgen.string`,
+            __mlir_type.`!kgen.pointer<scalar<si8>>`,
+            __mlir_type.index,
         ],
     ]()
 
     return SourceLocation(
         Int(SIMDLength(mlir_value=line)),
         Int(SIMDLength(mlir_value=col)),
-        StaticString(file_name),
+        StaticString(
+            _static_bytes=ImmPointer[_, ImmStaticOrigin](
+                kgen_pointer=file_name
+            ).unsafe_bitcast[Byte](),
+            length=Int(mlir_value=file_size),
+        ),
     )
 
 
@@ -270,17 +276,23 @@ def call_location[*, inline_count: Int = 1]() -> SourceLocation:
             print(e)
     ```
     """
-    var line, col, file_name = __mlir_op.`kgen.source_loc`[
+    var line, col, file_name, file_size = __mlir_op.`kgen.source_loc`[
         inlineCount=inline_count.__mlir_index__(),
         _type=Tuple[
             __mlir_type.index,
             __mlir_type.index,
-            __mlir_type.`!kgen.string`,
+            __mlir_type.`!kgen.pointer<scalar<si8>>`,
+            __mlir_type.index,
         ],
     ]()
 
     return SourceLocation(
         Int(SIMDLength(mlir_value=line)),
         Int(SIMDLength(mlir_value=col)),
-        StaticString(file_name),
+        StaticString(
+            _static_bytes=ImmPointer[_, ImmStaticOrigin](
+                kgen_pointer=file_name
+            ).unsafe_bitcast[Byte](),
+            length=Int(mlir_value=file_size),
+        ),
     )

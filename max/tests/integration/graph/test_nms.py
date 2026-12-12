@@ -27,7 +27,13 @@ from max.graph import (
     ops,
 )
 
-device_ref = DeviceRef.GPU() if accelerator_count() > 0 else DeviceRef.CPU()
+_DEVICES = [
+    DeviceRef.CPU(),
+    pytest.param(
+        DeviceRef.GPU(),
+        marks=pytest.mark.skipif(accelerator_count() == 0, reason="no GPU"),
+    ),
+]
 
 
 def _nms_reference(
@@ -89,9 +95,10 @@ def _nms_reference(
     return np.asarray(rows, dtype=np.int64).reshape(-1, 3)
 
 
+@pytest.mark.parametrize("device", _DEVICES)
 @pytest.mark.parametrize("num_classes", [1, 4])
 def test_nms_stays_on_device(
-    session: InferenceSession, num_classes: int
+    session: InferenceSession, device: DeviceRef, num_classes: int
 ) -> None:
     """``ops.non_maximum_suppression`` builds under
     ``DevicePlacementPolicy.Error`` on the input's device (no implicit
@@ -114,8 +121,8 @@ def test_nms_stays_on_device(
         boxes_np, scores_np, max_output, iou_threshold, score_threshold
     )
 
-    boxes_type = TensorType(DType.float32, boxes_np.shape, device_ref)
-    scores_type = TensorType(DType.float32, scores_np.shape, device_ref)
+    boxes_type = TensorType(DType.float32, boxes_np.shape, device)
+    scores_type = TensorType(DType.float32, scores_np.shape, device)
     with Graph(
         "nms_device",
         input_types=[boxes_type, scores_type],
@@ -137,7 +144,7 @@ def test_nms_stays_on_device(
                 device=DeviceRef.CPU(),
             ),
         )
-        assert result.device == device_ref
+        assert result.device == device
         graph.output(result)
 
     model = session.load(graph)
@@ -151,3 +158,24 @@ def test_nms_stays_on_device(
     assert rows.ndim == 2 and rows.shape[1] == 3
     assert rows.dtype == np.int64
     np.testing.assert_array_equal(rows, expected)
+
+
+@pytest.mark.parametrize("gpu_arg", [2, 3, 4])
+@pytest.mark.parametrize("device_id", [0, 1])
+def test_nms_thresholds_must_be_on_host(gpu_arg: int, device_id: int) -> None:
+    """Each scalar threshold (arguments 2-4) must live on the host."""
+    gpu = DeviceRef.GPU(device_id)
+    cpu = DeviceRef.CPU()
+    with Graph(
+        "nms_threshold_not_on_host",
+        input_types=[
+            TensorType(DType.float32, [1, 4, 4], gpu),
+            TensorType(DType.float32, [1, 1, 4], gpu),
+        ],
+    ) as graph:
+        boxes, scores = graph.inputs[0].tensor, graph.inputs[1].tensor
+        max_output = ops.constant(2, DType.int64, gpu if gpu_arg == 2 else cpu)
+        iou = ops.constant(0.5, DType.float32, gpu if gpu_arg == 3 else cpu)
+        score = ops.constant(0.0, DType.float32, gpu if gpu_arg == 4 else cpu)
+        with pytest.raises(ValueError, match="host device"):
+            ops.non_maximum_suppression(boxes, scores, max_output, iou, score)

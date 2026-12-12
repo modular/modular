@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+"""Base pipeline for the token-generating pipelines."""
+
 from __future__ import annotations
 
 import logging
@@ -52,7 +54,6 @@ from max.serve.pipelines.preprocess_cache_stats import (
 from max.serve.telemetry._trace_context import inject_trace_carrier
 from max.serve.telemetry.metrics import METRICS
 from max.serve.telemetry.stopwatch import StopWatch, record_ms
-from max.serve.telemetry.ttft_join import log_ttft_join
 from max.serve.worker_interface import ModelWorkerProxy
 from max.serve.worker_interface.lora_queue import LoRAQueue
 
@@ -76,7 +77,10 @@ class TokenGeneratorOutput:
     decoded_tokens: str | None = None
     # Combined decoded text from all reasoning tokens in this chunk
     decoded_reasoning_tokens: str | None = None
-    # Number of tokens in this chunk (1 for single token, N for chunk)
+    # Number of tokens in this chunk (1 for single token, N for chunk).
+    # Also counts delimiters the reasoning parser stripped before any
+    # reasoning was generated (a skipped think's bare close), so that
+    # completion_tokens stays exact while reasoning_tokens reports 0.
     token_count: int = 1
     # TODO: (MODELS-1118) determine whether to include logprobs for reasoning tokens in the response delta
     token_log_probabilities: list[float] | None = None
@@ -169,9 +173,10 @@ def _merge_outputs(chunks: list[TokenGeneratorOutput]) -> TokenGeneratorOutput:
 def _apply_stop_truncation(
     merged: TokenGeneratorOutput,
 ) -> TokenGeneratorOutput:
-    """Drop the stop string and anything after it from a flushed chunk's
-    content. The coalescer buffers, so a matched stop string is normally
-    wholly present in the merged text and located exactly by find().
+    """Drop the stop string and anything after it from a flushed chunk's content.
+
+    The coalescer buffers, so a matched stop string is normally wholly present in the
+    merged text and located exactly by find().
 
     Accepted limitation: a stop string split across an already-emitted prior
     chunk boundary cannot be retroactively trimmed. This matches every
@@ -222,6 +227,8 @@ async def _coalesce_chunks(
 
 
 class BasePipeline(Generic[BaseContextType, RequestType, PipelineOutputType]):
+    """Shared request, batch, and output handling for the pipelines."""
+
     def __init__(
         self,
         model_name: str,
@@ -267,6 +274,23 @@ async def _awaiting_admission(
         yield
     finally:
         model_worker.note_awaiting_admission(-1)
+
+
+def _bill_stripped(stripped: int, reasoning_started: bool) -> tuple[int, int]:
+    """Splits parser-stripped delimiter tokens into usage buckets.
+
+    Returns ``(token_count, reasoning_token_count)`` increments. Delimiters
+    are reasoning tokens once the model has opened a think span. Before that
+    the only stripped token is the bare close a model emits when it chooses
+    not to think (adaptive thinking, or a template-prefilled ``<think>`` the
+    model closes at once). That reply has no reasoning text, so billing its
+    delimiter as a reasoning token reports reasoning_tokens=1 against an
+    empty reasoning_content; it is billed as a plain completion token
+    instead, which keeps completion_tokens equal to the generated count.
+    """
+    if reasoning_started:
+        return 0, stripped
+    return stripped, 0
 
 
 class TokenGeneratorPipeline(
@@ -363,9 +387,10 @@ class TokenGeneratorPipeline(
         # carried onto the next emitted chunk so token_ids and usage stay
         # complete.
         skipped_token_ids: list[int] = []
-        # Prefill often stamps hops on a delimiter-only first output that
-        # this loop skips. Keep the last stamp until METRICS.ttft.
-        ttft_join_hops: dict[str, float] | None = None
+        # Whether the model has generated any reasoning: a think-start
+        # delimiter or reasoning text. Decides which usage bucket stripped
+        # delimiters land in (see ``_bill_stripped``).
+        reasoning_started = False
 
         # For reasoning models, we assume that there is always a reasoning span at the very start
         # We do not support multiple reasoning spans per response
@@ -379,18 +404,13 @@ class TokenGeneratorPipeline(
             reasoning_parser.reset()
         is_still_reasoning = reasoning_parser is not None
 
-        ipt_ms = 0.0
-        api_pre_tokenize_ms = 0.0
-        api_submit_ms = 0.0
         async with _awaiting_admission(self.model_worker):
             if request.timestamp_ns:
-                api_pre_tokenize_ms = StopWatch(
-                    start_ns=request.timestamp_ns
-                ).elapsed_ms
-                METRICS.di_api_pre_tokenize(api_pre_tokenize_ms)
-            with record_ms(METRICS.input_time) as ipt_sw:
+                METRICS.di_api_pre_tokenize(
+                    StopWatch(start_ns=request.timestamp_ns).elapsed_ms
+                )
+            with record_ms(METRICS.input_time):
                 context = await self.tokenizer.new_context(request)
-            ipt_ms = ipt_sw.elapsed_ms
             # Read after tokenization, which is what moved the cache's
             # counters. Nothing is published for a text-only request.
             self._preprocess_cache_stats.record(
@@ -469,8 +489,7 @@ class TokenGeneratorPipeline(
             response_stream = await self.model_worker.stream(
                 context.request_id, context
             )
-            api_submit_ms = submit_sw.elapsed_ms
-            METRICS.di_api_submit(api_submit_ms)
+            METRICS.di_api_submit(submit_sw.elapsed_ms)
 
         async def _generate() -> AsyncGenerator[TokenGeneratorOutput, None]:
             nonlocal \
@@ -478,9 +497,7 @@ class TokenGeneratorPipeline(
                 num_generated_tokens, \
                 first_chunk_yielded, \
                 is_still_reasoning, \
-                ttft_join_hops
-            first_worker_recv_ms: float | None = None
-            skipped_n = 0
+                reasoning_started
             try:
                 with record_ms(METRICS.output_time):
                     async for responses, batch_id in response_stream:
@@ -488,10 +505,6 @@ class TokenGeneratorPipeline(
                         assert len(responses) > 0
                         assert isinstance(responses[0], TextGenerationOutput)
                         response = TextGenerationOutput.merge(responses)
-                        if first_worker_recv_ms is None:
-                            first_worker_recv_ms = ttft_sw.elapsed_ms
-                        if response.ttft_join_hops_ms:
-                            ttft_join_hops = response.ttft_join_hops_ms
 
                         num_generated_tokens += len(response.tokens)
 
@@ -534,6 +547,11 @@ class TokenGeneratorPipeline(
                                 )
                                 or None
                             )
+                            reasoning_started = (
+                                reasoning_started
+                                or is_still_reasoning
+                                or reasoning_tokens is not None
+                            )
 
                         if tokens is None and reasoning_tokens is None:
                             # If the status is not done and there were no
@@ -557,15 +575,21 @@ class TokenGeneratorPipeline(
                                 # extract_reasoning stripped down to nothing.
                                 # They were genuinely generated and consumed
                                 # the token budget, so they must still be
-                                # billed -- as reasoning tokens, since that's
-                                # what they are -- or a max_tokens=1 request
-                                # that stops on a bare think-start delimiter
-                                # reports completion_tokens=0 (CENG-932).
+                                # billed, or a max_tokens=1 request that stops
+                                # on a bare think-start delimiter reports
+                                # completion_tokens=0 (CENG-932).
+                                (
+                                    stripped_token_count,
+                                    stripped_reasoning_count,
+                                ) = _bill_stripped(
+                                    len(skipped_token_ids)
+                                    + len(response.tokens),
+                                    reasoning_started,
+                                )
                                 yield TokenGeneratorOutput(
                                     status=response.final_status,
-                                    token_count=0,
-                                    reasoning_token_count=len(skipped_token_ids)
-                                    + len(response.tokens),
+                                    token_count=stripped_token_count,
+                                    reasoning_token_count=stripped_reasoning_count,
                                     prompt_token_count=context.tokens.prompt_length,
                                     cached_token_count=response.num_cached_tokens
                                     if not first_chunk_yielded
@@ -582,8 +606,6 @@ class TokenGeneratorPipeline(
                                 )
                             else:
                                 skipped_token_ids.extend(response.tokens)
-                            if not first_chunk_yielded:
-                                skipped_n += 1
                             continue
 
                         token_count = len(tokens) if tokens is not None else 0
@@ -667,23 +689,8 @@ class TokenGeneratorPipeline(
                         if is_first_chunk:
                             server_ttft_ms = ttft_sw.elapsed_ms
                             METRICS.ttft(server_ttft_ms)
-                            hops = (
-                                dict(ttft_join_hops) if ttft_join_hops else {}
-                            )
-                            hops["api_pre_tokenize_ms"] = api_pre_tokenize_ms
-                            hops["api_submit_ms"] = api_submit_ms
-                            yield_gap_ms = (
-                                server_ttft_ms - first_worker_recv_ms
-                                if first_worker_recv_ms is not None
-                                else 0.0
-                            )
-                            log_ttft_join(
-                                request_id=request.request_id,
-                                server_ttft_ms=server_ttft_ms,
-                                ipt_ms=ipt_ms,
-                                hops=hops,
-                                skipped_n=skipped_n,
-                                yield_gap_ms=yield_gap_ms,
+                            METRICS.ttft_by_prompt_length(
+                                server_ttft_ms, context.tokens.prompt_length
                             )
                             decode_sw.reset()
                             first_chunk_yielded = True
@@ -692,11 +699,23 @@ class TokenGeneratorPipeline(
                             decode_elapsed_ms = decode_sw.elapsed_ms
                         itl.reset()
 
+                        # Delimiters stripped from this chunk and earlier
+                        # fully stripped chunks are billed here, by the
+                        # same rule as the terminal case above.
+                        stripped_token_count, stripped_reasoning_count = (
+                            _bill_stripped(
+                                len(skipped_token_ids)
+                                + len(response.tokens)
+                                - token_count
+                                - reasoning_token_count,
+                                reasoning_started,
+                            )
+                        )
                         yield TokenGeneratorOutput(
                             status=status,
                             decoded_tokens=decoded_tokens,
                             decoded_reasoning_tokens=decoded_reasoning_tokens,
-                            token_count=token_count,
+                            token_count=token_count + stripped_token_count,
                             token_log_probabilities=token_log_prob_values,
                             top_log_probabilities=top_token_log_prob_values,
                             sampled_tokens=sampled_token_values,
@@ -704,12 +723,8 @@ class TokenGeneratorPipeline(
                             cached_token_count=response.num_cached_tokens
                             if is_first_chunk
                             else None,
-                            # Delimiters stripped from this chunk and earlier
-                            # fully stripped chunks are billed here, by the
-                            # same rule as the terminal case above.
-                            reasoning_token_count=len(skipped_token_ids)
-                            + len(response.tokens)
-                            - token_count,
+                            reasoning_token_count=reasoning_token_count
+                            + stripped_reasoning_count,
                             stop_sequence=stop_sequence_match,
                             batch_id=batch_id,
                             token_ids=skipped_token_ids + list(response.tokens),

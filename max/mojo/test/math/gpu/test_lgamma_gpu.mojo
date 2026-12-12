@@ -14,10 +14,9 @@
 from std.math import frexp, inf, isinf, isnan, lgamma, max, nan
 from std.math.math import _call_libm
 from std.sys import simd_width_of
-from std.sys.info import default_accelerator
 
 from max.algorithm.functional import elementwise
-from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from std.testing import TestSuite
 from test_utils.math import (
     lgamma_bit_refs,
@@ -96,7 +95,7 @@ def _fill_inputs[dtype: DType](mut host: DeviceBuffer[dtype]) raises:
         h[length - 4] = inf[dtype]()
         h[length - 3] = -inf[dtype]()
         h[length - 2] = nan[dtype]()
-        h[length - 1] = Scalar[dtype].MAX_FINITE
+        h[length - 1] = Scalar[dtype].max_finite
 
 
 # (x, lgamma(x)) next to negative integers and at half-integers.
@@ -158,11 +157,11 @@ def _run_refs[
     def func[
         simd_width: Int, alignment: Int = 1
     ](idx0: Coord) {var out_buffer, var in_buffer}:
-        var idx = Int(idx0[0].value())
+        var idx = Int(idx0[0])
         var val = in_buffer.unsafe_ptr().unsafe_load[width=simd_width](idx)
         out_buffer.unsafe_ptr().unsafe_store[width=simd_width](idx, lgamma(val))
 
-    elementwise[1, target="gpu"](func, Coord(n), ctx)
+    elementwise[1](func, Coord(n), ctx)
 
     comptime mbits = DType.mantissa_width[dtype]()
     with out_device.map_to_host() as out_host:
@@ -264,11 +263,11 @@ def _run[
     def func[
         simd_width: Int, alignment: Int = 1
     ](idx0: Coord) {var out_buffer, var in_buffer}:
-        var idx = Int(idx0[0].value())
+        var idx = Int(idx0[0])
         var val = in_buffer.unsafe_ptr().unsafe_load[width=simd_width](idx)
         out_buffer.unsafe_ptr().unsafe_store[width=simd_width](idx, lgamma(val))
 
-    elementwise[pack_size, target="gpu"](func, Coord(length), ctx)
+    elementwise[pack_size](func, Coord(length), ctx)
 
     var gpu_stats = _ErrStats(0, 0, 0)
     var host_stats = _ErrStats(0, 0, 0)

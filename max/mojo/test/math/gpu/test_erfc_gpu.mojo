@@ -11,13 +11,13 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.math import erfc, inf, isinf, isnan, nan
-from std.math.math import _call_libm
-from std.sys import bit_width_of, default_accelerator, simd_width_of
+from std.math import align_up, erfc, inf, isinf, isnan, nan
+from std.sys import bit_width_of, simd_width_of
 
 from max.algorithm.functional import elementwise
-from max.gpu.host import DeviceBuffer, DeviceContext
+from max.gpu.host import DeviceBuffer, DeviceContext, default_accelerator
 from std.testing import assert_true, TestSuite
+from test_utils.math import libm_call_f64
 
 from std.utils.coord import Coord
 
@@ -41,28 +41,19 @@ def _ulp_diff[
 ) -> Int where dtype.is_floating_point():
     """Counts the floats between `got` and `want`. Bit-identical values give
     0, as do two NaNs of any payload or sign; a NaN against a non-NaN, an
-    infinity, or differing signs (other than +0 and -0) give `Int.MAX`."""
+    infinity, or differing signs (other than +0 and -0) give `Int.max`."""
     comptime sign = UInt64(1) << UInt64(bit_width_of[dtype]() - 1)
     var a = got.to_bits().cast[.uint64]()
     var b = want.to_bits().cast[.uint64]()
     if a == b or (isnan(got) and isnan(want)):
         return 0
     if isnan(got) or isnan(want) or isinf(got) or isinf(want):
-        return Int.MAX
+        return Int.max
     var ma = a & (sign - 1)
     var mb = b & (sign - 1)
     if ((a ^ b) & sign) != 0:
-        return Int(ma + mb) if ma == 0 or mb == 0 else Int.MAX
+        return Int(ma + mb) if ma == 0 or mb == 0 else Int.max
     return Int(max(ma, mb) - min(ma, mb))
-
-
-def _reference[
-    dtype: DType
-](x: Scalar[dtype]) -> Scalar[dtype] where dtype.is_floating_point():
-    """Returns erfc from host libm, rounded to `dtype`."""
-    comptime if dtype == .float64:
-        return _call_libm["erfc"](x)
-    return _call_libm["erfc"](x.cast[.float64]()).cast[dtype]()
 
 
 def _special_values[
@@ -89,8 +80,8 @@ def _special_values[
         28.0,
         -28.0,
         subnormal_erfc_x,
-        Scalar[dtype].MAX_FINITE,
-        Scalar[dtype].MIN_FINITE,
+        Scalar[dtype].max_finite,
+        Scalar[dtype].min_finite,
     ]
 
 
@@ -119,11 +110,11 @@ def _run_erfc[
     def func[
         simd_width: Int, alignment: Int = 1
     ](idx0: Coord) {var out_buffer, var in_buffer}:
-        var idx = Int(idx0[0].value())
+        var idx = Int(idx0[0])
         var val = in_buffer.unsafe_ptr().unsafe_load[width=simd_width](idx)
         out_buffer.unsafe_ptr().unsafe_store[width=simd_width](idx, erfc(val))
 
-    elementwise[pack_size, target="gpu"](func, Coord(length), ctx)
+    elementwise[pack_size](func, Coord(length), ctx)
 
     var gpu_worst = 0
     var cpu_worst = 0
@@ -132,7 +123,7 @@ def _run_erfc[
     with in_device.map_to_host() as in_host, out_device.map_to_host() as out_host:
         for i in range(length):
             var x = in_host[i]
-            var want = _reference(x)
+            var want = libm_call_f64["erfc"](x)
             var gpu = _ulp_diff(out_host[i], want)
             var cpu = _ulp_diff(erfc(x), want)
             if gpu > gpu_worst:
@@ -168,7 +159,7 @@ def test_erfc_f64_hard_cases() raises:
             6.10057131957997e-05,
         ]
         var n = len(inputs)
-        var padded = (n + pack_size - 1) // pack_size * pack_size
+        var padded = align_up(n, pack_size)
         var in_device = ctx.enqueue_create_buffer[dtype](padded)
         var out_device = ctx.enqueue_create_buffer[dtype](padded)
         with in_device.map_to_host() as in_host:
@@ -182,13 +173,13 @@ def test_erfc_f64_hard_cases() raises:
         def func[
             simd_width: Int, alignment: Int = 1
         ](idx0: Coord) {var out_buffer, var in_buffer}:
-            var idx = Int(idx0[0].value())
+            var idx = Int(idx0[0])
             var val = in_buffer.unsafe_ptr().unsafe_load[width=simd_width](idx)
             out_buffer.unsafe_ptr().unsafe_store[width=simd_width](
                 idx, erfc(val)
             )
 
-        elementwise[pack_size, target="gpu"](func, Coord(padded), ctx)
+        elementwise[pack_size](func, Coord(padded), ctx)
 
         with out_device.map_to_host() as out_host:
             for i in range(n):

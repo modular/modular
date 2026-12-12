@@ -24,9 +24,9 @@ comptime NUM_BINS = 256
 
 # ========================== KERNEL CODE ==========================
 def histogram_kernel(
-    image: UnsafePointer[UInt8, ImmutAnyOrigin],
-    bins: UnsafePointer[UInt32, MutAnyOrigin],
-    bins_pool: UnsafePointer[UInt32, MutAnyOrigin],
+    image: ImmPointer[UInt8, ImmUntrackedOrigin],
+    bins: MutPointer[UInt32, MutUntrackedOrigin],
+    bins_pool: MutPointer[UInt32, MutUntrackedOrigin],
     width: UInt32,
     height: UInt32,
 ):
@@ -40,12 +40,12 @@ def histogram_kernel(
         height: Image height.
     """
     # Each block gets its own private copy of bins in global memory
-    var bins_priv = bins_pool + block_idx.x * NUM_BINS
+    var bins_priv = bins_pool.unsafe_offset(block_idx.x * NUM_BINS)
 
     var i = UInt32(block_idx.x) * UInt32(256) + UInt32(thread_idx.x)
     if i < width * height:
         var b = image[Int(i)]
-        _ = Atomic.fetch_add(bins_priv + Int(b), UInt32(1))
+        _ = Atomic.fetch_add(bins_priv.unsafe_offset(Int(b)), UInt32(1))
 
     barrier()
 
@@ -53,14 +53,14 @@ def histogram_kernel(
     var b = UInt32(thread_idx.x)
     while b < NUM_BINS:
         if bins_priv[Int(b)] > 0:
-            _ = Atomic.fetch_add(bins + Int(b), bins_priv[Int(b)])
+            _ = Atomic.fetch_add(bins.unsafe_offset(Int(b)), bins_priv[Int(b)])
         b += UInt32(256)
 
 
 # ========================== TEST CODE ==========================
 def cpu_histogram(
-    image: UnsafePointer[mut=False, UInt8, _],
-    bins: UnsafePointer[mut=True, UInt32, _],
+    image: ImmPointer[UInt8, _],
+    bins: MutPointer[UInt32, _],
     width: UInt32,
     height: UInt32,
 ):
@@ -83,9 +83,9 @@ def main() raises:
     var total_pixels = Int(width * height)
 
     # Host memory allocation
-    var h_image = alloc[UInt8](total_pixels)
-    var h_bins = alloc[UInt32](NUM_BINS)
-    var h_ref = alloc[UInt32](NUM_BINS)
+    var h_image = List(length=total_pixels, fill=UInt8(0))
+    var h_bins = List(length=NUM_BINS, fill=UInt32(0))
+    var h_ref = List(length=NUM_BINS, fill=UInt32(0))
 
     # Calculate number of blocks
     var threads_per_block = 256
@@ -94,11 +94,6 @@ def main() raises:
     # Initialize image with random values
     for i in range(total_pixels):
         h_image[i] = UInt8(random_ui64(0, NUM_BINS - 1))
-
-    # Initialize bins to zero
-    for i in range(NUM_BINS):
-        h_bins[i] = 0
-        h_ref[i] = 0
 
     print(
         "Launching histogram kernel (Fig 9.9) with",
@@ -120,11 +115,8 @@ def main() raises:
         ctx.enqueue_copy(d_bins, h_bins)
 
         # Zero out bins_pool
-        var zeros = alloc[UInt32](blocks * NUM_BINS)
-        for i in range(blocks * NUM_BINS):
-            zeros[i] = 0
+        var zeros = List(length=blocks * NUM_BINS, fill=UInt32(0))
         ctx.enqueue_copy(d_bins_pool, zeros)
-        zeros.free()
 
         # Launch kernel
         ctx.enqueue_function[histogram_kernel](
@@ -140,9 +132,11 @@ def main() raises:
         # Copy result back to host
         ctx.enqueue_copy(h_bins, d_bins)
         ctx.synchronize()
+        # Keep `zeros` alive until its async copy completes.
+        _ = zeros^
 
     # Run CPU reference
-    cpu_histogram(h_image, h_ref, width, height)
+    cpu_histogram(h_image.unsafe_ptr(), h_ref.unsafe_ptr(), width, height)
 
     # Verify results
     var errors = 0
@@ -153,11 +147,6 @@ def main() raises:
                     "Error at bin", i, ": CPU=", h_ref[i], ", GPU=", h_bins[i]
                 )
             errors += 1
-
-    # Cleanup
-    h_image.free()
-    h_bins.free()
-    h_ref.free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

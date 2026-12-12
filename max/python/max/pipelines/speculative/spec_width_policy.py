@@ -18,7 +18,6 @@ import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from .adaptive_width import parse_adaptive_widths
 from .config import SpeculativeConfig
 from .depth_schedule import build_depth_lookup
 
@@ -119,13 +118,8 @@ class SpecWidthPolicy:
         adaptive_min_batch_size = 1
         configured_mixed: int | None = None
         if spec_config is not None and num_speculative_tokens > 0:
-            # Parsed here rather than at config read because ``dflash`` reads
-            # its ceiling from the draft checkpoint.
-            if spec_config.adaptive_speculative_widths is not None:
-                adaptive = parse_adaptive_widths(
-                    spec_config.adaptive_speculative_widths,
-                    num_speculative_tokens,
-                )
+            if (ladder := spec_config.adaptive_verify_widths) is not None:
+                adaptive = list(ladder)
                 adaptive_min_batch_size = (
                     spec_config.adaptive_speculative_min_batch_size
                 )
@@ -174,6 +168,14 @@ class SpecWidthPolicy:
     def verifies_mixed_steps(self) -> bool:
         """Whether a mixed prefill+decode step verifies any drafts."""
         return self.mixed != 0
+
+    @property
+    def max_mixed_width(self) -> int:
+        """The most drafts a mixed step verifies per decode row.
+
+        ``mixed`` unset follows the schedule, which the draft depth caps.
+        """
+        return self.num_speculative_tokens if self.mixed is None else self.mixed
 
     def log_summary(self) -> None:
         """Logs every setting that narrows a step below the full draft depth."""

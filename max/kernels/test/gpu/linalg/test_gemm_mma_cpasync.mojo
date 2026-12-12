@@ -45,38 +45,26 @@ def run_gemm_mma_cpasync[
     reference applies either way.
     """
     print(
-        "== gemm_tc  M=",
-        gemm_m,
-        " K=",
-        gemm_k,
-        " N=",
-        gemm_n,
-        " tile_k=",
-        tile_k,
-        " swapAB=",
-        swapAB,
+        t"== gemm_tc  M= {gemm_m}  K= {gemm_k}  N= {gemm_n}  tile_k= {tile_k} "
+        t" swapAB= {swapAB}"
     )
-    print("dtypes: act=", a_type, " weight=", b_type, " out=", c_type)
+    print(t"dtypes: act= {a_type}  weight= {b_type}  out= {c_type}")
 
     var act_size = gemm_m * gemm_k
     var weight_size = gemm_n * gemm_k
     var out_size = gemm_m * gemm_n
 
     # Host buffers.
-    var act_host = alloc[Scalar[a_type]](act_size)
-    var weight_host = alloc[Scalar[b_type]](weight_size)
-    var out_host = alloc[Scalar[c_type]](out_size)
-    var ref_host = alloc[Scalar[c_type]](out_size)
+    var act_host = List(length=act_size, fill=Scalar[a_type](0))
+    var weight_host = List(length=weight_size, fill=Scalar[b_type](0))
+    var out_host = List(length=out_size, fill=Scalar[c_type](0))
+    var ref_host = List(length=out_size, fill=Scalar[c_type](0))
 
     for i in range(act_size):
         act_host[i] = random_float64(min=-0.5, max=0.5).cast[a_type]()
 
     for i in range(weight_size):
         weight_host[i] = random_float64(min=-0.5, max=0.5).cast[b_type]()
-
-    for i in range(out_size):
-        out_host[i] = Scalar[c_type](0)
-        ref_host[i] = Scalar[c_type](0)
 
     # Device buffers.
     var act_dev = ctx.enqueue_create_buffer[a_type](act_size)
@@ -109,6 +97,8 @@ def run_gemm_mma_cpasync[
         ctx,
     )
     ctx.synchronize()
+    _ = act_host^
+    _ = weight_host^
 
     var ref_tensor = TileTensor(ref_dev, c_shape)
     vendor_blas.matmul(
@@ -127,15 +117,15 @@ def run_gemm_mma_cpasync[
     ctx.synchronize()
 
     # Compare in f32.
-    var out_f32 = alloc[Float32](out_size)
-    var ref_f32 = alloc[Float32](out_size)
+    var out_f32 = List(length=out_size, fill=Float32(0))
+    var ref_f32 = List(length=out_size, fill=Float32(0))
     for i in range(out_size):
         out_f32[i] = out_host[i].cast[.float32]()
         ref_f32[i] = ref_host[i].cast[.float32]()
 
     assert_almost_equal(
-        out_f32,
-        ref_f32,
+        out_f32.unsafe_ptr(),
+        ref_f32.unsafe_ptr(),
         num_elements=out_size,
         atol=1e-2,
         rtol=5e-2,
@@ -157,27 +147,19 @@ def run_gemm_mma_cpasync_residual[
     the correct location even when the kernel tiles the transposed problem.
     """
     print(
-        "== gemm_tc+residual  M=",
-        gemm_m,
-        " K=",
-        gemm_k,
-        " N=",
-        gemm_n,
-        " tile_k=",
-        tile_k,
-        " swapAB=",
-        swapAB,
+        t"== gemm_tc+residual  M= {gemm_m}  K= {gemm_k}  N= {gemm_n}  tile_k="
+        t" {tile_k}  swapAB= {swapAB}"
     )
 
     var act_size = gemm_m * gemm_k
     var weight_size = gemm_n * gemm_k
     var out_size = gemm_m * gemm_n
 
-    var act_host = alloc[Scalar[a_type]](act_size)
-    var weight_host = alloc[Scalar[b_type]](weight_size)
-    var residual_host = alloc[Scalar[c_type]](out_size)
-    var out_host = alloc[Scalar[c_type]](out_size)
-    var ref_host = alloc[Scalar[c_type]](out_size)
+    var act_host = List(length=act_size, fill=Scalar[a_type](0))
+    var weight_host = List(length=weight_size, fill=Scalar[b_type](0))
+    var residual_host = List(length=out_size, fill=Scalar[c_type](0))
+    var out_host = List(length=out_size, fill=Scalar[c_type](0))
+    var ref_host = List(length=out_size, fill=Scalar[c_type](0))
 
     for i in range(act_size):
         act_host[i] = random_float64(min=-0.5, max=0.5).cast[a_type]()
@@ -185,8 +167,6 @@ def run_gemm_mma_cpasync_residual[
         weight_host[i] = random_float64(min=-0.5, max=0.5).cast[b_type]()
     for i in range(out_size):
         residual_host[i] = random_float64(min=-0.5, max=0.5).cast[c_type]()
-        out_host[i] = Scalar[c_type](0)
-        ref_host[i] = Scalar[c_type](0)
 
     var act_dev = ctx.enqueue_create_buffer[a_type](act_size)
     var weight_dev = ctx.enqueue_create_buffer[b_type](weight_size)
@@ -230,6 +210,8 @@ def run_gemm_mma_cpasync_residual[
         ctx,
     )
     ctx.synchronize()
+    _ = act_host^
+    _ = weight_host^
 
     var ref_tensor = TileTensor(ref_dev, c_shape)
     vendor_blas.matmul(
@@ -245,8 +227,8 @@ def run_gemm_mma_cpasync_residual[
     ctx.enqueue_copy(out_host, out_dev)
     ctx.synchronize()
 
-    var out_f32 = alloc[Float32](out_size)
-    var ref_f32 = alloc[Float32](out_size)
+    var out_f32 = List(length=out_size, fill=Float32(0))
+    var ref_f32 = List(length=out_size, fill=Float32(0))
     for i in range(out_size):
         out_f32[i] = out_host[i].cast[.float32]()
         ref_f32[i] = (
@@ -254,8 +236,8 @@ def run_gemm_mma_cpasync_residual[
         )
 
     assert_almost_equal(
-        out_f32,
-        ref_f32,
+        out_f32.unsafe_ptr(),
+        ref_f32.unsafe_ptr(),
         num_elements=out_size,
         atol=1e-2,
         rtol=5e-2,
@@ -274,16 +256,8 @@ def run_gemm_mma_cpasync_epilogue_fn[
     of two scale keeps the comparison against the plain kernel exact.
     """
     print(
-        "== gemm_tc+epilogue_fn  M=",
-        gemm_m,
-        " K=",
-        gemm_k,
-        " N=",
-        gemm_n,
-        " tile_k=",
-        tile_k,
-        " swapAB=",
-        swapAB,
+        t"== gemm_tc+epilogue_fn  M= {gemm_m}  K= {gemm_k}  N= {gemm_n} "
+        t" tile_k= {tile_k}  swapAB= {swapAB}"
     )
     comptime dtype = DType.bfloat16
     var act_size = gemm_m * gemm_k
@@ -316,8 +290,8 @@ def run_gemm_mma_cpasync_epilogue_fn[
         dtype: DType, width: SIMDLength, *, alignment: Int
     ](idx: Coord, val: SIMD[dtype, width]) {var out_tensor}:
         comptime assert idx.rank == 2, "the matmul epilogue contract is rank 2"
-        var row_scale = -2 if Int(idx[0].value()) % 2 == 1 else 2
-        out_tensor.store[width=width](
+        var row_scale = -2 if Int(idx[0]) % 2 == 1 else 2
+        out_tensor.store(
             idx,
             (val * SIMD[dtype, width](row_scale)).cast[out_tensor.dtype](),
         )

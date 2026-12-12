@@ -12,11 +12,12 @@
 # ===----------------------------------------------------------------------=== #
 
 import std.os
-from std.pathlib import DIR_SEPARATOR, Path, cwd
+from std.pathlib import dir_separator, Path, cwd
 from std.tempfile import NamedTemporaryFile
 
 from std.reflection import source_location
-from test_utils import check_write_to
+from std.sys import CompilationTarget, size_of
+from test_utils import check_niches, check_write_to
 from std.testing import (
     assert_equal,
     assert_false,
@@ -36,7 +37,7 @@ def test_path() raises:
     assert_equal(String(Path("/foo") / "bar" / "jar"), "/foo/bar/jar")
 
     assert_equal(
-        String(Path("/foo" + DIR_SEPARATOR) / "bar" / "jar"), "/foo/bar/jar"
+        String(Path("/foo" + dir_separator) / "bar" / "jar"), "/foo/bar/jar"
     )
 
     assert_not_equal(Path().stat().st_mode, 0)
@@ -100,6 +101,18 @@ def test_read_write_bytes() raises:
         assert_equal(List[Byte](data), file.read_bytes())
 
 
+def test_read_bytes_error_names_path() raises:
+    # Opening a directory for reading succeeds, so the error comes from the
+    # read itself.
+    var dir = Path(std.os.getenv("TEST_TMPDIR"))
+    try:
+        _ = dir.read_bytes()
+    except e:
+        assert_true(String(e).startswith(String("read ", dir, ": ")))
+    else:
+        raise Error("`read_bytes()` read a directory")
+
+
 def get_user_path() -> Path:
     return Path("/home/user")
 
@@ -140,6 +153,17 @@ def test_home() raises:
 
     # Ensure other tests in this process aren't broken by changing the home dir.
     set_home(original_home)
+
+
+def test_devnull() raises:
+    comptime if CompilationTarget.is_linux() or CompilationTarget.is_macos():
+        var devnull = Path.devnull()
+        assert_equal(devnull, Path("/dev/null"))
+        assert_true(devnull.exists())
+
+        # Writes are discarded and reads return end of file.
+        devnull.write_text("discarded")
+        assert_equal(devnull.read_text(), "")
 
 
 def test_stat() raises:
@@ -266,6 +290,23 @@ def test_write_repr_to() raises:
         expected="Path('/absolute/path')",
         is_repr=True,
     )
+
+
+def test_path_niche() raises:
+    assert_equal(Path.niche_count(), String.niche_count())
+    assert_equal(size_of[Optional[Path]](), size_of[Path]())
+    check_niches[Path]()
+
+    var some = Optional(Path("a/b"))
+    assert_true(some)
+    assert_equal(some, Path("a/b"))
+
+    var empty = Optional(Path(""))
+    assert_true(empty)
+    assert_equal(empty, Path(""))
+
+    var none = Optional[Path](None)
+    assert_false(none)
 
 
 def main() raises:

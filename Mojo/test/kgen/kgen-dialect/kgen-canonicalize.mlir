@@ -2,22 +2,6 @@
 
 #undef = #interp.memory_handle<8, "" string>
 
-// Check that constant are only hoisted from subprogram regions if there is no
-// debuginfo scope given.
-#subprogram = #debuginfo.subprogram<sourceName = <"foo">> : !debuginfo.subroutine<() -> (): DW_CC_normal>
-#subprogram1 = #debuginfo.subprogram<sourceName = <"SomeClosure">> : !debuginfo.subroutine<() -> (): DW_CC_normal>
-
-#loc1 = loc("foo.mlir":44:1)
-#loc2 = loc("foo.mlir":325:11)
-#loc3 = loc("bar.mlir":327:17)
-#loc4 = loc(fused<#subprogram>[#loc1])
-#loc5 = loc(fused<#subprogram1>[#loc2])
-#loc6 = loc(fused<#subprogram1>[#loc3])
-#call_loc = #debuginfo.call_loc<#loc4>
-#loc7 = loc(fused<#call_loc>[#loc2])
-#loc8 = loc(fused<#subprogram1>[#loc7])
-#loc9 = loc(fused<#call_loc>[#loc2])
-
 #sp = #debuginfo.subprogram<sourceName = <"foo">> : !debuginfo.subroutine<() -> (): DW_CC_normal>
 #loc_lvl3 = loc(fused<#sp>["level -3":2:2])
 #loc_lvl2 = loc(callsite(#loc_lvl3 at fused<#sp>["level -2":1:1]))
@@ -25,6 +9,10 @@
 
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="p:32:32">} {
 
+// CHECK-DAG: #[[LOC_FILE_1:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "level -1\00" string>
+// CHECK-DAG: #[[LOC_FILE_2:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "level -2\00" string>
+// CHECK-DAG: #[[LOC_FILE_3:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "level -3\00" string>
+// CHECK-DAG: #[[LOC_FILE_4:memory_handle[0-9]*]] = #interp.memory_handle<{{[0-9]+}}, "<unknown inlined location>\00" string>
 // CHECK-LABEL: @rebind_folds
 kgen.generator @rebind_folds<dtype: dtype, type: type>(
   %a: i32, %b: !kgen.scalar<f32>, %c: !kgen.scalar<dtype>, %d: !kgen.param<type>
@@ -47,19 +35,6 @@ kgen.generator @rebind_canonicalize<dt1: dtype, dt2: dtype, dt3: dtype>(%arg0: !
   %2 = kgen.rebind %1 : !kgen.scalar<dt3> to !kgen.scalar<si32>
   // CHECK-NEXT: return %0
   hlcf.return %2 : !kgen.scalar<si32>
-}
-
-// CHECK-LABEL: @rebind_across_scopes
-kgen.generator @rebind_across_scopes<dt: dtype>(%arg0: !kgen.scalar<dt>) {
-  kgen.param.declare dt1: dtype = <dt>
-  %0 = kgen.rebind %arg0 : !kgen.scalar<dt> to !kgen.scalar<dt1>
-  // CHECK: param.declare.region
-  kgen.param.declare.region F = <dt2: dtype>() -> !kgen.scalar<dt2> {
-    // CHECK: rebind %arg0 : !kgen.scalar<dt> to !kgen.scalar<dt2>
-    %1 = kgen.rebind %0 : !kgen.scalar<dt1> to !kgen.scalar<dt2>
-    hlcf.return %1 : !kgen.scalar<dt2>
-  }
-  hlcf.return
 }
 
 // CHECK-LABEL: @param_materialize
@@ -133,24 +108,6 @@ kgen.generator @param_declare<simd_width, unroll_factor>() -> index {
 }
 
 
-// Hoisting constants that reference parameters.
-// https://github.com/modularml/modular/issues/4518
-
-kgen.generator @callee<fn: <index>()->index>() {
-  hlcf.return
-}
-
-// CHECK-LABEL: @hoist_constant
-kgen.generator @hoist_constant() {
-  // CHECK-NEXT: kgen.param.declare.region fn
-  kgen.param.declare.region fn = <N>() -> index {
-    // CHECK-NEXT: kgen.param.constant = <N>
-    %0 = kgen.param.constant = <N>
-    hlcf.return %0 : index
-  }
-  hlcf.return
-}
-
 kgen.generator @call_me() {
   hlcf.return
 }
@@ -177,50 +134,6 @@ lit.struct.decl @Struct {
 kgen.generator @callNested() {
   // CHECK-NEXT: kgen.call @Struct::@Nested
   kgen.call_param[!lit.generator<() -> ()>: @Struct::@Nested]()
-  hlcf.return
-}
-
-// CHECK-LABEL: kgen.func @no_hoist
-kgen.func @no_hoist() {
-  // CHECK-NEXT: kgen.stage_closure = () {
-  %0 = kgen.stage_closure = () {
-    // CHECK-NEXT: kgen.param.constant: array<1, index> = <[0]>
-    %array = kgen.param.constant: array<1, index> = <[0]> loc(#loc6)
-    %1 = pop.stack_allocation 1 x !pop.array<1, index>  loc(#loc6)
-    pop.store %array, %1 : !kgen.pointer<array<1, index>> loc(#loc6)
-    hlcf.return loc(#loc5)
-  } loc(#loc8)
-  kgen.call_indirect %0() : () -> () loc(#loc4)
-  hlcf.return loc(#loc4)
-} loc(#loc4)
-
-// COM: Callee does not have debug info, but the caller does.
-// CHECK-LABEL: kgen.func @no_hoist_nodebug_callee
-kgen.func @no_hoist_nodebug_callee() {
-  // CHECK-NEXT: kgen.stage_closure = () {
-  %0 = kgen.stage_closure = () {
-    // CHECK-NEXT: kgen.param.constant: array<1, index> = <[0]>
-    %array = kgen.param.constant: array<1, index> = <[0]> loc(#loc6)
-    %1 = pop.stack_allocation 1 x !pop.array<1, index>  loc(#loc6)
-    pop.store %array, %1 : !kgen.pointer<array<1, index>> loc(#loc6)
-    hlcf.return loc(#loc5)
-  } loc(#loc9)
-  kgen.call_indirect %0() : () -> () loc(#loc4)
-  hlcf.return loc(#loc4)
-} loc(#loc4)
-
-// CHECK-LABEL: kgen.func @hoist
-kgen.func @hoist() {
-  // CHECK-NEXT: kgen.param.constant: array<1, index> = <[0]>
-  // CHECK-NEXT: kgen.stage_closure = () {
-  %0 = kgen.stage_closure = () -> () {
-    // CHECK-NOT: kgen.param.constant: array<1, index> = <[0]>
-    %array = kgen.param.constant: array<1, index> = <[0]>
-    %1 = pop.stack_allocation 1 x !pop.array<1, index>
-    pop.store %array, %1 : !kgen.pointer<array<1, index>>
-    hlcf.return
-  }
-  kgen.call_indirect %0() : () -> ()
   hlcf.return
 }
 
@@ -314,11 +227,11 @@ kgen.func @closure_callee(%arg0: index, %arg1: i32) -> i64 {
   hlcf.unreachable
 }
 
-// CHECK-LABEL: @call_create_closure
-kgen.func @call_create_closure(%arg0: index, %arg1: i32) -> i64 {
+// CHECK-LABEL: @call_create_func_ptr
+kgen.func @call_create_func_ptr(%arg0: index, %arg1: i32) -> i64 {
   // CHECK-NEXT: %0 = kgen.call @closure_callee(%arg0, %arg1)
-  %0 = kgen.create_closure[(index, i32) -> i64: @closure_callee](%arg0)
-  %1 = kgen.call_indirect %0(%arg1) : (i32) capturing -> i64
+  %0 = kgen.create_func_ptr[(index, i32) -> i64: @closure_callee]()
+  %1 = kgen.call_indirect %0(%arg0, %arg1) : (index, i32) -> i64
   // CHECK-NEXT: return %0
   hlcf.return %1 : i64
 }
@@ -389,29 +302,29 @@ kgen.func @variant_take_then_create_mismatch_types(
 
 // CHECK-LABEL: @source_loc_pure
 kgen.func @source_loc_pure() {
-  %line, %col, %fileName = kgen.source_loc[1]
+  %line, %col, %fileName, %fileSize1 = kgen.source_loc[1]
   // CHECK-NEXT: return
   hlcf.return
 }
 
 // CHECK-LABEL: @source_loc_fold
-kgen.func @source_loc_fold() -> (!kgen.string, !kgen.string, !kgen.string, !kgen.string, !kgen.string, !kgen.string) {
+kgen.func @source_loc_fold() -> (!kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>) {
   // CHECK-DAG: kgen.source_loc[0]
-  %l0, %c0, %f0 = kgen.source_loc[0]
+  %l0, %c0, %f0, %fileSize2 = kgen.source_loc[0]
   // CHECK-DAG: kgen.source_loc[1]
-  %l1, %c1, %f1 = kgen.source_loc[1]
+  %l1, %c1, %f1, %fileSize3 = kgen.source_loc[1]
 
-  // CHECK-DAG: %[[S1:.+]] = kgen.param.constant: string = <"level -1">
-  %l2, %c2, %f2 = kgen.source_loc[-1] loc(#loc_lvl1)
-  // CHECK-DAG: %[[S2:.+]] = kgen.param.constant: string = <"level -2">
-  %l3, %c3, %f3 = kgen.source_loc[-2] loc(#loc_lvl1)
-  // CHECK-DAG: %[[S3:.+]] = kgen.param.constant: string = <"level -3">
-  %l4, %c4, %f4 = kgen.source_loc[-3] loc(#loc_lvl1)
-  // CHECK-DAG: %[[S4:.+]] = kgen.param.constant: string = <"<unknown inlined location>">
-  %l5, %c5, %f5 = kgen.source_loc[-4] loc(#loc_lvl1)
+  // CHECK-DAG: %[[S1:.+]] = kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_1]], const_global
+  %l2, %c2, %f2, %fileSize4 = kgen.source_loc[-1] loc(#loc_lvl1)
+  // CHECK-DAG: %[[S2:.+]] = kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_2]], const_global
+  %l3, %c3, %f3, %fileSize5 = kgen.source_loc[-2] loc(#loc_lvl1)
+  // CHECK-DAG: %[[S3:.+]] = kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_3]], const_global
+  %l4, %c4, %f4, %fileSize6 = kgen.source_loc[-3] loc(#loc_lvl1)
+  // CHECK-DAG: %[[S4:.+]] = kgen.param.constant: pointer<scalar<si8>> = <#interp.memref<{{.*}}#[[LOC_FILE_4]], const_global
+  %l5, %c5, %f5, %fileSize7 = kgen.source_loc[-4] loc(#loc_lvl1)
 
   // CHECK: hlcf.return {{.*}} %[[S1]], %[[S2]], %[[S3]], %[[S4]] :
-  hlcf.return %f0, %f1, %f2, %f3, %f4, %f5 : !kgen.string, !kgen.string, !kgen.string, !kgen.string, !kgen.string, !kgen.string
+  hlcf.return %f0, %f1, %f2, %f3, %f4, %f5 : !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>, !kgen.pointer<scalar<si8>>
 }
 
 // CHECK-LABEL: @param_if_known_trivial
@@ -608,6 +521,15 @@ kgen.func @codegen_reachable() {
   // CHECK-NOT: kgen.codegen.reachable
   kgen.codegen.reachable <1>, "no op"
   hlcf.return
+}
+
+// A concat of one struct of the same type as the result folds to that struct.
+// CHECK-LABEL: @struct_concat_one_operand
+kgen.func @struct_concat_one_operand(%a: !kgen.struct<(index, f32)>) -> !kgen.struct<(index, f32)> {
+  // CHECK-NOT: kgen.struct.concat
+  // CHECK: hlcf.return %arg0
+  %0 = kgen.struct.concat(%a) : !kgen.struct<(index, f32)> -> !kgen.struct<(index, f32)>
+  hlcf.return %0 : !kgen.struct<(index, f32)>
 }
 
 }

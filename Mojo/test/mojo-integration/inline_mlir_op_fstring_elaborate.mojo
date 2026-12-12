@@ -93,7 +93,7 @@ def top(
     j: __mlir_type.index,
     p: __mlir_type.i32,
     q: __mlir_type.i32,
-) abi("Mojo") -> __mlir_type.index:
+) abi(.mojo) -> __mlir_type.index:
     var s = param_add[__mlir_attr.`#kgen.dtype.constant<si32> : !kgen.dtype`](
         a, b
     )

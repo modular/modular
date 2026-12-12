@@ -38,25 +38,46 @@ struct PluginSelector[
     //,
     *PluginTypes: Trait,
 ]:
-    """Selects one of `PluginTypes` by matching a target's `stdlib_plugin`
-    field against each plugin's `name`.
+    """Selects one of `PluginTypes` by matching the `name` of the stdlib plugin
+    selected for a target against each plugin's `name`.
+
+    Keying off the stdlib's choice, rather than the target's `stdlib_plugin`
+    field, means a GPU target named only by its triple gets its vendor's plugin
+    in every registry, not just in the stdlib.
 
     The selected plugin is not yet specialized to a target; callers apply it
     with `HookFor`, for example
     `SELECTOR.current.HookFor[CompilationTarget.current()]` or
-    `SELECTOR.for_target[target].HookFor[CompilationTarget[_mlir_value=target]()]`.
+    `SELECTOR.ForTarget[target].HookFor[CompilationTarget[_mlir_value=target]()]`.
     """
 
     comptime index_for_target[
         target: _TargetType
     ]: __mlir_type.index = Self._find[target, __mlir_attr.`0 : index`]()
 
-    comptime current: Self.Trait = Self.PluginTypes._get_type_at_index[
+    comptime current: Self.Trait = Self.PluginTypes._GetTypeAtIndex[
         Self.index_for_target[_current_target()]
     ]
 
-    comptime for_target[target: _TargetType]: Self.Trait = (
-        Self.PluginTypes._get_type_at_index[Self.index_for_target[target]]
+    comptime ForTarget[target: _TargetType]: Self.Trait = (
+        Self.PluginTypes._GetTypeAtIndex[Self.index_for_target[target]]
+    )
+
+    comptime ForTargetOrDefault[
+        target: _TargetType, Default: Self.Trait
+    ]: Self.Trait = (
+        Default if not _index_lt[
+            Self._index_or_length[target], Self._length
+        ]() else Self.PluginTypes._GetTypeAtIndex[Self._index_or_length[target]]
+    )
+    """Yields the plugin matching `target`, or `Default` when none does.
+
+    Unlike `ForTarget`, a target whose stdlib plugin no entry names doesn't
+    fail to compile, so a registry can serve targets it doesn't list.
+    """
+
+    comptime _index_or_length[target: _TargetType]: __mlir_type.index = (
+        Self._find[target, __mlir_attr.`0 : index`, trap_if_missing=False]()
     )
 
     comptime _length = Self.PluginTypes._raw_length
@@ -66,24 +87,25 @@ struct PluginSelector[
         """Returns whether plugin `idx` matches `target`."""
         return __mlir_attr[
             `#kgen.param.identical<`,
-            __mlir_attr[
-                `#kgen.param.expr<target_get_field,`,
-                target,
-                `, "stdlib_plugin" : !kgen.string`,
-                `> : !kgen.string`,
-            ],
+            CompilationTarget[_mlir_value=target]._std_plugin.name,
             `,`,
-            Self.PluginTypes._get_type_at_index[idx].name,
+            Self.PluginTypes._GetTypeAtIndex[idx].name,
             `> : !kgen.scalar<bool>`,
         ]
 
     @staticmethod
     def _find[
-        target: _TargetType, idx: __mlir_type.index
+        target: _TargetType,
+        idx: __mlir_type.index,
+        *,
+        trap_if_missing: Bool = True,
     ]() -> __mlir_type.index:
-        """Finds the plugin matching `target` through parameter recursion."""
+        """Finds the plugin matching `target` through parameter recursion, or
+        returns the list's length when none matches and `trap_if_missing` is
+        `False`."""
         comptime if not _index_lt[idx, Self._length]():
-            __mlir_op.`llvm.intr.trap`()
+            comptime if trap_if_missing:
+                __mlir_op.`llvm.intr.trap`()
             return idx
         elif Self._matches[target, idx]():
             return idx
@@ -95,6 +117,7 @@ struct PluginSelector[
                     idx,
                     `, 1 : index> : index`,
                 ],
+                trap_if_missing=trap_if_missing,
             ]()
 
 
@@ -118,9 +141,7 @@ struct TargetPluginSelector[
     comptime selected: Self.Trait = (
         Self.Default if not _index_lt[
             Self._index, Self.Plugins._raw_length
-        ]() else downcast[
-            Self.Plugins._get_type_at_index[Self._index], Self.Trait
-        ]
+        ]() else downcast[Self.Plugins._GetTypeAtIndex[Self._index], Self.Trait]
     )
     """Yields the matching plugin implementation of `Trait` for `target` if one
     is defined, otherwise yields `Default`."""
@@ -133,20 +154,21 @@ struct TargetPluginSelector[
             `, :`,
             +Self._plugin_list_mlir_type,
             ` `,
-            TypeList.of[Trait=AnyType, Self.Default]().values,
+            TypeList.Of[Trait=AnyType, Self.Default]().values,
             `> : `,
             +Self._plugin_list_mlir_type,
         ],
     ]()
 
     comptime _index = Self._find[__mlir_attr.`0 : index`]()
+    """The index of the first conforming plugin, or the payload's length when
+    none conforms, which `selected` maps to `Default`."""
 
     @staticmethod
     def _find[idx: __mlir_type.index]() -> __mlir_type.index:
         comptime if not _index_lt[idx, Self.Plugins._raw_length]():
-            __mlir_op.`llvm.intr.trap`()
             return idx
-        elif conforms_to(Self.Plugins._get_type_at_index[idx], Self.Trait):
+        elif conforms_to(Self.Plugins._GetTypeAtIndex[idx], Self.Trait):
             return idx
         else:
             return Self._find[

@@ -15,14 +15,15 @@
 Key findings:
 - assert_raises() works correctly with typed errors
 - assert_raises(contains=...) matches typed error message strings
-- Cannot assert specific error TYPE, only that some error was raised
+- assert_raises[T]() asserts the specific error TYPE that was raised
 - Cannot mix `Error`-raising functions inside typed error try blocks
 - Workaround: Use flag variables and verify fields after try block
 
 Recommended patterns:
 1. Use assert_raises(contains=...) for message verification
-2. Manually catch and verify fields for type verification
-3. Use flag variables to avoid mixing error types in try blocks
+2. Use assert_raises[T]() for type verification
+3. Manually catch and verify fields to check error contents
+4. Use flag variables to avoid mixing error types in try blocks
 """
 
 from std.testing import assert_raises, assert_equal, assert_true
@@ -111,17 +112,23 @@ def demonstrate_assert_raises() raises:
         validate_username("")
     print("  Passed: Field name found in message")
 
+    # With a type parameter - check the error type
+    print("Testing error type...")
+    with assert_raises[ValidationError]():
+        validate_username("")
+    print("  Passed: ValidationError was raised")
+
 
 # =============================================================================
-# Pattern 2: Verifying error type via field access
+# Pattern 2: Verifying error contents via field access
 # =============================================================================
 
 
 def demonstrate_type_verification() raises:
-    """Shows how to verify specific error type was raised."""
-    print("\n=== Pattern 2: Type verification ===")
+    """Shows how to verify the fields of a typed error."""
+    print("\n=== Pattern 2: Field verification ===")
 
-    # Capture error fields to verify type
+    # Capture error fields to verify contents
     var error_field = ""
     var error_reason = ""
 

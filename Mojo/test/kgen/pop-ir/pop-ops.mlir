@@ -503,8 +503,8 @@ kgen.generator @pop_simd_extractelement<size, type: dtype>(
     %b: !kgen.simd<size, f32>,
     %c: !kgen.simd<4, si32>
   ) {
-  // CHECK: %[[IDX:.*]] =  index.constant
-  %idx = index.constant 2
+  // CHECK: %[[IDX:.*]] = kgen.param.constant: scalar<index> = <2>
+  %idx = kgen.param.constant: scalar<index> = <2>
   // CHECK: %[[U:.*]] = pop.simd.extractelement %[[A]][%[[IDX]]] : !kgen.simd<size, type>
   %u = pop.simd.extractelement %a[%idx] : !kgen.simd<size, type>
   // CHECK: %[[V:.*]] = pop.simd.extractelement %[[B]][%[[IDX]]] : !kgen.simd<size, f32>
@@ -529,8 +529,8 @@ kgen.generator @pop_simd_insertelement<size, DT: dtype>(
     %b: !kgen.simd<size, f32>,
     %c: !kgen.simd<4, si32>
   ) {
-  // CHECK: %[[IDX:.*]] =  index.constant
-  %idx = index.constant 2
+  // CHECK: %[[IDX:.*]] = kgen.param.constant: scalar<index> = <2>
+  %idx = kgen.param.constant: scalar<index> = <2>
   // CHECK: %[[U:.*]] = pop.simd.insertelement %[[V0]], %[[A]][%[[IDX]]] : !kgen.simd<size, DT>
   %u = pop.simd.insertelement %v0, %a[%idx] : !kgen.simd<size, DT>
   // CHECK: %[[V:.*]] = pop.simd.insertelement %[[V1]], %[[B]][%[[IDX]]] : !kgen.simd<size, f32>
@@ -622,7 +622,7 @@ kgen.generator @pop_load_alignment_generator<alignment>(%ptr: !kgen.pointer<scal
 }
 
 // CHECK-LABEL: @pop_offset
-kgen.generator @pop_offset<type: dtype>(%p: !kgen.pointer<scalar<f32>>, %idx: index) {
+kgen.generator @pop_offset<type: dtype>(%p: !kgen.pointer<scalar<f32>>, %idx: !kgen.scalar<index>) {
   // pop.offset %{{.*}}[{{.*}}] : !kgen.pointer<scalar<f32>>
   %0 = pop.offset %p[%idx] : !kgen.pointer<scalar<f32>>
   hlcf.return
@@ -660,7 +660,7 @@ kgen.generator @pop_generic_load_store<ty: type, dt: dtype, size>(
 kgen.generator @pop_generic_offset<ty: type>(
     %p0: !kgen.pointer<ty>,
     %p1: !kgen.pointer<simd<4, f32>>,
-    %i: index) {
+    %i: !kgen.scalar<index>) {
   // CHECK: pop.offset %{{.*}} : !kgen.pointer<ty>
   %0 = pop.offset %p0[%i] : !kgen.pointer<ty>
   // CHECK: pop.offset %{{.*}} : !kgen.pointer<simd<4, f32>>
@@ -703,12 +703,11 @@ kgen.generator @external_call<ty: type, dt: dtype>(%a: !kgen.param<ty>, %b: !kge
   // CHECK: pop.external_call @foo(%{{.*}}, %{{.*}})
   %0 = pop.external_call @foo(%a, %b) : (!kgen.param<ty>, !kgen.scalar<dt>) -> !kgen.simd<4, f32>
   // CHECK: pop.external_call @bar(%arg0, %arg1)
-  // CHECK-SAME: attributes {funcAttrs = ["noinline", ["alignstack", "16"]],
-  // CHECK-SAME: numFixedArgs = 1 : index}
+  // CHECK-SAME: <numFixedArgs = 1 : index,
+  // CHECK-SAME: funcAttrs = ["noinline", ["alignstack", "16"]]>
   pop.external_call @bar(%a, %b)
-    attributes {funcAttrs = ["noinline", ["alignstack", "16"]],
-                numFixedArgs = 1 : index}
     : (!kgen.param<ty>, !kgen.scalar<dt>) -> ()
+    <numFixedArgs = 1 : index, funcAttrs = ["noinline", ["alignstack", "16"]]>
   hlcf.return
 }
 
@@ -782,6 +781,60 @@ kgen.generator @struct<ty: type, dt: dtype>(
   hlcf.return %1, %2, %el : !kgen.param<ty>, !kgen.scalar<dt>, !kgen.pointer<ty>
 }
 
+// CHECK-LABEL: @struct_gep_nested
+kgen.func @struct_gep_nested(
+    // CHECK-SAME: %[[P:.*]]: !kgen.pointer<struct<(struct<(i32, struct<(i64, f32)>)>)>>
+    %p: !kgen.pointer<struct<(struct<(i32, struct<(i64, f32)>)>)>>) -> !kgen.pointer<f32> {
+  // The result type stays inferred however many levels the chain walks.
+  // CHECK-NEXT: %[[E:.*]] = kgen.struct.gep %[[P]][0][1][1] : <struct<(struct<(i32, struct<(i64, f32)>)>)>>
+  // CHECK-NOT: ->
+  %0 = kgen.struct.gep %p[0][1][1] : <struct<(struct<(i32, struct<(i64, f32)>)>)>>
+  hlcf.return %0 : !kgen.pointer<f32>
+}
+
+// CHECK-LABEL: @struct_gep_nested_parametric
+kgen.generator @struct_gep_nested_parametric<I: index>(
+    // CHECK-SAME: %[[P:.*]]: !kgen.pointer<struct<(struct<(i32, i64)>)>>
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>>) -> !kgen.pointer<i64> {
+  // An unresolved level keeps the explicit result type.
+  // CHECK-NEXT: kgen.struct.gep %[[P]][0][I] : <struct<(struct<(i32, i64)>)>> -> <i64>
+  %0 = kgen.struct.gep %p[0][I] : <struct<(struct<(i32, i64)>)>> -> <i64>
+  hlcf.return %0 : !kgen.pointer<i64>
+}
+
+// CHECK-LABEL: @struct_gep_nested_addrspace
+kgen.func @struct_gep_nested_addrspace(
+    // CHECK-SAME: %[[P:.*]]: !kgen.pointer<struct<(struct<(i32, i64)>)>, 4>
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>, 4>) -> !kgen.pointer<i64, 4> {
+  // CHECK-NEXT: kgen.struct.gep %[[P]][0][1] : <struct<(struct<(i32, i64)>)>, 4>
+  // CHECK-NOT: ->
+  %0 = kgen.struct.gep %p[0][1] : <struct<(struct<(i32, i64)>)>, 4>
+  hlcf.return %0 : !kgen.pointer<i64, 4>
+}
+
+// CHECK-LABEL: @struct_extract_nested
+kgen.func @struct_extract_nested(
+    // CHECK-SAME: %[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+    %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>) -> f32 {
+  // The result type stays inferred however many levels the chain walks.
+  // CHECK-NEXT: kgen.struct.extract %[[S]][0][1][1] : <(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.extract %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : f32
+}
+
+// CHECK-LABEL: @struct_replace_nested
+kgen.func @struct_replace_nested(
+    // CHECK-SAME: %[[V:.*]]: f32, %[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+    %v: f32, %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>)
+    -> !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)> {
+  // The value type is inferred from the chain, as it is for one index.
+  // CHECK-NEXT: kgen.struct.replace %[[V]], %[[S]][0][1][1] : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  %0 = kgen.struct.replace %v, %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  hlcf.return %0 : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+}
+
 // CHECK-LABEL: @empty_struct_syntax
 kgen.generator @empty_struct_syntax() -> !kgen.struct<()> {
   // CHECK-NEXT: kgen.struct.create() : !kgen.struct<()>
@@ -853,8 +906,8 @@ kgen.generator @array_ops<idx, N, T: type, dtype: dtype>(%arg0: !kgen.param<T>)
 
   // CHECK: %[[ARR_PTR:.*]] = pop.stack_allocation 1 x array<4, T>
   %5 = pop.stack_allocation 1 x !pop.array<4, T>
-  // CHECK: %[[IDX:.*]] = index.constant
-  %6 = index.constant 2
+  // CHECK: %[[IDX:.*]] = kgen.param.constant: scalar<index> = <2>
+  %6 = kgen.param.constant: scalar<index> = <2>
   // CHECK: pop.array.gep %[[ARR_PTR]][%[[IDX]]] : <array<4, T>>
   %7 = pop.array.gep %5[%6] : <array<4, T>>
 
@@ -864,6 +917,21 @@ kgen.generator @array_ops<idx, N, T: type, dtype: dtype>(%arg0: !kgen.param<T>)
   %9 = pop.array.replace %arg0, %0[idx] : !pop.array<2, T>
 
   hlcf.return %2, %7 : !pop.array<2, T>, !kgen.pointer<T>
+}
+
+// An element pointer is in the address space of its array, including a
+// parametric one.
+// CHECK-LABEL: @array_gep_address_space
+kgen.generator @array_gep_address_space<AS: index>(
+    %shared: !kgen.pointer<array<4, scalar<f32>>, 3>,
+    %param: !kgen.pointer<array<4, scalar<f32>>, AS>,
+    %idx: !kgen.scalar<index>)
+    -> (!kgen.pointer<scalar<f32>, 3>, !kgen.pointer<scalar<f32>, AS>) {
+  // CHECK: pop.array.gep %arg0[%arg2] : <array<4, scalar<f32>>, 3>
+  %0 = pop.array.gep %shared[%idx] : <array<4, scalar<f32>>, 3>
+  // CHECK: pop.array.gep %arg1[%arg2] : <array<4, scalar<f32>>, AS>
+  %1 = pop.array.gep %param[%idx] : <array<4, scalar<f32>>, AS>
+  hlcf.return %0, %1 : !kgen.pointer<scalar<f32>, 3>, !kgen.pointer<scalar<f32>, AS>
 }
 
 // CHECK-LABEL: @call_intrinsic
@@ -908,16 +976,12 @@ kgen.generator @inline_asm<ty: type, dt: dtype>(
   %6 = pop.inline_asm "bar $0", "=r,r", (%arg3) : (!kgen.scalar<dt>) -> i8
   // CHECK: [[RET:%.*]]:2 = pop.inline_asm "bar $0", "=r,=r,r", (%arg0) : (!kgen.scalar<si32>) -> (i8, i8)
   %7:2 = pop.inline_asm "bar $0", "=r,=r,r", (%arg0) : (!kgen.scalar<si32>) -> (i8, i8)
-  hlcf.return
-}
-
-// CHECK-LABEL: @usesAGlobal
-kgen.func @usesAGlobal() {
-  %zero = index.constant 0
-  // CHECK: pop.compiler.global_load "aGlobal" : index
-  %0 = pop.compiler.global_load "aGlobal" : index
-  // CHECK: pop.compiler.global_store "aGlobal", %idx0 : index
-  pop.compiler.global_store "aGlobal", %zero : index
+  %pack = kgen.struct.create(%arg0, %arg1) : !kgen.struct<(scalar<si32>, scalar<index>)>
+  // CHECK: pop.inline_asm side_effecting "baz", "r,r", (%{{.*}}) :
+  // CHECK-SAME: -> () <expandPackOperandIdx = 0>
+  pop.inline_asm side_effecting<1> "baz", "r,r", (%pack) :
+    (!kgen.struct<(scalar<si32>, scalar<index>)>) -> ()
+    <expandPackOperandIdx = 0>
   hlcf.return
 }
 
@@ -973,17 +1037,6 @@ kgen.generator @atomic_rmw<scope: string>(%ptr: !kgen.pointer<scalar<index>>,
   hlcf.return
 }
 
-// CHECK-LABEL: kgen.func @string_ops(%arg0: !kgen.string, %arg1: !kgen.string, %arg2: !kgen.string) -> index
-kgen.func @string_ops(%a: !kgen.string,
-                      %src: !kgen.string,
-                      %target: !kgen.string) ->  index {
-  // CHECK: pop.string.address %arg0
-  %0 = pop.string.address %a
-  // CHECK: pop.string.size %arg0
-  %1 = pop.string.size %a
-  hlcf.return %1: index
-}
-
 // CHECK-LABEL: kgen.generator @dtype_utils
 kgen.generator @dtype_utils<DT: dtype>(%arg0: !kgen.dtype) {
   // CHECK: %[[V0:.*]] = pop.dtype.to_ui8 %arg0
@@ -1004,7 +1057,7 @@ kgen.generator @dtype_utils<DT: dtype>(%arg0: !kgen.dtype) {
 
 
 // CHECK-LABEL: @aligned_alloc
-kgen.func @aligned_alloc(%arg0: index, %arg1: index) {
+kgen.func @aligned_alloc(%arg0: !kgen.scalar<index>, %arg1: !kgen.scalar<index>) {
   // CHECK-NEXT: %0 = pop.aligned_alloc %arg0, %arg1 : <index>
   %0 = pop.aligned_alloc %arg0, %arg1 : <index>
   // CHECK-NEXT: pop.aligned_free %0 : <index>

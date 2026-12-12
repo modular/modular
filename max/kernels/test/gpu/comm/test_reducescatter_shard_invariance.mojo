@@ -93,22 +93,13 @@ def shard_invariance_test[
     ngpus: Int,
     rows: Int,
     cols: Int,
-](list_of_ctx: List[DeviceContext]) raises:
+](list_of_ctx: List[DeviceContext[]]) raises:
     """Runs the collective and gates the bit-exactness oracle."""
     comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
     comptime accum_t = get_accum_type[dtype]()
 
     print(
-        String(
-            "====reducescatter-shard-invariance-",
-            dtype,
-            "-",
-            ngpus,
-            "gpus-rows",
-            rows,
-            "-cols",
-            cols,
-        )
+        t"====reducescatter-shard-invariance-{dtype}-{ngpus}gpus-rows{rows}-cols{cols}"
     )
 
     var num_elements = rows * cols
@@ -143,10 +134,8 @@ def shard_invariance_test[
         list_of_ctx[gpu_idx].enqueue_copy(in_bufs_list[gpu_idx], h)
         host_in.append(h^)
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     comptime for i in range(ngpus):
@@ -170,7 +159,7 @@ def shard_invariance_test[
         )
     )
     var in_bufs = Array[InputTileType, ngpus](
-        fill_with=lambda (i: Int) -> InputTileType: InputTileType(
+        fill_with=lambda i: InputTileType(
             in_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(rows, cols),
         )
@@ -185,10 +174,10 @@ def shard_invariance_test[
     var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)
     for i in range(ngpus):
         var output_shape = shape_type()
-        output_shape[0] = _coerce_dynamic[output_shape.element_types[0]](
+        output_shape[0] = _coerce_dynamic[output_shape.Ts[0]](
             config.rank_units(i)
         )
-        output_shape[1] = _coerce_dynamic[output_shape.element_types[1]](cols)
+        output_shape[1] = _coerce_dynamic[output_shape.Ts[1]](cols)
         out_bufs[i] = OutputTileType(
             out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(output_shape),
@@ -252,7 +241,7 @@ def main() raises:
     )
     assert_true(enable_p2p(), "failed to enable P2P access between GPUs")
 
-    var list_of_ctx = List[DeviceContext](capacity=MAX_GPUS)
+    var list_of_ctx = List[DeviceContext[]](capacity=MAX_GPUS)
     for i in range(DeviceContext.number_of_devices()):
         list_of_ctx.append(DeviceContext(i))
 

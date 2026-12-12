@@ -61,6 +61,7 @@ def _scan_cpu[
     ssm_pool: TileTensor[mut=True, state_dtype, ...],
     query_start_loc: TileTensor[mut=False, .int32, ...],
     has_initial_state: TileTensor[mut=False, .bool, ...],
+    update_state: TileTensor[mut=False, .bool, ...],
     cache_indices: TileTensor[mut=False, .uint32, ...],
 ):
     """Runs the CPU scan with operand functions that read these tensors."""
@@ -93,6 +94,7 @@ def _scan_cpu[
 
     mamba2_ssd_chunk_scan_varlen_fwd_inplace_cpu[DSTATE](
         Int(B.dim[1]()),
+        Int32(0),
         A,
         D,
         dt_bias,
@@ -100,6 +102,7 @@ def _scan_cpu[
         ssm_pool,
         query_start_loc,
         has_initial_state,
+        update_state,
         x_fn,
         dt_fn,
         b_fn,
@@ -203,45 +206,42 @@ def run_one_case(
     var bc_row = NGROUPS * DSTATE + pad
     var dt_row = nheads + pad
 
-    var x_h = alloc[Scalar[dtype]](total * x_row)
-    var dt_h = alloc[Scalar[dtype]](total * dt_row)
-    var A_h = alloc[Scalar[dtype]](nheads)
-    var B_h = alloc[Scalar[dtype]](total * bc_row)
-    var C_h = alloc[Scalar[dtype]](total * bc_row)
-    var D_h = alloc[Scalar[dtype]](nheads)
-    var dt_bias_h = alloc[Scalar[dtype]](nheads)
-    var his_h = alloc[Scalar[.bool]](batch)
-    var qsl_h = alloc[Int32](batch + 1)
-    var slot_h = alloc[UInt32](batch)
-    var pool_h = alloc[Float32](pool_slots * head_row)
-    var pool_ref_h = alloc[Float32](pool_slots * head_row)
-    var y_ref_h = alloc[Scalar[dtype]](total * nheads * head_dim)
-    var y_gpu_h = alloc[Scalar[dtype]](total * nheads * head_dim)
+    var x_h = List(length=total * x_row, fill=Scalar[dtype](0))
+    var dt_h = List(length=total * dt_row, fill=Scalar[dtype](0))
+    var A_h = List(length=nheads, fill=Scalar[dtype](0))
+    var B_h = List(length=total * bc_row, fill=Scalar[dtype](0))
+    var C_h = List(length=total * bc_row, fill=Scalar[dtype](0))
+    var D_h = List(length=nheads, fill=Scalar[dtype](0))
+    var dt_bias_h = List(length=nheads, fill=Scalar[dtype](0))
+    var his_h = List(length=batch, fill=Scalar[.bool](False))
+    var qsl_h = List(length=batch + 1, fill=Int32(0))
+    var slot_h = List(length=batch, fill=UInt32(0))
+    var pool_h = List(length=pool_slots * head_row, fill=Float32(0))
+    var y_ref_h = List(length=total * nheads * head_dim, fill=Scalar[dtype](0))
+    var y_gpu_h = List(length=total * nheads * head_dim, fill=Scalar[dtype](0))
 
-    rand(x_h, total * x_row)
-    rand(dt_h, total * dt_row)
-    rand(A_h, nheads)
-    rand(B_h, total * bc_row)
-    rand(C_h, total * bc_row)
-    rand(D_h, nheads)
-    rand(dt_bias_h, nheads)
-    rand(pool_h, pool_slots * head_row)
+    rand(x_h)
+    rand(dt_h)
+    rand(A_h)
+    rand(B_h)
+    rand(C_h)
+    rand(D_h)
+    rand(dt_bias_h)
+    rand(pool_h)
     for i in range(nheads):
-        A_h.store(i, Scalar[dtype](Float32(A_h.load(i)) * -1.0 - 0.1))
+        A_h[i] = Scalar[dtype](Float32(A_h[i]) * -1.0 - 0.1)
     for i in range(total * dt_row):
-        dt_h.store(i, Scalar[dtype](Float32(dt_h.load(i)) - 0.5))
-    for i in range(pool_slots * head_row):
-        pool_ref_h.store(i, pool_h.load(i))
+        dt_h[i] = Scalar[dtype](Float32(dt_h[i]) - 0.5)
+    var pool_ref_h = pool_h.copy()
     var cum = 0
-    qsl_h.store(0, Int32(0))
     for b in range(batch):
         cum += lens[b]
-        qsl_h.store(b + 1, Int32(cum))
-        slot_h.store(b, UInt32(slots[b]))
+        qsl_h[b + 1] = Int32(cum)
+        slot_h[b] = UInt32(slots[b])
         var has_init = spec.init_mode == 1 or (
             spec.init_mode == 2 and random_ui64(0, 1) == 1
         )
-        his_h.store(b, Scalar[.bool](has_init))
+        his_h[b] = Scalar[.bool](has_init)
 
     # Mode 0 passes an empty has_initial_state tensor, which the kernels read
     # as "no sequence has an initial state".
@@ -289,6 +289,9 @@ def run_one_case(
     )
     var qsl_g = TileTensor(qsl_d, row_major(batch + 1))
     var his_g = TileTensor(his_d, row_major(his_len))
+    # Empty: every sequence writes its final state.
+    var us_d = ctx.enqueue_create_buffer[.bool](1)
+    var us_g = TileTensor(us_d, row_major(0))
     var slot_g = TileTensor(slot_d, row_major(batch))
 
     comptime elt = size_of[dtype]()
@@ -330,6 +333,7 @@ def run_one_case(
         pool_g.LayoutType,
         qsl_g.LayoutType,
         his_g.LayoutType,
+        us_g.LayoutType,
         y_g.Engine,
         type_of(x_fn),
         type_of(dt_fn),
@@ -339,6 +343,7 @@ def run_one_case(
     ]
     ctx.enqueue_function[kernel](
         Int32(NGROUPS),
+        Int32(0),
         A_g,
         D_g,
         dt_bias_g,
@@ -346,11 +351,8 @@ def run_one_case(
         pool_g,
         qsl_g,
         his_g,
-        host_arg=x_fn,
-        host_arg2=dt_fn,
-        host_arg3=b_fn,
-        host_arg4=c_fn,
-        host_arg5=slot_fn,
+        us_g,
+        host_args=(x_fn, dt_fn, b_fn, c_fn, slot_fn),
         grid_dim=(ceildiv(head_dim, CH_PER_BLOCK), nheads, batch),
         block_dim=(DSTATE_SPLIT, CH_PER_BLOCK, 1),
     )
@@ -358,25 +360,31 @@ def run_one_case(
 
     if check:
         var x_t = TileTensor(
-            x_h, MixedLayout((total, nheads, head_dim), x_strides)
+            x_h.unsafe_ptr(), MixedLayout((total, nheads, head_dim), x_strides)
         )
-        var dt_t = TileTensor(dt_h, MixedLayout((total, nheads), dt_strides))
-        var A_t = TileTensor(A_h, row_major(nheads))
+        var dt_t = TileTensor(
+            dt_h.unsafe_ptr(), MixedLayout((total, nheads), dt_strides)
+        )
+        var A_t = TileTensor(A_h.unsafe_ptr(), row_major(nheads))
         var B_t = TileTensor(
-            B_h, MixedLayout((total, NGROUPS, DSTATE), B_strides)
+            B_h.unsafe_ptr(), MixedLayout((total, NGROUPS, DSTATE), B_strides)
         )
         var C_t = TileTensor(
-            C_h, MixedLayout((total, NGROUPS, DSTATE), C_strides)
+            C_h.unsafe_ptr(), MixedLayout((total, NGROUPS, DSTATE), C_strides)
         )
-        var D_t = TileTensor(D_h, row_major(nheads))
-        var dt_bias_t = TileTensor(dt_bias_h, row_major(nheads))
-        var y_t = TileTensor(y_ref_h, row_major(total, nheads, head_dim))
+        var D_t = TileTensor(D_h.unsafe_ptr(), row_major(nheads))
+        var dt_bias_t = TileTensor(dt_bias_h.unsafe_ptr(), row_major(nheads))
+        var y_t = TileTensor(
+            y_ref_h.unsafe_ptr(), row_major(total, nheads, head_dim)
+        )
         var pool_t = TileTensor(
-            pool_ref_h, row_major(pool_slots, nheads, head_dim, DSTATE)
+            pool_ref_h.unsafe_ptr(),
+            row_major(pool_slots, nheads, head_dim, DSTATE),
         )
-        var qsl_t = TileTensor(qsl_h, row_major(batch + 1))
-        var his_t = TileTensor(his_h, row_major(his_len))
-        var slot_t = TileTensor(slot_h, row_major(batch))
+        var qsl_t = TileTensor(qsl_h.unsafe_ptr(), row_major(batch + 1))
+        var his_t = TileTensor(his_h.unsafe_ptr(), row_major(his_len)).as_imm()
+        var us_t = TileTensor(his_h.unsafe_ptr(), row_major(0)).as_imm()
+        var slot_t = TileTensor(slot_h.unsafe_ptr(), row_major(batch))
         _scan_cpu[DSTATE](
             x_t,
             dt_t,
@@ -389,41 +397,32 @@ def run_one_case(
             pool_t,
             qsl_t,
             his_t,
+            us_t,
             slot_t,
         )
         ctx.enqueue_copy(y_gpu_h, y_d)
         ctx.enqueue_copy(pool_h, pool_d)
         ctx.synchronize()
 
-        var n_y = total * nheads * head_dim
-        var n_pool = pool_slots * head_row
-        if not numeric_check(
-            Span(unsafe_ptr=y_gpu_h, length=n_y),
-            Span(unsafe_ptr=y_ref_h, length=n_y),
-        ):
+        if not numeric_check(Span(y_gpu_h), Span(y_ref_h)):
             raise Error("mamba2_ssd_scan y mismatch")
         if not numeric_check(
-            Span(unsafe_ptr=pool_h, length=n_pool),
-            Span(unsafe_ptr=pool_ref_h, length=n_pool),
-            atol=1e-4,
-            rtol=1e-3,
+            Span(pool_h), Span(pool_ref_h), atol=1e-4, rtol=1e-3
         ):
             raise Error("mamba2_ssd_scan state pool mismatch")
 
-    x_h.free()
-    dt_h.free()
-    A_h.free()
-    B_h.free()
-    C_h.free()
-    D_h.free()
-    dt_bias_h.free()
-    his_h.free()
-    qsl_h.free()
-    slot_h.free()
-    pool_h.free()
-    pool_ref_h.free()
-    y_ref_h.free()
-    y_gpu_h.free()
+    # These lists' last use is an async copy; keep them alive past the sync.
+    _ = x_h^
+    _ = dt_h^
+    _ = A_h^
+    _ = B_h^
+    _ = C_h^
+    _ = D_h^
+    _ = dt_bias_h^
+    _ = his_h^
+    _ = qsl_h^
+    _ = slot_h^
+    _ = pool_h^
     _ = x_d
     _ = dt_d
     _ = A_d
@@ -432,6 +431,7 @@ def run_one_case(
     _ = D_d
     _ = dt_bias_d
     _ = his_d
+    _ = us_d
     _ = qsl_d
     _ = slot_d
     _ = pool_d
@@ -450,24 +450,11 @@ def main() raises:
         var specs = gen_specs(the_budget)
         for i in range(len(specs)):
             print(
-                "FUZZ_SPEC idx=",
-                i,
-                "batch=",
-                specs[i].batch,
-                "nheads8=",
-                specs[i].nheads8,
-                "head_dim=",
-                specs[i].head_dim,
-                "max_len=",
-                specs[i].max_len,
-                "len_seed=",
-                specs[i].len_seed,
-                "pad_units=",
-                specs[i].pad_units,
-                "init_mode=",
-                specs[i].init_mode,
-                "slot_seed=",
-                specs[i].slot_seed,
+                t"FUZZ_SPEC idx= {i} batch= {specs[i].batch} nheads8="
+                t" {specs[i].nheads8} head_dim= {specs[i].head_dim} max_len="
+                t" {specs[i].max_len} len_seed= {specs[i].len_seed} pad_units="
+                t" {specs[i].pad_units} init_mode="
+                t" {specs[i].init_mode} slot_seed= {specs[i].slot_seed}"
             )
         return
 
@@ -488,9 +475,7 @@ def main() raises:
         print("FUZZ_RESULT verdict=PASS")
         return
 
-    print(
-        "=== fuzz_mamba2_ssd_scan seed=", the_seed, "budget=", the_budget, "==="
-    )
+    print(t"=== fuzz_mamba2_ssd_scan seed= {the_seed} budget= {the_budget} ===")
     var specs = gen_specs(the_budget)
     with DeviceContext() as ctx:
         for i in range(len(specs)):

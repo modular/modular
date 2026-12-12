@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass, field
 from math import isclose
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
 import pytest
@@ -43,12 +43,6 @@ def custom_ops_package_path(request: pytest.FixtureRequest) -> Path:
         os.getenv("CUSTOM_OPS_PATH")
         or request.config.getoption("--custom-ops-path")
     ).absolute()
-
-
-@pytest.fixture
-def mo_listio_model_path(modular_path: Path) -> Path:
-    """Returns the path to the generated model with list I/O."""
-    return modular_path / "max/tests/integration/API/Inputs/mo-list-model.mlir"
 
 
 def test_execute_success(
@@ -344,29 +338,6 @@ def test_aliasing_output(
         assert (
             x_tensor.to_numpy().ctypes.data == y_tensor.to_numpy().ctypes.data
         )
-
-
-@pytest.mark.skipif(
-    accelerator_count() > 0,
-    reason="List is a CPU concept. Validating input and output lists is not supported on GPU.",
-)
-def test_list_io(session: InferenceSession, mo_listio_model_path: Path) -> None:
-    model_with_list_io = session.load(mo_listio_model_path)
-    # Convert to positional arguments using the model signature
-    input_list = [np.zeros(2)]
-    input_tensor = np.ones(5)
-    # Cast to Any to satisfy mypy - the engine handles list inputs correctly at runtime
-    output = model_with_list_io(cast(Any, input_list), input_tensor)
-
-    # The new API returns a list, so we need to access by index instead of key
-    assert len(output) == 1  # Assuming single output containing the list
-    output_list = output[0]  # Get the first (and likely only) output
-    # Cast to Any to avoid mypy issues with union types
-    output_list_any: Any = output_list
-    assert len(output_list_any) == 3
-    assert np.allclose(output_list_any[0], np.zeros(2))
-    assert np.allclose(output_list_any[1], np.array([1.0, 2.0, 3.0]))
-    assert np.allclose(output_list_any[2], np.ones(5))
 
 
 @dataclass

@@ -14,7 +14,7 @@
 
 # start-unsafe-from-address
 def write_to_address(mmio_address: Int, value: Int32):
-    var ptr = Pointer[Int32, MutUntrackedOrigin](
+    var ptr = Pointer[Int32, MutUnsafeUntrackedOrigin](
         unsafe_from_address=mmio_address
     )
 

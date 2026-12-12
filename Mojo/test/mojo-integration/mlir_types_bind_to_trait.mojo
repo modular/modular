@@ -17,11 +17,11 @@ comptime Testdef = def(x: Int) thin raises -> Tuple[Bool, Int]
 
 @no_inline
 def printIt[T: ImplicitlyCopyable & Deinitable]():
-    if T.__del__is_trivial:
+    if T.__unsafe_is_trivially_deinitable:
         print("deinit trivial")
-    if T.__move_ctor_is_trivial:
+    if T.__unsafe_is_trivially_movable:
         print("move trivial")
-    if T.__copy_ctor_is_trivial:
+    if T.__unsafe_is_trivially_copyable:
         print("copy trivial")
 
 

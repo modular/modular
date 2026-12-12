@@ -6,28 +6,67 @@
 // `kgen-pog-attrs-errors.mlir`.
 
 // CHECK-LABEL: "empty.metadata"
-// CHECK-SAME: #lit.fn_meta_origin_data<0>
-"empty.metadata"() {metadata = #lit.fn_meta_origin_data<0>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<0>
+"empty.metadata"() {metadata = #lit.fn_origin_metadata<0>} : () -> ()
 
 // CHECK-LABEL: "some.metadata1"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, {mut lt}>
-"some.metadata1"() {metadata = #lit.fn_meta_origin_data<2, {mut lt}>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, {mut lt}>
+"some.metadata1"() {metadata = #lit.fn_origin_metadata<2, {mut lt}>} : () -> ()
 
 // CHECK-LABEL: "some.metadata2"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, {mut lt}, true>
-"some.metadata2"() {metadata = #lit.fn_meta_origin_data<2, {mut lt}, true>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, {mut lt}, true>
+"some.metadata2"() {metadata = #lit.fn_origin_metadata<2, {mut lt}, true>} : () -> ()
 
 // CHECK-LABEL: "some.metadata3"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, true>
-"some.metadata3"() {metadata = #lit.fn_meta_origin_data<2, true>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, true>
+"some.metadata3"() {metadata = #lit.fn_origin_metadata<2, true>} : () -> ()
 
 // CHECK-LABEL: "some.metadata4"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, false>
-"some.metadata4"() {metadata = #lit.fn_meta_origin_data<2, false>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, false>
+"some.metadata4"() {metadata = #lit.fn_origin_metadata<2, false>} : () -> ()
 
 // CHECK-LABEL: "some.metadata5"
-// CHECK-SAME: #lit.fn_meta_origin_data<2, false, true>
-"some.metadata5"() {metadata = #lit.fn_meta_origin_data<2, false, true>} : () -> ()
+// CHECK-SAME: #lit.fn_origin_metadata<2, false, true>
+"some.metadata5"() {metadata = #lit.fn_origin_metadata<2, false, true>} : () -> ()
+
+// CHECK-LABEL: kgen.generator @origin_access_attrs
+kgen.generator @origin_access_attrs<
+    x: !lit.origin<false>, y: !lit.origin<true>>() {
+  // CHECK: #lit.origin_access_set<#kgen.param.decl.ref<"x"> : !lit.origin<false> : {}>
+  "none.access"() {
+    access = #lit.origin_access_set<
+      #kgen.param.decl.ref<"x"> : !lit.origin<false> : {}>
+  } : () -> ()
+
+  // CHECK: #lit.origin_access_set<#kgen.param.decl.ref<"y"> : !lit.origin<true> : {imm (mutcast mut y->left), mut y->right}>
+  "refined.arg"() {
+    accesses = #lit.origin_access_set<
+      #kgen.param.decl.ref<"y"> : !lit.origin<true> : {
+        imm #lit.origin.mutcast<#lit.origin.field<
+          #kgen.param.decl.ref<"y"> : !lit.origin<true>,
+          "left"> : !lit.origin<true>> : !lit.origin<false>,
+        mut #lit.origin.field<
+          #kgen.param.decl.ref<"y"> : !lit.origin<true>,
+          "right"> : !lit.origin<true>
+      }>
+  } : () -> ()
+
+  // CHECK: #lit.fn_origin_metadata<2 : accesses = [<#kgen.param.decl.ref<"x"> : !lit.origin<false> : {}>, <#kgen.param.decl.ref<"y"> : !lit.origin<true> : {imm (mutcast mut y->field)}>]>
+  "metadata.accesses"() {
+    metadata = #lit.fn_origin_metadata<2: accesses = [
+      #lit.origin_access_set<
+        #kgen.param.decl.ref<"x"> : !lit.origin<false> : {}>,
+      #lit.origin_access_set<
+        #kgen.param.decl.ref<"y"> : !lit.origin<true> : {
+          imm #lit.origin.mutcast<#lit.origin.field<
+            #kgen.param.decl.ref<"y"> : !lit.origin<true>,
+            "field"> : !lit.origin<true>> : !lit.origin<false>
+        }>
+    ]>
+  } : () -> ()
+
+  hlcf.return
+}
 
 // CHECK-LABEL: "none.type"
 // CHECK-SAME: #kgen.none : !kgen.none
@@ -77,6 +116,36 @@ kgen.generator @field_attr<life: !lit.origin<false>>
 
   // CHECK-NEXT: "verbose_attr"() {attr = #lit.origin.field<#kgen.param.decl.ref<"life"> : !lit.origin<false>, "field0"> : !lit.origin<false>} : () -> ()
   "verbose_attr"() {attr = #lit.origin.field<#kgen.param.decl.ref<"life"> : !lit.origin<false>, "field0"> : !lit.origin<false>} : () -> ()
+  hlcf.return
+}
+
+// CHECK-LABEL: kgen.generator @element_attr<life: origin<false>, index>(
+// CHECK-SAME: %arg0: !lit.ref<!lit.struct<@Foo>, imm life[idx index]>)
+kgen.generator @element_attr<life: !lit.origin<false>, index: index>(
+    %arg0: !lit.ref<@Foo, imm life[idx index]>) {
+  // CHECK-NEXT: "constant_element"() {attr = #lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, 0 : index> : !lit.origin<false>} : () -> ()
+  "constant_element"() {
+    attr = #lit.origin.element<
+      #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+      0 : index> : !lit.origin<false>
+  } : () -> ()
+
+  // CHECK-NEXT: "parametric_element"() {attr = #lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>} : () -> ()
+  "parametric_element"() {
+    attr = #lit.origin.element<
+      #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+      #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>
+  } : () -> ()
+
+  // CHECK-NEXT: "nested_element"() {attr = #lit.origin.element<#lit.origin.element<#kgen.param.decl.ref<"life"> : !lit.origin<false>, #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>, 1 : index> : !lit.origin<false>} : () -> ()
+  "nested_element"() {
+    attr = #lit.origin.element<
+      #lit.origin.element<
+        #kgen.param.decl.ref<"life"> : !lit.origin<false>,
+        #kgen.param.decl.ref<"index"> : index> : !lit.origin<false>,
+      1 : index> : !lit.origin<false>
+  } : () -> ()
+
   hlcf.return
 }
 
@@ -140,14 +209,24 @@ kgen.generator @lifetime_union<x: !lit.origin<false>, y: !lit.origin<false>>() {
                                :origin<false> #kgen.param.decl.ref<"x">>
         : !lit.origin<false>} : () -> ()
 
+  // CHECK-NEXT: "element_absorbed"() {a = #kgen.param.decl.ref<"x"> : !lit.origin<false>} : () -> ()
+  "element_absorbed"() {
+    a = #lit.origin.union<
+      :origin<false> #kgen.param.decl.ref<"x">,
+      :origin<false> #lit.origin.element<
+        #kgen.param.decl.ref<"x"> : !lit.origin<false>,
+        0 : index> : !lit.origin<false>>
+      : !lit.origin<false>
+  } : () -> ()
+
   // CHECK-NEXT: "e"() {a = #lit<origin.union <:origin<false> *[0,1], :origin<false> *[1,0]>> : !lit.origin<false>}
   "e"() {a = #lit.origin.union<:origin<false> #lit.implicit.origin.ref<1, 0>,
                                 :origin<false> #lit.implicit.origin.ref<0, 1>> : !lit.origin<false>} : () -> ()
 
   kgen.param.declare is_mut: !kgen.scalar<bool> = <#kgen.simd<false>:!kgen.scalar<bool>>
-  kgen.param.declare a: origin<true> = <?>
-  kgen.param.declare b: origin<false> = <?>
-  kgen.param.declare c: origin<is_mut> = <?>
+  kgen.param.declare a: origin<true> = <#lit.any.origin>
+  kgen.param.declare b: origin<false> = <#lit.any.origin>
+  kgen.param.declare c: origin<is_mut> = <#lit.any.origin>
 
   // CHECK: <{(is_mut) c, mut a, imm b}>
   kgen.param.constant: origin.set = <{imm b, mut a, (is_mut) c, mut a}>

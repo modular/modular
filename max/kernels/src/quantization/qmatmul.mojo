@@ -22,7 +22,6 @@ from max.algorithm import sync_parallelize
 from max.gpu.host import DeviceContext
 from layout import (
     TileTensor,
-    TensorEngine,
     TensorLayout,
     RowMajorLayout,
     ComptimeInt,
@@ -37,8 +36,11 @@ from linalg.arch.cpu.vnni_intrinsics import (
     pmaddubs,
     pmaddw,
 )
-from linalg.matmul import elementwise_epilogue_type
-from linalg.utils import partition_work
+from linalg.utils import (
+    ElementwiseEpilogueFn,
+    no_epilogue_fn,
+    partition_work,
+)
 from std.memory import (
     alloc,
     bitcast,
@@ -56,22 +58,15 @@ comptime K_BATCH_SIZE = 512
 
 
 def matmul_qint4_pack_b[
-    Engine: TensorEngine,
-    //,
-    group_size: Int,
+    group_size: Int
 ](
-    b: TileTensor[
-        mut=False, .uint8, address_space=.GENERIC, Engine=Engine, ...
-    ],
-    b_rot: TileTensor[
-        mut=True, .uint8, address_space=.GENERIC, Engine=Engine, ...
-    ],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    b_rot: TileTensor[mut=True, .uint8, address_space=.generic, ...],
 ) raises:
     """Repacks block-wise quantized int4 weights into the tiled layout
     expected by the `matmul_qint4` kernels.
 
     Parameters:
-        Engine: Engine shared by both tile operands (inferred).
         group_size: Number of elements per quantization group.
 
     Args:
@@ -95,8 +90,8 @@ def matmul_qint4_pack_b[
 
     var k_groups = ceildiv(K, group_size)
 
-    var src_ptr = b.ptr
-    var dst_ptr = b_rot.ptr
+    var src_ptr = b.unsafe_ptr()
+    var dst_ptr = b_rot.unsafe_ptr()
 
     for _ in range(0, N, n_groups):
         for nn in range(n_groups):
@@ -130,12 +125,14 @@ def matmul_qint4_pack_b[
 
 def _quantize_a_block[
     group_size: Int, aq_type: DType, dtype: DType
-](a_ptr: ImmPointer[Scalar[dtype], _]) -> Tuple[
+](a: TileTensor[mut=False, dtype, ...], row: Int, col: Int) -> Tuple[
     SIMD[aq_type, group_size], Float32
 ]:
     comptime a_zero_point = 128 if aq_type.is_unsigned() else 0
 
-    var fp_data = a_ptr.unsafe_load[width=group_size]()
+    var fp_data = a.load[width=group_size, alignment=align_of[dtype]()](
+        Coord(row, col)
+    )
     var max_value = abs(fp_data).reduce_max()
     var scale = (max_value / 127.0).cast[.float32]()
     var multiplier = 127.0 / max_value if max_value != 0.0 else 0.0
@@ -155,7 +152,7 @@ def _quantize_a_buffer[
     *,
     aq_interleave: Int = group_size,
 ](
-    a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+    a: TileTensor[mut=False, dtype, address_space=.generic, ...],
     a_quant: TileTensor[mut=True, aq_type, ...],
     a_scale: TileTensor[mut=True, .float32, ...],
 ):
@@ -173,19 +170,17 @@ def _quantize_a_buffer[
     var M = Int(a.dim[0]())
     var K = Int(a.dim[1]())
 
-    var a_quant_ptr = a_quant.ptr
-    var a_scale_ptr = a_scale.ptr
+    var a_quant_ptr = a_quant.unsafe_ptr()
+    var a_scale_ptr = a_scale.unsafe_ptr()
 
     # Pack the quantized integers and scales in batches of K.
     for ko in range(0, K, K_BATCH_SIZE):
         var ko_count = min(K_BATCH_SIZE, K - ko)
 
-        var am_ptr = a.ptr.unsafe_offset(ko)
-
         @inline(.always)
         def process_rows[
             tile_m: Int
-        ](m: Int) {mut am_ptr, mut a_quant_ptr, mut a_scale_ptr, imm}:
+        ](m: Int) {mut a_quant_ptr, mut a_scale_ptr, imm}:
             for row in range(tile_m):
                 var ak_quant_ptr = a_quant_ptr.unsafe_offset(
                     row * aq_interleave
@@ -197,7 +192,7 @@ def _quantize_a_buffer[
                     var scale: Float32
                     (quant_data, scale) = _quantize_a_block[
                         group_size, aq_type
-                    ](am_ptr.unsafe_offset(ki))
+                    ](a, m + row, ko + ki)
 
                     # Interleave this local block to the output buffer.
                     #
@@ -221,8 +216,6 @@ def _quantize_a_buffer[
 
                     ak_scale_ptr.unsafe_store(scale)
                     ak_scale_ptr = ak_scale_ptr.unsafe_offset(tile_m)
-
-                am_ptr = am_ptr.unsafe_offset(K)
 
             a_quant_ptr = a_quant_ptr.unsafe_offset(tile_m * ko_count)
             a_scale_ptr = a_scale_ptr.unsafe_offset(
@@ -361,10 +354,10 @@ def _scale_and_accumulate[
 ):
     # Load the per-column scale values for the B matrix.
     comptime ScaleType = SIMD[.float32, simd_width]
-    var b_scale = Array[_, tile_n](
-        fill_with=lambda (col: Int) -> ScaleType: b_scale_ptr.unsafe_load[
-            width=simd_width
-        ](col * simd_width).cast[.float32]()
+    var b_scale = Array[ScaleType, tile_n](
+        fill_with=lambda col: b_scale_ptr.unsafe_load[width=simd_width](
+            col * simd_width
+        ).cast[.float32]()
     )
 
     @inline(.always)
@@ -420,7 +413,7 @@ trait _MatmulQInt4Kernel:
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -467,7 +460,7 @@ struct _MatmulQInt4Kernel_x86_vnni(_MatmulQInt4Kernel):
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -603,7 +596,7 @@ struct _MatmulQInt4Kernel_x86_avx(_MatmulQInt4Kernel):
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -764,7 +757,7 @@ struct _MatmulQInt4Kernel_neon_dotprod(_MatmulQInt4Kernel):
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -835,10 +828,10 @@ struct _MatmulQInt4Kernel_neon_dotprod(_MatmulQInt4Kernel):
 
         comptime AType = SIMD[.int8, 16]
         comptime for k in range(0, group_size, 16):
-            var a_tile = Array[_, tile_m](
-                fill_with=lambda (row: Int) -> AType: a_ptr.unsafe_load[
-                    width=16
-                ](row * group_size + k)
+            var a_tile = Array[AType, tile_m](
+                fill_with=lambda row: a_ptr.unsafe_load[width=16](
+                    row * group_size + k
+                )
             )
 
             comptime for lane in range(4):
@@ -873,7 +866,7 @@ struct _MatmulQInt4Kernel_neon_i8mm(_MatmulQInt4Kernel):
     def quantize_a_buffer[
         group_size: Int, dtype: DType, aq_type: DType
     ](
-        a: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
+        a: TileTensor[mut=False, dtype, address_space=.generic, ...],
         a_quant: TileTensor[mut=True, aq_type, ...],
         a_scale: TileTensor[mut=True, .float32, ...],
     ):
@@ -981,19 +974,21 @@ def _matmul_qint4_m_1[
     group_size: Int,
     aq_type: DType,
     b_layout: TensorLayout = RowMajorLayout[ComptimeInt[2]],
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type] = None,
+    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    has_epilogue_fn: Bool = False,
 ](
-    a_quant: TileTensor[mut=False, aq_type, address_space=.GENERIC, ...],
-    a_scale: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    a_quant: TileTensor[mut=False, aq_type, address_space=.generic, ...],
+    a_scale: TileTensor[mut=False, .float32, address_space=.generic, ...],
     b: TileTensor[
         mut=False,
         .uint8,
         b_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
+    epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ):
     comptime assert a_quant.rank == 2
     comptime assert a_scale.rank == 2
@@ -1019,7 +1014,7 @@ def _matmul_qint4_m_1[
         var task_n_start = block_range[0] * grain_size
         var task_n_count = block_range[1] * grain_size
 
-        var b_ptr = b.ptr.unsafe_bitcast[Int8]()
+        var b_ptr = b.unsafe_ptr().unsafe_bitcast[Int8]()
 
         @inline(.always)
         def process_cols[tile_n: Int](n_idx: Int) {imm}:
@@ -1029,8 +1024,8 @@ def _matmul_qint4_m_1[
 
             c_float.init()
 
-            var ak_ptr = a_quant.ptr.unsafe_bitcast[Int8]()
-            var ak_scale_ptr = a_scale.ptr
+            var ak_ptr = a_quant.unsafe_ptr().unsafe_bitcast[Int8]()
+            var ak_scale_ptr = a_scale.unsafe_ptr()
             var bk_ptr = b_ptr.unsafe_offset(
                 n * k_groups * bytes_per_group_int4
             )
@@ -1046,12 +1041,14 @@ def _matmul_qint4_m_1[
                     tile_n * simd_width * bytes_per_group_int4
                 )
 
-            c_float.store(c.ptr.unsafe_offset(c.layout(Coord(Idx[0], n))), N)
+            c_float.store(
+                c.unsafe_ptr().unsafe_offset(c.layout(Coord(Idx[0], n))), N
+            )
 
-            comptime if case .Some(func) = elementwise_lambda_fn:
+            comptime if has_epilogue_fn:
                 comptime for nn in range(tile_n):
                     var val = c_float[0, nn]
-                    func[.float32, simd_width]((0, n + nn * simd_width), val)
+                    epilogue_fn[alignment=1]((0, n + nn * simd_width), val)
 
         tile[[2, 1]](0, ceildiv(task_n_count, simd_width), process_cols)
 
@@ -1063,19 +1060,21 @@ def _matmul_qint4_m_any[
     group_size: Int,
     aq_type: DType,
     b_layout: TensorLayout = RowMajorLayout[ComptimeInt[2]],
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type] = None,
+    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    has_epilogue_fn: Bool = False,
 ](
-    a_quant: TileTensor[mut=False, aq_type, address_space=.GENERIC, ...],
-    a_scale: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    a_quant: TileTensor[mut=False, aq_type, address_space=.generic, ...],
+    a_scale: TileTensor[mut=False, .float32, address_space=.generic, ...],
     b: TileTensor[
         mut=False,
         .uint8,
         b_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
+    epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ):
     comptime simd_width = simd_width_of[DType.float32]()
     comptime alignment = align_of[SIMD[.float32, simd_width]]()
@@ -1098,7 +1097,7 @@ def _matmul_qint4_m_any[
         var task_n_start = block_range[0] * grain_size
         var task_n_count = block_range[1] * grain_size
 
-        var b_ptr = b.ptr
+        var b_ptr = b.unsafe_ptr()
 
         for ko in range(0, K, K_BATCH_SIZE):
             var ko_count = min(K_BATCH_SIZE, K - ko)
@@ -1156,14 +1155,18 @@ def _matmul_qint4_m_any[
                     ko_count,
                 )
 
-                var ak_ptr = a_quant.ptr.unsafe_offset(ko * M)
-                var ak_scale_ptr = a_scale.ptr.unsafe_offset(ko_group * M)
+                var ak_ptr = a_quant.unsafe_ptr().unsafe_offset(ko * M)
+                var ak_scale_ptr = a_scale.unsafe_ptr().unsafe_offset(
+                    ko_group * M
+                )
 
                 @inline(.always)
                 def process_rows[
                     tile_m: Int
                 ](m: Int) {mut ak_scale_ptr, mut ak_ptr, imm}:
-                    var c_ptr = c.ptr.unsafe_offset(c.layout(Coord(m, n)))
+                    var c_ptr = c.unsafe_ptr().unsafe_offset(
+                        c.layout(Coord(m, n))
+                    )
                     var c_float = _Accumulator[
                         .float32, tile_m, tile_n, simd_width
                     ]()
@@ -1205,11 +1208,11 @@ def _matmul_qint4_m_any[
                     # otherwise we give intermediate results.
                     var last_k_iter = ceildiv(K, K_BATCH_SIZE) - 1
                     if ko == last_k_iter * K_BATCH_SIZE:
-                        comptime if case .Some(func) = elementwise_lambda_fn:
+                        comptime if has_epilogue_fn:
                             comptime for mm in range(tile_m):
                                 comptime for nn in range(tile_n):
                                     var val = c_float[mm, nn]
-                                    func[.float32, simd_width](
+                                    epilogue_fn[alignment=1](
                                         (m + mm, n + nn * simd_width), val
                                     )
 
@@ -1224,18 +1227,20 @@ def _matmul_qint4[
     kernel: _MatmulQInt4Kernel,
     group_size: Int,
     b_layout: TensorLayout = RowMajorLayout[ComptimeInt[2]],
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type] = None,
+    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    has_epilogue_fn: Bool = False,
 ](
-    a: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
+    a: TileTensor[mut=False, .float32, address_space=.generic, ...],
     b: TileTensor[
         mut=False,
         .uint8,
         b_layout,
-        address_space=.GENERIC,
+        address_space=.generic,
         ...,
     ],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
+    epilogue_fn: EpilogueFnType = no_epilogue_fn,
 ):
     comptime simd_width = simd_width_of[DType.float32]()
     comptime alignment = Alignment.of[SIMD[.float32, simd_width]]()
@@ -1247,29 +1252,25 @@ def _matmul_qint4[
     comptime aq_type = kernel.aq_type()
 
     var a_quant_base = alloc(
-        AllocLayout[Scalar[aq_type], alignment=alignment](count=M * K)
+        AllocLayout[Scalar[aq_type], alignment=alignment](length=M * K)
     )
-    var a_scale_base = alloc(AllocLayout[Float32](count=M * k_groups))
+    var a_scale_base = alloc(AllocLayout[Float32](length=M * k_groups))
 
-    var a_quant_ptr: MutPointer[
-        Scalar[aq_type], origin_of(a_quant_base._alloc)
-    ] = a_quant_base.unsafe_ptr()
+    var a_quant_ptr = a_quant_base.unsafe_ptr()
     var a_quant = TileTensor(a_quant_ptr, row_major((M, K)))
-    var a_scale_ptr: MutPointer[
-        Float32, origin_of(a_scale_base._alloc)
-    ] = a_scale_base.unsafe_ptr()
+    var a_scale_ptr = a_scale_base.unsafe_ptr()
     var a_scale = TileTensor(a_scale_ptr, row_major((M, k_groups)))
 
     kernel.quantize_a_buffer[group_size](a, a_quant, a_scale)
 
     if M == 1:
-        _matmul_qint4_m_1[
-            kernel, group_size, elementwise_lambda_fn=elementwise_lambda_fn
-        ](a_quant, a_scale, b, c, ctx)
+        _matmul_qint4_m_1[kernel, group_size, has_epilogue_fn=has_epilogue_fn](
+            a_quant, a_scale, b, c, ctx, epilogue_fn
+        )
     else:
         _matmul_qint4_m_any[
-            kernel, group_size, elementwise_lambda_fn=elementwise_lambda_fn
-        ](a_quant, a_scale, b, c, ctx)
+            kernel, group_size, has_epilogue_fn=has_epilogue_fn
+        ](a_quant, a_scale, b, c, ctx, epilogue_fn)
 
     dealloc(a_quant_base^)
     dealloc(a_scale_base^)
@@ -1277,11 +1278,10 @@ def _matmul_qint4[
 
 def matmul_qint4[
     group_size: Int,
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type] = None,
 ](
-    a: TileTensor[mut=False, .float32, address_space=.GENERIC, ...],
-    b: TileTensor[mut=False, .uint8, address_space=.GENERIC, ...],
-    c: TileTensor[mut=True, .float32, address_space=.GENERIC, ...],
+    a: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
     ctx: Optional[DeviceContext.CPU] = None,
 ):
     """Computes a matrix multiply of a float32 A matrix against block-wise
@@ -1292,7 +1292,6 @@ def matmul_qint4[
 
     Parameters:
         group_size: Number of elements per quantization group.
-        elementwise_lambda_fn: Optional epilogue applied to each output element.
 
     Args:
         a: Input A tensor in float32.
@@ -1300,13 +1299,61 @@ def matmul_qint4[
         c: Output C tensor in float32.
         ctx: Optional device context for parallel execution.
     """
+    _matmul_qint4_dispatch[group_size](a, b, c, ctx)
 
+
+def matmul_qint4[
+    EpilogueFnType: ElementwiseEpilogueFn,
+    //,
+    group_size: Int,
+](
+    a: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
+    epilogue_fn: EpilogueFnType,
+    ctx: Optional[DeviceContext.CPU] = None,
+):
+    """Same as the plain overload, also passing each output element to
+    `epilogue_fn`.
+
+    The kernel uses `c` as its accumulator, so it is written either way.
+
+    Parameters:
+        EpilogueFnType: Type of `epilogue_fn` (inferred).
+        group_size: Number of elements per quantization group.
+
+    Args:
+        a: Input A tensor in float32.
+        b: Input B tensor holding packed uint8 int4 weights.
+        c: Output C tensor in float32.
+        epilogue_fn: Epilogue called with each final output element.
+        ctx: Optional device context for parallel execution.
+    """
+    _matmul_qint4_dispatch[group_size, has_epilogue_fn=True](
+        a, b, c, ctx, epilogue_fn
+    )
+
+
+@inline(.always)
+def _matmul_qint4_dispatch[
+    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    //,
+    group_size: Int,
+    *,
+    has_epilogue_fn: Bool = False,
+](
+    a: TileTensor[mut=False, .float32, address_space=.generic, ...],
+    b: TileTensor[mut=False, .uint8, address_space=.generic, ...],
+    c: TileTensor[mut=True, .float32, address_space=.generic, ...],
+    ctx: Optional[DeviceContext.CPU] = None,
+    epilogue_fn: EpilogueFnType = no_epilogue_fn,
+):
     def kernel_dispatch[kernel: _MatmulQInt4Kernel]() {imm}:
         return _matmul_qint4[
             kernel,
             group_size=group_size,
-            elementwise_lambda_fn=elementwise_lambda_fn,
-        ](a, b, c, ctx)
+            has_epilogue_fn=has_epilogue_fn,
+        ](a, b, c, ctx, epilogue_fn)
 
     comptime if CompilationTarget.has_vnni():
         kernel_dispatch[_MatmulQInt4Kernel_x86_vnni]()

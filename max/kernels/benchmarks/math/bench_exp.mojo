@@ -15,9 +15,8 @@ from std.math import *
 from std.math.math import _exp_taylor, _ldexp_impl
 from std.math.polynomial import polynomial_evaluate
 from std.ffi import external_call
-from std.sys import llvm_intrinsic, simd_width_of, size_of
+from std.sys import align_of, llvm_intrinsic, simd_width_of, size_of
 from std.sys.arg import argv
-from std.utils import IndexList
 from std.algorithm.functional import vectorize
 from std.benchmark import (
     Bench,
@@ -27,15 +26,15 @@ from std.benchmark import (
     ThroughputMeasure,
     keep,
 )
-from layout import TileTensor, row_major
+from layout import Coord, TileTensor, row_major
 from std.builtin.range import _StridedRange
 from std.compile import compile_info
 from std.memory import (
+    alloc,
     Alignment,
     Layout as AllocLayout,
     bitcast,
     dealloc,
-    unsafe_stack_allocation,
 )
 
 
@@ -53,9 +52,10 @@ def apply[
     output: TileTensor[mut=True, dtype, ...],
 ):
     def _func[width: Int](idx: Int) {imm}:
-        output.store_linear[width=width](
-            IndexList[1](idx),
-            func(input.load_linear[width=width](IndexList[1](idx))),
+        comptime alignment = align_of[SIMD[dtype, width]]()
+        output.store[alignment=alignment](
+            Coord(idx),
+            func(input.load[width=width, alignment=alignment](Coord(idx))),
         )
 
     vectorize[simd_width_of[dtype]()](input.num_elements(), _func)
@@ -79,13 +79,20 @@ def bench_unary[
 ](mut m: Bench, size: Int, op_name: String) raises:
     comptime alignment = Alignment.of_bytes[64]()
     var input_ptr_alloc = alloc(
-        AllocLayout[Scalar[dtype], alignment=alignment](count=size)
+        AllocLayout[Scalar[dtype], alignment=alignment](length=size)
     ).into_managed()
-    var input_ptr = input_ptr_alloc.unsafe_ptr()
+    # TODO(https://github.com/modular/modular/issues/7552): Drop the origin
+    # casts once a closure can pass a captured interior-origin pointer to a
+    # generic function.
+    var input_ptr = input_ptr_alloc.unsafe_ptr().unsafe_origin_cast[
+        origin_of(input_ptr_alloc)
+    ]()
     var output_ptr_alloc = alloc(
-        AllocLayout[Scalar[dtype], alignment=alignment](count=size)
+        AllocLayout[Scalar[dtype], alignment=alignment](length=size)
     ).into_managed()
-    var output_ptr = output_ptr_alloc.unsafe_ptr()
+    var output_ptr = output_ptr_alloc.unsafe_ptr().unsafe_origin_cast[
+        origin_of(output_ptr_alloc)
+    ]()
 
     var linspace = range(0x3000_0000, 0x42B0_0000, 1)
     for i in range(size):
@@ -138,14 +145,14 @@ def ldexp2kf_opt[
     var u = bitcast[dtype, simd_width](m << 23)
     var x = x_in * u * u * u * u
     #   u = intBitsToFloat(((int32_t)(q + 0x7f)) << 23);
-    var xu = ((q + SIMD[.int32, simd_width](0x7F)).cast[.int32]()) << 23
+    var xu = (q + 0x7F) << 23
     return x * xu.cast[dtype]()
 
 
 def pow2if[
     simd_width: SIMDLength
 ](q: SIMD[.int32, simd_width]) -> SIMD[.float32, simd_width]:
-    var x = (((q + SIMD[.int32, simd_width](0x7F)).cast[.int32]())) << 23
+    var x = (q + 0x7F) << 23
     return bitcast[.float32, simd_width](x)
 
 
@@ -236,8 +243,8 @@ def exp_sleef[
 def _exp_taylor0[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
-    comptime coefficients: List[Scalar[dtype]] = [
-        1.0,
+    comptime coefficients = [
+        Scalar[dtype](1.0),
         1.0,
         0.5,
         0.16666666666666666667,
@@ -270,7 +277,7 @@ def exp_mojo_opt[
 
     var r = k.fma(neg_ln2, xc)
     # var r = k.fma(-L2Lf, k.fma(-L2Uf, xc))
-    var taylor_result = _exp_taylor0(r.cast[im_type]()).cast[dtype]()
+    var taylor_result = _exp_taylor0(r).cast[dtype]()
     var expr = ldexp(taylor_result, k.cast[.int32]())
     return expr
     # var val1 = (expr > min_val).select(expr, SIMD[dtype,simd_width](0))
@@ -306,8 +313,8 @@ def exp_mojo_opt2[
 def _exp_taylor3[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
-    comptime coefficients: List[Scalar[dtype]] = [
-        0.5,
+    comptime coefficients = [
+        Scalar[dtype](0.5),
         0.16666666666666666667,
         0.041666666666666666667,
         0.0083333333333333333333,
@@ -414,7 +421,8 @@ def accuracy_test() raises:
     comptime delta_max = 15
     comptime delta_range = delta_max - delta_min + 1
 
-    var deltas_ptr = unsafe_stack_allocation[delta_range, DType.int32]()
+    var deltas_storage = Array[Int32, delta_range](uninitialized=True)
+    var deltas_ptr = deltas_storage.unsafe_ptr()
     var deltas = TileTensor(deltas_ptr, row_major[delta_range]())
     _ = deltas.fill(Int32(0))
 

@@ -18,14 +18,19 @@ from std.compile import compile_info
 from max.gpu import thread_idx
 from std.memory import unsafe_stack_allocation
 from std.sys.info import _cdna_4_or_newer, CompilationTarget
-from std.sys.compile import SanitizeAddress
+from std.sys.compile import sanitize_address
 
 from max.gpu import barrier
 from max.gpu.host import get_gpu_target
+from max._plugin.cuda.targets import CUDA_PLUGINS
 
 comptime target_short_ptr = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
+        `stdlib_plugin = "cuda", `,
+        `opaque_plugin = `,
+        CUDA_PLUGINS,
+        `,`,
         `arch = "sm_80", `,
         `features = "+ptx81", `,
         `data_layout = "e-p3:32:32-p4:32:32-p5:32:32-p6:32:32-p7:32:32-p101:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
@@ -38,6 +43,10 @@ comptime target_short_ptr = CompilationTarget[
 comptime target_regular = CompilationTarget[
     _mlir_value=__mlir_attr[
         `#kgen.target<triple = "nvptx64-nvidia-cuda", `,
+        `stdlib_plugin = "cuda", `,
+        `opaque_plugin = `,
+        CUDA_PLUGINS,
+        `,`,
         `arch = "sm_80", `,
         `features = "+ptx81", `,
         `data_layout = "e-p6:32:32-i64:64-i128:128-i256:256-v16:16-v32:32-n16:32:64",`,
@@ -49,7 +58,7 @@ comptime target_regular = CompilationTarget[
 
 
 def _test_data_layout_llvm[emission_kind: StaticString]() raises:
-    def my_func(src: Pointer[Int32, ImmutAnyOrigin]):
+    def my_func(src: Pointer[Int32, ImmAnyOrigin]):
         return
 
     var target_short_llvm = compile_info[
@@ -76,8 +85,8 @@ def test_data_layout_llvm() raises:
 
 
 def test_data_layout_asm() raises:
-    def my_func(src: Pointer[Int32, ImmutAnyOrigin]):
-        var a = unsafe_stack_allocation[20, Int32, address_space=.SHARED]()
+    def my_func(src: Pointer[Int32, ImmAnyOrigin]):
+        var a = unsafe_stack_allocation[20, Int32, address_space=.shared]()
         a[unsafe_offset=thread_idx.x] = src[unsafe_offset=0]
         barrier()
 
@@ -93,7 +102,7 @@ def test_data_layout_asm() raises:
 
 
 def test_cross_compile() raises:
-    comptime if SanitizeAddress:
+    comptime if sanitize_address:
         # TODO: MOCO-2593, this test deadlocks in mojo build in ASAN
         return
 

@@ -38,13 +38,13 @@ def test_ulp_diff() raises:
     assert_equal(ulp_diff(nan[.float64](), nan[.float64]()), 0)
     # Opposite signs must never pass: the ordered-integer difference of
     # log10(0.01) = -2 and a wrong +2 overflows Int64 and used to pass.
-    assert_equal(ulp_diff(Float64(2), Float64(-2)), Int.MAX)
-    assert_equal(ulp_diff(Float32(1), Float32(-1)), Int.MAX)
-    assert_equal(ulp_diff(max_finite[.float32](), inf[.float32]()), Int.MAX)
-    assert_equal(ulp_diff(-max_finite[.float64](), -inf[.float64]()), Int.MAX)
-    assert_equal(ulp_diff(inf[.float32](), -inf[.float32]()), Int.MAX)
-    assert_equal(ulp_diff(nan[.float32](), Float32(1)), Int.MAX)
-    assert_equal(ulp_diff(Float32(0), -Float32(from_bits=Int32(1))), Int.MAX)
+    assert_equal(ulp_diff(Float64(2), Float64(-2)), Int.max)
+    assert_equal(ulp_diff(Float32(1), Float32(-1)), Int.max)
+    assert_equal(ulp_diff(max_finite[.float32](), inf[.float32]()), Int.max)
+    assert_equal(ulp_diff(-max_finite[.float64](), -inf[.float64]()), Int.max)
+    assert_equal(ulp_diff(inf[.float32](), -inf[.float32]()), Int.max)
+    assert_equal(ulp_diff(nan[.float32](), Float32(1)), Int.max)
+    assert_equal(ulp_diff(Float32(0), -Float32(from_bits=Int32(1))), Int.max)
 
 
 def _same[

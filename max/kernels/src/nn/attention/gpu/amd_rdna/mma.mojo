@@ -25,9 +25,9 @@ from .buffers import RDNA_AB_FRAG_SIZE, RDNA_CD_FRAG_SIZE
 
 @inline(.always)
 def rdna_mma(
-    a_reg: TileTensor[_, _, address_space=.LOCAL, ...],
-    b_reg: TileTensor[_, _, address_space=.LOCAL, ...],
-    c_reg: TileTensor[mut=True, _, _, address_space=.LOCAL, ...],
+    a_reg: TileTensor[_, _, address_space=.local, ...],
+    b_reg: TileTensor[_, _, address_space=.local, ...],
+    c_reg: TileTensor[mut=True, _, _, address_space=.local, ...],
 ):
     """Per-fragment WMMA loop. Derives MMA counts from operand shapes;
     accumulator indexing is col-major over (M, N): c_idx = m + n*num_m.

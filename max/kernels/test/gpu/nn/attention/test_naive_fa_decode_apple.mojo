@@ -28,8 +28,7 @@ from std.collections import Set
 from std.math import rsqrt
 from std.random import random_ui64, seed
 
-from max.gpu.host import DeviceContext
-from std.sys import default_accelerator
+from max.gpu.host import DeviceContext, default_accelerator
 from kv_cache.types import (
     ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
@@ -205,7 +204,8 @@ def execute_decode_compare[
         CausalMask(),
         test_output_tensor,
         immut_tile_tensor_1d(
-            valid_lengths_tensor.ptr, valid_lengths_tensor.num_elements()
+            valid_lengths_tensor.unsafe_ptr(),
+            valid_lengths_tensor.num_elements(),
         ),
         scale,
         batch_size,

@@ -7,6 +7,25 @@ package(default_visibility = [
 ])
 
 modular_py_test(
+    name = "test_session_initialization",
+    size = "medium",
+    srcs = ["test_session_initialization.py"],
+    # MAX imports live in subprocess strings to isolate the process CPU runtime.
+    ignore_extra_deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+    ],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+    ],
+)
+
+modular_py_test(
     name = "test_precompiled_mefs",
     size = "large",
     srcs = ["test_precompiled_mefs.py"],
@@ -14,13 +33,13 @@ modular_py_test(
     # has to be in the runfiles even though nothing imports it statically.
     ignore_extra_deps = ["//max/python/max/_interpreter_ops"],
     deps = [
+        "//max/python/max:tensor",
         "//max/python/max/_interpreter_ops",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
-        "//max/python/max/experimental",
-        "//max/python/max/experimental/nn",
         "//max/python/max/graph",
+        "//max/python/max/nn",
         requirement("numpy"),
     ],
 )
@@ -62,7 +81,7 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
-        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
     ],
 )
 
@@ -76,6 +95,6 @@ modular_py_test(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
-        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
     ],
 )

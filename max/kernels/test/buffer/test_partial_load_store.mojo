@@ -21,9 +21,7 @@ def test_partial_load_store() raises:
     # The total amount of data to allocate
     comptime total_buffer_size: Int = 32
 
-    var read_data = Array[Int, total_buffer_size](
-        fill_with=lambda (idx: Int) -> Int: idx
-    )
+    var read_data = Array[Int, total_buffer_size](fill_with=lambda idx: idx)
     var write_data = Array[Int, total_buffer_size](fill=0)
 
     var read_ptr = read_data.unsafe_ptr()
@@ -31,7 +29,7 @@ def test_partial_load_store() raises:
 
     # Test partial load:
     var partial_load_data = partial_simd_load[4](
-        read_ptr + 1,
+        read_ptr.unsafe_offset(1),
         1,
         3,
         99,  # idx  # lbound  # rbound  # pad value
@@ -41,12 +39,12 @@ def test_partial_load_store() raises:
 
     # Test partial store:
     partial_simd_store[4](
-        write_ptr + 1,
+        write_ptr.unsafe_offset(1),
         2,
         4,
         partial_load_data,  # idx  # lbound  # rbound
     )
-    var partial_store_data = (write_ptr + 2).load[width=4]()
+    var partial_store_data = write_ptr.unsafe_offset(2).unsafe_load[width=4]()
     # CHECK: [0, 3, 99, 0]
     print(partial_store_data)
 
@@ -56,7 +54,7 @@ def test_partial_load_store() raises:
 
     # Test partial load at row 3, col 2:
     var nd_partial_load_data = partial_simd_load[4](
-        read_ptr + 3 * width + 2,
+        read_ptr.unsafe_offset(3 * width).unsafe_offset(2),
         0,
         2,
         123,  # lbound  # rbound  # pad value
@@ -66,12 +64,14 @@ def test_partial_load_store() raises:
 
     # Test partial store at row 3, col 1:
     partial_simd_store[4](
-        write_ptr + 3 * width + 1,
+        write_ptr.unsafe_offset(3 * width).unsafe_offset(1),
         0,  # lbound
         3,  # rbound
         nd_partial_load_data,  # value
     )
-    var nd_partial_store_data = (write_ptr + 3 * width).load[width=4]()
+    var nd_partial_store_data = write_ptr.unsafe_offset(3 * width).unsafe_load[
+        width=4
+    ]()
 
     # CHECK: [0, 14, 15, 123]
     print(nd_partial_store_data)

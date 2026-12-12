@@ -21,5 +21,5 @@ def main() raises:
     # A plain Mojo function type passes struct arguments and return values
     # under the wrong convention, so it must be rejected rather than silently
     # miscompiled.
-    # CHECK: result_type must be a C-ABI function pointer type
+    # CHECK: T must be a C-ABI function pointer type
     _ = handle.get_function[def(Float64) thin -> Float64]("sqrt")

@@ -40,6 +40,7 @@ public:
 
   bool wait();
   bool wait(int64_t timeoutNS);
+  bool tryWait();
 
 private:
 #if defined(__APPLE__)
@@ -75,6 +76,10 @@ bool Semaphore::Impl::wait(int64_t timeoutNS) {
   dispatch_time_t timeout =
       dispatch_time(DISPATCH_TIME_NOW, /*nsecToAdd*/ timeoutNS);
   return 0 != dispatch_semaphore_wait(sema, timeout);
+}
+
+bool Semaphore::Impl::tryWait() {
+  return 0 == dispatch_semaphore_wait(sema, DISPATCH_TIME_NOW);
 }
 
 #else
@@ -132,6 +137,18 @@ bool Semaphore::Impl::wait(int64_t timeoutNS) {
   llvm::report_fatal_error(
       "sem_timedwait failed for a reason other than EINTR or ETIMEDOUT.");
 }
+
+bool Semaphore::Impl::tryWait() {
+  int rc;
+  while ((rc = sem_trywait(&sema)) == -1 && errno == EINTR)
+    continue;
+  if (rc == 0)
+    return true;
+  if (errno == EAGAIN)
+    return false;
+  llvm::report_fatal_error(
+      "sem_trywait failed for a reason other than EINTR or EAGAIN.");
+}
 #endif
 
 //===----------------------------------------------------------------------===//
@@ -150,3 +167,5 @@ void Semaphore::post() { impl->post(); }
 bool Semaphore::wait() { return impl->wait(); }
 
 bool Semaphore::wait(int64_t timeoutNS) { return impl->wait(timeoutNS); }
+
+bool Semaphore::tryWait() { return impl->tryWait(); }

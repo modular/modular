@@ -19,10 +19,10 @@ from std.math import align_up, exp2, inf, isinf, isnan, nan, pi, tan
 from std.builtin.dtype import _integral_type_of
 from std.math.math import _call_libm
 from std.memory import bitcast
-from std.sys import default_accelerator, simd_width_of
+from std.sys import simd_width_of
 
 from max.algorithm.functional import elementwise
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, default_accelerator
 from std.testing import assert_equal, assert_true, TestSuite
 
 from std.utils.coord import Coord
@@ -68,7 +68,7 @@ def _ulp_error[
     # `ulp` relies on nextafter, which has no half-precision overload.
     var mag = abs(expected)
     var spacing: Float64
-    if mag == Scalar[dtype].MAX_FINITE:
+    if mag == Scalar[dtype].max_finite:
         spacing = mag.cast[.float64]() - _step(mag, -1).cast[.float64]()
     else:
         spacing = _step(mag, 1).cast[.float64]() - mag.cast[.float64]()
@@ -79,9 +79,9 @@ def _check_ulp_error[dtype: DType]() raises where dtype.is_floating_point():
     var ni = -inf[dtype]()
     assert_equal(_ulp_error(Scalar[dtype](0), ni), inf[.float64]())
     assert_equal(_ulp_error(inf[dtype](), ni), inf[.float64]())
-    assert_equal(_ulp_error(Scalar[dtype].MAX_FINITE, ni), inf[.float64]())
+    assert_equal(_ulp_error(Scalar[dtype].max_finite, ni), inf[.float64]())
     assert_equal(
-        _ulp_error(inf[dtype](), Scalar[dtype].MAX_FINITE), inf[.float64]()
+        _ulp_error(inf[dtype](), Scalar[dtype].max_finite), inf[.float64]()
     )
     assert_equal(_ulp_error(ni, ni), Float64(0))
     assert_equal(_ulp_error(nan[dtype](), ni), inf[.float64]())
@@ -90,7 +90,7 @@ def _check_ulp_error[dtype: DType]() raises where dtype.is_floating_point():
     )
     assert_equal(
         _ulp_error(
-            _step(Scalar[dtype].MAX_FINITE, -1), Scalar[dtype].MAX_FINITE
+            _step(Scalar[dtype].max_finite, -1), Scalar[dtype].max_finite
         ),
         Float64(1),
     )
@@ -128,11 +128,11 @@ def _check[
     def func[
         simd_width: Int, alignment: Int = 1
     ](idx0: Coord) {var out_buffer, var in_buffer}:
-        var idx = Int(idx0[0].value())
+        var idx = Int(idx0[0])
         var val = in_buffer.unsafe_ptr().unsafe_load[width=simd_width](idx)
         out_buffer.unsafe_ptr().unsafe_store[width=simd_width](idx, tan(val))
 
-    elementwise[pack_size, target="gpu"](func, Coord(padded), ctx)
+    elementwise[pack_size](func, Coord(padded), ctx)
 
     var worst_gpu = 0.0
     var worst_gpu_x = Scalar[dtype](0)
@@ -180,9 +180,9 @@ def _specials[
         inf[dtype](),
         -inf[dtype](),
         nan[dtype](),
-        Scalar[dtype].MAX_FINITE,
-        -Scalar[dtype].MAX_FINITE,
-        Scalar[dtype].MIN_FINITE,
+        Scalar[dtype].max_finite,
+        -Scalar[dtype].max_finite,
+        Scalar[dtype].min_finite,
         tiny,
         -tiny,
         Scalar[dtype](1e-30),
@@ -303,11 +303,11 @@ def _check_hard_cases[
     def func[
         simd_width: Int, alignment: Int = 1
     ](idx0: Coord) {var out_buffer, var in_buffer}:
-        var idx = Int(idx0[0].value())
+        var idx = Int(idx0[0])
         var val = in_buffer.unsafe_ptr().unsafe_load[width=simd_width](idx)
         out_buffer.unsafe_ptr().unsafe_store[width=simd_width](idx, tan(val))
 
-    elementwise[pack_size, target="gpu"](func, Coord(padded), ctx)
+    elementwise[pack_size](func, Coord(padded), ctx)
 
     with out_device.map_to_host() as out_host:
         for i in range(n):

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests for max.experimental.compilation.
+"""Tests for max.tensor.compilation.
 
 Three transforms share one boundary: :func:`stage` records a graph,
 :func:`compile` records and runs one, and :func:`as_subgraph` records a body
@@ -36,21 +36,22 @@ from typing import Any, overload
 
 import numpy as np
 import pytest
+from max import functional as F
 from max.driver import CPU
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.compilation import (
-    CompiledCallable,
+from max.graph import BufferType, BufferValue, DeviceRef, TensorType
+from max.nn.attention_mask import MHAMaskVariant
+from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.kernels import flash_attention_ragged
+from max.nn.kv_cache import MHAKVCacheParams
+from max.tensor import Tensor
+from max.tensor.compilation import (
     as_layout,
     as_subgraph,
     compile,
     stage,
 )
-from max.experimental.nn.common_layers.functional_kernels import (
-    flash_attention_ragged,
-)
-from max.experimental.nn.common_layers.kv_cache import PagedCacheValues
-from max.experimental.sharding import (
+from max.tensor.sharding import (
     BufferLayout,
     DeviceMapping,
     DeviceMesh,
@@ -58,10 +59,6 @@ from max.experimental.sharding import (
     Sharded,
     TensorLayout,
 )
-from max.experimental.tensor import Tensor
-from max.graph import BufferType, BufferValue, DeviceRef, TensorType
-from max.nn.attention import MHAMaskVariant
-from max.nn.kv_cache import MHAKVCacheParams
 from max.tree import flatten as tree_flatten
 from max.tree import paths as tree_paths
 
@@ -595,7 +592,7 @@ class TestWeights:
         weights = {"l0.w": _tensor(2.0), "l1.w": _tensor(10.0)}
         staged = stage(model)(_spec(1))
         assert _bodies(staged, "block") == 1, "one body for both call sites"
-        run = CompiledCallable(staged, weights)
+        run = staged.compile(weights)
         np.testing.assert_allclose(run(_tensor(1.0)).to_numpy(), [20.0])
 
     def test_declaring_in_full_inside_a_body_overrides_the_prefix(self) -> None:
@@ -623,7 +620,7 @@ class TestWeights:
         assert _calls(staged.graph, "block") == 2, "still one body, two calls"
         assert 'name = "shared.w"' in whole
         assert "isPlaceholder = true" not in whole
-        run = CompiledCallable(staged, {"shared.w": _tensor(3.0)})
+        run = staged.compile({"shared.w": _tensor(3.0)})
         np.testing.assert_allclose(run(_tensor(1.0)).to_numpy(), [9.0])
 
 
@@ -765,6 +762,7 @@ class PagedSpec:
     kv_scales: None = None
     attention_dispatch_metadata: TensorLayout | None = None
     mla_num_partitions: None = None
+    mixed_step_split: TensorLayout | None = None
 
     def __tree_flatten__(self) -> tuple[tuple[Any, ...], tuple[str, ...]]:
         names = tuple(f.name for f in fields(self))
@@ -888,7 +886,7 @@ class TestModel:
         buffers = [i for i in staged.graph.inputs if isinstance(i, BufferValue)]
         assert len(buffers) == 2, "one cache shard per device"
 
-        run = CompiledCallable(staged, _layer_weights(2.0, 10.0))
+        run = staged.compile(_layer_weights(2.0, 10.0))
         cache = Cache(
             blocks=_sharded(_ones(2, _MODEL) * 0.0, _ones(1, _MODEL) * 0.0),
             scale=_replicated(_ones(1)),
@@ -938,6 +936,7 @@ class TestModel:
             attention_dispatch_metadata=_spec_of(
                 declared.attention_dispatch_metadata
             ),
+            mixed_step_split=_spec_of(declared.mixed_step_split),
         )
         x_spec = TensorLayout(
             _F32, ["total_seq_len", hidden], device=DeviceRef.CPU()
@@ -1012,7 +1011,7 @@ class TestLifecycle:
         staged = stage(lambda x: x * 2, name="scale")(_spec(2))
         assert "mo.graph @scale" in str(staged), "the name is the transform's"
 
-        run = CompiledCallable(staged)
+        run = staged.compile()
         arg = _tensor(1.0, 2.0)
         np.testing.assert_allclose(run(arg).to_numpy(), [2.0, 4.0])
 
@@ -1061,7 +1060,7 @@ class TestATensorIsALeaf:
         staged = stage(split_and_pair)(spec)
         assert len(staged.graph.inputs) == 2, "one input per device"
 
-        out = CompiledCallable(staged)(sharded)
+        out = staged.compile()(sharded)
 
         assert list(out) == ["doubled", "pair"], "nested as returned"
         assert out["pair"][1].num_shards == 2, "a tensor, not its shards"

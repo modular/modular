@@ -19,12 +19,32 @@ from std.testing import (
     assert_raises,
     TestSuite,
 )
+from std.traits import (
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
+)
 from test_utils import (
     CopyCounter,
     ExplicitDestroy,
+    MoveCounter,
     MoveOnly,
     ObservableMoveOnly,
+    Pinned,
+    PinnedExplicitDelOnly,
 )
+
+
+def _increment_both(mut first: Int, mut second: Int):
+    first += 1
+    second += 2
+
+
+def test_tuple_elements_have_distinct_origins() raises:
+    var values = (10, 20)
+    _increment_both(values[0], values[1])
+    assert_equal(values[0], 11)
+    assert_equal(values[1], 22)
 
 
 def test_tuple_first_of() raises:
@@ -412,6 +432,47 @@ def test_tuple_conditional_register_passable() raises:
     assert_false(conforms_to(Tuple[Bool, List[Int], Int], RegisterPassable))
 
 
+def test_tuple_trivial_lifecycle() raises:
+    assert_true(is_trivially_copyable[Tuple[Int, Float64, Bool]])
+    assert_true(is_trivially_movable[Tuple[Int, Float64, Bool]])
+    assert_true(is_trivially_deinitable[Tuple[Int, Float64, Bool]])
+    assert_true(is_trivially_copyable[Tuple[Tuple[Int, Int], Int]])
+    assert_true(is_trivially_copyable[Tuple[]])
+
+    assert_false(is_trivially_copyable[Tuple[Int, String]])
+    assert_false(is_trivially_movable[Tuple[Int, MoveCounter[Int]]])
+    assert_false(is_trivially_deinitable[Tuple[Int, List[Int]]])
+
+
+def test_tuple_trivial_copy_skips_element_copy() raises:
+    # A counter that claims a trivial copy is copied bitwise, so its own copy
+    # initializer never runs.
+    var t = (1, CopyCounter[trivial_copy=True]())
+    var c = t.copy()
+    assert_equal(c[1].copy_count, 0)
+
+
+def test_tuple_trivial_move_skips_element_move() raises:
+    var t = (1, MoveCounter[Int, trivial_move=True](7))
+    var before = t[1].move_count
+    var m = t^
+    assert_equal(m[1].move_count, before)
+    assert_equal(m[1].value, 7)
+
+
+def test_tuple_nontrivial_copy_calls_element_copy() raises:
+    var t = (1, CopyCounter[]())
+    var c = t.copy()
+    assert_equal(c[1].copy_count, 1)
+
+
+def test_tuple_nontrivial_move_calls_element_move() raises:
+    var t = (1, MoveCounter[Int](7))
+    var before = t[1].move_count
+    var m = t^
+    assert_equal(m[1].move_count, before + 1)
+
+
 # ===-------------------------------------------------------------------===#
 # consume_elements
 # ===-------------------------------------------------------------------===#
@@ -438,7 +499,7 @@ def test_tuple_consume_elements_destroys_once() raises:
         Observed(2, actions_ptr),
         Observed(3, actions_ptr),
     )
-    assert_equal(actions_ptr[unsafe_offset=0].count("__deinit__"), 0)
+    assert_equal(actions_ptr.unsafe_offset(0)[].count("__deinit__"), 0)
 
     # TODO(MOCO-4969): Drop the `{imm}` here.
     def handler[idx: Int](var elt: t.Ts[idx]) {imm}:
@@ -448,7 +509,7 @@ def test_tuple_consume_elements_destroys_once() raises:
     t^.consume_elements(handler)
     # Each element is destroyed once and `deinit self` disables the tuple's own
     # destructor, so there is no double-free.
-    assert_equal(actions_ptr[unsafe_offset=0].count("__deinit__"), 3)
+    assert_equal(actions_ptr.unsafe_offset(0)[].count("__deinit__"), 3)
 
 
 def test_tuple_consume_elements_heterogeneous() raises:
@@ -537,6 +598,65 @@ def test_tuple_deinit_with_heterogeneous() raises:
     t^.deinit_with(dispose)
     assert_equal(got_str, "hello")
     assert_equal(got_val, 42)
+
+
+def test_tuple_movable_is_conditional() raises:
+    comptime assert conforms_to(Tuple[Int, String], Movable)
+    comptime assert not conforms_to(Tuple[Pinned, Int], Movable)
+
+
+def test_tuple_pinned_default_init() raises:
+    var t = Tuple[Pinned, Pinned]()
+    assert_equal(t[0].data, 0)
+    assert_equal(t[1].data, 0)
+    assert_equal(t.first_of[Pinned]().data, 0)
+
+
+def test_tuple_init_with_pinned() raises:
+    comptime T = Tuple[Pinned, Pinned]
+    var t = T(init_with=lambda [i](): Pinned(i + 1))
+    assert_equal(t[0].data, 1)
+    assert_equal(t[1].data, 2)
+
+
+def test_tuple_init_with_pinned_linear() raises:
+    # Elements that are neither `Movable` nor `Deinitable` are built in place
+    # and torn down with `deinit_with()`.
+    comptime T = Tuple[PinnedExplicitDelOnly, PinnedExplicitDelOnly]
+    var t = T(init_with=lambda [i](): PinnedExplicitDelOnly(i + 1))
+    var destroyed = List[Int]()
+
+    def dispose[idx: Int](var elt: PinnedExplicitDelOnly) {mut destroyed}:
+        destroyed.append(elt.data)
+        elt^.destroy()
+
+    t^.deinit_with(dispose)
+    assert_equal(destroyed, [1, 2])
+
+
+def test_tuple_init_with_heterogeneous() raises:
+    comptime T = Tuple[Int, String]
+
+    # For a heterogeneous tuple the element type is symbolic in `i`, so the
+    # closure states the evidence it needs to produce each element.
+    def make[i: Int]() -> T.Ts[i] where conforms_to(T.Ts[i], Movable):
+        comptime if i == 0:
+            return rebind_var[T.Ts[i]](42)
+        else:
+            return rebind_var[T.Ts[i]](String("hello"))
+
+    var t = T(init_with=make)
+    assert_equal(t[0], 42)
+    assert_equal(t[1], "hello")
+
+
+def test_tuple_init_with_no_moves() raises:
+    comptime T = Tuple[MoveCounter[Int], MoveCounter[Int]]
+
+    # Each element is constructed directly into the tuple's storage.
+    var t = T(init_with=lambda [i](): MoveCounter[Int](i))
+    assert_equal(t[0].move_count, 0)
+    assert_equal(t[1].move_count, 0)
 
 
 def main() raises:

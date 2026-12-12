@@ -20,41 +20,50 @@ from std.collections.string.string_span import get_static_string
 from std.format._utils import _FixedWriteBuffer, _FlushingWriteBuffer
 from std.sys import _libc as libc
 from std.ffi import (
+    c_char,
+    c_int,
     c_size_t,
     c_ssize_t,
     external_call,
     CStringSpan,
-    OptionalPointer,
 )
-from std.memory.unsafe_pointer import unsafe_cast
+from std.memory.pointer import unsafe_cast
 from std.sys import (
-    is_amd_gpu,
-    is_apple_gpu,
     is_gpu,
-    is_nvidia_gpu,
     stdin,
     stdout,
 )
-from std.sys._amdgpu import (
-    printf_append_args,
-    printf_append_string_n,
-    printf_begin,
+from std.sys._libc import (
+    BufferMode,
+    close as libc_close,
+    dup,
+    fclose,
+    fdopen,
+    fflush,
+    FilePtr,
+    setvbuf,
 )
-from std.sys._metal_print import _metal_print_write
-from std.sys._libc import dup, fclose, fdopen, fflush, FILE_ptr
 from std.sys.info import CompilationTarget
 
-from std.memory import bitcast
-
-from .file_descriptor import RawFileDescriptor
+from .file_descriptor import BorrowedFileDescriptor, RawFileDescriptor
 
 
 # FIXME(MOCO-3871): Alias is to workaround function type comparison bug.
-comptime _PrintEmitPluginHookFnType = def[O: Origin](
-    cstr: CStringSpan[O],
+comptime _PrintEmitPluginHookFnType = def[origin: Origin](
+    cstr: CStringSpan[origin],
     file_value: RawFileDescriptor,
 ) thin -> None
 """Plugin-hook signature for `PluginHooks.print_emit_fn`; keep in sync with the `print` emit path."""
+
+
+# TODO(OSSMDLR-2752): Drop `fmt: off` once mblack stops splitting
+# `*args: *Ts` into `* args: * Ts`.
+# fmt: off
+comptime _PrintfEmitPluginHookFnType[*Ts: AnyType] = def(
+    *args: *Ts, file: RawFileDescriptor
+) thin -> None
+"""Plugin-hook signature for `PluginHooks.printf_emit_fn`; keep in sync with `_printf`."""
+# fmt: on
 
 
 # ===----------------------------------------------------------------------=== #
@@ -62,29 +71,49 @@ comptime _PrintEmitPluginHookFnType = def[O: Origin](
 # ===----------------------------------------------------------------------=== #
 
 
-@fieldwise_init
-struct _fdopen[mode: StaticString = "a"](ImplicitlyCopyable, RegisterPassable):
-    var handle: FILE_ptr
+struct _FDOpen[mode: StaticString = "a"](Movable):
+    """Owning C stream over a duplicate of a borrowed descriptor.
 
-    def __init__(out self, stream_id: RawFileDescriptor):
-        """Creates a file handle to the stdout/stderr stream.
+    The descriptor is duplicated so that closing the stream never closes the
+    descriptor passed in. `fdopen` takes ownership of the duplicate and
+    `fclose`, run from `__deinit__`, releases both, so the value is movable
+    but not copyable and nothing leaks when it is dropped without a `with`
+    block.
+    """
+
+    var handle: FilePtr
+    """The C stream, or null if the stream could not be opened."""
+
+    def __init__(out self, stream: BorrowedFileDescriptor[_]):
+        """Creates a C stream over a duplicate of `stream`.
 
         Args:
-            stream_id: The stream id
+            stream: The descriptor to duplicate.
         """
+        # `debug_assert` reports through `_printf` and so through this
+        # constructor, so it must not raise or format: the raising
+        # `FileDescriptor` APIs would instantiate `print` recursively.
+        var fd = dup(stream._raw())
+        if fd < 0:
+            self.handle = {}
+            return
+        self.handle = fdopen(fd, Self.mode.as_c_string_span())
+        if not self.handle:
+            # `fdopen` takes ownership of the descriptor only on success.
+            _ = libc_close(fd)
 
-        self.handle = fdopen(
-            dup(stream_id.value),
-            Self.mode.as_c_string_span(),
-        )
+    def __deinit__(deinit self):
+        """Closes the C stream and the duplicated descriptor."""
+        if self.handle:
+            _ = fclose(self.handle)
 
-    def __enter__(self) -> Self:
-        """Open the file handle for use within a context manager"""
-        return self
+    def __enter__(var self) -> Self:
+        """Transfers the stream into a `with` block.
 
-    def __exit__(self):
-        """Closes the file handle."""
-        _ = fclose(self.handle)
+        Returns:
+            The stream.
+        """
+        return self^
 
     def readline(self) raises -> String:
         """Reads an entire line from stdin or until EOF. Lines are delimited by a newline character.
@@ -95,10 +124,10 @@ struct _fdopen[mode: StaticString = "a"](ImplicitlyCopyable, RegisterPassable):
         Examples:
 
         ```mojo
-        from std.io.io import _fdopen
+        from std.io.io import _FDOpen
         from std.sys import stdin
 
-        var line = _fdopen["r"](stdin).readline()
+        var line = _FDOpen["r"](stdin).readline()
         print(line)
         ```
 
@@ -111,25 +140,30 @@ struct _fdopen[mode: StaticString = "a"](ImplicitlyCopyable, RegisterPassable):
         Hello, World
         ```
         """
-        return self.read_until_delimiter("\n")
+        return self.read_until_delimiter(Byte(ord("\n")))
 
-    def read_until_delimiter(self, delimiter: StringSlice) raises -> String:
+    def read_until_delimiter(self, delimiter: Byte) raises -> String:
         """Reads an entire line from a stream, up to the `delimiter`.
-        Does not include the delimiter in the result.
+        Does not include the delimiter in the result. The last line of the
+        stream may end at EOF without a delimiter.
 
         Args:
-            delimiter: The delimiter to read until.
+            delimiter: The byte to read until. Must be ASCII.
 
         Returns:
             The text read from the stdin.
 
+        Raises:
+            Error: If `delimiter` isn't ASCII, or if reading fails or reaches
+                EOF before any input.
+
         Examples:
 
         ```mojo
-        from std.io.io import _fdopen
+        from std.io.io import _FDOpen
         from std.sys import stdin
 
-        var line = _fdopen["r"](stdin).read_until_delimiter(",")
+        var line = _FDOpen["r"](stdin).read_until_delimiter(Byte(ord(",")))
         print(line)
         ```
 
@@ -142,15 +176,20 @@ struct _fdopen[mode: StaticString = "a"](ImplicitlyCopyable, RegisterPassable):
         Hello
         ```
         """
+        # Any other byte can split a multi-byte UTF-8 character.
+        if delimiter >= 128:
+            raise Error(t"delimiter must be an ASCII byte, got {delimiter}")
+        if not self.handle:
+            raise Error("stream is not open")
         # getdelim will allocate the buffer using malloc().
-        var buffer = OptionalPointer[UInt8, MutUntrackedOrigin]()
+        var buffer = Optional[Pointer[UInt8, MutUntrackedOrigin]]()
         var n = c_size_t(0)
         # ssize_t getdelim(char **restrict lineptr, size_t *restrict n,
         #                  int delimiter, FILE *restrict stream);
         var bytes_read = external_call["getdelim", c_ssize_t](
             Pointer(to=buffer),
             Pointer(to=n),
-            ord(delimiter),
+            c_int(delimiter),
             self.handle,
         )
         # Per man getdelim(3), getdelim will return -1 if an error occurs
@@ -158,19 +197,16 @@ struct _fdopen[mode: StaticString = "a"](ImplicitlyCopyable, RegisterPassable):
         # raise an error in this case because otherwise, String() will crash mojo
         # if the user sends EOF with no input.
         if bytes_read == -1:
-            libc.free(unsafe_cast[Type=NoneType, origin=MutAnyOrigin](buffer))
+            libc.free(unsafe_cast[Type=NoneType](buffer))
             # TODO: check errno to ensure we haven't encountered EINVAL or ENOMEM instead
             raise Error("EOF")
-        # Copy the buffer (excluding the delimiter itself) into a Mojo String.
-        var s = String(
-            StringSlice(
-                unsafe_from_utf8=Span(
-                    unsafe_ptr=buffer.unsafe_value(), length=bytes_read - 1
-                )
-            )
-        )
+        var line = Span(unsafe_ptr=buffer.unsafe_value(), length=bytes_read)
+        # At EOF `getdelim` returns the last line without a delimiter.
+        if line[len(line) - 1] == delimiter:
+            line = line[: len(line) - 1]
+        var s = String(unsafe_from_utf8=line)
         # Explicitly free the buffer using free() instead of the Mojo allocator.
-        libc.free(unsafe_cast[Type=NoneType, origin=MutAnyOrigin](buffer))
+        libc.free(unsafe_cast[Type=NoneType](buffer))
         return s^
 
 
@@ -180,8 +216,8 @@ struct _fdopen[mode: StaticString = "a"](ImplicitlyCopyable, RegisterPassable):
 
 
 @inline(.never)
-def _flush(file: RawFileDescriptor = stdout):
-    with _fdopen(file) as fd:
+def _flush(file: BorrowedFileDescriptor[_] = stdout):
+    with _FDOpen(file) as fd:
         _ = fflush(fd.handle)
 
 
@@ -191,123 +227,43 @@ def _flush(file: RawFileDescriptor = stdout):
 
 
 def _printf_cpu[
-    fmt: StaticString, *types: AnyType
-](*args: *types, file: RawFileDescriptor = stdout):
-    with _fdopen(file) as fd:
+    fmt: StaticString, *Ts: AnyType
+](*args: *Ts, file: BorrowedFileDescriptor[_] = stdout):
+    with _FDOpen(file) as fd:
         # int fprintf(FILE *restrict stream, const char *restrict fmt, ...);
-        # The pack is loaded so the variadic arguments are the values
-        # themselves rather than references to them.
         _ = external_call["KGEN_CompilerRT_fprintf", Int32, num_fixed_args=2](
             fd,
             get_static_string[fmt]().as_c_string_span(),
-            args.get_loaded_kgen_pack(),
+            *args,
         )
 
 
 @inline(.never)
 def _printf[
-    fmt: StaticString, *types: AnyType
-](*args: *types, file: RawFileDescriptor = stdout):
+    fmt: StaticString, *Ts: AnyType
+](*args: *Ts, file: BorrowedFileDescriptor[_] = stdout):
     if __is_run_in_comptime_interpreter:
         _printf_cpu[fmt](*args, file=file)
         return
 
-    comptime if is_nvidia_gpu():
-        # The argument pack will contain references for each value in the pack,
-        # but we want to pass their values directly into the C printf call. Load
-        # all the members of the pack.
-        var loaded_pack = args.get_loaded_kgen_pack()
+    comptime if case .some(_printf_emit) = CurrentPlugin.printf_emit_fn[
+        fmt, *Ts
+    ]:
+        _printf_emit(*args, file=file._value)
+    elif case .some(_emit) = CurrentPlugin.print_emit_fn:
+        # Checked before the host path so an accelerator that is not a GPU
+        # still prints through its plugin rather than through a libc it may not
+        # have. The hook takes a formatted byte buffer and there is no printf
+        # formatter on device, so the arguments are dropped and only `fmt` is
+        # written.
+        var buffer = _FixedWriteBuffer()
+        buffer.write_string(fmt)
+        var cstr = buffer.nul_terminate()
 
-        _ = external_call["vprintf", Int32](
-            get_static_string[fmt]().as_c_string_span(),
-            Pointer(to=loaded_pack),
-        )
-    elif is_amd_gpu():
-        # This is adapted from Triton's third party method for lowering
-        # AMD printf calls:
-        # https://github.com/triton-lang/triton/blob/1c28e08971a0d70c4331432994338ee05d31e633/third_party/amd/lib/TritonAMDGPUToLLVM/TargetInfo.cpp#L321
-        def _to_uint64[T: AnyType, //](value: T) -> UInt64:
-            comptime if T == UInt64:
-                return rebind[UInt64](value)
-            elif T == UInt32:
-                return UInt64(rebind[UInt32](value))
-            elif T == UInt16:
-                return UInt64(rebind[UInt16](value))
-            elif T == UInt8:
-                return UInt64(rebind[UInt8](value))
-            elif T == Int64:
-                return UInt64(rebind[Int64](value))
-            elif T == Int32:
-                return UInt64(rebind[Int32](value))
-            elif T == Int16:
-                return UInt64(rebind[Int16](value))
-            elif T == Int8:
-                return UInt64(rebind[Int8](value))
-            elif T == Float16:
-                return bitcast[.uint64](Float64(rebind[Float16](value)))
-            elif T == Float32:
-                return bitcast[.uint64](Float64(rebind[Float32](value)))
-            elif T == Float64:
-                return bitcast[.uint64](rebind[Float64](value))
-            elif T == Int:
-                return UInt64(rebind[Int](value))
-            elif T == UInt:
-                return UInt64(rebind[UInt](value))
-            return 0
-
-        comptime args_len = types.length
-
-        var message = printf_begin()
-        # `get_static_string` guarantees a trailing nul in static memory (just
-        # past the returned range); include it so the AMD fprintf service sees a
-        # terminated format string even when `len(fmt)` is a multiple of 8.
-        # `as_bytes()` alone drops the nul, corrupting output (MSTDL-1597).
-        var fmt_str = get_static_string[fmt]()
-        message = printf_append_string_n(
-            message,
-            Span(
-                unsafe_ptr=fmt_str.as_bytes().unsafe_ptr(),
-                length=fmt_str.byte_length() + 1,
-            ),
-            args_len == 0,
-        )
-        comptime k_args_per_group = 7
-
-        comptime for group in range(0, args_len, k_args_per_group):
-            comptime bound = min(group + k_args_per_group, args_len)
-            comptime num_args = bound - group
-
-            var arguments = Array[UInt64, k_args_per_group](fill=0)
-
-            comptime for i in range(num_args):
-                arguments[i] = _to_uint64(args[group + i])
-            message = printf_append_args(
-                message,
-                UInt32(num_args),
-                arguments[0],
-                arguments[1],
-                arguments[2],
-                arguments[3],
-                arguments[4],
-                arguments[5],
-                arguments[6],
-                Int32(Int(bound == args_len)),
-            )
-
-    elif is_apple_gpu():
-        # Apple GPU: format the template string and write to the shared
-        # print buffer. Metal doesn't support printf-style variadic args.
-        var buf = _FixedWriteBuffer()
-        buf.write_string(fmt)
-        var cstr = buf.nul_terminate()
-        _metal_print_write(
-            StringSlice(unsafe_from_utf8=cstr.as_bytes_with_nul())
-        )
+        _emit[ImmOrigin(origin_of(buffer))](cstr, file._value)
     elif not is_gpu():
         _printf_cpu[fmt](*args, file=file)
     else:
-        # If we aren't targeting either a known GPU vendor, or CPU, issue
-        # a target error.
         CompilationTarget.unsupported_target_error[
             operation=__get_current_function_name()
         ]()
@@ -320,13 +276,13 @@ def _printf[
 
 @inline(.never)
 def _snprintf[
-    fmt: StaticString, *types: AnyType
-](str: MutPointer[UInt8, _], size: Int, *args: *types) -> Int:
+    fmt: StaticString, *Ts: AnyType
+](str: MutPointer[UInt8, _], size: Int, *args: *Ts) -> Int:
     """Writes a format string into an output pointer.
 
     Parameters:
         fmt: A format string.
-        types: The types of arguments interpolated into the format string.
+        Ts: The types of arguments interpolated into the format string.
 
     Args:
         str: A pointer into which the format string is written.
@@ -338,14 +294,12 @@ def _snprintf[
     """
 
     # int snprintf(char *restrict s, size_t n, const char *restrict fmt, ...);
-    # The pack is loaded so the variadic arguments are the values themselves
-    # rather than references to them.
     return Int(
         external_call["snprintf", Int32, num_fixed_args=3](
             str,
             size,
             get_static_string[fmt]().as_c_string_span(),
-            args.get_loaded_kgen_pack(),
+            *args,
         )
     )
 
@@ -360,10 +314,10 @@ def print[
     *Ts: Writable
 ](
     *values: *Ts,
-    sep: StringSlice = " ",
-    end: StringSlice = "\n",
+    sep: StringSpan = " ",
+    end: StringSpan = "\n",
     flush: Bool = False,
-    var file: RawFileDescriptor = stdout,
+    var file: BorrowedFileDescriptor[_] = stdout,
 ):
     """Prints elements to the text stream. Each element is separated by `sep`
     and followed by `end`.
@@ -401,7 +355,8 @@ def print[
         sep: The separator used between elements.
         end: The String to write after printing the elements.
         flush: If set to true, then the stream is forcibly flushed.
-        file: The output stream.
+        file: The output stream. May be `stdout` (default) for normal
+            output or `stderr` for diagnostics.
     """
 
     comptime assert Ts.all_conforms_to[
@@ -409,7 +364,7 @@ def print[
     ]()  # satisfy _write_to where clause.
 
     if __is_run_in_comptime_interpreter:
-        var buffer = _FlushingWriteBuffer(file)
+        var buffer = _FlushingWriteBuffer(file._value)
         values._write_to(buffer, sep=sep, end=end)
 
         buffer.flush()
@@ -418,33 +373,19 @@ def print[
 
         return
 
-    comptime if case .Some(_emit) = CurrentPlugin.print_emit_fn:
+    comptime if case .some(_emit) = CurrentPlugin.print_emit_fn:
         var buffer = _FixedWriteBuffer()
         values._write_to(buffer, sep=sep, end=end)
 
         var cstr = buffer.nul_terminate()
 
-        # FIXME: The origin param of `_emit` should be inferred from `cstr`.
-        _emit[origin_of(buffer).unsafe_mut_cast[False]()](cstr, file)
+        _emit[ImmOrigin(origin_of(buffer))](cstr, file._value)
     elif is_gpu():
-        var buffer = _FixedWriteBuffer()
-        values._write_to(buffer, sep=sep, end=end)
-
-        var cstr = buffer.nul_terminate()
-
-        comptime if is_nvidia_gpu():
-            _printf["%s"](cstr.ptr())
-        elif is_amd_gpu():
-            var msg = printf_begin()
-            _ = printf_append_string_n(
-                msg, cstr.as_bytes_with_nul(), is_last=True
-            )
-        else:
-            CompilationTarget.unsupported_target_error[
-                operation=__get_current_function_name()
-            ]()
+        CompilationTarget.unsupported_target_error[
+            operation=__get_current_function_name()
+        ]()
     else:
-        var buffer = _FlushingWriteBuffer(file)
+        var buffer = _FlushingWriteBuffer(file._value)
         values._write_to(buffer, sep=sep, end=end)
 
         buffer.flush()
@@ -483,4 +424,15 @@ def input(prompt: String = "") raises -> String:
     """
     if prompt != "":
         print(prompt, end="")
-    return _fdopen["r"](stdin).readline()
+    with _FDOpen["r"](stdin) as fd:
+        # Each call opens a fresh stream on stdin, so it must be unbuffered:
+        # a buffered stream reads past the newline and those bytes are lost
+        # when it closes, starving the next `input()` call.
+        if fd.handle:
+            _ = setvbuf(
+                fd.handle,
+                Optional[Pointer[c_char, MutUntrackedOrigin]](),
+                BufferMode.unbuffered,
+                0,
+            )
+        return fd.readline()

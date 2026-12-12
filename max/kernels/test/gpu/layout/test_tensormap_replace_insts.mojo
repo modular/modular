@@ -52,20 +52,22 @@ def test_tma_replace_global_addr_in_gmem_descriptor_kernel[
     cta_tile_shape: Coord,
     desc_shape: Coord,
     thread_layout: MixedLayout,
+    dst_origin: MutOrigin,
+    new_src_origin: ImmOrigin,
 ](
-    dst: TileTensor[dtype, type_of(dst_layout), MutAnyOrigin],
-    new_src: TileTensor[dtype, type_of(src_layout), ImmutAnyOrigin],
+    dst: TileTensor[dtype, type_of(dst_layout), dst_origin],
+    new_src: TileTensor[dtype, type_of(src_layout), new_src_origin],
     template_tma_tensormap: TMATensorTile[dtype, cta_tile_shape, desc_shape],
     device_tma_tile: TMATensorTileArray[
         num_of_tensormaps, dtype, cta_tile_shape, desc_shape
     ],
 ):
-    comptime M = Int(cta_tile_shape[0].value())
-    comptime N = Int(cta_tile_shape[1].value())
+    comptime M = Int(cta_tile_shape[0])
+    comptime N = Int(cta_tile_shape[1])
     comptime expected_bytes = _idx_product[cta_tile_shape]() * size_of[dtype]()
 
     comptime __cta_tile_layout = row_major[M, N]()
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         __cta_tile_layout
     )
 
@@ -78,7 +80,7 @@ def test_tma_replace_global_addr_in_gmem_descriptor_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -128,11 +130,12 @@ def test_tma_replace_global_addr_in_gmem_descriptor[
         type_of(template_tma_tensormap).desc_shape,
     ](device_tensormaps)
 
-    var tensormaps_host_ptr = unsafe_stack_allocation[
-        num_of_tensormaps * 128, UInt8
-    ]()
+    var tensormaps_host_storage = Array[UInt8, num_of_tensormaps * 128](
+        uninitialized=True
+    )
+    var tensormaps_host_ptr = tensormaps_host_storage.unsafe_ptr()
 
-    comptime for i in range(num_of_tensormaps):
+    for i in range(num_of_tensormaps):
         for j in range(128):
             tensormaps_host_ptr[
                 i * 128 + j
@@ -142,14 +145,10 @@ def test_tma_replace_global_addr_in_gmem_descriptor[
     ctx.synchronize()
 
     comptime __smem_M = Int(
-        type_of(template_tma_tensormap)
-        .tile_shape.element_types[0]
-        .static_value.value()
+        type_of(template_tma_tensormap).tile_shape.Ts[0].static_value
     )
     comptime __smem_N = Int(
-        type_of(template_tma_tensormap)
-        .tile_shape.element_types[1]
-        .static_value.value()
+        type_of(template_tma_tensormap).tile_shape.Ts[1].static_value
     )
     comptime __thread_layout = row_major[__smem_M, __smem_N]()
 
@@ -160,7 +159,9 @@ def test_tma_replace_global_addr_in_gmem_descriptor[
         dst_layout,  # dst layout
         type_of(template_tma_tensormap).tile_shape,  # cta tile shape
         type_of(template_tma_tensormap).desc_shape,  # desc shape
-        __thread_layout,  # thread layout
+        __thread_layout,  # thread layout,
+        dst_origin=origin_of(dst),
+        new_src_origin=origin_of(new_src),
     ]
 
     ctx.enqueue_function[kernel](
@@ -189,6 +190,7 @@ def test_tma_replace_global_addr_in_gmem_descriptor[
     _ = old_src^
     _ = new_src^
     _ = dst^
+    _ = device_tensormaps^
 
 
 # Test loading a single 2d tile.
@@ -201,25 +203,27 @@ def test_tma_replace_global_addr_in_smem_descriptor_kernel[
     cta_tile_shape: Coord,
     desc_shape: Coord,
     thread_layout: MixedLayout,
+    dst_origin: MutOrigin,
+    new_src_origin: ImmOrigin,
 ](
-    dst: TileTensor[dtype, type_of(dst_layout), MutAnyOrigin],
-    new_src: TileTensor[dtype, type_of(src_layout), ImmutAnyOrigin],
+    dst: TileTensor[dtype, type_of(dst_layout), dst_origin],
+    new_src: TileTensor[dtype, type_of(src_layout), new_src_origin],
     template_tma_tensormap: TMATensorTile[dtype, cta_tile_shape, desc_shape],
     device_tma_tile: TMATensorTileArray[
         num_of_tensormaps, dtype, cta_tile_shape, desc_shape
     ],
 ):
-    comptime M = Int(cta_tile_shape[0].value())
-    comptime N = Int(cta_tile_shape[1].value())
+    comptime M = Int(cta_tile_shape[0])
+    comptime N = Int(cta_tile_shape[1])
     comptime expected_bytes = _idx_product[cta_tile_shape]() * size_of[dtype]()
 
     comptime __cta_tile_layout = row_major[M, N]()
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         __cta_tile_layout
     )
 
     var smem_desc = unsafe_stack_allocation[
-        1, TMADescriptor, alignment=128, address_space=.SHARED
+        1, TMADescriptor, alignment=128, address_space=.shared
     ]()
 
     # load the tensormap from gmem into smem. Only the one elected thread should call this
@@ -247,7 +251,7 @@ def test_tma_replace_global_addr_in_smem_descriptor_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -296,11 +300,12 @@ def test_tma_replace_global_addr_in_smem_descriptor[
         type_of(template_tma_tensormap).desc_shape,
     ](device_tensormaps)
 
-    var tensormaps_host_ptr = unsafe_stack_allocation[
-        num_of_tensormaps * 128, UInt8
-    ]()
+    var tensormaps_host_storage = Array[UInt8, num_of_tensormaps * 128](
+        uninitialized=True
+    )
+    var tensormaps_host_ptr = tensormaps_host_storage.unsafe_ptr()
 
-    comptime for i in range(num_of_tensormaps):
+    for i in range(num_of_tensormaps):
         for j in range(128):
             tensormaps_host_ptr[
                 i * 128 + j
@@ -310,14 +315,10 @@ def test_tma_replace_global_addr_in_smem_descriptor[
     ctx.synchronize()
 
     comptime __smem_M = Int(
-        type_of(template_tma_tensormap)
-        .tile_shape.element_types[0]
-        .static_value.value()
+        type_of(template_tma_tensormap).tile_shape.Ts[0].static_value
     )
     comptime __smem_N = Int(
-        type_of(template_tma_tensormap)
-        .tile_shape.element_types[1]
-        .static_value.value()
+        type_of(template_tma_tensormap).tile_shape.Ts[1].static_value
     )
     comptime __thread_layout = row_major[__smem_M, __smem_N]()
 
@@ -328,7 +329,9 @@ def test_tma_replace_global_addr_in_smem_descriptor[
         dst_layout,  # dst layout
         type_of(template_tma_tensormap).tile_shape,  # cta tile shape
         type_of(template_tma_tensormap).desc_shape,  # desc shape
-        __thread_layout,  # thread layout
+        __thread_layout,  # thread layout,
+        dst_origin=origin_of(dst),
+        new_src_origin=origin_of(new_src),
     ]
 
     ctx.enqueue_function[kernel](
@@ -357,6 +360,7 @@ def test_tma_replace_global_addr_in_smem_descriptor[
     _ = old_src^
     _ = new_src^
     _ = dst^
+    _ = device_tensormaps^
 
 
 @__llvm_arg_metadata(template_tma_tensormap, `nvvm.grid_constant`)
@@ -367,26 +371,28 @@ def test_tma_replace_global_dim_in_smem_descriptor_kernel[
     dst_layout: MixedLayout,
     cta_tile_shape: Coord,
     desc_shape: Coord,
+    dst_origin: MutOrigin,
+    src_origin: ImmOrigin,
 ](
-    dst: TileTensor[dtype, type_of(dst_layout), MutAnyOrigin],
-    src: TileTensor[dtype, type_of(src_layout), ImmutAnyOrigin],
+    dst: TileTensor[dtype, type_of(dst_layout), dst_origin],
+    src: TileTensor[dtype, type_of(src_layout), src_origin],
     template_tma_tensormap: TMATensorTile[dtype, cta_tile_shape, desc_shape],
     subtensors_m: IndexList[num_of_subtensors + 1],
     device_tma_tile: TMATensorTileArray[
         num_of_subtensors, dtype, cta_tile_shape, desc_shape
     ],
 ):
-    comptime tile_M = Int(cta_tile_shape[0].value())
-    comptime tile_N = Int(cta_tile_shape[1].value())
+    comptime tile_M = Int(cta_tile_shape[0])
+    comptime tile_N = Int(cta_tile_shape[1])
     comptime expected_bytes = _idx_product[cta_tile_shape]() * size_of[dtype]()
 
     comptime __cta_tile_layout = row_major[tile_M, tile_N]()
-    var tile = stack_allocation[dtype, address_space=.SHARED, alignment=128](
+    var tile = stack_allocation[dtype, address_space=.shared, alignment=128](
         __cta_tile_layout
     )
 
     var smem_desc = unsafe_stack_allocation[
-        1, TMADescriptor, alignment=128, address_space=.SHARED
+        1, TMADescriptor, alignment=128, address_space=.shared
     ]()
 
     # load the tensormap from gmem into smem. Only the one elected thread should call this
@@ -432,7 +438,7 @@ def test_tma_replace_global_dim_in_smem_descriptor_kernel[
     var mbar = unsafe_stack_allocation[
         1,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 
@@ -496,11 +502,12 @@ def test_tma_replace_global_dim_in_smem_descriptor[
     var device_tensormaps = ctx.enqueue_create_buffer[.uint8](
         128 * num_of_subtensors
     )
-    var tensormaps_host_ptr = unsafe_stack_allocation[
-        num_of_subtensors * 128, UInt8
-    ]()
+    var tensormaps_host_storage = Array[UInt8, num_of_subtensors * 128](
+        uninitialized=True
+    )
+    var tensormaps_host_ptr = tensormaps_host_storage.unsafe_ptr()
 
-    comptime for i in range(num_of_subtensors):
+    for i in range(num_of_subtensors):
         for j in range(128):
             tensormaps_host_ptr[
                 i * 128 + j
@@ -522,7 +529,9 @@ def test_tma_replace_global_dim_in_smem_descriptor[
         src_layout,  # new src layout
         dst_layout,  # dst layout
         type_of(template_tma_tensormap).tile_shape,  # cta tile shape
-        type_of(template_tma_tensormap).desc_shape,  # desc shape
+        type_of(template_tma_tensormap).desc_shape,  # desc shape,
+        dst_origin=origin_of(dst),
+        src_origin=origin_of(new_src),
     ]
 
     ctx.enqueue_function[kernel](
@@ -538,7 +547,7 @@ def test_tma_replace_global_dim_in_smem_descriptor[
     comptime swizzle = make_swizzle[dtype, swizzle_mode]()
 
     var dest_tile = stack_allocation[dtype](row_major[cta_tile_M, cta_tile_N]())
-    var dest_flat = dest_tile.reshape(row_major[cta_tile_M * cta_tile_N]())
+    var dest_flat = dest_tile.coalesce()
     comptime assert dest_flat.flat_rank == 1
 
     dst.to_host()
@@ -568,6 +577,7 @@ def test_tma_replace_global_dim_in_smem_descriptor[
     _ = old_src^
     _ = new_src^
     _ = dst^
+    _ = device_tensormaps^
 
 
 def main() raises:

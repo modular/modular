@@ -90,7 +90,7 @@ struct TileLoaderTMA[
     ](
         self,
         dest: SMemTile2D[Self.dtype, dim0, dim1, alignment=alignment, Engine=_],
-        ref[AddressSpace.SHARED] barrier: SharedMemBarrier,
+        ref[AddressSpace.shared] barrier: SharedMemBarrier,
         k_coord: Int,
         row_coord: Int,
     ):
@@ -121,9 +121,9 @@ struct TileLoaderTMA[
     ](
         self,
         dest: TileTensor[
-            Self.dtype, LayoutType, MutAnyOrigin, address_space=.SHARED
+            Self.dtype, LayoutType, MutAnyOrigin, address_space=.shared
         ],
-        ref[AddressSpace.SHARED] barrier: SharedMemBarrier,
+        ref[AddressSpace.shared] barrier: SharedMemBarrier,
         k_coord: Int,
         row_coord: Int,
     ):
@@ -205,9 +205,9 @@ struct TileLoader[
     ](
         self,
         dest: TileTensor[
-            Self.dtype, LayoutType, MutAnyOrigin, address_space=.SHARED
+            Self.dtype, LayoutType, MutAnyOrigin, address_space=.shared
         ],
-        ref[AddressSpace.SHARED] barrier: SharedMemBarrier,
+        ref[AddressSpace.shared] barrier: SharedMemBarrier,
         k_coord: Int,
         row_coord: Int,
     ):
@@ -280,9 +280,9 @@ struct ScalesLoader[
     ](
         self,
         dest: TileTensor[
-            Self.dtype, LayoutType, MutAnyOrigin, address_space=.SHARED
+            Self.dtype, LayoutType, MutAnyOrigin, address_space=.shared
         ],
-        ref[AddressSpace.SHARED] barrier: SharedMemBarrier,
+        ref[AddressSpace.shared] barrier: SharedMemBarrier,
         row_coord: Int,
         k_coord: Int,
     ):

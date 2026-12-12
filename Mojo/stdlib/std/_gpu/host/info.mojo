@@ -28,33 +28,6 @@ from std.sys.info import (
     _TargetType,
 )
 
-from std._plugin._overlay import TARGETS
-
-
-@always_inline("builtin")
-def get_gpu_target[
-    # TODO: Ideally this is an Optional[StaticString] but blocked by MOCO-1039
-    target_arch: StaticString = _accelerator_arch(),
-]() -> CompilationTarget[_mlir_value=_gpu_mlir_target[target_arch]()]:
-    """Gets the GPU target information for the specified architecture.
-
-    Parameters:
-        target_arch: GPU architecture name (defaults to current accelerator architecture).
-
-    Returns:
-        Target type information for the specified GPU architecture.
-    """
-    return {}
-
-
-# Must stay an ordinary (not builtin-inlined) function. The default
-# `accelerator_arch` is only resolved at elaboration time, so the table lookup
-# can't fold while types are parsed; inlining it would embed the whole
-# accelerator table in every type and symbol name that mentions the target.
-def _gpu_mlir_target[target_arch: StaticString]() -> _TargetType:
-    return TargetAccelerator.from_arch[target_arch].mlir_target
-
-
 # ===----------------------------------------------------------------------=== #
 # _LookupTargetAccelerator
 # ===----------------------------------------------------------------------=== #
@@ -63,7 +36,7 @@ comptime _matches_target_arch[
     target_arch: StaticString,
     C: TargetAcceleratorCollection,
     Elt: TargetAcceleratorType,
-    Idx: Int,
+    idx: Int,
 ]: Bool = Elt.target_accelerator_values.__contains__(
     C.normalize_target_arch(target_arch)
 )
@@ -72,7 +45,7 @@ comptime _matches_gpu_name[
     gpu_name: StaticString,
     __unused: TargetAcceleratorCollection,
     Elt: TargetAcceleratorType,
-    Idx: Int,
+    idx: Int,
 ]: Bool = Elt.gpu_info.name == gpu_name
 
 
@@ -82,9 +55,9 @@ struct _LookupTargetAccelerator[
         Elt: TargetAcceleratorType,
         Idx: Int,
     ] Bool,
-    Collections: TypeList[Trait=TargetAcceleratorCollection, ...] = TARGETS,
+    Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
 ]:
-    comptime by_target_arch[target_arch: StaticString] = (
+    comptime ByTargetArch[target_arch: StaticString] = (
         _LookupTargetAccelerator[
             _matches_target_arch[
                 target_arch,
@@ -96,18 +69,18 @@ struct _LookupTargetAccelerator[
         ]
     )
 
-    comptime by_gpu_name[gpu_name: StaticString] = (
+    comptime ByGPUName[gpu_name: StaticString] = (
         _LookupTargetAccelerator[
             _matches_gpu_name[gpu_name, _, _, _], Self.Collections
         ]
     )
 
     comptime _matching_target_values[C: TargetAcceleratorCollection] = (
-        C.TARGETS.filter_idx[Self.filter_pred[C, _, _]]().values
+        C.TARGETS.FilterIdx[Self.filter_pred[C, _, _]]().values
     )
 
-    comptime results = TypeList._concat[
-        *Self.Collections.map_to_values[Self._matching_target_values]()
+    comptime results = TypeList._Concat[
+        *Self.Collections.MapToValues[Self._matching_target_values]()
     ]()
 
     comptime single_result = (
@@ -169,27 +142,41 @@ struct TargetAccelerator[
     # conflicts are (e.g. GTX1060 and GTX1060Ti could arguably both match
     # "sm_61", but only is declared with as matching that `--target-accelerator`
     # value).
-    comptime _with_cli_values[values: List[String]] = TargetAccelerator[
-        Self.gpu_info_, Self.target_, values
+    comptime _with_cli_values = TargetAccelerator[
+        Self.gpu_info_, Self.target_, _
     ]
 
     def __init__(out self):
         pass
 
-    comptime default_accelerator = Self.from_arch[_accelerator_arch()]
+    comptime DefaultAccelerator[
+        Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
+    ] = Self.FromArch[_accelerator_arch(), Collections]
+    """Lookup information for the default accelerator in the given target
+    collections."""
 
     # Note:
     #   These parametric aliases can't instead be a static methods like:
-    #       `TargetAccelerator.from_arch[..]()`
+    #       `TargetAccelerator.FromArch[..]()`
     #   because the compiler requires the `Self` type be concrete, otherwise the
     #   call fails due to an 'unbound struct type parameters' error.
 
-    comptime from_arch[name: StaticString] = (
-        _LookupTargetAccelerator[].by_target_arch[name].single_result
+    comptime FromArch[
+        name: StaticString,
+        Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
+    ] = (
+        _LookupTargetAccelerator[Collections=Collections]
+        .ByTargetArch[name]
+        .single_result
     )
 
-    comptime from_gpu_name[name: StaticString] = (
-        _LookupTargetAccelerator[].by_gpu_name[name].single_result
+    comptime FromGPUName[
+        name: StaticString,
+        Collections: TypeList[Trait=TargetAcceleratorCollection, ...],
+    ] = (
+        _LookupTargetAccelerator[Collections=Collections]
+        .ByGPUName[name]
+        .single_result
     )
 
     # Forwarded for backwards compatibility. Enables e.g. `B200.sm_count` to
@@ -204,8 +191,6 @@ struct TargetAccelerator[
 
 trait TargetAcceleratorCollection:
     comptime vendor_name: String
-
-    comptime encode_device_types_with_host_layout: Bool = False
 
     comptime RAW_TARGETS: TypeList[Trait=TargetAcceleratorType]._mlir_type
 
@@ -225,32 +210,6 @@ trait TargetAcceleratorCollection:
         return String("  ", _supported_archs_line[Self](), "\n\n")
 
 
-comptime _encodes_with_host_layout[C: TargetAcceleratorCollection]: Bool = (
-    C.encode_device_types_with_host_layout
-)
-
-# TODO(DRIV-154): Decide this per target rather than for the whole build.
-comptime _encode_device_types_with_host_layout: Bool = TARGETS.any[
-    _encodes_with_host_layout
-]()
-
-
-def _target_accelerator_values[
-    C: TargetAcceleratorCollection
-]() -> List[String]:
-    """Values recognizable by `--target-accelerator` from this target collection.
-    """
-
-    var list = List[String]()
-
-    comptime for idx in range(C.TARGETS.length):
-        comptime entry = C.TARGETS[idx]
-
-        list.extend(materialize[entry.target_accelerator_values]())
-
-    return list^
-
-
 def _supported_archs_line[C: TargetAcceleratorCollection]() -> String:
     var string = String(t"{C.vendor_name}: ")
 
@@ -258,10 +217,10 @@ def _supported_archs_line[C: TargetAcceleratorCollection]() -> String:
         comptime if idx != 0:
             string.write(", ")
 
-        comptime entry = C.TARGETS[idx]
+        comptime Target = C.TARGETS[idx]
 
-        comptime arch_name = entry.gpu_info.arch_name
-        comptime name = entry.gpu_info.name
+        comptime arch_name = Target.gpu_info.arch_name
+        comptime name = Target.gpu_info.name
 
         string.write(t"{arch_name} ({name})")
 
@@ -272,8 +231,8 @@ def _supported_archs_line[C: TargetAcceleratorCollection]() -> String:
 # AcceleratorArchitectureFamily
 # ===-----------------------------------------------------------------------===#
 
-comptime _KB = 1024
-comptime _K = 1024
+comptime _kb = 1024
+comptime _k = 1024
 
 
 @fieldwise_init
@@ -301,25 +260,10 @@ struct AcceleratorArchitectureFamily(TrivialRegisterPassable):
 
 
 # ===-----------------------------------------------------------------------===#
-# NoGPU
+# no_gpu
 # ===-----------------------------------------------------------------------===#
 
-
-comptime _empty_target = CompilationTarget[
-    _mlir_value=__mlir_attr[
-        `#kgen.target<triple = "", `,
-        `arch = "", `,
-        `features = "", `,
-        `data_layout="",`,
-        `index_bit_width = 0,`,
-        `simd_bit_width = 0`,
-        `> : !kgen.target`,
-    ]
-]()
-"""Empty target configuration for when no GPU is available."""
-
-
-comptime NoGPU = GPUInfo(
+comptime no_gpu = GPUInfo(
     name="NoGPU",
     api="none",
     arch_name="no_gpu",
@@ -356,7 +300,7 @@ struct GPUInfo(Copyable, Equatable, Movable, RegisterPassable, Writable):
     """The graphics/compute API the GPU is programmed through.
 
     Each vendor has its own API, so this also identifies the vendor: `"cuda"`
-    for NVIDIA, `"hip"` for AMD, `"metal"` for Apple, and `"none"` for `NoGPU`.
+    for NVIDIA, `"hip"` for AMD, `"metal"` for Apple, and `"none"` for `no_gpu`.
     A stdlib plugin contributes its own name for hardware the stdlib has no
     built-in knowledge of. Comparisons must use these exact spellings.
     """
@@ -387,45 +331,6 @@ struct GPUInfo(Copyable, Equatable, Movable, RegisterPassable, Writable):
 
     var max_thread_block_size: Int
     """Maximum number of threads allowed in a thread block."""
-
-    @staticmethod
-    def from_target[target: CompilationTarget]() -> Self:
-        """Creates a `GPUInfo` instance from an MLIR target.
-
-        Parameters:
-            target: MLIR target configuration.
-
-        Returns:
-            GPU info corresponding to the target.
-        """
-        return Self.from_name[target._arch()]()
-
-    @staticmethod
-    def default_accelerator() -> Self:
-        """Gets `GPUInfo` for the default target accelerator.
-
-        Returns:
-            `GPUInfo` instance for the default target accelerator.
-        """
-        return GPUInfo.from_name[_accelerator_arch()]()
-
-    @staticmethod
-    def from_name[target_arch0: StaticString, /]() -> Self:
-        """Gets `GPUInfo` for a specific target architecture.
-
-        Maps target architecture strings to corresponding `GPUInfo` instances.
-
-        Parameters:
-            target_arch0: Target architecture name (e.g., "sm_80", "gfx942").
-
-        Returns:
-            `GPUInfo` instance for the specified target architecture.
-        """
-        comptime result = _LookupTargetAccelerator[].by_target_arch[
-            target_arch0
-        ].single_result
-
-        return materialize[result.gpu_info]()
 
     @staticmethod
     def from_family(
@@ -573,29 +478,12 @@ def _build_unsupported_arch_error[
     return message^
 
 
-# All supported target architectures in canonical form.
-#
-# Normalization: "nvidia:80"     -> "sm_80"
-#                "amdgpu:gfx942" -> "gfx942"
-#                "metal:4"       -> "apple-m4"
-#
-# SYNC: This list must stay in sync with the TargetTraits accelerator tables
-#       in Mojo/lib/Target/. Run the following test to verify:
-#       bazel test //Mojo/test/mojo-tool:build/internal/verify_supported_accelerators_sync.mojo.test
-def _all_target_accelerators() -> List[String]:
-    var list = List[String]()
-    comptime for idx in range(TARGETS.length):
-        list.extend(_target_accelerator_values[TARGETS[idx]]())
-    list.append("cuda")
-    return list^
-
-
 # ===-----------------------------------------------------------------------===#
 # Utilities
 # ===-----------------------------------------------------------------------===#
 
 
-def is_gpu[target: StringSlice]() -> Bool:
+def is_gpu[target: StringSpan]() -> Bool:
     """Checks if the target is a GPU (compile-time version).
 
     Parameters:
@@ -607,7 +495,7 @@ def is_gpu[target: StringSlice]() -> Bool:
     return is_gpu(target)
 
 
-def is_gpu(target: StringSlice) -> Bool:
+def is_gpu(target: StringSpan) -> Bool:
     """Checks if the target is a GPU (runtime version).
 
     Args:
@@ -619,7 +507,7 @@ def is_gpu(target: StringSlice) -> Bool:
     return target == "gpu"
 
 
-def is_cpu[target: StringSlice]() -> Bool:
+def is_cpu[target: StringSpan]() -> Bool:
     """Checks if the target is a CPU (compile-time version).
 
     Parameters:
@@ -631,7 +519,7 @@ def is_cpu[target: StringSlice]() -> Bool:
     return is_cpu(target)
 
 
-def is_cpu(target: StringSlice) -> Bool:
+def is_cpu(target: StringSpan) -> Bool:
     """Checks if the target is a CPU (runtime version).
 
     Args:
@@ -643,7 +531,7 @@ def is_cpu(target: StringSlice) -> Bool:
     return target == "cpu"
 
 
-def is_accelerator[target: StringSlice]() -> Bool:
+def is_accelerator[target: StringSpan]() -> Bool:
     """Checks if the target is an accelerator (compile-time version).
 
     True for any non-CPU compute target.
@@ -657,7 +545,7 @@ def is_accelerator[target: StringSlice]() -> Bool:
     return is_accelerator(target)
 
 
-def is_accelerator(target: StringSlice) -> Bool:
+def is_accelerator(target: StringSpan) -> Bool:
     """Checks if the target is an accelerator (runtime version).
 
     True for any non-CPU compute target.
@@ -669,27 +557,3 @@ def is_accelerator(target: StringSlice) -> Bool:
         True if the target is an accelerator, False otherwise.
     """
     return is_gpu(target)
-
-
-def is_valid_target[target: StringSlice]() -> Bool:
-    """Checks if the target is valid (compile-time version).
-
-    Parameters:
-        target: Target string to check.
-
-    Returns:
-        True if the target is valid (CPU or GPU), False otherwise.
-    """
-    return is_valid_target(target)
-
-
-def is_valid_target(target: StringSlice) -> Bool:
-    """Checks if the target is valid (runtime version).
-
-    Args:
-        target: Target string to check.
-
-    Returns:
-        True if the target is valid (CPU or GPU), False otherwise.
-    """
-    return is_cpu(target) or is_accelerator(target)

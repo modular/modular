@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.runtime._asyncrt import create_raising_task, create_task
+from std.runtime._asyncrt import create_task
 
 from std.testing import assert_equal, TestSuite
 
@@ -51,19 +51,49 @@ def test_runtime_taskgroup() raises:
     print(t0.wait() + t1.wait())
 
 
-# CHECK-LABEL: test_runtime_unified_async_memory_result_raises
-def test_runtime_unified_async_memory_result_raises() raises:
-    print("== test_runtime_unified_async_memory_result_raises")
+# CHECK-LABEL: test_runtime_unified_async_memory_result
+def test_runtime_unified_async_memory_result() raises:
+    print("== test_runtime_unified_async_memory_result")
     var prefix = String("hello")
 
-    __async def build_message() raises {mut prefix} -> String:
+    __async def build_message() {mut prefix} -> String:
         return prefix + String(" world")
 
-    var task = create_raising_task(build_message())
-    var result = task^.wait()
+    # Awaiting a closure with a memory-only result from inside another async
+    # closure is its own lowering path, so keep this second hop rather than
+    # awaiting the task directly.
+    __async def await_message() {mut prefix, mut build_message} -> String:
+        return __await build_message()
+
+    var task = create_task(await_message())
+    var result = task.wait()
     # CHECK: hello world
     print(result)
     assert_equal(result, "hello world")
+
+
+# CHECK-LABEL: test_runtime_async_body_handles_errors
+def test_runtime_async_body_handles_errors() raises:
+    print("== test_runtime_async_body_handles_errors")
+
+    def possibly_fails(should_fail: Bool) raises -> Int:
+        if should_fail:
+            raise Error("intentional failure")
+        return 42
+
+    # An async body cannot propagate an error once it is a task, so a raising
+    # call inside it is only reachable through try/except. This is the shape
+    # `device_collective` uses to collect per-device launch errors.
+    __async def guarded(should_fail: Bool) -> Int:
+        try:
+            return possibly_fails(should_fail)
+        except:
+            return -1
+
+    # CHECK: 42
+    print(create_task(guarded(False)).wait())
+    # CHECK: -1
+    print(create_task(guarded(True)).wait())
 
 
 def main() raises:

@@ -17,12 +17,14 @@ from test_utils import (
     CopyCountedStruct,
     CopyCounter,
     DelCounter,
+    DelRecorder,
     ExplicitDestroy,
     MoveCounter,
     MoveOnly,
     NonMovable,
     Observable,
     TriviallyCopyableMoveCounter,
+    check_niches,
     check_write_to,
 )
 from std.testing import (
@@ -267,7 +269,7 @@ def test_list_reverse_property_test() raises:
         for a, b in zip(forward, reversed(rev)):
             assert_equal(a, b)
 
-    PropTest().test[properties](List[Int].strategy(Int.strategy()))
+    PropTest().test(List[Int].strategy(Int.strategy()), properties)
 
 
 def test_list_reverse() raises:
@@ -530,6 +532,30 @@ def test_list_append() raises:
     items.append(2)
     items.append(3)
     assert_equal(items, [UInt32(1), 2, 3])
+
+
+def insert_at_front[T: Copyable](var list: List[T], value: T) -> List[T]:
+    list.insert(0, value.copy())
+    return list^
+
+
+def pop_front[T: Copyable & Deinitable](var list: List[T]) -> List[T]:
+    _ = list.pop(0)
+    return list^
+
+
+def test_list_insert_and_pop_at_compile_time() raises:
+    comptime ints = insert_at_front[Int]([1, 2, 3, 4, 5], 9)
+    assert_equal(materialize[ints](), [9, 1, 2, 3, 4, 5])
+
+    comptime strings = insert_at_front[String](["a", "b", "c"], "z")
+    assert_equal(materialize[strings](), ["z", "a", "b", "c"])
+
+    comptime popped_ints = pop_front[Int]([1, 2, 3])
+    assert_equal(materialize[popped_ints](), [2, 3])
+
+    comptime popped_strings = pop_front[String](["a", "b", "c"])
+    assert_equal(materialize[popped_strings](), ["b", "c"])
 
 
 def test_list_insert_move_count() raises:
@@ -1105,6 +1131,14 @@ def test_list_eq_ne() raises:
     assert_false(l1 == l3)
     assert_true(l1 != l3)
 
+    # Comparing a list with itself takes the identical-storage fast path.
+    assert_true(l1 == l1)
+
+    # Equal length but differing content.
+    var l3b: List = [1, 2, 4]
+    assert_false(l1 == l3b)
+    assert_true(l1 != l3b)
+
     var l4 = List[Int]()
     var l5 = List[Int]()
     assert_true(l4 == l5)
@@ -1241,12 +1275,12 @@ def test_list_fill_constructor() raises:
 
 
 def test_list_fill_with_constructor() raises:
-    var squares = List(length=5, fill_with=lambda (i: Int) -> Int: i * i)
+    var squares = List[Int](length=5, fill_with=lambda i: i * i)
     assert_equal(len(squares), 5)
     for i in range(5):
         assert_equal(squares[i], i * i)
 
-    var strs = List(length=3, fill_with=lambda (i: Int) -> String: String(i))
+    var strs = List[String](length=3, fill_with=lambda i: String(i))
     assert_equal(len(strs), 3)
     for i in range(3):
         assert_equal(strs[i], String(i))
@@ -1265,12 +1299,54 @@ def test_list_fill_with_named_function() raises:
 def test_list_fill_with_non_movable() raises:
     # `fill_with=` constructs each element in place, so it works even for a
     # non-`Movable` element type -- no constraint on `T` at all.
-    var l = List(
-        length=3, fill_with=lambda (i: Int) -> NonMovable: NonMovable(i * 10)
-    )
+    var l = List[NonMovable](length=3, fill_with=lambda i: NonMovable(i * 10))
     assert_equal(l[0].value, 0)
     assert_equal(l[1].value, 10)
     assert_equal(l[2].value, 20)
+
+
+def test_list_fill_with_non_raising_closure_constructs_in_place() raises:
+    var squares = List[MoveCounter[Int]](
+        length=3,
+        fill_with=lambda i: MoveCounter(i * i),
+    )
+    for i in range(3):
+        assert_equal(squares[i].move_count, 0)
+
+
+def test_list_fill_with_raising_closure() raises:
+    var squares = List[Int](length=3, fill_with=lambda (i) raises: i * i)
+    assert_equal(len(squares), 3)
+    for i in range(3):
+        assert_equal(squares[i], i * i)
+
+
+@fieldwise_init
+struct FillError(Movable):
+    var index: Int
+
+
+def destroyed_by_fill_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def fill(i: Int) raises FillError {imm} -> DelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise FillError(i)
+        return DelRecorder(i, ptr)
+
+    try:
+        _ = List(length=4, fill_with=fill)
+    except e:
+        assert_equal(e.index, fail_at)
+    return destructor_recorder^
+
+
+def test_list_fill_with_raises_destroys_written_elements() raises:
+    assert_equal(destroyed_by_fill_with(fail_at=0), List[Int]())
+    assert_equal(destroyed_by_fill_with(fail_at=2), [0, 1])
+    assert_equal(destroyed_by_fill_with(fail_at=3), [0, 1, 2])
+    assert_equal(destroyed_by_fill_with(fail_at=4), [0, 1, 2, 3])
 
 
 def test_uninit_ctor() raises:
@@ -1291,12 +1367,11 @@ def test_uninit_ctor() raises:
 
 
 def _test_copyinit_trivial_types[dt: DType]() raises:
-    comptime sizes = (1, 2, 4, 8, 16, 32, 64, 128, 256, 512)
+    var sizes: List[Int] = [1, 2, 4, 8, 16, 32, 64, 128, 256, 512]
     assert_equal(len(sizes), 10)
     var test_current_size = 1
 
-    comptime for sizes_index in range(len(sizes)):
-        comptime current_size = sizes[sizes_index]
+    for current_size in sizes:
         var x = List[Scalar[dt]]()
         for i in range(current_size):
             x.append(Scalar[dt](i))
@@ -1341,11 +1416,11 @@ def test_list_can_infer_iterable_element_type() raises:
     assert_equal(
         l,
         [
-            Codepoint.ord("M"),
-            Codepoint.ord("o"),
-            Codepoint.ord("j"),
-            Codepoint.ord("o"),
-            Codepoint.ord("🔥"),
+            Codepoint("M"),
+            Codepoint("o"),
+            Codepoint("j"),
+            Codepoint("o"),
+            Codepoint("🔥"),
         ],
     )
 
@@ -1459,8 +1534,35 @@ def test_list_non_movable() raises:
     assert_equal(len(empty), 0)
 
 
+def test_list_niche() raises:
+    comptime ListType = List[String]
+    assert_equal(ListType.niche_count(), Int.max)
+    assert_equal(size_of[Optional[ListType]](), size_of[ListType]())
+    check_niches[ListType]()
+
+    var some = Optional[ListType](["a", "b"])
+    assert_true(some)
+    assert_equal(some.value(), ["a", "b"])
+
+    var empty = Optional(ListType())
+    assert_true(empty)
+    assert_equal(len(empty.value()), 0)
+
+    var none = Optional[ListType](None)
+    assert_false(none)
+
+
 # ===-------------------------------------------------------------------===#
 # main
 # ===-------------------------------------------------------------------===#
+def test_insert_pointer_with_mutable_origin() raises:
+    var o = 1
+    var l = List[Pointer[Int, origin_of(o)]]()
+    l.append(Pointer(to=o))
+    l.insert(0, Pointer(to=o))
+    assert_equal(len(l), 2)
+    assert_equal(l[0][], 1)
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

@@ -73,7 +73,7 @@ def sgemm_double_buffer[
 
     comptime num_warps_n = BN // WN
 
-    var tid = Int(thread_idx.x)
+    var tid = thread_idx.x
     var warp_id, lane_id = divmod(tid, WARP_SIZE)
 
     # Coordinates of the current warp.
@@ -105,7 +105,7 @@ def sgemm_double_buffer[
     # Double buffer in shared memory. A is stored transposed, [BK, BM], with a
     # padded row stride.
     var a_smem = stack_allocation[
-        a_type, address_space=.SHARED, alignment=alignment
+        a_type, address_space=.shared, alignment=alignment
     ](row_major[2 * BK, BM_padded]())
     comptime a_smem_layout = MixedLayout(
         Coord(Idx[BK], Idx[BM]), Coord(Idx[BM_padded], Idx[1])
@@ -115,28 +115,32 @@ def sgemm_double_buffer[
             a_type,
             type_of(a_smem_layout),
             MutUntrackedOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         2,
     ] = [
-        TileTensor(a_smem.ptr, a_smem_layout),
-        TileTensor(a_smem.ptr.unsafe_offset(BK * BM_padded), a_smem_layout),
+        TileTensor(a_smem.unsafe_ptr(), a_smem_layout),
+        TileTensor(
+            a_smem.unsafe_ptr().unsafe_offset(BK * BM_padded), a_smem_layout
+        ),
     ]
 
     var b_smem = stack_allocation[
-        b_type, address_space=.SHARED, alignment=alignment
+        b_type, address_space=.shared, alignment=alignment
     ](row_major[2 * BK, BN]())
     var b_smem_tiles: Array[
         TileTensor[
             b_type,
             type_of(row_major[BK, BN]()),
             MutUntrackedOrigin,
-            address_space=.SHARED,
+            address_space=.shared,
         ],
         2,
     ] = [
-        TileTensor(b_smem.ptr, row_major[BK, BN]()),
-        TileTensor(b_smem.ptr.unsafe_offset(BK * BN), row_major[BK, BN]()),
+        TileTensor(b_smem.unsafe_ptr(), row_major[BK, BN]()),
+        TileTensor(
+            b_smem.unsafe_ptr().unsafe_offset(BK * BN), row_major[BK, BN]()
+        ),
     ]
 
     # Row major thread layout over the [BM, BK] global tile for coalesced
@@ -150,12 +154,12 @@ def sgemm_double_buffer[
 
     @inline(.always)
     def load_k_tile(k_tile_id: Int, buffer_id: Int) {imm}:
-        var a_gmem_tile = a.tile[BM, BK]((Int(block_idx.y), k_tile_id))
+        var a_gmem_tile = a.tile[BM, BK]((block_idx.y, k_tile_id))
         a_smem_tiles[buffer_id].distribute[thread_storea_smem_layout](
             tid
         ).copy_from_async(a_gmem_tile.distribute[thread_loada_gmem_layout](tid))
 
-        var b_gmem_tile = b.tile[BK, BN]((k_tile_id, Int(block_idx.x)))
+        var b_gmem_tile = b.tile[BK, BN]((k_tile_id, block_idx.x))
         copy_dram_to_sram_async[thread_layout=thread_layout_loadb](
             b_smem_tiles[buffer_id].vectorize[1, simd_size](),
             b_gmem_tile.vectorize[1, simd_size](),
@@ -171,14 +175,14 @@ def sgemm_double_buffer[
             a_type,
             type_of(row_major[TM]()),
             MutUntrackedOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
         ],
         2,
     ] = [
-        stack_allocation[a_type, address_space=.LOCAL, alignment=alignment](
+        stack_allocation[a_type, address_space=.local, alignment=alignment](
             row_major[TM]()
         ),
-        stack_allocation[a_type, address_space=.LOCAL, alignment=alignment](
+        stack_allocation[a_type, address_space=.local, alignment=alignment](
             row_major[TM]()
         ),
     ]
@@ -187,30 +191,29 @@ def sgemm_double_buffer[
             b_type,
             type_of(row_major[TN]()),
             MutUntrackedOrigin,
-            address_space=.LOCAL,
+            address_space=.local,
         ],
         2,
     ] = [
-        stack_allocation[b_type, address_space=.LOCAL, alignment=alignment](
+        stack_allocation[b_type, address_space=.local, alignment=alignment](
             row_major[TN]()
         ),
-        stack_allocation[b_type, address_space=.LOCAL, alignment=alignment](
+        stack_allocation[b_type, address_space=.local, alignment=alignment](
             row_major[TN]()
         ),
     ]
     var c_reg = stack_allocation[
-        c_type, address_space=.LOCAL, alignment=alignment
+        c_type, address_space=.local, alignment=alignment
     ](row_major[TM, TN]()).fill(0)
 
     # Loads row `k` of the warp's [BK, WM] shared A tile into a fragment
     # buffer: lane row `q` takes vectors `q`, `q + warp_dim_y`, ...
     @inline(.always)
     def load_a_frag(smem_id: Int, k: Int, reg_id: Int) {imm}:
-        var a_smem_warp_row = TileTensor(
-            a_smem_tiles[smem_id].ptr.unsafe_offset(
-                k * BM_padded + warp_y * WM
-            ),
-            row_major[WM](),
+        var a_smem_warp_row = (
+            a_smem_tiles[smem_id]
+            .tile[1, WM]((k, warp_y))
+            .reshape(row_major[WM]())
         )
         a_reg[reg_id].vectorize[simd_size]().copy_from(
             a_smem_warp_row.vectorize[simd_size]().distribute[
@@ -222,9 +225,10 @@ def sgemm_double_buffer[
     # `p`.
     @inline(.always)
     def load_b_frag(smem_id: Int, k: Int, reg_id: Int) {imm}:
-        var b_smem_warp_row = TileTensor(
-            b_smem_tiles[smem_id].ptr.unsafe_offset(k * BN + warp_x * WN),
-            row_major[WN](),
+        var b_smem_warp_row = (
+            b_smem_tiles[smem_id]
+            .tile[1, WN]((k, warp_x))
+            .reshape(row_major[WN]())
         )
         b_reg[reg_id].vectorize[simd_size]().copy_from(
             b_smem_warp_row.vectorize[simd_size]().distribute[
@@ -269,9 +273,9 @@ def sgemm_double_buffer[
     # results are organized as simd_size x simd_size blocks: block row
     # `rv` of this lane holds warp rows `simd_size * (lane_q + warp_dim_y *
     # rv)` onwards, and its columns are distributed like the B fragments.
-    var c_gmem_warp_tile = c.tile[BM, BN](
-        (Int(block_idx.y), Int(block_idx.x))
-    ).tile[WM, WN]((warp_y, warp_x))
+    var c_gmem_warp_tile = c.tile[BM, BN]((block_idx.y, block_idx.x)).tile[
+        WM, WN
+    ]((warp_y, warp_x))
 
     comptime for rv in range(TM // simd_size):
         comptime for ii in range(simd_size):
@@ -285,7 +289,7 @@ def sgemm_double_buffer[
             )
 
 
-def test(ctx: DeviceContext) raises:
+def test(ctx: DeviceContext[]) raises:
     comptime NUM_THREADS = 256
     comptime M = 8192
     comptime N = 8192
@@ -340,7 +344,7 @@ def test(ctx: DeviceContext) raises:
     ]
 
     @inline(.always)
-    def run_func(ctx: DeviceContext) raises {imm}:
+    def run_func(ctx: DeviceContext[]) raises {imm}:
         ctx.enqueue_function[gemm](
             c_tensor,
             a_tensor.as_imm(),
@@ -369,25 +373,13 @@ def test(ctx: DeviceContext) raises:
     # Naive gemm.
     comptime BLOCK_DIM = 16
 
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects (enqueue_function
-    # requires exact type matches).
+    # matmul_kernel_naive takes immutable a/b.
     var c_ref_tt = TileTensor(
         c_device_ref,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt = TileTensor(a_device, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device, row_major(K, N)).as_imm()
 
     comptime gemm_naive = matmul_kernel_naive[
         DType.float32,

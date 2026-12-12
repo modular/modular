@@ -20,12 +20,12 @@
 # RUN: %t | FileCheck %s
 
 # CHECK: takes_tile_tensor{{.*}}~Qquoted~Q
-# CHECK: PASS {{.*}} test_one
+# CHECK: pass {{.*}} test_one
 
 from std.reflection import reflect_fn
 from std.testing import TestSuite
 from layout import TileTensor
-from layout.tile_layout import row_major
+from layout.layout import row_major
 
 comptime layout = row_major[128, 1]()
 

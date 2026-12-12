@@ -53,17 +53,22 @@ A tiled matrix multiplication that demonstrates block-level and warp-level
 synchronization, accompanying [GPU block and warp operations and
 synchronization](https://max.modular.com/gpu/block-and-warp/).
 
-## [Layouts](layouts/)
+## [GPU debugging](gpu-debugging/)
 
-Using the `Layout` type to describe how multidimensional data is arranged in
-memory, accompanying [Introduction to
-layouts](https://max.modular.com/layout/layouts/).
+Kernels with deliberate bugs, for practicing with the memory checkers and GPU
+debuggers in [Debug a kernel](https://max.modular.com/gpu/debugging/).
 
-## [LayoutTensor](layout_tensor/)
+## [GPU profiling](gpu-profiling/)
 
-Using the `LayoutTensor` type to manipulate multidimensional data on both CPU
-and GPU, accompanying [Using
-LayoutTensor](https://max.modular.com/layout/tensors/).
+A register-tiled matrix multiplication timed on the device in two versions, one
+of which keeps its accumulators out of registers, accompanying [Measure and
+profile a kernel](https://max.modular.com/gpu/measure-and-profile/).
+
+## [GPU tensor cores](gpu-tensor-cores/)
+
+A weight-only int4 matrix multiplication that dequantizes 4-bit weights in
+registers and multiplies them on NVIDIA tensor cores, accompanying [Tensor cores
+and matrix engines](https://max.modular.com/gpu/tensor-cores/).
 
 ## [Music generation](music_generation/)
 
@@ -96,7 +101,7 @@ modular_py_binary(
         "//max/python/max/dtype",
         "//max/python/max/engine",
         "//max/python/max/graph",
-        "//max/python/max/nn",
+        "//max/python/max/nn/legacy",
         requirement("numpy"),
     ],
 )

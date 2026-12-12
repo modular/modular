@@ -23,7 +23,7 @@ Usage:
 """
 
 from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, block_idx, global_idx
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, dump_kernel
 from max.gpu.memory import CacheOperation
 from max.gpu.host.info import MI355X
 from std.math import ceildiv
@@ -51,12 +51,18 @@ from linalg.matmul.gpu.amd import BlockScaledMatmulAMD_PreB, Shuffler
 # ===----------------------------------------------------------------------=== #
 
 
-def block_scaled_matmul_ref(
-    a_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    b_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    a_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    b_scales_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    c_ptr: MutPointer[Float32, MutAnyOrigin],
+def block_scaled_matmul_ref[
+    a_origin: ImmOrigin,
+    b_origin: ImmOrigin,
+    a_scales_origin: ImmOrigin,
+    b_scales_origin: ImmOrigin,
+    c_origin: MutOrigin,
+](
+    a_ptr: ImmPointer[UInt8, a_origin],
+    b_ptr: ImmPointer[UInt8, b_origin],
+    a_scales_ptr: ImmPointer[Float8_e8m0fnu, a_scales_origin],
+    b_scales_ptr: ImmPointer[Float8_e8m0fnu, b_scales_origin],
+    c_ptr: MutPointer[Float32, c_origin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,
@@ -83,11 +89,11 @@ def block_scaled_matmul_ref(
 
     var k_groups = K // MXFP4_SF_VECTOR_SIZE
 
-    var am_scales_ptr = a_scales_ptr + m * k_groups
-    var bn_scales_ptr = b_scales_ptr + n * k_groups
+    var am_scales_ptr = a_scales_ptr.unsafe_offset(m * k_groups)
+    var bn_scales_ptr = b_scales_ptr.unsafe_offset(n * k_groups)
 
-    var am_ptr = a_ptr + m * (K // 2)
-    var bn_ptr = b_ptr + n * (K // 2)
+    var am_ptr = a_ptr.unsafe_offset(m * (K // 2))
+    var bn_ptr = b_ptr.unsafe_offset(n * (K // 2))
 
     var accum = SIMD[.float32, 2](0)
 
@@ -96,16 +102,16 @@ def block_scaled_matmul_ref(
         var b_scale = bn_scales_ptr[ko].cast[.float32]()
 
         for ki in range(0, MXFP4_SF_VECTOR_SIZE // 2, 4):
-            var a_data = bitcast[.int32, 1](am_ptr.load[width=4](ki))
-            var b_data = bitcast[.int32, 1](bn_ptr.load[width=4](ki))
+            var a_data = bitcast[.int32, 1](am_ptr.unsafe_load[width=4](ki))
+            var b_data = bitcast[.int32, 1](bn_ptr.unsafe_load[width=4](ki))
 
             comptime for byte_select in range(4):
                 accum += cast_fp4x2_to_fp32x2[byte_select](
                     a_data, a_scale
                 ) * cast_fp4x2_to_fp32x2[byte_select](b_data, b_scale)
 
-        am_ptr += MXFP4_SF_VECTOR_SIZE // 2
-        bn_ptr += MXFP4_SF_VECTOR_SIZE // 2
+        am_ptr = am_ptr.unsafe_offset(MXFP4_SF_VECTOR_SIZE // 2)
+        bn_ptr = bn_ptr.unsafe_offset(MXFP4_SF_VECTOR_SIZE // 2)
 
     c_ptr[m * N + n] = accum.reduce_add()
 
@@ -149,16 +155,17 @@ def _preb_grid_kernel[
     SFBEngine: TensorEngine,
     N: Int,
     K_BYTES: Int,
+    c_origin: MutOrigin,
+    a_origin: ImmOrigin,
+    b_pre_origin: ImmOrigin,
+    sfa_origin: ImmOrigin,
+    sfb_origin: ImmOrigin,
 ](
-    c: TileTensor[mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, LayoutA, ImmutAnyOrigin, Engine=AEngine],
-    b_pre: TileTensor[.uint8, LayoutBPre, ImmutAnyOrigin, Engine=BPreEngine],
-    sfa: TileTensor[
-        .float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=SFAEngine
-    ],
-    sfb: TileTensor[
-        .float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=SFBEngine
-    ],
+    c: TileTensor[out_dtype, LayoutC, c_origin, Engine=CEngine],
+    a: TileTensor[.uint8, LayoutA, a_origin, Engine=AEngine],
+    b_pre: TileTensor[.uint8, LayoutBPre, b_pre_origin, Engine=BPreEngine],
+    sfa: TileTensor[.float8_e8m0fnu, LayoutSFA, sfa_origin, Engine=SFAEngine],
+    sfb: TileTensor[.float8_e8m0fnu, LayoutSFB, sfb_origin, Engine=SFBEngine],
 ):
     BlockScaledMatmulAMD_PreB[
         BM=BM,
@@ -224,24 +231,8 @@ def _test_case[
     comptime padded_M = ceildiv(M_static, 32) * 32
 
     print(
-        "  ",
-        name,
-        " M=",
-        M_static,
-        " N=",
-        N_static,
-        " K=",
-        K_static,
-        " BM=",
-        BM,
-        " BN=",
-        BN,
-        " BK_ELEMS=",
-        BK_ELEMS,
-        " WN=",
-        WN,
-        " b_prefetch=",
-        b_prefetch,
+        t"   {name}  M= {M_static}  N= {N_static}  K= {K_static}  BM= {BM}  BN="
+        t" {BN}  BK_ELEMS= {BK_ELEMS}  WN= {WN}  b_prefetch= {b_prefetch}"
     )
 
     # ---- Host buffers + random init ----
@@ -313,11 +304,19 @@ def _test_case[
     # Independent code path from the MFMA kernel under test — catches
     # bugs that would be hidden by a same-MFMA-family reference.
     comptime BLOCK_DIM = 32
-    ctx.enqueue_function[block_scaled_matmul_ref](
+    ctx.enqueue_function[
+        block_scaled_matmul_ref[
+            ImmOrigin(origin_of(a_d)),
+            ImmOrigin(origin_of(b_d)),
+            ImmOrigin(origin_of(sfa_d)),
+            ImmOrigin(origin_of(sfb_d)),
+            origin_of(c_ref_d),
+        ]
+    ](
         a_d,
         b_d,
-        sfa_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
-        sfb_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
+        sfa_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu]().as_imm(),
+        sfb_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu]().as_imm(),
         c_ref_d,
         Int32(M_static),
         Int32(N_static),
@@ -335,11 +334,11 @@ def _test_case[
     # layout — the kernel uses the underlying bytes through
     # `PreshuffledScaleLoader`, the TileTensor layout is unused.
     var sfa_tt = TileTensor(
-        sfa_pre_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
+        sfa_pre_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu](),
         row_major[padded_M, scale_K](),
     ).as_imm()
     var sfb_tt = TileTensor(
-        sfb_pre_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
+        sfb_pre_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu](),
         row_major[N_static, scale_K](),
     ).as_imm()
     var c_tt = TileTensor(c_d, row_major[M_static, N_static]())
@@ -367,8 +366,14 @@ def _test_case[
         type_of(sfb_tt).Engine,
         N_static,
         packed_K,
+        c_tt.origin,
+        a_tt.origin,
+        b_pre_tt.origin,
+        sfa_tt.origin,
+        sfb_tt.origin,
     ]
-    ctx.enqueue_function[kernel, dump_asm=DUMP_ASM](
+    dump_kernel[kernel, asm=DUMP_ASM]()
+    ctx.enqueue_function[kernel](
         c_tt,
         a_tt,
         b_pre_tt,

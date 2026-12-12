@@ -70,6 +70,23 @@ MemoryHandleAttr MemoryHandleAttr::get(MLIRContext *ctx, StringRef str) {
                               /*isString=*/true));
 }
 
+MemoryHandleAttr MemoryHandleAttr::getNullTerminated(StringAttr bytes) {
+  // StringAttr owns a trailing NUL for nonempty strings.
+  StringRef data = bytes.getValue();
+  return get(bytes.getContext(), data.empty()
+                                     ? StringRef("\0", 1)
+                                     : StringRef(data.data(), data.size() + 1));
+}
+
+MemRefAttr MemRefAttr::getConstGlobal(MemoryHandleAttr handle, Type type) {
+  auto *ctx = type.getContext();
+  auto blob = MemoryBlobAttr::get(handle, MemoryKind::ConstGlobal, {}, {},
+                                  /*addressSpace=*/0);
+  auto model = MemoryModelAttr::get(MemorySpaceAttr::get(ctx, {blob}),
+                                    SymbolArrayAttr::get(ctx, {}));
+  return get(model, /*index=*/0, /*offset=*/0, type);
+}
+
 namespace M {
 static llvm::hash_code hash_value(AlignedBlob blob) {
   return llvm::hash_combine(blob.align, blob.data, blob.isString);

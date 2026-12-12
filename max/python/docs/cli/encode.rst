@@ -3,12 +3,12 @@
 Converts input text into embeddings for semantic search, text similarity, and
 NLP applications.
 
-For example, encode a sentence with a Sentence-Transformers model:
+For example, encode a sentence with a Qwen3 embedding model:
 
 .. code-block:: bash
 
     max encode \
-      --model sentence-transformers/all-MiniLM-L6-v2 \
+      --model Qwen/Qwen3-Embedding-0.6B \
       --prompt "Convert this text into embeddings"
 
 The command prints the embedding vector and timing for the run. Pair it with

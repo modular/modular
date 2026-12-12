@@ -202,9 +202,8 @@ class TestInplaceCustomOp:
                     values=[graph.inputs[0]],  # Tensor input, not buffer
                 )
 
-            # Should mention need for buffer/opaque inputs
             error_msg = str(exc_info.value).lower()
-            assert "buffer" in error_msg or "opaque" in error_msg
+            assert "buffer" in error_msg
 
     def test_inplace_custom__error__empty_values(
         self, graph_builder: GraphBuilder
@@ -390,6 +389,9 @@ class TestCustomParameterValidation:
             42,
             -10,
             0,
+            3.14,
+            -0.5,
+            1e-5,
             "hello",
             "",
             DType.float32,
@@ -424,7 +426,6 @@ class TestCustomParameterValidation:
             [1, 2, 3],  # List not supported
             {"key": "value"},  # Dict not supported
             None,  # None not supported
-            3.14,  # Float not supported
         ],
     )
     def test_custom__parameter_types__unsupported(
@@ -808,9 +809,6 @@ class TestCustomPropertyBased:
                 st.text(), st.integers(), min_size=1, max_size=2
             ),  # Dicts not supported
             st.none(),  # None not supported
-            st.floats(
-                min_value=-100.0, max_value=100.0
-            ),  # Floats not supported
         ),
     )
     def test_custom__property__invalid_parameter_types(
@@ -965,11 +963,8 @@ class TestInplaceCustomPropertyBased:
                     values=[graph.inputs[0]],  # Tensor input, should be buffer
                 )
 
-            # Should mention buffer/opaque input requirement
             error_msg = str(exc_info.value).lower()
-            assert any(
-                word in error_msg for word in ["buffer", "opaque", "inplace"]
-            )
+            assert "buffer" in error_msg
 
 
 class TestCustomParameterPropertyBased:

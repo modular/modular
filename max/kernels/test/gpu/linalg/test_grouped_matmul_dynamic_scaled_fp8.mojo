@@ -25,15 +25,18 @@ grouped_matmul_sm100_blockwise_scaled_fp8 in
 test_grouped_matmul_sm100_blockwise_fp8.mojo.
 """
 
-from std.math import isnan
+from std.math import exp2, floor, isnan, log2
 from std.random import rand
+from std.testing import assert_equal
 
 from max.gpu.host import DeviceContext
 from layout import Idx, TileTensor, row_major
 from layout._fillers import random
 from linalg.grouped_matmul_sm100_blockwise_fp8 import (
     grouped_matmul_dynamic_scaled_fp8,
+    sm100_decode_token_rows,
 )
+from linalg.grouped_matmul_tile_scheduler import warp_scan_pays
 
 
 def test_grouped_matmul_dynamic_scaled_fp8_zero_edge_case[
@@ -60,17 +63,10 @@ def test_grouped_matmul_dynamic_scaled_fp8_zero_edge_case[
     comptime BLOCK_SCALE_K = 128
 
     print(
-        "== test_grouped_matmul_dynamic_scaled_fp8_zero_edge_case",
-        "num_experts:",
-        num_experts,
-        "N:",
-        N,
-        "K:",
-        K,
-        "num_active_experts:",
-        num_active_experts,
-        "max_num_tokens_per_expert:",
-        max_num_tokens_per_expert,
+        t"== test_grouped_matmul_dynamic_scaled_fp8_zero_edge_case num_experts:"
+        t" {num_experts} N: {N} K: {K} num_active_experts:"
+        t" {num_active_experts} max_num_tokens_per_expert:"
+        t" {max_num_tokens_per_expert}"
     )
 
     # Use minimal buffer size for efficiency since nothing will execute
@@ -89,7 +85,6 @@ def test_grouped_matmul_dynamic_scaled_fp8_zero_edge_case[
 
     var a_host_ptr = ctx.enqueue_create_host_buffer[in_type](a_size)
     var b_host_ptr = ctx.enqueue_create_host_buffer[in_type](b_size)
-    var c_host_ptr = ctx.enqueue_create_host_buffer[out_type](c_size)
 
     var a_host = TileTensor(
         a_host_ptr,
@@ -241,31 +236,28 @@ def test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
     num_experts: Int = 8,
     N: Int = 256,
     K: Int = 256,
+    tokens_per_expert: Int = 2,
+    busy_every: Int = 1,
+    pass_row_estimate: Bool = False,
+    ue8m0_scales: Bool = False,
 ](ctx: DeviceContext) raises:
     """Non-zero correctness case for grouped_matmul_dynamic_scaled_fp8.
 
-    Every expert gets a real (non-zero) row count via a genuine prefix-sum
-    a_offsets, unlike the all-zero-offsets cases above where every thread
-    early-returns before touching memory. Checked against an independent
-    host-side reference, mirroring
-    test_batched_matmul_dynamic_scaled_fp8_naive.mojo.
+    Every `busy_every`-th expert gets `tokens_per_expert` real rows via a
+    genuine prefix-sum a_offsets, and the experts between are empty groups,
+    unlike the all-zero-offsets cases above where every thread early-returns
+    before touching memory. Checked against an independent host-side
+    reference, mirroring test_batched_matmul_dynamic_scaled_fp8_naive.mojo.
     """
     comptime in_type = DType.float8_e4m3fn
     comptime out_type = DType.bfloat16
     comptime BLOCK_SCALE_K = 128
-    comptime tokens_per_expert = 2
-    comptime total_tokens = num_experts * tokens_per_expert
+    comptime total_tokens = (num_experts // busy_every) * tokens_per_expert
 
     print(
-        "== test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity",
-        "num_experts:",
-        num_experts,
-        "N:",
-        N,
-        "K:",
-        K,
-        "tokens_per_expert:",
-        tokens_per_expert,
+        t"== test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity num_experts:"
+        t" {num_experts} N: {N} K: {K} tokens_per_expert: {tokens_per_expert}"
+        t" busy_every: {busy_every} pass_row_estimate: {pass_row_estimate}"
     )
 
     var a_size = total_tokens * K
@@ -290,10 +282,11 @@ def test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
         num_experts
     )
 
-    # Real prefix sum, e.g. [0, 2, 4, ..., 16]: every expert is active with
-    # `tokens_per_expert` real rows, unlike the all-zero offsets above.
+    # Real prefix sum, e.g. [0, 2, 4, ..., 16]: expert `i` holds
+    # `tokens_per_expert` real rows when `i + 1` is a multiple of
+    # `busy_every`, unlike the all-zero offsets above.
     for i in range(num_experts + 1):
-        a_offsets_host_ptr[i] = UInt32(i * tokens_per_expert)
+        a_offsets_host_ptr[i] = UInt32((i // busy_every) * tokens_per_expert)
     for i in range(num_experts):
         expert_ids_host_ptr[i] = Int32(i)
 
@@ -315,6 +308,12 @@ def test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
     rand(b_host._storage, b_host.num_elements())
     rand(a_scales_host._storage, a_scales_host.num_elements())
     rand(b_scales_host._storage, b_scales_host.num_elements())
+    comptime if ue8m0_scales:
+        # UE8M0 scales are powers of two: round each down to one.
+        for i in range(a_scales_size):
+            a_scales_host_ptr[i] = exp2(floor(log2(a_scales_host_ptr[i])))
+        for i in range(b_scales_size):
+            b_scales_host_ptr[i] = exp2(floor(log2(b_scales_host_ptr[i])))
 
     var a_device_buffer = ctx.enqueue_create_buffer[in_type](a_size)
     var b_device_buffer = ctx.enqueue_create_buffer[in_type](b_size)
@@ -375,6 +374,7 @@ def test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
         max_num_tokens_per_expert=tokens_per_expert,
         num_active_experts=num_experts,
         ctx=ctx,
+        estimated_total_m=total_tokens if pass_row_estimate else 0,
     )
 
     ctx.enqueue_copy(c_host_ptr, c_device_buffer)
@@ -432,7 +432,7 @@ def test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
         if isnan(got_f32) or abs_diff > atol + rtol * abs_ref:
             ndiff += 1
             if ndiff <= 5:
-                print("  diff @", i, "got=", got, "ref=", ref_val)
+                print(t"  diff @ {i} got= {got} ref= {ref_val}")
     if ndiff > 0:
         raise Error(
             "grouped blockwise-fp8 matmul diverged from host reference at "
@@ -451,6 +451,19 @@ def test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
     _ = expert_ids_device_buffer^
     _ = a_scales_device_buffer^
     _ = b_scales_device_buffer^
+
+
+def test_sm100_decode_token_rows() raises:
+    """Pins which expert GEMM shapes take the SM100 swapped-AB decode tile."""
+    # GLM-5.3-Flash: gate/up (N 4096, K 4096) and down (N 4096, K 2048).
+    assert_equal(sm100_decode_token_rows[4096, 4096](), 32)
+    assert_equal(sm100_decode_token_rows[4096, 2048](), 32)
+    # Hidden 6144: gate/up (N 4096, K 6144) and down (N 6144, K 2048).
+    assert_equal(sm100_decode_token_rows[4096, 6144](), 32)
+    assert_equal(sm100_decode_token_rows[6144, 2048](), 16)
+    # Shapes not measured in a model keep the 64-row tile.
+    assert_equal(sm100_decode_token_rows[4096, 7168](), 0)
+    assert_equal(sm100_decode_token_rows[7168, 2048](), 0)
 
 
 def main() raises:
@@ -481,5 +494,83 @@ def main() raises:
         # independent host reference (the cases above only exercise the
         # all-offsets-zero early return).
         test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity(ctx=ctx)
+
+        # A row estimate above 128 rows a group selects the SM100 128-row
+        # tile; 160 rows a group also leave a partial second tile.
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            tokens_per_expert=160, pass_row_estimate=True
+        ](ctx=ctx)
+
+        # A row estimate of a few rows a group selects the SM100 swapped-AB
+        # decode tile at the expert GEMM shapes it serves.
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            num_experts=4, N=4096, K=2048, pass_row_estimate=True
+        ](ctx=ctx)
+
+        # Two busy groups of 2 rows among 9 take the decode tile's warp scan
+        # past empty groups.
+        comptime assert warp_scan_pays(4, 9)
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            num_experts=9,
+            N=4096,
+            K=2048,
+            tokens_per_expert=2,
+            busy_every=4,
+            pass_row_estimate=True,
+        ](ctx=ctx)
+
+        test_sm100_decode_token_rows()
+
+        # Hidden-6144 expert GEMMs at decode, 1, 2 and 4 rows a group, take the
+        # swapped tile, with UE8M0 scales. The buffer holds fewer rows than a
+        # token tile, so the producer warp copies the scales.
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            num_experts=4,
+            N=4096,
+            K=6144,
+            tokens_per_expert=1,
+            pass_row_estimate=True,
+            ue8m0_scales=True,
+        ](ctx=ctx)
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            num_experts=4,
+            N=4096,
+            K=6144,
+            tokens_per_expert=2,
+            pass_row_estimate=True,
+            ue8m0_scales=True,
+        ](ctx=ctx)
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            num_experts=4,
+            N=4096,
+            K=6144,
+            tokens_per_expert=4,
+            pass_row_estimate=True,
+            ue8m0_scales=True,
+        ](ctx=ctx)
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            num_experts=4,
+            N=6144,
+            K=2048,
+            tokens_per_expert=1,
+            pass_row_estimate=True,
+            ue8m0_scales=True,
+        ](ctx=ctx)
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            num_experts=4,
+            N=6144,
+            K=2048,
+            tokens_per_expert=2,
+            pass_row_estimate=True,
+            ue8m0_scales=True,
+        ](ctx=ctx)
+        test_grouped_matmul_dynamic_scaled_fp8_nonzero_sanity[
+            num_experts=4,
+            N=6144,
+            K=2048,
+            tokens_per_expert=4,
+            pass_row_estimate=True,
+            ue8m0_scales=True,
+        ](ctx=ctx)
 
     print("\n✓ All edge case tests passed!")

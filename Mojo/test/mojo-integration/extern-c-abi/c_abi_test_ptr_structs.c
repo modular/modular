@@ -10,17 +10,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //===----------------------------------------------------------------------===//
-// C ABI reference for struct-with-pointer tests
-// Mojo test: test_struct_arguments_pointers.mojo
-// Tests struct passing where fields include pointers
 
 #include <stdint.h>
 
-// ============================================================================
-// 16-byte struct: pointer + int32 (+ 4 bytes padding)
-// ARM64 AAPCS: IntegerPair class (two registers X0, X1)
-// x86-64 SysV: Two eightbytes, both INTEGER class
-// ============================================================================
 struct PtrInt32 {
   void *p;
   int32_t i;
@@ -32,11 +24,6 @@ struct PtrInt32 c_func_ptr_int32(struct PtrInt32 s) {
   return s;
 }
 
-// ============================================================================
-// 24-byte struct: three pointers
-// ARM64 AAPCS: MEMORY class (>16 bytes, passed by pointer)
-// x86-64 SysV: MEMORY class (>16 bytes, passed by pointer)
-// ============================================================================
 struct ThreePtr {
   void *a;
   void *b;

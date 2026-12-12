@@ -19,6 +19,7 @@ from std.os import stat
 ```
 """
 
+from std.io import IOError
 from std.sys import CompilationTarget
 from std.time.time import _CTimeSpec
 
@@ -176,7 +177,7 @@ struct stat_result(Copyable, Writable):
 # ===----------------------------------------------------------------------=== #
 
 
-def stat[PathLike: stdPathLike](path: PathLike) raises -> stat_result:
+def stat[PathLike: stdPathLike](path: PathLike) raises IOError -> stat_result:
     """Get the status of a file or a file descriptor.
 
     Parameters:
@@ -189,7 +190,7 @@ def stat[PathLike: stdPathLike](path: PathLike) raises -> stat_result:
       Returns the stat_result on the path.
 
     Raises:
-        If the operation fails.
+        An `IOError` carrying the OS error code, with the path attached.
     """
     var fspath = path.__fspath__()
 
@@ -204,7 +205,7 @@ def stat[PathLike: stdPathLike](path: PathLike) raises -> stat_result:
 # ===----------------------------------------------------------------------=== #
 # lstat
 # ===----------------------------------------------------------------------=== #
-def lstat[PathLike: stdPathLike](path: PathLike) raises -> stat_result:
+def lstat[PathLike: stdPathLike](path: PathLike) raises IOError -> stat_result:
     """Get the status of a file or a file descriptor (similar to stat, but does
     not follow symlinks).
 
@@ -218,7 +219,7 @@ def lstat[PathLike: stdPathLike](path: PathLike) raises -> stat_result:
       Returns the stat_result on the path.
 
     Raises:
-        If the operation fails.
+        An `IOError` carrying the OS error code, with the path attached.
     """
     var fspath = path.__fspath__()
 

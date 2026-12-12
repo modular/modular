@@ -1,0 +1,14 @@
+[workspace]
+name = "Mojo GPU profiling examples"
+version = "0.1.0"
+description = "Examples of timing and profiling Mojo GPU kernels"
+authors = ["Modular <hello@modular.com>"]
+channels = ["conda-forge", "https://conda.modular.com/max-nightly/"]
+platforms = ["linux-64", "linux-aarch64"]
+
+[dependencies]
+max = "*"
+
+[tasks]
+register_tile_loops = "mojo run register_tile_loops.mojo"
+build = "mojo build --debug-level=line-tables register_tile_loops.mojo -o register_tile_loops"

@@ -20,9 +20,10 @@ This module hosts helpers that are not architecture-specific so that neither
 
 from std.math import ceildiv, align_up
 from std.memory import (
+    MutOpaquePointer,
     bitcast,
 )
-from std.sys import size_of
+from std.sys import align_of, size_of
 from std.sys._assembly import inlined_assembly
 
 import max.gpu.primitives.warp as warp
@@ -33,18 +34,14 @@ from layout import (
     ComptimeInt,
     Coord,
     coord,
-    IntTuple,
-    Layout,
-    LayoutTensor,
+    Idx,
     DefaultEngine,
-    RuntimeLayout,
-    RuntimeTuple,
     TensorEngine,
     TileTensor,
     UNKNOWN_VALUE,
     row_major,
 )
-from layout.tile_layout import (
+from layout.layout import (
     Layout as InternalLayout,
 )
 from layout.swizzle import Swizzle
@@ -80,7 +77,6 @@ from nn.attention.mha_utils import (
     get_start_and_end_for_partitions,
 )
 
-from std.utils.index import Index
 from std.utils.static_tuple import StaticTuple
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 
@@ -107,7 +103,7 @@ comptime _LocalTT[
     dtype: DType,
     layout: InternalLayout,
     *,
-    Engine: TensorEngine,
+    Engine: TensorEngine = DefaultEngine[element_width=1],
 ] = TileTensor[
     dtype,
     InternalLayout[
@@ -116,13 +112,13 @@ comptime _LocalTT[
     ],
     MutAnyOrigin,
     Engine=Engine,
-    address_space=.LOCAL,
+    address_space=.local,
 ]
 comptime _SharedMemTT[
     dtype: DType,
     layout: InternalLayout,
     *,
-    Engine: TensorEngine,
+    Engine: TensorEngine = DefaultEngine[element_width=1],
 ] = TileTensor[
     dtype,
     InternalLayout[
@@ -131,25 +127,23 @@ comptime _SharedMemTT[
     ],
     MutAnyOrigin,
     Engine=Engine,
-    address_space=.SHARED,
+    address_space=.shared,
 ]
 
 # TileTensor type alias for 1D row-major tensors with dynamic size, used for
 # kv_input_row_offsets and sink_weights dispatch params.
 comptime _1d_row_major_tt_layout = InternalLayout[
-    shape_types=Coord[Int64].element_types,
-    stride_types=Coord[ComptimeInt[1]].element_types,
+    shape_types=Coord[Int64].Ts,
+    stride_types=Coord[ComptimeInt[1]].Ts,
 ]
 comptime ImmutTileTensor1D[
     dtype: DType, *, Engine: TensorEngine = DefaultEngine[element_width=1]
-] = TileTensor[dtype, _1d_row_major_tt_layout, ImmutAnyOrigin, Engine=Engine]
+] = TileTensor[dtype, _1d_row_major_tt_layout, ImmAnyOrigin, Engine=Engine]
 
 
 def immut_tile_tensor_1d[
     mut: Bool, dtype: DType, origin: Origin[mut=mut], //
-](ptr: UnsafePointer[Scalar[dtype], origin], size: Int) -> ImmutTileTensor1D[
-    dtype
-]:
+](ptr: Pointer[Scalar[dtype], origin], size: Int) -> ImmutTileTensor1D[dtype]:
     """Views `size` contiguous elements at `ptr` as an `ImmutTileTensor1D`.
 
     Parameters:
@@ -165,9 +159,28 @@ def immut_tile_tensor_1d[
         An immutable, untracked-origin 1-D view over the elements.
     """
     return ImmutTileTensor1D[dtype](
-        ptr.as_imm().unsafe_origin_cast[ImmutAnyOrigin](),
+        ptr.as_imm().unsafe_origin_cast[ImmAnyOrigin](),
         _1d_row_major_tt_layout(Coord(Int64(size)), Coord(ComptimeInt[1]())),
     )
+
+
+def immut_tile_tensor_1d[
+    dtype: DType, //
+](tensor: TileTensor[dtype, address_space=.generic, ...]) -> ImmutTileTensor1D[
+    dtype
+]:
+    """Views the contiguous elements of `tensor` as an `ImmutTileTensor1D`.
+
+    Parameters:
+        dtype: Element type of the tensor (inferred).
+
+    Args:
+        tensor: Tensor whose elements are viewed as one flat dimension.
+
+    Returns:
+        An immutable, untracked-origin 1-D view over the elements.
+    """
+    return immut_tile_tensor_1d(tensor.unsafe_ptr(), tensor.num_elements())
 
 
 struct Pack[
@@ -208,10 +221,6 @@ struct Pack[
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "Pack"
 
     @inline(.always)
     def __init__(
@@ -270,12 +279,10 @@ struct MHAPosition[
     var prompt_idx: UInt32
 
     comptime q_stride: Int = Self.depth if Self.decoding else Self.depth * Self.q_num_heads
-    comptime q_output_gmem_layout = Layout(
-        IntTuple(Self.BM, Self.depth), IntTuple(Self.q_stride, 1)
-    )
-    comptime split_gmem_layout = Layout(
-        IntTuple(Self.BM // 2, Self.depth), IntTuple(Self.q_stride, 1)
-    )
+    comptime q_output_gmem_layout = InternalLayout[
+        shape_types=Coord[ComptimeInt[Self.BM], ComptimeInt[Self.depth]].Ts,
+        stride_types=Coord[ComptimeInt[Self.q_stride], ComptimeInt[1]].Ts,
+    ]
     comptime num_q_heads_per_thread: Int = min(
         2, ceildiv(Self.group, 8)
     ) if Self.decoding else 1
@@ -349,33 +356,36 @@ struct MHAPosition[
     def __ne__(self, other: Self) -> Bool:
         return self.q_out_offset != other.q_out_offset
 
-    # Legacy masked view: runtime row-count + masked semantics feed the
-    # caller's legacy `copy_sram_to_dram`, whose TileTensor counterpart
-    # supports neither masking nor the fp32->half downcast yet.
     @inline(.always)
     def q_out_gmem_tensor[
         dtype: DType
-    ](
-        self,
-        ptr: UnsafePointer[mut=True, Scalar[dtype], _],
-        out gmem_block: LayoutTensor[
-            dtype,
-            Self.q_output_gmem_layout,
-            type_of(ptr).origin,
-            layout_int_type=.int32,
-            linear_idx_type=.int32,
-            masked=True,
-        ],
-    ):
-        gmem_block = {
-            ptr + self.q_out_offset,
-            type_of(gmem_block.runtime_layout)(
-                type_of(gmem_block.runtime_layout.shape)(
-                    Int(self.q_tile_num_rows()), Self.depth
-                ),
-                type_of(gmem_block.runtime_layout.stride)(Self.q_stride, 1),
+    ](self, ptr: MutPointer[Scalar[dtype], _]) -> TileTensor[
+        dtype, Self.q_output_gmem_layout, type_of(ptr).origin
+    ]:
+        """Views this tile's `BM x depth` output block in global memory.
+
+        The view has the full static `BM` rows; rows past
+        `q_tile_num_rows()` are not valid, so store through it with a masked
+        copy bounded by that count.
+
+        Parameters:
+            dtype: Element type of the output buffer (inferred).
+
+        Args:
+            ptr: Base pointer of the output buffer.
+
+        Returns:
+            A strided `BM x depth` view starting at this tile's output offset.
+        """
+        return TileTensor[
+            dtype, Self.q_output_gmem_layout, type_of(ptr).origin
+        ](
+            ptr.unsafe_offset(self.q_out_offset),
+            Self.q_output_gmem_layout(
+                Coord(Idx[Self.BM], Idx[Self.depth]),
+                Coord(Idx[Self.q_stride], Idx[1]),
             ),
-        }
+        )
 
     @inline(.always)
     def mask_status[
@@ -388,22 +398,19 @@ struct MHAPosition[
                 # correspond to the same position w/ respect to the mask.
                 return mask.status(
                     self.prompt_idx,
-                    Index[dtype=DType.int32](
-                        Int(self.num_keys - 1),
-                        Int(kv_tile_start_row),
-                    ),
-                    Index[dtype=DType.int32](Int(1), Self.BN),
+                    (Int(self.num_keys - 1), Int(kv_tile_start_row)),
+                    (Int(1), Int(Self.BN)),
                 )
             else:
                 return TileMaskStatus.PARTIAL_MASK
         else:
             return mask.status(
                 self.prompt_idx,
-                Index[dtype=DType.int32](
+                (
                     Int(self.prompt_offset + self.start_pos),
                     Int(kv_tile_start_row),
                 ),
-                Index[dtype=DType.int32](Self.BM, Self.BN),
+                (Int(Self.BM), Int(Self.BN)),
             )
 
     @inline(.always)
@@ -421,8 +428,8 @@ struct MHAPosition[
         partition: partition_t,
         batch_size: UInt32,
     ) -> Tuple[
-        UnsafePointer[Scalar[partition_t.accum_dtype], MutAnyOrigin],
-        UnsafePointer[Scalar[partition_t.accum_dtype], MutAnyOrigin],
+        MutPointer[Scalar[partition_t.accum_dtype], MutAnyOrigin],
+        MutPointer[Scalar[partition_t.accum_dtype], MutAnyOrigin],
     ]:
         comptime assert partition_t.do_partition, (
             "exp_sum_qk_max_ptr is split-K only; a non-partitioning scheme has"
@@ -438,13 +445,14 @@ struct MHAPosition[
         var exp_sum_offset = UInt32(Self.q_num_heads) * (
             self.prompt_idx + batch_size * self.prompt_offset
         )
-        var exp_sum_ptr = (
-            rebind[
-                UnsafePointer[Scalar[partition_t.accum_dtype], MutAnyOrigin]
-            ](partition.lse_pointer().value().unsafe_mut_cast[True]())
-            + exp_sum_offset
+        var exp_sum_ptr = rebind[
+            MutPointer[Scalar[partition_t.accum_dtype], MutAnyOrigin]
+        ](
+            partition.lse_pointer().value().unsafe_mut_cast[True]()
+        ).unsafe_offset(
+            exp_sum_offset
         )
-        var qk_max_ptr = exp_sum_ptr + (
+        var qk_max_ptr = exp_sum_ptr.unsafe_offset(
             UInt32(Self.q_num_heads) * batch_size * partition.num_partitions()
         )
         return (exp_sum_ptr, qk_max_ptr)
@@ -578,8 +586,8 @@ def get_seq_info[
     ](partition.num_partitions())
     # SAFETY: Stored in MHATileState.sidx_ptr but never dereferenced.
     var state: MHATileState = scheduler.initial_state(
-        UnsafePointer[
-            UInt32, MutAnyOrigin, address_space=.SHARED
+        MutPointer[
+            UInt32, MutAnyOrigin, address_space=.shared
         ].unsafe_dangling(),
         tile_summary,
     )
@@ -727,7 +735,7 @@ def q_smem_shape_prefill[
         num_qk_stages: Number of pipeline stages used to split the Q
             shared-memory tile along the depth dimension (defaults to 1).
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def q_smem_shape_fused[
@@ -771,7 +779,7 @@ def q_smem_shape_fused[
         num_qk_stages: Number of pipeline stages used to split the Q
             shared-memory tile along the depth dimension (defaults to 1).
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def q_gmem_shape_prefill[
@@ -792,7 +800,7 @@ def q_gmem_shape_prefill[
         q_num_heads: Number of query attention heads.
         depth: Head dimension of the attention layer, in elements.
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 def q_gmem_shape_fused[
@@ -817,7 +825,7 @@ def q_gmem_shape_fused[
         q_num_heads: Number of query attention heads.
         depth: Head dimension of the attention layer, in elements.
     """
-    res = Coord[*res.element_types]()
+    res = Coord[*res.Ts]()
 
 
 comptime QTMATilePrefill[
@@ -894,7 +902,7 @@ def q_tma_prefill[
     num_qk_stages: Int = 1,
 ](
     ctx: DeviceContext,
-    ptr: UnsafePointer[Scalar[dtype], _],
+    ptr: Pointer[Scalar[dtype], _],
     rows: Int,
 ) raises -> QTMATilePrefill[
     dtype, swizzle_mode, BM=BM, depth=depth, num_qk_stages=num_qk_stages
@@ -932,7 +940,7 @@ def q_tma_fused[
     num_qk_stages: Int = 1,
 ](
     ctx: DeviceContext,
-    ptr: UnsafePointer[Scalar[dtype], _],
+    ptr: Pointer[Scalar[dtype], _],
     rows: Int,
 ) raises -> QTMATileFused[
     dtype,
@@ -1076,28 +1084,26 @@ def output_reg_to_smem_st_matrix[
         size_of[output_type]() == 2
     ), "output_reg_to_smem_st_matrix only supports bf16/f16 output_type"
 
-    comptime st_matrix_rt_layout = RuntimeLayout[
-        st_matrix_n_layout[
-            output_type, padded_depth, num_m_mmas, num_consumer
-        ](),
-        element_type=.int32,
-        linear_idx_type=.int32,
-    ]()
+    comptime st_matrix_layout = st_matrix_n_layout[
+        output_type, padded_depth, num_m_mmas, num_consumer
+    ]
 
     comptime for m_mma in range(num_m_mmas):
         comptime for i in range(padded_depth // 16):
-            var st_matrix_args = RuntimeTuple[
-                IntTuple(UNKNOWN_VALUE, IntTuple(i, m_mma, UNKNOWN_VALUE))
-            ](
+            var st_matrix_args = Coord(
                 Int(warp_group_thread_idx),
-                i,
-                m_mma,
-                Int(local_warp_group_idx),
+                Coord(Idx[i], Idx[m_mma], Int(local_warp_group_idx)),
             )
-            var accum_smem_idx = swizzle(st_matrix_rt_layout(st_matrix_args))
-            var offset = accum_smem_tile.ptr + accum_smem_idx
-            var output_frag = output_reg_tile.raw_load[width=8](
-                m_mma * o_frag_size + i * 8
-            ).cast[output_type]()
+            var accum_smem_idx = swizzle(
+                st_matrix_layout.__call__[linear_idx_type=.int32](
+                    st_matrix_args
+                )
+            )
+            var offset = accum_smem_tile.unsafe_ptr().unsafe_offset(
+                accum_smem_idx
+            )
+            var output_frag = output_reg_tile.load[
+                width=8, alignment=align_of[accum_type]()
+            ](Coord(Idx[m_mma], Idx[i * 8])).cast[output_type]()
             var output_frag_f32_packed = bitcast[.float32, 4](output_frag)
             st_matrix[simd_width=4](offset, output_frag_f32_packed)

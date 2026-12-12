@@ -29,6 +29,12 @@ from typing import Any, Literal
 
 import numpy as np
 import pytest
+from _grammar_fill_harness import (
+    EOS,
+    assert_mask_is_exact,
+    fill_costs_along,
+    synthetic_vocab,
+)
 from max import _xgrammar as xgr
 from max._xgrammar.structural_tag import (
     AnyTextFormat,
@@ -828,22 +834,29 @@ def test_unenforceable_top_level_keywords_rejected() -> None:
             _compiler().compile_json_schema(schema, reject_unsupported=True)
 
 
-def test_ambiguous_type_keywords_rejected() -> None:
-    # minLength implies string, minItems implies array: JSON Schema keywords are
-    # type-conditional and do not union, so an ambiguous keyword mix is rejected
-    # rather than picking an arbitrary type.
-    with pytest.raises(Exception):
-        _compiler().compile_json_schema(
-            '{"minLength": 5, "minItems": 2}', reject_unsupported=True
-        )
+def test_untyped_multi_kind_keywords_split_by_kind() -> None:
+    # JSON Schema keywords are type-conditional: minLength binds only strings
+    # and minItems only arrays, and every other kind passes both unconstrained.
+    # The converter splits such a node into one typed branch per kind
+    # (AGENT-914) instead of refusing it.
+    compiled = _compiler().compile_json_schema(
+        '{"minLength": 5, "minItems": 2}', reject_unsupported=True
+    )
+    for accepted in ('"abcde"', "[1, 2]", "7", "true", "null", "{}"):
+        assert _accepts(compiled, accepted), accepted
+    for refused in ('"ab"', "[1]"):
+        assert not _accepts(compiled, refused), refused
 
 
-def test_conflicting_type_keywords_rejected() -> None:
-    # pattern implies string, minimum implies number: another ambiguous mix.
-    with pytest.raises(Exception):
-        _compiler().compile_json_schema(
-            '{"pattern": "[a-z]+", "minimum": 0}', reject_unsupported=True
-        )
+def test_untyped_string_number_keywords_split_by_kind() -> None:
+    # pattern binds strings and minimum binds numbers.
+    compiled = _compiler().compile_json_schema(
+        '{"pattern": "^[a-z]+$", "minimum": 0}', reject_unsupported=True
+    )
+    for accepted in ('"abc"', "0", "5", "true", "null"):
+        assert _accepts(compiled, accepted), accepted
+    for refused in ('"ABC"', "-1"):
+        assert not _accepts(compiled, refused), refused
 
 
 def test_annotation_only_keyword_accepted() -> None:
@@ -2615,12 +2628,15 @@ def test_typeless_inference_enforced() -> None:
     assert not _accepts(c_str, "1")
 
 
-def test_ambiguous_object_number_keywords_rejected() -> None:
-    # required implies object, minimum implies number -> ambiguous.
-    with pytest.raises(Exception):
-        _compiler().compile_json_schema(
-            '{"required": ["a"], "minimum": 0}', reject_unsupported=True
-        )
+def test_untyped_object_number_keywords_split_by_kind() -> None:
+    # required binds objects and minimum binds numbers.
+    compiled = _compiler().compile_json_schema(
+        '{"required": ["a"], "minimum": 0}', reject_unsupported=True
+    )
+    for accepted in ('{"a": 1}', "3", '"x"'):
+        assert _accepts(compiled, accepted), accepted
+    for refused in ("{}", "-1"):
+        assert not _accepts(compiled, refused), refused
 
 
 def test_tool_call_carries_reject_unsupported() -> None:
@@ -3681,7 +3697,13 @@ def test_xml_root_declared_key_excluded_from_additional_branch() -> None:
 
 
 _XmlStyle = Literal[
-    "qwen_xml", "minimax_xml", "deepseek_xml", "glm_xml", "minimax_m3_xml"
+    "qwen_xml",
+    "minimax_xml",
+    "deepseek_xml",
+    "deepseek_v41_xml",
+    "glm_xml",
+    "hy_v4_xml",
+    "minimax_m3_xml",
 ]
 _M3_PREFIX = "]<]minimax[>["
 
@@ -4108,6 +4130,398 @@ def _compile_xml_arguments(
         )
     )
     return _qwen_compiler().compile_structural_tag(tag)
+
+
+def _compile_m3_xml_policy(
+    schema: dict[str, Any],
+    paired: bool | None,
+    *,
+    strict_mode: bool = False,
+    reject_unsupported: bool = False,
+) -> xgr.CompiledGrammar:
+    tag = xgr.StructuralTag(
+        format=JSONSchemaFormat(
+            json_schema=schema,
+            style="minimax_m3_xml",
+            xml_tag_prefix=_M3_PREFIX,
+            xml_require_paired_tags=paired or False,
+            strict_mode=strict_mode,
+            reject_unsupported=reject_unsupported,
+        )
+    )
+    payload = tag.model_dump()
+    if paired is None:
+        del payload["format"]["xml_require_paired_tags"]
+    return _qwen_compiler().compile_structural_tag(json.dumps(payload))
+
+
+@pytest.mark.parametrize("paired", [None, False, True])
+@pytest.mark.parametrize("strict_mode", [False, True])
+@pytest.mark.parametrize("reject_unsupported", [False, True])
+@pytest.mark.parametrize("min_properties", [0, 1])
+def test_m3_root_variable_keys_hold_under_either_tag_policy(
+    paired: bool | None,
+    strict_mode: bool,
+    reject_unsupported: bool,
+    min_properties: int,
+) -> None:
+    # The root's members have no enclosing tag to hold them as a JSON leaf, so
+    # the paired-tag policy keeps its variable keys too (AGENT-920).
+    schema = {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": {"type": "integer"},
+        "propertyNames": {"const": "state"},
+        "minProperties": min_properties,
+        "maxProperties": 1,
+    }
+    compiled = _compile_m3_xml_policy(
+        schema,
+        paired,
+        strict_mode=strict_mode,
+        reject_unsupported=reject_unsupported,
+    )
+    assert _accepts(compiled, "") == (min_properties == 0)
+    assert _accepts(compiled, _m3_state("42"))
+    assert not _accepts(compiled, _m3_state("wrong"))
+    assert not _accepts(compiled, _m3_state("42") * 2)
+    assert not _accepts(compiled, f"{_M3_PREFIX}<other>42{_M3_PREFIX}</other>")
+    # Below the root, a paired object holds variable keys only as a JSON leaf.
+    nested = {
+        "type": "object",
+        "properties": {"m": schema},
+        "required": ["m"],
+        "additionalProperties": False,
+    }
+    if paired and min_properties:
+        with pytest.raises(
+            Exception, match="variable keys whose tags cannot be paired"
+        ):
+            _compile_m3_xml_policy(
+                nested,
+                paired,
+                strict_mode=strict_mode,
+                reject_unsupported=reject_unsupported,
+            )
+
+
+@pytest.mark.parametrize(
+    "field", ["additionalProperties", "unevaluatedProperties"]
+)
+@pytest.mark.parametrize("reject_unsupported", [False, True])
+def test_m3_root_min_properties_keeps_undeclared_keys(
+    field: str, reject_unsupported: bool
+) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"state": {"type": "integer"}},
+        "required": ["state"],
+        "minProperties": 2,
+        field: {"type": "boolean"},
+    }
+    extra = f"{_M3_PREFIX}<extra>true{_M3_PREFIX}</extra>"
+    for paired in (None, False, True):
+        compiled = _compile_m3_xml_policy(
+            schema, paired, reject_unsupported=reject_unsupported
+        )
+        assert _accepts(compiled, _m3_state("42") + extra)
+        assert not _accepts(compiled, _m3_state("42"))
+        assert not _accepts(
+            compiled, _m3_state("42") + extra.replace("true", "wrong")
+        )
+    # Below the root, a paired object holds such keys only as a JSON leaf.
+    nested = {
+        "type": "object",
+        "properties": {"m": schema},
+        "required": ["m"],
+        "additionalProperties": False,
+    }
+    with pytest.raises(
+        Exception, match="undeclared keys whose tags cannot be paired"
+    ):
+        _compile_m3_xml_policy(
+            nested, True, reject_unsupported=reject_unsupported
+        )
+
+
+@pytest.mark.parametrize("paired", [None, False, True])
+def test_m3_any_key_object_takes_any_tag_name(paired: bool | None) -> None:
+    # MiniMax-M3 spells a key as its member tag, so an object of undeclared
+    # keys takes any name its template writes, not only identifiers
+    # (AGENT-921), a "/" past the first character included (`km/h`). An angle
+    # bracket, a leading "/" (a closing tag) or leading whitespace stays
+    # refused.
+    compiled = _compile_m3_xml_policy({"type": "object"}, paired)
+
+    def member(key: str) -> str:
+        return f"{_M3_PREFIX}<{key}>x{_M3_PREFIX}</{key}>"
+
+    for key in ("備考", "Offset (°C)", "メール通知", "some_key", "a/b", "km/h"):
+        assert _accepts(compiled, member(key)), key
+    # A tag that starts as the invoke head reads as the next call.
+    for key in ("/b", " lead", "\u3000", "", 'invoke name="f"'):
+        assert not _accepts(compiled, member(key)), key
+    # False-schema properties stay out of the variable keys.
+    forbidding = _compile_m3_xml_policy(
+        {
+            "type": "object",
+            "properties": {"備考": False},
+            "additionalProperties": True,
+        },
+        paired,
+    )
+    assert _accepts(forbidding, member("備考2"))
+    assert not _accepts(forbidding, member("備考"))
+
+
+def _key_member(style: str, key: str, value: str) -> str:
+    # One string member as each flat XML style's template writes it.
+    bar = "\uff5c"
+    if style == "minimax_xml":
+        return f'<parameter name="{key}">{value}</parameter>'
+    if style == "glm_xml":
+        return f"<arg_key>{key}</arg_key><arg_value>{value}</arg_value>"
+    if style == "hy_v4_xml":
+        return (
+            f"<arg_key:opensource>{key}</arg_key:opensource>"
+            f"<arg_value:opensource>{value}</arg_value:opensource>"
+        )
+    if style == "deepseek_xml":
+        return (
+            f'<{bar}DSML{bar}parameter name="{key}" string="true">'
+            f"{value}</{bar}DSML{bar}parameter>"
+        )
+    if style == "deepseek_v41_xml":
+        return (
+            f'<{bar}DSML{bar} parameter name="{key}" string="true">'
+            f"{value}</{bar}DSML{bar} parameter>\n"
+        )
+    return f"<parameter={key}>\n{value}\n</parameter>\n"
+
+
+_KEY_STYLES: list[_XmlStyle] = [
+    "qwen_xml",
+    "glm_xml",
+    "hy_v4_xml",
+    "minimax_xml",
+    "deepseek_xml",
+    "deepseek_v41_xml",
+]
+
+
+@pytest.mark.parametrize("style", _KEY_STYLES)
+def test_xml_any_key_object_takes_any_key_the_template_writes(
+    style: _XmlStyle,
+) -> None:
+    # MAX Serve builds these styles for Qwen 3.5, GLM, MiniMax-M2 and
+    # DeepSeek, and Hy4's tool parser builds `hy_v4_xml` for a strict keyed
+    # tool. Each template writes an undeclared key verbatim, so the key
+    # is any name its reader takes back, not only an identifier (AGENT-920):
+    # otherwise the model rewrites `備考` as `remarks`. A delimiter, an
+    # angle bracket, a control character or leading whitespace stays refused;
+    # a trailing space is the stripping reader's to drop.
+    compiled = _compile_xml_arguments(
+        {"type": "object", "additionalProperties": {"type": "string"}},
+        style=style,
+    )
+    for key in ("備考", "Offset (°C)", "メール通知", "a/b", "é1", "trail "):
+        assert _accepts(compiled, _key_member(style, key, "x")), key
+    refused = ["", " lead", "a<b", "a\tb", "\u3000"]
+    if style != "qwen_xml":
+        # Qwen reads `<parameter=a>b>` as the key `a` and a value `b>`.
+        refused.append("a>b")
+    if style in ("minimax_xml", "deepseek_xml", "deepseek_v41_xml"):
+        refused.append('a"b')
+    for key in refused:
+        assert not _accepts(compiled, _key_member(style, key, "x")), key
+    # Declared names stay out of the undeclared keys, exactly.
+    declared = _compile_xml_arguments(
+        {
+            "type": "object",
+            "properties": {"備考": {"type": "string"}},
+            "required": ["備考"],
+            "minProperties": 2,
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    first = _key_member(style, "備考", "a")
+    for key in ("値", "備考2", "備", "備考 x"):
+        assert _accepts(declared, first + _key_member(style, key, "b")), key
+    # A stripping reader would read `備考 ` as the declared name.
+    for key in ("備考", "備考 "):
+        assert not _accepts(declared, first + _key_member(style, key, "b")), key
+    # A declared name ending in whitespace is excluded as the name a
+    # stripping reader reads it as, so no undeclared key carries a value
+    # past its schema.
+    spaced = _compile_xml_arguments(
+        {
+            "type": "object",
+            "properties": {"id ": {"type": "string", "maxLength": 1}},
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    assert _accepts(spaced, _key_member(style, "id x", "oops"))
+    for key in ("id", "id ", "id  "):
+        assert not _accepts(spaced, _key_member(style, key, "oops")), key
+
+
+@pytest.mark.parametrize("style", _KEY_STYLES)
+def test_xml_property_names_key_takes_the_styles_alphabet(
+    style: _XmlStyle,
+) -> None:
+    # propertyNames is generated in the style's key alphabet (AGENT-924).
+    compiled = _compile_xml_arguments(
+        {
+            "type": "object",
+            "propertyNames": {"maxLength": 4},
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    for key in ("備考", "°C", "a b"):
+        assert _accepts(compiled, _key_member(style, key, "x")), key
+    for key in ("abcde", " ab", "a<b"):
+        assert not _accepts(compiled, _key_member(style, key, "x")), key
+
+
+@pytest.mark.parametrize("style", _KEY_STYLES)
+def test_xml_property_names_pattern_key_holds_no_whitespace(
+    style: _XmlStyle,
+) -> None:
+    # The readers strip a key, and a pattern cannot be held to the edge
+    # rules, so `.` may not spell the leading, trailing or blank whitespace
+    # key the any-key rule refuses.
+    compiled = _compile_xml_arguments(
+        {
+            "type": "object",
+            "propertyNames": {"pattern": "^.+$"},
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    for key in ("y", "備考", "a.b"):
+        assert _accepts(compiled, _key_member(style, key, "x")), key
+    for key in (" lead", "trail ", "\u3000", "\u00a0y", "y\u2003"):
+        assert not _accepts(compiled, _key_member(style, key, "x")), key
+
+
+@pytest.mark.parametrize("style", _KEY_STYLES)
+def test_xml_regex_class_keeps_a_latin1_member_before_a_hex_digit(
+    style: _XmlStyle,
+) -> None:
+    # A class body has no separators, so `[\u00b0C]` printed as `[\xb0C]`
+    # read back as U+0B0C; a value pattern and a propertyNames one both go
+    # through the regex converter.
+    valued = _compile_xml_arguments(
+        {
+            "type": "object",
+            "properties": {"t": {"type": "string", "pattern": "^[\\u00b0C]+$"}},
+            "required": ["t"],
+            "additionalProperties": False,
+        },
+        style=style,
+    )
+    assert _accepts(valued, _key_member(style, "t", "°C°"))
+    assert not _accepts(valued, _key_member(style, "t", "\u0b0c"))
+    named = _compile_xml_arguments(
+        {
+            "type": "object",
+            "propertyNames": {"pattern": "^[\\u00b0A-F]+$"},
+            "additionalProperties": {"type": "string"},
+        },
+        style=style,
+    )
+    assert _accepts(named, _key_member(style, "°A", "x"))
+    assert not _accepts(named, _key_member(style, "\u0b0a", "x"))
+
+
+def test_qwen_3_5_builtin_takes_a_non_ascii_key() -> None:
+    # The MAX Serve Qwen 3.5 tool call end to end: an open object's key and a
+    # declared `°C` key, whose `\xb0` the grammar printer once merged with the
+    # `C` after it.
+    tag = xgr.get_builtin_structural_tag(
+        "qwen_3_5",
+        tools=_qwen_tool(
+            {
+                "type": "object",
+                "properties": {"Offset (°C)": {"type": "number"}},
+                "required": ["Offset (°C)"],
+                "additionalProperties": {"type": "string"},
+            }
+        ),
+        tool_choice="required",
+        reasoning=False,
+    )
+    compiled = _qwen_compiler().compile_structural_tag(tag)
+    call = (
+        "<tool_call>\n<function=f>\n"
+        + _key_member("qwen_xml", "Offset (°C)", "-2")
+        + _key_member("qwen_xml", "備考", "締切は金曜")
+        + "</function>\n</tool_call>"
+    )
+    matcher = xgr.GrammarMatcher(compiled)
+    assert matcher.accept_string(call)
+
+
+@pytest.mark.parametrize("paired", [None, False])
+def test_m3_property_names_key_takes_any_tag_name(paired: bool | None) -> None:
+    # An M3 object under propertyNames takes the tag-name alphabet too
+    # (AGENT-924), not the identifier charset.
+    compiled = _compile_m3_xml_policy(
+        {"type": "object", "propertyNames": {"maxLength": 40}}, paired
+    )
+
+    def member(key: str) -> str:
+        return f"{_M3_PREFIX}<{key}>x{_M3_PREFIX}</{key}>"
+
+    for key in ("備考", "Offset (°C)", "a/b"):
+        assert _accepts(compiled, member(key)), key
+    for key in ("/b", " lead", ""):
+        assert not _accepts(compiled, member(key)), key
+
+
+@pytest.mark.parametrize("paired", [None, False, True])
+def test_m3_json_object_leaf_requires_paired_tag_policy(
+    paired: bool | None,
+) -> None:
+    schema = {
+        "type": "object",
+        "properties": {
+            "state": {
+                "type": "object",
+                "additionalProperties": {"type": "integer"},
+                "minProperties": 1,
+                "x-modular-json-leaf": True,
+            }
+        },
+        "required": ["state"],
+        "additionalProperties": False,
+    }
+    compiled = _compile_m3_xml_policy(schema, paired, reject_unsupported=True)
+    xml = f"{_M3_PREFIX}<foo>42{_M3_PREFIX}</foo>"
+    assert _accepts(compiled, _m3_state(xml)) == (not paired)
+    assert _accepts(compiled, _m3_state('{"foo":42}')) == bool(paired)
+    assert not _accepts(compiled, _m3_state('{"foo":"wrong"}'))
+
+
+@pytest.mark.parametrize("paired", [None, False, True])
+def test_m3_untyped_xml_containers_follow_the_paired_tag_policy(
+    paired: bool | None,
+) -> None:
+    schema = {
+        "type": "object",
+        "properties": {"state": {}},
+        "required": ["state"],
+        "additionalProperties": False,
+    }
+    compiled = _compile_m3_xml_policy(schema, paired)
+    xml = f"{_M3_PREFIX}<foo>42{_M3_PREFIX}</foo>"
+    array = f"{_M3_PREFIX}<item>{xml}{_M3_PREFIX}</item>"
+    assert _accepts(compiled, _m3_state("42"))
+    assert _accepts(compiled, _m3_state(xml)) == (not paired)
+    assert _accepts(compiled, _m3_state(array)) == (not paired)
 
 
 def _one_parameter(parameter: dict[str, Any]) -> dict[str, Any]:
@@ -5458,25 +5872,62 @@ def test_exclusive_keyword_beside_sibling_union_rejected() -> None:
             _compiler().compile_json_schema(schema, reject_unsupported=True)
 
 
-def test_ref_beside_same_object_sibling_rejected() -> None:
-    # A sibling in the SAME object shares the $ref's source, so the cross-side
-    # fold check cannot see it, yet the dispatch drops it just the same. Draft 7
-    # ignores such a sibling and 2019-09 conjoins it, so neither reading is safe
-    # to guess. The last shape arrives through a single-member allOf, where the
-    # fold has nothing to compare against.
-    for schema in (
-        '{"$defs": {"x": {"type": "string"}}, "$ref": "#/$defs/x",'
-        ' "maxLength": 3}',
-        '{"$defs": {"x": {"type": "string"}}, "$ref": "#/$defs/x",'
-        ' "pattern": "^zz$"}',
-        '{"$defs": {"x": {"type": "string"}}, "$ref": "#/$defs/x",'
-        ' "type": "integer"}',
-        '{"$defs": {"i": {"type": "object", "properties":'
-        ' {"a": {"type": "string"}}}},'
-        ' "allOf": [{"$ref": "#/$defs/i", "minProperties": 1}]}',
-    ):
-        with pytest.raises(Exception, match="takes dispatch priority"):
-            _compiler().compile_json_schema(schema, reject_unsupported=True)
+def test_ref_beside_same_object_sibling_conjoined() -> None:
+    # A document that declares no draft, or 2019-09 or later, conjoins a
+    # $ref's siblings with its target (AGENT-914): the converter moves the $ref
+    # into an allOf beside them. The last shape arrives through a single-member
+    # allOf, where the fold has nothing to compare against.
+    cases = (
+        (
+            '{"$defs": {"x": {"type": "string"}}, "$ref": "#/$defs/x",'
+            ' "maxLength": 3}',
+            ('"ab"',),
+            ('"abcd"', "1"),
+        ),
+        (
+            '{"$defs": {"x": {"type": "string"}}, "$ref": "#/$defs/x",'
+            ' "pattern": "^zz$"}',
+            ('"zz"',),
+            ('"ab"', "1"),
+        ),
+        (
+            '{"$defs": {"i": {"type": "object", "properties":'
+            ' {"a": {"type": "string"}}}},'
+            ' "allOf": [{"$ref": "#/$defs/i", "minProperties": 1}]}',
+            ('{"a": "x"}',),
+            ("{}", "1"),
+        ),
+    )
+    for schema, accepted, refused in cases:
+        compiled = _compiler().compile_json_schema(
+            schema, reject_unsupported=True
+        )
+        for value in accepted:
+            assert _accepts(compiled, value), (schema, value)
+        for value in refused:
+            assert not _accepts(compiled, value), (schema, value)
+
+
+def test_ref_beside_conflicting_type_sibling_rejected() -> None:
+    # Conjoined, a string target and an integer sibling admit no value.
+    with pytest.raises(Exception):
+        _compiler().compile_json_schema(
+            '{"$defs": {"x": {"type": "string"}}, "$ref": "#/$defs/x",'
+            ' "type": "integer"}',
+            reject_unsupported=True,
+        )
+
+
+def test_ref_beside_sibling_in_draft_7_document_rejected() -> None:
+    # Draft 7 and earlier ignore a $ref's siblings, so a document that declares
+    # one of them keeps the refusal rather than enforcing what it ignores.
+    with pytest.raises(Exception, match="takes dispatch priority"):
+        _compiler().compile_json_schema(
+            '{"$schema": "http://json-schema.org/draft-07/schema#",'
+            ' "$defs": {"x": {"type": "string"}}, "$ref": "#/$defs/x",'
+            ' "maxLength": 3}',
+            reject_unsupported=True,
+        )
 
 
 def test_finite_value_beside_dropped_sibling_rejected() -> None:
@@ -6216,3 +6667,451 @@ def test_varkey_pattern_properties_permissive_compiles(style: str) -> None:
             "patternProperties": {"\\wcole": {"const": "V"}},
         },
     )
+
+
+_TAIL_VOCAB = ["a", "b", "c", "d", "q", "x", "y", " ", " x", " y", "<eos>"]
+
+
+def _assert_masks_exact_along(ebnf: str, text: str) -> None:
+    # At every prefix of text, the filled mask must equal token-by-token
+    # acceptance. A wrongly exact lookahead makes the compiler accept or reject
+    # a token at compile time that the parser decides the other way.
+    info = xgr.TokenizerInfo(
+        _TAIL_VOCAB,
+        vocab_type=xgr.VocabType.RAW,
+        stop_token_ids=[len(_TAIL_VOCAB) - 1],
+    )
+    matcher = xgr.GrammarMatcher(
+        xgr.GrammarCompiler(info).compile_grammar(ebnf)
+    )
+    for i in range(len(text) + 1):
+        assert_mask_is_exact(matcher, len(_TAIL_VOCAB), f"after {text[:i]!r}")
+        if i < len(text):
+            assert matcher.accept_token(_TAIL_VOCAB.index(text[i]))
+
+
+@pytest.mark.parametrize("text", ["ac x", "bd y", "acx", "bdy"])
+def test_tail_rule_in_two_contexts_keeps_exact_mask(text: str) -> None:
+    # ws ends both p and q, which are followed by different text, so no single
+    # lookahead describes what follows ws.
+    ebnf = """
+root ::= "a" p "x" | "b" q "y"
+p ::= "c" ws
+q ::= "d" ws
+ws ::= [ ]?
+"""
+    _assert_masks_exact_along(ebnf, text)
+
+
+@pytest.mark.parametrize("text", ["abcd xq", "abcdxq"])
+def test_tail_rule_chain_keeps_exact_mask(text: str) -> None:
+    # ws, r and q each end the rule above them, so all three take p's
+    # lookahead "xq" through the chain.
+    ebnf = """
+root ::= "a" p "xq"
+p ::= "b" q
+q ::= "c" r
+r ::= "d" ws
+ws ::= [ ]?
+"""
+    _assert_masks_exact_along(ebnf, text)
+
+
+@pytest.mark.parametrize("text", ["a xq", "b xq", "axq", "bxq"])
+def test_rule_with_same_suffixes_keeps_exact_mask(text: str) -> None:
+    # Both occurrences of ws are followed by "xq", so that suffix is exactly
+    # what follows ws.
+    ebnf = """
+root ::= "a" ws "xq" | "b" ws "xq"
+ws ::= [ ]?
+"""
+    _assert_masks_exact_along(ebnf, text)
+
+
+@pytest.mark.parametrize("text", ["ac xq", "bc yq", "acxq", "bcyq"])
+def test_tail_rule_under_inexact_lookahead_keeps_exact_mask(text: str) -> None:
+    # p occurs in two contexts, so its written lookahead allows both x and y
+    # and is not exact; ws must not treat it as exact.
+    ebnf = """
+root ::= "a" p "xq" | "b" p "yq"
+p ::= "c" ws (= [xy] "q")
+ws ::= [ ]?
+"""
+    _assert_masks_exact_along(ebnf, text)
+
+
+@pytest.mark.parametrize("text", ["ac xq", "bc xq", "acxq", "bcxq"])
+def test_written_lookahead_looser_than_suffix_is_not_exact(text: str) -> None:
+    # p's two occurrences share the suffix "xq", but its written lookahead
+    # also allows y, so it does not describe what follows p exactly.
+    ebnf = """
+root ::= "a" p "xq" | "b" p "xq"
+p ::= "c" ws (= [xy] "q")
+ws ::= [ ]?
+"""
+    _assert_masks_exact_along(ebnf, text)
+
+
+@pytest.mark.parametrize("text", ["a x", "b y", "ax", "by"])
+def test_rule_with_different_suffixes_keeps_exact_mask(text: str) -> None:
+    # ws occurs twice, followed by x in one place and y in the other, so no
+    # single lookahead describes what follows it.
+    ebnf = """
+root ::= "a" ws "x" | "b" ws "y"
+ws ::= [ ]?
+"""
+    _assert_masks_exact_along(ebnf, text)
+
+
+@pytest.mark.parametrize("repeat", ["*", "{0,3}"])
+@pytest.mark.parametrize(
+    "text", ["acx", "ac x", "by", "bcy", "bc y", "bc cy", "bc c cy"]
+)
+def test_rule_in_repeat_and_sequence_keeps_exact_mask(
+    repeat: str, text: str
+) -> None:
+    # item is followed by x in the plain sequence, but by another item or y
+    # in the repeat. Neither item nor its tail ws can inherit x as exact.
+    ebnf = f"""
+root ::= "a" item "x" | "b" item{repeat} "y"
+item ::= "c" ws
+ws ::= [ ]?
+"""
+    _assert_masks_exact_along(ebnf, text)
+
+
+@pytest.mark.parametrize("text", ["a xq", "bc xq", "bc yq", "bcyq"])
+def test_tail_of_conflicting_rule_keeps_exact_mask(text: str) -> None:
+    # ws is followed by "xq" in root, but it also ends p, which is followed
+    # by "xq" in one place and "yq" in another, so ws has no single follow.
+    ebnf = """
+root ::= "a" ws "xq" | "b" p "xq" | "b" p "yq"
+p ::= "c" ws
+ws ::= [ ]?
+"""
+    _assert_masks_exact_along(ebnf, text)
+
+
+# An optional whitespace rule that occurs more than once, but is followed by
+# the same value v everywhere it occurs, so a lookahead can still describe it.
+# v accepts most tokens, so without that lookahead every space-led token is
+# re-matched on each fill instead of being decided when the grammar compiles.
+_SHARED_FOLLOW_GRAMMARS = {
+    "tail_of_two_rules": (
+        'root ::= "a" p v | "b" q v\np ::= "c" ws\nq ::= "d" ws\n'
+        'ws ::= [ ]?\nv ::= [a-z]* "x"\n',
+        ("ac ax", "bd ax"),
+    ),
+    "tail_and_followed": (
+        'root ::= "a" ws v | "b" p v\np ::= "c" ws\nws ::= [ ]?\n'
+        'v ::= [a-z]* "x"\n',
+        ("a ax", "bc ax"),
+    ),
+}
+
+
+@pytest.mark.parametrize("name", sorted(_SHARED_FOLLOW_GRAMMARS))
+def test_shared_follow_fill_cost_does_not_scale_with_vocab(name: str) -> None:
+    ebnf, texts = _SHARED_FOLLOW_GRAMMARS[name]
+    vocab = synthetic_vocab((), 60_000)
+    ids = {token: i for i, token in enumerate(vocab)}
+    info = xgr.TokenizerInfo(
+        vocab, vocab_type=xgr.VocabType.RAW, stop_token_ids=[ids[EOS]]
+    )
+    compiled = xgr.GrammarCompiler(info).compile_grammar(ebnf)
+    for text in texts:
+        costs = fill_costs_along(
+            xgr.GrammarMatcher(compiled), len(vocab), [ids[c] for c in text]
+        )
+        # The fill where ws is live, against the fill one token later inside
+        # v. Re-matching every space-led token makes the first about 50 times
+        # the second on this vocabulary; a lookahead keeps it under 10.
+        ws_at = text.index(" ")
+        assert costs[ws_at] / costs[ws_at + 1] < 20
+
+
+# r1 and r2 are recursive, so the FSM hash skips them. e1 and e2 refer to them
+# from their start states, so both get the same partial FSM hash, which does
+# not say which rule the reference is to. A cache key must still tell the
+# lookaheads (= e1) and (= e2) apart.
+_PARTIAL_HASH_RULES = """
+e1 ::= r1 "!"
+e2 ::= r2 "!"
+r1 ::= "x" | "[" a1 "]" | "{" o1 "}"
+a1 ::= r1 ("," r1)*
+o1 ::= "k:" r1 (";" "k:" r1)*
+r2 ::= "y" | "[" a2 "]" | "{" o2 "}"
+a2 ::= r2 ("," r2)*
+o2 ::= "k:" r2 (";" "k:" r2)*
+"""
+
+_PARTIAL_HASH_GRAMMARS = {
+    # The lookaheads start with e1 and e2.
+    "different_whitespace": (
+        'root ::= "a" w1 e1 | "b" w2 e2\n'
+        "w1 ::= [ ]* (= e1)\n"
+        "w2 ::= [ \\t]* (= e2)\n" + _PARTIAL_HASH_RULES
+    ),
+    # w1 and w2 share one FSM, so only the lookahead tells their masks apart.
+    "same_whitespace": (
+        'root ::= "a" w1 e1 | "b" w2 e2\n'
+        "w1 ::= [ ]* (= e1)\n"
+        "w2 ::= [ ]* (= e2)\n" + _PARTIAL_HASH_RULES
+    ),
+    # c1 and c2 are recursive, so they get content hashes, which must not
+    # stand for e1 and e2 by their partial FSM hashes.
+    "content_hashed_lookahead": (
+        'root ::= "a" w1 c1 | "b" w2 c2\n'
+        "w1 ::= [ ]* (= c1)\n"
+        "w2 ::= [ \\t]* (= c2)\n"
+        'c1 ::= "(" e1 ")" | "(" c1 ")"\n'
+        'c2 ::= "(" e2 ")" | "(" c2 ")"\n' + _PARTIAL_HASH_RULES
+    ),
+}
+
+_PARTIAL_HASH_VOCAB = [
+    "a",
+    "b",
+    " x!",
+    " y!",
+    " (x",
+    " (y",
+    " ",
+    "x",
+    "y",
+    "!",
+    "(",
+    ")",
+    "[",
+    "]",
+    "{",
+    "}",
+    ",",
+    "k:",
+    ";",
+    "<eos>",
+]
+
+
+def _partial_hash_info() -> xgr.TokenizerInfo:
+    return xgr.TokenizerInfo(
+        _PARTIAL_HASH_VOCAB,
+        vocab_type=xgr.VocabType.RAW,
+        stop_token_ids=[len(_PARTIAL_HASH_VOCAB) - 1],
+    )
+
+
+def _allowed_tokens(matcher: xgr.GrammarMatcher) -> frozenset[int]:
+    vocab_size = len(_PARTIAL_HASH_VOCAB)
+    bitmask = xgr.allocate_token_bitmask(1, vocab_size)
+    matcher.fill_next_token_bitmask(bitmask, 0)
+    bits = np.unpackbits(bitmask[0].view(np.uint8), bitorder="little")
+    return frozenset(np.flatnonzero(bits[:vocab_size]).tolist())
+
+
+def _masks_by_prefix(
+    compiled: xgr.CompiledGrammar, depth: int = 4
+) -> dict[tuple[int, ...], frozenset[int]]:
+    # The filled mask at every token prefix the mask allows, up to depth
+    # tokens. This reaches each state that a short output can reach.
+    matcher = xgr.GrammarMatcher(compiled)
+    eos = len(_PARTIAL_HASH_VOCAB) - 1
+    masks: dict[tuple[int, ...], frozenset[int]] = {}
+
+    def walk(prefix: tuple[int, ...]) -> None:
+        masks[prefix] = _allowed_tokens(matcher)
+        if len(prefix) == depth:
+            return
+        for token in sorted(masks[prefix] - {eos}):
+            assert matcher.accept_token(token)
+            walk((*prefix, token))
+            matcher.rollback(1)
+
+    walk(())
+    return masks
+
+
+def _differing_prefixes(
+    got: dict[tuple[int, ...], frozenset[int]],
+    want: dict[tuple[int, ...], frozenset[int]],
+) -> list[str]:
+    return [
+        "".join(_PARTIAL_HASH_VOCAB[t] for t in prefix)
+        for prefix in sorted(got.keys() | want.keys())
+        if got.get(prefix) != want.get(prefix)
+    ]
+
+
+@pytest.mark.parametrize("name", sorted(_PARTIAL_HASH_GRAMMARS))
+@pytest.mark.parametrize(
+    ("cache_enabled", "max_threads"), [(True, 1), (True, 4), (False, 4)]
+)
+def test_partial_hash_masks_match_uncached_compile(
+    name: str, cache_enabled: bool, max_threads: int
+) -> None:
+    ebnf = _PARTIAL_HASH_GRAMMARS[name]
+    info = _partial_hash_info()
+    reference = _masks_by_prefix(
+        xgr.GrammarCompiler(
+            info, max_threads=1, cache_enabled=False
+        ).compile_grammar(ebnf)
+    )
+    compiled = xgr.GrammarCompiler(
+        info, max_threads=max_threads, cache_enabled=cache_enabled
+    ).compile_grammar(ebnf)
+    assert not _differing_prefixes(_masks_by_prefix(compiled), reference)
+    for branch in "ab":
+        matcher = xgr.GrammarMatcher(compiled)
+        assert matcher.accept_string(branch)
+        assert_mask_is_exact(
+            matcher, len(_PARTIAL_HASH_VOCAB), f"{name} after {branch!r}"
+        )
+
+
+@pytest.mark.parametrize("name", sorted(_PARTIAL_HASH_GRAMMARS))
+@pytest.mark.parametrize("max_threads", [1, 4])
+def test_partial_hash_value_token_allowed(name: str, max_threads: int) -> None:
+    compiled = xgr.GrammarCompiler(
+        _partial_hash_info(), max_threads=max_threads
+    ).compile_grammar(_PARTIAL_HASH_GRAMMARS[name])
+    lead = " (" if name == "content_hashed_lookahead" else " "
+    tail = "" if name == "content_hashed_lookahead" else "!"
+    for branch, value in (("a", "x"), ("b", "y")):
+        matcher = xgr.GrammarMatcher(compiled)
+        assert matcher.accept_string(branch)
+        token = _PARTIAL_HASH_VOCAB.index(lead + value + tail)
+        assert token in _allowed_tokens(matcher), f"after {branch!r}"
+
+
+# Grammars compiled earlier on the same compiler, then the grammar under test.
+# The rule-level cache outlives a compile, so an entry an earlier grammar
+# stored for w under (= e1) must not serve w under (= e2).
+_PARTIAL_HASH_WARM = {
+    "lookahead_mask": ['root ::= "a" w e1\nw ::= [ ]* (= e1)\n'],
+    "adapted_mask": [
+        'root ::= "a" w\nw ::= [ ]*\n',
+        'root ::= "a" w e1\nw ::= [ ]* (= e1)\n',
+    ],
+}
+
+
+@pytest.mark.parametrize("name", sorted(_PARTIAL_HASH_WARM))
+@pytest.mark.parametrize("max_threads", [1, 4])
+def test_partial_hash_warm_compile_matches_cold(
+    name: str, max_threads: int
+) -> None:
+    ebnf = 'root ::= "b" w e2\nw ::= [ ]* (= e2)\n' + _PARTIAL_HASH_RULES
+    info = _partial_hash_info()
+    compiler = xgr.GrammarCompiler(info, max_threads=max_threads)
+    for earlier in _PARTIAL_HASH_WARM[name]:
+        compiler.compile_grammar(earlier + _PARTIAL_HASH_RULES)
+    warm = _masks_by_prefix(compiler.compile_grammar(ebnf))
+    cold = _masks_by_prefix(
+        xgr.GrammarCompiler(
+            info, max_threads=1, cache_enabled=False
+        ).compile_grammar(ebnf)
+    )
+    assert not _differing_prefixes(warm, cold)
+
+
+def _deepseek_v41_info() -> xgr.TokenizerInfo:
+    # The byte-level vocabulary the DSML markers need: every single byte plus
+    # an eos, so a marker's multi-byte spelling matches one byte at a time.
+    vocab = [bytes([byte]) for byte in range(256)] + [b"<eos>"]
+    return xgr.TokenizerInfo(
+        vocab, vocab_type=xgr.VocabType.RAW, stop_token_ids=[len(vocab) - 1]
+    )
+
+
+def test_deepseek_v41_native_style_matches_schema_through_shim() -> None:
+    # The native V4.1 style through the binding: the schema picks the string
+    # attribute (an integer is JSON-only, so string="false"), the value is
+    # framed the way the reader takes it back, and the newline after each
+    # parameter close is the grammar's, not a separator the model chooses.
+    tag = xgr.StructuralTag(
+        format=JSONSchemaFormat(
+            style="deepseek_v41_xml",
+            json_schema={
+                "type": "object",
+                "properties": {"count": {"type": "integer"}},
+                "required": ["count"],
+                "additionalProperties": False,
+            },
+            require_object_root=True,
+            reject_unsupported=True,
+        )
+    )
+    compiled = xgr.GrammarCompiler(_deepseek_v41_info()).compile_structural_tag(
+        tag
+    )
+    value = '<\uff5cDSML\uff5c parameter name="count" string="false">3</\uff5cDSML\uff5c parameter>\n'
+    assert _accepts(compiled, value)
+    assert not _accepts(
+        compiled, value.replace('string="false"', 'string="true"')
+    )
+    assert not _accepts(compiled, value.replace(">3<", ">text<"))
+    assert not _accepts(
+        compiled, value.replace("DSML\uff5c parameter", "DSML\uff5cparameter")
+    )
+
+
+def test_deepseek_v41_empty_arguments_whitespace_cap_through_shim() -> None:
+    # An arguments object with no properties is an empty parameter list: at
+    # most one character of framing whitespace, and nothing else.
+    tag = xgr.StructuralTag(
+        format=JSONSchemaFormat(
+            style="deepseek_v41_xml",
+            json_schema={
+                "type": "object",
+                "properties": {},
+                "required": [],
+                "additionalProperties": False,
+            },
+            require_object_root=True,
+            reject_unsupported=True,
+            max_whitespace_cnt=1,
+        )
+    )
+    compiled = xgr.GrammarCompiler(_deepseek_v41_info()).compile_structural_tag(
+        tag
+    )
+    assert _accepts(compiled, "")
+    assert _accepts(compiled, "\n")
+    assert not _accepts(compiled, "\n\n")
+    assert not _accepts(
+        compiled,
+        '<\uff5cDSML\uff5c parameter name="x" string="true">v</\uff5cDSML\uff5c parameter>\n',
+    )
+
+
+def test_free_form_object_value_takes_the_node_s_separators_and_bound() -> None:
+    # A free-form object value uses the node's separators and whitespace
+    # bound, the same as a typed object.
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "object"}},
+        "required": ["a"],
+    }
+
+    def compile_with(**settings: Any) -> xgr.CompiledGrammar:
+        return _compiler().compile_structural_tag(
+            xgr.StructuralTag(
+                format=JSONSchemaFormat(
+                    json_schema=schema,
+                    require_object_root=True,
+                    strict_mode=False,
+                    max_whitespace_cnt=1,
+                    **settings,
+                )
+            )
+        )
+
+    exact = compile_with(any_whitespace=False, separators=(",", ":"))
+    assert _accepts(exact, '{"a":{"a":1,"b":1}}')
+    assert not _accepts(exact, '{"a":{"a":1, "b":1}}')
+    assert not _accepts(exact, '{"a":{ "a":1}}')
+
+    bounded = compile_with(any_whitespace=True)
+    assert _accepts(bounded, '{"a":{ "a":1, "b":1 }}')
+    assert not _accepts(bounded, '{"a":{  "a":1}}')
+    assert not _accepts(bounded, '{"a":{"a":1,  "b":1}}')

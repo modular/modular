@@ -13,7 +13,7 @@
 #
 # Per-kernel fuzz target: generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4
 # (the MiniMax-M3-MXFP8 fused QKV projection, op
-#  `mo.fused_qkv_matmul.ragged.paged.scale.mxfp8`; the dual-mode NVFP4/MXFP8
+#  `kv_cache.fused_qkv_matmul.ragged.paged.scale.mxfp8`; the dual-mode NVFP4/MXFP8
 #  entry point in nn/kv_cache_ragged.mojo). MXFP8 mode: `float8_e4m3fn` input +
 #  weights with `float8_e8m0fnu` (E8M0) block scales over 32-element K blocks
 #  in the rank-5 SF-atom layout, fp32 accum. In one launch it computes the
@@ -299,8 +299,13 @@ def run_one_case(
     )
     comptime KV_AXIS = 2  # standard MHA paged cache: dim[1] = {K, V}
 
-    var block_shape = IndexList[6](
-        total_pages, KV_AXIS, NUM_LAYERS, PAGE_SIZE, num_kv_heads, HEAD_DIM
+    var block_shape = (
+        total_pages,
+        KV_AXIS,
+        NUM_LAYERS,
+        PAGE_SIZE,
+        num_kv_heads,
+        HEAD_DIM,
     )
     var block_elems = (
         total_pages * KV_AXIS * NUM_LAYERS * PAGE_SIZE * num_kv_heads * HEAD_DIM
@@ -318,9 +323,7 @@ def run_one_case(
     # --- rank-5 SF-atom scales for input + weight ----------------------------
     comptime k_sf = ceildiv(HIDDEN, SF_VECTOR_SIZE * SF_ATOM_K)
     var m_sf = ceildiv(M, SF_MN_GROUP_SIZE)
-    var input_scale_shape = IndexList[5](
-        m_sf, k_sf, SF_ATOM_M[0], SF_ATOM_M[1], SF_ATOM_K
-    )
+    var input_scale_shape = (m_sf, k_sf, SF_ATOM_M[0], SF_ATOM_M[1], SF_ATOM_K)
     var input_scale_elems = (
         max(1, m_sf) * k_sf * SF_ATOM_M[0] * SF_ATOM_M[1] * SF_ATOM_K
     )
@@ -452,10 +455,10 @@ def run_one_case(
         kv_dtype,
         kv_params,
         PAGE_SIZE,
-        MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
-        MutAnyOrigin,
+        origin_of(blocks_device),
+        ImmOrigin(origin_of(cache_lengths_device)),
+        ImmOrigin(origin_of(lookup_table_device)),
+        MutUntrackedOrigin,
     ]
     comptime CollectionLayout = Collection.blocks_tt_layout
     var blocks_shape = Coord[*CollectionLayout.shape_types]()
@@ -483,16 +486,16 @@ def run_one_case(
         row_major(Int64(batch_size), Int64(max_pages_per_batch)),
     )
     var kv_collection = Collection(
-        blocks.as_unsafe_any_origin(),
-        cache_lengths_tensor.as_imm().as_unsafe_any_origin(),
-        lookup_table.as_imm().as_unsafe_any_origin(),
+        blocks,
+        cache_lengths_tensor.as_imm(),
+        lookup_table.as_imm(),
         UInt32(q_max_seq_len),
         UInt32(max_cache_len),
     )
 
     # === Kernel under test ===================================================
     generic_fused_qkv_matmul_kv_cache_paged_ragged_scale_float4[
-        SF_VECTOR_SIZE=SF_VECTOR_SIZE, target="gpu"
+        SF_VECTOR_SIZE=SF_VECTOR_SIZE,
     ](
         hs_dev_tt.as_imm().as_unsafe_any_origin(),
         row_offsets_tt,
@@ -709,24 +712,13 @@ def main() raises:
         var specs = gen_specs(the_budget)
         for i in range(len(specs)):
             print(
-                "FUZZ_SPEC idx=",
-                i,
-                "batch_size=",
-                specs[i].batch_size,
-                "max_cache_len=",
-                specs[i].max_cache_len,
-                "min_cache_len=",
-                specs[i].min_cache_len,
-                "seq_len=",
-                specs[i].seq_len,
-                "pattern=",
-                specs[i].pattern,
-                "ragged_q=",
-                specs[i].ragged_q,
-                "seed=",
-                specs[i].seed,
-                "dist=",
-                specs[i].dist,
+                t"FUZZ_SPEC idx= {i} batch_size="
+                t" {specs[i].batch_size} max_cache_len="
+                t" {specs[i].max_cache_len} min_cache_len="
+                t" {specs[i].min_cache_len} seq_len="
+                t" {specs[i].seq_len} pattern= {specs[i].pattern} ragged_q="
+                t" {specs[i].ragged_q} seed= {specs[i].seed} dist="
+                t" {specs[i].dist}"
             )
         return
 
@@ -749,19 +741,9 @@ def main() raises:
 
     # Default: standalone in-process fuzz.
     print(
-        "=== fuzz_fused_qkv_matmul_mxfp8 num_q_heads=",
-        num_q_heads,
-        "num_kv_heads=",
-        num_kv_heads,
-        "hidden=",
-        HIDDEN,
-        "N_TOTAL=",
-        N_TOTAL,
-        "seed=",
-        the_seed,
-        "budget=",
-        the_budget,
-        "===",
+        t"=== fuzz_fused_qkv_matmul_mxfp8 num_q_heads="
+        t" {num_q_heads} num_kv_heads= {num_kv_heads} hidden= {HIDDEN} N_TOTAL="
+        t" {N_TOTAL} seed= {the_seed} budget= {the_budget} ==="
     )
     var specs = gen_specs(the_budget)
     with DeviceContext() as ctx:

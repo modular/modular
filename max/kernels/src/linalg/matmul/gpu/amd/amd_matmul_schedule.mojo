@@ -38,6 +38,7 @@ Key differences from ping-pong matmul:
   - schedule_group_barrier hints instead of schedule_barrier fences
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody
@@ -89,12 +90,11 @@ struct DefaultMatmulOps(EnumLike, ScheduleOps):
     comptime LOAD_FRAG = Self(2)
     comptime COMPUTE = Self(3)
 
-    # Op tags are open-ended Ints (`OpDesc.tag` interchange): schedules can
-    # carry tags this struct does not name, so the enum is not exhaustive
-    # and unknown tags map to discriminant -1 (never a valid case index).
+    # Op tags are open-ended Ints (`OpDesc.tag` interchange), so the enum is
+    # not exhaustive. An unknown tag maps past the case indices.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "LOAD_DRAM".value,
         "STORE_SMEM".value,
         "LOAD_FRAG".value,
@@ -104,8 +104,8 @@ struct DefaultMatmulOps(EnumLike, ScheduleOps):
         "SCHED_GROUP_BARRIER".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].size, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -126,7 +126,7 @@ struct DefaultMatmulOps(EnumLike, ScheduleOps):
             case Self.SCHED_GROUP_BARRIER.value:
                 return 6
             case _:
-                return -1
+                return self.value + ParameterList[Self._enum_case_names].length
 
     @inline(.always)
     def _unsafe_get_enum_payload[

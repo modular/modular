@@ -17,6 +17,7 @@
 # RUN: not not %t 2>&1 | FileCheck %s
 
 from std.compile import compile_info
+from std.memory import alloc
 
 
 def main() raises:
@@ -24,5 +25,5 @@ def main() raises:
     # CHECK: WRITE of size 8
     # CHECK: #0 {{.*}} in sanitize_address::main() {{.*}}sanitize_address.mojo:[[@LINE+3]]
     # CHECK: is located 0 bytes after 8-byte region
-    var p = alloc[Int]({count = 1}).unsafe_leak()
+    var p = alloc[Int]({length = 1}).unsafe_leak()
     p[unsafe_offset=1] = 4

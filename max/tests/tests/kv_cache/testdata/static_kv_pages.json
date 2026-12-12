@@ -1,0 +1,85 @@
+{
+  "kv_blocks": {
+    "full_attention": 45,
+    "sliding_attention": 18
+  },
+  "kv_cache": {
+    "caches": [
+      {
+        "allow_kv_head_replication": false,
+        "context_parallel": null,
+        "dispatch": {
+          "head_dim": 256,
+          "kind": "mha",
+          "num_kv_heads": 2,
+          "page_size": 128,
+          "window_size": 1024
+        },
+        "dtype": "bfloat16",
+        "head_dim": 256,
+        "kind": "mha",
+        "kvcache_quant_config": null,
+        "leaves": [
+          {
+            "bytes_per_page": 1310720,
+            "group": "sliding_window",
+            "leaf_id": "sliding_attention.sliding_window_group(1024)",
+            "stride_alignment": null,
+            "window_size": 1024
+          }
+        ],
+        "n_kv_heads": 2,
+        "name": "sliding_attention",
+        "num_draft_tokens": 0,
+        "num_layers": 5,
+        "scratch": false,
+        "slots_per_page": 128,
+        "speculative_method": null,
+        "stride_alignment": null,
+        "v_head_dim": null,
+        "window_size": 1024
+      },
+      {
+        "allow_kv_head_replication": false,
+        "context_parallel": null,
+        "dispatch": {
+          "head_dim": 512,
+          "kind": "mha",
+          "num_kv_heads": 2,
+          "page_size": 128
+        },
+        "dtype": "bfloat16",
+        "head_dim": 512,
+        "kind": "mha",
+        "kvcache_quant_config": null,
+        "leaves": [
+          {
+            "bytes_per_page": 524288,
+            "group": "full",
+            "leaf_id": "full_attention.full_group",
+            "stride_alignment": null,
+            "window_size": null
+          }
+        ],
+        "n_kv_heads": 2,
+        "name": "full_attention",
+        "num_draft_tokens": 0,
+        "num_layers": 1,
+        "scratch": false,
+        "slots_per_page": 128,
+        "speculative_method": null,
+        "stride_alignment": null,
+        "v_head_dim": null,
+        "window_size": null
+      }
+    ],
+    "page_size": 128
+  },
+  "lookup_table_width": {
+    "full_attention": 4,
+    "sliding_attention": 4
+  },
+  "max_batch_size": 2,
+  "max_seq_len": 512,
+  "pool_bytes": 23592960
+}

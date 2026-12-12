@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-
 """The DeepSeek-V4 CSA compressor.
 
 Pools every ``compress_ratio`` consecutive tokens into one compressed KV entry
@@ -34,18 +33,20 @@ here the raw per-token projections live in a sliding-window cache leaf
 caller assembles from it, so prefill, chunked prefill and decode are one
 computation.
 
-Everything up to the norm runs in float32; the reference stores ``wkv`` and
-``wgate`` in bf16 but computes the pooling in fp32, and the ``ape`` and gate
-scores are fp32 parameters.
+Everything up to the norm runs in float32. The reference declares ``wkv``
+and ``wgate`` float32 and upcasts the checkpoint's bf16 values; here they keep
+the activation dtype and the GEMM accumulates and returns float32. The
+products of bf16 values are exact in float32, so only the accumulation order
+differs. The pooling, ``ape`` and the gate scores are float32.
 """
 
 from __future__ import annotations
 
 from max.dtype import DType
 from max.graph import DeviceRef, TensorValue, Weight, ops
-from max.nn.layer import Module
-from max.nn.linear import Linear
-from max.nn.norm.rms_norm import RMSNorm
+from max.nn.legacy.layer import Module
+from max.nn.legacy.linear import Linear, linear
+from max.nn.legacy.norm.rms_norm import RMSNorm
 
 from ..model_config import DeepseekV4Config
 from .hadamard import hadamard_rotate
@@ -95,23 +96,30 @@ class DeepseekV4Compressor(Module):
             shape=(compress_ratio, self.proj_dim),
             device=device,
         )
-        self.wkv = Linear(
-            config.hidden_size, self.proj_dim, DType.float32, device
-        )
-        self.wgate = Linear(
-            config.hidden_size, self.proj_dim, DType.float32, device
+        # ``wkv`` and ``wgate`` stacked by the adapter (``[wkv; wgate]`` along
+        # N): the graph compiler does not merge the two GEMMs itself
+        # (GEX-1978), and each launches only a handful of CTAs.
+        self.wkv_wgate = Linear(
+            config.hidden_size, 2 * self.proj_dim, config.dtype, device
         )
         self.norm = RMSNorm(head_dim, DType.float32, config.rms_norm_eps)
         self.activation_dtype = config.dtype
 
-    def projections(self, x32: TensorValue) -> tuple[TensorValue, TensorValue]:
+    def projections(self, x: TensorValue) -> tuple[TensorValue, TensorValue]:
         """Raw ``wkv`` / ``wgate`` projections, ``[b, s, proj_dim]`` float32.
 
         These are what the state leaf stores per token. ``ape`` is *not* added
         here: it depends on the token's slot within its window, which
         :meth:`__call__` knows and the store does not.
+
+        Args:
+            x: ``[..., hidden_size]`` in the activation dtype.
         """
-        return self.wkv(x32), self.wgate(x32)
+        out = linear(
+            x, self.wkv_wgate.weight.to(x.device), out_dtype=DType.float32
+        )
+        width = int(out.shape[-1])
+        return out[..., : self.proj_dim], out[..., self.proj_dim : width]
 
     def __call__(
         self,

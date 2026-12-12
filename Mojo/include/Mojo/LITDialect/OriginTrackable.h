@@ -35,6 +35,81 @@ private:
   llvm::DenseSet<const void *> typesAndAttrsWithoutOrigins;
 };
 
+/// Return true unless the origin model proves that two origins are disjoint.
+bool originsOverlap(TypedAttr lhs, TypedAttr rhs);
+
+/// Return true if `origin` is `root` or is projected from it.
+///
+/// This is suitable for use on an unspecialized function signature, e.g. when
+/// doing body processing.
+bool isUnspecializedOriginWithin(TypedAttr origin, TypedAttr root);
+
+/// Return true if every possible `origin` is within some possible `root`.
+///
+/// Unlike isUnspecializedOriginWithin(), this accepts post-substitution
+/// origins, suitable for use at a call site. This tolerates unions and
+/// AnyOrigin.
+bool isSpecializedOriginWithin(TypedAttr origin, TypedAttr root);
+
+/// Return the implicit argument-origin declaration at the root of `origin`.
+ImplicitOriginRefAttr getImplicitAccessRoot(TypedAttr origin);
+
+/// Return true if a value of type `type` can refer into the interior of
+/// another value: storage, such as a `List`'s elements or an `Optional`'s
+/// payload, that any mutation of its owner may replace or free.
+bool typeMentionsInteriorOrigins(Type type, CachedOriginFinder &originFinder);
+
+/// One effective origin access made through a call argument.
+struct EffectiveCallAccess {
+  /// The origin as represented in the callee signature.
+  TypedAttr formalOrigin;
+  /// The origin after substituting the caller's implicit origins.
+  TypedAttr origin;
+  /// Whether this accesses the argument's storage rather than an origin
+  /// embedded in its type.
+  bool isArgumentOrigin;
+  /// The position of the argument through which the access occurs.
+  size_t argumentIndex;
+  /// The caller value through which the access occurs.
+  Value value;
+};
+
+/// Computes a callee's effective default and explicit argument accesses in the
+/// caller's origin space. For example, consider a function with the following
+/// signature and call:
+///
+///   def foo(mut a: String, b: IntPair) __accesses(imm b.first):
+///       ...
+///
+///   foo(string, pair)
+///
+/// This computes the following accesses:
+///
+///   {formalOrigin = mut origin_of(a), origin = mut origin_of(string),
+///    isArgumentOrigin = true, argumentIndex = 0, value = string}
+///   {formalOrigin = imm origin_of(b).first,
+///    origin = imm origin_of(pair).first, isArgumentOrigin = true,
+///    argumentIndex = 1, value = pair}
+///
+/// The first entry is the convention-derived default for `mut a`. The explicit
+/// access set replaces the default access to `b` with the second entry.
+class EffectiveCallAccesses {
+public:
+  EffectiveCallAccesses(Operation &call, CachedOriginFinder &originFinder);
+
+  ArrayRef<EffectiveCallAccess> getAccesses() const { return accesses; }
+
+  /// Return whether an explicit access set replaces this argument's default
+  /// storage access, including when it replaces it with no access.
+  bool isArgumentStorageRefined(size_t argumentIndex) const {
+    return refinedArgumentStorage[argumentIndex];
+  }
+
+private:
+  SmallVector<EffectiveCallAccess> accesses;
+  SmallVector<bool> refinedArgumentStorage;
+};
+
 /// This class provide an abstraction for analyzing origin-trackable values,
 /// e.g. variable definitions and owned arguments to functions.  This class can
 /// also be used to query whether something is origin trackable or not, by
@@ -203,6 +278,10 @@ enum class OverallOpValueEffect {
 };
 
 /// Operand, result, and origin effects produced by `OperationEffects::analyze`.
+///
+/// These are normalized semantic effects. Calls with refined access sets emit
+/// the same memory and origin effects as other operations, so consumers do not
+/// need a call-specific or custom-access case.
 struct OperationEffects {
   SmallVector<std::pair<Value, OperandEffect>> operands;
   SmallVector<ResultEffect> results;
@@ -210,6 +289,9 @@ struct OperationEffects {
   /// Interior origins guaranteed live by this operation, e.g. a call to a
   /// callee whose declared return type contains an interior origin.
   SmallVector<InteriorOriginAttr> interiorOriginsDefined;
+  /// True when the operation invokes a callee. CreateFuncPtrOp has call-like
+  /// operands but does not invoke its callee.
+  bool isCall = false;
 
   OperationEffects(CachedOriginFinder &originFinder)
       : originFinder(originFinder) {}

@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections.string import StaticString
+from std.memory import OpaquePointer
 
 
 struct CallbackHolder:

@@ -77,6 +77,7 @@ fixed as time permits.
 """
 
 from .codepoint import Codepoint
+from .error import UTF8Error
 from .string import String, ascii, atof, atol, chr, ord
 from .string_span import (
     BytesIter,

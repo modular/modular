@@ -14,7 +14,7 @@
 
 from __future__ import annotations
 
-from max._core.dialects import kgen, rmo
+from max._core.dialects import kgen, mo, rmo
 from max.dtype import DType
 
 from ..dim import DimLike
@@ -23,6 +23,7 @@ from ..shape import Shape
 from ..type import DeviceRef, TensorType
 from ..value import TensorValue, TensorValueLike
 from .constant import constant
+from .validation import assert_same_device
 
 
 def avg_pool2d(
@@ -197,6 +198,7 @@ def roi_align(
         )
     if mode not in ("AVG", "MAX"):
         raise ValueError(f"roi_align mode must be 'AVG' or 'MAX', got '{mode}'")
+    assert_same_device(input=input, rois=rois)
 
     device = input.type.device
     num_rois = rois.type.shape[0]
@@ -216,7 +218,7 @@ def roi_align(
     ratio_val = constant(sampling_ratio, DType.float32, host)
 
     return Graph.current._add_op_generated(
-        rmo.MoRoiAlignOp,
+        mo.RoiAlignOp,
         result_type,
         input,
         rois,

@@ -171,7 +171,11 @@ class WeightPathParser:
 
             if model_path != "" and repo_id == model_path:
                 return Path(file_name), None
-            elif huggingface_hub.file_exists(repo_id, file_name):
+            # Check the local cache first: file_exists is a network call that
+            # raises under HF_HUB_OFFLINE even when the file is cached.
+            elif isinstance(
+                huggingface_hub.try_to_load_from_cache(repo_id, file_name), str
+            ) or huggingface_hub.file_exists(repo_id, file_name):
                 return Path(file_name), repo_id
             elif model_path == "":
                 raise ValueError(error_message)

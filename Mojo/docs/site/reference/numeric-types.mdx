@@ -9,7 +9,7 @@ description: >
 
 <!--
 VERIFIED: simd.mojo (SIMD, Scalar, UInt, Byte, sized type
-aliases, MAX/MIN/MAX_FINITE/MIN_FINITE),
+aliases, max/min/max_finite/min_finite),
 builtin/int.mojo (Int, Indexer, BITWIDTH),
 builtin/dtype.mojo (DType enum), builtin/int_literal.mojo
 (IntLiteral, arbitrary precision, materializes to Int),
@@ -230,33 +230,33 @@ that depends on a specific width should use a sized type.
 
 | Constant       | Value                           |
 |----------------|---------------------------------|
-| `Int.MAX`      | Maximum representable value     |
-| `Int.MIN`      | Minimum representable value     |
+| `Int.max`      | Maximum representable value     |
+| `Int.min`      | Minimum representable value     |
 
 ```mojo
-print(Int.MIN)        # -9223372036854775808
-print(Int.MAX)        # 9223372036854775807
+print(Int.min)        # -9223372036854775808
+print(Int.max)        # 9223372036854775807
 ```
 
-All integer types offer `MAX` and `MIN` as well:
+All integer types offer `max` and `min` as well:
 
 | Constant             | Value                       |
 |----------------------|-----------------------------|
-| `<Integer-Type>.MAX` | Maximum representable value |
-| `<Integer-Type>.MIN` | Minimum representable value |
+| `<Integer-Type>.max` | Maximum representable value |
+| `<Integer-Type>.min` | Minimum representable value |
 
 For example:
 
 ```mojo
-print(UInt.MIN)       # 0
-print(UInt.MAX)       # 18446744073709551615
+print(UInt.min)       # 0
+print(UInt.max)       # 18446744073709551615
 
-print(UInt8.MAX)      # 255
-print(Int8.MIN)       # -128
-print(UInt32.MAX)     # 4294967295
-print(Int32.MIN)     # -2147483648
+print(UInt8.max)      # 255
+print(Int8.min)       # -128
+print(UInt32.max)     # 4294967295
+print(Int32.min)     # -2147483648
 
-print(SIMD[.int16, 1].MIN)  # -32768
+print(SIMD[.int16, 1].min)  # -32768
 ```
 
 ### `UInt` {#uint}
@@ -500,14 +500,14 @@ IEEE 754 floating-point types support special values:
 Access these via `SIMD` constants:
 
 ```mojo
-var x = Float32.MAX           # largest value
-var y = Float32.MIN           # smallest value
-var z = Float32.MAX_FINITE    # largest finite value
-var w = Float32.MIN_FINITE    # smallest (most negative) finite value
+var x = Float32.max           # largest value
+var y = Float32.min           # smallest value
+var z = Float32.max_finite    # largest finite value
+var w = Float32.min_finite    # smallest (most negative) finite value
 ```
 
-`MAX` and `MIN` may be infinite for floating-point types.
-`MAX_FINITE` and `MIN_FINITE` give the largest and smallest
+`max` and `min` may be infinite for floating-point types.
+`max_finite` and `min_finite` give the largest and smallest
 representable finite values.
 
 Low-precision formats marked `fn` (finite) don't have infinity
@@ -693,7 +693,7 @@ This includes `NaN == NaN`. It affects SIMD masks and
 conditional selection:
 
 ```mojo
-var x = Float32.MAX * 2.0    # inf
+var x = Float32.max * 2.0    # inf
 var nan = x - x              # NaN
 print(nan == nan)            # False
 ```

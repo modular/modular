@@ -6,7 +6,6 @@ hide_title: true
 hide_table_of_contents: true
 compiler_verified: "2026-09-29, Mojo 1.2.0.dev2026092905 (aa3b777f)"
 last_updated: "2026-09-29 (1.2.0.dev nightly update)"
-build_version: "1.2.0.dev"
 ---
 
 import {
@@ -107,7 +106,7 @@ s.as_bytes(), s.codepoints(), s.graphemes()
 
 A same-width conversion between signed and unsigned keeps the bits exactly.
 Only the interpretation changes. For example, `UInt(Int(-1))` is
-`UInt.MAX`, the machine-width unsigned maximum.
+`UInt.max`, the machine-width unsigned maximum.
 
 ```mojo
 # convert a value, scalar, or vector with `.cast()`
@@ -135,7 +134,7 @@ Float64(f32) + f64 # widen one side to match
 - Using `.cast()` converts between dtypes, including `Int` and `Float64`
 - Integer casts wrap with two's complement
 - `Int` and `UInt` share their machine-dependent width: converting
-  `Int(-1)` produces `UInt.MAX`
+  `Int(-1)` produces `UInt.max`
 - Float to integer truncates toward zero
 
 ```mojo
@@ -331,7 +330,6 @@ Use `unsafe_ptr()` to access: `List`, `String`,
 
 ```mojo
 buf.unsafe_ptr() # -> Pointer[T]
-p[unsafe_offset=i] # deref one element
 p.unsafe_offset(i)[] # pointer arithmetic, then deref
 p.unsafe_load[width=N]() # read N lanes -> SIMD[T, N]
 ```
@@ -348,7 +346,7 @@ var total = v.reduce_add() # SIMD-wide reduce
 - Unsafe operations carry the `unsafe_` prefix or an `unsafe_` keyword
 - `unsafe_ptr()` has contiguous storage and is never null, even when
   empty. Check lengths before access
-- `Pointer` is non-null by design; use `OptionalPointer` when the pointer
+- `Pointer` is non-null by design; use `Optional[Pointer]` when the pointer
   may be null
 - The pointer's origin keeps its owner alive until its last use, but it doesn't
   protect against reallocation. After a `List` grows or a `String` changes,

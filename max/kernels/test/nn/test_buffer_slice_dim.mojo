@@ -30,10 +30,9 @@ def print_elements[dtype: DType](tensor: TileTensor[dtype, ...]) raises:
     def print_elements_lambda[
         simd_width: Int, alignment: Int = 1
     ](coords: Coord) {var}:
-        var idx = tensor.layout(coords)
-        print(tensor.raw_load(idx))
+        print(tensor.load[width=1](coords))
 
-    elementwise[1](print_elements_lambda, shape, DeviceContext(api="cpu"))
+    elementwise[1](print_elements_lambda, shape, DeviceContext.cpu())
 
 
 # slice_dim
@@ -41,7 +40,7 @@ def test_slice_dim[
     dtype: DType, numelems: Int, outer_rank: Int, dim: Int
 ](dims: IndexList[outer_rank], start: Int, stop: Int, step: Int) raises:
     var memory1 = Array[Scalar[dtype], numelems](
-        fill_with=lambda (i: Int) -> Scalar[dtype]: Scalar[dtype](i)
+        fill_with=lambda i: Scalar[dtype](i)
     )
     var in_tensor = TileTensor(
         memory1,

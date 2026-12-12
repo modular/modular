@@ -39,37 +39,43 @@ def check_paged_qkv[
     var q = GemmContext[qgemm](M, N, K)
     var k = GemmContext[qgemm](M, N, K)
     var v = GemmContext[qgemm](M, N, K)
-    reference_gemm[qgemm](q.a, q.b, q.c_golden)
-    reference_gemm[qgemm](q.a, k.b, k.c_golden)
-    reference_gemm[qgemm](q.a, v.b, v.c_golden)
+    reference_gemm[qgemm](q.a(), q.b(), q.c_golden())
+    reference_gemm[qgemm](q.a(), k.b(), k.c_golden())
+    reference_gemm[qgemm](q.a(), v.b(), v.c_golden())
 
     var output_storage = List(length=(M + 1) * N, fill=inf[.float32]())
     var output = TileTensor(Span(output_storage), row_major((M, Idx[N])))
     var block_storage = List(length=5 * 2 * 2 * PAGE * N, fill=inf[.float32]())
     var blocks = TileTensor(
         Span(block_storage),
-        row_major((Idx[5], Idx[2], Int(2), Idx[PAGE], Idx[1], Idx[N])),
+        row_major((Idx[5], Idx[2], 2, Idx[PAGE], Idx[1], Idx[N])),
     )
     var offsets_storage: List[UInt32] = [0, 2, 3]
-    var offsets = TileTensor(Span(offsets_storage), row_major(Int(3)))
+    var offsets = TileTensor(Span(offsets_storage), row_major(3))
     var lengths_storage: List[UInt32] = [15, 3]
-    var lengths = TileTensor(Span(lengths_storage), row_major(Int(2)))
+    var lengths = TileTensor(Span(lengths_storage), row_major(2))
     var lookup_storage: List[UInt32] = [3, 1, 2, 0]
-    var lookup = TileTensor(Span(lookup_storage), row_major((Int(2), Int(2))))
+    var lookup = TileTensor(Span(lookup_storage), row_major((2, 2)))
     var cache = PagedKVCacheCollection[
         .float32, params, PAGE, scales_origin=MutUntrackedOrigin
     ](blocks, lengths.as_imm(), lookup.as_imm(), UInt32(2), UInt32(17))
 
-    var hidden = q.a.reshape(row_major((Int(M), Idx[K]))).as_imm()
-    var qw = q.b_packed.reshape(
-        row_major((Idx[N], Int(q.b_packed.dim[1]())))
-    ).as_imm()
-    var kw = k.b_packed.reshape(
-        row_major((Idx[N], Int(k.b_packed.dim[1]())))
-    ).as_imm()
-    var vw = v.b_packed.reshape(
-        row_major((Idx[N], Int(v.b_packed.dim[1]())))
-    ).as_imm()
+    var hidden = q.a().reshape(row_major((M, Idx[K]))).as_imm()
+    var qw = (
+        q.b_packed()
+        .reshape(row_major((Idx[N], Int(q.b_packed().dim[1]()))))
+        .as_imm()
+    )
+    var kw = (
+        k.b_packed()
+        .reshape(row_major((Idx[N], Int(k.b_packed().dim[1]()))))
+        .as_imm()
+    )
+    var vw = (
+        v.b_packed()
+        .reshape(row_major((Idx[N], Int(v.b_packed().dim[1]()))))
+        .as_imm()
+    )
     unfused_qkv_matmul_ragged_paged_gguf_quantized[
         quantization_encoding_q=encoding,
         quantization_encoding_k=encoding,
@@ -89,7 +95,7 @@ def check_paged_qkv[
     for row in range(M):
         for col in range(N):
             assert_almost_equal(
-                output[row, col], q.c_golden[row, col], atol=1e-4, rtol=1e-4
+                output[row, col], q.c_golden()[row, col], atol=1e-4, rtol=1e-4
             )
     for i in range(M * N, len(output_storage)):
         assert_equal(output_storage[i], inf[.float32]())
@@ -109,22 +115,29 @@ def check_paged_qkv[
                             row = 2
                     for col in range(N):
                         var actual = blocks[page, kv, layer, token, 0, col]
-                        if row >= 0:
-                            var expected = k.c_golden[
-                                row, col
-                            ] if kv == 0 else (v.c_golden[row, col])
+                        # Separate branches, not a ternary: the two goldens'
+                        # element types differ in origin, and the compiler
+                        # can't yet unify them.
+                        if row < 0:
+                            assert_equal(actual, inf[.float32]())
+                        elif kv == 0:
                             assert_almost_equal(
-                                actual, expected, atol=1e-4, rtol=1e-4
+                                actual,
+                                k.c_golden()[row, col],
+                                atol=1e-4,
+                                rtol=1e-4,
                             )
                         else:
-                            assert_equal(actual, inf[.float32]())
-    q.free()
-    k.free()
-    v.free()
+                            assert_almost_equal(
+                                actual,
+                                v.c_golden()[row, col],
+                                atol=1e-4,
+                                rtol=1e-4,
+                            )
 
 
 def main() raises:
-    with DeviceContext(api="cpu") as ctx:
+    with DeviceContext.cpu() as ctx:
         check_paged_qkv[qgemm_Q4_0, "q4_0"](ctx)
         check_paged_qkv[qgemm_Q4_K, "q4_k"](ctx)
         check_paged_qkv[qgemm_Q6_K, "q6_k"](ctx)

@@ -13,6 +13,7 @@
 """Cascade worker framework: base classes for workers, proxies, and runtimes."""
 
 from max.experimental.cascade.core.interfaces import (
+    InvalidRequestError,
     Proxy,
     Result,
     ResultIter,
@@ -27,6 +28,7 @@ from max.experimental.cascade.core.worker_method import (
 )
 
 __all__ = [
+    "InvalidRequestError",
     "MaybeAsync",
     "Proxy",
     "Result",

@@ -15,6 +15,9 @@
 #include "CABIAAPCS.h"
 #include "CABISystemV.h"
 #include "LLVMLoweringUtils.h"
+#include "Mojo/KGENDialect/KGENTypes.h"
+#include "Mojo/POPDialect/POPTypes.h"
+#include "Support/MDialect/MTypeInterfaces.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/LLVMIR/LLVMTypes.h"
 #include "mlir/IR/BuiltinTypes.h"
@@ -41,9 +44,72 @@ static llvm::ManagedStatic<CABIOptions> CABIOpts;
 // CABIInfo base implementation
 //===----------------------------------------------------------------------===//
 
+CABIInfo::CABIInfo(mlir::MLIRContext *ctx,
+                   const POPToLLVMTypeConverter &typeConverter)
+    : ctx(ctx), typeConverter(typeConverter), dataLayout(typeConverter) {}
+
+mlir::Type CABIInfo::convertType(mlir::Type type) const {
+  mlir::Type llvmType = typeConverter.convertType(type);
+  assert(llvmType && "C ABI type must convert to an LLVM type");
+  return llvmType;
+}
+
+int64_t CABIInfo::getTypeABIAlign(mlir::Type type) const {
+  int64_t align = dataLayout.getTypeABIAlign(convertType(type));
+  if (std::optional<int64_t> kgenAlign =
+          DataLayoutInterface::getTypeABIAlign(typeConverter.getTarget(), type))
+    align = std::max(align, *kgenAlign);
+  return align;
+}
+
+bool CABIInfo::isZeroSize(mlir::Type type) const {
+  mlir::Type llvmType = convertType(type);
+  // Every target extension type passes through without coercion, so the C ABI
+  // never asks the data layout for its size.
+  if (isa<mlir::LLVM::LLVMTargetExtType>(llvmType))
+    return false;
+  return dataLayout.getTypeAllocSize(llvmType) == 0;
+}
+
+int64_t CABIInfo::getNaturalTypeABIAlign(mlir::Type type) const {
+  auto structType = dyn_cast<StructType>(type);
+  if (!structType)
+    return getTypeABIAlign(type);
+  std::optional<SmallVector<mlir::Type>> members = structType.getElementTypes();
+  if (!members)
+    return getTypeABIAlign(type);
+  int64_t align = 1;
+  for (mlir::Type member : *members)
+    align = std::max(align, getTypeABIAlign(member));
+  return align;
+}
+
 SignatureClassification
 CABIInfo::computeSignatureInfo(mlir::TypeRange argTypes, mlir::Type retType,
                                mlir::Location loc, size_t numFixedArgs) const {
+  SignatureClassification result =
+      classifySignature(argTypes, retType, loc, numFixedArgs);
+
+  // The LLVM type of an `@align` struct has tail padding to the size of the
+  // struct, but its alignment is that of its members. Give the struct
+  // alignment to the memory that a pointer to the value points to.
+  auto setIndirectAlign = [&](CoercionInfo &info, mlir::Type type) {
+    int64_t align = getTypeABIAlign(type);
+    if (align > dataLayout.getTypeABIAlign(convertType(type)))
+      info.indirectAlign = align;
+  };
+  for (auto [info, type] : llvm::zip(result.args, argTypes))
+    if (info.useIndirect)
+      setIndirectAlign(info, type);
+  if (result.ret.useSRet)
+    setIndirectAlign(result.ret, retType);
+  return result;
+}
+
+SignatureClassification CABIInfo::classifySignature(mlir::TypeRange argTypes,
+                                                    mlir::Type retType,
+                                                    mlir::Location loc,
+                                                    size_t numFixedArgs) const {
   SignatureClassification result;
   if (retType)
     result.ret = classifyReturnType(retType, loc);
@@ -76,6 +142,9 @@ mlir::LLVM::LLVMFunctionType SignatureClassification::getFunctionType(
     paramTypes.push_back(ptrType);
   for (auto [coercion, type] :
        llvm::zip(llvm::ArrayRef(args).take_front(numFixedArgs), argTypes)) {
+    if (coercion.isIgnore())
+      continue;
+
     if (coercion.isIdentity()) {
       paramTypes.push_back(type);
     } else if (coercion.useIndirect) {
@@ -93,7 +162,7 @@ mlir::LLVM::LLVMFunctionType SignatureClassification::getFunctionType(
   }
 
   mlir::Type resultType;
-  if (ret.useSRet) {
+  if (ret.useSRet || ret.isIgnore()) {
     resultType = mlir::LLVM::LLVMVoidType::get(ctx);
   } else if (ret.isTwoRegister()) {
     assert(ret.coercedType && ret.coercedSecondType &&
@@ -110,21 +179,61 @@ mlir::LLVM::LLVMFunctionType SignatureClassification::getFunctionType(
   return mlir::LLVM::LLVMFunctionType::get(resultType, paramTypes, isVarArg);
 }
 
+static llvm::StringRef getExtAttrName(IntExtKind kind) {
+  switch (kind) {
+  case IntExtKind::None:
+    return {};
+  case IntExtKind::ZExt:
+    return mlir::LLVM::LLVMDialect::getZExtAttrName();
+  case IntExtKind::SExt:
+    return mlir::LLVM::LLVMDialect::getSExtAttrName();
+  }
+  llvm_unreachable("unknown IntExtKind");
+}
+
 llvm::SmallVector<mlir::NamedAttrList> SignatureClassification::getParamAttrs(
-    mlir::TypeRange argTypes, mlir::Type retType, size_t numArgs) const {
+    mlir::TypeRange argTypes, mlir::Type retType, mlir::ArrayAttr argAttrs,
+    size_t numArgs) const {
   numArgs = std::min(numArgs, args.size());
   llvm::SmallVector<mlir::NamedAttrList> attrs(getLLVMParamIndex(numArgs));
   if (ret.useSRet)
     attrs[0].set(mlir::LLVM::LLVMDialect::getStructRetAttrName(),
                  mlir::TypeAttr::get(retType));
   unsigned paramIdx = getLLVMParamIndex(0);
-  for (auto [coercion, type] :
-       llvm::zip(llvm::ArrayRef(args).take_front(numArgs), argTypes)) {
-    if (coercion.useIndirect && coercion.useByval)
+  for (auto [argIdx, coercion] :
+       llvm::enumerate(llvm::ArrayRef(args).take_front(numArgs))) {
+    if (coercion.isIgnore())
+      continue;
+    mlir::Type type = argTypes[argIdx];
+    if (argAttrs && argIdx < argAttrs.size()) {
+      if (auto dict = dyn_cast<mlir::DictionaryAttr>(argAttrs[argIdx]))
+        attrs[paramIdx].append(dict.begin(), dict.end());
+      if (!coercion.useIndirect && isa<mlir::LLVM::LLVMStructType>(type))
+        attrs[paramIdx].erase(mlir::LLVM::LLVMDialect::getNoUndefAttrName());
+    }
+    if (coercion.useIndirect && coercion.useByval) {
       attrs[paramIdx].set(mlir::LLVM::LLVMDialect::getByValAttrName(),
                           mlir::TypeAttr::get(type));
+      // The stack slot of a byval argument has the alignment of this
+      // attribute, or else of the LLVM type.
+      if (coercion.indirectAlign)
+        attrs[paramIdx].set(mlir::LLVM::LLVMDialect::getAlignAttrName(),
+                            mlir::IntegerAttr::get(
+                                mlir::IntegerType::get(type.getContext(), 64),
+                                coercion.indirectAlign));
+    }
+    if (llvm::StringRef ext = getExtAttrName(coercion.ext); !ext.empty())
+      attrs[paramIdx].set(ext, mlir::UnitAttr::get(type.getContext()));
     paramIdx += coercion.getNumLLVMParams();
   }
+  return attrs;
+}
+
+mlir::NamedAttrList
+SignatureClassification::getResultAttrs(mlir::MLIRContext *ctx) const {
+  mlir::NamedAttrList attrs;
+  if (llvm::StringRef ext = getExtAttrName(ret.ext); !ext.empty())
+    attrs.set(ext, mlir::UnitAttr::get(ctx));
   return attrs;
 }
 
@@ -134,12 +243,12 @@ llvm::SmallVector<mlir::NamedAttrList> SignatureClassification::getParamAttrs(
 
 std::unique_ptr<CABIInfo>
 M::KGEN::createCABIInfo(const llvm::Triple &triple, mlir::MLIRContext *ctx,
-                        const LLVMDataLayout &dataLayout) {
+                        const POPToLLVMTypeConverter &typeConverter) {
 
   // Check if C ABI functionality is enabled
   if (!CabiUtils::isCABIEnabled()) {
     // C ABI disabled - use default pass-through ABI
-    return std::make_unique<DefaultCABIInfo>(ctx, dataLayout);
+    return std::make_unique<DefaultCABIInfo>(ctx, typeConverter);
   }
 
   // Detect architecture and select appropriate ABI
@@ -148,24 +257,25 @@ M::KGEN::createCABIInfo(const llvm::Triple &triple, mlir::MLIRContext *ctx,
   switch (arch) {
   case llvm::Triple::x86_64:
     // x86-64: Use System V AMD64 ABI (Linux, macOS, BSD)
-    return std::make_unique<SystemVABIInfo>(ctx, dataLayout);
+    return std::make_unique<SystemVABIInfo>(ctx, typeConverter);
 
   case llvm::Triple::aarch64:
   case llvm::Triple::aarch64_be:
   case llvm::Triple::aarch64_32:
     // ARM64: Use AAPCS (Procedure Call Standard for ARM 64-bit)
     // Used on: Linux ARM64, macOS Apple Silicon, iOS
-    // isDarwin controls variadic HFA coercion (Darwin=GP-only va_list).
-    return std::make_unique<AAPCSABIInfo>(ctx, dataLayout, triple.isOSDarwin());
+    // isDarwin selects the rules of Apple's arm64 ABI.
+    return std::make_unique<AAPCSABIInfo>(ctx, typeConverter,
+                                          triple.isOSDarwin());
 
   case llvm::Triple::x86:
     // 32-bit x86: Use default pass-through ABI
     // TODO: Could implement cdecl/stdcall/fastcall variants if needed
-    return std::make_unique<DefaultCABIInfo>(ctx, dataLayout);
+    return std::make_unique<DefaultCABIInfo>(ctx, typeConverter);
 
   default:
     // Unsupported architecture: use default pass-through ABI
-    return std::make_unique<DefaultCABIInfo>(ctx, dataLayout);
+    return std::make_unique<DefaultCABIInfo>(ctx, typeConverter);
   }
 }
 
@@ -180,50 +290,59 @@ int64_t CabiUtils::getStructSize(mlir::LLVM::LLVMStructType type,
   return dataLayout.getTypeStoreSize(type);
 }
 
-/// Recursively determine the canonical leaf float bit width for a struct.
-///
-/// Traverses all fields (recursing into nested LLVMStructType fields) and
-/// returns the bit width if every leaf field is the same float type.
-/// Returns 0 if any non-float field is found, the struct is empty, or
-/// float types are mixed (e.g., f32 and f64 together).
-static unsigned getLeafFloatBitWidth(mlir::LLVM::LLVMStructType type) {
-  std::optional<unsigned> canonicalBitWidth;
-  for (mlir::Type fieldType : type.getBody()) {
-    unsigned fieldBitWidth = 0;
-    if (auto floatType = dyn_cast<mlir::FloatType>(fieldType)) {
-      fieldBitWidth = floatType.getWidth();
-    } else if (auto vecType = dyn_cast<mlir::VectorType>(fieldType)) {
-      if (auto floatElem = dyn_cast<mlir::FloatType>(vecType.getElementType()))
-        fieldBitWidth = floatElem.getWidth();
-      else
-        return 0; // Non-float vector element
-    } else if (auto nestedStruct =
-                   dyn_cast<mlir::LLVM::LLVMStructType>(fieldType)) {
-      fieldBitWidth = getLeafFloatBitWidth(nestedStruct);
-      if (fieldBitWidth == 0)
-        return 0; // Nested struct contains non-float or mixed floats
-    } else {
-      return 0; // Non-float field (integer, pointer, etc.)
-    }
-    if (!canonicalBitWidth)
-      canonicalBitWidth = fieldBitWidth;
-    else if (*canonicalBitWidth != fieldBitWidth)
-      return 0; // Heterogeneous: mixed float types (e.g., f32 + f64)
+void CabiUtils::forEachMember(
+    mlir::Type type, int64_t offset,
+    const POPToLLVMTypeConverter &typeConverter,
+    llvm::function_ref<void(mlir::Type, int64_t)> callback) {
+  TargetInfoAttr target = typeConverter.getTarget();
+
+  // The fields are at the KGEN offsets, which the conversion to an LLVM
+  // struct keeps by adding padding for KGEN alignment that LLVM does not know.
+  if (auto structType = dyn_cast<StructType>(type)) {
+    std::optional<llvm::SmallVector<mlir::Type>> fieldTypes =
+        structType.getElementTypes();
+    std::optional<llvm::SmallVector<int64_t>> fieldOffsets =
+        structType.getElementOffsets(target);
+    assert(fieldTypes && fieldOffsets && "C ABI struct type must be resolved");
+    for (auto [fieldType, fieldOffset] :
+         llvm::zip_equal(*fieldTypes, *fieldOffsets))
+      forEachMember(fieldType, offset + fieldOffset, typeConverter, callback);
+    return;
   }
-  return canonicalBitWidth.value_or(0);
-}
 
-bool CabiUtils::isAllFloatStruct(mlir::LLVM::LLVMStructType type) {
-  auto fields = type.getBody();
-  if (fields.empty())
-    return false;
+  // The members of a union overlap, so all of them are at its offset.
+  if (auto unionType = dyn_cast<POP::UnionType>(type)) {
+    for (mlir::Type memberType : unionType.getTypes())
+      forEachMember(memberType, offset, typeConverter, callback);
+    return;
+  }
+  if (auto unionType = dyn_cast<UntaggedUnionType>(type)) {
+    auto members = dyn_cast<ParamListAttr>(unionType.getVariadic());
+    assert(members && "C ABI union type must be resolved");
+    for (TypedAttr member : members.getValues())
+      forEachMember(ParamType::get(member), offset, typeConverter, callback);
+    return;
+  }
 
-  // ARM64 AAPCS HFA (Homogeneous Floating-point Aggregate) limit: at most 4
-  // top-level fields. Note: this checks top-level fields, not leaf float count.
-  if (fields.size() > 4)
-    return false;
+  if (auto arrayType = dyn_cast<POP::ArrayType>(type)) {
+    std::optional<int64_t> numElements = arrayType.getResolvedSize();
+    assert(numElements && "C ABI array type must be resolved");
+    mlir::Type elementType = arrayType.getElementType();
+    std::optional<int64_t> elementSize =
+        DataLayoutInterface::getTypeAllocSize(target, elementType);
+    assert(elementSize && "C ABI array element must have a known size");
+    for (int64_t i = 0; i < *numElements; ++i) {
+      forEachMember(elementType, offset + i * *elementSize, typeConverter,
+                    callback);
+    }
+    return;
+  }
 
-  return getLeafFloatBitWidth(type) != 0;
+  // Other types have the same members as their LLVM type.
+  mlir::Type llvmType = typeConverter.convertType(type);
+  assert(llvmType && "C ABI type must convert to an LLVM type");
+  typeConverter.forEachLeaf(llvmType, offset, /*openArrays=*/true,
+                            /*allowPacked=*/false, callback);
 }
 
 mlir::IntegerType CabiUtils::getIntegerTypeForSize(int64_t size,
@@ -248,6 +367,23 @@ CoercionInfo CabiUtils::classifySmallIntegerStruct(int64_t size,
   CoercionInfo info;
   info.argClass = ABIArgClass::Integer;
   info.coercedType = getIntegerTypeForSize(size, ctx);
+  return info;
+}
+
+CoercionInfo
+CabiUtils::classifyExtendedScalar(mlir::Type type,
+                                  const POPToLLVMTypeConverter &typeConverter) {
+  CoercionInfo info;
+  // The integers narrower than C `int`, which is 32 bits on every target that
+  // uses this.
+  auto intTy = dyn_cast<mlir::IntegerType>(typeConverter.convertType(type));
+  if (!intTy || intTy.getWidth() >= 32)
+    return info;
+  // LLVM integers are signless, so the sign comes from the KGEN dtype.
+  std::optional<KGENDType> dtype;
+  if (auto simd = dyn_cast<SIMDType>(type); simd && simd.getResolvedSize() == 1)
+    dtype = simd.getResolvedDType();
+  info.ext = dtype && dtype->isSInt() ? IntExtKind::SExt : IntExtKind::ZExt;
   return info;
 }
 

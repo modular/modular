@@ -63,7 +63,6 @@ class RunConfig:
     verbose: bool = False  # when True, scenarios may attach full request/response to results
     # Populated by fuzz.py before scenarios run; None when --validation-only is off.
     validator: ValidatorClient | None = None
-    k2vv_mode: str = "quick"
     # Node count the image stress scenarios scale their concurrency by, so a
     # multi-node deployment is driven at the same per-node pressure a single
     # pod sees.
@@ -80,16 +79,27 @@ class RunConfig:
     # prompt. For a deployment expected to serve every reload, such as a KV
     # connector behind a GPU pool sized to evict.
     needle_strict_cache_hits: bool = False
+    # Seconds to wait before each follow-up turn, so a KV tier that saves
+    # asynchronously has stored the previous turn before it is reloaded.
+    needle_settle_seconds: float = 0.0
 
 
 class FuzzClient:
     """Thin async wrapper around http.client for adversarial requests."""
 
+    # Floor on the send pool, which max_concurrency does not set: that is how
+    # many requests a scenario stating no number of its own may have in
+    # flight, while this is how many blocking sends the client can carry at
+    # once. A pressure scenario passes its own max_concurrent (up to 40
+    # today) and must get it even where the run's default is lowered to match
+    # a small server batch, so the pool is never what caps it.
+    _MIN_POOL_WORKERS = 200
+
     def __init__(self, config: RunConfig):
         self.config = config
         self._parsed = urllib.parse.urlparse(config.base_url)
         self._pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=config.max_concurrency
+            max_workers=max(config.max_concurrency, self._MIN_POOL_WORKERS)
         )
         self._held_sockets: list[socket.socket] = []
 

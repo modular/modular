@@ -380,10 +380,12 @@ class Parser:
                     is_mojo
                     and self._prev_value in self.grammar.declaration_keywords
                 ):
-                    # In Mojo, keywords can sometimes be used as names. Force
-                    # the NAME label so the parser treats the keyword as an
-                    # ordinary identifier.
-                    return [self.grammar.tokens[type]]
+                    # A declaration keyword can be an attribute (`x.struct`), so
+                    # `if` in `x.struct if c else d` keeps its keyword reading.
+                    return [
+                        self.grammar.keywords[value],
+                        self.grammar.tokens[type],
+                    ]
                 if is_mojo and self._prev_value == ".":
                     # Member access, `x.keyword()`, treat as a soft keyword.
                     return [

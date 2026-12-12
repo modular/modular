@@ -36,6 +36,7 @@ from .context import (
     TextGenerationContextType,
     TextGenerationResponseFormat,
     VLMContextType,
+    grammar_completed,
 )
 from .context_validators import (
     validate_aspect_ratio_args,
@@ -132,6 +133,7 @@ __all__ = [
     "VideoSource",
     "VideoStreamInfo",
     "decode_video_frames",
+    "grammar_completed",
     "open_video_container",
     "plan_frame_indices",
     "probe_video",
