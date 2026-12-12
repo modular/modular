@@ -244,7 +244,7 @@ dictsetmaker: ( ((test ':' asexpr_test | test '=' asexpr_test | test | '**' expr
 		 (comp_for | (',' (test [':=' test] | star_expr))* [','])) )
 
 # Type-expression subgrammar (enables functype within bitwise chains only in type contexts)
-type_test: type_or_expr
+type_test: type_or_expr ['if' or_test 'else' type_test]
 type_or_expr: type_xor_expr ('|' type_xor_expr)*
 type_xor_expr: type_and_expr ('^' [type_and_expr | '.' NAME trailer* ['**' factor] (('*'|'@'|'/'|'%'|'//') type_factor)* (('+' | '-') type_term)* (('<<' | '>>') type_arith_expr)* ('&' type_shift_expr)*])*
 type_and_expr: type_shift_expr ('&' type_shift_expr)*
