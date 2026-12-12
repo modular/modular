@@ -1199,6 +1199,38 @@ def match_rvalue_tuple_var_binding():
         x^.consume()
 
 
+def make_nested_linear_tuple() -> Tuple[
+    Tuple[SomeLinearType, SomeLinearType], SomeLinearType
+]:
+    return (
+        (SomeLinearType(), SomeLinearType()),
+        SomeLinearType(),
+    )
+
+
+def match_rvalue_nested_tuple_var_binding():
+    match make_nested_linear_tuple():
+    case ((var x, _), _):
+        x^.consume()
+
+
+def match_rvalue_nested_tuple_after_failed_case(a: SomeLinearType):
+    match make_nested_linear_tuple():
+    case ((== a, _), _):
+        use(a)
+    case ((_, var x), var y):
+        x^.consume()
+        y^.consume()
+
+
+def match_rvalue_nested_register_tuple(
+    var value: Tuple[Tuple[Int, Int], SomeLinearType],
+) -> Int:
+    match value^:
+    case ((var x, _), _):
+        return x
+
+
 # A final `var` binding can take an rvalue match subject. Earlier immutable
 # bindings only borrow it.
 # CHECK-LABEL: lit.fn @"match_rvalue_var_binding
