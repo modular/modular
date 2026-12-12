@@ -1,4 +1,5 @@
 load("@bazel_skylib//lib:selects.bzl", "selects")
+load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("//bazel:api.bzl", "copy_files", "dialect_checksum", "modular_cc_library", "modular_py_binary", "modular_shared_library", "pkg_files", "tsan_variant")
 load(
     "//bazel:config.bzl",
@@ -1254,10 +1255,13 @@ modular_cc_library(
 
 # :TargetTraits as a shared library, so the host and the compiler plugins it
 # loads share one traits registry and one plugin loader. A plugin that linked
-# its own copy would load every plugin again.
+# its own copy would load every plugin again. Bazel allows one exporter per
+# library among the shared libraries that a target links. libMGPRT links this
+# library and :CompilerRT, so xxhash and //Support:ML come from :CompilerRT.
 modular_shared_library(
     name = "TargetTraitsShared",
     dynamic_deps = [
+        ":CompilerRT",
         "//AsyncRT:RuntimeGlobals",
         "//MLRT:Driver/Compilation",
         "//Support:Globals",
@@ -1271,7 +1275,6 @@ modular_shared_library(
         "//Mojo:__pkg__",
         "//Support:__pkg__",
         "//bazel/public-patches:__pkg__",
-        "@xxhash//:__pkg__",
     ],
     visibility = [
         "//Mojo:consumers",
@@ -1283,8 +1286,6 @@ modular_shared_library(
         ":TargetTraits",
         "//Support:Compiler",
         "//Support:Context",
-        "//Support:ML",
-        "@xxhash",
     ],
 )
 
@@ -1664,11 +1665,23 @@ modular_cc_library(
     alwayslink = True,
 )
 
+write_file(
+    name = "mojo-compiler-nvptx-plugin_version_script",
+    out = "mojo-compiler-nvptx-plugin.map",
+    content = [
+        "{",
+        "  global: M_KGEN_get*;",
+        "  local: *;",
+        "};",
+    ],
+)
+
 # The NVPTX target as a compiler plugin. The compiler loads every shared
 # library in mojo-compiler-plugins/, so nothing else may be built there.
 modular_shared_library(
     name = "mojo-compiler-nvptx-plugin",
     srcs = glob(["lib/Target/max_license/NVPTX/NVPTXPlugin*.cpp"]),
+    additional_linker_inputs = [":mojo-compiler-nvptx-plugin.map"],
     dynamic_deps = [
         ":KGENPassCLOptions",
         ":TargetTraitsShared",
@@ -1677,6 +1690,16 @@ modular_shared_library(
         "//MLRT:Driver/Compilation",
         "//bazel/internal:MLIR",
     ],
+    # Export only the entry points the host looks up by name. The Mojo dialects
+    # give their classes default visibility. Exported from the plugin, they
+    # bind to any copy a host library exports, so the plugin would mix two
+    # copies. Mach-O binds them to the plugin's own copies already.
+    linkopts = select({
+        "@platforms//os:linux": [
+            "-Wl,--version-script,$(location :mojo-compiler-nvptx-plugin.map)",
+        ],
+        "//conditions:default": [],
+    }),
     shared_lib_name = select({
         "@platforms//os:macos": "mojo-compiler-plugins/libmojo-compiler-nvptx-plugin.dylib",
         "//conditions:default": "mojo-compiler-plugins/libmojo-compiler-nvptx-plugin.so",

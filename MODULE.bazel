@@ -52,6 +52,7 @@ link_hack(
 )
 
 register_toolchains(
+    "//bazel/internal:nvptx_mojo_toolchain",
     "//bazel/internal:linux_mojo_toolchain",
     "//bazel/internal:macos_mojo_toolchain",
     "//bazel/internal/cc-toolchain:all",

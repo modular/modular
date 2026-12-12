@@ -172,6 +172,8 @@ modular_cc_library(
 
 modular_cc_binary(
     name = "mojo",
+    # The compiler dlopens the NVPTX plugin instead of linking it.
+    data = ["//Mojo:mojo-compiler-nvptx-plugin"],
     dynamic_deps = _MOJO_DYNAMIC_DEPS,
     linkopts = _MOJO_LINKOPTS,
     malloc = ":mojo_malloc",
@@ -183,6 +185,7 @@ modular_cc_binary(
     data = [
         "//Mojo:MojoLLDB",
         "//Mojo:gdb-server",
+        "//Mojo:mojo-compiler-nvptx-plugin",
         "//Mojo:mojo-lldb",
         "//Mojo/tools/mojo-repl-entry-point",
         "@llvm-project//lldb:lldb-argdumper",

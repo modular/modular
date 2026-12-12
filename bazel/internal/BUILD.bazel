@@ -258,6 +258,24 @@ toolchain(
     toolchain_type = "@rules_mojo//:toolchain_type",
 )
 
+# The default toolchain plus the NVPTX compiler plugin. Only a build that
+# targets an NVIDIA GPU resolves it, so no other build loads the plugin.
+# MODULE.bazel and oss.MODULE.bazel register it ahead of the default toolchains.
+mojo_toolchain(
+    name = "nvptx_mojo_toolchain_target",
+    compiler_plugin = "//Mojo:mojo-compiler-nvptx-plugin",
+    lld = "@llvm-project//lld:lld",
+    mojo = "//Mojo/tools/mojo",
+)
+
+toolchain(
+    name = "nvptx_mojo_toolchain",
+    tags = [TOP_LEVEL_TAG],  # Used in MODULE.bazel
+    target_compatible_with = ["//:nvidia_gpu"],
+    toolchain = ":nvptx_mojo_toolchain_target",
+    toolchain_type = "@rules_mojo//:toolchain_type",
+)
+
 # A toolchain with a prebuilt compiler and prebuilt `std`, for
 # `mojo_library(override_toolchain = ...)`. Targets using it must not depend on
 # anything compiled against the source-built `std`.
