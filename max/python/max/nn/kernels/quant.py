@@ -587,8 +587,9 @@ def _grouped_ffn_blockwise_fp8_amd_graph(
     gate/up projection writes bf16. The op quantizes the SwiGLU output to
     FP8, with one scale per 1x128 block, before the down projection.
 
-    The op supports at most 256 experts. ``H`` and ``I`` must be multiples
-    of 512, and ``I`` must be at most 2048.
+    The op supports at most 256 experts. ``H`` must be a multiple of 512,
+    ``I`` a multiple of 128 (768 is a TP8 shard of 6144), and ``I`` at most
+    2048.
 
     Args:
         x: The ``float8_e4m3fn`` rows grouped by expert,
