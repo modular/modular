@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.sys.info import size_of
+from std.sys.info import simd_width_of, size_of
 
 from test_utils import (
     CopyCountedStruct,
@@ -1108,11 +1108,41 @@ def test_list_mult() raises:
     assert_equal(len(List[Int]([1, 2, 3]) * 0), 0)
 
 
+def _check_list_contains_every_position[dtype: DType]() raises:
+    for length in range(2 * simd_width_of[dtype]() + 2):
+        var items = List(length=length, fill=Scalar[dtype](1))
+        assert_false(Scalar[dtype](2) in items)
+        for pos in range(length):
+            items[pos] = 2
+            assert_true(Scalar[dtype](2) in items)
+            items[pos] = 1
+
+
+def test_list_contains_scalar() raises:
+    _check_list_contains_every_position[DType.uint8]()
+    _check_list_contains_every_position[DType.int32]()
+    _check_list_contains_every_position[DType.int64]()
+    _check_list_contains_every_position[DType.float32]()
+    _check_list_contains_every_position[DType.float64]()
+
+    # Same float semantics as `==`: NaN never matches, and -0.0 equals 0.0.
+    comptime nan = FloatLiteral.nan
+    var floats = List(length=40, fill=Float32(1))
+    floats[30] = nan
+    floats[31] = -0.0
+    assert_false(Float32(nan) in floats)
+    assert_true(Float32(0.0) in floats)
+
+
 def test_list_contains() raises:
-    var x = [1, 2, 3]
+    var x: List = [1, 2, 3]
     assert_false(0 in x)
     assert_true(1 in x)
     assert_false(4 in x)
+
+    var names: List = ["a", "b"]
+    assert_true("b" in names)
+    assert_false("c" in names)
 
     # TODO: implement List.__eq__ for Self[Copyable & Comparable]
     # var y = List[List[Int]]()
