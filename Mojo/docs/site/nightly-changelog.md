@@ -25,9 +25,10 @@ This version is still a work in progress.
 
 ## Library changes
 
-- `logger.Level` is now an `enum`. Its cases and comparisons are unchanged,
-  and `color()` and `write_to()` now match over every case. A `Level` can no
-  longer be built from an arbitrary integer.
+- `logger.Level` is now an `enum`. Its cases and their ordering are unchanged,
+  and it is now `Hashable`. A `match` over `Level` is exhaustive, so remove any
+  `case _` arm. A `Level` can no longer be built from an integer, and its
+  `_value` field is gone.
 
 ## GPU programming
 

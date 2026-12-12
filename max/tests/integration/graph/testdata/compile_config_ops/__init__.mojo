@@ -16,7 +16,7 @@ from std.sys import align_of, get_defined_int
 import extensibility
 from max.algorithm import elementwise
 from max.gpu.host import DeviceContext
-from std.logger import Logger
+from std.logger import Level, Logger
 from extensibility import (
     Input,
     Output,
@@ -55,7 +55,7 @@ struct UseLogger:
         comptime assert type_of(output).rank == 1
         logger.error("I'm a custom Mojo function!")
         output.to_tile_tensor[.int32]().store[width=1](
-            Coord(0), Int32(logger.level._value)
+            Coord(0), Int32(1 if logger.level == Level.debug else 0)
         )
 
 

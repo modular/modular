@@ -72,7 +72,8 @@ enum Level(
 ):
     """Represents logging severity levels.
 
-    Defines the available logging levels in ascending order of severity.
+    Cases are declared in ascending order of severity, and comparisons follow
+    that order.
     """
 
     case notset
@@ -126,18 +127,6 @@ enum Level(
     comptime CRITICAL = Self.critical
     """Deprecated."""
 
-    @inline(.always)
-    def __eq__(self, other: Self) -> Bool:
-        """Returns True if this level equals the other level.
-
-        Args:
-            other: The level to compare with.
-
-        Returns:
-            Bool: True if the levels are equal, False otherwise.
-        """
-        return self._get_enum_discriminant() == other._get_enum_discriminant()
-
     def __lt__(self, other: Self) -> Bool:
         """Returns True if this level is less than the other level.
 
@@ -158,9 +147,7 @@ enum Level(
         match self:
             case .notset:
                 return .none
-            case .trace:
-                return .green
-            case .debug:
+            case .trace | .debug:
                 return .green
             case .info:
                 return .yellow
