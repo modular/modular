@@ -351,13 +351,19 @@ def _ranks_below[
 ](v0: Float32, i0: Int32, v1: Float32, i1: Int32,) -> Bool:
     """Whether `(v0, i0)` belongs after `(v1, i1)` in the sorted output.
 
-    With `tiebreak` the order is `(descending value, ascending index)`, a total
-    order on a row (indices are distinct), so the network's output is a function
-    of its input alone. Without it, equal values come out in an order that
-    depends on the compare-exchange schedule.
+    With `tiebreak` the order is the radix select's packed key,
+    `(descending _phi(value), ascending index)`, a total order on a row
+    (indices are distinct), so the network's output is a function of its input
+    alone and matches the ranked select slot for slot. `_phi` tells `-0.0`
+    from `0.0` where `==` does not, and the index compares unsigned so the
+    `-1` of a padded column sorts after every live column it ties.
+    Without it, equal values come out in an order that depends on the
+    compare-exchange schedule.
     """
     comptime if tiebreak:
-        return v0 < v1 or (v0 == v1 and i0 > i1)
+        var p0 = _phi(v0)
+        var p1 = _phi(v1)
+        return p0 < p1 or (p0 == p1 and UInt32(i0) > UInt32(i1))
     else:
         return v0 < v1
 
@@ -721,7 +727,7 @@ def _bitonic_merge_desc[
 
 @__name(t"persistent_topk_2048_{in_dtype}")
 def _persistent_topk_2048_kernel[
-    in_dtype: DType
+    in_dtype: DType, tiebreak: Bool = False
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
@@ -730,12 +736,14 @@ def _persistent_topk_2048_kernel[
 ):
     """Block-wide bitonic top-k for `N <= _PTOPK_TOTAL` (one block per row)."""
     with PDL():
-        _persistent_topk_2048_impl(in_scores, PlainSink(out_idxs), N, K, Int(N))
+        _persistent_topk_2048_impl[tiebreak=tiebreak](
+            in_scores, PlainSink(out_idxs), N, K, Int(N)
+        )
 
 
 @__name(t"persistent_topk_2048_bounded_{in_dtype}")
 def _persistent_topk_2048_bounded_kernel[
-    in_dtype: DType, RB: RowBound
+    in_dtype: DType, RB: RowBound, tiebreak: Bool = False
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
@@ -752,14 +760,14 @@ def _persistent_topk_2048_bounded_kernel[
     """
     with PDL():
         var bound, sink = row_bounds.row(block_idx.x, out_idxs)
-        _persistent_topk_2048_impl(
+        _persistent_topk_2048_impl[tiebreak=tiebreak](
             in_scores, sink, N, K, min(Int(N), max(0, bound))
         )
 
 
 @inline(.always)
 def _persistent_topk_2048_impl[
-    in_dtype: DType, S: TopkSink, //
+    in_dtype: DType, S: TopkSink, //, tiebreak: Bool = False
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
@@ -804,7 +812,9 @@ def _persistent_topk_2048_impl[
     i2 = li[2]
     i3 = li[3]
 
-    _bitonic_sort_desc(v0, v1, v2, v3, i0, i1, i2, i3, smem_v, smem_i, tid)
+    _bitonic_sort_desc[tiebreak=tiebreak](
+        v0, v1, v2, v3, i0, i1, i2, i3, smem_v, smem_i, tid
+    )
 
     var base = token * _K
     if e0 < _K:
@@ -4821,7 +4831,7 @@ def _assert_scores_16b_aligned[
 
 
 def persistent_topk_block[
-    in_dtype: DType, //, RB: RowBound = RowBoundsPtr
+    in_dtype: DType, //, RB: RowBound = RowBoundsPtr, tiebreak: Bool = False
 ](
     ctx: DeviceContext,
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
@@ -4858,6 +4868,9 @@ def persistent_topk_block[
     Parameters:
         in_dtype: Element type of the score buffer, f32 or bf16 (inferred).
         RB: Type of `row_bounds`; see `RowBound`.
+        tiebreak: Whether the single-block sort orders tied scores by
+            ascending column, which is the ranked select's slot order
+            (defaults to `False`). Without it the sort network decides.
 
     Args:
         ctx: Device context.
@@ -4879,7 +4892,9 @@ def persistent_topk_block[
     if N <= PERSISTENT_TOPK_MAX_N:
         if case .some(row_bounds) = row_bounds:
             ctx.enqueue_function[
-                _persistent_topk_2048_bounded_kernel[in_dtype, RB]
+                _persistent_topk_2048_bounded_kernel[
+                    in_dtype, RB, tiebreak=tiebreak
+                ]
             ](
                 in_scores,
                 out_idxs,
@@ -4891,7 +4906,9 @@ def persistent_topk_block[
                 attributes=pdl_launch_attributes(PDLLevel.ON),
             )
         else:
-            ctx.enqueue_function[_persistent_topk_2048_kernel[in_dtype]](
+            ctx.enqueue_function[
+                _persistent_topk_2048_kernel[in_dtype, tiebreak=tiebreak]
+            ](
                 in_scores,
                 out_idxs,
                 Int32(N),
@@ -5054,8 +5071,11 @@ def persistent_topk_block_split[
             rest stay ordered, which satisfies the weaker promise too.
         deterministic: Whether one input must always give one output: the same
             `K` columns in the same slots on every run (defaults to `False`).
-            With `True` the set is the ordered contract's, since the tie-break
-            lives in the key the select already compares. `False` drops the
+            With `True` every route writes the ordered contract's slots, so
+            the output depends on each row's live scores alone and not on
+            `N`. That matters under graph capture, where `N` is the
+            capture-time bound and picks a different route than the real
+            length picks in an eager step. `False` drops the
             guarantee: slots are filled in the order threads arrive, and when
             more columns tie at the threshold than there are slots left, which
             of them survive is decided by the order the block's warps reach a
@@ -5106,7 +5126,7 @@ def persistent_topk_block_split[
     """
     _assert_scores_16b_aligned(in_scores, N, total_seq_len)
     if persistent_topk_is_single_block(N):
-        persistent_topk_block[RB=RB](
+        persistent_topk_block[RB=RB, tiebreak=deterministic](
             ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds
         )
         return
@@ -5194,7 +5214,7 @@ def persistent_topk_block_split[
         @inline(.always)
         @__allow_legacy_any_origin_fields
         def launch_resident[res_vecs: Int]() raises {imm}:
-            comptime if not ordered:
+            comptime if not ordered and not deterministic:
                 # With no rank to feed there is no reason to hand over a superset
                 # and no reason for the per-bin digit -- both exist only to make
                 # ranking cheap. `sel_cap` of `_PTOPK_TOTAL` is what asks the
@@ -5352,8 +5372,9 @@ def persistent_topk_block_split[
             # row saves the streaming select a re-read per round, which is what
             # pays for the registers; with a rank to run as well it measured
             # slower than streaming, so the ordered contract keeps streaming here
-            # and is unchanged by this.
-            comptime if not ordered:
+            # and is unchanged by this. So does the deterministic one, which
+            # writes the ordered contract's slots.
+            comptime if not ordered and not deterministic:
                 if N <= _HSEL_RES_MAX_WIDE:
                     launch_resident[_HSEL_RES_VECS_WIDE]()
                     return

@@ -184,14 +184,17 @@ trait IndexerTopk:
 struct BlockSplitTopk[deterministic: Bool = False](IndexerTopk):
     """`persistent_topk_block_split`, the indexers' default top-k.
 
-    `deterministic=True` keeps a row's column order unspecified but makes it
-    reproducible: one input always gives the same columns in the same slots.
-    A consumer that reduces over the slots in order needs that, the sparse MLA
-    softmax among them; without it the slots are filled in atomic arrival
-    order, so that consumer's fp32 sum order, and the low bits of its output,
-    change from launch to launch. The price is that few-row, long-row shapes
-    give up the cluster-cooperative kernel, which only the default contract
-    allows.
+    `deterministic=True` makes a row's slots reproducible: one row of live
+    scores always gives the same columns in the same slots, the ranked order,
+    whatever the score stride. A consumer that reduces over the slots in order
+    needs that, the sparse MLA softmax among them; without it the slots are
+    filled in atomic arrival order, so that consumer's fp32 sum order, and the
+    low bits of its output, change from launch to launch. The stride matters
+    because a captured graph replays the select its capture-time bound chose,
+    while an eager step chooses from the batch's real length. The price is
+    that few-row, long-row shapes give up the cluster-cooperative kernel,
+    which only the default contract allows, and that short rows pay for the
+    rank.
 
     Parameters:
         deterministic: Whether one input must always give one output, passed
