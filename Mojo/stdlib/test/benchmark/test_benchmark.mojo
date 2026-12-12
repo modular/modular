@@ -269,6 +269,28 @@ def test_bencher_iter_unified_raising_propagates() raises:
     assert_equal(count, 2)
 
 
+def test_bencher_iter_typed_raising_propagates() raises:
+    """Tests Bencher.iter propagating a typed error out of a closure."""
+    var bencher = Bencher(3)
+
+    var count = 0
+
+    @inline(.always)
+    def fail_on_second() raises Int {mut count}:
+        count += 1
+        if count == 2:
+            raise count
+
+    var caught = 0
+    try:
+        bencher.iter(fail_on_second)
+    except e:
+        caught = e
+
+    assert_equal(caught, 2)
+    assert_equal(count, 2)
+
+
 def test_bencher_iter_preproc_unified() raises:
     """Tests Bencher.iter_preproc with unified closures."""
     var bencher = Bencher(2)

@@ -581,13 +581,11 @@ struct Array[T: AnyType, length: Int](
                 ptr.unsafe_write(init_with=lambda () {ref}: fill_with(i))
                 ptr = ptr.unsafe_offset(1)
 
-    # TODO(MOCO-4470): Merge into the non-raising overload above once a
-    # non-raising closure can be called as `raises E` with `E` bound to
-    # `Never`.
-    # TODO(https://github.com/modular/modular/issues/7637): Drop `Movable` from
-    # the `T` constraint once a raising call can construct its result in
-    # place behind a `Pointer`, and a raising closure can return a
-    # non-`Movable` type (https://github.com/modular/modular/issues/7636).
+    # TODO(https://github.com/modular/modular/issues/7637): Merge into the
+    # non-raising overload above and drop `Movable` from the `T` constraint
+    # once a raising call can construct its result in place behind a
+    # `Pointer`. The non-raising overload builds each element in place, so it
+    # also accepts types that aren't `Movable`.
     @inline(.always)
     def __init__[
         E: Movable, //

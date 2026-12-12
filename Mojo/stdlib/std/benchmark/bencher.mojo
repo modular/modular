@@ -1262,20 +1262,24 @@ struct Bencher(RegisterPassable):
         self.num_iters = num_iters
         self.elapsed = 0
 
-    # TODO(MOCO-4470): Collapse this overload and the raising one below into a
-    # single `iter[E: AnyType, //, IterFn: def() raises E](f: IterFn) raises E`
-    # once a non-raising argument can bind `E` to the empty error type. Today
-    # `raises E` is unconditionally raising, so the merged form would force
-    # every non-raising caller to handle an error.
-    def iter[IterFn: def()](mut self, f: IterFn):
+    def iter[
+        E: AnyType, //, IterFn: def() raises E
+    ](mut self, f: IterFn) raises E:
         """Returns the total elapsed time by running a target closure a
         particular number of times.
 
+        If `f` raises, `iter()` stops and propagates the error. If `f` doesn't
+        raise, neither does `iter()`.
+
         Parameters:
+            E: The type of error that `f` raises, inferred from `f`.
             IterFn: Type of the closure to benchmark.
 
         Args:
             f: The closure to benchmark.
+
+        Raises:
+            E: If `f` raises.
         """
 
         var start = std.time.perf_counter_ns()
@@ -1294,26 +1298,6 @@ struct Bencher(RegisterPassable):
             benchmark(setup^)
             var stop = std.time.perf_counter_ns()
             self.elapsed += Int(stop - start)
-
-    def iter[IterFn: def() raises](mut self, f: IterFn) raises:
-        """Returns the total elapsed time by running a raising target closure a
-        particular number of times.
-
-        Parameters:
-            IterFn: Type of the closure to benchmark.
-
-        Args:
-            f: The closure to benchmark.
-
-        Raises:
-            If the closure raises.
-        """
-
-        var start = std.time.perf_counter_ns()
-        for _ in range(self.num_iters):
-            f()
-        var stop = std.time.perf_counter_ns()
-        self.elapsed = Int(stop - start)
 
     def iter_preproc[
         T: AnyType,
