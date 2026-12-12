@@ -5012,7 +5012,228 @@ def topk_det_cluster_route[
     return 0
 
 
-def persistent_topk_block_split[
+# ===----------------------------------------------------------------------=== #
+# Apple GPUs
+# ===----------------------------------------------------------------------=== #
+
+# Metal gives a threadgroup 32 KB of static threadgroup memory and no dynamic
+# allocation, so none of the selects above fit: the candidate list alone is
+# 128 KB. This select spends 19 KB -- the 2048-key sort buffer, a digit
+# histogram, and the scan scratch -- and re-reads the row once per digit
+# instead of parking candidates.
+comptime _APPLE_TOPK_BLOCK: Int = 512
+comptime _APPLE_TOPK_DIGIT_BITS: Int = 8
+comptime _APPLE_TOPK_BINS: Int = 1 << _APPLE_TOPK_DIGIT_BITS
+
+
+@inline(.always)
+def _apple_topk_impl[
+    in_dtype: DType, S: TopkSink, //
+](
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    sink: S,
+    N: Int,
+    K: Int,
+    count: Int,
+):
+    """Top-K of the first `count` columns of the row, one block per row.
+
+    Writes the ranked contract: descending `_phi`, ties by ascending column,
+    `-1` past the live columns. Four 8-bit radix rounds find the K-th largest
+    `_phi`; a pass then gathers the columns above it and the first columns
+    equal to it, and a bitonic sort in threadgroup memory ranks them.
+    """
+    comptime block = _APPLE_TOPK_BLOCK
+    var tid = thread_idx.x
+    var row = block_idx.x * N
+
+    var keys = unsafe_stack_allocation[
+        _PTOPK_TOTAL, UInt64, address_space=.shared
+    ]()
+    var hist = unsafe_stack_allocation[
+        _APPLE_TOPK_BINS, UInt32, address_space=.shared
+    ]()
+    var flags = unsafe_stack_allocation[block, UInt32, address_space=.shared]()
+    # [0] the threshold's digits so far, [1] columns still to place at it,
+    # [2] append cursor for columns above it, [3] columns at it seen so far.
+    var ctl = unsafe_stack_allocation[4, UInt32, address_space=.shared]()
+
+    var k_eff = min(K, count)
+    if tid == 0:
+        ctl[0] = 0
+        ctl[1] = UInt32(k_eff)
+        ctl[2] = 0
+        ctl[3] = 0
+    # Keys are stored complemented so an ascending sort ranks descending, and
+    # an unfilled slot stays the maximum, which sorts last.
+    for i in range(tid, _PTOPK_TOTAL, block):
+        keys[i] = UInt64.max
+    barrier()
+
+    if k_eff > 0:
+        for round in range(32 // _APPLE_TOPK_DIGIT_BITS):
+            var shift = UInt64(32 - _APPLE_TOPK_DIGIT_BITS * (round + 1))
+            var prefix = UInt64(ctl[0])
+            for b in range(tid, _APPLE_TOPK_BINS, block):
+                hist[b] = 0
+            barrier()
+            for c in range(tid, count, block):
+                var phi = UInt64(
+                    _phi(_widen_score[in_dtype](in_scores[row + c]))
+                )
+                if (phi >> (shift + UInt64(_APPLE_TOPK_DIGIT_BITS))) == prefix:
+                    _ = Atomic[UInt32].fetch_add[ordering=.relaxed](
+                        hist.unsafe_offset(
+                            Int((phi >> shift) & UInt64(_APPLE_TOPK_BINS - 1))
+                        ),
+                        UInt32(1),
+                    )
+            barrier()
+            if tid == 0:
+                var remaining = ctl[1]
+                var digit = _APPLE_TOPK_BINS - 1
+                while hist[digit] < remaining:
+                    remaining -= hist[digit]
+                    digit -= 1
+                ctl[0] = (ctl[0] << UInt32(_APPLE_TOPK_DIGIT_BITS)) | UInt32(
+                    digit
+                )
+                ctl[1] = remaining
+            barrier()
+
+        var threshold = ctl[0]
+        var at_threshold = Int(ctl[1])
+        var above = k_eff - at_threshold
+        for base in range(0, count, block):
+            var c = base + tid
+            var phi = UInt32(0)
+            var live = c < count
+            if live:
+                phi = _phi(_widen_score[in_dtype](in_scores[row + c]))
+            var is_above = live and phi > threshold
+            var is_at = live and phi == threshold
+            var key = ~(
+                (UInt64(phi) << 32) | UInt64(UInt32(0xFFFFFFFF) - UInt32(c))
+            )
+            if is_above:
+                var pos = Atomic[UInt32].fetch_add[ordering=.relaxed](
+                    ctl.unsafe_offset(2), UInt32(1)
+                )
+                keys[Int(pos)] = key
+            # Inclusive scan of the at-threshold flags: the first
+            # `at_threshold` of them in column order are kept.
+            flags[tid] = UInt32(1) if is_at else UInt32(0)
+            var offset = 1
+            while offset < block:
+                barrier()
+                var left = UInt32(0)
+                if tid >= offset:
+                    left = flags[tid - offset]
+                barrier()
+                flags[tid] += left
+                offset <<= 1
+            barrier()
+            if is_at:
+                var rank = Int(ctl[3] + flags[tid]) - 1
+                if rank < at_threshold:
+                    keys[above + rank] = key
+            barrier()
+            if tid == 0:
+                ctl[3] += flags[block - 1]
+            barrier()
+
+    var stage = 2
+    while stage <= _PTOPK_TOTAL:
+        var span = stage >> 1
+        while span > 0:
+            barrier()
+            for p in range(tid, _PTOPK_TOTAL // 2, block):
+                var i = ((p & ~(span - 1)) << 1) | (p & (span - 1))
+                var j = i + span
+                var ascending = (i & stage) == 0
+                if (keys[i] > keys[j]) == ascending:
+                    var t = keys[i]
+                    keys[i] = keys[j]
+                    keys[j] = t
+            span >>= 1
+        stage <<= 1
+    barrier()
+
+    for s in range(tid, K, block):
+        var key = ~keys[s]
+        var col = Int32(-1)
+        if keys[s] != UInt64.max:
+            col = Int32(UInt32(0xFFFFFFFF) - UInt32(key & 0xFFFFFFFF))
+        sink.store(block_idx.x * K + s, col)
+
+
+def _apple_topk_kernel[
+    in_dtype: DType
+](
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    N: Int32,
+    K: Int32,
+):
+    """`_apple_topk_impl` over the full row width `N`."""
+    _apple_topk_impl(in_scores, PlainSink(out_idxs), Int(N), Int(K), Int(N))
+
+
+def _apple_topk_bounded_kernel[
+    in_dtype: DType, RB: RowBound
+](
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    N: Int32,
+    K: Int32,
+    row_bounds: RB,
+):
+    """`_apple_topk_impl` over the first `row_bounds(row)` columns."""
+    var bound, sink = row_bounds.row(block_idx.x, out_idxs)
+    _apple_topk_impl(
+        in_scores, sink, Int(N), Int(K), min(Int(N), max(0, bound))
+    )
+
+
+def _apple_topk_launch[
+    in_dtype: DType, //, RB: RowBound
+](
+    ctx: DeviceContext,
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    N: Int,
+    K: Int,
+    total_seq_len: Int,
+    row_bounds: Optional[RB],
+) raises:
+    if total_seq_len == 0:
+        return
+    if K > _PTOPK_TOTAL:
+        raise Error(
+            String(t"Apple top-k supports K <= {_PTOPK_TOTAL}, got K = {K}")
+        )
+    if case .some(rb) = row_bounds:
+        ctx.enqueue_function[_apple_topk_bounded_kernel[in_dtype, RB]](
+            in_scores,
+            out_idxs,
+            Int32(N),
+            Int32(K),
+            rb,
+            grid_dim=total_seq_len,
+            block_dim=_APPLE_TOPK_BLOCK,
+        )
+    else:
+        ctx.enqueue_function[_apple_topk_kernel[in_dtype]](
+            in_scores,
+            out_idxs,
+            Int32(N),
+            Int32(K),
+            grid_dim=total_seq_len,
+            block_dim=_APPLE_TOPK_BLOCK,
+        )
+
+
+def _persistent_topk_block_split[
     in_dtype: DType,
     //,
     ordered: Bool = False,
@@ -5680,3 +5901,44 @@ def persistent_topk_block_split[
     _ = buf_a_i
     _ = buf_b_v
     _ = buf_b_i
+
+
+def persistent_topk_block_split[
+    in_dtype: DType,
+    //,
+    ordered: Bool = False,
+    deterministic: Bool = False,
+    sig_bits: Int = _hsel_sig_bits[in_dtype](),
+    phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
+    scan_items: Int = _hsel_prefetch_scan_items[in_dtype, phi_dtype](),
+    RB: RowBound = RowBoundsPtr,
+](
+    ctx: DeviceContext,
+    in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
+    out_idxs: MutPointer[Int32, MutAnyOrigin],
+    N: Int,
+    K: Int,
+    total_seq_len: Int,
+    row_bounds: Optional[RB] = None,
+) raises:
+    """Launches bitonic top-k, splitting the N dimension when rows under-fill
+    the GPU.
+
+    Takes the arguments and promises the output of `_persistent_topk_block_split`,
+    which documents the parameters. Apple GPUs run `_apple_topk_impl` for every
+    contract, which writes the ranked order, so `ordered` and `deterministic`
+    hold there by construction; every other target runs the selects above.
+    """
+    comptime if ctx.target.is_apple_gpu():
+        _apple_topk_launch(
+            ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds
+        )
+    else:
+        _persistent_topk_block_split[
+            ordered=ordered,
+            deterministic=deterministic,
+            sig_bits=sig_bits,
+            phi_dtype=phi_dtype,
+            scan_items=scan_items,
+            RB=RB,
+        ](ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds)
