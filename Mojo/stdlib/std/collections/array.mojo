@@ -1279,6 +1279,41 @@ struct Array[T: AnyType, length: Int](
         )
 
     @inline(.always)
+    def ptr[
+        origin: Origin, address_space: AddressSpace, //
+    ](ref[origin, address_space] self) -> Pointer[
+        Self.T, origin, address_space=address_space
+    ] where (Self.length > 0) else "`ptr()` requires a non-empty `Array`":
+        """Gets a pointer to the first element of the array.
+
+        Unlike `unsafe_ptr()`, this requires the array to have at least one
+        element, so the returned pointer always points to a live element and
+        dereferencing it is safe.
+
+        Parameters:
+            origin: The origin of the reference to self.
+            address_space: The address space of the array.
+
+        Returns:
+            A `Pointer` to the first element, in the same address space as the
+            array. The pointer's mutability matches that of the array
+            reference.
+
+        Constraints:
+            The array must have at least one element.
+
+        Examples:
+
+        ```mojo
+        var arr = [1, 2, 3]
+        var ptr = arr.ptr()
+        ptr[] = 10
+        print(arr[0])  # Prints 10
+        ```
+        """
+        return self.unsafe_ptr()
+
+    @inline(.always)
     @stable(since="1.0")
     def __contains__(
         self, value: Self.T

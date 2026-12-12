@@ -434,6 +434,35 @@ def test_unsafe_ptr() raises:
         assert_equal(arr[i], ptr.unsafe_offset(i)[])
 
 
+def test_ptr() raises:
+    var arr: Array[Int, 3] = [1, 2, 3]
+    var ptr = arr.ptr()
+    assert_equal(Int(ptr), Int(arr.unsafe_ptr()))
+    assert_equal(ptr[], 1)
+    ptr[] = 10
+    assert_equal(arr[0], 10)
+
+
+def first_element(arr: Array[Int, 3]) -> Int:
+    var ptr = arr.ptr()
+    comptime assert not type_of(ptr).mut
+    return ptr[]
+
+
+def test_ptr_immutable() raises:
+    var arr: Array[Int, 3] = [4, 5, 6]
+    assert_equal(first_element(arr), 4)
+
+
+def first_of_non_empty[n: Int](arr: Array[Int, n]) -> Int where n > 0:
+    return arr.ptr()[]
+
+
+def test_ptr_generic_length() raises:
+    var arr: Array[Int, 2] = [7, 8]
+    assert_equal(first_of_non_empty(arr), 7)
+
+
 def _test_size_of_array[current_type: Copyable, capacity: Int]() raises:
     """Testing if `size_of` the array equals capacity * `size_of` current_type.
 

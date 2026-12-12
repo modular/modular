@@ -25,6 +25,11 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `Array` has a new `ptr()` method, which returns a `Pointer` to the first
+  element like `unsafe_ptr()` does, but only compiles when the array is known
+  to be non-empty. A function that is generic over the length needs a
+  `where n > 0` clause before it can call `ptr()`.
+
 ## GPU programming
 
 ## Tooling changes
