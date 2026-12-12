@@ -231,35 +231,34 @@ struct ThroughputMeasure(ImplicitlyCopyable, Writable):
         return Float64(self.value) * 1e-9 / elapsed_sec
 
 
-@fieldwise_init
-struct Format(ImplicitlyCopyable, Writable):
+enum Format(Equatable, ImplicitlyCopyable, Writable):
     """Defines a format for the benchmark output when printing or writing to a
     file.
     """
 
-    comptime csv = Format(StaticString("csv"))
+    case csv
     """Comma separated values with no alignment."""
-    comptime tabular = Format(StaticString("tabular"))
+    case tabular
     """Comma separated values with dynamically aligned columns."""
-    comptime table = Format(StaticString("table"))
+    case table
     """Table format with dynamically aligned columns."""
 
-    var value: StaticString
-    """The format to print results."""
-
-    def __init__(out self, value: StringSpan):
+    def __init__(out self, value: StringSpan) raises:
         """Constructs a Format object from a string.
 
         Args:
             value: The format to print results.
+
+        Raises:
+            If the format is not recognized.
         """
         match value:
-            case Format.csv.value:
-                self.value = Format.csv.value
-            case Format.tabular.value:
-                self.value = Format.tabular.value
-            case Format.table.value:
-                self.value = Format.table.value
+            case "csv":
+                self = .csv
+            case "tabular":
+                self = .tabular
+            case "table":
+                self = .table
             case _:
                 var valid_formats = String(
                     " valid formats: ",
@@ -269,7 +268,16 @@ struct Format(ImplicitlyCopyable, Writable):
                     ", ",
                     Format.table,
                 )
-                abort(t"Invalid format option: {value}{valid_formats}")
+                raise Error(t"Invalid format option: {value}{valid_formats}")
+
+    def _name(self) -> StaticString:
+        match self:
+            case .csv:
+                return "csv"
+            case .tabular:
+                return "tabular"
+            case .table:
+                return "table"
 
     def write_to(self, mut writer: Some[Writer]):
         """Writes the format to a writer.
@@ -277,7 +285,7 @@ struct Format(ImplicitlyCopyable, Writable):
         Args:
             writer: The writer to write the `Format` to.
         """
-        writer.write(self.value)
+        writer.write(self._name())
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
@@ -287,7 +295,7 @@ struct Format(ImplicitlyCopyable, Writable):
             writer: The writer to write to.
         """
         fmt.FormatStruct(writer, "Format").fields(
-            fmt.Repr(self.value),
+            fmt.Repr(self._name()),
         )
 
     def __eq__(self, other: Self) -> Bool:
@@ -299,7 +307,7 @@ struct Format(ImplicitlyCopyable, Writable):
         Returns:
             True if the two `Format` objects are equal, false otherwise.
         """
-        return self.value == other.value
+        return self._get_enum_discriminant() == other._get_enum_discriminant()
 
 
 @fieldwise_init

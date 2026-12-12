@@ -176,6 +176,18 @@ def test_bench_metric_write_repr_to() raises:
     assert_true("unit=" in s)
 
 
+def test_format_from_string() raises:
+    assert_true(Format("csv") == Format.csv)
+    assert_true(Format("tabular") == Format.tabular)
+    assert_true(Format("table") == Format.table)
+    with assert_raises(
+        contains=(
+            "Invalid format option: json valid formats: csv, tabular, table"
+        )
+    ):
+        _ = Format("json")
+
+
 def test_format_write_repr_to() raises:
     var s = String()
     Format.csv.write_repr_to(s)
