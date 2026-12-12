@@ -46,7 +46,7 @@ for num, letter in zip(numbers, letters):
 
 # Map a function over an iterable
 var values = [1, 2, 3, 4]
-for squared in map[lambda (x: Int) -> Int: x * x](values):
+for squared in map(values, lambda (x: Int) -> Int: x * x):
     print(squared)
 ```
 """
