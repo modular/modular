@@ -17,7 +17,8 @@ slot: the same columns in the same slots, ties at the threshold included.
 That select is the oracle here, launched directly with the parameters the
 dispatch gave it for few rows over a long stride, so a wrong tie cut, a
 misplaced column or an unwritten slot shows as a differing slot, and is
-checked at every cluster size the kernel takes:
+checked at every cluster size the kernel takes, with and without the
+candidate list:
 
 - Strides: Mistral Large 4's capture-frozen 262144 plus a decode query, and
   two shorter ones past the resident select's widest row.
@@ -28,7 +29,9 @@ checked at every cluster size the kernel takes:
   then random.
 - Scores: Gaussian; 17 levels, so the threshold is a wide plateau; all
   equal, so the column alone decides; signed zeros, which are distinct keys;
-  all negative; a few infinities; uniform.
+  all negative; a few infinities; uniform; a contiguous window of high scores,
+  which gives a few threads far more candidates than the others hold; a
+  ReLU-like row, a long zero plateau under a positive tail.
 
 A smaller `K` repeats the comparison on a subset. Then two inputs launched
 1000 times each must give one result, and the dispatch's route is pinned on
@@ -72,6 +75,8 @@ def _dists() -> List[String]:
         "negative",
         "inf",
         "uniform",
+        "window",
+        "relu",
     ]
 
 
@@ -103,6 +108,20 @@ def _score(dist: String, key: UInt64) -> Float32:
         return Float32(0.0) if u % 2 == 0 else Float32(-0.0)
     if dist == "uniform":
         return Float32(_u01(k) * 2.0 - 1.0)
+    if dist == "window":
+        # Columns [30000, 33100) outscore the rest by a wide margin, so a
+        # thread whose slice sits inside holds only candidates.
+        var col = Int(key & 0xFFFFF)
+        var acc = Float64(0.0)
+        for t in range(6):
+            acc += _u01(k + UInt64(t))
+        var w = Float32((acc - 3.0) * 1.4142135623730951)
+        return w + 20.0 if col >= 30000 and col < 33100 else w
+    if dist == "relu":
+        var acc = Float64(0.0)
+        for t in range(6):
+            acc += _u01(k + UInt64(t))
+        return max(Float32((acc - 3.0) * 1.4142135623730951) - 1.0, 0.0)
     var acc = Float64(0.0)
     for t in range(6):
         acc += _u01(k + UInt64(t))
@@ -248,27 +267,30 @@ def _check_all_sizes(ctx: DeviceContext, tc: _Case, dist: String) raises -> Int:
     """Runs every cluster size on `tc` against its oracle; returns the slots
     compared."""
     for cs in [16, 8, 4, 2, 1]:
-        tc.out.enqueue_fill(Int32(-7))
-        topk_cluster_det(
-            ctx,
-            rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](tc.ptr()),
-            rebind[MutPointer[Int32, MutUntrackedOrigin]](_mut_ptr(tc.out)),
-            tc.N,
-            tc.k,
-            tc.rows,
-            tc.rb(),
-            cs,
-        )
-        var bad = tc.differing()
-        assert_equal(
-            bad,
-            0,
-            String(
-                t"N={tc.N} rows={tc.rows} K={tc.k} dist={dist} cs={cs}: {bad}"
-                t" slots differ from the ranked select"
-            ),
-        )
-    return 5 * tc.rows * tc.k
+        for compact in [True, False]:
+            tc.out.enqueue_fill(Int32(-7))
+            topk_cluster_det(
+                ctx,
+                rebind[ImmPointer[BFloat16, ImmUntrackedOrigin]](tc.ptr()),
+                rebind[MutPointer[Int32, MutUntrackedOrigin]](_mut_ptr(tc.out)),
+                tc.N,
+                tc.k,
+                tc.rows,
+                tc.rb(),
+                cs,
+                compact,
+            )
+            var bad = tc.differing()
+            assert_equal(
+                bad,
+                0,
+                String(
+                    t"N={tc.N} rows={tc.rows} K={tc.k} dist={dist} cs={cs}"
+                    t" compact={compact}: {bad} slots differ from the ranked"
+                    t" select"
+                ),
+            )
+    return 10 * tc.rows * tc.k
 
 
 def test_matches_ranked(ctx: DeviceContext) raises:

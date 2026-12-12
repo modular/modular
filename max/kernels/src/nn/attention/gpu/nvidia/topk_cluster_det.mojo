@@ -47,6 +47,14 @@ Per row, every rank owns a contiguous, 16 B-aligned slice of `[0, count)`:
 A row with at most `K` live columns selects all of them, already in column
 order, so it starts at step 4.
 
+Steps 2 and 3 would read every score twice more. Instead, once step 1 has
+found the split bin, one pass keeps each thread's columns at or above it, in
+column order, in dynamic shared memory, and steps 2 and 3 run over that list.
+The candidates are the `K` selected columns and the rest of the split bin, so
+a thread holds a few; a row whose split bin is too wide (a plateau), and a
+thread that holds more than its slots, read the scores as before. The list
+holds what the scores give in the same order, so the output does not change.
+
 Every count is a histogram sum or a scan, and every slot is written by
 exactly one thread at a position those counts determine, so one input always
 gives one output, whatever order the CTAs and warps run in.
@@ -78,7 +86,8 @@ from max.gpu import (
     thread_idx,
     warp_id,
 )
-from max.gpu.host import DeviceContext, Dim
+from max.gpu.host import DeviceContext, Dim, FuncAttribute
+from max.gpu.memory import external_memory
 from max.gpu.sync import barrier, syncwarp
 import max.gpu.primitives.block as block
 import max.gpu.primitives.warp as warp
@@ -121,16 +130,49 @@ comptime _DTOPK_GROUPS: Int = _DTOPK_BINS // _DTOPK_GROUP
 # which takes the counts of columns in neither, so counting needs no branch.
 comptime _DTOPK_PUB: Int = 1 + _DTOPK_FINE
 comptime _DTOPK_MAX_CS: Int = 16
-# bf16 columns in a 16 B load, and how many such groups a thread keeps in
-# registers across the passes.
+# bf16 columns in a 16 B load.
 comptime _DTOPK_VEC: Int = 8
-comptime _DTOPK_CACHED: Int = 4
 # The key's low half carries `0xFFFF - g`, so `g` must fit below it.
 comptime _DTOPK_G_MASK: UInt32 = 0xFFFF
 
 comptime _DTOPK_CLUSTER_SIZES: List[Int] = [16, 8, 4, 2]
 
+# Candidate list entry: `(raw bf16 bits << 16) | (column - the thread's first
+# column)`, so a thread's slice may hold up to 64k columns.
+comptime _DTOPK_ENTRY_IDX_BITS: Int = 16
+
+
+@inline(.always)
+def _dtopk_list_slots[CS: Int]() -> Int:
+    """Candidate entries a thread holds. A row's candidates are its `K` top
+    keys and the rest of the split bin, so a thread holds `K / (512 CS)` of
+    them on average and the slots follow that, with room for the spread."""
+    comptime if CS >= 8:
+        return 8
+    comptime if CS >= 2:
+        return 16
+    return 24
+
+
+@inline(.always)
+def _dtopk_list_bytes[CS: Int]() -> Int:
+    """Dynamic shared memory the candidate list takes: one spare row takes
+    the entries of a thread that holds more than its slots."""
+    return (_dtopk_list_slots[CS]() + 1) * _DTOPK_BLOCK * 4
+
+
 comptime _Group = SIMD[.uint32, _DTOPK_VEC]
+
+
+@inline(.always)
+def _dtopk_cached[CS: Int]() -> Int:
+    """Groups a thread keeps in registers across the passes. At eight ranks
+    or more a thread holds at most a few groups, and every copy of a pass body
+    the kernel unrolls is code each CTA fetches cold, so two is faster than
+    four. At four ranks or fewer the re-reads cost more than the code."""
+    comptime if CS >= 8:
+        return 2
+    return 4
 
 
 @inline(.always)
@@ -139,6 +181,19 @@ def _dtopk_sort_items[L: Int]() -> Int:
     fits the block, so the steps run over as many threads as there are keys.
     """
     return max(1, L // _DTOPK_BLOCK)
+
+
+comptime _Raw = SIMD[.uint32, _DTOPK_VEC // 2]
+
+
+@inline(.always)
+def _dtopk_load_raw(
+    row: ImmPointer[BFloat16, ImmUntrackedOrigin], col: Int
+) -> _Raw:
+    """Columns `[col, col + 8)` as read, one 16 B load; see `_dtopk_load`."""
+    return bitcast[.uint32, _DTOPK_VEC // 2](
+        row.unsafe_load[width=_DTOPK_VEC, alignment=16](col)
+    )
 
 
 @inline(.always)
@@ -241,6 +296,7 @@ def _dtopk_place[
     S: TopkSink,
     //,
     CS: Int,
+    POISON: Int,
     x_origin: MutOrigin,
     c_origin: MutOrigin,
     a_origin: MutOrigin,
@@ -324,6 +380,8 @@ def _dtopk_place[
             var col = Int32(g) if cols_are_g else Int32(
                 Int(pairs[2 * ((g - rank * L) & (L - 1)) + 1])
             )
+            comptime if POISON == 1:
+                col += 1
             sink.store(out_base + li + Int(above), col)
     # Slots past the selection.
     var q = rank * L + tid
@@ -430,28 +488,106 @@ def _dtopk_emit_group[
 
 
 @inline(.always)
+def _dtopk_phi16(b: UInt32) -> UInt32:
+    """`phi16` of a raw bf16 pattern held in the low half of `b`."""
+    return (b ^ ((UInt32(0) - (b >> 15)) | UInt32(0x8000))) & UInt32(0xFFFF)
+
+
+@inline(.always)
+def _dtopk_collect[
+    CS: Int, GUARD: Bool, l_origin: MutOrigin
+](
+    raw: _Raw,
+    live: Int,
+    gi: Int,
+    lo: UInt32,
+    width: UInt32,
+    mut nc: UInt32,
+    cands: Pointer[UInt32, l_origin, address_space=.shared],
+):
+    """Appends a group's columns that reach the split bin to this thread's
+    list, in column order, as `(raw bits << 16) | index in the thread`.
+
+    The test is on the raw bits `b`: `phi16(b) >= thr` is one unsigned range
+    test `b - lo < width`, so a column that is not a candidate costs no
+    `phi16`. An entry past the last slot goes to the spare row and `nc` keeps
+    counting. `GUARD` checks the group's live columns; only a thread's last
+    group can be short.
+    """
+    comptime SLOTS = UInt32(_dtopk_list_slots[CS]())
+    var b = bitcast[.uint16, _DTOPK_VEC](raw).cast[.uint32]()
+    comptime for j in range(_DTOPK_VEC):
+        comptime if GUARD:
+            if j >= live:
+                continue
+        if b[j] - lo < width:
+            cands[Int(min(nc, SLOTS)) * _DTOPK_BLOCK + thread_idx.x] = (
+                b[j] << 16
+            ) | UInt32(gi * _DTOPK_VEC + j)
+            nc += 1
+
+
+@inline(.always)
+def _dtopk_emit_one[
+    CS: Int, p_origin: MutOrigin
+](
+    phi_j: UInt32,
+    col: Int,
+    t: UInt32,
+    take: UInt32,
+    mut eq_i: UInt32,
+    mut g: UInt32,
+    pairs: Pointer[UInt32, p_origin, address_space=.shared],
+):
+    """`_dtopk_emit_group` for one column."""
+    comptime L = _DTOPK_KEYS // CS
+    var sel = phi_j > t
+    if phi_j == t:
+        sel = eq_i < take
+        eq_i += 1
+    if sel:
+        var pair = SIMD[.uint32, 2](
+            (phi_j << 16) | (_DTOPK_G_MASK - g), UInt32(col)
+        )
+        var slot = 2 * (Int(g) % L)
+        comptime if CS > 1:
+            store_cluster_smem[.uint32, 2](
+                pairs.unsafe_offset(slot), UInt32(Int(g) // L), pair
+            )
+        else:
+            pairs.unsafe_store[width=2, alignment=8](slot, pair)
+        g += 1
+
+
+@inline(.always)
 def _topk_cluster_det_impl[
-    S: TopkSink, //, CS: Int
+    S: TopkSink,
+    c_origin: MutOrigin,
+    //,
+    CS: Int,
+    COMPACT: Bool,
+    POISON: Int = 0,
 ](
     in_scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
     sink: S,
     N: Int,
     K: Int,
     count: Int,
+    row_idx: Int,
+    rank: Int,
+    cands: Pointer[UInt32, c_origin, address_space=.shared],
 ):
     """The kernel body: one row per cluster; see the module docstring.
 
-    `count` is the row's live column count, already clamped to `[0, N]`.
+    `count` is the row's live column count, already clamped to `[0, N]`;
+    `rank` is this CTA's rank in the row's cluster. `cands` is the candidate
+    list's shared memory, `_dtopk_list_bytes[CS]()` bytes, which a launch
+    without `COMPACT` never reads. `POISON` plants one fault, for tests that
+    hold their oracle to catching it: 1 writes every column one too high.
     """
     comptime L = _DTOPK_KEYS // CS
     comptime T = _dtopk_sort_items[L]()
     var tid = thread_idx.x
-    var row_idx = block_idx.x
-    var rank: Int
-    comptime if CS > 1:
-        rank = Int(block_rank_in_cluster())
-    else:
-        rank = 0
     var row = in_scores.unsafe_offset(row_idx * N)
     var out_base = row_idx * K
 
@@ -486,9 +622,9 @@ def _topk_cluster_det_impl[
     # [0] split group, [1] count above it, [2] split bin, then fine bin, [3]
     # count above the split bin, [4] threshold `phi16`, [5] where this rank's
     # positions start, [6] how many of its threshold columns it takes, [7]
-    # count above the threshold.
+    # count above the threshold, [8] columns in the split bin.
     @__address_space(.shared)
-    var ctl_storage = Array[UInt32, 8](uninitialized=True)
+    var ctl_storage = Array[UInt32, 9](uninitialized=True)
     var ctl = ctl_storage.unsafe_ptr()
 
     var a = SIMD[.uint32, T](0)
@@ -540,8 +676,9 @@ def _topk_cluster_det_impl[
         var ng = ceildiv(my_hi - my_lo, _DTOPK_VEC)
         # A thread's first groups stay in registers for every pass; only a
         # thread with more re-reads the rest, from L1 after the first pass.
-        var cached = Array[_Group, _DTOPK_CACHED](fill=_Group(0))
-        comptime for gi in range(_DTOPK_CACHED):
+        comptime CACHED = _dtopk_cached[CS]()
+        var cached = Array[_Group, CACHED](fill=_Group(0))
+        comptime for gi in range(CACHED):
             if gi < ng:
                 cached[gi] = _dtopk_load(row, my_lo + gi * _DTOPK_VEC)
 
@@ -557,12 +694,12 @@ def _topk_cluster_det_impl[
             pub[tid] = 0
         barrier()
 
-        comptime for gi in range(_DTOPK_CACHED):
+        comptime for gi in range(CACHED):
             if gi < ng:
                 _dtopk_hist_group(
                     cached[gi], _dtopk_live(my_lo, my_hi, gi), hist
                 )
-        for gi in range(_DTOPK_CACHED, ng):
+        for gi in range(CACHED, ng):
             _dtopk_hist_group(
                 _dtopk_load(row, my_lo + gi * _DTOPK_VEC),
                 _dtopk_live(my_lo, my_hi, gi),
@@ -621,28 +758,84 @@ def _topk_cluster_det_impl[
         if tid < _DTOPK_GROUP and bexcl < need_g and need_g <= bincl:
             ctl[2] = UInt32(bin)
             ctl[3] = above_group + bexcl
+            ctl[8] = bv
         barrier()
         var split = ctl[2]
         var above_split = ctl[3]
 
+        # One pass over the scores keeps the columns at or above the split
+        # bin, and the three passes below read that list. Every rank sums the
+        # same histograms, so all of them agree on whether the row has few
+        # enough candidates for the list: a plateau puts the whole row in the
+        # split bin, and such a row keeps the passes over the scores. A thread
+        # with more candidates than slots does the same for its own slice.
+        comptime SLOTS = _dtopk_list_slots[CS]()
+        var nc = UInt32(0)
+        var list_ok = False
+        comptime if COMPACT:
+            if above_split + ctl[8] <= UInt32(_DTOPK_BLOCK * CS * SLOTS // 4):
+                var thr = split << UInt32(_DTOPK_FINE_BITS)
+                var lo = thr - UInt32(0x8000) if thr >= UInt32(
+                    0x8000
+                ) else UInt32(0)
+                var width = (
+                    UInt32(0x8000) - lo if thr
+                    >= UInt32(0x8000) else UInt32(0x10000) - thr
+                )
+                for gi in range(ng - 1):
+                    _dtopk_collect[CS, False](
+                        _dtopk_load_raw(row, my_lo + gi * _DTOPK_VEC),
+                        _DTOPK_VEC,
+                        gi,
+                        lo,
+                        width,
+                        nc,
+                        cands,
+                    )
+                if ng > 0:
+                    _dtopk_collect[CS, True](
+                        _dtopk_load_raw(row, my_lo + (ng - 1) * _DTOPK_VEC),
+                        _dtopk_live(my_lo, my_hi, ng - 1),
+                        ng - 1,
+                        lo,
+                        width,
+                        nc,
+                        cands,
+                    )
+                list_ok = nc <= UInt32(SLOTS)
+
         var n_above = UInt32(0)
-        comptime for gi in range(_DTOPK_CACHED):
-            if gi < ng:
+        if list_ok:
+            for s in range(Int(nc)):
+                var e = cands[s * _DTOPK_BLOCK + tid]
+                var phi_e = _dtopk_phi16(e >> UInt32(_DTOPK_ENTRY_IDX_BITS))
+                var cb = phi_e >> UInt32(_DTOPK_FINE_BITS)
+                n_above += UInt32(1) if cb > split else UInt32(0)
+                var w = 1 + Int(phi_e & UInt32(_DTOPK_FINE - 1))
+                _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[
+                    ordering=.relaxed
+                ](
+                    pub.unsafe_offset(w if cb == split else _DTOPK_PUB),
+                    UInt32(1),
+                )
+        else:
+            comptime for gi in range(CACHED):
+                if gi < ng:
+                    _dtopk_fine_group(
+                        cached[gi],
+                        _dtopk_live(my_lo, my_hi, gi),
+                        split,
+                        n_above,
+                        pub,
+                    )
+            for gi in range(CACHED, ng):
                 _dtopk_fine_group(
-                    cached[gi],
+                    _dtopk_load(row, my_lo + gi * _DTOPK_VEC),
                     _dtopk_live(my_lo, my_hi, gi),
                     split,
                     n_above,
                     pub,
                 )
-        for gi in range(_DTOPK_CACHED, ng):
-            _dtopk_fine_group(
-                _dtopk_load(row, my_lo + gi * _DTOPK_VEC),
-                _dtopk_live(my_lo, my_hi, gi),
-                split,
-                n_above,
-                pub,
-            )
         n_above = _warp_sum_u32(n_above)
         if lane_id() == 0:
             _ = Atomic[UInt32, scope=BLOCK_SCOPE].fetch_add[ordering=.relaxed](
@@ -686,8 +879,10 @@ def _topk_cluster_det_impl[
             var eq_p = UInt32(0)
             if lane < CS:
                 gt_p = peers[lane * _DTOPK_PUB]
-                for f2 in range(f + 1, _DTOPK_FINE):
-                    gt_p += peers[lane * _DTOPK_PUB + 1 + f2]
+                comptime for f2 in range(_DTOPK_FINE):
+                    gt_p += peers[
+                        lane * _DTOPK_PUB + 1 + f2
+                    ] if f2 > f else UInt32(0)
                 eq_p = peers[lane * _DTOPK_PUB + 1 + f]
             var eq_before = warp.prefix_sum(eq_p) - eq_p
             var take_p = min(eq_p, need_eq - min(eq_before, need_eq))
@@ -707,19 +902,32 @@ def _topk_cluster_det_impl[
         # scan places both.
         var n_gt = UInt32(0)
         var n_eq = UInt32(0)
-        comptime for gi in range(_DTOPK_CACHED):
-            if gi < ng:
-                _dtopk_count_group(
-                    cached[gi], _dtopk_live(my_lo, my_hi, gi), t, n_gt, n_eq
+        if list_ok:
+            for s in range(Int(nc)):
+                var phi_e = _dtopk_phi16(
+                    cands[s * _DTOPK_BLOCK + tid]
+                    >> UInt32(_DTOPK_ENTRY_IDX_BITS)
                 )
-        for gi in range(_DTOPK_CACHED, ng):
-            _dtopk_count_group(
-                _dtopk_load(row, my_lo + gi * _DTOPK_VEC),
-                _dtopk_live(my_lo, my_hi, gi),
-                t,
-                n_gt,
-                n_eq,
-            )
+                n_gt += UInt32(1) if phi_e > t else UInt32(0)
+                n_eq += UInt32(1) if phi_e == t else UInt32(0)
+        else:
+            comptime for gi in range(CACHED):
+                if gi < ng:
+                    _dtopk_count_group(
+                        cached[gi],
+                        _dtopk_live(my_lo, my_hi, gi),
+                        t,
+                        n_gt,
+                        n_eq,
+                    )
+            for gi in range(CACHED, ng):
+                _dtopk_count_group(
+                    _dtopk_load(row, my_lo + gi * _DTOPK_VEC),
+                    _dtopk_live(my_lo, my_hi, gi),
+                    t,
+                    n_gt,
+                    n_eq,
+                )
         var packed = UInt64(n_gt) | (UInt64(n_eq) << 32)
         var pexcl = block.prefix_sum[block_size=_DTOPK_BLOCK, exclusive=True](
             packed
@@ -727,29 +935,42 @@ def _topk_cluster_det_impl[
 
         var eq_i = UInt32(pexcl >> 32)
         var g = g_base + UInt32(pexcl & 0xFFFFFFFF) + min(eq_i, take)
-        comptime for gi in range(_DTOPK_CACHED):
-            if gi < ng:
-                _dtopk_emit_group[CS](
-                    cached[gi],
-                    _dtopk_live(my_lo, my_hi, gi),
-                    my_lo + gi * _DTOPK_VEC,
+        if list_ok:
+            for s in range(Int(nc)):
+                var e = cands[s * _DTOPK_BLOCK + tid]
+                _dtopk_emit_one[CS](
+                    _dtopk_phi16(e >> UInt32(_DTOPK_ENTRY_IDX_BITS)),
+                    my_lo + Int(e & UInt32((1 << _DTOPK_ENTRY_IDX_BITS) - 1)),
                     t,
                     take,
                     eq_i,
                     g,
                     pairs,
                 )
-        for gi in range(_DTOPK_CACHED, ng):
-            _dtopk_emit_group[CS](
-                _dtopk_load(row, my_lo + gi * _DTOPK_VEC),
-                _dtopk_live(my_lo, my_hi, gi),
-                my_lo + (gi) * _DTOPK_VEC,
-                t,
-                take,
-                eq_i,
-                g,
-                pairs,
-            )
+        else:
+            comptime for gi in range(CACHED):
+                if gi < ng:
+                    _dtopk_emit_group[CS](
+                        cached[gi],
+                        _dtopk_live(my_lo, my_hi, gi),
+                        my_lo + gi * _DTOPK_VEC,
+                        t,
+                        take,
+                        eq_i,
+                        g,
+                        pairs,
+                    )
+            for gi in range(CACHED, ng):
+                _dtopk_emit_group[CS](
+                    _dtopk_load(row, my_lo + gi * _DTOPK_VEC),
+                    _dtopk_live(my_lo, my_hi, gi),
+                    my_lo + (gi) * _DTOPK_VEC,
+                    t,
+                    take,
+                    eq_i,
+                    g,
+                    pairs,
+                )
 
         # Every rank's pairs are in place once every rank has written them.
         comptime if CS > 1:
@@ -762,7 +983,7 @@ def _topk_cluster_det_impl[
             var kv = pairs[2 * (pos & (L - 1))]
             a[j] = kv if (pos < L and rank * L + pos < K) else UInt32(0)
 
-    _dtopk_place[CS](
+    _dtopk_place[CS, POISON](
         a,
         xbuf,
         chunk,
@@ -783,7 +1004,7 @@ def _topk_cluster_det_impl[
 @__llvm_metadata(`nvvm.minctasm`=SIMDLength(1))
 @__name(t"topk_cluster_det_bounded_cs{CS}")
 def _topk_cluster_det_bounded_kernel[
-    CS: Int, RB: RowBound
+    CS: Int, RB: RowBound, COMPACT: Bool
 ](
     in_scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
     out_idxs: MutPointer[Int32, MutUntrackedOrigin],
@@ -794,12 +1015,18 @@ def _topk_cluster_det_bounded_kernel[
     """`_topk_cluster_det_impl` with a per-row live-column bound."""
     with PDL():
         var bound, sink = row_bounds.row(block_idx.x, out_idxs)
-        _topk_cluster_det_impl[CS](
+        var rank = 0
+        comptime if CS > 1:
+            rank = Int(block_rank_in_cluster())
+        _topk_cluster_det_impl[CS, COMPACT](
             in_scores,
             sink,
             Int(N),
             Int(K),
             min(Int(N), max(0, bound)),
+            Int(block_idx.x),
+            rank,
+            external_memory[UInt32, address_space=.shared, alignment=16](),
         )
 
 
@@ -827,6 +1054,7 @@ def topk_cluster_det[
     total_seq_len: Int,
     row_bounds: RB,
     cluster_size: Int,
+    compact: Bool = True,
 ) raises:
     """Launches the deterministic cluster top-k, one row per `cluster_size`
     CTAs.
@@ -844,6 +1072,8 @@ def topk_cluster_det[
         total_seq_len: Number of rows.
         row_bounds: Per-row live-column counts and output sinks.
         cluster_size: CTAs per row: 1, 2, 4, 8 or 16.
+        compact: Whether a row with few candidates after round 0 compacts
+            them; the output does not depend on it.
 
     Raises:
         If `K` exceeds the selection width, the row stride is not a whole
@@ -875,12 +1105,18 @@ def topk_cluster_det[
         total_seq_len,
     )
 
+    # A thread's slice must fit the entry's column offset.
+    var use_compact = compact and N <= _DTOPK_BLOCK * (
+        (1 << _DTOPK_ENTRY_IDX_BITS) - 1
+    )
+
     @inline(.always)
-    def launch[CS: Int]() raises {imm}:
+    def launch[CS: Int, COMPACT: Bool]() raises {imm}:
         var cluster = OptionalReg[Dim]()
         comptime if CS > 1:
             cluster = OptionalReg[Dim](Dim(1, CS, 1))
-        ctx.enqueue_function[_topk_cluster_det_bounded_kernel[CS, RB]](
+        comptime smem = _dtopk_list_bytes[CS]() if COMPACT else 0
+        ctx.enqueue_function[_topk_cluster_det_bounded_kernel[CS, RB, COMPACT]](
             in_scores,
             out_idxs,
             Int32(N),
@@ -889,19 +1125,30 @@ def topk_cluster_det[
             grid_dim=(total_seq_len, CS, 1),
             block_dim=_DTOPK_BLOCK,
             cluster_dim=cluster,
+            shared_mem_bytes=smem,
+            func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
+                UInt32(smem)
+            ),
             attributes=pdl_launch_attributes(PDLLevel.ON),
         )
 
+    @inline(.always)
+    def launch_cs[CS: Int]() raises {imm}:
+        if use_compact:
+            launch[CS, True]()
+        else:
+            launch[CS, False]()
+
     if cluster_size == 16:
-        launch[16]()
+        launch_cs[16]()
     elif cluster_size == 8:
-        launch[8]()
+        launch_cs[8]()
     elif cluster_size == 4:
-        launch[4]()
+        launch_cs[4]()
     elif cluster_size == 2:
-        launch[2]()
+        launch_cs[2]()
     elif cluster_size == 1:
-        launch[1]()
+        launch_cs[1]()
     else:
         raise Error(
             "topk_cluster_det: cluster_size must be 1, 2, 4, 8 or 16, got ",
