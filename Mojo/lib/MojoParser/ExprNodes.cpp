@@ -3061,6 +3061,17 @@ static AnyValue emitMLIROperatorCall(const CallNode &call,
   return emitter.emitConstructorCall(tupleType, std::move(operands));
 }
 
+ExprNode::ELVIITResult
+CallNode::emitLValueIfImplicitlyTyped(IREmitter &emitter, PatternDeclKind kind,
+                                      bool /*hasInferrableRHS*/) const {
+  if (kind != PatternDeclKind::kNone)
+    return this;
+
+  if (auto lvalue = emitter.emitExprLValue(this, EC_Assignment))
+    return AnyValue(lvalue);
+  return {};
+}
+
 AnyValue CallNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   AnyValue calleeVal = emitter.emitExpr(callee, EC_CallCalleeValue);
   if (!calleeVal)
@@ -3992,18 +4003,8 @@ AnyValue BinOpNode::emitAssign(ExprDest &dest, IREmitter &emitter) const {
   //    y = []                  # infer type of [] from type of y.
   //    y : List[_] = [1, 2, 3] # infer type of List.T from type of [1, 2, 3].
   //
-  // This is handled by speculatively emitting the LHS to see if it has a
-  // context-free known LValue, and resolve the RHS to it if so.
-  //
-  // Note: Python always emits the RHS before the LHS, as seen in things like:
-  //
-  //     def test1(): print("test1"); return 0
-  //     def test2(): print("test2"); return 1
-  //     a[test1()] = test2()
-  //   ==> test2; test1
-  //
-
-  // Check out the LHS speculatively.
+  // Emit independently typed targets before the RHS so they can provide its
+  // contextual type. Leave targets that need the RHS type unresolved.
   ELVIITResult lhsResult = lhs->emitLValueIfImplicitlyTyped(
       emitter, PatternDeclKind::kNone, /*hasInferrableRHS=*/true);
   if (lhsResult.isFailure())
