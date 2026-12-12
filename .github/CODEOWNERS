@@ -105,7 +105,7 @@
 /Mojo/integration-test/ @modular/stdlib
 /Mojo/lib/ @modular/mojo-compiler
 /Mojo/proposals/ @modular/stdlib
-/Mojo/python/ @modular/stdlib
+/Mojo/python/ @modular/mojo-tooling
 /Mojo/stdlib/ @modular/stdlib
 /Mojo/stdlib/std/runtime @modular/mojo-compiler
 /Mojo/test/ @modular/mojo-compiler
