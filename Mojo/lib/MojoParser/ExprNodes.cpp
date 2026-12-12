@@ -4622,7 +4622,6 @@ AnyValue UnaryOpNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
         dest.getPatternDeclKind() != PatternDeclKind::kBind) {
       emitter.emitWarning(getLoc()) << "nested 'var' or 'ref' patterns are "
                                        "redundant, remove the outer pattern";
-      return {};
     }
 
     dest.setPatternDeclKind(kind == kVarPat ? PatternDeclKind::kVar

@@ -133,6 +133,12 @@ struct ListValueStringRef(Movable where False):
     def __iter__(self) -> ListValueStringRef: return ListValueStringRef()
     def __next__(mut self) raises StopIteration -> ref [self] String: pass
 
+# MOCO-5445
+def nested_for_var_patterns(pairs: List[Tuple[Int, Int]]):
+    # expected-warning @+1 {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
+    for var first, var second in pairs:
+        first = 1
+        second = 2
 
 def loop_variable_scoped() raises:
   for i in ListValueInt():
