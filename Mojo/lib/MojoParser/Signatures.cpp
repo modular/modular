@@ -2730,7 +2730,7 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
   // Now that we have the user's result type, compute the full type of the
   // result, which can can be different when memory only, when throwing, etc.
   ASTType fullResultType = resultType;
-  TypeConvention rp = resultType.getRegisterPassability(resultArg.loc, shared);
+  bool useResultSlot = !resultType.isRegisterPassable(resultArg.loc, shared);
 
   if (tcSignature.partial && tcSignature.argList.effects == FnEffects()) {
     // TODO: set to a unresolved effect to match any effect in the contextual
@@ -2786,21 +2786,21 @@ static void typeCheckResult(ParsedArgument resultArg, DefASTDecl *fnDecl,
     // The ABI result type is an scalar<bool> indicating the error state.
     fullResultType = SIMDType::getScalarBoolType(shared.getContext());
     // The result value is always returned through memory.
-    rp = TypeConvention::MemoryOnly;
+    useResultSlot = true;
   }
 
   // Async functions always use in-memory results.
   if (tcSignature.argList.effects.isAsync())
-    rp = TypeConvention::MemoryOnly;
+    useResultSlot = true;
 
   // "out" arguments with specified origins or address spaces use a result slot.
   if (resultArg.refOriginExpr &&
       resultArg.convention == ParsedArgument::kConventionOut)
-    rp = TypeConvention::MemoryOnly;
+    useResultSlot = true;
 
   // If it is memory-only, pass it indirectly as the last argument to the
   // function by-reference.
-  if (rp == TypeConvention::MemoryOnly) {
+  if (useResultSlot) {
     // Synthesize a ByRefResult argument for the result.
     if (!resultArg.name)
       resultArg.name = StringAttr::get(shared.getContext(), "__result__");

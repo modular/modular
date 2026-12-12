@@ -667,14 +667,15 @@ ASTType ASTType::getNonmaterializableTarget(SharedState &shared) const {
   return {};
 }
 
-/// Return whether the specified type is known to be RegisterPassable; if
-/// generic, this returns the 'genericsDefault' value.
+/// Classify register passability, distinguishing the legacy trivial convention
+/// only for callers that still need it. Use genericDefault if unknown.
 static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
                                              SharedState &shared,
-                                             TypeConvention genericDefault) {
+                                             TypeConvention genericDefault,
+                                             bool distinguishTrivial) {
   assert(type.mlirType && "getRegisterPassability called with null mlirType");
 
-  auto checkPR = [&](ASTType ty, ASTDecl *decl, StringRef traitName) {
+  auto conforms = [&](ASTDecl *decl, StringRef traitName) {
     auto trait = shared.lookupBuiltinTraitType(traitName, loc);
     // If builtin is not enabled (let's kill this!), we just assume __mlir_type
     // to be register-passable (by no means this is correct, but just to pass
@@ -683,8 +684,16 @@ static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
       return !decl;
 
     FailureOr<TriBool> upCast = IREmitter::canMetaTypeUpCastTo(
-        shared, loc, ty.extractMetaType(), trait, decl);
+        shared, loc, type.extractMetaType(), trait, decl);
     return succeeded(upCast) && upCast->isTrue();
+  };
+
+  auto classify = [&](ASTDecl *decl) {
+    if (distinguishTrivial && conforms(decl, "TrivialRegisterPassable"))
+      return TypeConvention::RegisterPassableTrivial;
+    if (conforms(decl, "RegisterPassable"))
+      return TypeConvention::RegisterPassable;
+    return TypeConvention::MemoryOnly;
   };
 
   // A type refinement (e.g. from
@@ -694,18 +703,14 @@ static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
   // declared bound cannot, so consult it directly.
   if (auto paramRefTy = sugarDynCast<ParamType>(type.mlirType))
     if (auto downcast = dyn_cast<DowncastAttr>(paramRefTy.getParam())) {
-      ASTDecl *refinedDecl = type.getDecl(shared);
-      TypeConvention refinedConvention = TypeConvention::MemoryOnly;
-      if (checkPR(type, refinedDecl, "TrivialRegisterPassable"))
-        refinedConvention = TypeConvention::RegisterPassableTrivial;
-      else if (checkPR(type, refinedDecl, "RegisterPassable"))
-        refinedConvention = TypeConvention::RegisterPassable;
+      TypeConvention refinedConvention = classify(type.getDecl(shared));
 
       // Explicit trait downcasts can add a trait without merging the input
       // type's full bound into the result. A downcast preserves the input value
       // representation, so use the stronger convention proved by either side.
-      TypeConvention inputConvention = getRegisterPassability(
-          ASTType(DowncastAttr::strip(downcast)), loc, shared, genericDefault);
+      TypeConvention inputConvention =
+          getRegisterPassability(ASTType(DowncastAttr::strip(downcast)), loc,
+                                 shared, genericDefault, distinguishTrivial);
       if (refinedConvention == TypeConvention::RegisterPassableTrivial ||
           inputConvention == TypeConvention::RegisterPassableTrivial)
         return TypeConvention::RegisterPassableTrivial;
@@ -730,11 +735,9 @@ static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
   if (isa_and_nonnull<FileModuleASTDecl, PackageASTDecl, ImportASTDecl>(decl))
     return TypeConvention::MemoryOnly;
 
-  if (checkPR(type, decl, "TrivialRegisterPassable"))
-    return TypeConvention::RegisterPassableTrivial;
-
-  if (checkPR(type, decl, "RegisterPassable"))
-    return TypeConvention::RegisterPassable;
+  TypeConvention convention = classify(decl);
+  if (convention != TypeConvention::MemoryOnly)
+    return convention;
 
   if (decl && isa<TraitType>(type.extractMetaType())) {
     // We can not prove non-register passability for a type value bound by
@@ -759,7 +762,8 @@ TypeConvention ASTType::getRegisterPassability(llvm::SMLoc loc,
   // If this is a generic type, we treat it as memory only. If the metatype
   // is a parameter reference, then pessimistically assume it is memory-only.
   return ::getRegisterPassability(*this, loc, shared,
-                                  TypeConvention::MemoryOnly);
+                                  TypeConvention::MemoryOnly,
+                                  /*distinguishTrivial=*/true);
 }
 
 /// Return true if this type is a 'trivial' type, that is one that can be
@@ -842,9 +846,9 @@ bool ASTType::isProvablyImplicitlyTriviallyCopyable(llvm::SMLoc loc,
 /// The location specifies the location of the reference in case the use is
 /// invalid in this location.
 bool ASTType::isRegisterPassable(llvm::SMLoc loc, SharedState &shared) const {
-  TypeConvention convention = getRegisterPassability(loc, shared);
-  return convention == TypeConvention::RegisterPassable ||
-         convention == TypeConvention::RegisterPassableTrivial;
+  return ::getRegisterPassability(
+             *this, loc, shared, TypeConvention::MemoryOnly,
+             /*distinguishTrivial=*/false) == TypeConvention::RegisterPassable;
 }
 
 /// Return true if this type is RegisterPassable or if it is a generic type
@@ -852,9 +856,9 @@ bool ASTType::isRegisterPassable(llvm::SMLoc loc, SharedState &shared) const {
 bool ASTType::mightBeRegisterPassable(llvm::SMLoc loc,
                                       SharedState &shared) const {
   // If this is a generic type, we treat it as register passable conservatively.
-  return ::getRegisterPassability(*this, loc, shared,
-                                  TypeConvention::RegisterPassable) !=
-         TypeConvention::MemoryOnly;
+  return ::getRegisterPassability(
+             *this, loc, shared, TypeConvention::RegisterPassable,
+             /*distinguishTrivial=*/false) != TypeConvention::MemoryOnly;
 }
 
 bool ASTType::isCopyable(llvm::SMLoc loc, SharedState &shared, bool isImplicit,
