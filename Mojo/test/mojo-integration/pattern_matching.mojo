@@ -76,6 +76,12 @@ struct NestedTrackedBox(ImplicitlyCopyable, Movable):
     var second: NestedTrackedPayload
 
 
+@fieldwise_init
+struct LinearBox(Movable):
+    var first: LinearPayload
+    var second: LifetimeTrackedPayload
+
+
 struct FirstError(Writable):
     def __init__(out self):
         pass
@@ -299,6 +305,12 @@ def match_nested_binding_from_owned_tuple():
     ):
         case (NestedTrackedBox(first=var value), var other):
             print("nested arm", value.value, other.value)
+
+
+def take_struct_field(var box: LinearBox) -> Int:
+    match box^:
+        case LinearBox(first=var value):
+            return value^.take()
 
 
 @no_inline
@@ -732,10 +744,22 @@ def test_optional():
 
     # CHECK-LABEL: == nested tuple binding lifetime
     print("== nested tuple binding lifetime")
-    # CHECK-NOT: nested deinit a
-    # CHECK: nested copy a
-    # CHECK: nested arm a' c
+    # CHECK-NOT: nested copy
+    # CHECK: nested arm a c
     match_nested_binding_from_owned_tuple()
+
+    # CHECK-LABEL: == move-only struct field
+    print("== move-only struct field")
+    # CHECK-NEXT: lifetime init 83
+    # CHECK: lifetime deinit 83
+    # CHECK-NEXT: moved field 82
+    # CHECK-NOT: lifetime deinit 83
+    print(
+        "moved field",
+        take_struct_field(
+            LinearBox(LinearPayload(82), LifetimeTrackedPayload(83))
+        ),
+    )
 
     # CHECK: destructured-tuple-linear: 42
     print("destructured-tuple-linear:", take_destructured_linear_payload_pair())

@@ -10,6 +10,11 @@ This version is still a work in progress.
 
 ## Language enhancements
 
+- Extended ownership transfer in pattern matching. In an unguarded case,
+  `var` bindings can now move values out of owned nested tuple, struct field,
+  and union payload values. List and dictionary patterns do not yet
+  support moving elements out of the matched value.
+
 ## Language changes
 
 - Delete `RaisingCoroutine`. We are rebuilding the library components for Mojo

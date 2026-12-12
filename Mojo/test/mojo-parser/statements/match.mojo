@@ -1231,6 +1231,29 @@ def match_rvalue_nested_register_tuple(
         return x
 
 
+@fieldwise_init
+struct LinearFieldPair(Movable):
+    var first: SomeLinearType
+    var second: SomeLinearType
+
+
+def match_rvalue_struct_field(var pair: LinearFieldPair):
+    match pair^:
+    case LinearFieldPair(first=var x):
+        x^.consume()
+
+
+union LinearUnion(Movable):
+    case pair(SomeLinearType, SomeLinearType)
+
+
+def match_rvalue_union_payload(var value: LinearUnion):
+    match value^:
+    case .pair(var a, var b):
+        a^.consume()
+        b^.consume()
+
+
 # A final `var` binding can take an rvalue match subject. Earlier immutable
 # bindings only borrow it.
 # CHECK-LABEL: lit.fn @"match_rvalue_var_binding

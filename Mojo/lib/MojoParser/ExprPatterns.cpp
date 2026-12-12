@@ -1227,6 +1227,17 @@ static CValue emitEnumPayloadElement(IREmitter &emitter, CValue payload,
   return MBValue(eltRef);
 }
 
+/// Project a pattern field from the given base without taking ownership.
+/// Use normal attribute emission so tests and moves agree on the field's
+/// type, mutability, and origin.
+static CValue emitPatternField(IREmitter &emitter, CValue parent,
+                               const PatternPath *path, const ExprNode *expr) {
+  SyntheticNode baseNode(expr->getLoc(), parent);
+  AttributeRefNode fieldRef(&baseNode, expr->getLoc(),
+                            path->fieldName.getValue());
+  return emitter.emitExprCValue(&fieldRef, EC_AttributeRefBase);
+}
+
 CValue PatternEmitState::getPathValue(IREmitter &emitter,
                                       const PatternPath *path,
                                       const ExprNode *expr) {
@@ -1274,11 +1285,7 @@ CValue PatternEmitState::getPathValue(IREmitter &emitter,
     return pathValues[path] = elt;
   }
   case PatternPath::StructField: {
-    // Synthesize `parent.field` and emit it as a normal attribute reference.
-    SyntheticNode baseNode(expr->getLoc(), parent);
-    AttributeRefNode fieldRef(&baseNode, expr->getLoc(),
-                              path->fieldName.getValue());
-    CValue fieldVal = emitter.emitExprCValue(&fieldRef, EC_AttributeRefBase);
+    CValue fieldVal = emitPatternField(emitter, parent, path, expr);
     if (!fieldVal)
       return {};
     return pathValues[path] = fieldVal;
@@ -1406,140 +1413,217 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
   if (!expr)
     return success();
 
-  bool hasVarBinding = llvm::any_of(bindings, [](const PatternBoundName &b) {
-    return b.bindingKind == PatternDeclKind::kVar && b.path &&
-           b.path->parent != nullptr;
-  });
-  if (!hasVarBinding)
-    return success();
-
+  // Group a binding under the first projection from the current aggregate.
   auto getDirectChild = [](const PatternPath *parent, const PatternPath *path) {
     while (path && path->parent != parent)
       path = path->parent;
     return path;
   };
-  bool isTuple = llvm::any_of(bindings, [&](const PatternBoundName &binding) {
-    const PatternPath *child = getDirectChild(rootPath, binding.path);
-    return child && child->kind == PatternPath::TupleElement;
+  // Splitting can retire storage which a reference binding still needs.
+  bool hasBorrow = llvm::any_of(bindings, [](const PatternBoundName &binding) {
+    return binding.bindingKind == PatternDeclKind::kRef ||
+           binding.bindingKind == PatternDeclKind::kBind;
   });
-  // Splitting an owned tuple disarms its aggregate storage. A binding such as
-  // `(var value, ref reference)` must instead keep that storage alive for the
-  // reference, so let normal binding conversion copy `value` when possible.
-  if (isTuple && llvm::any_of(bindings, [](const PatternBoundName &binding) {
-        return binding.bindingKind == PatternDeclKind::kRef ||
-               binding.bindingKind == PatternDeclKind::kBind;
-      }))
-    return success();
-
-  // The children's paths hang off `ownerParent`: the subject for a tuple, its
-  // payload for an enum.
-  const PatternPath *ownerParent = rootPath;
-  SmallVector<CValue, 4> ownedChildren;
   Location loc = expr->getLocation(emitter);
-  if (isTuple) {
-    if (failed(TupleNode::getConsumedElements(rootSubject, expr, emitter,
-                                              ownedChildren)))
-      return failure();
-  } else {
-    // An enum subject's `var` bindings take the elements of its payload, each
-    // its own owner.
-    auto element =
-        llvm::find_if(bindings, [&](const PatternBoundName &binding) {
-          const PatternPath *path = binding.path;
-          return binding.bindingKind == PatternDeclKind::kVar && path &&
-                 path->kind == PatternPath::TupleElement && path->parent &&
-                 path->parent->kind == PatternPath::EnumPayload &&
-                 path->parent->parent == rootPath;
-        });
-    if (element == bindings.end())
-      return success();
-    ownerParent = element->path->parent;
-    ParamListAttr elementTypes =
-        getKnownEnumPayloadElementTypes(ownerParent->type);
-    assert(elementTypes &&
-           "a payload subpattern on a `Tuple[*Ts]` payload is rejected when "
-           "the pattern is built");
-    // TODO(MOCO-5454): Move payload elements out once moving a part out of a
-    // value is sound. Until then the elements of a `union` payload, and of a
-    // multi-element payload of a hand-written EnumLike type, are copied.
-    auto *subjectDecl = getStructDecl(emitter.shared, rootPath->type);
-    if (elementTypes.getValues().size() > 1 ||
-        (subjectDecl && subjectDecl->getOp().isUnion()))
-      return success();
-    CValue payload = getPathValue(emitter, ownerParent, expr);
-    if (!payload)
-      return failure();
-    for (auto [index, type] : llvm::enumerate(elementTypes.getValues())) {
-      Value elementRef = emitEnumPayloadElementRef(emitter, payload, index,
-                                                   ASTType(type), expr);
-      if (!elementRef)
-        return failure();
-      Value pointer = RefToPointerOp::create(*emitter.builder, loc, elementRef);
 
-      // Move the projected value into independent storage before disarming the
-      // aggregate. This keeps the result an RValue without tying its physical
-      // storage lifetime to the aggregate's temporary.
-      // Earlier borrows must still resolve to the aggregate's origin even
-      // though this temporary owner shares its storage.
-      auto originName = emitter.getDeclScope().mangleParamName("pattern_child");
-      Value ownedSource = RefFromPointerOp::create(
-          *emitter.builder, loc, pointer, originName,
-          StringAttr::get(emitter.getContext(), "(pattern child)"),
-          /*startsUninit=*/false, /*endsUninit=*/true);
-      RValue owned = emitter.emitIndependentRValue({MRValue(ownedSource), expr},
-                                                   EC_MatchSubject);
-      if (!owned)
-        return failure();
-      ownedChildren.push_back(owned);
+  auto canRetireAggregate = [&](StructASTDecl &decl, ASTType type) {
+    auto dtors = decl.lookupInCurrentScope("__deinit__");
+    // A user-defined deinitializer may need the intact aggregate.
+    return !hasBorrow && !dtors.empty() &&
+           llvm::all_of(dtors,
+                        [](ASTDecl *member) {
+                          auto *def = dyn_cast<DefASTDecl>(member);
+                          return def && def->getOp().isSynthetic();
+                        }) &&
+           type.conformsToBuiltinTrait(
+                   "Deinitable", expr->getLoc(), emitter.shared,
+                   emitter.getDeclScope().getScopeAssumptions())
+               .first.isTrue();
+  };
+  auto canMove = [&](ASTType type) {
+    return type.isRegisterPassable(expr->getLoc(), emitter.shared) ||
+           type.isMovable(expr->getLoc(), emitter.shared,
+                          emitter.getDeclScope());
+  };
+  auto ownPayloadRef = [&](Value ref) {
+    // Keep earlier borrows on the aggregate's origin. The temporary owner
+    // exists only to transfer the payload out of its storage.
+    Value pointer = RefToPointerOp::create(*emitter.builder, loc, ref);
+    auto originName = emitter.getDeclScope().mangleParamName("pattern_child");
+    return MRValue(RefFromPointerOp::create(
+        *emitter.builder, loc, pointer, originName,
+        StringAttr::get(emitter.getContext(), "(pattern child)"),
+        /*startsUninit=*/false, /*endsUninit=*/true));
+  };
+
+  auto getBoundChildren = [&](const PatternPath *parent) {
+    SmallVector<const PatternPath *, 4> paths;
+    for (const PatternBoundName &binding : bindings) {
+      if (binding.bindingKind != PatternDeclKind::kVar)
+        continue;
+      const PatternPath *path = getDirectChild(parent, binding.path);
+      if (path && !llvm::is_contained(paths, path))
+        paths.push_back(path);
     }
-    // Every payload element now has an independent owner, so no part of the
-    // aggregate remains live. `mark_destroyed` is insufficient here because
-    // it preserves fields for destruction, which would destroy the payloads
-    // that were just moved out.
-    OwnershipMarkConsumedOp::create(*emitter.builder, loc,
-                                    rootSubject.getMValueReference());
-  }
+    return paths;
+  };
+  // Produce independent owners before binding any names. A struct produces
+  // only the selected fields, in path order; a tuple or union payload produces
+  // every element, including wildcards, in storage order. Return false when
+  // the bindings must instead borrow from the whole value.
+  auto splitAggregate =
+      [&](CValue aggregate, const PatternPath *&parent,
+          SmallVectorImpl<const PatternPath *> &paths,
+          SmallVectorImpl<CValue> &children) -> FailureOr<bool> {
+    auto kind = paths.front()->kind;
+    if (kind == PatternPath::TupleElement) {
+      if (hasBorrow)
+        return false;
+      MRValue tuple = emitter.emitMRValue({aggregate, expr}, EC_MatchSubject);
+      if (!tuple || failed(TupleNode::getConsumedElements(tuple, expr, emitter,
+                                                          children)))
+        return failure();
+    } else if (kind == PatternPath::StructField) {
+      auto *decl = getStructDecl(emitter.shared, parent->type);
+      if (!decl || decl->getOp().isUnion() ||
+          !canRetireAggregate(*decl, parent->type) ||
+          !llvm::all_of(paths, [&](const PatternPath *path) {
+            return canMove(path->type);
+          }))
+        return false;
+      MRValue storage = emitter.emitMRValue({aggregate, expr}, EC_MatchSubject);
+      if (!storage)
+        return failure();
+      for (const PatternPath *path : paths) {
+        CValue field = emitPatternField(emitter, storage, path, expr);
+        if (!field)
+          return failure();
+        RValue owned = emitter.emitIndependentRValue(
+            {MRValue(field.getMValueReference()), expr}, EC_MatchSubject);
+        if (!owned)
+          return failure();
+        children.push_back(owned);
+      }
+      // The synthesized deinitializer only destroys fields. Let lifetime
+      // lowering destroy the remaining fields without touching moved ones.
+      OwnershipMarkDestroyedOp::create(*emitter.builder, loc, storage);
+    } else if (kind == PatternPath::EnumPayload && paths.size() == 1) {
+      const PatternPath *payloadPath = paths.front();
+      auto *decl = getStructDecl(emitter.shared, parent->type);
+      bool isUnion = decl && decl->getOp().isUnion();
+      ParamListAttr elements =
+          getKnownEnumPayloadElementTypes(payloadPath->type);
+      assert(elements && "payload subpatterns require a known element count");
+      if (isUnion) {
+        if (!canRetireAggregate(*decl, parent->type) ||
+            !llvm::all_of(elements.getValues(), [&](TypedAttr type) {
+              return canMove(ASTType(type));
+            }))
+          return false;
+      } else {
+        // A hand-written EnumLike does not promise that its whole payload
+        // can be detached. Keep the existing single-element case.
+        if (elements.getValues().size() != 1 ||
+            !llvm::any_of(bindings, [&](const PatternBoundName &binding) {
+              return binding.bindingKind == PatternDeclKind::kVar &&
+                     binding.path && binding.path->parent == payloadPath;
+            }))
+          return false;
+      }
 
-  // Both tuples and enum payloads supply independently owned indexed children.
-  auto bindChildren = [&](auto &&self, const PatternPath *parent,
-                          ArrayRef<CValue> children) -> LogicalResult {
+      MRValue storage = emitter.emitMRValue({aggregate, expr}, EC_MatchSubject);
+      if (!storage)
+        return failure();
+      if (parent != rootPath) {
+        // A nested union may already have moved out of its original parent.
+        // Project its payload from the new storage, not the cached borrow.
+        pathValues[parent] = storage;
+        pathValues.erase(payloadPath);
+      }
+      CValue payload = getPathValue(emitter, payloadPath, expr);
+      if (!payload)
+        return failure();
+      if (isUnion) {
+        // The active payload is one interior reference into tagged storage.
+        // Give the tuple its own origin so splitting can consume its elements
+        // separately without treating each move as a consume of the union.
+        if (failed(TupleNode::getConsumedElements(
+                ownPayloadRef(payload.getMValueReference()), expr, emitter,
+                children)))
+          return failure();
+      } else {
+        Value ref = emitEnumPayloadElementRef(
+            emitter, payload, 0, ASTType(elements.getValues().front()), expr);
+        if (!ref)
+          return failure();
+        RValue owned = emitter.emitIndependentRValue({ownPayloadRef(ref), expr},
+                                                     EC_MatchSubject);
+        if (!owned)
+          return failure();
+        children.push_back(owned);
+      }
+      // The payload elements now have their own owners. Retire the aggregate
+      // without running the destructor that would revisit the active payload.
+      OwnershipMarkConsumedOp::create(*emitter.builder, loc, storage);
+      parent = payloadPath;
+      paths = getBoundChildren(parent);
+    } else {
+      return false;
+    }
+    return true;
+  };
+
+  // Use the same binding walk for each aggregate. A direct binding can take
+  // its child whole; a nested binding tries to split that child in turn.
+  auto bindAggregate = [&](auto &&self, const PatternPath *parent,
+                           CValue aggregate) -> FailureOr<bool> {
+    auto paths = getBoundChildren(parent);
+    if (paths.empty() || !llvm::all_of(paths, [&](const PatternPath *path) {
+          return path->kind == paths.front()->kind;
+        }))
+      return false;
+    bool namedFields = paths.front()->kind == PatternPath::StructField;
+    SmallVector<CValue, 4> children;
+    FailureOr<bool> split = splitAggregate(aggregate, parent, paths, children);
+    if (failed(split) || !*split)
+      return split;
     for (auto [index, child] : llvm::enumerate(children)) {
       const PatternPath *childPath = nullptr;
+      if (namedFields) {
+        childPath = paths[index];
+      } else {
+        auto it = llvm::find_if(paths, [&](const PatternPath *path) {
+          return path->kind == PatternPath::TupleElement &&
+                 path->index == index;
+        });
+        if (it != paths.end())
+          childPath = *it;
+      }
       std::optional<size_t> directBinding;
       SmallVector<size_t, 2> nestedBindings;
-      bool canSplit = true;
-      for (auto [bindingIndex, binding] : llvm::enumerate(bindings)) {
-        if (binding.bindingKind != PatternDeclKind::kVar)
-          continue;
-        const PatternPath *path = getDirectChild(parent, binding.path);
-        if (!path || path->kind != PatternPath::TupleElement ||
-            path->index != index)
-          continue;
-        childPath = path;
-        if (binding.path == path) {
-          directBinding = bindingIndex;
-          break;
+      if (childPath) {
+        for (auto [bindingIndex, binding] : llvm::enumerate(bindings)) {
+          if (binding.bindingKind != PatternDeclKind::kVar ||
+              getDirectChild(parent, binding.path) != childPath)
+            continue;
+          if (binding.path == childPath) {
+            directBinding = bindingIndex;
+            break;
+          }
+          nestedBindings.push_back(bindingIndex);
         }
-        nestedBindings.push_back(bindingIndex);
-        canSplit &= getDirectChild(childPath, binding.path)->kind ==
-                    PatternPath::TupleElement;
       }
 
       if (directBinding) {
         values[*directBinding] = child;
         continue;
       }
-      if (!nestedBindings.empty() && canSplit) {
-        // A register-passable child needs storage for element references.
-        MRValue tuple = emitter.emitMRValue({child, expr}, EC_MatchSubject);
-        if (!tuple)
+      if (!nestedBindings.empty()) {
+        FailureOr<bool> split = self(self, childPath, child);
+        if (failed(split))
           return failure();
-        SmallVector<CValue, 4> elements;
-        if (failed(TupleNode::getConsumedElements(tuple, expr, emitter,
-                                                  elements)) ||
-            failed(self(self, childPath, elements)))
-          return failure();
-        continue;
+        if (*split)
+          continue;
       }
 
       // Keep wildcards alive for destruction. Unsupported nested paths must
@@ -1554,6 +1638,7 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
 
       for (size_t bindingIndex : nestedBindings) {
         const PatternBoundName &binding = bindings[bindingIndex];
+        // Rebuild any projections cached while testing the original value.
         pathValues[childPath] = MLValue(cleanup);
         for (const PatternPath *path = binding.path; path != childPath;
              path = path->parent)
@@ -1564,9 +1649,10 @@ PatternEmitState::getConsumedBindingValues(IREmitter &emitter,
         values[bindingIndex] = rebound;
       }
     }
-    return success();
+    return true;
   };
-  return bindChildren(bindChildren, ownerParent, ownedChildren);
+  return success(
+      succeeded(bindAggregate(bindAggregate, rootPath, rootSubject)));
 }
 
 /// Given an Equal/EnumTag command, emit the subject and (if an enum) extract
