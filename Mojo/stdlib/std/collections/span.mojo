@@ -552,7 +552,12 @@ struct Span[
             True if the value is contained in the list, False otherwise.
         """
 
-        comptime widths: Array[Int, 6] = [256, 128, 64, 32, 16, 8]
+        comptime widths: Array[Int, 8] = [256, 128, 64, 32, 16, 8, 4, 2]
+        # Below 8 lanes, use only the native width, for types whose vector is
+        # that narrow (e.g. 64-bit types on AVX2); other types skip the small
+        # widths, which would only add tail code.
+        comptime native_width = simd_width_of[dtype]()
+        comptime min_width = min(native_width, 8)
         var ptr = self.unsafe_ptr()
         var length = self._len
         var processed = 0
@@ -560,7 +565,7 @@ struct Span[
         comptime for i in range(len(widths)):
             comptime width = widths[i]
 
-            comptime if simd_width_of[dtype]() >= width:
+            comptime if native_width >= width >= min_width:
                 for _ in range((length - processed) // width):
                     if (
                         value

@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.testing import TestSuite
-from std.sys import size_of
+from std.sys import simd_width_of, size_of
 from std.testing import assert_equal, assert_false, assert_raises, assert_true
 from test_utils import (
     CopyCounter,
@@ -172,6 +172,25 @@ def test_contains() raises:
     assert_true(16 not in span)
     for item in items:
         assert_true(item in span)
+
+
+def _check_contains_every_position[dtype: DType]() raises:
+    # Lengths up to twice the native width exercise both the SIMD path and the
+    # scalar tail, with the value at each position and absent.
+    for length in range(2 * simd_width_of[dtype]() + 2):
+        var items = List(length=length, fill=Scalar[dtype](1))
+        assert_false(Scalar[dtype](2) in Span(items))
+        for pos in range(length):
+            items[pos] = 2
+            assert_true(Scalar[dtype](2) in Span(items))
+            items[pos] = 1
+
+
+def test_contains_every_position() raises:
+    _check_contains_every_position[DType.uint8]()
+    _check_contains_every_position[DType.int32]()
+    _check_contains_every_position[DType.int64]()
+    _check_contains_every_position[DType.float64]()
 
 
 def test_contains_non_scalar() raises:
