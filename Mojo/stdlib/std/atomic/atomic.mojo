@@ -101,7 +101,7 @@ enum Ordering(
     """Deprecated: The former name of `sequential`."""
 
     @inline(.always)
-    def value(self) -> UInt8:
+    def _uint8_value(self) -> UInt8:
         """Returns the integer encoding of this memory ordering.
 
         Returns:

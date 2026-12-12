@@ -35,13 +35,13 @@ def test_ordering_equality_comparable() raises:
 
 
 def test_ordering_values() raises:
-    assert_equal(Ordering.not_atomic.value(), UInt8(0))
-    assert_equal(Ordering.unordered.value(), UInt8(1))
-    assert_equal(Ordering.relaxed.value(), UInt8(2))
-    assert_equal(Ordering.acquire.value(), UInt8(3))
-    assert_equal(Ordering.release.value(), UInt8(4))
-    assert_equal(Ordering.acquire_release.value(), UInt8(5))
-    assert_equal(Ordering.sequential.value(), UInt8(6))
+    assert_equal(Ordering.not_atomic._uint8_value(), UInt8(0))
+    assert_equal(Ordering.unordered._uint8_value(), UInt8(1))
+    assert_equal(Ordering.relaxed._uint8_value(), UInt8(2))
+    assert_equal(Ordering.acquire._uint8_value(), UInt8(3))
+    assert_equal(Ordering.release._uint8_value(), UInt8(4))
+    assert_equal(Ordering.acquire_release._uint8_value(), UInt8(5))
+    assert_equal(Ordering.sequential._uint8_value(), UInt8(6))
 
 
 def test_ordering_repr() raises:
