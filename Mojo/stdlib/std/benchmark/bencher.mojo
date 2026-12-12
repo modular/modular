@@ -523,18 +523,14 @@ struct BenchmarkInfo(Copyable):
         self.verbose_timing = verbose_timing
 
 
-@fieldwise_init
-struct Mode(ImplicitlyCopyable):
+enum Mode(Equatable, ImplicitlyCopyable):
     """Defines a Benchmark Mode to distinguish between test runs and actual benchmarks.
     """
 
-    var value: Int
-    """Represents the mode type."""
-
-    comptime benchmark = Mode(0)
+    case benchmark
     """Mode for running actual benchmarks."""
 
-    comptime test = Mode(1)
+    case test
     """Mode for running tests."""
 
     @deprecated(use=benchmark)
@@ -544,18 +540,6 @@ struct Mode(ImplicitlyCopyable):
     @deprecated(use=test)
     comptime Test = Self.test
     """Deprecated: The former name of `test`."""
-
-    def __eq__(self, other: Self) -> Bool:
-        """Check if its Benchmark mode or test mode.
-
-        Args:
-            other: The mode to be compared against.
-
-        Returns:
-            If its a test mode or benchmark mode.
-        """
-
-        return self.value == other.value
 
 
 struct Bench(Writable):
@@ -861,11 +845,14 @@ struct Bench(Writable):
             If the operation fails.
         """
 
-        if self.mode == .benchmark:
-            for _ in range(self.config.num_repetitions):
-                self._bench(func, bench_id, measures.copy(), fixed_iterations)
-        elif self.mode == .test:
-            self._test(func)
+        match self.mode:
+            case .benchmark:
+                for _ in range(self.config.num_repetitions):
+                    self._bench(
+                        func, bench_id, measures.copy(), fixed_iterations
+                    )
+            case .test:
+                self._test(func)
 
     def _test[
         FuncType: def(mut Bencher) raises -> None,

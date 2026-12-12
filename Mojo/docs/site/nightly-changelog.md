@@ -25,6 +25,9 @@ This version is still a work in progress.
 
 ## Library changes
 
+- `benchmark.Mode` is now an `enum`. Its `value` field is gone, so a `Mode`
+  can no longer be built from an integer.
+
 ## GPU programming
 
 ## Tooling changes
