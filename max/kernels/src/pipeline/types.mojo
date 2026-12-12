@@ -89,11 +89,11 @@ struct ResourceKind(Equatable, ImplicitlyCopyable, Movable, Writable):
 #   adding kernel-specific ops. The .value field gives the Int tag for OpDesc.
 #
 #   Example:
-#     struct PingPongOps(ScheduleOps, TrivialRegisterPassable):
+#     struct KernelOps(ScheduleOps, TrivialRegisterPassable):
 #         var value: Int
 #         ...
 #         comptime LOAD_A = Self(0)     # kernel-specific
-#         # PingPongOps.BARRIER inherited from trait as Self(128)
+#         # KernelOps.BARRIER inherited from trait as Self(128)
 
 
 trait ScheduleOps(Equatable):

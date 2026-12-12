@@ -86,7 +86,7 @@ struct PhaseStep(ImplicitlyCopyable, Movable):
     ) -> Self:
         """Emit body ops matching the given role and predicates."""
         return Self(
-            action=PhaseAction.EMIT,
+            action=.EMIT,
             match_role=role,
             match_subtile=subtile,
             exclude_lc=exclude_lc,
@@ -98,7 +98,7 @@ struct PhaseStep(ImplicitlyCopyable, Movable):
     def barrier() -> Self:
         """Emit an s_barrier infrastructure op."""
         return Self(
-            action=PhaseAction.BARRIER,
+            action=.BARRIER,
             match_role=OpRole.NONE,
             match_subtile=-1,
             exclude_lc=False,
@@ -110,7 +110,7 @@ struct PhaseStep(ImplicitlyCopyable, Movable):
     def fence() -> Self:
         """Emit a schedule_barrier fence infrastructure op."""
         return Self(
-            action=PhaseAction.FENCE,
+            action=.FENCE,
             match_role=OpRole.NONE,
             match_subtile=-1,
             exclude_lc=False,
@@ -138,7 +138,7 @@ def apply_phase_recipe(
     for s in range(len(steps)):
         var step = steps[s]
 
-        if step.action == PhaseAction.BARRIER:
+        if step.action == .BARRIER:
             result.append(
                 ScheduleEntry(
                     op=OpDesc.barrier(),
@@ -150,7 +150,7 @@ def apply_phase_recipe(
             slot += 1
             continue
 
-        if step.action == PhaseAction.FENCE:
+        if step.action == .FENCE:
             result.append(
                 ScheduleEntry(
                     op=OpDesc.schedule_barrier(),

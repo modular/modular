@@ -232,7 +232,7 @@ struct MHATileSummary[ValidLengthType: OptionalPointer](
     ](self, idx: UInt32) -> Tuple[UInt32, UInt32, UInt32]:
         """Map the thread block's index to coordinates of work tile."""
 
-        comptime if schedule == MHASchedule.PROMPT_ROTATE:
+        comptime if schedule == .PROMPT_ROTATE:
             return self._index_to_coords_prompt_rotate[num_heads](idx)
 
         return self._index_to_coords_default[num_heads](idx)

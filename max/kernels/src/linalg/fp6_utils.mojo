@@ -231,7 +231,7 @@ def fp6_reference_table[fmt: FP6Format]() -> SIMD[.float32, 64]:
     Returns:
         All 64 decoded values, indexed by raw 6-bit code.
     """
-    comptime if fmt == FP6Format.E2M3:
+    comptime if fmt == .E2M3:
         return E2M3_TO_FLOAT32
     else:
         return E3M2_TO_FLOAT32
