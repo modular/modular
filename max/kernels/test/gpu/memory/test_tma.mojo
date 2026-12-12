@@ -15,7 +15,7 @@ from std.io.io import _printf
 
 from max.gpu.host import DeviceContext
 from max.gpu.host.nvidia.tma import TMADescriptor, create_tma_descriptor
-from std.gpu import block_idx
+from max.gpu import block_idx
 from max.gpu.memory import (
     cp_async_bulk_tensor_shared_cluster_global,
 )
@@ -25,24 +25,23 @@ from max.gpu.sync import (
     mbarrier_try_wait_parity_shared,
 )
 from std.memory import unsafe_stack_allocation
-
-from std.utils.index import Index
+from std.utils.coord import coord
 
 
 @__llvm_arg_metadata(descriptor, `nvvm.grid_constant`)
 def kernel_copy_async_tma(descriptor: TMADescriptor):
     var shmem = unsafe_stack_allocation[
-        16, DType.float32, alignment=16, address_space=AddressSpace.SHARED
+        16, DType.float32, alignment=16, address_space=.shared
     ]()
-    var mbar = unsafe_stack_allocation[
-        1, Int64, address_space=AddressSpace.SHARED
-    ]()
-    var descriptor_ptr = UnsafePointer(to=descriptor).bitcast[NoneType]()
+    @__address_space(.shared)
+    var mbar_storage = Array[Int64, 1](uninitialized=True)
+    var mbar = mbar_storage.unsafe_ptr()
+    var descriptor_ptr = Pointer(to=descriptor).unsafe_bitcast[NoneType]()
     mbarrier_init(mbar, 1)
 
     mbarrier_arrive_expect_tx_shared(mbar, 64)
     cp_async_bulk_tensor_shared_cluster_global(
-        shmem, descriptor_ptr, mbar, Index(block_idx.x * 4, block_idx.y * 4)
+        shmem, descriptor_ptr, mbar, (block_idx.x * 4, block_idx.y * 4)
     )
     mbarrier_try_wait_parity_shared(mbar, 0, 10000000)
 
@@ -51,22 +50,22 @@ def kernel_copy_async_tma(descriptor: TMADescriptor):
     ](
         block_idx.x,
         block_idx.y,
-        shmem[0].cast[DType.float64](),
-        shmem[1].cast[DType.float64](),
-        shmem[2].cast[DType.float64](),
-        shmem[3].cast[DType.float64](),
-        shmem[4].cast[DType.float64](),
-        shmem[5].cast[DType.float64](),
-        shmem[6].cast[DType.float64](),
-        shmem[7].cast[DType.float64](),
-        shmem[8].cast[DType.float64](),
-        shmem[9].cast[DType.float64](),
-        shmem[10].cast[DType.float64](),
-        shmem[11].cast[DType.float64](),
-        shmem[12].cast[DType.float64](),
-        shmem[13].cast[DType.float64](),
-        shmem[14].cast[DType.float64](),
-        shmem[15].cast[DType.float64](),
+        shmem[0].cast[.float64](),
+        shmem[1].cast[.float64](),
+        shmem[2].cast[.float64](),
+        shmem[3].cast[.float64](),
+        shmem[4].cast[.float64](),
+        shmem[5].cast[.float64](),
+        shmem[6].cast[.float64](),
+        shmem[7].cast[.float64](),
+        shmem[8].cast[.float64](),
+        shmem[9].cast[.float64](),
+        shmem[10].cast[.float64](),
+        shmem[11].cast[.float64](),
+        shmem[12].cast[.float64](),
+        shmem[13].cast[.float64](),
+        shmem[14].cast[.float64](),
+        shmem[15].cast[.float64](),
     )
 
 
@@ -77,23 +76,22 @@ def kernel_copy_async_tma(descriptor: TMADescriptor):
 # CHECK-DAG: (1, 1) : 36 37 38 39; 44 45 46 47; 52 53 54 55; 60 61 62 63
 def test_tma_tile_copy(ctx: DeviceContext) raises:
     print("== test_tma_tile_copy")
-    var gmem_host = alloc[Float32](8 * 8)
-    for i in range(64):
-        gmem_host[i] = Float32(i)
+    var gmem_host = List[Float32](length=8 * 8, fill_with=lambda i: Float32(i))
 
-    var gmem_dev = ctx.enqueue_create_buffer[DType.float32](8 * 8)
+    var gmem_dev = ctx.enqueue_create_buffer[.float32](8 * 8)
 
     ctx.enqueue_copy(gmem_dev, gmem_host)
 
-    var descriptor = create_tma_descriptor[DType.float32, 2](
-        gmem_dev, (8, 8), (8, 1), (4, 4)
+    var descriptor = create_tma_descriptor[.float32](
+        gmem_dev, coord[8, 8], coord[8, 1], coord[4, 4]
     )
 
     ctx.enqueue_function[kernel_copy_async_tma](
         descriptor, grid_dim=(2, 2), block_dim=(1)
     )
     ctx.synchronize()
-    gmem_host.free()
+    # Keep `gmem_host` alive until its async copy completes.
+    _ = gmem_host^
 
 
 def main() raises:

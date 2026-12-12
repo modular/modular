@@ -24,7 +24,9 @@ from std.testing import assert_equal
 from shmem import *
 
 
-def simple_shift_kernel(destination: Pointer[Int32, MutAnyOrigin]):
+def simple_shift_kernel[
+    dest_origin: MutOrigin
+](destination: Pointer[Int32, dest_origin]):
     var mype = shmem_my_pe()
     var npes = shmem_n_pes()
     var peer = (mype + 1) % npes
@@ -36,15 +38,15 @@ def simple_shift_kernel(destination: Pointer[Int32, MutAnyOrigin]):
 # Must have this signature to use `shmem_launch`
 def simple_shift(ctx: SHMEMContext) raises:
     # Set up buffers to test devices are communicating with the correct IDs
-    var target_device = ctx.enqueue_create_buffer[DType.int32](1)
-    var target_host = alloc[Int32](1)
+    var target_device = ctx.enqueue_create_buffer[.int32](1)
+    var target_host = List(length=1, fill=Int32(0))
 
-    ctx.enqueue_function[simple_shift_kernel](
+    ctx.enqueue_function[simple_shift_kernel[origin_of(target_device)]](
         target_device, grid_dim=1, block_dim=1
     )
     ctx.barrier_all()
 
-    target_device.enqueue_copy_to(target_host)
+    target_device.enqueue_copy_to(target_host.unsafe_ptr())
     ctx.synchronize()
 
     # Get the mype and npes across all nodes to test communication

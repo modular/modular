@@ -1,0 +1,31 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+
+# The bf16 all-reduce's cost per call inside device graphs over a producer
+# kernel, at `rows x 4096 x 2 B` for 24 to 256 rows on 4 GPUs: the kernel the
+# table picks (0), the 1-stage kernel (1), and Lamport (3) with its one-shot
+# and two-shot kernels.
+name: bench_allreduce_graph
+file: $KERNEL_BENCHMARKS_ROOT/gpu/comm/bench_allreduce_graph.mojo
+
+params:
+- dtype: [DType.bfloat16]
+  num_gpus: [4]
+  $num_bytes: "[196608, 589824, 786432, 1048576, 1179648, 1572864, 2097152]"
+  ALLREDUCE_FORCE_ALGORITHM: [0, 1]
+
+- dtype: [DType.bfloat16]
+  num_gpus: [4]
+  $num_bytes: "[196608, 589824, 786432, 1048576, 1179648, 1572864, 2097152]"
+  ALLREDUCE_FORCE_ALGORITHM: [3]
+  ALLREDUCE_LAMPORT_SHOTS: [1, 2]

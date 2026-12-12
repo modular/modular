@@ -6,25 +6,30 @@
 max.experimental
 ================
 
-.. automodule:: max.experimental
-   :no-members:
+Experimental APIs, such as the PyTorch integration in
+:mod:`max.experimental.torch`. For tensors, use :mod:`max.tensor`; for ops,
+:mod:`max.functional`; for sharding, :mod:`max.tensor.sharding`; and for
+modules, :mod:`max.nn`.
 
-The ``max.experimental`` package contains eager-execution APIs. These APIs
-provide a PyTorch-style interface for tensor operations, neural network modules,
-and functional operations.
+.. caution::
+
+    Experimental. The public API is not stable; names and module structure
+    may change.
+
+.. currentmodule:: max.experimental
 
 Modules
 -------
 
+.. autosummary::
+   :nosignatures:
+
+   max.experimental.cascade
+   max.experimental.torch
+
 .. toctree::
    :maxdepth: 1
+   :hidden:
 
-   experimental.functional
-   experimental.nn
-   experimental.nn.norm
-   experimental.nn.rope
-   experimental.sharding
-   experimental.tensor
-   experimental.tree_utils
-   experimental.testing
+   experimental.cascade
    experimental.torch

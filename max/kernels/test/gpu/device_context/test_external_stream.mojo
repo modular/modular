@@ -12,27 +12,28 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import ceildiv
-from std.gpu import global_idx
-from max.gpu.host import DeviceContext, DeviceStream
-from max.gpu.host._amdgpu_hip import HIP
-from max.gpu.host._nvidia_cuda import CUDA
-from std.memory.unsafe_pointer import unsafe_cast
-from std.sys.info import has_nvidia_gpu_accelerator
+from max.gpu import global_idx
+from max.gpu.host import DeviceContext, DeviceStream, default_accelerator
+from max.gpu.host import HIP
+from max.gpu.host import CUDA
+from std.memory.pointer import unsafe_cast
 from std.testing import assert_equal
 
 
 def native_stream_ptr(
     stream: DeviceStream,
-) raises -> OptionalPointer[NoneType, UntrackedOrigin[mut=True]]:
-    comptime if has_nvidia_gpu_accelerator():
+) raises -> Optional[Pointer[NoneType, UntrackedOrigin[mut=True]]]:
+    comptime if default_accelerator().is_nvidia_gpu():
         return unsafe_cast[Type=NoneType](CUDA(stream))
     else:
         return unsafe_cast[Type=NoneType](HIP(stream))
 
 
-def scale_kernel(
-    input: UnsafePointer[Float32, ImmutAnyOrigin],
-    output: UnsafePointer[Float32, MutAnyOrigin],
+def scale_kernel[
+    in_origin: ImmOrigin, out_origin: MutOrigin
+](
+    input: ImmPointer[Float32, in_origin],
+    output: MutPointer[Float32, out_origin],
     n_dev: Int32,
     scale: Float32,
 ):
@@ -50,13 +51,13 @@ def main() raises:
     comptime scale = Float32(3.0)
 
     with DeviceContext() as ctx:
-        var host_in = ctx.enqueue_create_host_buffer[DType.float32](length)
-        var host_out = ctx.enqueue_create_host_buffer[DType.float32](length)
+        var host_in = ctx.enqueue_create_host_buffer[.float32](length)
+        var host_out = ctx.enqueue_create_host_buffer[.float32](length)
         for i in range(length):
             host_in[i] = Float32(i)
 
-        var dev_in = ctx.enqueue_create_buffer[DType.float32](length)
-        var dev_out = ctx.enqueue_create_buffer[DType.float32](length)
+        var dev_in = ctx.enqueue_create_buffer[.float32](length)
+        var dev_out = ctx.enqueue_create_buffer[.float32](length)
         ctx.enqueue_copy(dev_in, host_in)
         ctx.synchronize()
 
@@ -71,7 +72,9 @@ def main() raises:
         # Run a kernel on this new stream
         # Note: DeviceStream currently only runs pre-compiled kernels, so the
         # compilation step here is needed.
-        var func = ctx.compile_function[scale_kernel]()
+        var func = ctx.compile_function[
+            scale_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+        ]()
         stream.enqueue_function(
             func,
             dev_in,

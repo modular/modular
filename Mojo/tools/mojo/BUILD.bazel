@@ -1,0 +1,203 @@
+load("//bazel:api.bzl", "modular_cc_binary", "modular_cc_library", "pkg_files")
+load("//bazel:tablegen.bzl", "driver_option_tablegen", "td_library")
+
+package(default_visibility = ["//Mojo:consumers"])
+
+[
+    driver_option_tablegen(
+        name = command,
+        srcs = glob(["{}/*.td".format(command)]),
+        manual_name = "mojo-{}".format(command.lower()),
+        markdown_name = command.lower(),
+        td_file = "{command}/{command}Options.td".format(command = command),
+        deps = [
+            ":MojoDescriptionTdFiles",
+        ],
+    )
+    for command in [
+        "Build",
+        "Debug",
+        "Demangle",
+        "Doc",
+        "Format",
+        "Precompile",
+        "REPL",
+        "Run",
+    ]
+]
+
+td_library(
+    name = "MojoDescriptionTdFiles",
+    srcs = glob([
+        "*.td",
+        "Common/*.td",
+    ]),
+    includes = ["."],
+    deps = [
+        "//Support:DriverCommandTdFiles",
+        "//Support:OptTableTdFiles",
+    ],
+)
+
+driver_option_tablegen(
+    name = "Index",
+    srcs = ["DriverOptions.td"],
+    includes = ["."],
+    manual_name = "mojo",
+    markdown_name = "index",
+    td_file = "DriverOptions.td",
+    deps = [
+        ":Build.td_library",
+        ":Debug.td_library",
+        ":Demangle.td_library",
+        ":Doc.td_library",
+        ":Format.td_library",
+        ":MojoDescriptionTdFiles",
+        ":Precompile.td_library",
+        ":REPL.td_library",
+        ":Run.td_library",
+    ],
+)
+
+pkg_files(
+    name = "docs",
+    srcs = [
+        ":Build.man_files",
+        ":Debug.man_files",
+        ":Demangle.man_files",
+        ":Doc.man_files",
+        ":Format.man_files",
+        ":Index.man_files",
+        ":Precompile.man_files",
+        ":REPL.man_files",
+        ":Run.man_files",
+    ],
+)
+
+_MOJO_LINKOPTS = select({
+    "@platforms//os:linux": [
+        "-Wl,--export-dynamic-symbol=__jit_debug_*",
+        "-Wl,--export-dynamic-symbol=mlir*",
+    ],
+    "//conditions:default": [],
+})
+
+# An alias rather than a select() in `malloc`: cc_binary with dynamic_deps
+# cannot take a select() there.
+alias(
+    name = "mojo_malloc",
+    actual = select({
+        "//:asan_linux": "@bazel_tools//tools/cpp:malloc",
+        "//:tsan_linux": "@bazel_tools//tools/cpp:malloc",
+        "//:ubsan_linux": "@bazel_tools//tools/cpp:malloc",
+        "@platforms//os:linux": "//bazel/internal:jemalloc_global",
+        "//conditions:default": "@bazel_tools//tools/cpp:malloc",
+    }),
+    visibility = ["//visibility:private"],
+)
+
+_MOJO_DYNAMIC_DEPS = [
+    "//AsyncRT:RuntimeGlobals",
+    "//MLRT:Driver/Compilation",
+    "//Mojo:KGENPassCLOptions",
+    "//Mojo:TargetTraitsShared",
+    "//Support:Globals",
+    "//bazel/internal:MLIR",
+    "@llvm-project//clang:clangBasic",
+    "@llvm-project//llvm:LLVM",
+]
+
+modular_cc_library(
+    name = "mojo_common",
+    srcs = glob(["**/*.cpp"]),
+    hdrs = glob(["**/*.h"]),
+    # OptTable.inc includes these through DRIVER_OPTIONS_PATH.
+    additional_compiler_inputs = [
+        "Build/BuildOptions.inc",
+        "Debug/DebugOptions.inc",
+        "Demangle/DemangleOptions.inc",
+        "Doc/DocOptions.inc",
+        "DriverOptions.inc",
+        "Format/FormatOptions.inc",
+        "Precompile/PrecompileOptions.inc",
+        "REPL/REPLOptions.inc",
+        "Run/RunOptions.inc",
+    ],
+    includes = ["."],
+    local_defines = ["MOJO_COMPILER_ACCELERATOR_SUPPORT=1"],
+    strip_include_prefix = "",
+    deps = [
+        ":Build.inc_files",
+        ":Debug.inc_files",
+        ":Demangle.inc_files",
+        ":Doc.inc_files",
+        ":Format.inc_files",
+        ":Index.inc_files",
+        ":Precompile.inc_files",
+        ":REPL.inc_files",
+        ":Run.inc_files",
+        "//AsyncRT:Runtime",
+        "//AsyncRT:RuntimeGlobals.static",
+        "//Config",
+        "//Init",
+        "//Mojo:Compiler",
+        "//Mojo:DialectChecksum",
+        "//Mojo:ExecutionEngine",
+        "//Mojo:KGENDialect",
+        "//Mojo:LITDialect",
+        "//Mojo:MojoParser",
+        "//Mojo:MojoTooling",
+        "//Mojo:ObjectCompiler",
+        "//Mojo:POPDialect",
+        "//Mojo:Precompile",
+        "//Mojo:Support",
+        "//Mojo:SupportForceLinkMLIRC",
+        "//Mojo:TargetBackend.headers",
+        "//Mojo:TargetTraits",
+        "//Mojo:ToolCommon",
+        "//Support:Base",
+        "//Support:BazelRunfiles",
+        "//Support:Compiler",
+        "//Support:Config",
+        "//Support:CrashReporting",
+        "//Support:DebugInfoDialect",
+        "//Support:Driver",
+        "//Support:Filesystem",
+        "//Support:Globals.static",
+        "//Support:MArchTarget",
+        "//Support:MDialect",
+        "@llvm-project//mlir:IndexDialect",
+    ],
+)
+
+modular_cc_binary(
+    name = "mojo",
+    # The compiler dlopens the NVPTX plugin instead of linking it.
+    data = ["//Mojo:mojo-compiler-nvptx-plugin"],
+    dynamic_deps = _MOJO_DYNAMIC_DEPS,
+    linkopts = _MOJO_LINKOPTS,
+    malloc = ":mojo_malloc",
+    deps = [":mojo_common"],
+)
+
+modular_cc_binary(
+    name = "mojo-full",
+    data = [
+        "//Mojo:MojoLLDB",
+        "//Mojo:gdb-server",
+        "//Mojo:mojo-compiler-nvptx-plugin",
+        "//Mojo:mojo-lldb",
+        "//Mojo/tools/mojo-repl-entry-point",
+        "@llvm-project//lldb:lldb-argdumper",
+        "@llvm-project//llvm:llvm-symbolizer",
+    ],
+    dynamic_deps = _MOJO_DYNAMIC_DEPS,
+    env = {
+        "MODULAR_CRASH_REPORTING_ENABLED": "0",
+    },
+    linkopts = _MOJO_LINKOPTS,
+    malloc = ":mojo_malloc",
+    mojo_deps = ["@mojo//:std"],
+    tags = ["manual"],
+    deps = [":mojo_common"],
+)

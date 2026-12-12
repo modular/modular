@@ -1,0 +1,27 @@
+load("//bazel:api.bzl", "mojo_library")
+load("//bazel:config.bzl", "REQUIRES_INTERNAL_KERNELS")
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+mojo_library(
+    name = "moka_recipe_ops",
+    testonly = True,
+    srcs = glob(["*.mojo"]),
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
+    target_compatible_with = REQUIRES_INTERNAL_KERNELS,
+    validate_missing_docs = False,
+    deps = [
+        "//Kernels/lib/mega_ffn",
+        "//Kernels/lib/moka_recipe_megaffn",
+        "//max:extensibility",
+        "//max:layout",
+        "//max:linalg",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+)

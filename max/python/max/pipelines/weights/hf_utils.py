@@ -25,13 +25,20 @@ import random
 import re
 import struct
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from pathlib import Path
-from typing import Any, BinaryIO, cast
+from typing import Any, BinaryIO, Protocol, cast
 
 import huggingface_hub
 from huggingface_hub import errors as hf_hub_errors
+from huggingface_hub.file_download import repo_folder_name
+from huggingface_hub.utils import (
+    build_hf_headers,
+    get_session,
+    hf_raise_for_status,
+)
 from huggingface_hub.utils import tqdm as hf_tqdm
 from max.graph.weights import WeightsFormat
 from max.pipelines.modeling.config_enums import (
@@ -45,8 +52,12 @@ from tqdm.std import TqdmDefaultWriteLock
 
 __all__ = [
     "HuggingFaceRepo",
+    "RepoFileSource",
     "download_weight_files",
+    "fetch_repo_file",
     "generate_local_model_path",
+    "header_only_weight_files",
+    "is_commit_sha",
     "is_diffusion_pipeline",
     "try_to_load_from_cache",
     "validate_hf_repo_access",
@@ -319,6 +330,326 @@ def download_weight_files(
     return weight_paths
 
 
+class RepoFileSource(Protocol):
+    """A repo handle, as far as resolving one of its files goes.
+
+    ``HuggingFaceRepo`` satisfies this as written. A caller that has a repo's
+    identity but no reason to build a real handle -- an architecture resolving
+    one metadata file, whose stand-in would otherwise have to resolve the Hub
+    -- satisfies it too, because :func:`fetch_repo_file` reads these fields
+    alone.
+    """
+
+    @property
+    def repo_type(self) -> str:
+        """``"local"`` for an on-disk repo or an offline cache hit."""
+
+    @property
+    def repo_id(self) -> str:
+        """The Hugging Face repo id, for a repo that is not on disk."""
+
+    @property
+    def revision(self) -> str:
+        """The revision the file was requested at."""
+
+    @property
+    def subfolder(self) -> str | None:
+        """The subdirectory the files live under, if any."""
+
+    @property
+    def local_path(self) -> str:
+        """The directory backing an on-disk repo; local repos only."""
+
+
+def fetch_repo_file(repo: RepoFileSource, filename: str) -> Path | None:
+    """Returns a repo file's local path, downloading it when it is not cached.
+
+    For a checkpoint's metadata rather than its weights (``params.json``, say),
+    where a caller needs the file locally but must work whether the repo is a
+    local directory, an offline cache hit, or a Hub id to fetch. A commit
+    revision is answered from the cache first, which is a lookup rather than a
+    download: it needs no network, and no write, so a read-only cache still
+    answers. A branch or tag revision is not, because the cache resolves it
+    from the ref it last saw, which may trail the Hub; that goes through
+    ``hf_hub_download``, which re-resolves the name and is itself cache-first
+    (and offline-safe) when the Hub cannot be reached.
+
+    A missing file is read as absent: ``None`` covers the repo not holding it,
+    an offline cache miss, and a target this process cannot reach. A failure
+    that is not about absence -- an auth error on a gated repo, a network
+    error -- is logged at warning rather than debug, because it is the
+    operator's problem and the caller can only fall back.
+
+    Args:
+        repo: The repository handle.
+        filename: The file name, relative to the repo root or to its subfolder.
+
+    Returns:
+        The file on disk, or ``None`` when it could not be resolved.
+    """
+    name = f"{repo.subfolder}/{filename}" if repo.subfolder else filename
+    if repo.repo_type == "local":
+        path = Path(repo.local_path) / name
+        return path if path.is_file() else None
+    if is_commit_sha(repo.revision):
+        cached = huggingface_hub.try_to_load_from_cache(
+            repo.repo_id,
+            name,
+            revision=repo.revision,
+        )
+        if isinstance(cached, (str, os.PathLike)):
+            return Path(cached)
+    try:
+        return Path(
+            huggingface_hub.hf_hub_download(
+                repo_id=repo.repo_id,
+                filename=name,
+                revision=repo.revision,
+            )
+        )
+    except (
+        hf_hub_errors.EntryNotFoundError,
+        hf_hub_errors.LocalEntryNotFoundError,
+    ) as error:
+        _logger.debug("%s does not hold %s: %s", repo.repo_id, name, error)
+        return None
+    except Exception as error:
+        _logger.warning(
+            "Could not fetch %s from %s: %s", name, repo.repo_id, error
+        )
+        return None
+
+
+# Empirically 97% of safetensors headers on the Hub fit in 100 kB, so one
+# ranged GET of that size usually avoids a second round trip. Mirrors
+# ``huggingface_hub.HfApi.parse_safetensors_file_metadata``.
+_HEADER_PREFETCH_BYTES = 100_000
+
+
+def _header_only_weights_dir() -> Path:
+    """Returns the directory holding header-only safetensors stubs.
+
+    Deliberately outside the HuggingFace hub cache: a stub carries a real
+    file's name and size but no weight bytes, so it must never be reachable
+    through :func:`try_to_load_from_cache`.
+    """
+    return (
+        Path(huggingface_hub.constants.HF_HOME) / "modular-header-only-weights"
+    )
+
+
+def _fetch_safetensors_header(
+    repo_id: str, filename: str, revision: str
+) -> bytes:
+    """Fetches a remote safetensors file's leading header bytes.
+
+    Args:
+        repo_id: The Hugging Face repo id holding the file.
+        filename: The file's path relative to the repo root.
+        revision: The Hugging Face revision to read.
+
+    Returns:
+        The first ``8 + header_length`` bytes of the file: the little-endian
+        header length followed by the header JSON, verbatim.
+
+    Raises:
+        ValueError: If the bytes do not start with a safetensors header
+            whose JSON parses to an object.
+    """
+    url = huggingface_hub.hf_hub_url(repo_id, filename, revision=revision)
+    headers = build_hf_headers()
+    session = get_session()
+
+    response = session.get(
+        url,
+        headers={**headers, "Range": f"bytes=0-{_HEADER_PREFETCH_BYTES}"},
+    )
+    hf_raise_for_status(response)
+    content = response.content
+    if len(content) < 8:
+        raise ValueError(
+            f"'{filename}' in {repo_id} is too small to be a safetensors "
+            "file: it carries no 8-byte header length."
+        )
+
+    header_length: int = struct.unpack("<Q", content[:8])[0]
+    if 8 + header_length > len(content):
+        response = session.get(
+            url,
+            headers={**headers, "Range": f"bytes=8-{header_length + 7}"},
+        )
+        hf_raise_for_status(response)
+        content = content[:8] + response.content
+
+    prefix = content[: 8 + header_length]
+    if len(prefix) != 8 + header_length:
+        raise ValueError(
+            f"'{filename}' in {repo_id} declares a {header_length}-byte "
+            f"safetensors header but only {len(prefix) - 8} bytes were served."
+        )
+    try:
+        parsed = json.loads(prefix[8:])
+    except json.JSONDecodeError as e:
+        raise ValueError(
+            f"'{filename}' in {repo_id} does not have a valid safetensors "
+            f"header: {e}"
+        ) from e
+    if not isinstance(parsed, dict):
+        raise ValueError(
+            f"'{filename}' in {repo_id} has a safetensors header that is "
+            f"not a JSON object, but a {type(parsed).__name__}."
+        )
+    return prefix
+
+
+def _header_only_file_size(header: bytes) -> int:
+    """Returns the full on-disk size of the file a header came from.
+
+    Args:
+        header: The leading bytes returned by
+            :func:`_fetch_safetensors_header`.
+
+    Returns:
+        ``8 + header_length + end of the last tensor's data``, which is the
+        size the complete safetensors file has on the Hub.
+    """
+    header_length: int = struct.unpack("<Q", header[:8])[0]
+    parsed = json.loads(header[8 : 8 + header_length])
+    data_end = max(
+        (
+            entry["data_offsets"][1]
+            for name, entry in parsed.items()
+            if name != "__metadata__"
+        ),
+        default=0,
+    )
+    return 8 + header_length + data_end
+
+
+def _write_header_only_safetensors(path: Path, header: bytes) -> None:
+    """Writes a header-only stub standing in for a full safetensors file.
+
+    The stub is a sparse file: the real header followed by a hole the size
+    of the tensor data, so it reads back as the right names, dtypes, shapes
+    and file length while occupying almost no disk.
+
+    Args:
+        path: Where to write the stub. Parent directories are created.
+        header: The leading bytes returned by
+            :func:`_fetch_safetensors_header`.
+    """
+    size = _header_only_file_size(header)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Write then rename so an interrupted run cannot leave a short stub
+    # behind, which would be reused as if it were complete.
+    incomplete = path.with_name(path.name + ".incomplete")
+    with open(incomplete, "wb") as f:
+        f.write(header)
+        f.truncate(size)
+    os.replace(incomplete, path)
+
+
+def _resolve_commit_sha(repo_id: str, revision: str) -> str:
+    """Resolves a Hugging Face revision to the commit sha it names.
+
+    Raises:
+        ValueError: If the Hub reports no sha for the revision.
+    """
+    sha = huggingface_hub.HfApi().model_info(repo_id, revision=revision).sha
+    if not sha:
+        raise ValueError(
+            f"Hugging Face reported no commit sha for {repo_id} at revision "
+            f"'{revision}'."
+        )
+    return sha
+
+
+def header_only_weight_files(
+    huggingface_model_id: str,
+    filenames: list[str],
+    revision: str | None = None,
+    max_workers: int = 8,
+) -> list[Path]:
+    """Stands in header-only stubs for a model's safetensors files.
+
+    Fetches each remote file's header and writes a sparse stub of the full
+    file size, instead of downloading the weights. Compilation reads only
+    tensor names, shapes, dtypes and the file-level ``__metadata__``, all of
+    which the header carries, so a compile-only run never needs the bytes.
+
+    Args:
+        huggingface_model_id: The Hugging Face model identifier, that is,
+            ``MiniMaxAI/MiniMax-M3-MXFP8``.
+        filenames: Safetensors file paths relative to the root of the
+            Hugging Face repo.
+        revision: The Hugging Face revision to read headers from. Defaults
+            to the Hub's default revision.
+        max_workers: The number of worker threads to concurrently fetch
+            headers.
+
+    Returns:
+        Absolute stub paths, in the order of ``filenames``.
+
+    Raises:
+        ValueError: If any filename is not a safetensors file.
+    """
+    unsupported = [
+        filename
+        for filename in filenames
+        if not filename.endswith(".safetensors")
+    ]
+    if unsupported:
+        raise ValueError(
+            "Header-only weights only support safetensors checkpoints, but "
+            f"{huggingface_model_id} carries {unsupported}."
+        )
+
+    resolved_revision = (
+        revision
+        if revision is not None
+        else huggingface_hub.constants.DEFAULT_REVISION
+    )
+    # Key stubs by commit sha, not by the given revision: a branch ref moves,
+    # and a stub whose header predates the move would describe the wrong
+    # checkpoint.
+    repo_dir = (
+        _header_only_weights_dir()
+        / repo_folder_name(repo_id=huggingface_model_id, repo_type="model")
+        / _resolve_commit_sha(huggingface_model_id, resolved_revision)
+    )
+
+    def stub_for(filename: str) -> Path:
+        stub = repo_dir / filename
+        if stub.exists():
+            return stub
+        _write_header_only_safetensors(
+            stub,
+            _fetch_safetensors_header(
+                huggingface_model_id, filename, resolved_revision
+            ),
+        )
+        return stub
+
+    start_time = datetime.datetime.now()
+    _logger.info(f"Fetching safetensors headers for: {huggingface_model_id}")
+    with _hf_tqdm_using_threading_only_lock():
+        stub_paths = list(
+            thread_map(
+                stub_for,
+                filenames,
+                max_workers=max_workers,
+                tqdm_class=hf_tqdm,
+            )
+        )
+
+    _logger.info(
+        f"Finished fetching safetensors headers for: {huggingface_model_id} "
+        f"in {(datetime.datetime.now() - start_time).total_seconds():.1f}s."
+    )
+
+    return stub_paths
+
+
 def _repo_exists_with_retry(repo_id: str, revision: str) -> bool:
     """Wrapper around ``huggingface_hub.revision_exists`` with retry logic.
 
@@ -384,6 +715,27 @@ def _repo_exists_with_retry(repo_id: str, revision: str) -> bool:
     assert False, (  # noqa: B011
         "This should never be reached due to the raise in the last attempt"
     )
+
+
+_TRAINING_CHECKPOINT_DIR = re.compile(r"(?:^|/)checkpoint-\d+/")
+
+_COMMIT_SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def is_commit_sha(revision: str) -> bool:
+    """Whether a revision already names a commit, so nothing has to resolve it.
+
+    A Hugging Face commit id is 40 lowercase hex characters. Anything else --
+    ``main``, a tag, a branch -- is a name whose current commit is the Hub's
+    answer, and a local cache only knows the one it last saw.
+
+    Args:
+        revision: The revision a repo handle was asked for.
+
+    Returns:
+        Whether it is a commit id.
+    """
+    return _COMMIT_SHA.fullmatch(revision) is not None
 
 
 @dataclass(frozen=True)
@@ -488,10 +840,11 @@ class HuggingFaceRepo:
         """Returns weight file paths grouped by format (safetensors, gguf).
 
         When ``subfolder`` is set, only files within that subdirectory are
-        returned. The returned paths are relative to the repo root (i.e. they
+        returned. The returned paths are relative to the repo root (that is, they
         include the subfolder prefix) so that they can be passed directly to
         ``hf_hub_download`` and local file resolution without further
-        adjustment.
+        adjustment. Files under a nested ``checkpoint-<step>/`` directory are
+        excluded unless that directory is the requested ``subfolder``.
         """
         safetensor_search_pattern = "**/*.safetensors"
         gguf_search_pattern = "**/*.gguf"
@@ -533,6 +886,10 @@ class HuggingFaceRepo:
         else:
             raise ValueError(f"Unsupported repo type: {self.repo_type}")
 
+        # An explicitly requested subfolder is part of the search base, so
+        # nesting is judged below it and the request itself is never filtered.
+        base_prefix = f"{self.subfolder}/" if self.subfolder is not None else ""
+
         if safetensor_paths:
             if len(safetensor_paths) == 1:
                 # If there is only one weight allow any name.
@@ -540,12 +897,46 @@ class HuggingFaceRepo:
                     safetensor_paths[0].removeprefix(strip_prefix)
                 ]
             else:
-                # If there is more than one weight, ignore consolidated tensors.
-                weight_files[WeightsFormat.safetensors] = [
-                    f.removeprefix(strip_prefix)
-                    for f in safetensor_paths
-                    if "consolidated" not in f
-                ]
+                safetensor_files: list[str] = []
+                consolidated_files: list[str] = []
+                for f in safetensor_paths:
+                    relative_path = f.removeprefix(strip_prefix)
+                    # Ignore the per-step snapshots training repos ship in
+                    # `checkpoint-<step>/` directories: those repeat every
+                    # tensor name of the weights above them instead of
+                    # sharding them, and there is no index file to tell them
+                    # apart. Judged before the consolidated rule below, so a
+                    # snapshot's own consolidated shards stay ignored.
+                    if _TRAINING_CHECKPOINT_DIR.search(
+                        relative_path.removeprefix(base_prefix)
+                    ):
+                        continue
+                    # If there is more than one weight, ignore consolidated
+                    # tensors: a repo that ships both the converted shards and
+                    # the converter's consolidated output holds every tensor
+                    # twice. The name is tested on the file, not on the path:
+                    # a checkout living in a directory called
+                    # `consolidated-export/` would otherwise read as one.
+                    if "consolidated" in os.path.basename(f):
+                        consolidated_files.append(relative_path)
+                        continue
+                    safetensor_files.append(relative_path)
+                if not safetensor_files and consolidated_files:
+                    # A Mistral-style checkpoint shards only as
+                    # `consolidated-00001-of-00032.safetensors` (with a
+                    # `consolidated.safetensors.index.json`), so the rule above
+                    # leaves nothing at all to load. Those shards are disjoint
+                    # and complete, which is what the filtering meant to
+                    # protect; take them in shard order.
+                    safetensor_files = consolidated_files
+                # `glob` returns directory order, which differs between
+                # filesystems and between nodes, so sorting here is what makes
+                # the load order a property of the checkpoint rather than of
+                # the machine. Shard names are zero-padded and the converter's
+                # index orders them as text.
+                weight_files[WeightsFormat.safetensors] = sorted(
+                    safetensor_files
+                )
 
         if gguf_paths:
             weight_files[WeightsFormat.gguf] = [
@@ -606,22 +997,40 @@ class HuggingFaceRepo:
             # Some repos like "RedHatAI/Llama-3.3-70B-Instruct-FP8-dynamic"
             # do not have safetensors metadata populated.
             if safetensors_info is None:
-                if re.search(r"FP8|fp8", self.repo_id, re.IGNORECASE):
+                repo_name = os.path.basename(self.repo_id.rstrip("/"))
+                if re.search(r"fp8", repo_name, re.IGNORECASE):
                     supported_encodings.add("float8_e4m3fn")
-                elif re.search(r"FP4|fp4", self.repo_id, re.IGNORECASE):
+                elif re.search(r"fp4", repo_name, re.IGNORECASE):
                     supported_encodings.add("float4_e2m1fnx2")
 
             # Check quantization_config for gptq/mxfp8 (both local and online).
             if quant_config := self._get_quantization_config():
-                if quant_config.get("quant_method") == "gptq":
+                quant_method = quant_config.get("quant_method")
+                # ModelOpt nests its algorithm as
+                # "quantization": {"quant_algo": ...}.
+                modelopt = quant_config.get("quantization")
+                is_mxfp8 = quant_method == "mxfp8" or (
+                    quant_method == "modelopt"
+                    and isinstance(modelopt, dict)
+                    and modelopt.get("quant_algo") == "MXFP8"
+                )
+                if quant_method == "gptq":
                     supported_encodings.add("gptq")
-                elif quant_config.get("quant_method") == "mxfp8":
+                elif is_mxfp8:
                     # MXFP8 checkpoints store block scales as uint8, which the
                     # tensor-header scan above misidentifies as float4_e2m1fnx2.
-                    # Discard that false-positive and keep float8_e4m3fn.
-                    supported_encodings.discard("float4_e2m1fnx2")
+                    # Discard that false-positive and keep float8_e4m3fn --
+                    # unless the quantizer overrode the routed experts to packed
+                    # NVFP4 or MXFP4, where the uint8 really is FP4 and the
+                    # architecture decides which half of the checkpoint each
+                    # encoding covers.
+                    if quant_config.get("moe_quant_algo") not in (
+                        "NVFP4",
+                        "MXFP4",
+                    ):
+                        supported_encodings.discard("float4_e2m1fnx2")
                     supported_encodings.add("float8_e4m3fn")
-                elif quant_config.get("quant_method") == "mxfp6":
+                elif quant_method == "mxfp6":
                     # MXFP6 packs both weights and scales as uint8, so the scan
                     # above cannot tell it from MXFP4 -- on disk the two differ
                     # only by this config entry.
@@ -632,7 +1041,13 @@ class HuggingFaceRepo:
 
     def _get_safetensors_encoding(
         self, file: BinaryIO
-    ) -> set[SupportedEncoding]:
+    ) -> tuple[set[SupportedEncoding], list[tuple[str, str]]]:
+        """Maps a shard header's dtypes onto encodings.
+
+        Returns:
+            The encodings this shard's dtypes map to, and the
+            ``(dtype, tensor name)`` pairs whose dtype maps to none.
+        """
         # Read the first 8 bytes of the file
         length_bytes = file.read(8)
         # Interpret the bytes as a little-endian unsigned 64-bit integer
@@ -643,7 +1058,10 @@ class HuggingFaceRepo:
         header = json.loads(header_bytes)
 
         supported_encodings: set[SupportedEncoding] = set()
-        for weight_value in header.values():
+        unknown: list[tuple[str, str]] = []
+        for weight_name, weight_value in header.items():
+            if weight_name == "__metadata__":
+                continue
             if weight_dtype := weight_value.get("dtype", None):
                 if weight_dtype == "F32":
                     supported_encodings.add("float32")
@@ -656,16 +1074,16 @@ class HuggingFaceRepo:
                 elif weight_dtype == "U8":
                     supported_encodings.add("float4_e2m1fnx2")
                 else:
-                    _logger.warning(
-                        f"unknown dtype found in safetensors file: {weight_dtype}"
-                    )
-        return supported_encodings
+                    unknown.append((weight_dtype, weight_name))
+        return supported_encodings, unknown
 
     def _detect_safetensors_encodings_from_files(
         self,
     ) -> set[SupportedEncoding]:
         """Detect encodings by reading headers of all safetensors weight files."""
         encodings: set[SupportedEncoding] = set()
+        unknown_counts: Counter[str] = Counter()
+        unknown_examples: dict[str, str] = {}
         fs = (
             huggingface_hub.HfFileSystem()
             if self.repo_type == "online"
@@ -677,23 +1095,60 @@ class HuggingFaceRepo:
                     with open(
                         os.path.join(self.local_path, weight_file), "rb"
                     ) as f:
-                        encodings.update(self._get_safetensors_encoding(f))
+                        shard_encodings, unknown = (
+                            self._get_safetensors_encoding(f)
+                        )
                 elif fs is not None:
                     with fs.open(f"{self.repo_id}/{weight_file}", "rb") as f:
-                        encodings.update(self._get_safetensors_encoding(f))
+                        shard_encodings, unknown = (
+                            self._get_safetensors_encoding(f)
+                        )
+                else:
+                    continue
+                encodings.update(shard_encodings)
+                for dtype, tensor_name in unknown:
+                    unknown_counts[dtype] += 1
+                    unknown_examples.setdefault(dtype, tensor_name)
             except Exception:
                 _logger.debug(
                     "Failed to read safetensors header from %s",
                     weight_file,
                 )
+        for dtype, count in sorted(unknown_counts.items()):
+            _logger.warning(
+                "unknown dtype found in safetensors file: %s (%d tensor%s,"
+                " e.g. %r); ignored for encoding detection",
+                dtype,
+                count,
+                "" if count == 1 else "s",
+                unknown_examples[dtype],
+            )
         return encodings
 
     def _get_quantization_config(self) -> dict[str, object] | None:
         """Return the quantization_config dict from config.json, or None."""
         try:
             if self.repo_type == "online":
-                if config := self.info.config:
-                    return config.get("quantization_config")
+                # The Hub's model-info summary drops nested keys such as
+                # modelopt's quantization.quant_algo, so it is only a fallback.
+                try:
+                    config_path = _hf_hub_download_with_retry(
+                        repo_id=self.repo_id,
+                        filename="config.json",
+                        subfolder=self.subfolder,
+                        revision=self.revision,
+                    )
+                except Exception as e:
+                    _logger.debug(
+                        "Failed to download config.json for %s: %r",
+                        self.repo_id,
+                        e,
+                    )
+                    if config := self.info.config:
+                        return config.get("quantization_config")
+                    return None
+                with open(config_path) as f:
+                    return json.load(f).get("quantization_config")
             elif self.repo_type == "local":
                 local_root = self.local_path
                 config_path = os.path.join(local_root, "config.json")
@@ -760,7 +1215,23 @@ class HuggingFaceRepo:
         """Returns whether the given file exists in the repo."""
         if self.repo_type == "local":
             return os.path.exists(os.path.join(self.local_path, filename))
-        return huggingface_hub.file_exists(self.repo_id, filename)
+        # Check the local cache first: the Hub file lookup needs a token for
+        # gated repos, so going online first fails with a 401 even when the
+        # snapshot is already cached. Unlike fetch_repo_file, this trusts a
+        # cache hit for a branch revision too, as weight_path_parser does;
+        # a branch can trail the Hub, so a file removed upstream may still
+        # report as present here.
+        cached = huggingface_hub.try_to_load_from_cache(
+            self.repo_id, filename, revision=self.revision
+        )
+        if isinstance(cached, str):
+            return True
+        if cached is not None:
+            # The cache recorded that this file does not exist.
+            return False
+        return huggingface_hub.file_exists(
+            self.repo_id, filename, revision=self.revision
+        )
 
     @property
     def formats_available(self) -> list[WeightsFormat]:
@@ -778,7 +1249,7 @@ class HuggingFaceRepo:
             file: The weight file path.
             preferred_encoding: If set and present in the repo's supported
                 encodings, return it directly. Useful for multi-encoding
-                safetensors repos (e.g. FP4 repos that also contain BF16
+                safetensors repos (such as FP4 repos that also contain BF16
                 norm weights).
         """
         if str(file).endswith(".safetensors"):
@@ -842,7 +1313,7 @@ def generate_local_model_path(repo_id: str, revision: str = "main") -> str:
 
     Args:
         repo_id: The Hugging Face repository ID in the format "org/model"
-                (e.g. "HuggingFaceTB/SmolLM2-135M")
+                (such as "HuggingFaceTB/SmolLM2-135M")
         revision: The model revision to resolve. Defaults to ``main``, which on
             CI runners resolves through the cache populator's ``refs/main`` to
             the revision pinned in ``hf-repo-lock.tsv``.

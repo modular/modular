@@ -20,7 +20,7 @@ from typing import ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.nn.comm.ep import EPConfig
+from max.nn.ep_config import EPConfig
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
@@ -100,11 +100,16 @@ class MiniMaxM2Config(Llama3Config):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes a MiniMaxM2Config from pipeline configuration.
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The MAX Engine model configuration; defaults to
+                ``pipeline_config.model``.
+            max_seq_len: The sequence length the cache was sized for.
 
         Returns:
             An initialized MiniMaxM2Config instance.
@@ -117,7 +122,9 @@ class MiniMaxM2Config(Llama3Config):
                 "but config could not be loaded. "
                 "Please ensure the model repository contains a valid config.json file."
             )
-        return cls.initialize_from_config(pipeline_config, huggingface_config)
+        return cls.initialize_from_config(
+            pipeline_config, huggingface_config, max_seq_len=max_seq_len
+        )
 
     @override
     @classmethod
@@ -126,6 +133,8 @@ class MiniMaxM2Config(Llama3Config):
         pipeline_config: PipelineConfig,
         huggingface_config: AutoConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes a MiniMaxM2Config from pipeline and HuggingFace configs.
 
@@ -133,13 +142,17 @@ class MiniMaxM2Config(Llama3Config):
             pipeline_config: The MAX Engine pipeline configuration.
             huggingface_config: The HuggingFace model configuration.
             model_config: The MAX Engine model configuration.
+            max_seq_len: The sequence length the cache was sized for.
 
         Returns:
             An initialized MiniMaxM2Config instance.
         """
         # Get base config from Llama3Config
-        base_config = Llama3Config.initialize_from_config(
-            pipeline_config, huggingface_config, model_config
+        base_config = super().initialize_from_config(
+            pipeline_config,
+            huggingface_config,
+            model_config,
+            max_seq_len=max_seq_len,
         )
 
         kv_cache_config = pipeline_config.model.kv_cache
@@ -158,7 +171,7 @@ class MiniMaxM2Config(Llama3Config):
         ]
 
         # Override KV params and attention multiplier with MiniMax-specific values
-        kv_params = MiniMaxM2Config.construct_kv_params(
+        kv_params = cls.construct_kv_params(
             huggingface_config=huggingface_config,
             pipeline_config=pipeline_config,
             devices=device_refs,

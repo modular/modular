@@ -45,9 +45,9 @@ def test_smallm_streaming[N: Int, K: Int](m: Int, ctx: DeviceContext) raises:
     var device_a = ctx.enqueue_create_buffer[dtype](max_m * K)
     var device_b = ctx.enqueue_create_buffer[dtype](N * K)
     var device_b_shuf = ctx.enqueue_create_buffer[dtype](N * K)
-    var device_c = ctx.enqueue_create_buffer[DType.float32](max_m * N)
+    var device_c = ctx.enqueue_create_buffer[.float32](max_m * N)
     var device_scratch = ctx.enqueue_create_buffer[dtype](max_m * K)
-    var device_c_ref = ctx.enqueue_create_buffer[DType.float32](max_m * N)
+    var device_c_ref = ctx.enqueue_create_buffer[.float32](max_m * N)
 
     with device_a.map_to_host() as host_a, device_b.map_to_host() as host_b:
         for i in range(max_m * K):
@@ -63,52 +63,25 @@ def test_smallm_streaming[N: Int, K: Int](m: Int, ctx: DeviceContext) raises:
     ctx.enqueue_memset(device_c_ref, 0)
     vendor_blas.matmul(
         ctx,
-        c_ref_tt.to_layout_tensor(),
-        a_tt.to_layout_tensor(),
-        b_tt.to_layout_tensor(),
+        c_ref_tt,
+        a_tt,
+        b_tt,
         c_row_major=True,
         transpose_b=True,
     )
 
-    # The production entry points take graph-marshaled AnyOrigin tensors;
-    # rebind the test's concretely-originated buffers to match.
-    var b_shuf_dst = UnsafePointer[Scalar[dtype], MutAnyOrigin](
-        unsafe_from_address=Int(device_b_shuf.unsafe_ptr())
-    )
-    var b_src = UnsafePointer[Scalar[dtype], ImmutAnyOrigin](
-        unsafe_from_address=Int(device_b.unsafe_ptr())
-    )
-    smallm_preshuffle_b[dtype, k_static=K](b_shuf_dst, b_src, N, ctx)
-
-    var a_ptr = UnsafePointer[Scalar[dtype], ImmutAnyOrigin](
-        unsafe_from_address=Int(device_a.unsafe_ptr())
-    )
-    comptime a_layout = row_major[max_m, K]()
-    var a_any = TileTensor[dtype, type_of(a_layout), ImmutAnyOrigin](
-        a_ptr, a_layout
-    )
-    var c_ptr = UnsafePointer[Scalar[DType.float32], MutAnyOrigin](
-        unsafe_from_address=Int(device_c.unsafe_ptr())
-    )
-    comptime c_layout = row_major[max_m, N]()
-    var c_any = TileTensor[DType.float32, type_of(c_layout), MutAnyOrigin](
-        c_ptr, c_layout
-    )
-    var b_shuf_src = UnsafePointer[Scalar[dtype], ImmutAnyOrigin](
-        unsafe_from_address=Int(device_b_shuf.unsafe_ptr())
-    )
-    var scratch_ptr = UnsafePointer[Scalar[dtype], MutAnyOrigin](
-        unsafe_from_address=Int(device_scratch.unsafe_ptr())
+    smallm_preshuffle_b[dtype, k_static=K](
+        device_b_shuf.unsafe_ptr(), device_b.unsafe_ptr().as_imm(), N, ctx
     )
 
     ctx.enqueue_memset(device_c, 0)
     # A small grid cap forces the grid-strided column loop to iterate even at
     # the test's small N (production caps at 512 blocks).
     smallm_streaming_matmul[k_static=K, max_grid_blocks=8](
-        c_any,
-        a_any,
-        b_shuf_src,
-        scratch_ptr,
+        c_tt,
+        a_tt.as_imm(),
+        device_b_shuf.unsafe_ptr().as_imm(),
+        device_scratch.unsafe_ptr(),
         m,
         N,
         ctx,
@@ -133,16 +106,8 @@ def test_smallm_streaming[N: Int, K: Int](m: Int, ctx: DeviceContext) raises:
                 if printed < 10:
                     var row, col = divmod(i, N)
                     print(
-                        "Mismatch at (",
-                        row,
-                        ",",
-                        col,
-                        "): actual=",
-                        actual,
-                        " expected=",
-                        expected,
-                        " diff=",
-                        diff,
+                        t"Mismatch at ( {row} , {col} ): actual= {actual} "
+                        t" expected= {expected}  diff= {diff}"
                     )
                     printed += 1
                 errors += 1

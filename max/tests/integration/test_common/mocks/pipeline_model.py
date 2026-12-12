@@ -17,17 +17,14 @@ from typing import cast
 from unittest.mock import Mock
 
 import numpy as np
+from max import tree
 from max.driver import CPU, Buffer, Device
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef
 from max.graph.weights import Weights, WeightsAdapter
-from max.nn.kv_cache import (
-    KVCacheInputsInterface,
-    KVCacheParams,
-    MHAKVCacheParams,
-)
-from max.nn.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.kv_cache import KVCacheInputs, KVCacheParams, MHAKVCacheParams
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import TextContext
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -36,8 +33,13 @@ from max.pipelines.lib import (
     PipelineConfig,
     PipelineModelWithKVCache,
 )
+from max.pipelines.lib.memory_plan import MemoryPlan
 from max.pipelines.lora import LoRAManagerV3
 from transformers import AutoConfig
+
+# The mock model's sequence-length clamp; plan builders use it to populate
+# mock plans the way the estimator would.
+MOCK_MODEL_MAX_SEQ_LEN = 1200
 
 
 class MockModelInputs(ModelInputs):
@@ -45,7 +47,7 @@ class MockModelInputs(ModelInputs):
         self,
         active_batch_size: int,
         eos_prob: float,
-        kv_cache_inputs: KVCacheInputsInterface[Buffer, Buffer] | None = None,
+        kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = None,
         return_n_logits: int | Buffer = 1,
     ) -> None:
         self.active_batch_size = active_batch_size
@@ -57,7 +59,7 @@ class MockModelInputs(ModelInputs):
             np.array([0, max(active_batch_size, 1)], dtype=np.uint32)
         )
         self.signal_buffers: list[Buffer] = []
-        self.kv_cache_inputs: KVCacheInputsInterface[Buffer, Buffer] | None = (
+        self.kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = (
             kv_cache_inputs
         )
         if isinstance(return_n_logits, Buffer):
@@ -74,7 +76,11 @@ class MockModelInputs(ModelInputs):
             self.input_row_offsets,
             self.return_n_logits,
             *self.signal_buffers,
-            *(self.kv_cache_inputs.flatten() if self.kv_cache_inputs else ()),
+            *(
+                tree.leaves(self.kv_cache_inputs)
+                if self.kv_cache_inputs
+                else ()
+            ),
         )
 
 
@@ -85,6 +91,8 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         session: InferenceSession,
         kv_cache_config: KVCacheConfig,
         weights: Weights,
+        *,
+        memory_plan: MemoryPlan,
         devices: list[Device] = [],  # noqa: B006
         adapter: WeightsAdapter | None = None,
         return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN,
@@ -92,6 +100,7 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         max_batch_size: int = 1,
     ) -> None:
         self.pipeline_config = pipeline_config
+        self.memory_plan = memory_plan
         self.max_batch_size = max_batch_size
         self.vocab_size = pipeline_config.vocab_size  # type: ignore
         self.eos_token = pipeline_config.eos_token  # type: ignore
@@ -113,9 +122,6 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         # These mypy ignores, are needed to smuggle in these settings without
         # reworking these globally.
         self.eos_prob = pipeline_config.eos_prob  # type: ignore
-        self.max_seq_len = self.calculate_max_seq_len(
-            pipeline_config, self.huggingface_config
-        )
         self._lora_manager = (
             LoRAManagerV3(
                 config=self.pipeline_config.lora,
@@ -143,16 +149,6 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
         return config
 
     @classmethod
-    def calculate_max_seq_len(
-        cls, pipeline_config: PipelineConfig, huggingface_config: AutoConfig
-    ) -> int:
-        MAX_LENGTH = 1200
-        if pipeline_config.model.max_length:
-            return min(MAX_LENGTH, pipeline_config.model.max_length)
-
-        return MAX_LENGTH
-
-    @classmethod
     def get_kv_params(
         cls,
         huggingface_config: AutoConfig,
@@ -170,20 +166,6 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
             devices=devices,
             data_parallel_degree=pipeline_config.model.data_parallel_degree,
         )
-
-    @classmethod
-    def infer_optional_batch_size(
-        cls,
-        pipeline_config: PipelineConfig,
-        available_cache_memory: int,
-        huggingface_config: AutoConfig,
-        devices: list[Device],
-    ) -> int:
-        return 16
-
-    @classmethod
-    def estimate_weights_size(cls, pipeline_config: PipelineConfig) -> int:
-        return 1000000
 
     def execute(
         self,
@@ -211,7 +193,7 @@ class MockPipelineModel(PipelineModelWithKVCache):  # type: ignore[type-arg]
     def prepare_initial_token_inputs(
         self,
         replica_batches: Sequence[Sequence[TextContext]],
-        kv_cache_inputs: KVCacheInputsInterface[Buffer, Buffer] | None = None,
+        kv_cache_inputs: KVCacheInputs[Buffer, Buffer] | None = None,
         return_n_logits: int = 1,
     ) -> ModelInputs:
         actual_batch_size = sum(len(batch) for batch in replica_batches)

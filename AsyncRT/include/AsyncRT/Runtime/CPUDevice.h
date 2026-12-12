@@ -32,6 +32,7 @@
 #include "Support/ReferenceCounted.h"
 #include "Support/STLExtras.h"
 #include "Support/StringExtras.h"
+#include "Support/SymbolExport.h"
 #include "Support/Threading/HWInfo.h"
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/StringRef.h"
@@ -61,8 +62,21 @@ struct AllocatorOptions {
   bool useAfterFreeAllocator = false;
 };
 
+/// The worker busy-wait time in microseconds when no option sets it:
+/// MODULAR_THREAD_BUSY_WAIT_US if set, 200 otherwise. Every place that
+/// defaults this value calls here, because getOrCreateCPUDevice() requires
+/// all callers to agree on it.
+inline size_t getDefaultThreadBusyWaitTime() {
+  if (auto env = llvm::sys::Process::GetEnv("MODULAR_THREAD_BUSY_WAIT_US")) {
+    size_t value;
+    if (!llvm::StringRef(*env).getAsInteger(10, value))
+      return value;
+  }
+  return 200;
+}
+
 /// Collects all the options which influence a cpuDevice.
-struct CPUDeviceOptions {
+struct MODULAR_CXX_EXPORT CPUDeviceOptions {
   enum class AllocatorType {
     /// Allocator that just calls malloc/free.
     kMalloc,
@@ -95,7 +109,10 @@ struct CPUDeviceOptions {
     kSOProfiler
   };
 
-  size_t numThreads = 0;
+  /// Process-wide runtime.num_threads setting, or zero for automatic selection.
+  static size_t getConfiguredNumThreads();
+
+  size_t numThreads = getConfiguredNumThreads();
   size_t maxThreads = 0;
 
   /// Filepath to write profile to, which enables profiling only if set.
@@ -120,14 +137,7 @@ struct CPUDeviceOptions {
   bool mainWillDonate = true;
   // TODO arekay - revert to time units
   //  std::chrono::microseconds threadBusyWaitTime = 200us;
-  size_t threadBusyWaitTime = []() -> size_t {
-    if (auto env = llvm::sys::Process::GetEnv("MODULAR_THREAD_BUSY_WAIT_US")) {
-      size_t value;
-      if (!llvm::StringRef(*env).getAsInteger(10, value))
-        return value;
-    }
-    return 200;
-  }();
+  size_t threadBusyWaitTime = getDefaultThreadBusyWaitTime();
   // Affinity is disabled by default due to performance issues with multiple
   // processes. Can be enabled by MODULAR_ENABLE_AFFINITY environment variable,
   // which in turn can be overridden by --cpu-affinity CLI flag.
@@ -320,7 +330,8 @@ enum class CPUDeviceSource {
 /// Runtime is reference-counted so that CPUDeviceRef can be RCRef<CPUDevice>
 /// and support shared ownership. It inherits ReferenceCounted and must only be
 /// destroyed via dropRef().
-class CPUDevice final : public M::ReferenceCounted<CPUDevice> {
+class MODULAR_CXX_EXPORT CPUDevice final
+    : public M::ReferenceCounted<CPUDevice> {
 public:
   /// Construct cpuDevice with the already reserved cpuDevicePtr, and already
   /// created allocator and workQueue. The work queue must have been constructed

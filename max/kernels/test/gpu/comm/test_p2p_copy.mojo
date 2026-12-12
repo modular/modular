@@ -15,14 +15,14 @@ from std.math import ceildiv
 from std.sys import get_defined_int
 
 from comm.sync import enable_p2p
-from std.gpu import global_idx
+from max.gpu import global_idx
 from max.gpu.host import DeviceBuffer, DeviceContext
 from std.testing import assert_almost_equal, assert_true
 
 
 def p2p_copy_kernel(
-    dst: UnsafePointer[Float32, MutAnyOrigin],
-    src: UnsafePointer[Float32, ImmutAnyOrigin],
+    dst: MutPointer[Float32, MutAnyOrigin],
+    src: ImmPointer[Float32, ImmAnyOrigin],
     num_elements_dev: Int32,
 ):
     # `Int` is not device-passable; widen the fixed-width arg.
@@ -34,8 +34,8 @@ def p2p_copy_kernel(
 
 def launch_p2p_copy_kernel(
     ctx1: DeviceContext,
-    dst_buf: DeviceBuffer[DType.float32],
-    src_buf: DeviceBuffer[DType.float32],
+    dst_buf: DeviceBuffer[.float32],
+    src_buf: DeviceBuffer[.float32],
     num_elements: Int,
 ) raises:
     comptime BLOCK_SIZE = 256
@@ -67,7 +67,7 @@ def main() raises:
     # Create contexts for both devices
     var ctx1 = DeviceContext(device_id=0)
     var ctx2 = DeviceContext(device_id=1)
-    var can_access_p2p = ctx1.can_access(ctx2)
+    var can_access_p2p = ctx1.device().can_access_peer(ctx2.device())
     print("ctx1 can access ctx2: ", can_access_p2p)
     if not can_access_p2p:
         print("Skipping test as ctx1 cannot access ctx2")
@@ -76,9 +76,9 @@ def main() raises:
     print("Checkpoint - successfully enabled peer access")
 
     # Create and initialize device buffers
-    var dst_buf = ctx1.create_buffer_sync[DType.float32](length)
+    var dst_buf = ctx1.create_buffer_sync[.float32](length)
     dst_buf.enqueue_fill(1.0)
-    var src_buf = ctx2.create_buffer_sync[DType.float32](length)
+    var src_buf = ctx2.create_buffer_sync[.float32](length)
 
     # Initialize source data
     with src_buf.map_to_host() as host_data:

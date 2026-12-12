@@ -15,6 +15,7 @@
 #define SUPPORT_THREADING_SPINWAITER_H
 
 #include "Support/PlatformUtils.h"
+#include "Support/SymbolExport.h"
 
 #include <chrono>
 #include <cstddef>
@@ -28,7 +29,7 @@ namespace M {
 
 namespace Detail {
 // This is the non-templated base class of SpinWaiter.
-class SpinWaiterBase {
+class MODULAR_CXX_EXPORT SpinWaiterBase {
 protected:
   enum {
     // This is the number of times we will spin without doing any system
@@ -43,6 +44,8 @@ protected:
   };
 
   bool yieldToOS();
+  // Mojo's SpinWaiter class contains inline storage for SpinWaiter<true>
+  // if this data member is changed remember to update std.utils.lock.mojo
   size_t iterations = 0;
 };
 } // namespace Detail
@@ -75,7 +78,7 @@ public:
         // The client can disable the more expensive yielding mechanisms below
         // by setting "shouldYieldToOS" to true.
         !shouldYieldToOS) {
-#if MODULAR_WINDOWS
+#if MODULAR_WINDOWS && MODULAR_X86_64
       _mm_pause();
 #elif MODULAR_X86_64
       __builtin_ia32_pause();

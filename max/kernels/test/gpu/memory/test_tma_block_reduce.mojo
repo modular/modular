@@ -16,14 +16,13 @@ from std.random import rand
 from std.sys import argv
 from std.sys.info import simd_width_of, size_of
 
-import std.gpu.primitives.warp as warp
-from max.gpu.host import DeviceContext, get_gpu_target
+import max.gpu.primitives.warp as warp
+from max.gpu.host import DeviceContext
 from max.gpu.host.nvidia.tma import TMADescriptor, create_tma_descriptor
-from std.gpu import (
+from max.gpu import (
     block_dim,
     block_idx,
     thread_idx,
-    WARP_SIZE,
     lane_id,
     warp_id,
 )
@@ -37,25 +36,26 @@ from max.gpu.sync import (
     mbarrier_init,
     mbarrier_try_wait_parity_shared,
 )
-from std.memory import unsafe_stack_allocation
 from std.testing import assert_almost_equal
 
-from std.utils.index import Index, IndexList
+from std.utils.index import IndexList
 from std.utils.numerics import get_accum_type
 
-from layout import TileTensor, Coord, Idx, row_major
+from layout import TileTensor, Coord, row_major, Idx
 
 
-@always_inline
+@inline(.always)
 def block_reduce[
     dtype: DType, max_warps_per_block: Int = 32
 ](val: Scalar[dtype]) -> Scalar[dtype]:
-    var m2_shared = unsafe_stack_allocation[
-        max_warps_per_block, dtype, address_space=AddressSpace.SHARED
-    ]()
-    var m2_broadcast = unsafe_stack_allocation[
-        1, dtype, address_space=AddressSpace.SHARED
-    ]()
+    @__address_space(.shared)
+    var m2_shared_storage = Array[Scalar[dtype], max_warps_per_block](
+        uninitialized=True
+    )
+    var m2_shared = m2_shared_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var m2_broadcast_storage = Array[Scalar[dtype], 1](uninitialized=True)
+    var m2_broadcast = m2_broadcast_storage.unsafe_ptr()
 
     var tid = thread_idx.x
     for i in range(tid, max_warps_per_block, block_dim.x):
@@ -90,10 +90,15 @@ def global_reduction_kernel[
     accum_type: DType,
     simd_width: Int,
     max_warps_per_block: Int,
-    input_fn: def[width: Int, _rank: Int](
-        idx: IndexList[_rank]
-    ) capturing -> SIMD[dtype, width],
-](d_out: UnsafePointer[Scalar[accum_type], MutAnyOrigin], num_cols_dev: Int32,):
+    InputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[width: Int, _rank: Int](idx: IndexList[_rank]) -> SIMD[dtype, width],
+    out_origin: MutOrigin,
+](
+    d_out: MutPointer[Scalar[accum_type], out_origin],
+    num_cols_dev: Int32,
+    input_fn: InputFnType,
+):
     # `Int` is not device-passable; widen the fixed-width arg.
     var num_cols = Int(num_cols_dev)
     var tid = thread_idx.x
@@ -102,9 +107,7 @@ def global_reduction_kernel[
     var vec_data = SIMD[accum_type, simd_width](0)
 
     if idx < num_cols:
-        vec_data = input_fn[simd_width, 2](IndexList[2](row, idx)).cast[
-            accum_type
-        ]()
+        vec_data = input_fn[simd_width, 2]((row, idx)).cast[accum_type]()
 
     var thread_sum = vec_data.reduce_add()
 
@@ -121,28 +124,29 @@ def tma_reduction_kernel[
     dtype: DType,
     accum_type: DType,
     simd_width: Int,
+    data_origin: MutOrigin,
+    out_origin: MutOrigin,
 ](
     descriptor: TMADescriptor,
     rows_dev: Int32,
     cols_dev: Int32,
-    d_data: UnsafePointer[Scalar[dtype], ImmutAnyOrigin],
-    d_out: UnsafePointer[Scalar[accum_type], MutAnyOrigin],
+    d_data: MutPointer[Scalar[dtype], data_origin],
+    d_out: MutPointer[Scalar[accum_type], out_origin],
 ):
     # `Int` is not device-passable; widen the fixed-width args.
-    var rows = Int(rows_dev)
     var cols = Int(cols_dev)
     var shmem = external_memory[
-        Scalar[dtype], address_space=AddressSpace.SHARED, alignment=128
+        Scalar[dtype], address_space=.shared, alignment=128
     ]()
     # Calculate elements offset for this block (row).
     var block_offset = block_idx.x
 
     # Create barrier for TMA transfer from GMEM to SMEM.
-    var mbar = unsafe_stack_allocation[
-        1, Int64, address_space=AddressSpace.SHARED
-    ]()
+    @__address_space(.shared)
+    var mbar_storage = Array[Int64, 1](uninitialized=True)
+    var mbar = mbar_storage.unsafe_ptr()
 
-    var descriptor_ptr = UnsafePointer(to=descriptor).bitcast[NoneType]()
+    var descriptor_ptr = Pointer(to=descriptor).unsafe_bitcast[NoneType]()
     mbarrier_init(mbar, 1)
 
     if thread_idx.x == 0:
@@ -153,7 +157,7 @@ def tma_reduction_kernel[
             shmem,
             descriptor_ptr,
             mbar,
-            Index(0, block_offset),
+            (Idx[0], block_offset),
         )
 
     # Wait for TMA to complete (expected_bytes transferred).
@@ -163,7 +167,7 @@ def tma_reduction_kernel[
     var vec_data = SIMD[accum_type, simd_width](0)
     var idx = thread_idx.x * simd_width
     if idx < cols:
-        vec_data = shmem.load[width=simd_width](idx).cast[accum_type]()
+        vec_data = shmem.unsafe_load[width=simd_width](idx).cast[accum_type]()
     var local_sum = vec_data.reduce_add()
 
     # Block reduction of local sums.
@@ -176,15 +180,16 @@ def tma_reduction_kernel[
 
 def test_tma_block_reduce[
     dtype: DType, use_tma: Bool
-](ctx: DeviceContext, rows: Int, cols: Int, benchmark: Bool = False,) raises:
+](ctx: DeviceContext[], rows: Int, cols: Int, benchmark: Bool = False,) raises:
     var n = rows * cols
-    comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
-    comptime max_warps_per_block = ctx.default_device_info.max_thread_block_size // WARP_SIZE
+    comptime warp_size = ctx.default_device_info.warp_size
+    comptime simd_width = simd_width_of[dtype, target=ctx.target]()
+    comptime max_warps_per_block = ctx.default_device_info.max_thread_block_size // warp_size
     comptime accum_type = get_accum_type[dtype]()
 
-    var h_data = alloc[Scalar[dtype]](n)
+    var h_data = List(length=n, fill=Scalar[dtype](0))
     var expected_sum = Scalar[accum_type](0)
-    rand[dtype](h_data, n)
+    rand(h_data)
     for i in range(n):
         expected_sum += h_data[i].cast[accum_type]()
 
@@ -193,29 +198,34 @@ def test_tma_block_reduce[
 
     var grid_dim = rows
     var block_dim = min(
-        ceildiv(ceildiv(cols, simd_width), WARP_SIZE) * WARP_SIZE,
-        WARP_SIZE * max_warps_per_block,
+        ceildiv(ceildiv(cols, simd_width), warp_size) * warp_size,
+        warp_size * max_warps_per_block,
     )
 
-    var result_host = alloc[Scalar[accum_type]](grid_dim)
+    var result_host = List(length=grid_dim, fill=Scalar[accum_type](0))
     var d_out = ctx.enqueue_create_buffer[accum_type](grid_dim)
     ctx.enqueue_memset(d_out, 0)
 
     # Define the kernel launch function for benchmarking
-    @__parameter
-    @always_inline
-    def kernel_launch(ctx: DeviceContext) raises -> None:
+    @inline(.always)
+    def kernel_launch(
+        ctx: DeviceContext[],
+    ) raises {mut d_data, mut d_out, imm} -> None:
         comptime if use_tma:
-            var tma_desc = create_tma_descriptor[dtype, 2](
+            var tma_desc = create_tma_descriptor[dtype](
                 d_data,
                 (rows, cols),
-                (cols, 1),
-                (1, cols),
+                (cols, Idx[1]),
+                (Idx[1], cols),
             )
             # Calculate shared memory size needed per row.
             var shared_mem_bytes = cols * size_of[dtype]()
             comptime kernel = tma_reduction_kernel[
-                dtype, accum_type, simd_width
+                dtype,
+                accum_type,
+                simd_width,
+                origin_of(d_data),
+                origin_of(d_out),
             ]
             ctx.enqueue_function[kernel](
                 tma_desc,
@@ -231,12 +241,10 @@ def test_tma_block_reduce[
             var data_buf = TileTensor(d_data, row_major(rows, cols))
 
             # Change the input function to match RMS norm pattern
-            @__copy_capture(data_buf)
-            @always_inline
-            @__parameter
+            @inline(.always)
             def input_fn_2d[
                 width: Int, _rank: Int
-            ](idx: IndexList[_rank]) -> SIMD[dtype, width]:
+            ](idx: IndexList[_rank]) {var data_buf} -> SIMD[dtype, width]:
                 var coord = Coord(idx)
                 comptime assert data_buf.flat_rank >= coord.flat_rank
                 return data_buf.load[width=width](coord)
@@ -246,12 +254,14 @@ def test_tma_block_reduce[
                 accum_type,
                 simd_width,
                 max_warps_per_block,
-                input_fn_2d,
+                type_of(input_fn_2d),
+                origin_of(d_out),
             ]
 
             ctx.enqueue_function[kernel](
                 d_out,
                 Int32(cols),  # num_cols
+                host_args=(input_fn_2d,),
                 grid_dim=grid_dim,
                 block_dim=block_dim,
             )
@@ -266,18 +276,10 @@ def test_tma_block_reduce[
             kernel_launch(ctx)
 
         # Timed runs
-        var total_time = ctx.execution_time[kernel_launch](num_iters)
+        var total_time = ctx.execution_time(kernel_launch, num_iters)
         var avg_time_ms = Float64(total_time) / Float64(num_iters) * 1e6
 
-        print(
-            "  Average kernel time for:",
-            rows,
-            "x",
-            cols,
-            ":",
-            avg_time_ms,
-            "ms",
-        )
+        print(t"  Average kernel time for: {rows} x {cols} : {avg_time_ms} ms")
     else:
         # Single run for correctness testing.
         kernel_launch(ctx)
@@ -296,8 +298,8 @@ def test_tma_block_reduce[
         atol=1e-2,
     )
 
-    h_data.free()
-    result_host.free()
+    # Keep `h_data` alive until its async copy completes.
+    _ = h_data^
     _ = d_data
     _ = d_out
 

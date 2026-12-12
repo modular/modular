@@ -17,19 +17,15 @@ comptime tM = 8
 comptime tN = 4
 
 
-@always_inline
+@inline(.always)
 def mm(
     k: Int,
-    a: UnsafePointer[
-        Scalar[DType.float32], _, address_space=AddressSpace.SHARED
-    ],
+    a: Pointer[Float32, _, address_space=.shared],
     lda: Int,
-    b: UnsafePointer[
-        Scalar[DType.float32], _, address_space=AddressSpace.SHARED
-    ],
+    b: Pointer[Float32, _, address_space=.shared],
     ldb: Int,
-    c: SIMD[DType.float32, tM * tN],
-) -> SIMD[DType.float32, tM * tN]:
+    c: SIMD[.float32, tM * tN],
+) -> SIMD[.float32, tM * tN]:
     """Compute matrix multiplication: c += a @ b.
 
     Args:

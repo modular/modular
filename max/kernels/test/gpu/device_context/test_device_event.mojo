@@ -12,15 +12,22 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.math import ceildiv
-from std.gpu import global_idx
-from max.gpu.host import DeviceBuffer, DeviceContext, DeviceEvent, DeviceStream
+from max.gpu import global_idx
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    DeviceEvent,
+    DeviceStream,
+)
 from std.testing import assert_equal
 
 
 # Simple kernel for testing event synchronization
-def simple_kernel(
-    input: UnsafePointer[Float32, ImmutAnyOrigin],
-    output: UnsafePointer[Float32, MutAnyOrigin],
+def simple_kernel[
+    in_origin: ImmOrigin, out_origin: MutOrigin
+](
+    input: ImmPointer[Float32, in_origin],
+    output: MutPointer[Float32, out_origin],
     len_dev: Int32,
     multiplier: Float32,
 ):
@@ -34,8 +41,8 @@ def simple_kernel(
 
 # Kernel that does more work to test timing
 def heavy_kernel(
-    input: UnsafePointer[Float32, ImmutAnyOrigin],
-    output: UnsafePointer[Float32, MutAnyOrigin],
+    input: ImmPointer[Float32, _],
+    output: MutPointer[Float32, _],
     len: Int,
     iterations: Int,
 ):
@@ -57,15 +64,15 @@ def test_event_record_and_synchronize(ctx: DeviceContext) raises:
     comptime multiplier = Float32(3.0)
 
     # Create buffers
-    var input_host = ctx.enqueue_create_host_buffer[DType.float32](length)
-    var output_host = ctx.enqueue_create_host_buffer[DType.float32](length)
+    var input_host = ctx.enqueue_create_host_buffer[.float32](length)
+    var output_host = ctx.enqueue_create_host_buffer[.float32](length)
 
     # Initialize input data
     for i in range(length):
         input_host[i] = Float32(i)
 
-    var input_device = ctx.enqueue_create_buffer[DType.float32](length)
-    var output_device = ctx.enqueue_create_buffer[DType.float32](length)
+    var input_device = ctx.enqueue_create_buffer[.float32](length)
+    var output_device = ctx.enqueue_create_buffer[.float32](length)
 
     # Copy input to device
     ctx.enqueue_copy(input_device, input_host)
@@ -73,7 +80,9 @@ def test_event_record_and_synchronize(ctx: DeviceContext) raises:
     # Create event and stream
     var event = ctx.create_event()
     var stream = ctx.create_stream()
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
 
     # Launch kernel on stream
     stream.enqueue_function(
@@ -110,19 +119,16 @@ def test_stream_enqueue_wait_for(ctx: DeviceContext) raises:
     comptime multiplier2 = Float32(3.0)
 
     # Create buffers
-    var input_host = ctx.enqueue_create_host_buffer[DType.float32](length)
-    var intermediate_host = ctx.enqueue_create_host_buffer[DType.float32](
-        length
-    )
-    var output_host = ctx.enqueue_create_host_buffer[DType.float32](length)
+    var input_host = ctx.enqueue_create_host_buffer[.float32](length)
+    var output_host = ctx.enqueue_create_host_buffer[.float32](length)
 
     # Initialize input
     for i in range(length):
         input_host[i] = Float32(i)
 
-    var input_device = ctx.enqueue_create_buffer[DType.float32](length)
-    var intermediate_device = ctx.enqueue_create_buffer[DType.float32](length)
-    var output_device = ctx.enqueue_create_buffer[DType.float32](length)
+    var input_device = ctx.enqueue_create_buffer[.float32](length)
+    var intermediate_device = ctx.enqueue_create_buffer[.float32](length)
+    var output_device = ctx.enqueue_create_buffer[.float32](length)
 
     ctx.enqueue_copy(input_device, input_host)
     ctx.synchronize()
@@ -131,7 +137,9 @@ def test_stream_enqueue_wait_for(ctx: DeviceContext) raises:
     var stream1 = ctx.create_stream()
     var stream2 = ctx.create_stream()
     var event = ctx.create_event()
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
 
     # Stream 1: input -> intermediate (multiply by multiplier1)
     stream1.enqueue_function(
@@ -180,27 +188,29 @@ def test_multiple_events_synchronization(ctx: DeviceContext) raises:
     comptime num_streams = 4
 
     # Create input data
-    var input_host = ctx.enqueue_create_host_buffer[DType.float32](length)
+    var input_host = ctx.enqueue_create_host_buffer[.float32](length)
     for i in range(length):
         input_host[i] = Float32(i)
 
-    var input_device = ctx.enqueue_create_buffer[DType.float32](length)
+    var input_device = ctx.enqueue_create_buffer[.float32](length)
     ctx.enqueue_copy(input_device, input_host)
     ctx.synchronize()
 
     # Create multiple streams, events, and output buffers
-    var streams = List[DeviceStream]()
+    var streams = List[DeviceStream[ctx.target]]()
     var events = List[DeviceEvent]()
-    var output_devices = List[DeviceBuffer[DType.float32]]()
+    var output_devices = List[DeviceBuffer[.float32]]()
     var multipliers = List[Float32]()
 
     for i in range(num_streams):
         streams.append(ctx.create_stream())
         events.append(ctx.create_event())
-        output_devices.append(ctx.enqueue_create_buffer[DType.float32](length))
+        output_devices.append(ctx.enqueue_create_buffer[.float32](length))
         multipliers.append(Float32(i + 1))
 
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
 
     # Launch kernels on all streams
     for i in range(num_streams):
@@ -222,7 +232,7 @@ def test_multiple_events_synchronization(ctx: DeviceContext) raises:
 
     # Verify results from all streams
     for stream_idx in range(num_streams):
-        var output_host = ctx.enqueue_create_host_buffer[DType.float32](length)
+        var output_host = ctx.enqueue_create_host_buffer[.float32](length)
         ctx.enqueue_copy(output_host, output_devices[stream_idx])
         ctx.synchronize()
 
@@ -238,18 +248,18 @@ def test_event_dependency_chain(ctx: DeviceContext) raises:
     comptime length = 128
 
     # Create input data
-    var input_host = ctx.enqueue_create_host_buffer[DType.float32](length)
+    var input_host = ctx.enqueue_create_host_buffer[.float32](length)
     for i in range(length):
         input_host[i] = Float32(i)
 
-    var input_device = ctx.enqueue_create_buffer[DType.float32](length)
+    var input_device = ctx.enqueue_create_buffer[.float32](length)
     ctx.enqueue_copy(input_device, input_host)
     ctx.synchronize()
 
     # Create chain: input -> buffer1 -> buffer2 -> buffer3
-    var buffer1 = ctx.enqueue_create_buffer[DType.float32](length)
-    var buffer2 = ctx.enqueue_create_buffer[DType.float32](length)
-    var buffer3 = ctx.enqueue_create_buffer[DType.float32](length)
+    var buffer1 = ctx.enqueue_create_buffer[.float32](length)
+    var buffer2 = ctx.enqueue_create_buffer[.float32](length)
+    var buffer3 = ctx.enqueue_create_buffer[.float32](length)
 
     var stream1 = ctx.create_stream()
     var stream2 = ctx.create_stream()
@@ -261,7 +271,9 @@ def test_event_dependency_chain(ctx: DeviceContext) raises:
     var event1_copied = event1
     var event2_moved = event2^
 
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
 
     # Stage 1: input -> buffer1 (multiply by 2)
     stream1.enqueue_function(
@@ -304,7 +316,7 @@ def test_event_dependency_chain(ctx: DeviceContext) raises:
     stream3.synchronize()
 
     # Copy result back and verify
-    var output_host = ctx.enqueue_create_host_buffer[DType.float32](length)
+    var output_host = ctx.enqueue_create_host_buffer[.float32](length)
     ctx.enqueue_copy(output_host, buffer3)
     ctx.synchronize()
 
@@ -323,14 +335,14 @@ def test_event_across_context_streams(ctx: DeviceContext) raises:
     comptime multiplier = Float32(4.0)
 
     # Create buffers
-    var input_host = ctx.enqueue_create_host_buffer[DType.float32](length)
-    var output_host = ctx.enqueue_create_host_buffer[DType.float32](length)
+    var input_host = ctx.enqueue_create_host_buffer[.float32](length)
+    var output_host = ctx.enqueue_create_host_buffer[.float32](length)
 
     for i in range(length):
         input_host[i] = Float32(i)
 
-    var input_device = ctx.enqueue_create_buffer[DType.float32](length)
-    var output_device = ctx.enqueue_create_buffer[DType.float32](length)
+    var input_device = ctx.enqueue_create_buffer[.float32](length)
+    var output_device = ctx.enqueue_create_buffer[.float32](length)
 
     # Use default stream for input copy
     ctx.enqueue_copy(input_device, input_host)
@@ -346,7 +358,9 @@ def test_event_across_context_streams(ctx: DeviceContext) raises:
     custom_stream.enqueue_wait_for(event)
 
     # Launch kernel on custom stream
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
     custom_stream.enqueue_function(
         func,
         input_device,

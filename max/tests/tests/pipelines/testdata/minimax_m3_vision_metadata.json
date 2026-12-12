@@ -1,0 +1,61 @@
+{
+  "minimax_m3": {
+    "image": {
+      "patch_size": 14,
+      "merge_size": 2,
+      "strategy": {
+        "rule": "smart_resize",
+        "min_pixels": 3136,
+        "max_pixels": 12845056,
+        "min_short_side_pixel": 112,
+        "default_max_long_side_pixel": 2016
+      },
+      "span": {
+        "static": {
+          "image_token_id": 200025,
+          "begin_marker": 200029,
+          "end_marker": 200030
+        }
+      },
+      "template_markers": null,
+      "video_layout": {
+        "mode": "per_frame"
+      }
+    },
+    "video": {
+      "patch_size": 14,
+      "merge_size": 2,
+      "strategy": {
+        "rule": "smart_resize",
+        "min_pixels": 3136,
+        "max_pixels": 12845056,
+        "min_short_side_pixel": 112,
+        "default_max_long_side_pixel": 672
+      },
+      "span": {
+        "static": {
+          "image_token_id": 200026,
+          "begin_marker": 200029,
+          "end_marker": 200030
+        }
+      },
+      "template_markers": null,
+      "video_layout": {
+        "mode": "per_segmented_clip",
+        "temporal_patch_size": 2,
+        "groups_per_segment": 4
+      }
+    },
+    "max_image_bytes": 67108864,
+    "max_video_bytes": 536870912,
+    "max_images_per_request": 200,
+    "max_videos_per_request": 20,
+    "prompt": {
+      "video_unit_separator": "",
+      "video_label_suffix": "",
+      "video_clip_open": "",
+      "video_clip_close": "",
+      "text_part_separator": "\n"
+    }
+  }
+}

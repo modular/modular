@@ -22,17 +22,15 @@ def test_maybe_partial_load() raises:
     comptime simd_size = 4
     comptime size = simd_size + 1
 
-    var a = Array[Float32, size](uninitialized=True)
-    for i in range(size):
-        a[i] = 1.0
+    var a = Array[Float32, size](fill=1.0)
 
     var vec = _simd_load_maybe_partial[simd_size, False](a.unsafe_ptr(), 0)
-    assert_equal(vec, SIMD[DType.float32, simd_size](1.0))
+    assert_equal(vec, SIMD[.float32, simd_size](1.0))
 
     vec = _simd_load_maybe_partial[simd_size, True](
         a.unsafe_ptr(), simd_size, 1
     )
-    assert_equal(vec, SIMD[DType.float32, simd_size](1.0, 0.0, 0.0, 0.0))
+    assert_equal(vec, SIMD[.float32, simd_size](1.0, 0.0, 0.0, 0.0))
 
 
 def test_accumulate[
@@ -44,10 +42,10 @@ def test_accumulate[
     #     [ 1.0, 1.0 ],
     #     [ 2.0, 2.0 ],
     #     [ 3.0, 3.0 ]]
-    var a = Array[Scalar[type], 2 * num_rows * length](uninitialized=True)
-    var a_base_ptr: UnsafePointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
+    var a = Array[Scalar[type], 2 * num_rows * length](fill={})
+    var a_base_ptr: MutPointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
     for i in range(2 * num_rows):
-        var a_ptr = a_base_ptr + i * length
+        var a_ptr = a_base_ptr.unsafe_offset(i * length)
         a_ptr[0] = Scalar[type](i)
         a_ptr[1] = Scalar[type](i)
 
@@ -56,14 +54,16 @@ def test_accumulate[
     #     [4 x 2.0, 4 x 2.0, 4 x 3.0, 4 x 3.0]]
     comptime b_size = 2 * num_cols * simd_size * length
     comptime kernel_width = num_cols * simd_size
-    var b = Array[Scalar[type], b_size](uninitialized=True)
-    var b_base_ptr: UnsafePointer[Scalar[type], origin_of(b)] = b.unsafe_ptr()
+    var b = Array[Scalar[type], b_size](fill={})
+    var b_base_ptr: MutPointer[Scalar[type], origin_of(b)] = b.unsafe_ptr()
 
     for i in range(2 * length):
-        var b_ptr = b_base_ptr + i * num_cols * simd_size
+        var b_ptr = b_base_ptr.unsafe_offset(i * num_cols * simd_size)
 
-        comptime for j in range(num_cols):
-            (b_ptr + j * simd_size).store(SIMD[type, simd_size](i))
+        for j in range(num_cols):
+            b_ptr.unsafe_offset(j * simd_size).unsafe_store(
+                SIMD[type, simd_size](i)
+            )
 
     var acc = _Accumulator[type, num_rows, num_cols, simd_size]()
     acc.init(0)
@@ -87,7 +87,7 @@ def test_accumulate[
         length,
         a.unsafe_ptr(),
         2 * length,
-        b_base_ptr + kernel_width,
+        b_base_ptr.unsafe_offset(kernel_width),
         kernel_width,
     )
 
@@ -107,9 +107,9 @@ def test_accumulate[
 
     acc.accumulate(
         length,
-        a_base_ptr + length,
+        a_base_ptr.unsafe_offset(length),
         2 * length,
-        b_base_ptr + kernel_width,
+        b_base_ptr.unsafe_offset(kernel_width),
         2 * kernel_width,
     )
 
@@ -137,10 +137,10 @@ def test_accumulate_with_offsets[
     #     [ 1.0, 1.0 ],
     #     [ 2.0, 2.0 ],
     #     [ 3.0, 3.0 ]]
-    var a = Array[Scalar[type], 2 * num_rows * length](uninitialized=True)
-    var a_base_ptr: UnsafePointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
+    var a = Array[Scalar[type], 2 * num_rows * length](fill={})
+    var a_base_ptr: MutPointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
     for i in range(2 * num_rows):
-        var a_ptr = a_base_ptr + i * length
+        var a_ptr = a_base_ptr.unsafe_offset(i * length)
         a_ptr[0] = Scalar[type](i)
         a_ptr[1] = Scalar[type](i)
 
@@ -149,19 +149,21 @@ def test_accumulate_with_offsets[
     #     [4 x 2.0, 4 x 2.0, 4 x 3.0, 4 x 3.0]]
     comptime b_size = 2 * num_cols * simd_size * length
     comptime kernel_width = num_cols * simd_size
-    var b = Array[Scalar[type], b_size](uninitialized=True)
-    var b_base_ptr: UnsafePointer[Scalar[type], origin_of(b)] = b.unsafe_ptr()
+    var b = Array[Scalar[type], b_size](fill={})
+    var b_base_ptr: MutPointer[Scalar[type], origin_of(b)] = b.unsafe_ptr()
 
     for i in range(2 * length):
-        var b_ptr = b_base_ptr + i * num_cols * simd_size
+        var b_ptr = b_base_ptr.unsafe_offset(i * num_cols * simd_size)
 
-        comptime for j in range(num_cols):
-            (b_ptr + j * simd_size).store(SIMD[type, simd_size](i))
+        for j in range(num_cols):
+            b_ptr.unsafe_offset(j * simd_size).unsafe_store(
+                SIMD[type, simd_size](i)
+            )
 
-    var a_base_stack = Array[Int32, num_rows](uninitialized=True)
+    var a_base_stack = Array[Int32, num_rows](
+        fill_with=lambda i: Int32(i * length)
+    )
     var a_base_offsets = TileTensor(a_base_stack, row_major[num_rows]())
-    a_base_offsets[0] = 0
-    a_base_offsets[1] = Int32(length)
 
     var acc = _Accumulator[type, num_rows, num_cols, simd_size]()
     acc.init(0)
@@ -192,7 +194,7 @@ def test_accumulate_with_offsets[
         a.unsafe_ptr(),
         a_base_offsets,
         0,
-        b_base_ptr + kernel_width,
+        b_base_ptr.unsafe_offset(kernel_width),
         kernel_width,
     )
 
@@ -220,7 +222,7 @@ def test_accumulate_with_offsets[
         a.unsafe_ptr(),
         a_base_offsets,
         0,
-        b_base_ptr + kernel_width,
+        b_base_ptr.unsafe_offset(kernel_width),
         2 * kernel_width,
     )
 
@@ -251,19 +253,19 @@ def test_load_store[
     comptime one_vec = SIMD[type, simd_size](1.0)
     comptime residual_vec = SIMD[type, simd_size](-1.0, 0.0, 0.0, 0.0)
 
-    var a = Array[Scalar[type], num_rows * row_size](uninitialized=True)
-    var a_ptr: UnsafePointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
+    var a = Array[Scalar[type], num_rows * row_size](fill={})
+    var a_ptr: MutPointer[Scalar[type], origin_of(a)] = a.unsafe_ptr()
 
     # A: [[ 4x0.0, 4x1.0, -1.0],
     #     [ 4x1.0, 4x2.0, -1.0]]
-    comptime for i in range(num_rows):
-        comptime for j in range(num_cols):
-            a_ptr.store(
+    for i in range(num_rows):
+        for j in range(num_cols):
+            a_ptr.unsafe_store(
                 i * row_size + j * simd_size,
                 SIMD[type, simd_size](i + j),
             )
 
-        a_ptr.store(
+        a_ptr.unsafe_store(
             i * row_size + num_cols * simd_size,
             SIMD[type, residual](-1.0),
         )
@@ -308,7 +310,7 @@ def test_load_store[
     var residual_vec1 = SIMD[type, residual](-2.0)
 
     # TODO: replace the following with simd.mojo:insert (after resolving its issue).
-    @always_inline
+    @inline(.always)
     def simd_insert(mut x: SIMD[type, _], y: SIMD[type, _]):
         comptime assert x.length >= y.length
 
@@ -322,9 +324,11 @@ def test_load_store[
     #            [ 4x1.0, 4x1.0, -2.0]]
     tile1.store[partial_store=True](a.unsafe_ptr(), row_size, residual)
 
-    assert_equal(a_ptr.load[width=residual](row_size - residual), residual_vec1)
     assert_equal(
-        a_ptr.load[width=residual](2 * row_size - residual),
+        a_ptr.unsafe_load[width=residual](row_size - residual), residual_vec1
+    )
+    assert_equal(
+        a_ptr.unsafe_load[width=residual](2 * row_size - residual),
         residual_vec1,
     )
 

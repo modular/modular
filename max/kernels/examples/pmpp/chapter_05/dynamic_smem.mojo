@@ -16,7 +16,7 @@
 # Uses parameterized tile width with shared memory
 
 from std.math import ceildiv, sqrt
-from std.gpu import block_idx, thread_idx
+from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from max.gpu.memory import external_memory
@@ -25,9 +25,9 @@ from max.gpu.memory import external_memory
 
 
 def matrixMulKernel(
-    M: UnsafePointer[Float32, MutUntrackedOrigin],
-    N: UnsafePointer[Float32, MutUntrackedOrigin],
-    P: UnsafePointer[Float32, MutUntrackedOrigin],
+    M: MutPointer[Float32, MutUntrackedOrigin],
+    N: MutPointer[Float32, MutUntrackedOrigin],
+    P: MutPointer[Float32, MutUntrackedOrigin],
     width_dim: Int32,
     tile_width_dim: Int32,
 ):
@@ -46,20 +46,16 @@ def matrixMulKernel(
     # Allocate shared memory using external_memory (following working pattern)
     # Use max tile size of 32x32 for allocation
     var Mds = rebind[
-        UnsafePointer[
-            Scalar[DType.float32],
-            MutUntrackedOrigin,
-            address_space=AddressSpace.SHARED,
-        ]
+        MutPointer[Float32, MutUntrackedOrigin, address_space=.shared]
     ](
         external_memory[
-            Scalar[DType.float32],
-            address_space=AddressSpace.SHARED,
+            Float32,
+            address_space=.shared,
             alignment=16,
             name="shared_dynamic_memory",
         ]()
     )
-    var Nds = Mds + 32 * 32  # Use max size for allocation
+    var Nds = Mds.unsafe_offset(32 * 32)  # Use max size for allocation
 
     var tx = thread_idx.x
     var ty = thread_idx.y
@@ -71,25 +67,19 @@ def matrixMulKernel(
     for ph in range(ceildiv(Width, tile_width)):
         # Collaborative loading of M and N tiles into shared memory
         if (Row < Width) and (ph * tile_width + tx) < Width:
-            Mds[ty * tile_width + tx] = Scalar[DType.float32](
-                M[Row * Width + ph * tile_width + tx]
-            )
+            Mds[ty * tile_width + tx] = M[Row * Width + ph * tile_width + tx]
         else:
-            Mds[ty * tile_width + tx] = Scalar[DType.float32](0.0)
+            Mds[ty * tile_width + tx] = 0.0
 
         if (ph * tile_width + ty) < Width and Col < Width:
-            Nds[ty * tile_width + tx] = Scalar[DType.float32](
-                N[(ph * tile_width + ty) * Width + Col]
-            )
+            Nds[ty * tile_width + tx] = N[(ph * tile_width + ty) * Width + Col]
         else:
-            Nds[ty * tile_width + tx] = Scalar[DType.float32](0.0)
+            Nds[ty * tile_width + tx] = 0.0
 
         barrier()
 
         for k in range(tile_width):
-            Pvalue += Float32(Mds[ty * tile_width + k]) * Float32(
-                Nds[k * tile_width + tx]
-            )
+            Pvalue += Mds[ty * tile_width + k] * Nds[k * tile_width + tx]
 
         barrier()
 
@@ -101,9 +91,9 @@ def matrixMulKernel(
 
 
 def cpu_matmul(
-    a: UnsafePointer[Float32, MutUntrackedOrigin],
-    b: UnsafePointer[Float32, MutUntrackedOrigin],
-    c: UnsafePointer[Float32, MutUntrackedOrigin],
+    a: ImmPointer[Float32, _],
+    b: ImmPointer[Float32, _],
+    c: MutPointer[Float32, _],
     width: Int,
 ):
     """CPU reference implementation for matrix multiplication.
@@ -121,8 +111,8 @@ def cpu_matmul(
 
 
 def initialize(
-    a: UnsafePointer[Float32, MutUntrackedOrigin],
-    b: UnsafePointer[Float32, MutUntrackedOrigin],
+    a: MutPointer[Float32, _],
+    b: MutPointer[Float32, _],
     width: Int,
 ):
     """Initialize input matrices with test data.
@@ -159,16 +149,13 @@ def main() raises:
     comptime dtype = DType.float32
 
     # declare and allocate buff mem
-    var h_a = alloc[Float32](total_bytes)
-    var h_b = alloc[Float32](total_bytes)
-    var h_c = alloc[Float32](total_bytes)
-    var h_ref = alloc[Float32](total_bytes)
+    var h_a = List(length=total_bytes, fill=Float32(0))
+    var h_b = List(length=total_bytes, fill=Float32(0))
+    var h_c = List(length=total_bytes, fill=Float32(0))
+    var h_ref = List(length=total_bytes, fill=Float32(0))
 
     # initialize and copy bufs
-    initialize(h_a, h_b, width)
-    for i in range(total_bytes):
-        h_c[i] = 0
-        h_ref[i] = 0
+    initialize(h_a.unsafe_ptr(), h_b.unsafe_ptr(), width)
 
     # Run GPU matrix multiplication
     with DeviceContext() as ctx:
@@ -213,7 +200,7 @@ def main() raises:
         ctx.synchronize()
 
     # call cpu ref
-    cpu_matmul(h_a, h_b, h_ref, width)
+    cpu_matmul(h_a.unsafe_ptr(), h_b.unsafe_ptr(), h_ref.unsafe_ptr(), width)
 
     # compare error
     for i in range(width * width):
@@ -230,11 +217,5 @@ def main() raises:
                 ", diff is",
                 diff,
             )
-
-    # free everything
-    h_a.free()
-    h_b.free()
-    h_c.free()
-    h_ref.free()
 
     print("Success")

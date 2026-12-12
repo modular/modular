@@ -16,7 +16,7 @@ from max.gpu.host import (
     DeviceContext,
 )
 from max.gpu.host import DeviceGraph, DeviceGraphBuilder
-from max.gpu.host.device_context import DeviceExternalFunction
+from max.gpu.host import DeviceExternalFunction
 from std.os import getenv
 from std.testing import assert_equal
 
@@ -30,18 +30,18 @@ def test_external_cubin_vec_add(ctx: DeviceContext) raises:
     var external_func = DeviceExternalFunction(
         ctx,
         function_name="vec_add",  # matches extern "C" name
-        # DeviceExternalFunction takes a StringSlice, which is probably wrong.
+        # DeviceExternalFunction takes a StringSpan, which is probably wrong.
         # The cubin is [very, very likely] invalid UTF8.
-        asm=String(StringSlice(unsafe_from_utf8=cubin_data)),
+        asm=String(StringSpan(unsafe_from_utf8=cubin_data)),
     )
 
     comptime length = 1024
     var block_dim = 32
     var grid_dim = length // block_dim
 
-    var in0 = ctx.enqueue_create_buffer[DType.float32](length)
-    var in1 = ctx.enqueue_create_buffer[DType.float32](length)
-    var out = ctx.enqueue_create_buffer[DType.float32](length)
+    var in0 = ctx.enqueue_create_buffer[.float32](length)
+    var in1 = ctx.enqueue_create_buffer[.float32](length)
+    var out = ctx.enqueue_create_buffer[.float32](length)
 
     with in0.map_to_host() as in0_host, in1.map_to_host() as in1_host:
         for i in range(length):
@@ -74,18 +74,18 @@ def test_external_cubin_vec_add_graph(ctx: DeviceContext) raises:
     var external_func = DeviceExternalFunction(
         ctx,
         function_name="vec_add",  # matches extern "C" name
-        # DeviceExternalFunction takes a StringSlice, which is probably wrong.
+        # DeviceExternalFunction takes a StringSpan, which is probably wrong.
         # The cubin is [very, very likely] invalid UTF8.
-        asm=String(StringSlice(unsafe_from_utf8=cubin_data)),
+        asm=String(StringSpan(unsafe_from_utf8=cubin_data)),
     )
 
     comptime length = 1024
     var block_dim = 32
     var grid_dim = length // block_dim
 
-    var in0 = ctx.enqueue_create_buffer[DType.float32](length)
-    var in1 = ctx.enqueue_create_buffer[DType.float32](length)
-    var out = ctx.enqueue_create_buffer[DType.float32](length)
+    var in0 = ctx.enqueue_create_buffer[.float32](length)
+    var in1 = ctx.enqueue_create_buffer[.float32](length)
+    var out = ctx.enqueue_create_buffer[.float32](length)
 
     with in0.map_to_host() as in0_host, in1.map_to_host() as in1_host:
         for i in range(length):

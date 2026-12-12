@@ -34,7 +34,7 @@ from max.gpu.host import DeviceBuffer, DeviceContext
 
 from layout import Coord, TileTensor, row_major
 
-from comm import Signal, MAX_GPUS, group_start, group_end
+from comm import Signal, group_start, group_end
 from comm.sync import init_signal_buffer
 from comm.sync import enable_p2p
 from comm.allreduce import allreduce
@@ -71,55 +71,55 @@ def _neg_zero_bits() -> Scalar[dtype]:
     lanes before pushing -- if that path is broken, real data is mistaken
     for the sentinel and the kernel deadlocks or returns wrong sums.
     """
-    return bitcast[dtype, 1](SIMD[DType.uint16, 1](0x8000))[0]
+    return bitcast[dtype, 1](UInt16(0x8000))[0]
 
 
-def _run_rms_norm_unfused(
-    in_ptr: UnsafePointer[Scalar[dtype], ImmutAnyOrigin],
-    out_ptr: UnsafePointer[Scalar[dtype], MutAnyOrigin],
-    gamma_ptr: UnsafePointer[Scalar[dtype], ImmutAnyOrigin],
+def _run_rms_norm_unfused[
+    epsilon: Float32
+](
+    in_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
+    out_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
+    gamma_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     M: Int,
     K: Int,
-    epsilon: Float32,
     ctx: DeviceContext,
 ) raises:
     """Per-device RMSNorm reading [M, K] from `in_ptr` and writing [M, K] to
     `out_ptr`. Wraps `rms_norm_gpu` with the minimal input/output lambdas it
     requires. Takes raw pointers (not DeviceBuffer) so callers can pass slice
     offsets into a larger buffer."""
-    var shape = Index(M, K)
+    var shape = (M, K)
     var in_view = TileTensor(in_ptr, row_major(Coord(shape)))
     var out_view = TileTensor(out_ptr, row_major(Coord(shape)))
     var gamma_view = TileTensor(gamma_ptr, row_major(Coord(Index(K))))
 
-    @always_inline
-    @__copy_capture(in_view)
-    @__parameter
-    def input_fn[width: Int](coords: Coord) -> SIMD[dtype, width]:
-        var idx = in_view.layout(coords)
-        return in_view.raw_load[width=width](idx)
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
+    def input_fn[width: Int](coords: Coord) {var in_view} -> SIMD[dtype, width]:
+        return in_view.load[width=width](coords)
 
-    @always_inline
-    @__copy_capture(out_view)
-    @__parameter
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
     def output_fn[
         width: SIMDLength, alignment: Int
-    ](coords: Coord, val: SIMD[dtype, width]) -> None:
-        var idx = out_view.layout(coords)
-        out_view.raw_store[width=width, alignment=alignment](idx, val)
+    ](coords: Coord, val: SIMD[dtype, width]) {var out_view} -> None:
+        out_view.store[alignment=alignment](coords, val)
 
     rms_norm_gpu[
         2,  # rank
-        input_fn,
-        output_fn,
+        epsilon=epsilon,
+        weight_offset=Float32(0),
         multiply_before_cast=True,
-    ](Coord(shape), gamma_view, epsilon, Scalar[dtype](0), ctx)
+    ](input_fn, output_fn, Coord(shape), gamma_view, ctx)
 
 
 def rmsnorm_test[
-    ngpus: Int, *, seed_neg_zero: Bool = False
+    ngpus: Int,
+    *,
+    seed_neg_zero: Bool = False,
+    interleave_zero_rows: Bool = False,
 ](
-    list_of_ctx: List[DeviceContext],
+    list_of_ctx: List[DeviceContext[]],
     M: Int,
     K: Int,
     iters: Int = NUM_ITERS,
@@ -134,16 +134,15 @@ def rmsnorm_test[
     bit pattern matching Lamport's fp32 sentinel under truncation). Since
     `x + (-0.0) == x`, the sum is unchanged, but the kernel must
     `remove_neg_zero` the input pack before pushing -- if not, real data
-    is mistaken for the sentinel and the kernel deadlocks or misreduces."""
+    is mistaken for the sentinel and the kernel deadlocks or misreduces.
+
+    `interleave_zero_rows=True` issues a zero-row call on every rank before
+    each fused call, as a step that skips speculative drafting does. It must
+    not launch, so the generation rotation stays in step and every real call
+    still matches the reference."""
     print(
-        "==== fused Lamport AR+RMSNorm  ngpus=",
-        ngpus,
-        " M=",
-        M,
-        " K=",
-        K,
-        " iters=",
-        iters,
+        t"==== fused Lamport AR+RMSNorm  ngpus= {ngpus}  M= {M}  K= {K}  iters="
+        t" {iters}"
     )
 
     var act_size = M * K
@@ -158,31 +157,25 @@ def rmsnorm_test[
     # Separate signal buffers for the unfused AR vs the fused AR+RMSNorm
     # kernel; both use the same `Signal` layout (lamport_region +
     # lamport_state) but each rotates its own generation flag independently.
-    var sigs_ar_devbufs = List[DeviceBuffer[DType.uint8]](capacity=ngpus)
-    var sigs_fused_devbufs = List[DeviceBuffer[DType.uint8]](capacity=ngpus)
-    var rank_sigs_ar = Array[UnsafePointer[Signal, MutAnyOrigin], MAX_GPUS](
-        uninitialized=True
-    )
-    var rank_sigs_fused = Array[UnsafePointer[Signal, MutAnyOrigin], MAX_GPUS](
-        uninitialized=True
-    )
+    var sigs_ar_devbufs = List[DeviceBuffer[.uint8]](capacity=ngpus)
+    var sigs_fused_devbufs = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = alloc[Scalar[dtype]](K)
+    var gamma_host = List(length=K, fill=Scalar[dtype](0))
     for i in range(K):
         gamma_host[i] = random_float64(min=0.5, max=1.5).cast[dtype]()
-    var act_host = List[UnsafePointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var act_host = List[List[Scalar[dtype]]](
+        length=ngpus,
+        fill_with=lambda _i: List(length=act_size, fill=Scalar[dtype](0)),
     )
 
     var neg_zero = _neg_zero_bits()
     for g in range(ngpus):
-        var a = alloc[Scalar[dtype]](act_size)
+        ref a = act_host[g]
         for i in range(act_size):
             if seed_neg_zero and (i % 2 == 0):
                 a[i] = neg_zero
             else:
                 a[i] = random_float64(min=-0.5, max=0.5).cast[dtype]()
-        act_host.append(a)
 
         act_in.append(list_of_ctx[g].enqueue_create_buffer[dtype](act_size))
         gamma.append(list_of_ctx[g].enqueue_create_buffer[dtype](K))
@@ -199,52 +192,48 @@ def rmsnorm_test[
         # generic allreduce also routes to Lamport for these small bf16
         # messages and uses the same region.
         sigs_ar_devbufs.append(
-            list_of_ctx[g].create_buffer_sync[DType.uint8](size_of[Signal]())
+            list_of_ctx[g].create_buffer_sync[.uint8](size_of[Signal]())
         )
         sigs_fused_devbufs.append(
-            list_of_ctx[g].create_buffer_sync[DType.uint8](size_of[Signal]())
+            list_of_ctx[g].create_buffer_sync[.uint8](size_of[Signal]())
         )
         init_signal_buffer(sigs_ar_devbufs[g], list_of_ctx[g])
         init_signal_buffer(sigs_fused_devbufs[g], list_of_ctx[g])
-        rank_sigs_ar[g] = (
-            sigs_ar_devbufs[g]
-            .unsafe_ptr()
-            .bitcast[Signal]()
-            .as_unsafe_any_origin()
-        )
-        rank_sigs_fused[g] = (
-            sigs_fused_devbufs[g]
-            .unsafe_ptr()
-            .bitcast[Signal]()
-            .as_unsafe_any_origin()
-        )
+
+    var rank_sigs_ar = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_ar_devbufs[i])
+    )
+    var rank_sigs_fused = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_fused_devbufs[i])
+    )
+
     for g in range(ngpus):
         list_of_ctx[g].synchronize()
 
     # ---- TileTensor views over the input/output buffers for `allreduce`. ----
     var act_layout = row_major(act_size)
     comptime InTensorType = TileTensor[
-        dtype, type_of(row_major(0)), ImmutAnyOrigin
+        dtype, type_of(row_major(0)), ImmAnyOrigin
     ]
-    var in_tensors = Array[InTensorType, ngpus](uninitialized=True)
-    for g in range(ngpus):
-        in_tensors[g] = InTensorType(
-            rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
+    var in_tensors = Array[InTensorType, ngpus](
+        fill_with=lambda g: InTensorType(
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 act_in[g].unsafe_ptr()
             ),
             act_layout,
         )
+    )
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(0)), MutAnyOrigin
     ]
-    var ar_out_tensors = Array[OutTensorType, ngpus](uninitialized=True)
-    for g in range(ngpus):
-        ar_out_tensors[g] = OutTensorType(
-            rebind[UnsafePointer[Scalar[dtype], MutAnyOrigin]](
+    var ar_out_tensors = Array[OutTensorType, ngpus](
+        fill_with=lambda g: OutTensorType(
+            rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                 ar_out[g].unsafe_ptr()
             ),
             act_layout,
         )
+    )
 
     # ---- Unfused reference: on-device AR -> on-device rms_norm_gpu. ----
     # `allreduce` routes to the standalone Lamport AR for this shape (small,
@@ -261,19 +250,18 @@ def rmsnorm_test[
         list_of_ctx[g].synchronize()
 
     for g in range(ngpus):
-        _run_rms_norm_unfused(
-            rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
+        _run_rms_norm_unfused[EPS](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 ar_out[g].unsafe_ptr()
             ),
-            rebind[UnsafePointer[Scalar[dtype], MutAnyOrigin]](
+            rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                 unfused_out[g].unsafe_ptr()
             ),
-            rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                 gamma[g].unsafe_ptr()
             ),
             M,
             K,
-            EPS,
             list_of_ctx[g],
         )
     for g in range(ngpus):
@@ -281,29 +269,48 @@ def rmsnorm_test[
 
     # Copy rank 0's unfused output back to host as the comparison reference
     # (all ranks compute identical AR+RMSNorm outputs).
-    var expected_host = alloc[Scalar[dtype]](act_size)
+    var expected_host = List(length=act_size, fill=Scalar[dtype](0))
     list_of_ctx[0].enqueue_copy(expected_host, unfused_out[0])
     list_of_ctx[0].synchronize()
-    var expected = alloc[Float32](act_size)
+    var expected = List(length=act_size, fill=Float32(0))
     for i in range(act_size):
-        expected[i] = expected_host[i].cast[DType.float32]()
+        expected[i] = expected_host[i].cast[.float32]()
 
     # ---- Fused kernel: `lamport_allreduce_rmsnorm` on each device. ----
-    var host = alloc[Scalar[dtype]](act_size)
-    var got = alloc[Float32](act_size)
+    var host = List(length=act_size, fill=Scalar[dtype](0))
+    var got = List(length=act_size, fill=Float32(0))
 
     for it in range(iters):
+        comptime if interleave_zero_rows:
+            comptime for g in range(ngpus):
+                lamport_allreduce_rmsnorm[dtype, ngpus](
+                    g,
+                    rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+                        act_in[g].unsafe_ptr()
+                    ),
+                    rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
+                        fused_out[g].unsafe_ptr()
+                    ),
+                    rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+                        gamma[g].unsafe_ptr()
+                    ),
+                    rank_sigs_fused,
+                    0,
+                    K,
+                    EPS.cast[dtype](),
+                    list_of_ctx[g],
+                )
         group_start()
         comptime for g in range(ngpus):
-            lamport_allreduce_rmsnorm[dtype, ngpus, pdl=False](
+            lamport_allreduce_rmsnorm[dtype, ngpus](
                 g,
-                rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     act_in[g].unsafe_ptr()
                 ),
-                rebind[UnsafePointer[Scalar[dtype], MutAnyOrigin]](
+                rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
                     fused_out[g].unsafe_ptr()
                 ),
-                rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma[g].unsafe_ptr()
                 ),
                 rank_sigs_fused,
@@ -320,25 +327,25 @@ def rmsnorm_test[
             list_of_ctx[g].enqueue_copy(host, fused_out[g])
             list_of_ctx[g].synchronize()
             for i in range(act_size):
-                got[i] = host[i].cast[DType.float32]()
+                got[i] = host[i].cast[.float32]()
             assert_almost_equal(
-                got, expected, num_elements=act_size, atol=1e-2, rtol=1e-2
+                got.unsafe_ptr(),
+                expected.unsafe_ptr(),
+                num_elements=act_size,
+                atol=1e-2,
+                rtol=1e-2,
             )
         print("  [ok] iter", it, "matches unfused reference")
 
-    for g in range(ngpus):
-        act_host[g].free()
-    gamma_host.free()
-    expected_host.free()
-    expected.free()
-    host.free()
-    got.free()
+    # Keep these host lists alive until their async copies complete.
+    _ = act_host^
+    _ = gamma_host^
     print("PASSED\n")
 
 
 def unsynced_skew_test[
     ngpus: Int
-](list_of_ctx: List[DeviceContext], M: Int, K: Int) raises:
+](list_of_ctx: List[DeviceContext[]], M: Int, K: Int) raises:
     """Enqueue NUM_UNSYNCED_ITERS fused calls back-to-back with NO cross-rank
     sync between calls, then verify every call's slice in a single final pass.
 
@@ -370,21 +377,16 @@ def unsynced_skew_test[
     var unfused_big = List[DeviceBuffer[dtype]](capacity=ngpus)
     var fused_big = List[DeviceBuffer[dtype]](capacity=ngpus)
     var gamma = List[DeviceBuffer[dtype]](capacity=ngpus)
-    var act_host = List[UnsafePointer[Scalar[dtype], MutUntrackedOrigin]](
-        capacity=ngpus
+    var act_host = List[List[Scalar[dtype]]](
+        length=ngpus,
+        fill_with=lambda _i: List(length=total_size, fill=Scalar[dtype](0)),
     )
 
     # Separate signal buffers per kernel path -- as in `rmsnorm_test`.
-    var sigs_ar_devbufs = List[DeviceBuffer[DType.uint8]](capacity=ngpus)
-    var sigs_fused_devbufs = List[DeviceBuffer[DType.uint8]](capacity=ngpus)
-    var rank_sigs_ar = Array[UnsafePointer[Signal, MutAnyOrigin], MAX_GPUS](
-        uninitialized=True
-    )
-    var rank_sigs_fused = Array[UnsafePointer[Signal, MutAnyOrigin], MAX_GPUS](
-        uninitialized=True
-    )
+    var sigs_ar_devbufs = List[DeviceBuffer[.uint8]](capacity=ngpus)
+    var sigs_fused_devbufs = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = alloc[Scalar[dtype]](K)
+    var gamma_host = List(length=K, fill=Scalar[dtype](0))
     for i in range(K):
         gamma_host[i] = random_float64(min=0.5, max=1.5).cast[dtype]()
 
@@ -392,12 +394,11 @@ def unsynced_skew_test[
         # Per-call value for rank g, call it: (g+1) + (it % 5). Constant
         # across the slice, varies across calls, < 256 so the integer
         # ngpus-sum is exact in bf16.
-        var h = alloc[Scalar[dtype]](total_size)
+        ref h = act_host[g]
         for it in range(NUM_UNSYNCED_ITERS):
             var v = Scalar[dtype](Scalar[dtype](g + 1) + Scalar[dtype](it % 5))
             for j in range(slice_size):
                 h[it * slice_size + j] = v
-        act_host.append(h)
 
         act_big.append(list_of_ctx[g].enqueue_create_buffer[dtype](total_size))
         ar_big.append(list_of_ctx[g].enqueue_create_buffer[dtype](total_size))
@@ -412,50 +413,47 @@ def unsynced_skew_test[
         list_of_ctx[g].enqueue_copy(gamma[g], gamma_host)
 
         sigs_ar_devbufs.append(
-            list_of_ctx[g].create_buffer_sync[DType.uint8](size_of[Signal]())
+            list_of_ctx[g].create_buffer_sync[.uint8](size_of[Signal]())
         )
         sigs_fused_devbufs.append(
-            list_of_ctx[g].create_buffer_sync[DType.uint8](size_of[Signal]())
+            list_of_ctx[g].create_buffer_sync[.uint8](size_of[Signal]())
         )
         init_signal_buffer(sigs_ar_devbufs[g], list_of_ctx[g])
         init_signal_buffer(sigs_fused_devbufs[g], list_of_ctx[g])
-        rank_sigs_ar[g] = (
-            sigs_ar_devbufs[g]
-            .unsafe_ptr()
-            .bitcast[Signal]()
-            .as_unsafe_any_origin()
-        )
-        rank_sigs_fused[g] = (
-            sigs_fused_devbufs[g]
-            .unsafe_ptr()
-            .bitcast[Signal]()
-            .as_unsafe_any_origin()
-        )
+
+    var rank_sigs_ar = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_ar_devbufs[i])
+    )
+    var rank_sigs_fused = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(sigs_fused_devbufs[i])
+    )
+
     for g in range(ngpus):
         list_of_ctx[g].synchronize()
 
     # ---- Unfused reference, slice-by-slice WITH per-call sync. ----
-    comptime InType = TileTensor[dtype, type_of(row_major(0)), ImmutAnyOrigin]
+    comptime InType = TileTensor[dtype, type_of(row_major(0)), ImmAnyOrigin]
     comptime OutType = TileTensor[dtype, type_of(row_major(0)), MutAnyOrigin]
     var act_layout = row_major(slice_size)
 
     for it in range(NUM_UNSYNCED_ITERS):
         var base = it * slice_size
-        var in_tensors = Array[InType, ngpus](uninitialized=True)
-        var ar_out_tensors = Array[OutType, ngpus](uninitialized=True)
-        for g in range(ngpus):
-            in_tensors[g] = InType(
-                rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
-                    act_big[g].unsafe_ptr() + base
+        var in_tensors = Array[InType, ngpus](
+            fill_with=lambda g: InType(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+                    act_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
                 act_layout,
             )
-            ar_out_tensors[g] = OutType(
-                rebind[UnsafePointer[Scalar[dtype], MutAnyOrigin]](
-                    ar_big[g].unsafe_ptr() + base
+        )
+        var ar_out_tensors = Array[OutType, ngpus](
+            fill_with=lambda g: OutType(
+                rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
+                    ar_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
                 act_layout,
             )
+        )
 
         group_start()
         comptime for g in range(ngpus):
@@ -469,19 +467,18 @@ def unsynced_skew_test[
         # rms_norm_gpu on this slice's AR output per device. Pointer-offset
         # into the big buffer (no DeviceBuffer slice API needed).
         for g in range(ngpus):
-            _run_rms_norm_unfused(
-                rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
-                    ar_big[g].unsafe_ptr() + base
+            _run_rms_norm_unfused[EPS](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+                    ar_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
-                rebind[UnsafePointer[Scalar[dtype], MutAnyOrigin]](
-                    unfused_big[g].unsafe_ptr() + base
+                rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
+                    unfused_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
-                rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma[g].unsafe_ptr()
                 ),
                 M,
                 K,
-                EPS,
                 list_of_ctx[g],
             )
         for g in range(ngpus):
@@ -491,15 +488,15 @@ def unsynced_skew_test[
     for it in range(NUM_UNSYNCED_ITERS):
         var base = it * slice_size
         comptime for g in range(ngpus):
-            lamport_allreduce_rmsnorm[dtype, ngpus, pdl=False](
+            lamport_allreduce_rmsnorm[dtype, ngpus](
                 g,
-                rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
-                    act_big[g].unsafe_ptr() + base
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+                    act_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
-                rebind[UnsafePointer[Scalar[dtype], MutAnyOrigin]](
-                    fused_big[g].unsafe_ptr() + base
+                rebind[MutPointer[Scalar[dtype], MutAnyOrigin]](
+                    fused_big[g].unsafe_ptr().unsafe_offset(base)
                 ),
-                rebind[UnsafePointer[Scalar[dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     gamma[g].unsafe_ptr()
                 ),
                 rank_sigs_fused,
@@ -514,10 +511,10 @@ def unsynced_skew_test[
     for g in range(ngpus):
         list_of_ctx[g].synchronize()
 
-    var unfused_host = alloc[Scalar[dtype]](total_size)
-    var fused_host = alloc[Scalar[dtype]](total_size)
-    var expected_f32 = alloc[Float32](slice_size)
-    var got_f32 = alloc[Float32](slice_size)
+    var unfused_host = List(length=total_size, fill=Scalar[dtype](0))
+    var fused_host = List(length=total_size, fill=Scalar[dtype](0))
+    var expected_f32 = List(length=slice_size, fill=Float32(0))
+    var got_f32 = List(length=slice_size, fill=Float32(0))
 
     # Verify rank 0's slices against rank 0's unfused reference.
     list_of_ctx[0].enqueue_copy(unfused_host, unfused_big[0])
@@ -527,23 +524,18 @@ def unsynced_skew_test[
     for it in range(NUM_UNSYNCED_ITERS):
         var base = it * slice_size
         for i in range(slice_size):
-            expected_f32[i] = unfused_host[base + i].cast[DType.float32]()
-            got_f32[i] = fused_host[base + i].cast[DType.float32]()
+            expected_f32[i] = unfused_host[base + i].cast[.float32]()
+            got_f32[i] = fused_host[base + i].cast[.float32]()
         assert_almost_equal(
-            got_f32,
-            expected_f32,
+            got_f32.unsafe_ptr(),
+            expected_f32.unsafe_ptr(),
             num_elements=slice_size,
             atol=1e-2,
             rtol=1e-2,
         )
 
-    for g in range(ngpus):
-        act_host[g].free()
-    gamma_host.free()
-    unfused_host.free()
-    fused_host.free()
-    expected_f32.free()
-    got_f32.free()
+    _ = act_host^
+    _ = gamma_host^
     print("  [ok] all", NUM_UNSYNCED_ITERS, "unsynced slices match")
     print("PASSED\n")
 
@@ -555,7 +547,7 @@ def main() raises:
     assert_true(enable_p2p(), "failed to enable P2P access between GPUs")
 
     comptime ngpus = 2
-    var ctx = List[DeviceContext]()
+    var ctx = List[DeviceContext[]]()
     for i in range(ngpus):
         ctx.append(DeviceContext(device_id=i))
 
@@ -587,6 +579,11 @@ def main() raises:
     rmsnorm_test[ngpus, seed_neg_zero=True](ctx, 8, 7168)
     print(_case_str(1, 7168, tag="negzero"))
     rmsnorm_test[ngpus, seed_neg_zero=True](ctx, 1, 7168)
+
+    # Zero-row calls between real ones: skipped launches must leave the
+    # generation rotation in step across ranks.
+    print(_case_str(8, 7168, tag="zero-rows"))
+    rmsnorm_test[ngpus, interleave_zero_rows=True](ctx, 8, 7168)
 
     # Unsynced back-to-back stress: many calls without cross-rank sync,
     # exercising the generation-rotation slack under real inter-rank drift.

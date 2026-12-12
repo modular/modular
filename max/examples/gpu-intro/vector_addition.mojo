@@ -11,14 +11,14 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# DOC: max/gpu/intro-tutorial.mdx
+# DOC: gpu/intro-tutorial.mdx
 
 from std.math import ceildiv
 from std.sys import has_accelerator
 
 from max.gpu.host import DeviceContext
-from std.gpu import block_dim, block_idx, thread_idx
-from layout import TileTensor, row_major
+from max.gpu import block_dim, block_idx, thread_idx
+from layout import ImmTileTensor, MutTileTensor, TileTensor, row_major
 
 # Vector data type and size
 comptime float_dtype = DType.float32
@@ -32,9 +32,9 @@ comptime num_blocks = ceildiv(vector_size, block_size)
 
 
 def vector_addition(
-    lhs_tensor: TileTensor[float_dtype, type_of(layout), MutAnyOrigin],
-    rhs_tensor: TileTensor[float_dtype, type_of(layout), MutAnyOrigin],
-    out_tensor: TileTensor[float_dtype, type_of(layout), MutAnyOrigin],
+    lhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    rhs_tensor: ImmTileTensor[float_dtype, type_of(layout), ImmUntrackedOrigin],
+    out_tensor: MutTileTensor[float_dtype, type_of(layout), MutUntrackedOrigin],
 ):
     """Calculate the element-wise sum of two vectors on the GPU."""
 
@@ -94,8 +94,8 @@ def main() raises:
 
         # Compile and enqueue the kernel
         ctx.enqueue_function[vector_addition](
-            lhs_tensor,
-            rhs_tensor,
+            lhs_tensor.as_imm(),
+            rhs_tensor.as_imm(),
             result_tensor,
             grid_dim=num_blocks,
             block_dim=block_size,
@@ -113,5 +113,10 @@ def main() raises:
 
         # Finally, synchronize the DeviceContext to run all enqueued operations
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using the device buffers
+        # here keeps them alive until the queued work no longer needs them.
+        _ = lhs_device_buffer^
+        _ = rhs_device_buffer^
+        _ = result_device_buffer^
 
         print("Result vector:", result_host_buffer)

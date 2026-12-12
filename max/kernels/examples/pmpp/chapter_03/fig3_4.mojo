@@ -16,7 +16,7 @@
 # Each pixel is 3 consecutive chars for the 3 channels (RGB)
 
 from std.math import ceildiv
-from std.gpu import global_idx
+from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
 
@@ -24,8 +24,8 @@ from std.itertools import product
 
 
 def color_to_grayscale_kernel(
-    p_out: UnsafePointer[UInt8, MutUntrackedOrigin],
-    p_in: UnsafePointer[UInt8, MutUntrackedOrigin],
+    p_out: MutPointer[UInt8, MutUntrackedOrigin],
+    p_in: MutPointer[UInt8, MutUntrackedOrigin],
     width_dev: Int32,
     height_dev: Int32,
 ):
@@ -51,9 +51,9 @@ def color_to_grayscale_kernel(
         # One can think of the RGB image having CHANNELS
         # times more columns than the gray scale image
         var rgb_offset = gray_offset * CHANNELS
-        var r = p_in[rgb_offset].cast[DType.float32]()  # Red value
-        var g = p_in[rgb_offset + 1].cast[DType.float32]()  # Green value
-        var b = p_in[rgb_offset + 2].cast[DType.float32]()  # Blue value
+        var r = p_in[rgb_offset].cast[.float32]()  # Red value
+        var g = p_in[rgb_offset + 1].cast[.float32]()  # Green value
+        var b = p_in[rgb_offset + 2].cast[.float32]()  # Blue value
         # Perform the rescaling and store it
         # We multiply by floating point constants
         p_out[gray_offset] = UInt8(0.21 * r + 0.71 * g + 0.07 * b)
@@ -63,8 +63,8 @@ def color_to_grayscale_kernel(
 
 
 def color_to_grayscale(
-    h_input: UnsafePointer[UInt8, MutUntrackedOrigin],
-    h_output: UnsafePointer[UInt8, MutUntrackedOrigin],
+    h_input: ImmPointer[UInt8, _],
+    h_output: MutPointer[UInt8, _],
     width: Int,
     height: Int,
     ctx: DeviceContext,
@@ -115,8 +115,8 @@ def color_to_grayscale(
 
 
 def color_to_grayscale_cpu(
-    input: UnsafePointer[UInt8, MutUntrackedOrigin],
-    output: UnsafePointer[UInt8, MutUntrackedOrigin],
+    input: ImmPointer[UInt8, _],
+    output: MutPointer[UInt8, _],
     width: Int,
     height: Int,
 ):
@@ -133,15 +133,13 @@ def color_to_grayscale_cpu(
     for row, col in product(range(height), range(width)):
         var gray_offset = row * width + col
         var rgb_offset = gray_offset * CHANNELS
-        var r = input[rgb_offset].cast[DType.float32]()
-        var g = input[rgb_offset + 1].cast[DType.float32]()
-        var b = input[rgb_offset + 2].cast[DType.float32]()
+        var r = input[rgb_offset].cast[.float32]()
+        var g = input[rgb_offset + 1].cast[.float32]()
+        var b = input[rgb_offset + 2].cast[.float32]()
         output[gray_offset] = UInt8(0.21 * r + 0.71 * g + 0.07 * b)
 
 
-def initialize_image(
-    image: UnsafePointer[UInt8, MutUntrackedOrigin], width: Int, height: Int
-):
+def initialize_image(image: MutPointer[UInt8, _], width: Int, height: Int):
     """Initialize a test image with gradient pattern.
 
     Args:
@@ -160,8 +158,8 @@ def initialize_image(
 
 
 def verify_results(
-    cpu_output: UnsafePointer[UInt8, MutUntrackedOrigin],
-    gpu_output: UnsafePointer[UInt8, MutUntrackedOrigin],
+    cpu_output: ImmPointer[UInt8, _],
+    gpu_output: ImmPointer[UInt8, _],
     width: Int,
     height: Int,
 ) -> Bool:
@@ -216,35 +214,41 @@ def main() raises:
     print("Grayscale output size:", gray_size, "bytes")
 
     # Allocate host memory
-    var h_rgb_input = alloc[UInt8](rgb_size)
-    var h_gray_output_gpu = alloc[UInt8](gray_size)
-    var h_gray_output_cpu = alloc[UInt8](gray_size)
+    var h_rgb_input = List(length=rgb_size, fill=UInt8(0))
+    var h_gray_output_gpu = List(length=gray_size, fill=UInt8(0))
+    var h_gray_output_cpu = List(length=gray_size, fill=UInt8(0))
 
     # Initialize test image
-    initialize_image(h_rgb_input, width, height)
+    initialize_image(h_rgb_input.unsafe_ptr(), width, height)
 
     # Run CPU version
-    color_to_grayscale_cpu(h_rgb_input, h_gray_output_cpu, width, height)
+    color_to_grayscale_cpu(
+        h_rgb_input.unsafe_ptr(), h_gray_output_cpu.unsafe_ptr(), width, height
+    )
 
     # Run GPU version
     with DeviceContext() as ctx:
-        color_to_grayscale(h_rgb_input, h_gray_output_gpu, width, height, ctx)
+        color_to_grayscale(
+            h_rgb_input.unsafe_ptr(),
+            h_gray_output_gpu.unsafe_ptr(),
+            width,
+            height,
+            ctx,
+        )
 
     # Verify results
     print("Verifying results...")
     var success = verify_results(
-        h_gray_output_cpu, h_gray_output_gpu, width, height
+        h_gray_output_cpu.unsafe_ptr(),
+        h_gray_output_gpu.unsafe_ptr(),
+        width,
+        height,
     )
 
     if success:
         print("✓ PASSED: GPU results match CPU results!")
     else:
         print("✗ FAILED: GPU results do not match CPU results!")
-
-    # Cleanup
-    h_rgb_input.free()
-    h_gray_output_gpu.free()
-    h_gray_output_cpu.free()
 
     print("\n===========================================")
     if success:

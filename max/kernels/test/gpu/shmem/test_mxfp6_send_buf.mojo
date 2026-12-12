@@ -25,13 +25,13 @@ mis-strided write still dequantizes to plausible-looking numbers.
 """
 
 from max.gpu.host import DeviceContext
-from std.gpu import block_dim, thread_idx
-from std.gpu.host.info import MI355X
+from max.gpu import block_dim
+from max.gpu.host.info import MI355X
 from std.random import random_float64, seed
 from std.memory import bitcast
-from std.testing import assert_equal, assert_true
+from std.testing import assert_equal
 
-from layout import Coord, Idx, TileTensor, row_major
+from layout import Idx, TileTensor, row_major
 from linalg.fp6_quantization import quantize_mxfp6_amd
 from linalg.fp6_utils import FP6Format
 from shmem.ep_comm import MXTokenFormat
@@ -58,14 +58,11 @@ comptime TokenFmt = MXTokenFormat[
 
 
 @__name("mxfp6_send_buf_probe")
-def _send_buf_probe_kernel(
-    buf: Pointer[UInt8, MutAnyOrigin],
-    src: Pointer[Scalar[DType.bfloat16], MutAnyOrigin],
-):
+def _send_buf_probe_kernel[
+    buf_origin: MutOrigin, src_origin: MutOrigin
+](buf: Pointer[UInt8, buf_origin], src: Pointer[BFloat16, src_origin]):
     """Runs one token through the dispatch packer, as `ep_dispatch` would."""
-    TokenFmt.copy_token_to_send_buf[DType.bfloat16, BLOCK](
-        buf, src, Float32(1.0)
-    )
+    TokenFmt.copy_token_to_send_buf[.bfloat16, BLOCK](buf, src, Float32(1.0))
 
 
 def main() raises:
@@ -77,19 +74,21 @@ def main() raises:
 
     print("===> MXFP6 send buffer vs quantize_mxfp6_amd")
 
-    var src_h = ctx.enqueue_create_host_buffer[DType.bfloat16](HID)
+    var src_h = ctx.enqueue_create_host_buffer[.bfloat16](HID)
     ctx.synchronize()
     for i in range(HID):
-        src_h[i] = Scalar[DType.bfloat16](random_float64(-6.0, 6.0))
+        src_h[i] = BFloat16(random_float64(-6.0, 6.0))
 
-    var src_d = ctx.enqueue_create_buffer[DType.bfloat16](HID)
+    var src_d = ctx.enqueue_create_buffer[.bfloat16](HID)
     ctx.enqueue_copy(src_d, src_h)
 
     var token_bytes = TokenFmt.token_size()
-    var buf_d = ctx.enqueue_create_buffer[DType.uint8](token_bytes)
+    var buf_d = ctx.enqueue_create_buffer[.uint8](token_bytes)
     buf_d.enqueue_fill(UInt8(0))
 
-    ctx.enqueue_function[_send_buf_probe_kernel](
+    ctx.enqueue_function[
+        _send_buf_probe_kernel[origin_of(buf_d), origin_of(src_d)]
+    ](
         buf_d.unsafe_ptr(),
         src_d.unsafe_ptr(),
         grid_dim=1,
@@ -97,24 +96,18 @@ def main() raises:
     )
 
     # Reference: the standalone quantizer, already pinned to the OCP tables.
-    var ref_out_d = ctx.enqueue_create_buffer[DType.uint8](QUANT_BYTES)
-    var ref_scales_d = ctx.enqueue_create_buffer[DType.float8_e8m0fnu](SCALE_K)
+    var ref_out_d = ctx.enqueue_create_buffer[.uint8](QUANT_BYTES)
+    var ref_scales_d = ctx.enqueue_create_buffer[.float8_e8m0fnu](SCALE_K)
     quantize_mxfp6_amd[FP6Format.E2M3](
         ctx,
-        TileTensor[origin=MutAnyOrigin](
-            ref_out_d, row_major(Idx[1], Idx[QUANT_BYTES])
-        ),
-        TileTensor[origin=MutAnyOrigin](
-            ref_scales_d, row_major(Idx[1], Idx[SCALE_K])
-        ),
-        TileTensor[origin=MutAnyOrigin](src_d, row_major(Idx[1], Idx[HID])),
+        TileTensor(ref_out_d, row_major(Idx[1], Idx[QUANT_BYTES])),
+        TileTensor(ref_scales_d, row_major(Idx[1], Idx[SCALE_K])),
+        TileTensor(src_d, row_major(Idx[1], Idx[HID])),
     )
 
-    var buf_h = ctx.enqueue_create_host_buffer[DType.uint8](token_bytes)
-    var ref_out_h = ctx.enqueue_create_host_buffer[DType.uint8](QUANT_BYTES)
-    var ref_scales_h = ctx.enqueue_create_host_buffer[DType.float8_e8m0fnu](
-        SCALE_K
-    )
+    var buf_h = ctx.enqueue_create_host_buffer[.uint8](token_bytes)
+    var ref_out_h = ctx.enqueue_create_host_buffer[.uint8](QUANT_BYTES)
+    var ref_scales_h = ctx.enqueue_create_host_buffer[.float8_e8m0fnu](SCALE_K)
     ctx.enqueue_copy(buf_h, buf_d)
     ctx.enqueue_copy(ref_out_h, ref_out_d)
     ctx.enqueue_copy(ref_scales_h, ref_scales_d)
@@ -130,12 +123,8 @@ def main() raises:
     print("  packed bytes:", QUANT_BYTES, " mismatched:", quant_mismatch)
     if first_bad >= 0:
         print(
-            "  first mismatch at byte ",
-            first_bad,
-            ": got ",
-            buf_h[first_bad],
-            " want ",
-            ref_out_h[first_bad],
+            t"  first mismatch at byte  {first_bad} : got  {buf_h[first_bad]} "
+            t" want  {ref_out_h[first_bad]}"
         )
 
     var scale_off = TokenFmt.scales_offset()
@@ -143,7 +132,7 @@ def main() raises:
     var scale_mismatch = 0
     for i in range(SCALE_K):
         var got = buf_h[scale_off + i]
-        var want = bitcast[DType.uint8, 1](ref_scales_h[i])
+        var want = bitcast[.uint8, 1](ref_scales_h[i])
         if got != want:
             scale_mismatch += 1
     print("  scales:", SCALE_K, " mismatched:", scale_mismatch)

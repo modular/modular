@@ -59,6 +59,149 @@ TEST(ArchTarget, getMArchTargetInfo) {
   EXPECT_EQ(info->triple.str(), "aarch64-unknown-linux-gnu");
 }
 
+// With both -march and -mcpu, -march supplies the architecture baseline, as
+// in the clang driver: armv8.2-a reaches the feature set while neoverse-n1
+// stays the CPU.
+TEST(ArchTarget, AArch64MarchAddsArchFeaturesToMcpu) {
+  llvm::InitializeAllTargets();
+
+  ErrorOr<TargetInfo> info = M::getMArchTargetInfo(
+      "aarch64-unknown-linux-gnu", "armv8.2-a", "neoverse-n1", "");
+
+  ASSERT_FALSE(info.isError()) << info.getError();
+  EXPECT_TRUE(info->triple.isAArch64()) << info->triple.str();
+  EXPECT_EQ(info->arch, "neoverse-n1");
+  EXPECT_THAT(info->features, ::testing::Contains("v8.2a"));
+}
+
+// A "+noext" modifier on -march applies on top of the architecture defaults:
+// armv9-a implies SVE and SVE2, and "+nosve" removes both. neoverse-n1 has no
+// SVE, so any "sve" in the result would come from the -march expansion.
+TEST(ArchTarget, AArch64MarchNegativeModifierOverridesArchDefaults) {
+  llvm::InitializeAllTargets();
+
+  ErrorOr<TargetInfo> info = M::getMArchTargetInfo(
+      "aarch64-unknown-linux-gnu", "armv9-a+nosve", "neoverse-n1", "");
+  ASSERT_FALSE(info.isError()) << info.getError();
+
+  EXPECT_TRUE(info->triple.isAArch64()) << info->triple.str();
+  EXPECT_EQ(info->arch, "neoverse-n1");
+  // v9a shows the -march was applied, so the checks below are not vacuous.
+  EXPECT_THAT(info->features, ::testing::Contains("v9a"));
+  EXPECT_THAT(info->features, ::testing::Not(::testing::Contains("sve")));
+  EXPECT_THAT(info->features, ::testing::Not(::testing::Contains("sve2")));
+}
+
+// -march alone keeps an AArch64 triple and expands the architecture's
+// defaults.
+TEST(ArchTarget, AArch64MarchAlone) {
+  llvm::InitializeAllTargets();
+
+  const std::pair<const char *, const char *> cases[] = {
+      {"armv8-a", "v8a"}, {"armv8.2-a", "v8.2a"}, {"armv9-a", "v9a"}};
+  for (auto [march, archFeature] : cases) {
+    ErrorOr<TargetInfo> info =
+        M::getMArchTargetInfo("aarch64-unknown-linux-gnu", march, "", "");
+    ASSERT_FALSE(info.isError()) << march << ": " << info.getError();
+    EXPECT_TRUE(info->triple.isAArch64())
+        << march << ": " << info->triple.str();
+    EXPECT_THAT(info->features, ::testing::Contains(archFeature)) << march;
+    EXPECT_THAT(info->features, ::testing::Contains("neon")) << march;
+    // An AArch32-only feature would mean the triple was parsed as 32-bit ARM.
+    EXPECT_THAT(info->features,
+                ::testing::Not(::testing::Contains("hwdiv-arm")))
+        << march;
+  }
+}
+
+// FIXME(#6918): the CPU's default extensions are added after the -march
+// expansion, so "+nosve" does not remove SVE from a CPU that has it.
+TEST(ArchTarget, AArch64MarchNegativeModifierDoesNotOverrideCpuDefaults) {
+  llvm::InitializeAllTargets();
+
+  ErrorOr<TargetInfo> info = M::getMArchTargetInfo(
+      "aarch64-unknown-linux-gnu", "armv9-a+nosve", "neoverse-v1", "");
+  ASSERT_FALSE(info.isError()) << info.getError();
+  EXPECT_THAT(info->features, ::testing::Contains("sve"));
+}
+
+// Without -march, -mcpu sets the CPU and contributes its own extensions.
+TEST(ArchTarget, AArch64McpuAlone) {
+  llvm::InitializeAllTargets();
+
+  ErrorOr<TargetInfo> info =
+      M::getMArchTargetInfo("aarch64-unknown-linux-gnu", "", "neoverse-n1", "");
+  ASSERT_FALSE(info.isError()) << info.getError();
+  EXPECT_TRUE(info->triple.isAArch64()) << info->triple.str();
+  EXPECT_EQ(info->arch, "neoverse-n1");
+  EXPECT_THAT(info->features, ::testing::Contains("spe"));
+}
+
+// A host CPU LLVM cannot identify must not take the whole target down with it.
+// getHostCPUName() answers "generic" for such a part, and Clang rejects that
+// name on x86_64 -- so a part newer than the pinned LLVM's CPU tables otherwise
+// fails outright. Driving the fallback directly covers that without the
+// hardware.
+TEST(ArchTarget, UnrecognizedCpuFallsBackToBaseline) {
+  llvm::InitializeAllTargets();
+  llvm::InitializeAllTargetMCs();
+  llvm::InitializeAllAsmParsers();
+  llvm::InitializeAllAsmPrinters();
+
+  MLIRContext ctx{MLIRContext::Threading::DISABLED};
+  ctx.loadDialect<MDialect>();
+
+  // Each pair is a (triple, CPU name) that Clang rejects: the literal
+  // getHostCPUName() answer for an unidentified x86_64 part, and a name that
+  // can never become valid, which keeps the AArch64 side covered no matter how
+  // LLVM's CPU tables move.
+  const std::pair<StringRef, StringRef> rejected[] = {
+      {"x86_64-unknown-linux-gnu", "generic"},
+      {"aarch64-unknown-linux-gnu", "not-a-real-cpu"},
+  };
+
+  for (auto [triple, name] : rejected) {
+    // The name really is one the target refuses, so the fallback below is doing
+    // work rather than passing a valid name through.
+    ASSERT_TRUE(M::getFeatures(triple, name).isError())
+        << triple << " unexpectedly accepts '" << name << "'";
+
+    ErrorOr<M::ResolvedCpu> resolvedOr = M::resolveCpu(triple, name);
+    ASSERT_FALSE(resolvedOr.isError())
+        << triple << ": " << resolvedOr.getError();
+    M::ResolvedCpu resolved = resolvedOr.takeValue();
+    EXPECT_TRUE(resolved.name.empty()) << triple << " kept the rejected name";
+
+    // The baseline the fallback picked must still yield a usable target.
+    ErrorOr<TargetInfoAttr> targetOr = M::getTargetInfoFor(
+        &ctx, triple, resolved.name,
+        encodeFeatures(TargetInfo({}, {}, std::move(resolved.features))),
+        /*tuneCpu=*/"", /*acceleratorArch=*/"", llvm::Reloc::Static);
+    ASSERT_FALSE(targetOr.isError()) << triple << ": " << targetOr.getError();
+  }
+}
+
+// The fallback must fire only for a name the target rejects; a CPU LLVM knows
+// keeps its name, and with it the model-specific features.
+TEST(ArchTarget, RecognizedCpuKeepsItsName) {
+  ErrorOr<M::ResolvedCpu> resolvedOr =
+      M::resolveCpu("aarch64-unknown-linux-gnu", "neoverse-n1");
+  ASSERT_FALSE(resolvedOr.isError()) << resolvedOr.getError();
+  EXPECT_EQ(resolvedOr->name, "neoverse-n1");
+}
+
+// The host must always describe itself, whatever LLVM makes of its CPU, and the
+// name it reports must be one the target accepts -- the features are resolved
+// for that name, and it is handed on to whoever builds the target machine. On a
+// host LLVM cannot identify this is what fails without the fallback.
+TEST(ArchTarget, HostTargetInfoIsAlwaysConstructible) {
+  ErrorOr<TargetInfo> infoOr = M::getHostTargetInfo();
+  ASSERT_FALSE(infoOr.isError()) << infoOr.getError();
+  EXPECT_FALSE(M::getFeatures(infoOr->triple.str(), infoOr->arch).isError())
+      << "host reports CPU '" << infoOr->arch
+      << "' that its own target rejects";
+}
+
 // getTargetInfoFor must expand the explicit --target-features delta against
 // the CPU model defaults so that hasFeature() reflects what LLVM will actually
 // compile for. znver4 enables avx512f by default; omitting -avx512f from the
@@ -152,7 +295,7 @@ TEST(ArchTarget, StdlibPlugin) {
   // Explicitly passing "default" matches the field default.
   auto defaultAttr = TargetInfoAttr::get(
       &ctx, llvm::Triple("a"), "b", /*stdlib_plugin=*/"default",
-      /*features=*/"", /*data_layout=*/{},
+      /*opaque_plugin=*/{}, /*features=*/"", /*data_layout=*/{},
       /*relocation_model=*/llvm::Reloc::Static,
       /*simd_bit_width=*/0, /*index_bit_width=*/std::nullopt,
       /*tune_cpu=*/"", /*accelerator_arch=*/"", /*abi=*/"");
@@ -161,7 +304,7 @@ TEST(ArchTarget, StdlibPlugin) {
   // A non-default plugin name is stored on and read back from the attribute.
   auto pluginAttr = TargetInfoAttr::get(
       &ctx, llvm::Triple("a"), "b", /*stdlib_plugin=*/"metal",
-      /*features=*/"", /*data_layout=*/{},
+      /*opaque_plugin=*/{}, /*features=*/"", /*data_layout=*/{},
       /*relocation_model=*/llvm::Reloc::Static,
       /*simd_bit_width=*/0, /*index_bit_width=*/std::nullopt,
       /*tune_cpu=*/"", /*accelerator_arch=*/"", /*abi=*/"");

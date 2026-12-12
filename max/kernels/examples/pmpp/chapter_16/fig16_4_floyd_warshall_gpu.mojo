@@ -15,19 +15,19 @@
 # GPU-accelerated all-pairs shortest path algorithm
 
 from std.math import ceildiv
-from std.gpu import block_dim, block_idx, thread_idx
+from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
 from std.memory import unsafe_stack_allocation
 
-comptime INF_DIST = Float32.MAX
+comptime INF_DIST = Float32.max
 
 # ========================== KERNEL CODE ==========================
 
 
 def floyd_warshall_kernel(
-    A: UnsafePointer[Float32, MutAnyOrigin],
+    A: MutPointer[Float32, MutUntrackedOrigin],
     num_vertices_dev: Int32,
     curr_k_dev: Int32,
 ):
@@ -46,8 +46,8 @@ def floyd_warshall_kernel(
     # Allocate shared memory for row value - all threads in block share same i
     var k_row_shared = unsafe_stack_allocation[
         1,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
 
     # blockIdx.y gives row i, blockIdx.x and threadIdx.x give column j
@@ -59,12 +59,12 @@ def floyd_warshall_kernel(
 
     # Thread 0 loads A[i][k] into shared memory once for the whole block
     if thread_idx.x == 0:
-        k_row_shared[0] = Scalar[DType.float32](A[i * num_vertices + curr_k])
+        k_row_shared[0] = A[i * num_vertices + curr_k]
 
     barrier()
 
     # Get k_row from shared memory
-    var k_row = Float32(k_row_shared[0])
+    var k_row = k_row_shared[0]
 
     # Early exit if no path through curr_k from row i
     if k_row == INF_DIST:
@@ -87,7 +87,7 @@ def floyd_warshall_kernel(
 # ========================== CPU REFERENCE ==========================
 
 
-def cpu_floyd_warshall(dist: UnsafePointer[mut=True, Float32, _], V: Int):
+def cpu_floyd_warshall(dist: MutPointer[Float32, _], V: Int):
     """CPU version of Floyd-Warshall algorithm for verification.
 
     Args:
@@ -107,7 +107,7 @@ def cpu_floyd_warshall(dist: UnsafePointer[mut=True, Float32, _], V: Int):
                 dist[idx_ij] = new_dist
 
 
-def initialize_dist(dist: UnsafePointer[mut=True, Float32, _], V: Int):
+def initialize_dist(dist: MutPointer[Float32, _], V: Int):
     """Initialize distance matrix with diagonal = 0, others = INF.
 
     Args:
@@ -121,7 +121,7 @@ def initialize_dist(dist: UnsafePointer[mut=True, Float32, _], V: Int):
             dist[i * V + j] = INF_DIST
 
 
-def print_dist(dist: UnsafePointer[Float32, _], V: Int, title: String):
+def print_dist(dist: Pointer[Float32, _], V: Int, title: String):
     """Print distance matrix (partial for large matrices).
 
     Args:
@@ -141,13 +141,7 @@ def print_dist(dist: UnsafePointer[Float32, _], V: Int, title: String):
                 row_str += String(d) + " "
         print(row_str)
     if V > 10:
-        print(
-            "... (showing first 10x10 of "
-            + String(V)
-            + "x"
-            + String(V)
-            + " matrix)"
-        )
+        print(t"... (showing first 10x10 of {V}x{V} matrix)")
     print("")
 
 
@@ -176,12 +170,12 @@ def main() raises:
     var matrix_size = num_vertices * num_vertices
 
     # Allocate host memory
-    var h_dist = alloc[Float32](matrix_size)
-    var h_ref = alloc[Float32](matrix_size)
+    var h_dist = List(length=matrix_size, fill=Float32(0))
+    var h_ref = List(length=matrix_size, fill=Float32(0))
 
     # Initialize distance matrix
     print("Initializing", num_vertices, "x", num_vertices, "distance matrix")
-    initialize_dist(h_dist, num_vertices)
+    initialize_dist(h_dist.unsafe_ptr(), num_vertices)
 
     # Add some random edges for testing
     var rng = SimpleRandom(42)  # Fixed seed for reproducibility
@@ -201,7 +195,7 @@ def main() raises:
 
     # Print initial state (first 10x10)
     if num_vertices <= 20:
-        print_dist(h_dist, num_vertices, "Initial distance matrix")
+        print_dist(h_dist.unsafe_ptr(), num_vertices, "Initial distance matrix")
 
     # GPU computation
     with DeviceContext() as ctx:
@@ -254,16 +248,20 @@ def main() raises:
 
     # Print GPU result (first 10x10)
     if num_vertices <= 20:
-        print_dist(h_dist, num_vertices, "GPU Floyd-Warshall result")
+        print_dist(
+            h_dist.unsafe_ptr(), num_vertices, "GPU Floyd-Warshall result"
+        )
 
     # Run CPU reference for comparison
     print("Running CPU Floyd-Warshall reference...")
-    cpu_floyd_warshall(h_ref, num_vertices)
+    cpu_floyd_warshall(h_ref.unsafe_ptr(), num_vertices)
     print("CPU Floyd-Warshall completed")
 
     # Print CPU result (first 10x10)
     if num_vertices <= 20:
-        print_dist(h_ref, num_vertices, "CPU Floyd-Warshall result")
+        print_dist(
+            h_ref.unsafe_ptr(), num_vertices, "CPU Floyd-Warshall result"
+        )
 
     # Verify GPU result matches CPU result
     var errors = 0
@@ -291,7 +289,3 @@ def main() raises:
         print("\n✓ SUCCESS: GPU and CPU results match!")
     else:
         print("\n✗ ERROR: Found", errors, "mismatches between GPU and CPU")
-
-    # Cleanup
-    h_dist.free()
-    h_ref.free()

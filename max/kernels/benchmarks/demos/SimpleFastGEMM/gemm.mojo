@@ -14,7 +14,7 @@
 # Meant to be run on an AVX512 system
 
 from std.math import align_up
-from std.memory import dealloc
+from std.memory import alloc, Layout as AllocLayout, dealloc
 from std.sys import align_of, prefetch, simd_width_of
 from std.sys.intrinsics import PrefetchOptions
 
@@ -25,8 +25,8 @@ from linalg.utils import (
 )
 
 
-from layout import TileTensor, Coord, Idx, row_major
-from layout.tensor_storage import PointerStorage
+from layout import TileTensor, row_major
+from layout.tensor_engine import DefaultEngine
 
 comptime dtype = DType.float32
 comptime simd_size = simd_width_of[dtype]()
@@ -36,14 +36,10 @@ comptime kernel_shape = get_matmul_kernel_shape[dtype, dtype, dtype, False]()
 comptime MR = kernel_shape.simd_rows
 comptime NR = kernel_shape.simd_cols * simd_size
 
-# AVX512 values
-# alias MR = 6
-# alias NR = 64
-
 comptime prefetch_distance = get_matmul_prefetch_b_distance_k()
 
 
-def print_mat(a_ptr: UnsafePointer[Scalar[dtype], _], m: Int, n: Int):
+def print_mat(a_ptr: ImmPointer[Scalar[dtype], _], m: Int, n: Int):
     var a = TileTensor(a_ptr, row_major(m, n))
     for i in range(m):
         for j in range(n):
@@ -52,11 +48,9 @@ def print_mat(a_ptr: UnsafePointer[Scalar[dtype], _], m: Int, n: Int):
 
 
 def gemm_naive(
-    a: TileTensor[dtype, Storage=PointerStorage[element_width=1], ...],
-    b: TileTensor[dtype, Storage=PointerStorage[element_width=1], ...],
-    c: TileTensor[
-        mut=True, dtype, Storage=PointerStorage[element_width=1], ...
-    ],
+    a: TileTensor[dtype, Engine=DefaultEngine[element_width=1], ...],
+    b: TileTensor[dtype, Engine=DefaultEngine[element_width=1], ...],
+    c: TileTensor[mut=True, dtype, Engine=DefaultEngine[element_width=1], ...],
     m: Int,
     n: Int,
     k: Int,
@@ -72,9 +66,9 @@ def gemm_naive(
 
 
 def kernel(
-    a_ptr: UnsafePointer[Scalar[dtype], _],
-    b_ptr: UnsafePointer[Scalar[dtype], _],
-    c_ptr: UnsafePointer[mut=True, Scalar[dtype], _],
+    a_ptr: ImmPointer[Scalar[dtype], _],
+    b_ptr: ImmPointer[Scalar[dtype], _],
+    c_ptr: MutPointer[Scalar[dtype], _],
     n: Int,
     k: Int,
     kc: Int,
@@ -92,8 +86,8 @@ def kernel(
 
     comptime for idx0 in range(MR):
         for idx1 in range(NR2):
-            var cv = c.load[width=simd_size](Coord(n * idx0 + simd_size * idx1))
-            c_local.store(Coord(NR * idx0 + simd_size * idx1), cv)
+            var cv = c.load[width=simd_size]((n * idx0 + simd_size * idx1,))
+            c_local.store((NR * idx0 + simd_size * idx1,), cv)
 
     for pr in range(kc):
         comptime for i in range(NR2):
@@ -104,26 +98,24 @@ def kernel(
         comptime for idx0 in range(MR):
             for idx1 in range(NR2):
                 var av = a[idx0 * k + pr].cast[dtype]()
-                var bv = b.load[width=simd_size](
-                    Coord(NR * pr + simd_size * idx1)
-                )
+                var bv = b.load[width=simd_size]((NR * pr + simd_size * idx1,))
                 var cv = c_local.load[width=simd_size](
-                    Coord(NR * idx0 + simd_size * idx1)
+                    (NR * idx0 + simd_size * idx1,)
                 )
                 cv += av * bv
-                c_local.store(Coord(NR * idx0 + simd_size * idx1), cv)
+                c_local.store((NR * idx0 + simd_size * idx1,), cv)
 
     comptime for idx0 in range(MR):
         for idx1 in range(NR2):
             var cv = c_local.load[width=simd_size](
-                Coord(NR * idx0 + simd_size * idx1)
+                (NR * idx0 + simd_size * idx1,)
             )
-            c.store(Coord(n * idx0 + simd_size * idx1), cv)
+            c.store((n * idx0 + simd_size * idx1,), cv)
 
 
 def pack_B(
-    b_ptr: UnsafePointer[Scalar[dtype], _],
-    b2_ptr: UnsafePointer[mut=True, Scalar[dtype], _],
+    b_ptr: ImmPointer[Scalar[dtype], _],
+    b2_ptr: MutPointer[Scalar[dtype], _],
     k: Int,
     n: Int,
     kc: Int,
@@ -138,8 +130,8 @@ def pack_B(
 
 
 def prepack_B(
-    b_ptr: UnsafePointer[Scalar[dtype], _],
-    b2_ptr: UnsafePointer[mut=True, Scalar[dtype], _],
+    b_ptr: ImmPointer[Scalar[dtype], _],
+    b2_ptr: MutPointer[Scalar[dtype], _],
     k: Int,
     n: Int,
     kc: Int,
@@ -151,9 +143,9 @@ def prepack_B(
 
 
 def gemm(
-    a_ptr: UnsafePointer[Scalar[dtype], _],
-    b_ptr: UnsafePointer[Scalar[dtype], _],
-    c_ptr: UnsafePointer[mut=True, Scalar[dtype], _],
+    a_ptr: ImmPointer[Scalar[dtype], _],
+    b_ptr: ImmPointer[Scalar[dtype], _],
+    c_ptr: MutPointer[Scalar[dtype], _],
     m: Int,
     n: Int,
     k: Int,
@@ -190,27 +182,33 @@ def main() raises:
         print("n must be a multiple of 64")
         return
 
-    print(m, end="")
-    print("x", end="")
-    print(n, end="")
-    print("x", end="")
-    print(k)
+    print(t"{m}x{n}x{k}")
 
-    var a_alloc = (
-        alloc[Scalar[dtype]].aligned[alignment](count=m * k).into_managed()
-    )
-    var b_alloc = (
-        alloc[Scalar[dtype]].aligned[alignment](count=k * n).into_managed()
-    )
-    var b2_alloc = (
-        alloc[Scalar[dtype]].aligned[alignment](count=k * n).into_managed()
-    )
-    var c_alloc = (
-        alloc[Scalar[dtype]].aligned[alignment](count=m * n).into_managed()
-    )
-    var c2_alloc = (
-        alloc[Scalar[dtype]].aligned[alignment](count=m * n).into_managed()
-    )
+    var a_alloc = alloc(
+        AllocLayout[Scalar[dtype], alignment=.of_bytes[alignment]()](
+            length=m * k
+        )
+    ).into_managed()
+    var b_alloc = alloc(
+        AllocLayout[Scalar[dtype], alignment=.of_bytes[alignment]()](
+            length=k * n
+        )
+    ).into_managed()
+    var b2_alloc = alloc(
+        AllocLayout[Scalar[dtype], alignment=.of_bytes[alignment]()](
+            length=k * n
+        )
+    ).into_managed()
+    var c_alloc = alloc(
+        AllocLayout[Scalar[dtype], alignment=.of_bytes[alignment]()](
+            length=m * n
+        )
+    ).into_managed()
+    var c2_alloc = alloc(
+        AllocLayout[Scalar[dtype], alignment=.of_bytes[alignment]()](
+            length=m * n
+        )
+    ).into_managed()
 
     var a = TileTensor(a_alloc.unsafe_ptr(), row_major(m * k))
     var b = TileTensor(b_alloc.unsafe_ptr(), row_major(k * n))
@@ -231,34 +229,38 @@ def main() raises:
         c[i] = Scalar[dtype](i)
         c2[i] = Scalar[dtype](i)
 
-    prepack_B(b.ptr, b2.ptr, k, n, kc, nc)
+    prepack_B(b.unsafe_ptr(), b2.unsafe_ptr(), k, n, kc, nc)
 
     gemm_naive(am, bm, cm, m, n, k)
-    gemm(a.ptr, b2.ptr, c2.ptr, m, n, k, mc, nc, kc)
+    gemm(a.unsafe_ptr(), b2.unsafe_ptr(), c2.unsafe_ptr(), m, n, k, mc, nc, kc)
     var errors: Int = 0
     for i in range(m * n):
         if c[i] != c2[i]:
             errors += 1
-    print(errors, end="")
-    print("/", end="")
-    print(m * n, end="")
-    print(" errors")
+    print(t"{errors}/{m * n} errors")
 
     def bench_gemm() {var}:
-        gemm(a.ptr, b2.ptr, c2.ptr, m, n, k, mc, nc, kc)
+        gemm(
+            a.unsafe_ptr(),
+            b2.unsafe_ptr(),
+            c2.unsafe_ptr(),
+            m,
+            n,
+            k,
+            mc,
+            nc,
+            kc,
+        )
 
     var num_warmup: Int = 1
     var time = std.benchmark.run(bench_gemm, num_warmup).mean()
     var flops = 2.0 * Float64(m) * Float64(n) * Float64(k) / time / 1e9
-    print(time, end="")
-    print(" seconds")
-    print(flops, end="")
-    print(" GFLOPS")
+    print(t"{time} seconds")
+    print(t"{flops} GFLOPS")
 
     # assume turbo is disabled and the frequency set to 2.9 GHz
     var rpeak = flops / (2.9 * 64)
-    print(rpeak, end="")
-    print(" measured/peak FLOPS assuming 2.9 GHz")
+    print(t"{rpeak} measured/peak FLOPS assuming 2.9 GHz")
 
     dealloc(a_alloc^)
     dealloc(b_alloc^)

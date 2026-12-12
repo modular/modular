@@ -17,7 +17,7 @@ from max.driver import Accelerator
 from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph, Shape, TensorType
-from max.pipelines.architectures.gemma3.layers.rms_norm import (
+from max.pipelines.architectures.gemma_common.layers.rms_norm import (
     Gemma3RMSNorm as MaxRMSNorm,
 )
 from torch.utils.dlpack import from_dlpack
@@ -78,8 +78,8 @@ def test_gemma3_rms_norm(
     rms_weight: torch.Tensor,
 ) -> None:
     """Test `Gemma3RMSNorm` against HuggingFace implementation."""
-    torch_output = generate_torch_outputs(text_config, input_tensor, rms_weight)
     max_output = generate_max_outputs(text_config, input_tensor, rms_weight)
+    torch_output = generate_torch_outputs(text_config, input_tensor, rms_weight)
     # Note: This test uses bfloat16, which has limited precision (only ~2-3
     # decimal digits). Small differences (e.g. 0.03125 or 0.0625) are expected
     # and can arise from rounding during intermediate steps like `rsqrt` or

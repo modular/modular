@@ -29,7 +29,7 @@ This is currently only checking via `_matmul_gpu` dispatch for a single shape
 and only for bfloat16.
 """
 
-from std.gpu import block_idx, thread_idx, block_dim, grid_dim
+from max.gpu import block_idx, thread_idx, block_dim, grid_dim
 from max.gpu.host import DeviceContext
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
@@ -37,7 +37,7 @@ from max.gpu.primitives.grid_controls import (
     wait_on_dependent_grids,
     pdl_launch_attributes,
 )
-from layout import Coord, Idx, TileTensor, row_major
+from layout import Idx, TileTensor, row_major
 from linalg.matmul.gpu import _matmul_gpu
 from std.math import ceildiv
 from std.sys import get_defined_int
@@ -46,8 +46,8 @@ from std.sys import get_defined_int
 def consumer_kernel[
     dtype: DType,
 ](
-    input: UnsafePointer[Scalar[dtype], MutAnyOrigin],
-    output: UnsafePointer[Scalar[dtype], MutAnyOrigin],
+    input: MutPointer[Scalar[dtype], MutUntrackedOrigin],
+    output: MutPointer[Scalar[dtype], MutUntrackedOrigin],
     length_dev: Int32,
 ):
     """Consumer kernel that reads matmul output after PDL wait.
@@ -77,16 +77,8 @@ def run_pdl_race_test[
     """Run matmul with PDL, then verify output via dependent consumer kernel."""
 
     print(
-        "Testing PDL race: dtype=",
-        dtype,
-        " M=",
-        M,
-        " N=",
-        N,
-        " K=",
-        K,
-        " iters=",
-        num_iters,
+        t"Testing PDL race: dtype= {dtype}  M= {M}  N= {N}  K= {K}  iters="
+        t" {num_iters}"
     )
 
     # Allocate host buffers. Initialize A and B with 1.0 so the matmul result
@@ -115,15 +107,15 @@ def run_pdl_race_test[
     # Create TileTensors for matmul
     var a_tensor = TileTensor(
         a_device,
-        row_major(Coord(Idx[M], Idx[K])),
+        row_major(Idx[M], Idx[K]),
     )
     var b_tensor = TileTensor(
         b_device,
-        row_major(Coord(Idx[N], Idx[K])),
+        row_major(Idx[N], Idx[K]),
     )
     var c_tensor = TileTensor(
         c_device,
-        row_major(Coord(Idx[M], Idx[N])),
+        row_major(Idx[M], Idx[N]),
     )
 
     # Run multiple iterations to increase chance of catching race
@@ -137,7 +129,7 @@ def run_pdl_race_test[
             use_tensor_core=True,
             transpose_b=True,
             pdl_level=PDLLevel.OVERLAP_AT_END,
-        ](c_tensor, a_tensor.as_immut(), b_tensor.as_immut(), ctx)
+        ](c_tensor, a_tensor.as_imm(), b_tensor.as_imm(), ctx)
         #
         # Launch consumer kernel - waits for matmul via PDL
         var num_threads = 256
@@ -182,20 +174,12 @@ def run_pdl_race_test[
 
         if error_count > 0:
             print(
-                "FAIL: iter ",
-                iter,
-                " found ",
-                error_count,
-                " mismatches out of ",
-                M * N,
+                t"FAIL: iter  {iter}  found  {error_count}  mismatches out of "
+                t" {M * N}"
             )
             print(
-                "  First error at [",
-                first_error_idx,
-                "]: got ",
-                first_error_val,
-                " expected ",
-                expected_val,
+                t"  First error at [ {first_error_idx} ]: got "
+                t" {first_error_val}  expected  {expected_val}"
             )
 
             # Print a few more errors for debugging
@@ -208,7 +192,7 @@ def run_pdl_race_test[
                 if diff < 0:
                     diff = -diff
                 if diff > 0.01:
-                    print("  [", i, "] got ", val, " expected ", expected_val)
+                    print(t"  [ {i} ] got  {val}  expected  {expected_val}")
                     printed += 1
 
             raise Error("PDL race condition detected!")
@@ -226,6 +210,6 @@ def main() raises:
         var iters = get_defined_int["ITERS", 100]()
 
         # Test with bfloat16 (common for SM90 matmul)
-        run_pdl_race_test[DType.bfloat16, M, N, K](ctx, iters)
+        run_pdl_race_test[.bfloat16, M, N, K](ctx, iters)
 
         print("All PDL race tests passed!")

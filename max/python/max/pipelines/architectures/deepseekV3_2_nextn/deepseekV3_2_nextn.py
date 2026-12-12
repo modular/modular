@@ -30,24 +30,26 @@ from max.graph import (
     Value,
     ops,
 )
-from max.nn.attention.multi_latent_attention import MLAPrefillMetadata
-from max.nn.comm import Signals
-from max.nn.comm.ep import EPBatchManager
-from max.nn.data_parallelism import split_batch_replicated
-from max.nn.embedding import VocabParallelEmbedding
-from max.nn.kv_cache import (
-    KVCacheParamInterface,
-    PagedCacheValues,
-)
-from max.nn.layer import Module
-from max.nn.linear import ColumnParallelLinear, Linear
-from max.nn.norm import RMSNorm
-from max.nn.rotary_embedding import (
-    DeepseekYarnRopeScalingParams,
+from max.nn._graph_ops import mtp_eh_norm
+from max.nn._graph_ops.data_parallel import split_batch_replicated
+from max.nn.kv_cache import KVCacheParamInterface, PagedCacheValues
+from max.nn.legacy.attention.multi_latent_attention import MLAPrefillMetadata
+from max.nn.legacy.comm import Signals
+from max.nn.legacy.comm.ep import EPBatchManager
+from max.nn.legacy.embedding import VocabParallelEmbedding
+from max.nn.legacy.graph_groups import SparseIndices
+from max.nn.legacy.layer import Module
+from max.nn.legacy.linear import ColumnParallelLinear, Linear
+from max.nn.legacy.norm import RMSNorm
+from max.nn.legacy.rotary_embedding import (
     DeepseekYarnRotaryEmbedding,
     RotaryEmbedding,
 )
-from max.nn.transformer.distributed_transformer import forward_sharded_layers
+from max.nn.legacy.transformer import DecoderOutputs
+from max.nn.legacy.transformer.distributed_transformer import (
+    forward_sharded_layers,
+)
+from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 
 from ..deepseekV3.deepseekV3 import deepseek_logits_postprocess
 from ..deepseekV3_2.deepseekV3_2 import DeepseekV3_2DecoderLayer
@@ -98,6 +100,19 @@ class DeepseekV3_2NextN(Module):
         )
         self.hnorm.sharding_strategy = ShardingStrategy.replicate(num_devices)
         self.hnorm_shards = self.hnorm.shard(devices)
+
+        # `mtp_eh_norm` implements only the Llama-style arm of `ops.rms_norm`,
+        # and applies one epsilon to both halves.
+        for _norm in (self.enorm, self.hnorm):
+            assert _norm.weight_offset == 0.0, (
+                "mtp_eh_norm assumes weight_offset == 0"
+            )
+            assert not _norm.multiply_before_cast, (
+                "mtp_eh_norm assumes multiply_before_cast is False"
+            )
+        assert self.enorm.eps == self.hnorm.eps, (
+            "mtp_eh_norm applies one epsilon to both normalizations"
+        )
 
         self.eh_proj = Linear(
             config.hidden_size * 2,
@@ -200,8 +215,10 @@ class DeepseekV3_2NextN(Module):
         ep_inputs: list[Value[Any]] | None = None,
         prev_topk_indices: list[TensorValue] | None = None,
         reuse_prev_topk: bool = False,
+        selection_lag: int = 0,
         split_prefix: str = "draft",
-    ) -> tuple[TensorValue, ...]:
+    ) -> DecoderOutputs:
+        """Runs the speculative model over the graph inputs."""
         if not host_input_row_offsets.device == DeviceRef.CPU():
             raise ValueError("host_input_row_offsets must be located on CPU")
         if not data_parallel_splits.device == DeviceRef.CPU():
@@ -213,25 +230,25 @@ class DeepseekV3_2NextN(Module):
         h_embed = self.embed_tokens(tokens, signal_buffers)
 
         hidden_states = list(hidden_state)
-        norm_embed = forward_sharded_layers(self.enorm_shards, h_embed)
-        norm_hidden = forward_sharded_layers(self.hnorm_shards, hidden_states)
         freqs_cis = [self.rope.freqs_cis.to(device) for device in devices]
         input_row_offsets_ = list(input_row_offsets)
         all_logits_input_row_offsets = input_row_offsets_[0]
         if self.use_data_parallel_attention:
             host_offsets_i64 = host_input_row_offsets.cast(DType.int64)
-            norm_embed, input_row_offsets_ = split_batch_replicated(
+            # Splitting before normalizing is equivalent: the split slices
+            # the token axis, and RMSNorm reduces within a row.
+            h_embed, input_row_offsets_ = split_batch_replicated(
                 devices,
-                norm_embed,
+                h_embed,
                 input_row_offsets_,
                 host_offsets_i64,
                 data_parallel_splits,
                 prefix=split_prefix,
             )
 
-            norm_embed = [
+            h_embed = [
                 ops.rebind(
-                    norm_embed[i],
+                    h_embed[i],
                     [
                         f"{split_prefix}_seq_len_device_{i}",
                         self.config.hidden_size,
@@ -239,9 +256,9 @@ class DeepseekV3_2NextN(Module):
                 )
                 for i in range(n_devs)
             ]
-            norm_hidden = [
+            hidden_states = [
                 ops.rebind(
-                    norm_hidden[i],
+                    hidden_states[i],
                     [
                         f"{split_prefix}_seq_len_device_{i}",
                         self.config.hidden_size,
@@ -253,23 +270,33 @@ class DeepseekV3_2NextN(Module):
             # TP or single-device case: use a COMMON dim name so collectives
             # that require matching shapes work in TP mode.
             common_dim = f"{split_prefix}_seq_len"
-            norm_embed = [
+            h_embed = [
                 ops.rebind(
-                    norm_embed[i],
+                    h_embed[i],
                     [common_dim, self.config.hidden_size],
                 )
                 for i in range(n_devs)
             ]
-            norm_hidden = [
+            hidden_states = [
                 ops.rebind(
-                    norm_hidden[i],
+                    hidden_states[i],
                     [common_dim, self.config.hidden_size],
                 )
                 for i in range(n_devs)
             ]
 
         concat_inputs = [
-            ops.concat([norm_embed[i], norm_hidden[i]], axis=-1)
+            mtp_eh_norm(
+                h_embed[i],
+                hidden_states[i],
+                self.enorm_shards[i]
+                .weight.cast(h_embed[i].dtype)
+                .to(h_embed[i].device),
+                self.hnorm_shards[i]
+                .weight.cast(h_embed[i].dtype)
+                .to(h_embed[i].device),
+                self.enorm.eps,
+            )
             for i in range(n_devs)
         ]
         h = forward_sharded_layers(self.eh_proj_shards, concat_inputs)
@@ -303,6 +330,7 @@ class DeepseekV3_2NextN(Module):
 
         layer_outs = self.decoder_layer(
             ops.constant(0, DType.uint32, device=DeviceRef.CPU()),
+            ops.constant(0, DType.uint32, device=DeviceRef.CPU()),
             h,
             h_norm,
             signal_buffers,
@@ -314,14 +342,17 @@ class DeepseekV3_2NextN(Module):
             prev_topk_indices if prev_topk_indices is not None else [],
             ep_inputs=ep_inputs,
             reuse_prev_topk=reuse_prev_topk,
+            selection_lag=selection_lag,
         )
 
         # The decoder layer returns ``hidden_states + topk_indices`` (both
-        # per-device lists concatenated).
+        # per-device lists concatenated). The selection is carried as physical
+        # rows in the draft's MLA cache, whose page table later draft steps
+        # share, so they reuse it without a page-table lookup.
         h = layer_outs[:n_devs]
-        topk_indices = layer_outs[n_devs:]
+        topk_indices = layer_outs[n_devs : 2 * n_devs]
 
-        postprocess = deepseek_logits_postprocess(
+        outputs = deepseek_logits_postprocess(
             h=h,
             input_row_offsets=input_row_offsets_,
             all_logits_input_row_offsets=all_logits_input_row_offsets,
@@ -335,15 +366,19 @@ class DeepseekV3_2NextN(Module):
             return_hidden_states=self.return_hidden_states,
             logits_scaling=self.logits_scaling,
             emit_last_token_logits=self.emit_last_token_logits,
+            unpadded_vocab_size=self.config.unpadded_vocab_size,
+            vocab_size=self.config.vocab_size,
         )
 
-        # Append the per-device top-k selection so the unified MTP module can
-        # gather and reuse it across subsequent draft steps.
-        return (*postprocess, *topk_indices)
+        # The per-device physical rows, so the unified MTP module can gather
+        # and reuse them across subsequent draft steps.
+        outputs["topk_indices"] = SparseIndices(rows=tuple(topk_indices))
+        return outputs
 
     def input_types(
         self, kv_params: KVCacheParamInterface
     ) -> tuple[TensorType | BufferType, ...]:
+        """The graph's input types for the config's devices."""
         devices = self.config.devices
         device_ref = devices[0]
 

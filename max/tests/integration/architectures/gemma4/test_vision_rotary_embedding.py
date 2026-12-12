@@ -21,6 +21,7 @@ from __future__ import annotations
 import math
 
 import torch
+from conftest import torch_vision_rope_reference
 from max.driver import CPU, Buffer
 from max.dtype import DType
 from max.engine import InferenceSession
@@ -32,64 +33,6 @@ from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
 
 def _buf_to_torch(buf: Buffer) -> torch.Tensor:
     return torch.from_dlpack(buf).cpu().float()
-
-
-def _hf_vision_rope_reference(
-    position_ids: torch.Tensor,
-    head_dim: int,
-    theta: float,
-) -> tuple[torch.Tensor, torch.Tensor]:
-    """Pure-PyTorch reference for Gemma4 multi-dimensional vision RoPE.
-
-    Transcribed from ``Gemma4RotaryEmbedding.forward()`` in
-    ``transformers/models/gemma4/modeling_gemma4.py`` (the ``ndim > 1``
-    branch, lines 1570-1603). ``attention_scaling`` is omitted because it
-    is always 1.0 for proportional RoPE.
-
-    Args:
-        position_ids: Integer grid coordinates, shape
-            ``[batch, num_patches, ndim]``.
-        head_dim: Full per-head dimension.
-        theta: RoPE base frequency (``rope_theta``).
-
-    Returns:
-        ``(cos, sin)`` each of shape ``[batch, num_patches, head_dim]``.
-        Within ``head_dim``, each spatial dimension contributes
-        ``head_dim // ndim`` values arranged as
-        ``[freqs, freqs_dup]`` (the HF "half-rotate" convention).
-    """
-    ndim = position_ids.shape[-1]
-    head_dim_per_dim = head_dim // ndim
-    all_embs: list[torch.Tensor] = []
-
-    for d in range(ndim):
-        dim_inv_freq = 1.0 / (
-            theta
-            ** (
-                torch.arange(0, head_dim_per_dim, 2, dtype=torch.float)
-                / head_dim_per_dim
-            )
-        )
-        dim_inv_freq_expanded = (
-            dim_inv_freq[None, :, None]
-            .float()
-            .expand(position_ids.shape[0], -1, 1)
-        )
-        dim_positions = position_ids[:, :, d]  # [batch, num_patches]
-        dim_positions_expanded = dim_positions[:, None, :].float()
-
-        dim_freqs = (
-            dim_inv_freq_expanded.float() @ dim_positions_expanded.float()
-        ).transpose(1, 2)
-        dim_emb = torch.cat(
-            (dim_freqs, dim_freqs), dim=-1
-        )  # [batch, seq, 2*freq_per_dim]
-        all_embs.append(dim_emb)
-
-    emb = torch.cat(all_embs, dim=-1)
-    cos = emb.cos()
-    sin = emb.sin()
-    return cos, sin
 
 
 def test_compute_vision_freqs_cis_shape() -> None:
@@ -262,7 +205,7 @@ def test_compute_vision_freqs_cis_matches_hf_reference() -> None:
 
     # --- Run HF reference ---
     # HF expects [batch, num_patches, ndim]; use batch=1.
-    hf_cos, hf_sin = _hf_vision_rope_reference(
+    hf_cos, hf_sin = torch_vision_rope_reference(
         pos_ids.unsqueeze(0), head_dim, theta
     )
     # hf_cos/sin shape: [1, total_patches, head_dim]

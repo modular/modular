@@ -20,27 +20,24 @@ in a single GPU kernel to eliminate intermediate tensor round-trips.
 
 from max.algorithm.functional import elementwise
 from std.collections import OptionalReg
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
 from max.gpu.host.info import is_cpu, is_gpu
 from std.math import gcd
 from std.sys import align_of
-from std.sys.info import _current_target, simd_width_of
+from std.sys.info import simd_width_of
 
 from internal_utils.fp8_utils import cast_saturating
 from kv_cache.types import KVCacheT, PagedKVCacheCollection
 from layout import (
     Coord,
     CoordLike,
-    Idx,
     RowMajorLayout,
     TensorLayout,
     TileTensor,
-    coord_to_index_list,
 )
 from nn._ragged_utils import get_batch_from_row_offsets
 from nn.fused_qk_rope import rope_value
 from nn.rope import get_safetensors_idx
-from std.utils.index import IndexList
 
 
 # ===-----------------------------------------------------------------------===#
@@ -48,33 +45,25 @@ from std.utils.index import IndexList
 # ===-----------------------------------------------------------------------===#
 
 
-# HACK: `k_cache` and `v_cache` are the key/value halves (kv_idx 0 vs 1) of the
-# same `blocks` buffer, so they share the collection's mutable `blocks_origin`
-# (and `scales_origin`). They are only ever stored to at disjoint offsets, but
-# the exclusivity checker cannot prove that and rejects capturing both as
-# separately-writable values in the store closure. Disabling the nested-origin
-# exclusivity check is a stopgap workaround; the proper fix is to give the k/v
-# views provably-disjoint origins instead of sharing the collection's.
-@__unsafe_nested_origins_read_only
-@always_inline
+@inline(.always)
 def _rope_split_store_ragged_impl[
     dtype: DType,
     freq_dtype: DType,
     cache_t: KVCacheT,
     q_out_dtype: DType,
+    FuncType: ImplicitlyCopyable & RegisterPassable & def(Int, Int, Int) -> Int,
     //,
     *,
-    target: StaticString,
     interleaved: Bool = True,
-    get_freq_pos: def(Int, Int, Int) capturing -> Int,
 ](
     qkv: TileTensor[mut=False, dtype, ...],
-    input_row_offsets: TileTensor[mut=False, DType.uint32, ...],
+    input_row_offsets: TileTensor[mut=False, .uint32, ...],
     freqs_cis: TileTensor[mut=False, freq_dtype, ...],
     k_cache: cache_t,
     v_cache: OptionalReg[cache_t],
     q_output: TileTensor[mut=True, q_out_dtype, ...],
-    context: Optional[DeviceContext],
+    get_freq_pos: FuncType,
+    context: DeviceContext,
 ) raises:
     """Read flat QKV buffer, apply RoPE to Q and K, store K/V to cache.
 
@@ -83,6 +72,10 @@ def _rope_split_store_ragged_impl[
     coefficients. Callers swap in different closures to get
     cache-derived positions vs. explicit position-ID lookups.
 
+    Parameters:
+        FuncType: Type of the ``get_freq_pos`` callback.
+        interleaved: Whether RoPE uses the interleaved real/imag layout.
+
     Args:
         qkv: Flat matmul output [total_seq_len, q_dim + k_dim + v_dim].
         input_row_offsets: [batch_size + 1] ragged offsets.
@@ -90,7 +83,9 @@ def _rope_split_store_ragged_impl[
         k_cache: Key cache to store roped K.
         v_cache: Value cache to store V.
         q_output: Output buffer for roped Q [total_seq_len, q_dim].
-        context: DeviceContext for GPU.
+        get_freq_pos: Maps ``(dim_idx, global_token_idx, cache_pos)`` to
+            the ``freqs_cis`` row used for RoPE coefficients.
+        context: The device context. For CPU targets it selects the thread pool.
     """
     comptime kv_params = cache_t.kv_params
     comptime kv_type = cache_t.dtype
@@ -116,54 +111,43 @@ def _rope_split_store_ragged_impl[
     if batch_size == 0:
         return
 
-    var freqs_ptr = freqs_cis.ptr
-    var freqs_stride0 = head_size
-    var qkv_ptr = qkv.ptr
-    var q_out_ptr = q_output.ptr
-
     var combined_dim = Int(qkv.dim[1]())
     var qk_offset = q_dim + k_dim
 
-    # TODO: This elementwise body captures KV cache views (`CacheType`), which
-    # fail codegen when stored into a unified closure ('pop.store' pointer
-    # element-type verification). Keep using the deprecated parameter-closure
-    # overload until cache captures in unified closures are supported.
-    @__parameter
-    @__copy_capture(
-        q_dim,
-        qk_offset,
-        combined_dim,
-        batch_size,
-        freqs_ptr,
-        freqs_stride0,
-        qkv_ptr,
-        q_out_ptr,
-        k_cache,
-        v_cache,
-        input_row_offsets,
-    )
     def rope_split_store_fn[
-        simd_width: Int, alignment: Int = 1
-    ](idx_arg: Coord):
+        width: Int, alignment: Int = 1
+    ](idx_arg: Coord) {
+        var q_dim,
+        var qk_offset,
+        var combined_dim,
+        var batch_size,
+        var freqs_cis,
+        var qkv,
+        var q_output,
+        var k_cache,
+        var v_cache,
+        var input_row_offsets,
+        var get_freq_pos,
+    }:
+        comptime simd_width = width
         comptime assert idx_arg.rank == 2
-        var idx = rebind[IndexList[2]](coord_to_index_list(idx_arg))
-        var global_token_idx = idx[0]
-        var col = idx[1]
+        var global_token_idx = Int(idx_arg[0])
+        var col = Int(idx_arg[1])
 
         # Guard: simd_width >= 2 is guaranteed by the comptime assert after
         # this function. We wrap in comptime if because elementwise
         # instantiates at all simd widths and width_2 = simd_width // 2 = 0
         # causes rebind errors.
         comptime if simd_width >= 2:
-            comptime align_qkv = align_of[SIMD[dtype, simd_width]]() if is_gpu[
-                target
-            ]() else align_of[SIMD[dtype, 1]]()
+            comptime align_qkv = align_of[
+                SIMD[dtype, simd_width]
+            ]() if context.target.is_gpu() else align_of[SIMD[dtype, 1]]()
             comptime align_freq = align_of[
                 SIMD[freq_dtype, simd_width]
-            ]() if is_gpu[target]() else align_of[SIMD[freq_dtype, 1]]()
+            ]() if context.target.is_gpu() else align_of[SIMD[freq_dtype, 1]]()
             comptime align_q_out = align_of[
                 SIMD[q_out_dtype, simd_width]
-            ]() if is_gpu[target]() else align_of[SIMD[q_out_dtype, 1]]()
+            ]() if context.target.is_gpu() else align_of[SIMD[q_out_dtype, 1]]()
 
             # Hoist batch index lookup (binary search) before Q/K/V branch
             # so each thread does it once instead of per-region.
@@ -171,7 +155,8 @@ def _rope_split_store_ragged_impl[
                 input_row_offsets, global_token_idx
             )
             var ti = Int(
-                UInt32(global_token_idx) - input_row_offsets.raw_load(bi)
+                UInt32(global_token_idx)
+                - rebind[UInt32](input_row_offsets.load((bi,)))
             )
 
             # Cache position: used for cache stores and as the default
@@ -183,64 +168,56 @@ def _rope_split_store_ragged_impl[
                 var hdi = col % head_size
                 var freq_pos = get_freq_pos(hdi, global_token_idx, cache_pos)
 
-                var qkv_base = global_token_idx * combined_dim + col
-                var q_base = global_token_idx * q_dim + col
-
                 comptime if interleaved:
-                    var val = (qkv_ptr + qkv_base).load[
-                        width=simd_width,
-                        alignment=align_qkv,
-                    ]()
-                    var freq = (
-                        freqs_ptr + freq_pos * freqs_stride0 + hdi
-                    ).load[
-                        width=simd_width,
-                        alignment=align_freq,
-                    ]()
-                    (q_out_ptr + q_base).store[alignment=align_q_out](
-                        cast_saturating[q_out_dtype](rope_value(val, freq))
+                    var val = qkv.load[width=simd_width, alignment=align_qkv](
+                        (global_token_idx, col)
+                    )
+                    var freq = freqs_cis.load[
+                        width=simd_width, alignment=align_freq
+                    ]((freq_pos, hdi))
+                    q_output.store[alignment=align_q_out](
+                        (global_token_idx, col),
+                        cast_saturating[q_out_dtype](rope_value(val, freq)),
                     )
                 else:
                     # Non-interleaved: gather re/im halves, rope, scatter.
                     comptime width_2 = SIMDLength(simd_width) / 2
                     comptime align_qkv_2 = align_of[
                         SIMD[dtype, width_2]
-                    ]() if is_gpu[target]() else align_of[SIMD[dtype, 1]]()
+                    ]() if context.target.is_gpu() else align_of[
+                        SIMD[dtype, 1]
+                    ]()
                     comptime align_q_out_2 = align_of[
                         SIMD[q_out_dtype, width_2]
-                    ]() if is_gpu[target]() else align_of[
+                    ]() if context.target.is_gpu() else align_of[
                         SIMD[q_out_dtype, 1]
                     ]()
-                    var head_start_qkv = qkv_base - hdi
-                    var head_start_q = q_base - hdi
+                    var head_start = col - hdi
                     var re_idx, im_idx = get_safetensors_idx(hdi, head_size)
-                    var val_re = (qkv_ptr + head_start_qkv + re_idx).load[
-                        width=width_2,
-                        alignment=align_qkv_2,
-                    ]()
-                    var val_im = (qkv_ptr + head_start_qkv + im_idx).load[
-                        width=width_2,
-                        alignment=align_qkv_2,
-                    ]()
+                    var val_re = qkv.load[width=width_2, alignment=align_qkv_2](
+                        (global_token_idx, head_start + re_idx)
+                    )
+                    var val_im = qkv.load[width=width_2, alignment=align_qkv_2](
+                        (global_token_idx, head_start + im_idx)
+                    )
                     var val = rebind[SIMD[dtype, simd_width]](
                         val_re.interleave(val_im)
                     )
-                    var freq = (
-                        freqs_ptr + freq_pos * freqs_stride0 + hdi
-                    ).load[
-                        width=simd_width,
-                        alignment=align_freq,
-                    ]()
+                    var freq = freqs_cis.load[
+                        width=simd_width, alignment=align_freq
+                    ]((freq_pos, hdi))
                     var res = rope_value(val, freq)
                     var res_re: SIMD[dtype, width_2]
                     var res_im: SIMD[dtype, width_2]
                     res_re, res_im = res.deinterleave()
-                    (q_out_ptr + head_start_q + re_idx).store[
-                        alignment=align_q_out_2
-                    ](cast_saturating[q_out_dtype](res_re))
-                    (q_out_ptr + head_start_q + im_idx).store[
-                        alignment=align_q_out_2
-                    ](cast_saturating[q_out_dtype](res_im))
+                    q_output.store[alignment=align_q_out_2](
+                        (global_token_idx, head_start + re_idx),
+                        cast_saturating[q_out_dtype](res_re),
+                    )
+                    q_output.store[alignment=align_q_out_2](
+                        (global_token_idx, head_start + im_idx),
+                        cast_saturating[q_out_dtype](res_im),
+                    )
                 return
 
             if col < qk_offset:
@@ -255,17 +232,12 @@ def _rope_split_store_ragged_impl[
                 )
 
                 comptime if interleaved:
-                    var qkv_base = global_token_idx * combined_dim + col
-                    var val = (qkv_ptr + qkv_base).load[
-                        width=simd_width,
-                        alignment=align_qkv,
-                    ]()
-                    var freq = (
-                        freqs_ptr + freq_pos * freqs_stride0 + Int(di)
-                    ).load[
-                        width=simd_width,
-                        alignment=align_freq,
-                    ]()
+                    var val = qkv.load[width=simd_width, alignment=align_qkv](
+                        (global_token_idx, col)
+                    )
+                    var freq = freqs_cis.load[
+                        width=simd_width, alignment=align_freq
+                    ]((freq_pos, Int(di)))
                     k_cache.store(
                         bi,
                         Int(hi),
@@ -279,30 +251,23 @@ def _rope_split_store_ragged_impl[
                     comptime width_2 = SIMDLength(simd_width) / 2
                     comptime align_qkv_2 = align_of[
                         SIMD[dtype, width_2]
-                    ]() if is_gpu[target]() else align_of[SIMD[dtype, 1]]()
-                    var k_head_base = (
-                        global_token_idx * combined_dim
-                        + q_dim
-                        + Int(hi) * head_size
-                    )
+                    ]() if context.target.is_gpu() else align_of[
+                        SIMD[dtype, 1]
+                    ]()
+                    var k_head_base = q_dim + Int(hi) * head_size
                     var re_idx, im_idx = get_safetensors_idx(Int(di), head_size)
-                    var val_re = (qkv_ptr + k_head_base + re_idx).load[
-                        width=width_2,
-                        alignment=align_qkv_2,
-                    ]()
-                    var val_im = (qkv_ptr + k_head_base + im_idx).load[
-                        width=width_2,
-                        alignment=align_qkv_2,
-                    ]()
+                    var val_re = qkv.load[width=width_2, alignment=align_qkv_2](
+                        (global_token_idx, k_head_base + re_idx)
+                    )
+                    var val_im = qkv.load[width=width_2, alignment=align_qkv_2](
+                        (global_token_idx, k_head_base + im_idx)
+                    )
                     var val = rebind[SIMD[dtype, simd_width]](
                         val_re.interleave(val_im)
                     )
-                    var freq = (
-                        freqs_ptr + freq_pos * freqs_stride0 + Int(di)
-                    ).load[
-                        width=simd_width,
-                        alignment=align_freq,
-                    ]()
+                    var freq = freqs_cis.load[
+                        width=simd_width, alignment=align_freq
+                    ]((freq_pos, Int(di)))
                     var roped = rope_value(val, freq)
                     var roped_re: SIMD[dtype, width_2]
                     var roped_im: SIMD[dtype, width_2]
@@ -324,11 +289,9 @@ def _rope_split_store_ragged_impl[
                 return
 
             # V region: store directly to v_cache (no rope).
-            var qkv_base = global_token_idx * combined_dim + col
-            var val = (qkv_ptr + qkv_base).load[
-                width=simd_width,
-                alignment=align_qkv,
-            ]()
+            var val = qkv.load[width=simd_width, alignment=align_qkv](
+                (global_token_idx, col)
+            )
             var v_col = col - qk_offset
             var hi, di = divmod(
                 UInt(v_col),
@@ -344,10 +307,7 @@ def _rope_split_store_ragged_impl[
             )
 
     var launch_shape = (total_seq_len, combined_dim)
-    comptime compile_target = _current_target() if is_cpu[
-        target
-    ]() else get_gpu_target()
-    comptime target_simd_width = simd_width_of[dtype, target=compile_target]()
+    comptime target_simd_width = simd_width_of[dtype, target=context.target]()
     comptime kernel_simd_width = gcd(target_simd_width, head_size)
     comptime assert (
         kernel_simd_width >= 2
@@ -356,12 +316,9 @@ def _rope_split_store_ragged_impl[
         head_size % kernel_simd_width == 0
     ), "head_size must be divisible by simd_width"
 
-    var device_ctx = context.value() if context else DeviceContext(api="cpu")
-    elementwise[
-        func=rope_split_store_fn,
-        simd_width=kernel_simd_width,
-        target=target,
-    ](launch_shape, device_ctx)
+    elementwise[simd_width=kernel_simd_width](
+        rope_split_store_fn, launch_shape, context
+    )
 
 
 # ===-----------------------------------------------------------------------===#
@@ -369,12 +326,7 @@ def _rope_split_store_ragged_impl[
 # ===-----------------------------------------------------------------------===#
 
 
-# HACK: forwards the `k_cache`/`v_cache` pair (disjoint k/v halves of one
-# `blocks` buffer that share the collection's mutable origins) on to the store
-# impl, so it inherits the same false-positive aliasing rejection. See
-# `_rope_split_store_ragged_impl` for the full rationale. Stopgap workaround.
-@__unsafe_nested_origins_read_only
-@always_inline
+@inline(.always)
 def _rope_split_store_ragged[
     dtype: DType,
     freq_dtype: DType,
@@ -382,16 +334,15 @@ def _rope_split_store_ragged[
     q_out_dtype: DType = dtype,
     //,
     *,
-    target: StaticString,
     interleaved: Bool = True,
 ](
     qkv: TileTensor[mut=False, dtype, ...],
-    input_row_offsets: TileTensor[mut=False, DType.uint32, ...],
+    input_row_offsets: TileTensor[mut=False, .uint32, ...],
     freqs_cis: TileTensor[mut=False, freq_dtype, ...],
     k_cache: cache_t,
     v_cache: OptionalReg[cache_t],
     q_output: TileTensor[mut=True, q_out_dtype, ...],
-    context: Optional[DeviceContext],
+    context: DeviceContext,
 ) raises:
     """Read flat QKV buffer, apply rope to Q and K, store K/V to cache.
 
@@ -402,40 +353,35 @@ def _rope_split_store_ragged[
         k_cache: Key cache to store roped K.
         v_cache: Value cache to store V.
         q_output: Output buffer for roped Q [total_seq_len, q_dim].
-        context: DeviceContext for GPU.
+        context: The device context. For CPU targets it selects the thread pool.
     """
 
-    @__parameter
     def get_freq_pos(
         dim_idx: Int, global_token_idx: Int, cache_pos: Int
     ) -> Int:
         return cache_pos
 
-    return _rope_split_store_ragged_impl[
-        target=target,
-        interleaved=interleaved,
-        get_freq_pos=get_freq_pos,
-    ](
+    return _rope_split_store_ragged_impl[interleaved=interleaved,](
         qkv,
         input_row_offsets,
         freqs_cis,
         k_cache,
         v_cache,
         q_output,
+        get_freq_pos,
         context,
     )
 
 
-@always_inline
+@inline(.always)
 def rope_split_store_paged_ragged[
     dtype: DType,
     freq_dtype: DType,
     q_out_dtype: DType = dtype,
-    target: StaticString = "cpu",
     interleaved: Bool = True,
 ](
     qkv: TileTensor[mut=False, dtype, ...],
-    input_row_offsets: TileTensor[mut=False, DType.uint32, ...],
+    input_row_offsets: TileTensor[mut=False, .uint32, ...],
     freqs_cis: TileTensor[mut=False, freq_dtype, ...],
     kv_collection: PagedKVCacheCollection,
     layer_idx: UInt32,
@@ -450,8 +396,6 @@ def rope_split_store_paged_ragged[
             table.
         q_out_dtype: Element type of the roped Q output buffer (defaults
             to ``dtype``).
-        target: Compile target backend, for example ``"gpu"`` or
-            ``"cpu"`` (defaults to ``"cpu"``).
         interleaved: Whether RoPE uses the interleaved real/imag layout
             (defaults to ``True``).
 
@@ -466,20 +410,26 @@ def rope_split_store_paged_ragged[
         q_output: Output buffer for roped Q [total_seq_len, q_dim].
         ctx: DeviceContext for GPU.
     """
-    var cuda_ctx: Optional[DeviceContext] = None
     var layer_idx_cast = Int(layer_idx)
-    var k_cache = kv_collection.get_key_cache(layer_idx_cast)
+    # FIXME: K/V are disjoint planes of one allocation, and Q output is a
+    # separate allocation, but origin tracking cannot express either fact.
+    var k_cache = kv_collection.get_key_cache(
+        layer_idx_cast
+    ).unsafe_origin_cast()
     var v_cache: OptionalReg[type_of(k_cache)] = kv_collection.get_value_cache(
         layer_idx_cast
+    ).unsafe_origin_cast()
+    var q_output_untracked = q_output.unsafe_origin_cast[MutUntrackedOrigin]()
+
+    return _rope_split_store_ragged[interleaved=interleaved,](
+        qkv,
+        input_row_offsets,
+        freqs_cis,
+        k_cache,
+        v_cache,
+        q_output_untracked,
+        ctx,
     )
-
-    comptime if is_gpu[target]():
-        cuda_ctx = ctx
-
-    return _rope_split_store_ragged[
-        target=target,
-        interleaved=interleaved,
-    ](qkv, input_row_offsets, freqs_cis, k_cache, v_cache, q_output, cuda_ctx)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -487,38 +437,31 @@ def rope_split_store_paged_ragged[
 # ===-----------------------------------------------------------------------===#
 
 
-# HACK: forwards the `k_cache`/`v_cache` pair (disjoint k/v halves of one
-# `blocks` buffer that share the collection's mutable origins) on to the store
-# impl, so it inherits the same false-positive aliasing rejection. See
-# `_rope_split_store_ragged_impl` for the full rationale. Stopgap workaround.
-@__unsafe_nested_origins_read_only
-@always_inline
+@inline(.always)
 def _rope_split_store_ragged_with_position_ids[
     dtype: DType,
     freq_dtype: DType,
     cache_t: KVCacheT,
+    q_out_dtype: DType = dtype,
     //,
     *,
-    target: StaticString,
     interleaved: Bool = True,
-    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.of[
+    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.Of[
         Trait=CoordLike
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,
     PositionIdsLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
+        *Coord[Int64, Int64].Ts
     ],
 ](
     qkv: TileTensor[mut=False, dtype, ...],
-    input_row_offsets: TileTensor[mut=False, DType.uint32, ...],
+    input_row_offsets: TileTensor[mut=False, .uint32, ...],
     freqs_cis: TileTensor[mut=False, freq_dtype, ...],
     k_cache: cache_t,
     v_cache: OptionalReg[cache_t],
-    position_ids: TileTensor[
-        mut=False, DType.uint32, PositionIdsLayoutType, ...
-    ],
-    q_output: TileTensor[mut=True, dtype, ...],
-    context: Optional[DeviceContext],
+    position_ids: TileTensor[mut=False, .uint32, PositionIdsLayoutType, ...],
+    q_output: TileTensor[mut=True, q_out_dtype, ...],
+    context: DeviceContext,
 ) raises:
     """Read flat QKV buffer, apply rope (with explicit position IDs) to Q and K,
     store K/V to cache.
@@ -536,83 +479,68 @@ def _rope_split_store_ragged_with_position_ids[
         v_cache: Value cache to store V.
         position_ids: [num_sections, total_seq_len] explicit position IDs.
         q_output: Output buffer for roped Q [total_seq_len, q_dim].
-        context: DeviceContext for GPU.
+        context: The device context. For CPU targets it selects the thread pool.
     """
     comptime assert PositionIdsLayoutType.rank == 2
 
     # Validate mrope_section alignment with kernel SIMD width.
     comptime kv_params = cache_t.kv_params
     comptime head_size = kv_params.head_size
-    comptime compile_target = _current_target() if is_cpu[
-        target
-    ]() else get_gpu_target()
-    comptime target_simd_width = simd_width_of[dtype, target=compile_target]()
+    comptime target_simd_width = simd_width_of[dtype, target=context.target]()
     comptime kernel_simd_width = gcd(target_simd_width, head_size)
-    comptime if mrope_section:
-        comptime for i in range(len(mrope_section.value())):
+    comptime if case .some(sections) = mrope_section:
+        comptime for i in range(len(sections)):
             comptime assert (
-                Int(mrope_section.value()[i].value()) % kernel_simd_width == 0
+                Int(sections[i]) % kernel_simd_width == 0
             ), "mrope_section must be divisible by rope kernel simd_width"
 
-    var pos_ids_ptr = position_ids.ptr
-    var pos_ids_stride = Int(position_ids.dim[1]())
-
-    @__parameter
-    @__copy_capture(pos_ids_ptr, pos_ids_stride)
     def get_freq_pos(
         dim_idx: Int, global_token_idx: Int, cache_pos: Int
-    ) -> Int:
-        comptime if mrope_section:
+    ) {var position_ids} -> Int:
+        comptime if case .some(sections) = mrope_section:
             var section_idx = 0
-            comptime for i in range(len(mrope_section.value())):
-                comptime val = Int(mrope_section.value()[i].value())
+            comptime for i in range(len(sections)):
+                comptime val = Int(sections[i])
                 if dim_idx < val:
                     section_idx = i
                     break
-            return Int(
-                pos_ids_ptr[section_idx * pos_ids_stride + global_token_idx]
-            )
+            return Int(position_ids[section_idx, global_token_idx])
         else:
-            return Int(pos_ids_ptr[global_token_idx])
+            return Int(position_ids[0, global_token_idx])
 
-    return _rope_split_store_ragged_impl[
-        target=target,
-        interleaved=interleaved,
-        get_freq_pos=get_freq_pos,
-    ](
+    return _rope_split_store_ragged_impl[interleaved=interleaved,](
         qkv,
         input_row_offsets,
         freqs_cis,
         k_cache,
         v_cache,
         q_output,
+        get_freq_pos,
         context,
     )
 
 
-@always_inline
+@inline(.always)
 def rope_split_store_paged_ragged_with_position_ids[
     dtype: DType,
     freq_dtype: DType,
-    target: StaticString = "cpu",
+    q_out_dtype: DType = dtype,
     interleaved: Bool = True,
-    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.of[
+    mrope_types: TypeList[Trait=CoordLike, ...] = TypeList.Of[
         Trait=CoordLike
     ](),
     mrope_section: Optional[Coord[*mrope_types]] = None,
     PositionIdsLayoutType: TensorLayout = RowMajorLayout[
-        *Coord[Int64, Int64].element_types
+        *Coord[Int64, Int64].Ts
     ],
 ](
     qkv: TileTensor[mut=False, dtype, ...],
-    input_row_offsets: TileTensor[mut=False, DType.uint32, ...],
+    input_row_offsets: TileTensor[mut=False, .uint32, ...],
     freqs_cis: TileTensor[mut=False, freq_dtype, ...],
     kv_collection: PagedKVCacheCollection,
-    position_ids: TileTensor[
-        mut=False, DType.uint32, PositionIdsLayoutType, ...
-    ],
+    position_ids: TileTensor[mut=False, .uint32, PositionIdsLayoutType, ...],
     layer_idx: UInt32,
-    q_output: TileTensor[mut=True, dtype, ...],
+    q_output: TileTensor[mut=True, q_out_dtype, ...],
     ctx: DeviceContext,
 ) raises:
     """Rope+split+store with paged KV cache and explicit position IDs.
@@ -621,8 +549,9 @@ def rope_split_store_paged_ragged_with_position_ids[
         dtype: Element type of the QKV input buffer.
         freq_dtype: Element type of the ``freqs_cis`` RoPE frequency
             table.
-        target: Compile target backend, for example ``"gpu"`` or
-            ``"cpu"`` (defaults to ``"cpu"``).
+        q_out_dtype: Element type of the roped Q output. Defaults to
+            ``dtype``; an FP8 KV cache sets it to the cache dtype so
+            flash attention sees a Q matching its cache.
         interleaved: Whether RoPE uses the interleaved real/imag layout
             (defaults to ``True``).
         mrope_types: Element types of the ``mrope_section`` coord
@@ -646,18 +575,18 @@ def rope_split_store_paged_ragged_with_position_ids[
         q_output: Output buffer for roped Q [total_seq_len, q_dim].
         ctx: DeviceContext for GPU.
     """
-    var cuda_ctx: Optional[DeviceContext] = None
     var layer_idx_cast = Int(layer_idx)
-    var k_cache = kv_collection.get_key_cache(layer_idx_cast)
+    # FIXME: K/V are disjoint planes of one allocation, and Q output is a
+    # separate allocation, but origin tracking cannot express either fact.
+    var k_cache = kv_collection.get_key_cache(
+        layer_idx_cast
+    ).unsafe_origin_cast()
     var v_cache: OptionalReg[type_of(k_cache)] = kv_collection.get_value_cache(
         layer_idx_cast
-    )
-
-    comptime if is_gpu[target]():
-        cuda_ctx = ctx
+    ).unsafe_origin_cast()
+    var q_output_untracked = q_output.unsafe_origin_cast[MutUntrackedOrigin]()
 
     return _rope_split_store_ragged_with_position_ids[
-        target=target,
         interleaved=interleaved,
         mrope_types=mrope_types,
         mrope_section=mrope_section,
@@ -669,6 +598,6 @@ def rope_split_store_paged_ragged_with_position_ids[
         k_cache,
         v_cache,
         position_ids,
-        q_output,
-        cuda_ctx,
+        q_output_untracked,
+        ctx,
     )

@@ -1,0 +1,29 @@
+load("//bazel:api.bzl", "modular_cc_binary")
+
+package(default_visibility = ["//Mojo:consumers"])
+
+modular_cc_binary(
+    name = "mojo-jupyter-executor",
+    srcs = ["main.cpp"],
+    data = [
+        "//Mojo:gdb-server",
+        "//Mojo/tools/mojo-repl-entry-point",
+    ],
+    dynamic_deps = [
+        "@llvm-project//llvm:LLVM",
+        "//AsyncRT:RuntimeGlobals",
+        "//Mojo:MojoJupyter",
+        "//Mojo:MojoLLDB",
+        "//Support:Globals",
+    ],
+    deps = [
+        "//AsyncRT:RuntimeGlobals.static",
+        "//Init",
+        "//Mojo:ExecutionEngine",
+        "//Mojo:MojoJupyter.static",
+        "//Mojo:MojoLLDB.static",
+        "//Mojo:MojoLLDBPublicHeaders",
+        "//Support:Globals.static",
+        "@llvm-project//lldb:liblldb.wrapper",
+    ],
+)

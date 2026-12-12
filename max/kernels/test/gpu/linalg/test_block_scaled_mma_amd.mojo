@@ -22,26 +22,26 @@ FP6 operands hold 24 payload bytes inside a 32-byte fragment, so a second test
 confirms on hardware that the trailing bytes never reach the MFMA.
 """
 
-from std.builtin.simd import _convert_f32_to_float8_ue8m0
-from std.gpu import MAX_THREADS_PER_BLOCK_METADATA, WARP_SIZE, lane_id
+from std.simd import _convert_f32_to_float8_ue8m0
+from max.gpu import MAX_THREADS_PER_BLOCK_METADATA, WARP_SIZE, lane_id
 from max.gpu.host import DeviceContext
 from max.gpu.host.info import MI355X
 from std.memory import bitcast
 from std.testing import assert_true
 from std.utils import StaticTuple
 
-from layout import Coord, TensorLayout, TileTensor, row_major
+from layout import TensorLayout, TileTensor, row_major
 from linalg.arch.amd.block_scaled_mma import (
     CDNA4F8F6F4MatrixFormat,
     cdna4_block_scaled_mfma,
 )
 
 
-@always_inline
+@inline(.always)
 def _pack_e8m0_scale_word(value: Float32) -> Int32:
     """Packs one exact E8M0 scale into all four bytes of the MFMA scale word."""
     var scale = _convert_f32_to_float8_ue8m0[target=DType.float8_e8m0fnu](value)
-    var scale_byte = bitcast[DType.uint8](scale)
+    var scale_byte = bitcast[.uint8](scale)
     return Int32(
         UInt32(scale_byte)
         | (UInt32(scale_byte) << 8)
@@ -58,23 +58,25 @@ def _block_scaled_mma_smoke_kernel[
     ScaledLayout: TensorLayout,
     accum_width: Int,
     matrix_format: CDNA4F8F6F4MatrixFormat,
+    baseline_origin: MutOrigin,
+    scaled_origin: MutOrigin,
 ](
-    baseline_out: TileTensor[DType.float32, BaselineLayout, MutAnyOrigin],
-    scaled_out: TileTensor[DType.float32, ScaledLayout, MutAnyOrigin],
+    baseline_out: TileTensor[.float32, BaselineLayout, baseline_origin],
+    scaled_out: TileTensor[.float32, ScaledLayout, scaled_origin],
 ):
     comptime assert accum_width == 4 or accum_width == 16, (
         "AMD block-scaled MMA smoke test only supports 4- or 16-lane"
         " accumulators"
     )
     var lane = lane_id()
-    var a_frag = SIMD[DType.uint8, matrix_format.simd_width()](UInt8(0x21))
-    var b_frag = SIMD[DType.uint8, matrix_format.simd_width()](UInt8(0x12))
+    var a_frag = SIMD[.uint8, matrix_format.simd_width()](UInt8(0x21))
+    var b_frag = SIMD[.uint8, matrix_format.simd_width()](UInt8(0x12))
 
     var one = _pack_e8m0_scale_word(1.0)
     var two = _pack_e8m0_scale_word(2.0)
 
-    var baseline_acc = SIMD[DType.float32, accum_width](0.0)
-    var scaled_acc = SIMD[DType.float32, accum_width](0.0)
+    var baseline_acc = SIMD[.float32, accum_width](0.0)
+    var scaled_acc = SIMD[.float32, accum_width](0.0)
 
     cdna4_block_scaled_mfma[0, 0, matrix_format, matrix_format](
         baseline_acc,
@@ -91,8 +93,8 @@ def _block_scaled_mma_smoke_kernel[
         one,
     )
 
-    baseline_out.store(Coord(lane, 0), baseline_acc)
-    scaled_out.store(Coord(lane, 0), scaled_acc)
+    baseline_out.store((lane, 0), baseline_acc)
+    scaled_out.store((lane, 0), scaled_acc)
 
 
 @__llvm_metadata(
@@ -103,9 +105,11 @@ def _fp6_padding_kernel[
     OnePadLayout: TensorLayout,
     accum_width: Int,
     matrix_format: CDNA4F8F6F4MatrixFormat,
+    zero_pad_origin: MutOrigin,
+    one_pad_origin: MutOrigin,
 ](
-    zero_pad_out: TileTensor[DType.float32, ZeroPadLayout, MutAnyOrigin],
-    one_pad_out: TileTensor[DType.float32, OnePadLayout, MutAnyOrigin],
+    zero_pad_out: TileTensor[.float32, ZeroPadLayout, zero_pad_origin],
+    one_pad_out: TileTensor[.float32, OnePadLayout, one_pad_origin],
 ):
     """Runs the same FP6 MFMA under two padding patterns; results must match."""
     comptime assert (
@@ -114,8 +118,8 @@ def _fp6_padding_kernel[
     comptime payload_bytes = 24
 
     var lane = lane_id()
-    var zero_pad_a = SIMD[DType.uint8, 32](UInt8(0x21))
-    var zero_pad_b = SIMD[DType.uint8, 32](UInt8(0x12))
+    var zero_pad_a = SIMD[.uint8, 32](UInt8(0x21))
+    var zero_pad_b = SIMD[.uint8, 32](UInt8(0x12))
     var one_pad_a = zero_pad_a
     var one_pad_b = zero_pad_b
 
@@ -126,8 +130,8 @@ def _fp6_padding_kernel[
         one_pad_b[i] = UInt8(0xFF)
 
     var one = _pack_e8m0_scale_word(1.0)
-    var zero_pad_acc = SIMD[DType.float32, accum_width](0.0)
-    var one_pad_acc = SIMD[DType.float32, accum_width](0.0)
+    var zero_pad_acc = SIMD[.float32, accum_width](0.0)
+    var one_pad_acc = SIMD[.float32, accum_width](0.0)
 
     cdna4_block_scaled_mfma[0, 0, matrix_format, matrix_format](
         zero_pad_acc,
@@ -144,24 +148,25 @@ def _fp6_padding_kernel[
         one,
     )
 
-    zero_pad_out.store(Coord(lane, 0), zero_pad_acc)
-    one_pad_out.store(Coord(lane, 0), one_pad_acc)
+    zero_pad_out.store((lane, 0), zero_pad_acc)
+    one_pad_out.store((lane, 0), one_pad_acc)
 
 
 def _run_fp6_padding_check[
     matrix_format: CDNA4F8F6F4MatrixFormat,
     accum_width: Int,
 ](ctx: DeviceContext) raises:
-    comptime num_values = WARP_SIZE * accum_width
+    comptime warp_size = ctx.default_device_info.warp_size
+    comptime num_values = warp_size * accum_width
 
-    var zero_pad_device = ctx.enqueue_create_buffer[DType.float32](num_values)
-    var one_pad_device = ctx.enqueue_create_buffer[DType.float32](num_values)
+    var zero_pad_device = ctx.enqueue_create_buffer[.float32](num_values)
+    var one_pad_device = ctx.enqueue_create_buffer[.float32](num_values)
 
     var zero_pad_tt = TileTensor(
-        zero_pad_device, row_major[WARP_SIZE, accum_width]()
+        zero_pad_device, row_major[warp_size, accum_width]()
     )
     var one_pad_tt = TileTensor(
-        one_pad_device, row_major[WARP_SIZE, accum_width]()
+        one_pad_device, row_major[warp_size, accum_width]()
     )
 
     comptime kernel = _fp6_padding_kernel[
@@ -169,20 +174,20 @@ def _run_fp6_padding_check[
         type_of(one_pad_tt).LayoutType,
         accum_width,
         matrix_format,
+        zero_pad_tt.origin,
+        one_pad_tt.origin,
     ]
 
     ctx.enqueue_function[kernel](
-        zero_pad_tt.as_unsafe_any_origin(),
-        one_pad_tt.as_unsafe_any_origin(),
+        zero_pad_tt,
+        one_pad_tt,
         grid_dim=1,
-        block_dim=WARP_SIZE,
+        block_dim=warp_size,
     )
     ctx.synchronize()
 
-    var zero_pad_host = ctx.enqueue_create_host_buffer[DType.float32](
-        num_values
-    )
-    var one_pad_host = ctx.enqueue_create_host_buffer[DType.float32](num_values)
+    var zero_pad_host = ctx.enqueue_create_host_buffer[.float32](num_values)
+    var one_pad_host = ctx.enqueue_create_host_buffer[.float32](num_values)
     ctx.enqueue_copy(zero_pad_host, zero_pad_device)
     ctx.enqueue_copy(one_pad_host, one_pad_device)
     ctx.synchronize()
@@ -202,16 +207,17 @@ def _run_block_scaled_mma_amd_smoke[
     matrix_format: CDNA4F8F6F4MatrixFormat,
     accum_width: Int,
 ](ctx: DeviceContext) raises:
-    comptime num_values = WARP_SIZE * accum_width
+    comptime warp_size = ctx.default_device_info.warp_size
+    comptime num_values = warp_size * accum_width
 
-    var baseline_device = ctx.enqueue_create_buffer[DType.float32](num_values)
-    var scaled_device = ctx.enqueue_create_buffer[DType.float32](num_values)
+    var baseline_device = ctx.enqueue_create_buffer[.float32](num_values)
+    var scaled_device = ctx.enqueue_create_buffer[.float32](num_values)
 
     var baseline_tt = TileTensor(
-        baseline_device, row_major[WARP_SIZE, accum_width]()
+        baseline_device, row_major[warp_size, accum_width]()
     )
     var scaled_tt = TileTensor(
-        scaled_device, row_major[WARP_SIZE, accum_width]()
+        scaled_device, row_major[warp_size, accum_width]()
     )
 
     comptime kernel = _block_scaled_mma_smoke_kernel[
@@ -219,18 +225,20 @@ def _run_block_scaled_mma_amd_smoke[
         type_of(scaled_tt).LayoutType,
         accum_width,
         matrix_format,
+        baseline_tt.origin,
+        scaled_tt.origin,
     ]
 
     ctx.enqueue_function[kernel](
-        baseline_tt.as_unsafe_any_origin(),
-        scaled_tt.as_unsafe_any_origin(),
+        baseline_tt,
+        scaled_tt,
         grid_dim=1,
-        block_dim=WARP_SIZE,
+        block_dim=warp_size,
     )
     ctx.synchronize()
 
-    var baseline_host = alloc[Scalar[DType.float32]](num_values)
-    var scaled_host = alloc[Scalar[DType.float32]](num_values)
+    var baseline_host = List(length=num_values, fill=Float32(0))
+    var scaled_host = List(length=num_values, fill=Float32(0))
     ctx.enqueue_copy(baseline_host, baseline_device)
     ctx.enqueue_copy(scaled_host, scaled_device)
     ctx.synchronize()

@@ -1,0 +1,20 @@
+# Config and tensor-census fixtures for the Kimi K3 / K3.1 (ModuleV3)
+# architecture tests:
+#   kimi_k3_config.json, kimi_k31_pro_config.json -- the checkpoints' own
+#     config.json, verbatim, from moonshotai/Kimi-K3 and
+#     moonshotai/Kimi-K3.1-Pro at revision
+#     d9e99b0792a5e93b78ea9bea62a68167e36ddd9e;
+#   kimi_k31_pro_index_census.json -- the K3.1 checkpoint's indexer tensor
+#     names and its model.safetensors.index.json key count; see that file's
+#     `_provenance`.
+
+package(default_visibility = [
+    "//:__pkg__",
+    "//max/tests:__subpackages__",
+    "//oss/modular/max/tests:__subpackages__",
+])
+
+filegroup(
+    name = "testdata",
+    srcs = glob(["*.json"]),
+)

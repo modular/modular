@@ -47,6 +47,7 @@ from collections.abc import (
     Mapping,
     Sequence,
 )
+from contextlib import aclosing
 from typing import Any, Protocol, TypeAlias, TypeVar, cast, overload
 
 from max.experimental.cascade.core.interfaces import Worker
@@ -282,8 +283,12 @@ def _wrap(f: Callable[..., Any]) -> Callable[..., Any]:
             self: Any, *args: Any, **kwargs: Any
         ) -> AsyncIterator[Any]:
             resolved_args, resolved_kwargs = await _fetchall(args, kwargs)
-            async for item in f(self, *resolved_args, **resolved_kwargs):
-                yield item
+            # Closing this wrapper closes the method's own generator now.
+            async with aclosing(
+                f(self, *resolved_args, **resolved_kwargs)
+            ) as items:
+                async for item in items:
+                    yield item
 
         return gen_wrapper
 

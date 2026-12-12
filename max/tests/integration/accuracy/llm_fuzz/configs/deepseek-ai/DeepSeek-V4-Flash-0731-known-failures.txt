@@ -1,0 +1,23 @@
+# DeepSeek-V4-Flash-0731 llm-fuzz known failures, one `scenario:test` per line.
+#
+# Read through `DeepSeek-V4-Flash-0731.sh`, which names this file in
+# `exclude_files`, for MAX Serve and for Mach alike. An entry belongs here only
+# if Mach and a reference engine serving the same checkpoint (MAX Serve, or
+# vLLM with its deepseek_v4 tokenizer, reasoning and tool parsers) both fail
+# it. A test Mach fails and a reference passes is a Mach gap and stays red.
+#
+# Controls, 2026-11-12, `--validation-only`, 330 tests, 2x B200, 32K context:
+# Mach behind the orchestrator (`--format-spec deepseek_v4`), MAX Serve with
+# this config, vLLM 0.32.0 with fp8 KV (its only KV path for this model on
+# B200). No test failed on Mach and on a reference, so the list is empty.
+
+# Not listed, on purpose:
+#
+# needle_prefix_cache:prefix_cache_hits fails on Mach only. It stays red
+# until a control run on the artifact-served boot (prefix caching is on by
+# default there) shows Mach and a reference agreeing on cached_tokens;
+# the fuzz gate owns the disposition.
+#
+# openrouter_tests:assistant-prefill fails on vLLM (empty content after the
+# trailing assistant message, which the reference encoder closes with EOS) and
+# passes on Mach and MAX Serve, so it is not a shared failure.

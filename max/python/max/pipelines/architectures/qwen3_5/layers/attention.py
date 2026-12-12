@@ -24,27 +24,27 @@ Differences from Qwen3 attention:
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 
 import numpy as np
 from max.dtype import DType
 from max.graph import DeviceRef, ShardingStrategy, TensorValue, ops
 from max.graph.weight import Segment
-from max.nn.attention import MHAMaskVariant
-from max.nn.kernels import (
+from max.nn._graph_ops import (
     flash_attention_ragged,
     fused_qk_ragged_rope,
     rope_split_store_ragged,
     store_k_cache_ragged,
     store_v_cache_ragged,
 )
+from max.nn.attention_mask import MHAMaskVariant
 from max.nn.kv_cache import KVCacheParams, PagedCacheValues
-from max.nn.layer import Module, Shardable
-from max.nn.linear import Linear
-from max.nn.norm import RMSNorm
+from max.nn.legacy.layer import Module, Shardable
+from max.nn.legacy.linear import Linear
+from max.nn.legacy.norm import RMSNorm
+from max.nn.legacy.rotary_embedding import RotaryEmbedding
+from max.nn.legacy.stacked_linear import StackedLinear
 from max.nn.quant_config import QuantConfig
-from max.nn.rotary_embedding import RotaryEmbedding
-from max.nn.stacked_linear import StackedLinear
 
 
 def _projection(stack: StackedLinear, name: str) -> Linear:
@@ -220,8 +220,15 @@ class Qwen3_5Attention(Module, Shardable):
             num_devices, self.n_heads, self.head_dim
         )
 
-    def shard(self, devices: Iterable[DeviceRef]) -> list[Qwen3_5Attention]:
+    def shard(self, devices: Iterable[DeviceRef]) -> Sequence[Qwen3_5Attention]:
         """Creates one per-device view of this layer, split by head.
+
+        Constructs :class:`Qwen3_5Attention` rather than ``type(self)``, so a
+        subclass that overrides :meth:`_attend` or carries state of its own has
+        to override this too -- the shards would otherwise be plain causal
+        attention, which serves silently rather than failing. Such a subclass
+        can still call this for the projection and norm shards and rebuild
+        itself around them.
 
         Args:
             devices: Devices to place the shards on.
@@ -303,6 +310,45 @@ class Qwen3_5Attention(Module, Shardable):
         )
         return ops.concat((identity, freqs_cis), axis=-1)
 
+    def _attend(
+        self,
+        *,
+        query: TensorValue,
+        kv_collection: PagedCacheValues,
+        layer_idx: TensorValue,
+        input_row_offsets: TensorValue,
+        output_dtype: DType,
+    ) -> TensorValue:
+        """Attends over the whole causal context.
+
+        A seam rather than an inline call so that a subclass whose attention
+        reads a *subset* of the keys can replace this one step without
+        duplicating the projection, the partial-RoPE reordering and the FP8
+        store path above it. ``output_dtype`` is pinned to the activation dtype
+        by the caller so an FP8 query still yields a bf16 output for the gate
+        and ``o_proj``; it is a no-op on the bf16 path.
+
+        Args:
+            query: ``[total_seq_len, n_heads, head_dim]``, post-RoPE.
+            kv_collection: KV cache handle, already written for this step.
+            layer_idx: Layer index for the KV cache.
+            input_row_offsets: Ragged offsets for the batch.
+            output_dtype: Dtype of the attention output.
+
+        Returns:
+            ``[total_seq_len, n_heads, head_dim]``.
+        """
+        return flash_attention_ragged(
+            self.kv_params,
+            input=query,
+            kv_collection=kv_collection,
+            layer_idx=layer_idx,
+            input_row_offsets=input_row_offsets,
+            mask_variant=MHAMaskVariant.CAUSAL_MASK,
+            scale=self.scale,
+            output_dtype=output_dtype,
+        )
+
     def __call__(
         self,
         layer_idx: TensorValue,
@@ -310,6 +356,7 @@ class Qwen3_5Attention(Module, Shardable):
         kv_collection: PagedCacheValues,
         freqs_cis: TensorValue,
         input_row_offsets: TensorValue,
+        freq_row_ids: TensorValue | None = None,
     ) -> TensorValue:
         """Forward pass through the gated full attention layer.
 
@@ -319,6 +366,11 @@ class Qwen3_5Attention(Module, Shardable):
             kv_collection: KV cache handle.
             freqs_cis: RoPE frequency table.
             input_row_offsets: Ragged offsets for batched sequences.
+            freq_row_ids: ``[1, total_seq_len]`` row of ``freqs_cis`` to use
+                for each token. Set when the table is per token (M-RoPE);
+                ``None`` leaves the kernels on their default
+                ``cache_length + token_idx`` lookup, which is only right when
+                the table is indexed by absolute position.
 
         Returns:
             Output hidden states [total_seq_len, hidden_size].
@@ -425,11 +477,11 @@ class Qwen3_5Attention(Module, Shardable):
         key = ops.concat([k_pass, k_rope_interleaved], axis=-1)
 
         if self.kv_params.is_fp8_kv_dtype:
-            # `store_k_cache_ragged` and `store_v_cache_ragged` are monomorphic
-            # on the cache dtype, so they cannot write bf16-computed K/V into an
-            # FP8 `kv_blocks`. The fused rope+store converts at store time. Q is
-            # emitted in the cache dtype so flash attention's
-            # `input.dtype == kv_params.dtype` guard passes.
+            # The bf16 branch below stores raw K and ropes it in place inside
+            # the cache, which on FP8 would round twice around the rope. The
+            # fused rope+store ropes in registers and casts once, so it is the
+            # right topology here with or without M-RoPE position ids. Q is
+            # emitted in the cache dtype for flash attention's dtype guard.
             qkv = ops.concat(
                 (
                     ops.reshape(query, [total_seq_len, -1]),
@@ -447,6 +499,7 @@ class Qwen3_5Attention(Module, Shardable):
                 layer_idx=layer_idx,
                 n_heads=self.n_heads,
                 interleaved=self.rope.interleaved,
+                position_ids=freq_row_ids,
                 q_out_dtype=self.kv_params.dtype,
             )
             query = ops.reshape(
@@ -471,19 +524,14 @@ class Qwen3_5Attention(Module, Shardable):
                 freqs_cis,
                 layer_idx,
                 interleaved=self.rope.interleaved,
+                position_ids=freq_row_ids,
             )
 
-        # Flash attention. `output_dtype` is pinned to the activation dtype so
-        # an FP8 query still yields a bf16 attention output for the gate and
-        # o_proj; it is a no-op on the bf16 path.
-        attn_out = flash_attention_ragged(
-            self.kv_params,
-            input=query,
+        attn_out = self._attend(
+            query=query,
             kv_collection=kv_collection,
             layer_idx=layer_idx,
             input_row_offsets=input_row_offsets,
-            mask_variant=MHAMaskVariant.CAUSAL_MASK,
-            scale=self.scale,
             output_dtype=x.dtype,
         )
 

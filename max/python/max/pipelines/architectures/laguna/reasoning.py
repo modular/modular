@@ -142,8 +142,15 @@ class LagunaReasoningParser(ReasoningParser):
         chat template embeds tool-call format tokens in the system prompt when
         tools are provided, which must not disable reasoning for the generation
         that follows.
+
+        The chat template appends ``<think>`` to the assistant turn, so a
+        prompt without it had no template applied, such as a raw
+        ``/v1/completions`` prompt, and its output is content.
         """
-        return self.think_end_token_id not in prompt_token_ids
+        return (
+            self.think_start_token_id in prompt_token_ids
+            and self.think_end_token_id not in prompt_token_ids
+        )
 
     @classmethod
     async def from_tokenizer(

@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Test the max.graph Python bindings."""
 
+from collections import OrderedDict
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from unittest import mock
@@ -22,7 +23,15 @@ from hypothesis import assume, given
 from hypothesis import strategies as st
 from max import mlir
 from max.dtype import DType
-from max.graph import DeviceRef, Graph, TensorType, TensorValue, ops
+from max.graph import (
+    DeviceRef,
+    Graph,
+    ProfileScopeColor,
+    TensorType,
+    TensorValue,
+    Weight,
+    ops,
+)
 from max.graph.graph import _location
 from max.mlir.dialects import rmo
 
@@ -153,6 +162,116 @@ def test_add_op_closure() -> None:
 
     assert "rmo.add" in str(add_graph._mlir_op)
     assert "mo.output" in str(add_graph._mlir_op)
+
+
+def test_forward_tree_names_the_outputs() -> None:
+    """A forward that returns a named tree flattens to its leaves, in order."""
+    cpu = DeviceRef.CPU()
+    x_type = TensorType(DType.float32, ["batch"], device=cpu)
+
+    def forward(x: TensorValue) -> OrderedDict[str, object]:
+        doubled = ops.add(x, x)
+        return OrderedDict(logits=x, extra=[doubled, ops.cast(x, DType.int32)])
+
+    graph = Graph("named", forward, (x_type,))
+    int_type = TensorType(DType.int32, ["batch"], device=cpu)
+    assert graph.output_types == [x_type, x_type, int_type]
+    assert graph.output_tree == OrderedDict(
+        logits=x_type, extra=[x_type, int_type]
+    )
+
+
+def test_forward_single_tuple_and_none_outputs_keep_their_shape() -> None:
+    x_type = TensorType(DType.float32, ["batch"], device=DeviceRef.CPU())
+    assert Graph("one", lambda x: x, (x_type,)).output_tree == (x_type,)
+    assert Graph("two", lambda x: (x, x), (x_type,)).output_tree == (
+        x_type,
+        x_type,
+    )
+    assert Graph("none", lambda x: None, (x_type,)).output_tree == ()
+
+
+def test_output_called_directly_takes_values_or_a_tree() -> None:
+    x_type = TensorType(DType.float32, ["batch"], device=DeviceRef.CPU())
+    with Graph("direct", input_types=(x_type,)) as graph:
+        graph.output(graph.inputs[0], graph.inputs[0])
+    assert graph.output_tree == (x_type, x_type)
+
+    with Graph("named", input_types=(x_type,)) as graph:
+        graph.output(OrderedDict(logits=graph.inputs[0]))
+    assert graph.output_tree == OrderedDict(logits=x_type)
+
+
+def test_output_rejects_the_keys_of_an_unpacked_tree() -> None:
+    """``graph.output(*outputs)`` on a named tree passes its keys."""
+    x_type = TensorType(DType.float32, ["batch"], device=DeviceRef.CPU())
+    with Graph("unpacked", input_types=(x_type,)) as graph:
+        outputs = OrderedDict(logits=graph.inputs[0])
+        with pytest.raises(TypeError, match=r"graph\.output\(outputs\)"):
+            graph.output(*outputs)
+
+
+def test_profile_scope_nests() -> None:
+    """Nested profile_scope() wraps the innermost scope outermost."""
+    input_type = TensorType(
+        dtype=DType.float32, shape=[4], device=DeviceRef.CPU()
+    )
+    with Graph("profile_scope", input_types=[input_type]) as graph:
+        with graph.profile_scope("outer"):
+            with graph.profile_scope("inner"):
+                y = ops.add(graph.inputs[0], graph.inputs[0])
+        graph.output(y)
+
+    asm = graph._mlir_op.get_asm(enable_debug_info=True, use_local_scope=True)
+    # Innermost scope is the outermost ProfileScopeLocationAttr layer.
+    assert 'loc(#mogg.profile_scope<"inner",' in asm
+    assert 'profile_scope<"outer",' in asm
+
+
+def test_profile_scope_color() -> None:
+    """A colored scope stores its color in the ProfileScopeLocationAttr."""
+    input_type = TensorType(
+        dtype=DType.float32, shape=[4], device=DeviceRef.CPU()
+    )
+    with Graph("profile_scope_color", input_types=[input_type]) as graph:
+        with graph.profile_scope("outer", color=ProfileScopeColor.ORANGE):
+            with graph.profile_scope("inner"):
+                y = ops.add(graph.inputs[0], graph.inputs[0])
+        graph.output(y)
+
+    asm = graph._mlir_op.get_asm(enable_debug_info=True)
+    # The colored scope carries the color field; the uncolored sibling does not.
+    assert 'loc(#mogg.profile_scope<"inner",' in asm
+    assert 'color = "orange"' in asm
+    assert 'profile_scope<"outer", loc(unknown), color = "orange">' in asm
+
+
+def test_profile_scope_skips_constants_and_weights() -> None:
+    """Constants and weights created inside a profile_scope carry no label."""
+    weight = Weight(
+        name="w",
+        dtype=DType.float32,
+        shape=[2],
+        device=DeviceRef.CPU(),
+    )
+    with Graph("psc", input_types=[]) as graph:
+        with graph.profile_scope("scope"):
+            c = ops.constant(1.0, DType.float32, device=DeviceRef.CPU())
+            w = graph.add_weight(weight)
+            graph.output(c + w)
+
+    asm = graph._mlir_op.get_asm(enable_debug_info=True, use_local_scope=True)
+    # The graph name is intentionally not "profile_scope_*" so the broad
+    # assertion is meaningful. Constants, weights, and the output bookkeeping
+    # op are compile-time/structural and must not carry a profile_scope label,
+    # even when created inside an active scope.
+    for line in asm.splitlines():
+        if (
+            "mo.constant.external" in line
+            or "mo.constant <" in line
+            or "mo.output" in line
+        ):
+            assert "profile_scope" not in line
 
 
 def test_side_stream_stages_mo_sequence() -> None:

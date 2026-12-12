@@ -38,8 +38,8 @@ from pytest import MonkeyPatch
 def _skip_repo_access_check() -> Iterator[None]:
     """These precedence tests use placeholder repos, so skip the HF network
     calls that ``MAXModelConfig`` construction now runs: the existence check
-    (via both the ``model_config`` and ``hf_utils`` references) and the eager
-    ``load_huggingface_config``."""
+    (via both the ``model_config`` and ``hf_utils`` references), the eager
+    ``load_huggingface_config``, and the generation config."""
     with (
         patch("max.pipelines.lib.config.model_config.validate_hf_repo_access"),
         patch("max.pipelines.weights.hf_utils.validate_hf_repo_access"),
@@ -48,6 +48,12 @@ def _skip_repo_access_check() -> Iterator[None]:
             side_effect=lambda repo_id, revision=None: f"/fake/cache/{repo_id}",
         ),
         patch("huggingface_hub.file_exists", return_value=False),
+        # Falls back to the default config rather than asking the hub, which
+        # warns and retries where the network is unreachable.
+        patch(
+            "max.pipelines.lib.config.model_config.GenerationConfig.from_pretrained",
+            side_effect=OSError("placeholder repo"),
+        ),
         # architectures=None keeps the architecture name undeterminable, so
         # construction-time resolution skips instead of rejecting the
         # placeholder repo as an unknown architecture.
@@ -247,11 +253,11 @@ def test_resolve_config_file_passthrough_for_plain_paths() -> None:
 def test_resolve_config_file_resolves_builtin_recipe() -> None:
     """Paths with the max/pipelines/architectures/ prefix resolve to the package."""
     resolved = _resolve_config_file(
-        "max/pipelines/architectures/llama3_modulev3/recipes/llama32_1b.yaml"
+        "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b.yaml"
     )
     assert Path(resolved).is_file()
     assert resolved.endswith(
-        "pipelines/architectures/llama3_modulev3/recipes/llama32_1b.yaml"
+        "pipelines/architectures/llama3_modulev3/recipes/llama31_8b.yaml"
     )
 
 
@@ -406,6 +412,41 @@ def test_kv_cache_flag_via_cli_preserves_config_file_fields(
     assert result.output.strip() == "rust_tiered|0.8|False"
 
 
+def test_hisparse_offload_is_a_kv_cache_flag(tmp_path: Path) -> None:
+    """``--hisparse-offload`` is generated with the other KV-cache flags,
+    and a config file's ``kv_cache.hisparse_offload`` survives when the
+    flag is left unset. max serve and max generate refuse it at runtime."""
+    flags = {
+        option
+        for param in _make_pipeline_cli().params
+        for option in (*param.opts, *param.secondary_opts)
+    }
+    assert {
+        "--kv-cache-page-size",
+        "--hisparse-offload",
+        "--hisparse-host-gb",
+    } <= flags
+
+    config_path = tmp_path / "recipe.yaml"
+    config_path.write_text(
+        "model:\n"
+        "  model_path: fake/model\n"
+        "  kv_cache:\n"
+        "    hisparse_offload: true\n",
+        encoding="utf-8",
+    )
+
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs: Any) -> None:
+        args = PipelineArgs.from_flat_kwargs(**kwargs)
+        click.echo(str(args.kv_cache.hisparse_offload))
+
+    result = CliRunner().invoke(cli, ["--config-file", str(config_path)])
+    assert result.exit_code == 0, result.output
+    assert result.output.strip() == "True"
+
+
 def test_speculative_flag_preserves_yaml_recipe_speculative_fields(
     tmp_path: Path,
 ) -> None:
@@ -556,7 +597,13 @@ def test_model_path_matching_recipe_does_not_warn(
             )
         )
 
-    assert caplog.records == []
+    # Other libraries may warn here, e.g. huggingface_hub retrying a download
+    # when the sandbox has no network.
+    assert [
+        rec
+        for rec in caplog.records
+        if rec.name == "max.pipelines" or rec.name.startswith("max.pipelines.")
+    ] == []
 
 
 _KV_CACHE_RECIPE = (
@@ -640,7 +687,7 @@ def test_kv_cache_flags_without_recipe_apply_to_defaults() -> None:
     kv = config.models["main"].kv_cache
     assert kv.kv_connector_config.host_offload_max_gb == 50
     assert kv.kv_connector_config.type is KVConnectorType.null
-    assert kv.device_memory_utilization == 0.9
+    assert kv.device_memory_utilization == 0.95
 
 
 def test_recipe_kv_cache_intact_without_kv_flags(tmp_path: Path) -> None:
@@ -665,11 +712,11 @@ def test_config_file_with_builtin_recipe_prefix() -> None:
     import yaml
 
     resolved = _resolve_config_file(
-        "max/pipelines/architectures/llama3_modulev3/recipes/llama32_1b.yaml"
+        "max/pipelines/architectures/llama3_modulev3/recipes/llama31_8b.yaml"
     )
     with open(resolved) as f:
         data = yaml.safe_load(f)
-    assert data["model"]["model_path"] == "meta-llama/Llama-3.2-1B-Instruct"
+    assert data["model"]["model_path"] == "meta-llama/Llama-3.1-8B-Instruct"
 
 
 def test_synthetic_acceptance_rejected_with_constrained_decoding() -> None:
@@ -700,3 +747,25 @@ def test_synthetic_acceptance_rejected_with_constrained_decoding() -> None:
     validate(SimpleNamespace(speculative=None))  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="synthetic_acceptance_rate"):
         validate(_cfg(0.8, True))  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_recipe_execution_flags_survive_pipeline_resolution(
+    tmp_path: Path, enabled: bool
+) -> None:
+    """The shared config-file loader must preserve explicit false flags."""
+    config_path = tmp_path / "recipe.yaml"
+    value = str(enabled).lower()
+    config_path.write_text(
+        "model:\n"
+        "  model_path: fake/model\n"
+        "runtime:\n"
+        f"  device_graph_capture: {value}\n"
+        f"  enable_overlap_scheduler: {value}\n",
+        encoding="utf-8",
+    )
+    config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(config_file=str(config_path))
+    )
+    assert config.runtime.device_graph_capture is enabled
+    assert config.runtime.enable_overlap_scheduler is enabled

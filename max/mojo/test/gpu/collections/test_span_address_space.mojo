@@ -18,11 +18,9 @@ preserve the address space. Further kernels `fill` real shared and thread-local
 memory and read the results back.
 """
 
-from std.gpu import thread_idx
+from max.gpu import thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
-from std.sys import has_apple_gpu_accelerator
 from std.testing import assert_equal
 
 comptime TILE_SIZE = 32
@@ -46,14 +44,14 @@ def _tile_sum(tile: Span[Float32, _, address_space=_]) -> Float32:
 
 
 def _kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
-    var smem = unsafe_stack_allocation[
-        TILE_SIZE, Float32, address_space=AddressSpace.SHARED
-    ]()
+    @__address_space(.shared)
+    var smem_storage = Array[Float32, TILE_SIZE](uninitialized=True)
+    var smem = smem_storage.unsafe_ptr()
     var tile = Span[
         mut=True,
         Float32,
-        MutUntrackedOrigin,
-        address_space=AddressSpace.SHARED,
+        origin_of(smem_storage),
+        address_space=.shared,
     ](unsafe_ptr=smem, length=TILE_SIZE)
 
     # Write into shared memory through `Span` indexing.
@@ -69,31 +67,31 @@ def _kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
 
 
 def _fill_kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
-    var f_smem = unsafe_stack_allocation[
-        TILE_SIZE, Float32, address_space=AddressSpace.SHARED
-    ]()
+    @__address_space(.shared)
+    var f_smem_storage = Array[Float32, TILE_SIZE](uninitialized=True)
+    var f_smem = f_smem_storage.unsafe_ptr()
     var f_tile = Span[
         mut=True,
         Float32,
-        MutUntrackedOrigin,
-        address_space=AddressSpace.SHARED,
+        origin_of(f_smem_storage),
+        address_space=.shared,
     ](unsafe_ptr=f_smem, length=TILE_SIZE)
 
     # Guards multi-instantiation: three element types force three copies of the
     # address-space-generic `fill` into one module, the shape a kernel with
     # mixed-dtype tiles produces.
-    var b_smem = unsafe_stack_allocation[
-        TILE_SIZE, UInt8, address_space=AddressSpace.SHARED
-    ]()
+    @__address_space(.shared)
+    var b_smem_storage = Array[UInt8, TILE_SIZE](uninitialized=True)
+    var b_smem = b_smem_storage.unsafe_ptr()
     var b_tile = Span[
-        mut=True, UInt8, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+        mut=True, UInt8, origin_of(b_smem_storage), address_space=.shared
     ](unsafe_ptr=b_smem, length=TILE_SIZE)
 
-    var v_smem = unsafe_stack_allocation[
-        TILE_SIZE, Vec2, address_space=AddressSpace.SHARED
-    ]()
+    @__address_space(.shared)
+    var v_smem_storage = Array[Vec2, TILE_SIZE](uninitialized=True)
+    var v_smem = v_smem_storage.unsafe_ptr()
     var v_tile = Span[
-        mut=True, Vec2, MutUntrackedOrigin, address_space=AddressSpace.SHARED
+        mut=True, Vec2, origin_of(v_smem_storage), address_space=.shared
     ](unsafe_ptr=v_smem, length=TILE_SIZE)
 
     if thread_idx.x == 0:
@@ -113,14 +111,14 @@ def _fill_kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
 def _local_fill_kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
     # Local memory is thread-private, so every thread fills its own tile with a
     # distinct value and two of them are read back.
-    var l_mem = unsafe_stack_allocation[
-        TILE_SIZE, Float32, address_space=AddressSpace.LOCAL
-    ]()
+    @__address_space(.local)
+    var l_mem_storage = Array[Float32, TILE_SIZE](uninitialized=True)
+    var l_mem = l_mem_storage.unsafe_ptr()
     var l_tile = Span[
         mut=True,
         Float32,
-        MutUntrackedOrigin,
-        address_space=AddressSpace.LOCAL,
+        origin_of(l_mem_storage),
+        address_space=.local,
     ](unsafe_ptr=l_mem, length=TILE_SIZE)
     l_tile.fill(Float32(thread_idx.x) + 0.5)
 
@@ -132,7 +130,7 @@ def _local_fill_kernel(out_ptr: Pointer[Float32, MutAnyOrigin]):
 
 def main() raises:
     with DeviceContext() as ctx:
-        var out_device = ctx.enqueue_create_buffer[DType.float32](3)
+        var out_device = ctx.enqueue_create_buffer[.float32](3)
         var compiled = ctx.compile_function[_kernel]()
         ctx.enqueue_function(
             compiled, out_device, grid_dim=(1,), block_dim=(TILE_SIZE,)
@@ -146,7 +144,7 @@ def main() raises:
             assert_equal(out_host[1], 136.0)
             assert_equal(out_host[2], 6.0)
 
-        var fill_device = ctx.enqueue_create_buffer[DType.float32](3)
+        var fill_device = ctx.enqueue_create_buffer[.float32](3)
         var fill_compiled = ctx.compile_function[_fill_kernel]()
         ctx.enqueue_function(
             fill_compiled, fill_device, grid_dim=(1,), block_dim=(TILE_SIZE,)
@@ -161,8 +159,8 @@ def main() raises:
             # 0.5 + 1.5
             assert_equal(fill_host[2], 2.0)
 
-        comptime if not has_apple_gpu_accelerator():
-            var local_device = ctx.enqueue_create_buffer[DType.float32](2)
+        comptime if not ctx.target.is_apple_gpu():
+            var local_device = ctx.enqueue_create_buffer[.float32](2)
             var local_compiled = ctx.compile_function[_local_fill_kernel]()
             ctx.enqueue_function(
                 local_compiled,

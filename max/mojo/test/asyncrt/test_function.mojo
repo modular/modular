@@ -13,12 +13,12 @@
 
 from asyncrt_test_utils import create_test_device_context
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
-from std.gpu import global_idx
-from max.gpu.host import DeviceContext
+from std.memory import MutOpaquePointer
+from max.gpu import global_idx
+from max.gpu.host import DeviceContext, default_accelerator
 from std.testing import TestSuite, assert_equal
-from std.sys import has_apple_gpu_accelerator
 
-comptime T = DType.float32 if has_apple_gpu_accelerator() else DType.float64
+comptime T = DType.float32 if default_accelerator().is_apple_gpu() else DType.float64
 comptime S = Scalar[T]
 
 
@@ -29,10 +29,6 @@ struct TwoS(DevicePassable, TrivialRegisterPassable):
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode(self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "TwoS"
 
     var s0: S
     var s1: S
@@ -50,10 +46,6 @@ struct OneS(DevicePassable):
     ):
         encoder.encode(TwoS(self.s), target)
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "OneS"
-
     var s: S
 
     def __init__(out self, s: S):
@@ -61,8 +53,8 @@ struct OneS(DevicePassable):
 
 
 def vec_func(
-    in0: Pointer[S, MutAnyOrigin],
-    in1: Pointer[S, MutAnyOrigin],
+    in0: Pointer[S, ImmAnyOrigin],
+    in1: Pointer[S, ImmAnyOrigin],
     output: Pointer[S, MutAnyOrigin],
     s: TwoS,
     len_dev: Int32,

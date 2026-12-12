@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# DOC: max/develop/custom-ops-matmul.mdx
+# DOC: develop/custom-ops-matmul.mdx
 
 from pathlib import Path
 
@@ -21,6 +21,19 @@ from max.dtype import DType
 from max.engine import InferenceSession
 from max.graph import DeviceRef, Graph, TensorType, ops
 from numpy.typing import NDArray
+
+# The tensor_core kernel needs an NVIDIA GPU from Ampere (sm_80) on, or one of
+# these AMD CDNA GPUs, the same list as `_is_amd_cdna()` in `std.sys.info`.
+# RDNA GPUs and Apple GPUs can't compile it.
+AMD_CDNA_ARCHITECTURES = {"gfx90a", "gfx942", "gfx950", "gfx1250"}
+
+
+def supports_tensor_cores(device: Device) -> bool:
+    if device.api == "cuda":
+        return device.architecture_version.major >= 8
+    if device.api == "hip":
+        return device.architecture_name.split(":")[0] in AMD_CDNA_ARCHITECTURES
+    return False
 
 
 def matrix_multiplication(
@@ -78,7 +91,8 @@ def matrix_multiplication(
 
     # Compile the graph.
     print("Compiling...")
-    model = session.load(graph)
+    compiled = session.compile(graph)
+    model = session.init(compiled)
 
     # Perform the calculation on the target device.
     print("Executing...")
@@ -102,9 +116,13 @@ if __name__ == "__main__":
         devices=[device],
     )
 
-    # Fill the input matrices with random values.
-    a = np.random.uniform(size=(M, K)).astype(np.float32)
-    b = np.random.uniform(size=(K, N)).astype(np.float32)
+    # Dyadic inputs are exactly representable by the Tensor Core TF32 path.
+    rng = np.random.default_rng(0)
+    a = (rng.integers(-8, 9, size=(M, K)) / 16).astype(np.float32)
+    b = (rng.integers(-8, 9, size=(K, N)) / 16).astype(np.float32)
+
+    # Independent fp64 reference; the fp32 cast is the best-achievable result.
+    expected = (a.astype(np.float64) @ b.astype(np.float64)).astype(np.float32)
 
     # First, perform the matrix multiplication in NumPy.
     print("A:")
@@ -116,63 +134,146 @@ if __name__ == "__main__":
     print()
 
     print("Expected result:")
-    print(a @ b)
+    print(expected)
     print()
 
     if accelerator_count() > 0:
         # Then, test the various versions of matrix multiplication operations.
         naive_result = matrix_multiplication(a, b, "naive", session, device)
         print("Naive matrix multiplication:")
+        np.testing.assert_allclose(
+            naive_result.to_numpy(), expected, rtol=1e-5, atol=1e-5
+        )
         print(naive_result.to_numpy())
+        np.testing.assert_allclose(
+            naive_result.to_numpy(), expected, rtol=1e-3, atol=1e-4
+        )
         print()
 
         coalescing_result = matrix_multiplication(
             a, b, "coalescing", session, device
         )
         print("Coalescing matrix multiplication:")
+        np.testing.assert_allclose(
+            coalescing_result.to_numpy(), expected, rtol=1e-5, atol=1e-5
+        )
         print(coalescing_result.to_numpy())
+        np.testing.assert_allclose(
+            coalescing_result.to_numpy(), expected, rtol=1e-3, atol=1e-4
+        )
         print()
 
         tiled_result = matrix_multiplication(a, b, "tiled", session, device)
         print("Tiled matrix multiplication:")
+        np.testing.assert_allclose(
+            tiled_result.to_numpy(), expected, rtol=1e-5, atol=1e-5
+        )
         print(tiled_result.to_numpy())
+        np.testing.assert_allclose(
+            tiled_result.to_numpy(), expected, rtol=1e-3, atol=1e-4
+        )
         print()
 
         tiled_register_result = matrix_multiplication(
             a, b, "tiled_register", session, device
         )
         print("Shared memory and register tiling matrix multiplication:")
+        np.testing.assert_allclose(
+            tiled_register_result.to_numpy(), expected, rtol=1e-5, atol=1e-5
+        )
         print(tiled_register_result.to_numpy())
+        np.testing.assert_allclose(
+            tiled_register_result.to_numpy(), expected, rtol=1e-3, atol=1e-4
+        )
         print()
 
         block_tiled_result = matrix_multiplication(
             a, b, "block_tiled", session, device
         )
         print("2D block tiled matrix multiplication:")
+        np.testing.assert_allclose(
+            block_tiled_result.to_numpy(), expected, rtol=1e-5, atol=1e-5
+        )
         print(block_tiled_result.to_numpy())
+        np.testing.assert_allclose(
+            block_tiled_result.to_numpy(), expected, rtol=1e-3, atol=1e-4
+        )
         print()
 
         block_tiled_vectorized_result = matrix_multiplication(
             a, b, "block_tiled_vectorized", session, device
         )
         print("2D block tiled matrix multiplication (vectorized):")
+        np.testing.assert_allclose(
+            block_tiled_vectorized_result.to_numpy(),
+            expected,
+            rtol=1e-5,
+            atol=1e-5,
+        )
         print(block_tiled_vectorized_result.to_numpy())
+        np.testing.assert_allclose(
+            block_tiled_vectorized_result.to_numpy(),
+            expected,
+            rtol=1e-3,
+            atol=1e-4,
+        )
         print()
 
-        # Note: Apple silicon GPUs do not yet support Tensor Core operations.
-        if device.api != "metal":
+        if supports_tensor_cores(device):
             tensor_core_result = matrix_multiplication(
                 a, b, "tensor_core", session, device
             )
             print("Matrix multiplication using Tensor Cores:")
+            np.testing.assert_allclose(
+                tensor_core_result.to_numpy(), expected, rtol=1e-5, atol=1e-5
+            )
             print(tensor_core_result.to_numpy())
+            np.testing.assert_allclose(
+                tensor_core_result.to_numpy(), expected, rtol=1e-3, atol=1e-4
+            )
             print()
+        else:
+            print(
+                "Skipping the Tensor Core kernel: it needs an NVIDIA Ampere or"
+                " later GPU or an AMD CDNA GPU, not"
+                f" {device.architecture_name}."
+            )
+            print()
+        # Full tiles exercise rectangular layouts without relying on tail handling.
+        rectangular_a = np.random.uniform(size=(128, 256)).astype(np.float32)
+        rectangular_b = np.random.uniform(size=(256, 384)).astype(np.float32)
+        rectangular_expected = rectangular_a @ rectangular_b
+        algorithms = [
+            "naive",
+            "coalescing",
+            "tiled",
+            "tiled_register",
+            "block_tiled",
+            "block_tiled_vectorized",
+        ]
+        if supports_tensor_cores(device):
+            algorithms.append("tensor_core")
+        for algorithm in algorithms:
+            result = matrix_multiplication(
+                rectangular_a, rectangular_b, algorithm, session, device
+            )
+            np.testing.assert_allclose(
+                result.to_numpy(), rectangular_expected, rtol=1e-3, atol=1e-4
+            )
+            print(f"Verified {algorithm}: 128 x 256 x 384")
     else:
         print(
-            "No MAX-compatible accelerator detected, only running a naive matrix multiplication:"
+            "No MAX-compatible accelerator detected, only running a naive"
+            " matrix multiplication:"
         )
 
         naive_result = matrix_multiplication(a, b, "naive", session, device)
         print("Naive matrix multiplication:")
+        np.testing.assert_allclose(
+            naive_result.to_numpy(), expected, rtol=1e-5, atol=1e-5
+        )
         print(naive_result.to_numpy())
+        np.testing.assert_allclose(
+            naive_result.to_numpy(), expected, rtol=1e-3, atol=1e-4
+        )
         print()

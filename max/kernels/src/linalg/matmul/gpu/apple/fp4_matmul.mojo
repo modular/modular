@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Apple M5 weight-only NVFP4 (W4A16) matmul: `out = activation @ weight^T`.
 
-Apple silicon GPU (Metal 4, `compute_capability == 5`). The FP4 weight stays
+Apple silicon GPU (Metal 4, `compute_capability >= 5`). The FP4 weight stays
 packed in DRAM (`uint8 [N, K//2]` lo-nibble + `float8_e4m3fn [N, K//16]` block
 scales); each `(BN, BK)` weight sub-tile is COOPERATIVELY dequantized to bf16
 once per K-strip into threadgroup memory (SMEM), then the dense bf16 simdgroup
@@ -45,17 +45,14 @@ This kernel mirrors `AppleM5MatMul._run_gemm_body` for everything but the B side
 tail loop, cast/epilogue store). The dense fp16/bf16/fp32 path is untouched.
 """
 
-from std.collections import Optional
-from std.gpu import WARP_SIZE, block_idx, thread_idx
+from max.gpu import WARP_SIZE, block_idx, thread_idx
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from std.math import ceildiv
-from std.memory import unsafe_stack_allocation
 from std.sys import align_of
-from std.utils import IndexList
 
-from layout import TileTensor, Idx
-from layout.tile_layout import Layout, TensorLayout, row_major
+from layout import TensorEngine, TileTensor, Idx
+from layout.layout import Layout, TensorLayout, row_major
 from layout.coord import Coord
 
 from linalg.arch.apple.mma import MmaOpApple
@@ -72,12 +69,11 @@ from linalg.matmul.gpu.apple.matmul_kernel import (
     AppleM5MatMul,
     enqueue_apple_matmul,
 )
-from linalg.utils import elementwise_epilogue_type
+from linalg.utils import no_compute_fn, no_epilogue_fn
 
 
 struct AppleM5Fp4MatMul[
-    c_type: DType = DType.float32,
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type] = None,
+    c_type: DType = .float32,
     *,
     BM: Int = 128,
     BK: Int = 64,
@@ -87,8 +83,6 @@ struct AppleM5Fp4MatMul[
 
     Parameters:
         c_type: Output element type (fp16, bf16, fp32). Accumulation is fp32.
-        elementwise_lambda_fn: Optional fused epilogue; receives
-            `SIMD[c_type, width]` at absolute `(row, col)` (AMD's contract).
         BM: Threadgroup M-tile height (also the Morton grid_m divisor). The
             simdgroup tile is a square `32x32` (2x2 `MmaOpApple`), so `BM=128`
             stacks 4 M-simdgroups (8 simdgroups/threadgroup) and `BM=64` stacks
@@ -174,11 +168,19 @@ struct AppleM5Fp4MatMul[
         a_layout: TensorLayout,
         packed_layout: TensorLayout,
         scale_layout: TensorLayout,
+        c_engine: TensorEngine,
+        a_engine: TensorEngine,
+        packed_engine: TensorEngine,
+        scale_engine: TensorEngine,
     ](
-        c: TileTensor[Self.c_type, c_layout, MutAnyOrigin],
-        a: TileTensor[Self.in_type, a_layout, ImmutAnyOrigin],
-        packed: TileTensor[DType.uint8, packed_layout, ImmutAnyOrigin],
-        scales: TileTensor[DType.float8_e4m3fn, scale_layout, ImmutAnyOrigin],
+        c: TileTensor[Self.c_type, c_layout, MutAnyOrigin, Engine=c_engine],
+        a: TileTensor[Self.in_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+        packed: TileTensor[
+            .uint8, packed_layout, ImmAnyOrigin, Engine=packed_engine
+        ],
+        scales: TileTensor[
+            .float8_e4m3fn, scale_layout, ImmAnyOrigin, Engine=scale_engine
+        ],
         log2_grid_m: UInt32,
         log2_grid_n: UInt32,
     ):
@@ -191,6 +193,10 @@ struct AppleM5Fp4MatMul[
                 weight `packed`.
             scale_layout: Compile-time `TensorLayout` of the FP8 block
                 scales `scales`.
+            c_engine: `TensorEngine` of the output tile `c`.
+            a_engine: `TensorEngine` of the activation tile `a`.
+            packed_engine: `TensorEngine` of the packed FP4 weight `packed`.
+            scale_engine: `TensorEngine` of the FP8 block scales `scales`.
 
         Args:
             c: Output tile `(M, N)` of dtype `c_type`, row-major; receives
@@ -223,8 +229,8 @@ struct AppleM5Fp4MatMul[
         comptime assert c.flat_rank == 2, "C must be 2D"
         comptime assert a.flat_rank == 2, "A must be 2D"
 
-        var c_ptr = c.ptr
-        var a_ptr = a.ptr
+        var c_ptr = c.unsafe_ptr()
+        var a_ptr = a.unsafe_ptr()
         var m = Int(c.dim[0]())
         var n = Int(c.dim[1]())
         var k = Int(a.dim[1]())
@@ -252,8 +258,7 @@ struct AppleM5Fp4MatMul[
 
         var tid = Int32(thread_idx.x)
         var sg_id = tid // Int32(WARP_SIZE)
-        var sg_m_idx = sg_id // NUM_SG_N_i32
-        var sg_n_idx = sg_id % NUM_SG_N_i32
+        var sg_m_idx, sg_n_idx = divmod(sg_id, NUM_SG_N_i32)
 
         var tile_mn = Self._Sched.morton_decode_2d_rect(
             UInt32(block_idx.x), log2_grid_m, log2_grid_n
@@ -269,11 +274,11 @@ struct AppleM5Fp4MatMul[
         # Double-buffered (2, BN, BK) bf16 SMEM weight sub-tile. Wrapped in a
         # TileTensor view so both buffers are addressed by `(buf, nrow, col)`
         # indexing (in-bounds by construction) -- no raw SMEM pointer arithmetic.
-        var b_smem = unsafe_stack_allocation[
-            2 * BN * BK,
-            Scalar[Self.in_type],
-            address_space=AddressSpace.SHARED,
-        ]()
+        @__address_space(.shared)
+        var b_smem_storage = Array[Scalar[Self.in_type], 2 * BN * BK](
+            uninitialized=True
+        )
+        var b_smem = b_smem_storage.unsafe_ptr()
         var b_smem_view = TileTensor(
             b_smem,
             Layout(Coord(2, BN, BK), Coord(BN * BK, BK, Idx[1])),
@@ -288,11 +293,9 @@ struct AppleM5Fp4MatMul[
         # read on the `coalesce_scales` path.
         comptime NBLK = Self.NBLK_PER_STRIP
         comptime SCALE_SMEM = (2 * BN * NBLK) if Self.coalesce_scales else 1
-        var s_smem = unsafe_stack_allocation[
-            SCALE_SMEM,
-            Scalar[DType.float32],
-            address_space=AddressSpace.SHARED,
-        ]()
+        @__address_space(.shared)
+        var s_smem_storage = Array[Float32, SCALE_SMEM](uninitialized=True)
+        var s_smem = s_smem_storage.unsafe_ptr()
         var s_smem_view = TileTensor(
             s_smem,
             Layout(Coord(2, BN, NBLK), Coord(BN * NBLK, NBLK, Idx[1])),
@@ -338,22 +341,22 @@ struct AppleM5Fp4MatMul[
         # load, batched nibble expand, branch-free bit-arith decode, scaled by
         # the one block scale the run shares (`COLS_PER_THREAD <= 16`). Shared by
         # the interior path and the bounded path's in-bounds run.
-        @always_inline
-        @__parameter
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _decode_run(
             n_abs: Int,
             k0: Int,
             col0: Int,
             col_in_row: Int,
             scale_abs: Float32,
-        ) -> SIMD[Self.in_type, COLS_PER_THREAD]:
+        ) {imm} -> SIMD[Self.in_type, COLS_PER_THREAD]:
             var byte0 = col_in_row * BYTES_PER_THREAD
             # This thread's contiguous packed byte-run: one TileTensor width-load
             # (coalesced K; adjacent threads read adjacent bytes) -- no raw ptr.
             var bytes = packed.load[width=BYTES_PER_THREAD, alignment=1](
-                Coord(n_abs, (k0 // 2) + byte0)
+                (n_abs, (k0 // 2) + byte0)
             )
-            var nib = SIMD[DType.uint16, COLS_PER_THREAD](0)
+            var nib = SIMD[.uint16, COLS_PER_THREAD](0)
 
             comptime for j in range(BYTES_PER_THREAD):
                 var bj = UInt16(bytes[j])
@@ -373,12 +376,13 @@ struct AppleM5Fp4MatMul[
         # partial last strip), so the MMA reads exact dequant for valid `(n, k)`
         # and a clean zero elsewhere. `k_valid` is the in-bounds K width of this
         # strip (used only on the bounded path).
-        @always_inline
-        @__parameter
-        def _stage_dequant[bounded: Bool](k0: Int32, k_valid: Int32, buf: Int):
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
+        def _stage_dequant[
+            bounded: Bool
+        ](k0: Int32, k_valid: Int32, buf: Int) {imm}:
             var t = Int(tid)
-            var nrow = t // THREADS_PER_ROW
-            var col_in_row = t % THREADS_PER_ROW
+            var nrow, col_in_row = divmod(t, THREADS_PER_ROW)
             var col0 = col_in_row * COLS_PER_THREAD  # first bf16 col in strip
             var n_abs = Int(tg_col) + nrow
 
@@ -387,20 +391,20 @@ struct AppleM5Fp4MatMul[
                 # OOB N-row, or this thread's whole col-run is past the K tail:
                 # zero-fill (the MMA must read a clean zero, not stale SMEM).
                 if n_abs >= n or col0 >= kv:
-                    b_smem_view.store[width=COLS_PER_THREAD](
-                        Coord(buf, nrow, col0),
+                    b_smem_view.store(
+                        (buf, nrow, col0),
                         SIMD[Self.in_type, COLS_PER_THREAD](0),
                     )
                     return
 
                 var k_abs0 = Int(k0) + col0
                 var scale_abs = abs(
-                    scales[n_abs, k_abs0 // SF][0].cast[DType.float32]()
+                    scales[n_abs, k_abs0 // SF][0].cast[.float32]()
                 )
                 if col0 + COLS_PER_THREAD <= kv:
                     # Whole run in-bounds: the interior fast path (below).
-                    b_smem_view.store[width=COLS_PER_THREAD](
-                        Coord(buf, nrow, col0),
+                    b_smem_view.store(
+                        (buf, nrow, col0),
                         _decode_run(
                             n_abs, Int(k0), col0, col_in_row, scale_abs
                         ),
@@ -420,15 +424,11 @@ struct AppleM5Fp4MatMul[
                                 0
                             )
                             var nibble = UInt16((byte >> shift) & UInt8(0xF))
-                            var dec = decode_e2m1_to_bf16(
-                                SIMD[DType.uint16, 1](nibble)
-                            )
-                            vals[i] = (
-                                dec.cast[DType.float32]() * scale_abs
-                            ).cast[Self.in_type]()
-                    b_smem_view.store[width=COLS_PER_THREAD](
-                        Coord(buf, nrow, col0), vals
-                    )
+                            var dec = decode_e2m1_to_bf16(UInt16(nibble))
+                            vals[i] = (dec.cast[.float32]() * scale_abs).cast[
+                                Self.in_type
+                            ]()
+                    b_smem_view.store((buf, nrow, col0), vals)
             else:
                 # Interior: no bounds branch. One wide contiguous packed load ->
                 # nibble expand -> decode -> one hoisted scale. The scale comes
@@ -436,8 +436,8 @@ struct AppleM5Fp4MatMul[
                 # per-thread scattered load.
                 comptime if Self.coalesce_scales:
                     var scale_abs = s_smem_view[buf, nrow, col0 // SF][0]
-                    b_smem_view.store[width=COLS_PER_THREAD](
-                        Coord(buf, nrow, col0),
+                    b_smem_view.store(
+                        (buf, nrow, col0),
                         _decode_run(
                             n_abs, Int(k0), col0, col_in_row, scale_abs
                         ),
@@ -448,8 +448,8 @@ struct AppleM5Fp4MatMul[
                             DType.float32
                         ]()
                     )
-                    b_smem_view.store[width=COLS_PER_THREAD](
-                        Coord(buf, nrow, col0),
+                    b_smem_view.store(
+                        (buf, nrow, col0),
                         _decode_run(
                             n_abs, Int(k0), col0, col_in_row, scale_abs
                         ),
@@ -460,30 +460,29 @@ struct AppleM5Fp4MatMul[
         # so the interior decode reads its scale from SMEM instead of issuing a
         # scattered 1-byte DRAM load. The caller barriers after this before the
         # decode reads it. Only emitted when `coalesce_scales`.
-        @always_inline
-        @__parameter
-        def _stage_scales(k0: Int32, buf: Int):
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
+        def _stage_scales(k0: Int32, buf: Int) {imm}:
             comptime NSCALE = BN * NBLK
             var t = Int(tid)
             if t < NSCALE:
-                var srow = t // NBLK
-                var sblk = t % NBLK
-                s_smem_view.store[width=1](
-                    Coord(buf, srow, sblk),
-                    SIMD[DType.float32, 1](
+                var srow, sblk = divmod(t, NBLK)
+                s_smem_view.store(
+                    (buf, srow, sblk),
+                    Float32(
                         abs(
                             scales[Int(tg_col) + srow, Int(k0) // SF + sblk][
                                 0
-                            ].cast[DType.float32]()
+                            ].cast[.float32]()
                         )
                     ),
                 )
 
-        @always_inline
-        @__parameter
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
         def _mma_from_smem[
             bounded: Bool
-        ](buf: Int, k_strip_local: Int32, valid_rows: Int32):
+        ](buf: Int, k_strip_local: Int32, valid_rows: Int32) {mut accum, imm}:
             # Select this buffer's (BN, BK) plane from the double-buffered view,
             # then descend to the simdgroup's (SG_N, BK) B sub-tile -- all
             # TileTensor tile addressing (the legitimate structured-tiling win;
@@ -517,9 +516,8 @@ struct AppleM5Fp4MatMul[
         var tg_is_edge = (tg_row + BM_i32 > m_i32) or (tg_col + BN_i32 > n_i32)
         var valid_rows = max(Int32(0), min(SG_M_i32, m_i32 - row_base))
 
-        @always_inline
-        @__parameter
-        def _run_strips[bounded: Bool]():
+        @inline(.always)
+        def _run_strips[bounded: Bool]() {imm}:
             comptime use_coalesced = Self.coalesce_scales and not bounded
             comptime if use_coalesced:
                 # Lever 1c (interior only): per strip, coalesced scale-stage ->
@@ -560,10 +558,8 @@ struct AppleM5Fp4MatMul[
             _run_strips[False]()
 
         # ---- Epilogue (mirrors `AppleM5MatMul._run_gemm_body`): bounded store
-        # for fp32 fast path; cast/lambda path for non-fp32 out or fused lambda.
-        comptime use_epilogue_path = (
-            Self.c_type != DType.float32 or Self.elementwise_lambda_fn
-        )
+        # for fp32 fast path; cast path for non-fp32 out.
+        comptime use_epilogue_path = Self.c_type != .float32
         var valid_cols = max(Int32(0), min(SG_N_i32, n_i32 - col_base))
 
         comptime if use_epilogue_path:
@@ -574,39 +570,22 @@ struct AppleM5Fp4MatMul[
             var tile_row_base = Int(row_base)
             var tile_col_base = Int(col_base)
 
-            @always_inline
-            @__parameter
+            @inline(.always)
+            @__allow_legacy_any_origin_fields
             def _write4(
                 lrow: Int,
                 lcol: Int,
-                arow: Int,
                 acol: Int,
-                v_fp32: SIMD[DType.float32, 4],
-            ):
+                v_fp32: SIMD[.float32, 4],
+            ) {imm}:
                 var y = v_fp32.cast[Self.c_type]()
-                comptime if Self.elementwise_lambda_fn:
-                    comptime epilogue = Self.elementwise_lambda_fn.value()
-                    if acol + 3 < n:
-                        epilogue[Self.c_type, 4, alignment=elem_align](
-                            IndexList[2](arow, acol), y
-                        )
-                    else:
-                        for e in range(min(4, n - acol)):
-                            epilogue[Self.c_type, 1](
-                                IndexList[2](arow, acol + e),
-                                SIMD[Self.c_type, 1](y[e]),
-                            )
+                if acol + 3 < n:
+                    c_vec.store[alignment=elem_align]((lrow, lcol // 4), y)
                 else:
-                    if acol + 3 < n:
-                        c_vec.store[alignment=elem_align](
-                            Coord(lrow, lcol // 4), y
+                    for e in range(min(4, n - acol)):
+                        c_sub.store[alignment=elem_align](
+                            (lrow, lcol + e), y[e]
                         )
-                    else:
-                        for e in range(min(4, n - acol)):
-                            c_sub.store[width=1, alignment=elem_align](
-                                Coord(lrow, lcol + e),
-                                SIMD[Self.c_type, 1](y[e]),
-                            )
 
             comptime for mi in range(Mma.num_m_mmas):
                 comptime for ni in range(Mma.num_n_mmas):
@@ -616,21 +595,11 @@ struct AppleM5Fp4MatMul[
                     var acol = tile_col_base + lcol
                     var arow = tile_row_base + lrow
                     if arow < m and acol < n:
-                        _write4(
-                            lrow, lcol, arow, acol, frag.slice[4, offset=0]()
-                        )
+                        _write4(lrow, lcol, acol, frag.slice[4, offset=0]())
                     if arow + 8 < m and acol < n:
-                        _write4(
-                            lrow + 8,
-                            lcol,
-                            arow + 8,
-                            acol,
-                            frag.slice[4, offset=4](),
-                        )
+                        _write4(lrow + 8, lcol, acol, frag.slice[4, offset=4]())
         else:
-            var c_ptr_fp32 = rebind[
-                UnsafePointer[Scalar[DType.float32], MutAnyOrigin]
-            ](c_ptr)
+            var c_ptr_fp32 = rebind[MutPointer[Float32, MutAnyOrigin]](c_ptr)
             var c_mat_fp32 = TileTensor(c_ptr_fp32, row_major(m, n))
             var c_sub_fp32 = c_mat_fp32.tile[SG_M, SG_N](
                 Int(sg_row_idx), Int(sg_col_idx)
@@ -741,15 +710,14 @@ comptime _M2D_DEEPK_K_THRESHOLD = 18432
 comptime _M2D_DEEPK_M_THRESHOLD = 1024
 
 
-@always_inline
+@inline(.always)
 def _enqueue_apple_fp4_materialize_dense[
     c_type: DType,
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type],
 ](
     c: TileTensor[mut=True, c_type, ...],
-    a: TileTensor[DType.bfloat16, ...],
-    packed: TileTensor[DType.uint8, ...],
-    scales: TileTensor[DType.float8_e4m3fn, ...],
+    a: TileTensor[.bfloat16, ...],
+    packed: TileTensor[.uint8, ...],
+    scales: TileTensor[.float8_e4m3fn, ...],
     m: Int,
     n: Int,
     k: Int,
@@ -763,8 +731,7 @@ def _enqueue_apple_fp4_materialize_dense[
     per-element `E2M1 * |block_scale|` decode the fused kernel and the test
     oracle use -- so this path is bit-exact vs the fused path), then runs the
     stock dense bf16 MMA (`enqueue_apple_matmul`, `transpose_b=True`) reading the
-    materialized weight. The optional fused epilogue is threaded straight through
-    to the dense matmul (which applies it on the dense path). The NVFP4
+    materialized weight. The NVFP4
     `weight_scale_2` per-tensor scalar is applied OUTSIDE the kernel by the graph
     lowering (a post-matmul multiply), identically for both paths.
 
@@ -780,18 +747,17 @@ def _enqueue_apple_fp4_materialize_dense[
     custom-op launcher), which allocates its FP8 scratch the same way and ends
     with `_ = b_fp8_buf^`.
     """
-    var wdense_dev = ctx.enqueue_create_buffer[DType.bfloat16](n * k)
+    var wdense_dev = ctx.enqueue_create_buffer[.bfloat16](n * k)
     var wdense_tt = TileTensor(wdense_dev.unsafe_ptr(), row_major(n, k))
 
-    enqueue_fp4_materialize[DType.bfloat16](wdense_tt, packed, scales, ctx)
+    enqueue_fp4_materialize[.bfloat16](wdense_tt, packed, scales, ctx)
 
-    if ctx.compute_capability() == 5:
+    if ctx.compute_capability() >= 5:
         enqueue_apple_matmul[
             in_type=DType.bfloat16,
             c_type=c_type,
             transpose_b=True,
-            elementwise_lambda_fn=elementwise_lambda_fn,
-        ](c, a, wdense_tt.as_immut(), ctx)
+        ](c, a, wdense_tt.as_imm(), ctx)
     else:
         comptime apple_kernel = gemm_kernel_apple_8x8[
             c_type,
@@ -800,11 +766,10 @@ def _enqueue_apple_fp4_materialize_dense[
             type_of(c).LayoutType,
             type_of(a).LayoutType,
             type_of(wdense_tt).LayoutType,
-            type_of(c).Storage,
-            type_of(a).Storage,
-            type_of(wdense_tt).Storage,
+            type_of(c).Engine,
+            type_of(a).Engine,
+            type_of(wdense_tt).Engine,
             transpose_b=True,
-            elementwise_lambda_fn=elementwise_lambda_fn,
             BLOCK_M=64,
             BLOCK_N=64,
             BLOCK_K=16,
@@ -813,12 +778,15 @@ def _enqueue_apple_fp4_materialize_dense[
         ctx.enqueue_function[apple_kernel](
             c,
             a,
-            wdense_tt.as_immut(),
+            wdense_tt.as_imm(),
             Int32(m),
             Int32(n),
             Int32(k),
-            grid_dim=(ceildiv(n, 64), ceildiv(m, 64)),
-            block_dim=(4 * WARP_SIZE,),
+            execution_config=GridBlockLaunchConfig(
+                grid_dim=(ceildiv(n, 64), ceildiv(m, 64)),
+                block_dim=(4 * WARP_SIZE,),
+            ),
+            host_args=(no_epilogue_fn, no_compute_fn),
         )
 
     # Keep the transient weight alive through the async materialize + GEMM
@@ -826,19 +794,18 @@ def _enqueue_apple_fp4_materialize_dense[
     _ = wdense_dev^
 
 
-@always_inline
+@inline(.always)
 def _launch_apple_fp4_matmul[
     c_type: DType,
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type],
     *,
     BM: Int,
     BK: Int,
     coalesce_scales: Bool,
 ](
     c: TileTensor[mut=True, c_type, ...],
-    a: TileTensor[DType.bfloat16, ...],
-    packed: TileTensor[DType.uint8, ...],
-    scales: TileTensor[DType.float8_e4m3fn, ...],
+    a: TileTensor[.bfloat16, ...],
+    packed: TileTensor[.uint8, ...],
+    scales: TileTensor[.float8_e4m3fn, ...],
     m: Int,
     n: Int,
     ctx: DeviceContext,
@@ -853,7 +820,6 @@ def _launch_apple_fp4_matmul[
     """
     comptime MM = AppleM5Fp4MatMul[
         c_type,
-        elementwise_lambda_fn,
         BM=BM,
         BK=BK,
         coalesce_scales=coalesce_scales,
@@ -880,30 +846,35 @@ def _launch_apple_fp4_matmul[
         type_of(a).LayoutType,
         type_of(packed).LayoutType,
         type_of(scales).LayoutType,
+        type_of(c).Engine,
+        type_of(a).Engine,
+        type_of(packed).Engine,
+        type_of(scales).Engine,
     ]
     ctx.enqueue_function[kernel](
         c,
-        a.as_immut(),
-        packed.as_immut(),
-        scales.as_immut(),
+        a.as_imm(),
+        packed.as_imm(),
+        scales.as_imm(),
         log2_m,
         log2_n,
-        grid_dim=(grid_dim),
-        block_dim=(MM.THREADS_PER_BLOCK),
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(grid_dim),
+            block_dim=(MM.THREADS_PER_BLOCK),
+        ),
     )
 
 
-@always_inline
+@inline(.always)
 def enqueue_apple_fp4_matmul[
-    c_type: DType = DType.float32,
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type] = None,
+    c_type: DType = .float32,
     *,
     use_matmul2d: Bool = False,
 ](
     c: TileTensor[mut=True, c_type, ...],
-    a: TileTensor[DType.bfloat16, ...],
-    packed: TileTensor[DType.uint8, ...],
-    scales: TileTensor[DType.float8_e4m3fn, ...],
+    a: TileTensor[.bfloat16, ...],
+    packed: TileTensor[.uint8, ...],
+    scales: TileTensor[.float8_e4m3fn, ...],
     ctx: DeviceContext,
 ) raises:
     """Enqueue the W4A16 matmul: `out = a @ dequant(packed, scales)^T`.
@@ -914,8 +885,6 @@ def enqueue_apple_fp4_matmul[
 
     Parameters:
         c_type: Output element type (fp16, bf16, fp32). Accumulation is fp32.
-        elementwise_lambda_fn: Optional fused epilogue (AMD's `(row, col)`
-            contract), threaded to whichever path runs.
         use_matmul2d: OPT-IN OVERRIDE. When `True`, route EVERY aligned interior
             (N % `_M2D_TG_N=32` == 0, K % `_M2D_SMEM_BK=256` == 0) to the native
             `matmul2d`-tile W4A16 kernel
@@ -951,8 +920,7 @@ def enqueue_apple_fp4_matmul[
       and hits the M5 DRAM wall, while `matmul2d` stays 4-bit-in-DRAM and holds
       ~42 TF/s -- measured 1.02-1.31x over the walled MAT at M in {1024,2048,4096}
       (thermal-fair A/B). This is the real FLUX.2-dev FFN-down (N=6144, K=18432)
-      at prefill. Only when there is no fused epilogue (the `matmul2d` interior
-      store does not yet apply the lambda).
+      at prefill.
     - Large M (`M >= 1536`): MATERIALIZE the weight to a transient `(N, K)` bf16
       buffer (`enqueue_fp4_materialize`), then run the stock dense bf16 MMA
       (`enqueue_apple_matmul`). The FP4 decode is off the MMA critical path, so
@@ -979,9 +947,7 @@ def enqueue_apple_fp4_matmul[
     var cc = ctx.compute_capability()
 
     comptime assert (
-        c_type == DType.float16
-        or c_type == DType.bfloat16
-        or c_type == DType.float32
+        c_type == .float16 or c_type == .bfloat16 or c_type == .float32
     ), "enqueue_apple_fp4_matmul: c_type must be one of {fp16, bf16, fp32}"
 
     var m = Int(c.dim[0]())
@@ -1000,7 +966,7 @@ def enqueue_apple_fp4_matmul[
     # Pre-M5 (M1-M4): route unconditionally to materialize->dense, which
     # decodes the FP4 weight to a transient bf16 buffer (hardware-neutral) and
     # runs the pre-M5 dense bf16 `gemm_kernel_apple_8x8`.
-    if cc != 5:
+    if cc < 5:
         # NVFP4's block size is 16, so K is always a multiple of 16 (hence 8)
         # for well-formed weights, however to be safe we assert on a malformed
         # K instead of producing silently bad results.
@@ -1012,7 +978,7 @@ def enqueue_apple_fp4_matmul[
             ),
             k,
         )
-        _enqueue_apple_fp4_materialize_dense[c_type, elementwise_lambda_fn](
+        _enqueue_apple_fp4_materialize_dense[c_type](
             c, a, packed, scales, m, n, k, ctx
         )
         return
@@ -1020,9 +986,7 @@ def enqueue_apple_fp4_matmul[
     # `matmul2d` W4A16 path (`enqueue_matmul2d_fp4_smem`). Its interior kernel is
     # tile-aligned (N % TG_N == 0, K % smem_bk == 0), so every route to it is
     # gated on that alignment with a fall-through to the incumbent (which handles
-    # ragged N/K). `elementwise_lambda_fn` is not yet wired on the `matmul2d`
-    # interior store, so only route the no-epilogue case.
-    comptime _m2d_no_epi = not elementwise_lambda_fn
+    # ragged N/K).
     var m2d_aligned = (n % _M2D_TG_N) == 0 and (k % _M2D_SMEM_BK) == 0
 
     # (1) DEEP-K niche = the DEFAULT route where m2d actually wins: at K >= 18432
@@ -1033,20 +997,19 @@ def enqueue_apple_fp4_matmul[
     # hence a DEEP-K gate, not a general large-M gate). This is the real FLUX.2-dev
     # FFN-down (N=6144, K=18432) at prefill M ~ 4096. See the `_M2D_DEEPK_*`
     # threshold comment for the full crossover.
-    comptime if _m2d_no_epi:
-        if (
-            m2d_aligned
-            and k >= _M2D_DEEPK_K_THRESHOLD
-            and m >= _M2D_DEEPK_M_THRESHOLD
-        ):
-            enqueue_matmul2d_fp4_smem[c_type=c_type](c, a, packed, scales, ctx)
-            return
+    if (
+        m2d_aligned
+        and k >= _M2D_DEEPK_K_THRESHOLD
+        and m >= _M2D_DEEPK_M_THRESHOLD
+    ):
+        enqueue_matmul2d_fp4_smem[c_type=c_type](c, a, packed, scales, ctx)
+        return
 
     # (2) OPT-IN force to m2d (A/B + future geometry). Off the deep-K niche m2d is
     # dominated (MAT wins mid-K large-M, FUSED wins small-M; see the `_M2D_*`
     # table), so this is NOT taken by default -- only when the caller passes
     # `use_matmul2d=True`, and still only on the aligned interior.
-    comptime if use_matmul2d and _m2d_no_epi:
+    comptime if use_matmul2d:
         if m2d_aligned:
             enqueue_matmul2d_fp4_smem[c_type=c_type](c, a, packed, scales, ctx)
             return
@@ -1054,9 +1017,7 @@ def enqueue_apple_fp4_matmul[
     # (3) BATCH-1 DECODE: M == 1 -> register-resident W4A16 GEMV, no MMA; see
     # fp4_gemv.mojo for the full rationale.
     if m == 1:
-        enqueue_apple_fp4_gemv[c_type, elementwise_lambda_fn](
-            c, a, packed, scales, n, k, ctx
-        )
+        enqueue_apple_fp4_gemv[c_type](c, a, packed, scales, n, k, ctx)
         return
 
     # Three-way M-adaptive dispatch (two independent crossovers, both measured):
@@ -1069,7 +1030,7 @@ def enqueue_apple_fp4_matmul[
         # transient buffer is execution-time only (not a graph constant) -- no
         # persistent 4x weight blow-up. (The per-call alloc/free is what pushes
         # this crossover to 1536 rather than ~512; see the threshold comment.)
-        _enqueue_apple_fp4_materialize_dense[c_type, elementwise_lambda_fn](
+        _enqueue_apple_fp4_materialize_dense[c_type](
             c, a, packed, scales, m, n, k, ctx
         )
     elif m >= _FP4_TALL_M_THRESHOLD:
@@ -1080,9 +1041,9 @@ def enqueue_apple_fp4_matmul[
         # the per-call alloc is paid (the crossover sweep shows fused winning or
         # tied for M < 1536). Coalesce the scale load into SMEM (+7-12%; the
         # extra barrier is hidden by the wide tile's high occupancy).
-        _launch_apple_fp4_matmul[
-            c_type, elementwise_lambda_fn, BM=128, BK=64, coalesce_scales=True
-        ](c, a, packed, scales, m, n, ctx)
+        _launch_apple_fp4_matmul[c_type, BM=128, BK=64, coalesce_scales=True](
+            c, a, packed, scales, m, n, ctx
+        )
     else:
         # Small M (< 256): fused cooperative-SMEM, BM=64 -- keeps occupancy up
         # (no wasted rows in a 128-tall tile). Keep the scattered per-thread
@@ -1090,6 +1051,6 @@ def enqueue_apple_fp4_matmul[
         # BK=32 here (NOT 64): at BM=64 a BK=64 strip forces COLS_PER_THREAD=32,
         # which crashes the M5 Metal backend (>16-lane 16-bit SIMD arithmetic);
         # BK=64's win needs the BM=128 thread count to keep COLS_PER_THREAD=16.
-        _launch_apple_fp4_matmul[
-            c_type, elementwise_lambda_fn, BM=64, BK=32, coalesce_scales=False
-        ](c, a, packed, scales, m, n, ctx)
+        _launch_apple_fp4_matmul[c_type, BM=64, BK=32, coalesce_scales=False](
+            c, a, packed, scales, m, n, ctx
+        )

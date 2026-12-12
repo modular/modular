@@ -1,0 +1,418 @@
+---
+title: Video generation
+description: Generate videos from text prompts or animate existing images using the MAX v1/responses endpoint.
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import InstallMAX from '../_includes/install-modular.mdx';
+import InstallOpenAI from '../_includes/install-openai.mdx';
+import Requirements from '@site/src/components/Requirements';
+import { requirementsWithGPU } from '../requirements';
+
+With MAX, you can deploy open-source video generation models on your local
+system or in the cloud and send inference requests with our REST API.
+This page explains how to use the
+[`v1/responses`](/rest-api/create-response/) endpoint to generate
+videos from text prompts or animate existing images.
+
+## Endpoint
+
+The MAX [`v1/responses`](/rest-api/create-response/) endpoint provides a
+unified interface for diverse AI tasks including video generation. It's built on
+[Open Responses](https://huggingface.co/blog/open-responses), an open-source
+initiative to create a standardized, provider-agnostic API specification. The
+examples below show the request and response format. To try it yourself, see the
+[quickstart](#quickstart).
+
+### Text input
+
+For text-to-video generation, set `input` to a plain string describing the
+video you want. The model returns the generated video as base64-encoded mp4
+data in `output[0].content[0].video_data` when `response_format` is
+`b64_json`:
+
+<Tabs>
+<TabItem value="python" label="Python">
+
+```python
+response = client.responses.create(
+    model="Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+    input="A campfire crackles in a forest clearing at night, sparks spiraling upward into a star-filled sky",
+    extra_body={
+        "provider_options": {
+            "video": {
+                "height": 512,
+                "width": 512,
+                "steps": 28,
+                "num_frames": 81,
+                "frames_per_second": 16,
+                "response_format": "b64_json"
+            }
+        }
+    }
+)
+
+video_data = response.output[0].content[0].video_data
+```
+
+</TabItem>
+<TabItem value="curl" label="curl">
+
+```bash
+curl -X POST http://localhost:8000/v1/responses \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+    "input": "A campfire crackles in a forest clearing at night, sparks spiraling upward into a star-filled sky",
+    "provider_options": {
+      "video": {
+        "height": 512,
+        "width": 512,
+        "steps": 28,
+        "num_frames": 81,
+        "frames_per_second": 16,
+        "response_format": "b64_json"
+      }
+    }
+  }' | jq -r '.output[0].content[0].video_data' | base64 -d > output.mp4
+```
+
+</TabItem>
+</Tabs>
+
+Set `num_frames` in every video request. It defaults to `1`, and for a single
+frame the server returns a JPEG image in `output[0].content[0].image_url`
+instead of a video.
+
+### Image input
+
+For image-to-video generation, set `input` to a structured message array that
+contains the source image and a text prompt that describes the motion. Send the
+image as a URL or as a base64-encoded data URI. Only the I2V models accept an
+image. For details, see [Model modalities](#model-modalities).
+
+<Tabs>
+<TabItem value="python" label="Python">
+
+```python
+response = client.responses.create(
+    model="Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+    input=[
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "input_image",
+                    "image_url": "https://example.com/input.png"
+                },
+                {
+                    "type": "input_text",
+                    "text": "Your motion prompt"
+                }
+            ]
+        }
+    ],
+    extra_body={
+        "provider_options": {
+            "video": {"num_frames": 49, "response_format": "b64_json"}
+        }
+    }
+)
+
+video_data = response.output[0].content[0].video_data
+```
+
+</TabItem>
+<TabItem value="curl" label="curl">
+
+```bash
+curl -X POST http://localhost:8000/v1/responses \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "Wan-AI/Wan2.2-I2V-A14B-Diffusers",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_image",
+            "image_url": "https://example.com/input.png"
+          },
+          {
+            "type": "input_text",
+            "text": "Your motion prompt"
+          }
+        ]
+      }
+    ],
+    "provider_options": {
+      "video": {"num_frames": 49, "response_format": "b64_json"}
+    }
+  }' | jq -r '.output[0].content[0].video_data' | base64 -d > output.mp4
+```
+
+</TabItem>
+</Tabs>
+
+When you send an image and omit `height` and `width`, the output video uses the
+dimensions of the input image.
+
+### Response format
+
+Video output supports two delivery formats. Set the format with
+`provider_options.video.response_format`:
+
+| Value      | Description                                                                                                                                               |
+|------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `url`      | **(Default)** The server saves the video to a temporary file and returns a URL at `/v1/videos/{video_id}/content`. Download with a second `GET` request.  |
+| `b64_json` | The server encodes the video as base64 mp4 and returns it inline in `output[0].content[0].video_data`. No second request required.                        |
+
+The `video_url` value is a full URL that points to the
+[`/v1/videos/{video_id}/content`](/rest-api/get-video-content/) endpoint. To
+download a URL-format response:
+
+```python
+import urllib.request
+
+video_url = response.output[0].content[0].video_url
+urllib.request.urlretrieve(video_url, "output.mp4")
+```
+
+The server keeps these files in a temporary directory and deletes them when it
+shuts down. Generated images, videos, and audio share this storage, which holds
+up to 512 MiB by default. When a new file doesn't fit, the server deletes the
+least recently used files first. If one video is larger than the whole limit,
+the request fails with a `507 Insufficient Storage` error. To change the limit,
+set the `MAX_SERVE_GENERATED_MEDIA_STORAGE_MB` environment variable to a size in
+MiB before you start the server. A `b64_json` response doesn't use this storage.
+
+### Provider options
+
+Use `provider_options.video` to configure video dimensions, duration, frame
+rate, and generation quality.
+
+Here are some common parameters to use when you want to override model
+defaults.
+
+| Parameter           | Description                                              |
+|---------------------|----------------------------------------------------------|
+| `height`, `width`   | Output dimensions in pixels.                             |
+| `num_frames`        | Number of frames to generate. Required for video output. |
+| `frames_per_second` | Output frame rate. Defaults to 16.                       |
+| `steps`             | Number of denoising steps.                               |
+| `guidance_scale`    | Controls how closely the output follows the prompt.      |
+| `negative_prompt`   | Describes content to avoid.                              |
+| `flow_shift`        | Controls the noise schedule.                             |
+| `response_format`   | Output format: `url` or `b64_json`.                      |
+
+When you send a request with `provider_options`, note that:
+
+- Video duration is `num_frames / frames_per_second`.
+- Wan models require `num_frames` values of the form 4k + 1. Other values are
+  rounded down.
+
+If you encounter memory errors, try reducing output dimensions or the number of
+frames:
+
+```json
+"provider_options": {"video": {"height": 480, "width": 480, "num_frames": 49}}
+```
+
+For advanced parameters including `guidance_scale_2`, `cfg_normalization`, and
+`cfg_truncation`, see the
+[`/v1/responses` API reference](/rest-api/create-response/). The server rejects
+any field that the reference doesn't list with a `422` error.
+
+### Cache backends
+
+Video generation models can use the TaylorSeer cache backend, which skips some
+transformer passes during denoising to speed up generation. Enable it at server
+startup with `--taylorseer` on [`max serve`](/cli/serve):
+
+```bash
+max serve \
+  --model Wan-AI/Wan2.2-T2V-A14B-Diffusers \
+  --taylorseer
+```
+
+## Quickstart
+
+In this quickstart, learn how to set up and run
+[Wan2.2-T2V-A14B-Diffusers](https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B-Diffusers)
+for text-to-video generation.
+
+:::caution GPU required
+
+To run Wan2.2-T2V-A14B-Diffusers, your system must have a
+[compatible GPU](/system-requirements/#gpu-compatibility) with sufficient GPU
+RAM. Video generation is GPU-intensive and typically takes several minutes per
+clip on a single GPU.
+
+:::
+
+System requirements:
+
+<Requirements requirementsData={requirementsWithGPU}
+url="/system-requirements/" />
+
+### Set up your environment
+
+Create a Python project to install our APIs and CLI tools:
+
+<InstallMAX folder="video-generation-quickstart" />
+
+### Serve your model
+
+First, enable the `v1/responses` endpoint by setting the `MAX_SERVE_API_TYPES`
+[environment variable](/environment-variables):
+
+```bash
+export MAX_SERVE_API_TYPES='["responses"]'
+```
+
+Then, use the [`max serve`](/cli/serve) command to start a local model
+server:
+
+```bash
+max serve \
+  --model Wan-AI/Wan2.2-T2V-A14B-Diffusers
+```
+
+The endpoint is ready when you see this message printed in your terminal:
+
+```output
+🚀 Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
+```
+
+For a complete list of `max` CLI commands and options, refer to the
+[MAX CLI reference](/cli).
+
+### Generate a video from text
+
+Send a request to `Wan-AI/Wan2.2-T2V-A14B-Diffusers` and retrieve a
+base64-encoded mp4 in response.
+
+<Tabs>
+<TabItem value="python" label="Python">
+
+You can use OpenAI's Python client to interact with the video generation model.
+First, install the OpenAI SDK:
+
+<InstallOpenAI />
+
+Then, create a client and make a request to the model:
+
+```python title="generate-video.py"
+import base64
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
+
+response = client.responses.create(
+    model="Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+    input="A campfire crackles in a forest clearing at night, sparks spiraling upward into a star-filled sky",
+    extra_body={
+        "provider_options": {
+            "video": {
+                "height": 512,
+                "width": 512,
+                "steps": 28,
+                "num_frames": 81,
+                "frames_per_second": 16,
+                "response_format": "b64_json"
+            }
+        }
+    }
+)
+
+video_data = response.output[0].content[0].video_data
+with open("output-text-to-video.mp4", "wb") as f:
+    f.write(base64.b64decode(video_data))
+```
+
+Run the script to generate the video:
+
+```bash
+python generate-video.py
+```
+
+The model saves the generated video to `output-text-to-video.mp4` in your
+current directory.
+
+Your output should look similar to the following:
+
+<figure>
+  <video
+    src={require('./images/video-generation/output-text-to-video.mp4').default}
+    autoPlay loop muted playsInline width="400"
+  />
+  <figcaption><b>Figure 1.</b> Text-to-video output: a campfire crackling in a forest clearing at night.</figcaption>
+</figure>
+
+</TabItem>
+<TabItem value="curl" label="curl">
+
+Send a request to the `v1/responses` endpoint and decode the base64-encoded
+video data from the response:
+
+```bash
+curl -X POST http://localhost:8000/v1/responses \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+    "input": "A campfire crackles in a forest clearing at night, sparks spiraling upward into a star-filled sky",
+    "provider_options": {
+      "video": {
+        "height": 512,
+        "width": 512,
+        "steps": 28,
+        "num_frames": 81,
+        "frames_per_second": 16,
+        "response_format": "b64_json"
+      }
+    }
+  }' | jq -r '.output[0].content[0].video_data' | base64 -d > output-text-to-video.mp4
+```
+
+Your output should look similar to the following:
+
+<figure>
+  <video
+    src={require('./images/video-generation/output-text-to-video.mp4').default}
+    autoPlay loop muted playsInline width="400"
+  />
+  <figcaption><b>Figure 1.</b> Text-to-video output: a campfire crackling in a forest clearing at night.</figcaption>
+</figure>
+
+</TabItem>
+</Tabs>
+
+## Model modalities
+
+MAX supports the
+[Wan 2.2 Diffusers](https://huggingface.co/collections/Wan-AI/wan22-diffusers)
+model family for video generation. Models in this family differ in what input
+they accept. Choosing the wrong model for your input type causes a runtime
+error, so review the two modalities before you serve a model:
+
+- **T2V (text-to-video)**: Accepts a text prompt only and generates video from
+  scratch. Examples: `Wan2.2-T2V-*`.
+- **I2V (image-to-video)**: Requires a still image plus a text prompt describing
+  the desired motion. Sending a text-only request to an I2V model causes a
+  tensor shape mismatch error at runtime. Examples: `Wan2.2-I2V-*`.
+
+For the full list of supported video generation models, see
+[Supported models](/models).
+
+## Next steps
+
+Now that you can generate videos, explore these related features:
+
+- [Image generation](/serve/image-generation): Generate images from
+  text prompts or transform existing images using the MAX v1/responses endpoint.
+- [Image and video to text](/serve/image-to-text): Use the MAX chat
+  completions endpoint with image or video input to generate descriptions and
+  answer questions about visual content.
+- [Audio generation](/serve/audio-generation): Generate music from a style
+  caption and lyrics using the MAX v1/audio/speech endpoint.

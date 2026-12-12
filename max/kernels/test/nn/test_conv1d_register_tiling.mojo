@@ -17,7 +17,7 @@ from std.sys import simd_width_of
 
 from layout import Coord, TileTensor, Idx, row_major
 from nn.conv.conv import conv1d_update_wo_tile
-from nn.conv.conv_utils import ConvShape
+from nn.conv.conv_utils import ConvShape, NoConvEpilogue
 from std.testing import assert_equal
 
 from std.utils.index import Index
@@ -56,14 +56,14 @@ comptime filter_shape = row_major[num_micro_tile, S, C, micro_kernel_f_size]()
 
 
 def conv1d_register_tiling(
-    output: UnsafePointer[mut=True, Scalar[type], _],
-    input: UnsafePointer[mut=False, Scalar[type], _],
-    filter: UnsafePointer[mut=False, Scalar[type], _],
+    output: MutPointer[Scalar[type], _],
+    input: ImmPointer[Scalar[type], _],
+    filter: ImmPointer[Scalar[type], _],
     c_tile_size: Int,
     f_tile_offset: Int,
     f_tile_size: Int,
     wo: Int,
-) abi("C"):
+) abi(.c):
     var conv_shape = ConvShape[2](
         n=N,
         input_dims=Coord(Index(H, W)),
@@ -98,26 +98,21 @@ def conv1d_register_tiling(
         conv_shape,
         0,
         wo,
+        NoConvEpilogue(),
     )
 
 
 def test_conv1d_register_tiling() raises:
     var output_stack = Array[Scalar[type], Int(output_shape.product())](
-        uninitialized=True
+        fill=0.0
     )
     var output = TileTensor(output_stack, output_shape)
-    var input_stack = Array[Scalar[type], Int(input_shape.product())](
-        uninitialized=True
-    )
+    var input_stack = Array[Scalar[type], Int(input_shape.product())](fill=1.0)
     var input = TileTensor(input_stack, input_shape)
     var filter_stack = Array[Scalar[type], Int(filter_shape.product())](
-        uninitialized=True
+        fill=1.0
     )
     var filter = TileTensor(filter_stack, filter_shape)
-
-    _ = output.fill(0.0)
-    _ = input.fill(1.0)
-    _ = filter.fill(1.0)
 
     var c_tile_offset = 0
     var c_tile_size = C
@@ -127,10 +122,14 @@ def test_conv1d_register_tiling() raises:
     var w = wo * stride_w - pad_left
 
     # FRSCf
-    var filter_ptr = filter._storage + f_tile_offset * R * S * C
+    var filter_ptr = filter._storage.unsafe_offset(f_tile_offset * R * S * C)
     # NHWC
-    var input_ptr = input._storage + c_tile_offset + C * w
-    var output_ptr = output._storage + f_tile_offset + F * (wo)
+    var input_ptr = input._storage.unsafe_offset(c_tile_offset).unsafe_offset(
+        C * w
+    )
+    var output_ptr = output._storage.unsafe_offset(f_tile_offset).unsafe_offset(
+        F * (wo)
+    )
 
     conv1d_register_tiling(
         output_ptr,

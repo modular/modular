@@ -15,7 +15,7 @@
 # Demonstrates how to use shared memory to optimize matrix multiplication
 
 from std.math import ceildiv
-from std.gpu import block_idx, thread_idx
+from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
@@ -24,9 +24,9 @@ from std.memory import unsafe_stack_allocation
 
 
 def matrix_mul_tiled_kernel(
-    M: UnsafePointer[Float32, MutUntrackedOrigin],
-    N: UnsafePointer[Float32, MutUntrackedOrigin],
-    P: UnsafePointer[Float32, MutUntrackedOrigin],
+    M: MutPointer[Float32, MutUntrackedOrigin],
+    N: MutPointer[Float32, MutUntrackedOrigin],
+    P: MutPointer[Float32, MutUntrackedOrigin],
     width_dev: Int32,
 ):
     """Tiled matrix multiplication kernel using shared memory.
@@ -44,13 +44,13 @@ def matrix_mul_tiled_kernel(
     # Allocate shared memory tiles
     var sA = unsafe_stack_allocation[
         TILE_WIDTH * TILE_WIDTH,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
     var sB = unsafe_stack_allocation[
         TILE_WIDTH * TILE_WIDTH,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
 
     # Get global and shared indices
@@ -64,19 +64,17 @@ def matrix_mul_tiled_kernel(
     # Go through tiles
     for ph in range(Width // TILE_WIDTH):
         # Load tiles into shared memory
-        sA[s_row * TILE_WIDTH + s_col] = Scalar[DType.float32](
-            M[g_row * Width + (ph * TILE_WIDTH + s_col)]
-        )
-        sB[s_row * TILE_WIDTH + s_col] = Scalar[DType.float32](
-            N[(s_row + ph * TILE_WIDTH) * Width + g_col]
-        )
+        sA[s_row * TILE_WIDTH + s_col] = M[
+            g_row * Width + (ph * TILE_WIDTH + s_col)
+        ]
+        sB[s_row * TILE_WIDTH + s_col] = N[
+            (s_row + ph * TILE_WIDTH) * Width + g_col
+        ]
         barrier()
 
         # Compute matrix multiplication for this tile
         for k in range(TILE_WIDTH):
-            tmp += Float32(sA[s_row * TILE_WIDTH + k]) * Float32(
-                sB[k * TILE_WIDTH + s_col]
-            )
+            tmp += sA[s_row * TILE_WIDTH + k] * sB[k * TILE_WIDTH + s_col]
         barrier()
 
     # Write result to global memory
@@ -84,9 +82,9 @@ def matrix_mul_tiled_kernel(
 
 
 def matmul_tiled(
-    h_a: UnsafePointer[Float32, MutUntrackedOrigin],
-    h_b: UnsafePointer[Float32, MutUntrackedOrigin],
-    h_c: UnsafePointer[Float32, MutUntrackedOrigin],
+    h_a: ImmPointer[Float32, _],
+    h_b: ImmPointer[Float32, _],
+    h_c: MutPointer[Float32, _],
     width: Int,
     ctx: DeviceContext,
 ) raises:
@@ -138,9 +136,9 @@ def matmul_tiled(
 
 
 def matmul_cpu(
-    a: UnsafePointer[Float32, MutUntrackedOrigin],
-    b: UnsafePointer[Float32, MutUntrackedOrigin],
-    c: UnsafePointer[Float32, MutUntrackedOrigin],
+    a: ImmPointer[Float32, _],
+    b: ImmPointer[Float32, _],
+    c: MutPointer[Float32, _],
     width: Int,
 ):
     """CPU reference implementation for matrix multiplication.
@@ -160,8 +158,8 @@ def matmul_cpu(
 
 
 def initialize(
-    a: UnsafePointer[Float32, MutUntrackedOrigin],
-    b: UnsafePointer[Float32, MutUntrackedOrigin],
+    a: MutPointer[Float32, _],
+    b: MutPointer[Float32, _],
     width: Int,
 ):
     """Initialize input matrices with test data.
@@ -181,20 +179,22 @@ def main() raises:
     var size = width * width
 
     # Allocate host memory
-    var h_a = alloc[Float32](size)
-    var h_b = alloc[Float32](size)
-    var h_c = alloc[Float32](size)
-    var h_ref = alloc[Float32](size)
+    var h_a = List(length=size, fill=Float32(0))
+    var h_b = List(length=size, fill=Float32(0))
+    var h_c = List(length=size, fill=Float32(0))
+    var h_ref = List(length=size, fill=Float32(0))
 
     # Initialize input matrices
-    initialize(h_a, h_b, width)
+    initialize(h_a.unsafe_ptr(), h_b.unsafe_ptr(), width)
 
     # Run GPU matrix multiplication
     with DeviceContext() as ctx:
-        matmul_tiled(h_a, h_b, h_c, width, ctx)
+        matmul_tiled(
+            h_a.unsafe_ptr(), h_b.unsafe_ptr(), h_c.unsafe_ptr(), width, ctx
+        )
 
     # Run CPU reference
-    matmul_cpu(h_a, h_b, h_ref, width)
+    matmul_cpu(h_a.unsafe_ptr(), h_b.unsafe_ptr(), h_ref.unsafe_ptr(), width)
 
     # Compare results
     var errors = 0
@@ -219,9 +219,3 @@ def main() raises:
         print("Total errors:", errors)
     else:
         print("Success!")
-
-    # Cleanup
-    h_a.free()
-    h_b.free()
-    h_c.free()
-    h_ref.free()

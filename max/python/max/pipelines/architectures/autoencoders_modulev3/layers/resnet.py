@@ -10,13 +10,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+"""Resnet block for the ModuleV3 autoencoder."""
 
-from max.driver import accelerator_api
+from max import functional as F
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn import Conv2d, GroupNorm, Module
-from max.experimental.tensor import Tensor
 from max.graph import DeviceRef
+from max.nn import Conv2d, GroupNorm, Module
+from max.tensor import Tensor
 
 
 class ResnetBlock2D(Module[[Tensor, Tensor | None], Tensor]):
@@ -50,7 +50,7 @@ class ResnetBlock2D(Module[[Tensor, Tensor | None], Tensor]):
             groups: Number of groups for first GroupNorm.
             groups_out: Number of groups for second GroupNorm.
             eps: Epsilon value for GroupNorm layers.
-            non_linearity: Activation function name (e.g., "silu").
+            non_linearity: Activation function name (such as "silu").
             use_conv_shortcut: Whether to use convolutional shortcut.
             conv_shortcut_bias: Whether to use bias in shortcut convolution.
             device: Device reference for module placement.
@@ -122,15 +122,13 @@ class ResnetBlock2D(Module[[Tensor, Tensor | None], Tensor]):
     def _use_fused_conv_residual(self) -> bool:
         """Check if fused conv2d + residual add should be used.
 
-        Returns True when running on NVIDIA GPU with matching channel counts
+        Returns True on an NVIDIA or AMD GPU with matching channel counts
         (so the shortcut is identity, not a projection conv).
         """
         return (
             self.in_channels == self.out_channels
             and self.conv_shortcut is None
-            and isinstance(self.conv2.device, DeviceRef)
-            and self.conv2.device.is_gpu()
-            and accelerator_api() == "cuda"
+            and self.conv2.device.api in ("cuda", "hip")
         )
 
     def forward(self, x: Tensor, temb: Tensor | None = None) -> Tensor:
@@ -152,7 +150,7 @@ class ResnetBlock2D(Module[[Tensor, Tensor | None], Tensor]):
         h = F.silu(self.norm2(h))
 
         if self._use_fused_conv_residual():
-            # Fused conv2d + TMA residual add + bias in a single kernel.
+            # Fused conv2d + residual add + bias in a single kernel.
             # Permute inputs to NHWC for the custom op.
             h_nhwc = F.permute(h, [0, 2, 3, 1])
             shortcut_nhwc = F.permute(shortcut, [0, 2, 3, 1])

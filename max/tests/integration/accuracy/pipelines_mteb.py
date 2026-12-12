@@ -13,7 +13,7 @@
 """Runs evaluations for the Massive Text Embedding Benchmark.
 
 ./bazelw run max/tests/integration:pipelines_mteb --\
-    --model-path=sentence-transformers/all-mpnet-base-v2 \
+    --model-path=Qwen/Qwen3-Embedding-0.6B \
     --max-batch-size=1000 \
     --eval-task="STSBenchmark" \
     --eval-output-folder=$PWD/mteb-output
@@ -215,10 +215,15 @@ def main(
     if model_library == "mteb":
         model = mteb.get_model(pipeline_config.model_path)
     else:
+        # Config resolution selects the architecture by task, and a text
+        # generation architecture can share the embedding model's name.
+        pipeline_config = pipeline_config.model_copy(
+            update={"task": PipelineTask.EMBEDDINGS_GENERATION}
+        )
         pipeline_cfg = PipelineConfig.from_args(pipeline_config)
         tokenizer, pipeline = PIPELINE_REGISTRY.retrieve(
             pipeline_cfg,
-            task=PipelineTask.EMBEDDINGS_GENERATION,
+            task=pipeline_config.task,
         )
 
         # Cast pipeline to the expected type for embeddings generation

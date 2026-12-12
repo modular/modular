@@ -1,0 +1,212 @@
+[
+  {
+    "source": "/max/extensibility/custom-op/?",
+    "dest": "/develop/custom-ops/",
+    "status": 302
+  },
+  {
+    "source": "/max/extensibility/graph-custom-op/?",
+    "dest": "/develop/custom-ops/",
+    "status": 302
+  },
+  {
+    "source": "/max/api/?",
+    "dest": "/api/python/",
+    "status": 302
+  },
+  {
+    "source": "/max/api/kernels(/.*)?",
+    "dest": "/api/mojo/",
+    "status": 302
+  },
+  {
+    "source": "/max/deploy/cloud/?",
+    "dest": "https://docs.modular.com/",
+    "status": 302
+  },
+  {
+    "source": "/max/develop/build-an-mlp-block/?",
+    "dest": "/develop/modules/",
+    "status": 302
+  },
+  {
+    "source": "/max/(.*)",
+    "dest": "/{0}",
+    "status": 302
+  },
+  {
+    "source": "/intro/",
+    "dest": "/",
+    "status": 302
+  },
+  {
+    "source": "/faq/",
+    "dest": "/",
+    "status": 302
+  },
+  {
+    "source": "/serving/?",
+    "dest": "/get-started/",
+    "status": 302
+  },
+  {
+    "source": "/serving/(.*)",
+    "dest": "/serve/{0}",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/custom-kernels-pytorch/",
+    "dest": "/develop/custom-kernels-pytorch/",
+    "status": 301
+  },
+  {
+    "source": "/tutorials/?",
+    "dest": "/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/benchmark-max-serve/?",
+    "dest": "/serve/benchmark/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/build-an-mlp-block/?",
+    "dest": "/develop/modules/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/build-custom-ops/?",
+    "dest": "/develop/build-custom-ops/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/custom-ops/?",
+    "dest": "/develop/custom-ops/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/custom-ops-matmul/?",
+    "dest": "/develop/custom-ops-matmul/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-aws-kubernetes/?",
+    "dest": "/container/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-llama-vision/?",
+    "dest": "/serve/image-to-text/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-max-serve-on-kubernetes/?",
+    "dest": "/container/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-pytorch-llm/?",
+    "dest": "/serve/local-to-cloud/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/deploy-serverless-cloud-run/?",
+    "dest": "/container/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/get-started-with-max-graph/?",
+    "dest": "/develop/modules/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/get-started-with-max-graph-in-python/?",
+    "dest": "/develop/modules/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/magic/?",
+    "dest": "/install/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/max-pipeline-bring-your-own-model/?",
+    "dest": "/develop/max-pipeline-bring-your-own-model/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/max-serve-local-to-cloud/?",
+    "dest": "/serve/local-to-cloud/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/run-embeddings-with-max-serve/?",
+    "dest": "/serve/embeddings/",
+    "status": 302
+  },
+  {
+    "source": "/tutorials/serve-custom-model-architectures/?",
+    "dest": "/develop/serve-custom-model-architectures/",
+    "status": 302
+  },
+  {
+    "source": "/graph/get-started/",
+    "dest": "/develop/modules/",
+    "status": 301
+  },
+  {
+    "source": "/changelog/(.*)",
+    "dest": "/releases/",
+    "status": 302
+  },
+  {
+    "source": "/inference/(.*)",
+    "dest": "/serve/{0}",
+    "status": 302
+  },
+  {
+    "source": "/deploy/(.*)",
+    "dest": "/serve/{0}",
+    "status": 302
+  },
+  {
+    "source": "/llms-kernels.txt",
+    "dest": "/llms-accelerator-api.txt",
+    "status": 302
+  },
+  {
+    "source": "/api/mojo/max/gpu/host/device_context/DeviceContextBase/?",
+    "dest": "/api/mojo/max/gpu/host/device_context/DeviceContext/",
+    "status": 302
+  },
+  {
+    "source": "/layout/layouts/?",
+    "dest": "/tile-tensor/layouts/",
+    "status": 302
+  },
+  {
+    "source": "/layout/tensors/?",
+    "dest": "/tile-tensor/tensors/",
+    "status": 302
+  },
+  {
+    "source": "/serve/function-calling/?",
+    "dest": "/serve/tool-calling/",
+    "status": 302
+  },
+  {
+    "source": "/serve/prefill-decode-disaggregation/?",
+    "dest": "/serve/parallelism/",
+    "status": 302
+  },
+  {
+    "source": "/stable/?",
+    "dest": "/",
+    "status": 301
+  },
+  {
+    "source": "/stable/(.*)",
+    "dest": "/{0}",
+    "status": 301
+  }
+]

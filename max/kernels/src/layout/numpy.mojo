@@ -20,13 +20,12 @@ from std.python import PythonObject
 from std.python.numpy import copy_to_numpy_tensor, from_numpy_tensor
 
 from .coord import DynamicCoord
-from .tile_layout import RowMajorLayout, TensorLayout, row_major
+from .layout import RowMajorLayout, TensorLayout, row_major
 from .tile_tensor import TileTensor
+from .tensor_engine import DefaultEngine, TensorEngine
 
 
-comptime _NumPyLayout[rank: Int] = RowMajorLayout[
-    *DynamicCoord[DType.int, rank].element_types
-]
+comptime _NumPyLayout[rank: Int] = RowMajorLayout[*DynamicCoord[.int, rank].Ts]
 """The layout of a `TileTensor` borrowed from a NumPy array: row-major with
 one runtime extent per axis."""
 
@@ -34,7 +33,12 @@ one runtime extent per axis."""
 def from_numpy[
     mut: Bool, //, dtype: DType, rank: Int, origin: Origin[mut=mut]
 ](ref[origin] array: PythonObject) raises -> TileTensor[
-    dtype, _NumPyLayout[rank], origin
+    # The view aliases the NumPy buffer through a raw pointer, so pin
+    # DefaultEngine.
+    dtype,
+    _NumPyLayout[rank],
+    origin,
+    Engine=DefaultEngine[element_width=1],
 ]:
     """Borrows an N-D C-contiguous NumPy array as a `TileTensor`.
 
@@ -52,7 +56,7 @@ def from_numpy[
 
     var np = Python.import_module("numpy")
     var array = np.arange(6, dtype="float64").reshape(2, 3)
-    var tensor = from_numpy[DType.float64, 2](array)
+    var tensor = from_numpy[.float64, 2](array)
     var value = tensor[1, 2]
     ```
 
@@ -78,9 +82,18 @@ def from_numpy[
 
 
 def _is_row_major_contiguous[
-    dtype: DType, LayoutType: TensorLayout, origin: Origin
-](tensor: TileTensor[dtype, LayoutType, origin]) -> Bool:
+    dtype: DType,
+    LayoutType: TensorLayout,
+    origin: Origin,
+    Engine: TensorEngine,
+](tensor: TileTensor[dtype, LayoutType, origin, Engine=Engine]) -> Bool:
     """Reports whether the tensor covers its buffer in C order without gaps.
+
+    Parameters:
+        dtype: The element dtype of the tensor.
+        LayoutType: The layout of the tensor.
+        origin: The origin of the tensor.
+        Engine: The engine of the tensor.
 
     Args:
         tensor: The tensor to inspect.
@@ -92,16 +105,21 @@ def _is_row_major_contiguous[
     var expected = 1
 
     comptime for i in reversed(range(LayoutType.rank)):
-        if Int(tensor.layout.stride[i]().value()) != expected:
+        if Int(tensor.layout.stride[i]()) != expected:
             return False
-        expected *= Int(tensor.layout.shape[i]().value())
+        expected *= Int(tensor.dim[i]())
 
     return True
 
 
 def to_numpy[
-    dtype: DType, LayoutType: TensorLayout, origin: Origin
-](tensor: TileTensor[dtype, LayoutType, origin]) raises -> PythonObject:
+    dtype: DType,
+    LayoutType: TensorLayout,
+    origin: Origin,
+    Engine: TensorEngine,
+](
+    tensor: TileTensor[dtype, LayoutType, origin, Engine=Engine]
+) raises -> PythonObject:
     """Copies a `TileTensor` into a new NumPy array of the same shape.
 
     Tensors whose layout is row-major and gap-free are copied with a single
@@ -116,7 +134,7 @@ def to_numpy[
     from layout.coord import Coord, Idx
 
     var storage = Array[Float32, 6](uninitialized=True)
-    var tensor = TileTensor(Span(storage), row_major(Coord(Idx[2], Idx[3])))
+    var tensor = TileTensor(Span(storage), row_major(Idx[2], Idx[3]))
     var array = to_numpy(tensor)  # a 2x3 NumPy float32 array
     ```
 
@@ -124,6 +142,7 @@ def to_numpy[
         dtype: The element dtype of the tensor.
         LayoutType: The layout of the tensor.
         origin: The origin of the tensor.
+        Engine: The engine of the tensor.
 
     Args:
         tensor: The tensor to copy.
@@ -143,33 +162,34 @@ def to_numpy[
         " copying."
     )
 
-    var shape = DynamicCoord[DType.int, LayoutType.rank]()
+    var shape = DynamicCoord[.int, LayoutType.rank]()
 
     comptime for i in range(LayoutType.rank):
-        shape[i] = rebind[type_of(shape[i])](
-            Scalar[DType.int](Int(tensor.layout.shape[i]().value()))
-        )
+        shape[i] = rebind[type_of(shape[i])](Int(tensor.dim[i]()))
 
-    var n = tensor.layout.size()
+    var n = tensor.num_elements()
 
     if _is_row_major_contiguous(tensor):
         return copy_to_numpy_tensor(
-            Span[Scalar[dtype], origin](unsafe_ptr=tensor.ptr, length=n), shape
+            Span[Scalar[dtype], origin](
+                unsafe_ptr=tensor.unsafe_ptr(), length=n
+            ),
+            shape,
         )
 
     # Gather into a contiguous buffer in C order, following the strides, then
     # hand that to the flat copy.
     var gathered = List[Scalar[dtype]](capacity=n)
-    var read_coord = DynamicCoord[DType.int, LayoutType.rank]()
+    var read_coord = DynamicCoord[.int, LayoutType.rank]()
 
     for _ in range(n):
-        gathered.append(tensor[read_coord])
+        gathered.append(Scalar[dtype](tensor.load[width=1](read_coord)))
         var carry = True
 
         comptime for i in reversed(range(LayoutType.rank)):
             if carry:
                 var next = read_coord[i].value() + 1
-                if Int(next) == Int(tensor.layout.shape[i]().value()):
+                if Int(next) == Int(tensor.dim[i]()):
                     next = 0
                 else:
                     carry = False

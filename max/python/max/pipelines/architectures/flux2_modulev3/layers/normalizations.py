@@ -10,15 +10,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""FLUX.2 ModuleV3 normalization layers."""
+"""FLUX.2 normalization layers."""
 
 from __future__ import annotations
 
-from max.experimental import functional as F
-from max.experimental.nn import Module
-from max.experimental.nn.linear import Linear
-from max.experimental.nn.norm import LayerNorm
-from max.experimental.tensor import Tensor
+from max import functional as F
+from max.nn import Module
+from max.nn.linear import Linear
+from max.nn.norm import LayerNorm
+from max.tensor import Tensor
 
 
 class AdaLayerNormContinuous(Module[..., Tensor]):

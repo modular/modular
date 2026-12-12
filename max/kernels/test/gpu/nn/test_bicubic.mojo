@@ -139,8 +139,9 @@ def test_bicubic_kernel[
         "--------------------------------now we want to call the bicubic"
         " upsampling kernel--------------------------------"
     )
-    # Call the bicubic upsampling kernel - convert to LayoutTensor
-    resize_bicubic[target="cpu"](output_host, input_host, ctx)
+    # Call the bicubic upsampling kernel.
+    with DeviceContext.CPU(api="cpu") as cpu_ctx:
+        resize_bicubic(output_host, input_host, cpu_ctx)
     print(
         "--------------------------------after calling the bicubic upsampling"
         " kernel--------------------------------"
@@ -550,30 +551,16 @@ def test_bicubic_kernel[
                 if not is_match:
                     mismatch_count += 1
                     print(
-                        "Mismatch at [0,",
-                        c,
-                        ",",
-                        h,
-                        ",",
-                        w,
-                        "]: Actual =",
-                        actual,
-                        ", Expected =",
-                        expected,
-                        ", Diff =",
-                        abs(actual - expected),
+                        t"Mismatch at [0, {c} , {h} , {w} ]: Actual ="
+                        t" {actual} , Expected = {expected} , Diff ="
+                        t" {abs(actual - expected)}"
                     )
 
     if mismatch_count == 0:
         print(
-            (
-                "--------------------------------All values match within"
-                " tolerances (rel:"
-            ),
-            rel_tolerance * 100,
-            "%, abs:",
-            abs_tolerance,
-            ")--------------------------------",
+            t"--------------------------------All values match within"
+            t" tolerances (rel: {rel_tolerance * 100} %, abs:"
+            t" {abs_tolerance} )--------------------------------"
         )
     else:
         print(
@@ -594,12 +581,12 @@ def test_bicubic_kernel[
 
     ctx.enqueue_copy(input_dev, input_host_ptr)
 
-    comptime N = output_dim.element_types[0].static_value
-    comptime C = output_dim.element_types[1].static_value
-    comptime H = output_dim.element_types[2].static_value
-    comptime W = output_dim.element_types[3].static_value
+    comptime N = output_dim.Ts[0].static_value
+    comptime C = output_dim.Ts[1].static_value
+    comptime H = output_dim.Ts[2].static_value
+    comptime W = output_dim.Ts[3].static_value
 
-    resize_bicubic[target="gpu"](output_dev_nd, input_dev_nd, ctx)
+    resize_bicubic(output_dev_nd, input_dev_nd, ctx)
 
     ctx.enqueue_copy(output_ref_host_ptr, output_dev)
     ctx.synchronize()
@@ -679,14 +666,16 @@ def test_large_image_gpu_launch[dtype: DType](ctx: DeviceContext) raises:
         dtype,
         output_origin=output_dev_nd.origin,
         OutputLayoutType=output_dev_nd.LayoutType,
+        OutputEngine=output_dev_nd.Engine,
         input_origin=ImmOrigin(input_dev_nd.origin),
         InputLayoutType=input_dev_nd.LayoutType,
+        InputEngine=input_dev_nd.Engine,
     ]
 
     # This would fail with block_dim=(64, 64) = 4096 threads.
     ctx.enqueue_function[kernel](
         output_dev_nd,
-        input_dev_nd.as_immut(),
+        input_dev_nd.as_imm(),
         grid_dim=(1, 3),
         block_dim=(256,),
     )
@@ -718,10 +707,10 @@ def test_large_image_gpu_launch[dtype: DType](ctx: DeviceContext) raises:
 
 def main() raises:
     with DeviceContext() as ctx:
-        test_bicubic_kernel[DType.float32,](  # data_type
+        test_bicubic_kernel[.float32,](  # data_type
             coord[1, 3, 5, 5],  # input  (NCHW)
             coord[1, 3, 10, 10],  # output (NCHW)
             ctx,
         )
 
-        test_large_image_gpu_launch[DType.float32](ctx)
+        test_large_image_gpu_launch[.float32](ctx)

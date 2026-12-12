@@ -30,9 +30,9 @@ from max.pipelines.modeling.types import (
 
 @register("qwen3_5")
 class Qwen3_5ReasoningParser(ReasoningParser):
-    """Qwen 3.5 / 3.6 reasoning parser for ``<think>...</think>`` sections.
+    r"""Qwen 3.5 / 3.6 reasoning parser for ``<think>...</think>`` sections.
 
-    Qwen 3.5/3.6's chat template prepends ``<think>\\n`` to every assistant
+    Qwen 3.5/3.6's chat template prepends ``<think>\n`` to every assistant
     turn when ``enable_thinking`` is true (the default), so reasoning
     begins implicitly without an explicit ``<think>`` token in the model
     output stream. Reasoning ends explicitly at ``</think>``, or
@@ -151,6 +151,10 @@ class Qwen3_5ReasoningParser(ReasoningParser):
         from prior assistant turns; only the most-recently-emitted delimiter
         describes the *current* state. Scan right-to-left: the last delimiter
         before generation is the chat template's prefilled ``<think>``.
+
+        The chat template always ends the generation prompt with ``<think>``
+        or ``</think>``, so a prompt with neither had no template applied,
+        such as a raw ``/v1/completions`` prompt. Its output is content.
         """
         end_token_ids: tuple[int, ...]
         if self.tool_call_start_token_id is not None:
@@ -166,8 +170,7 @@ class Qwen3_5ReasoningParser(ReasoningParser):
                 return True
             if token_id in end_token_ids:
                 return False
-        # No delimiters at all: matches the implicit pre-fill seeding.
-        return True
+        return False
 
     @classmethod
     async def from_tokenizer(

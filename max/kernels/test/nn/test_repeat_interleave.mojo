@@ -12,11 +12,14 @@
 # ===----------------------------------------------------------------------=== #
 
 
-from layout import TileTensor, row_major
+from layout import Coord, Idx, TileTensor, row_major
 from max.gpu.host import DeviceContext
-from nn.repeat_interleave import _collapse_dims_around_axis, repeat_interleave
-
-from std.utils.index import IndexList
+from nn.repeat_interleave import (
+    _collapse_dims_around_axis,
+    repeat_interleave,
+    repeat_interleave_shape,
+)
+from std.testing import assert_raises
 
 
 def test_collapse_dims_around_axis() raises:
@@ -24,22 +27,57 @@ def test_collapse_dims_around_axis() raises:
     print("test_collapse_dims_around_axis")
 
     # CHECK: (1, 100, 1)
-    print(_collapse_dims_around_axis(IndexList[1](100), 0))
+    print(_collapse_dims_around_axis(Coord(Idx[100]), 0))
 
     # CHECK: (1, 17, 23)
-    print(_collapse_dims_around_axis(IndexList[2](17, 23), 0))
+    print(_collapse_dims_around_axis(Coord(Idx[17], Idx[23]), 0))
 
     # CHECK: (17, 23, 1)
-    print(_collapse_dims_around_axis(IndexList[2](17, 23), 1))
+    print(_collapse_dims_around_axis(Coord(Idx[17], Idx[23]), 1))
 
     # CHECK: (1, 2, 16)
-    print(_collapse_dims_around_axis(IndexList[5](2, 2, 2, 2, 2), 0))
+    print(
+        _collapse_dims_around_axis(
+            Coord(Idx[2], Idx[2], Idx[2], Idx[2], Idx[2]), 0
+        )
+    )
 
     # CHECK: (4, 2, 4)
-    print(_collapse_dims_around_axis(IndexList[5](2, 2, 2, 2, 2), 2))
+    print(
+        _collapse_dims_around_axis(
+            Coord(Idx[2], Idx[2], Idx[2], Idx[2], Idx[2]), 2
+        )
+    )
 
     # CHECK: (16, 2, 1)
-    print(_collapse_dims_around_axis(IndexList[5](2, 2, 2, 2, 2), 4))
+    print(
+        _collapse_dims_around_axis(
+            Coord(Idx[2], Idx[2], Idx[2], Idx[2], Idx[2]), 4
+        )
+    )
+
+    with assert_raises(contains="axis outside of provided shape"):
+        _ = _collapse_dims_around_axis(Coord(Idx[17], Idx[23]), -1)
+
+
+def test_repeat_interleave_shape() raises:
+    # CHECK-LABEL: test_repeat_interleave_shape
+    print("test_repeat_interleave_shape")
+
+    var shape = Coord(Idx[3], Idx[2])
+
+    var per_element_stack: Array[Scalar[DType.int64], _] = [1, 2, 3]
+    var per_element = TileTensor(per_element_stack, row_major[3]())
+    # CHECK: (6, 2)
+    print(repeat_interleave_shape(shape, per_element, 0))
+
+    var broadcast_stack: Array[Scalar[DType.int64], _] = [4]
+    var broadcast = TileTensor(broadcast_stack, row_major[1]())
+    # CHECK: (3, 8)
+    print(repeat_interleave_shape(shape, broadcast, 1))
+
+    with assert_raises(contains="axis out of range"):
+        _ = repeat_interleave_shape(shape, broadcast, 2)
 
 
 def test_repeat_interleave_1d(ctx: DeviceContext) raises:
@@ -49,28 +87,18 @@ def test_repeat_interleave_1d(ctx: DeviceContext) raises:
     comptime rank = 1
     comptime type = DType.float32
 
-    var input_stack = Array[Scalar[type], 4](uninitialized=True)
+    var input_stack: Array[Scalar[type], _] = [0, 1, 2, 3]
     var input = TileTensor(input_stack, row_major[4]())
-
-    input[0] = 0
-    input[1] = 1
-    input[2] = 2
-    input[3] = 3
 
     # rank_repeats is always 1
     comptime rank_repeats = 1
-    # type_repeats is always DType.int64
+    # type_repeats is always .int64
     comptime type_repeats = DType.int64
 
-    var repeats_stack = Array[Scalar[type_repeats], 4](uninitialized=True)
+    var repeats_stack: Array[Scalar[type_repeats], _] = [1, 2, 3, 4]
     var repeats = TileTensor(repeats_stack, row_major[4,]())
 
-    repeats[0] = 1
-    repeats[1] = 2
-    repeats[2] = 3
-    repeats[3] = 4
-
-    var output_stack = Array[Scalar[type], 10](uninitialized=True)
+    var output_stack = Array[Scalar[type], 10](fill={})
     var output = TileTensor(output_stack, row_major[10]())
 
     repeat_interleave(input, repeats, 0, output, ctx)
@@ -78,7 +106,7 @@ def test_repeat_interleave_1d(ctx: DeviceContext) raises:
     # CHECK: 0.0, 1.0, 1.0, 2.0, 2.0, 2.0, 3.0, 3.0, 3.0, 3.0
     print()
     for i in range(10):
-        print(output[i], ", ", sep="", end="")
+        print(t"{output[i]}, ", end="")
     print()
 
 
@@ -89,25 +117,18 @@ def test_repeat_interleave_1d_broadcast_repeats(ctx: DeviceContext) raises:
     comptime rank = 1
     comptime type = DType.float32
 
-    var input_stack = Array[Scalar[type], 4](uninitialized=True)
+    var input_stack: Array[Scalar[type], _] = [0, 1, 2, 3]
     var input = TileTensor(input_stack, row_major[4]())
-
-    input[0] = 0
-    input[1] = 1
-    input[2] = 2
-    input[3] = 3
 
     # rank_repeats is always 1
     comptime rank_repeats = 1
-    # type_repeats is always DType.int64
+    # type_repeats is always .int64
     comptime type_repeats = DType.int64
 
-    var repeats_stack = Array[Scalar[type_repeats], 1](uninitialized=True)
+    var repeats_stack: Array[Scalar[type_repeats], _] = [2]
     var repeats = TileTensor(repeats_stack, row_major[1]())
 
-    repeats[0] = 2
-
-    var output_stack = Array[Scalar[type], 8](uninitialized=True)
+    var output_stack = Array[Scalar[type], 8](fill={})
     var output = TileTensor(output_stack, row_major[8]())
 
     repeat_interleave(input, repeats, 0, output, ctx)
@@ -115,7 +136,7 @@ def test_repeat_interleave_1d_broadcast_repeats(ctx: DeviceContext) raises:
     # CHECK: 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 3.0, 3.0,
     print()
     for i in range(8):
-        print(output[i], ", ", sep="", end="")
+        print(t"{output[i]}, ", end="")
     print()
 
 
@@ -126,27 +147,22 @@ def test_repeat_interleave_2d_axis_0(ctx: DeviceContext) raises:
     comptime rank = 2
     comptime type = DType.float32
 
-    var input_stack = Array[Scalar[type], 4](uninitialized=True)
+    var input_stack: Array[Scalar[type], _] = [0, 1, 2, 3]
     var input = TileTensor(input_stack, row_major[2, 2]())
-
-    input[0, 0] = 0
-    input[0, 1] = 1
-    input[1, 0] = 2
-    input[1, 1] = 3
 
     # rank_repeats is always 1
     comptime rank_repeats = 1
-    # type_repeats is always DType.int64
+    # type_repeats is always .int64
     comptime type_repeats = DType.int64
 
-    var repeats_stack = Array[Scalar[type_repeats], 4](uninitialized=True)
+    var repeats_stack = Array[Scalar[type_repeats], 4](fill={})
     var repeats = TileTensor(repeats_stack, row_major[2]())
 
     repeats[0] = 2
     repeats[1] = 3
 
     # Result is 2x5
-    var output_stack = Array[Scalar[type], 10](uninitialized=True)
+    var output_stack = Array[Scalar[type], 10](fill={})
     var output = TileTensor(output_stack, row_major[5, 2]())
 
     repeat_interleave(input, repeats, 0, output, ctx)
@@ -159,7 +175,7 @@ def test_repeat_interleave_2d_axis_0(ctx: DeviceContext) raises:
     print()
     for i in range(5):
         for j in range(2):
-            print(output[i, j], ", ", sep="", end="")
+            print(t"{output[i, j]}, ", end="")
         print()
     print()
 
@@ -171,27 +187,19 @@ def test_repeat_interleave_2d_axis_1(ctx: DeviceContext) raises:
     comptime rank = 2
     comptime type = DType.float32
 
-    var input_stack = Array[Scalar[type], 4](uninitialized=True)
+    var input_stack: Array[Scalar[type], _] = [0, 1, 2, 3]
     var input = TileTensor(input_stack, row_major[2, 2]())
-
-    input[0, 0] = 0
-    input[0, 1] = 1
-    input[1, 0] = 2
-    input[1, 1] = 3
 
     # rank_repeats is always 1
     comptime rank_repeats = 1
-    # type_repeats is always DType.int64
+    # type_repeats is always .int64
     comptime type_repeats = DType.int64
 
-    var repeats_stack = Array[Scalar[type_repeats], 2](uninitialized=True)
+    var repeats_stack: Array[Scalar[type_repeats], _] = [2, 3]
     var repeats = TileTensor(repeats_stack, row_major[2]())
 
-    repeats[0] = 2
-    repeats[1] = 3
-
     # Result is 2x5
-    var output_stack = Array[Scalar[type], 10](uninitialized=True)
+    var output_stack = Array[Scalar[type], 10](fill={})
     var output = TileTensor(output_stack, row_major[2, 5]())
 
     repeat_interleave(input, repeats, 1, output, ctx)
@@ -201,7 +209,7 @@ def test_repeat_interleave_2d_axis_1(ctx: DeviceContext) raises:
     print()
     for i in range(2):
         for j in range(5):
-            print(output[i, j], ", ", sep="", end="")
+            print(t"{output[i, j]}, ", end="")
         print()
     print()
 
@@ -213,32 +221,21 @@ def test_repeat_interleave_3d(ctx: DeviceContext) raises:
     comptime rank = 3
     comptime type = DType.float32
 
-    var input_stack = Array[Scalar[type], 8](uninitialized=True)
+    var input_stack = Array[Scalar[type], 8](
+        fill_with=lambda i: Scalar[type](i)
+    )
     var input = TileTensor(input_stack, row_major[2, 2, 2]())
-
-    input[0, 0, 0] = 0
-    input[0, 0, 1] = 1
-    input[0, 1, 0] = 2
-    input[0, 1, 1] = 3
-
-    input[1, 0, 0] = 4
-    input[1, 0, 1] = 5
-    input[1, 1, 0] = 6
-    input[1, 1, 1] = 7
 
     # rank_repeats is always 1
     comptime rank_repeats = 1
-    # type_repeats is always DType.int64
+    # type_repeats is always .int64
     comptime type_repeats = DType.int64
 
-    var repeats_stack = Array[Scalar[type_repeats], 2](uninitialized=True)
+    var repeats_stack: Array[Scalar[type_repeats], _] = [2, 3]
     var repeats = TileTensor(repeats_stack, row_major[2]())
 
-    repeats[0] = 2
-    repeats[1] = 3
-
     # Result is 2x5
-    var output_stack = Array[Scalar[type], 20](uninitialized=True)
+    var output_stack = Array[Scalar[type], 20](fill={})
     var output = TileTensor(output_stack, row_major[2, 5, 2]())
 
     repeat_interleave(input, repeats, 1, output, ctx)
@@ -260,15 +257,16 @@ def test_repeat_interleave_3d(ctx: DeviceContext) raises:
     for i in range(2):
         for j in range(5):
             for k in range(2):
-                print(output[i, j, k], ", ", sep="", end="")
+                print(t"{output[i, j, k]}, ", end="")
             print()
         print("=====")
     print()
 
 
 def main() raises:
-    with DeviceContext(api="cpu") as ctx:
+    with DeviceContext.cpu() as ctx:
         test_collapse_dims_around_axis()
+        test_repeat_interleave_shape()
         test_repeat_interleave_1d(ctx)
         test_repeat_interleave_1d_broadcast_repeats(ctx)
         test_repeat_interleave_2d_axis_0(ctx)

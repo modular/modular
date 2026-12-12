@@ -40,11 +40,22 @@
 #      zero, the loop accepts over zero mass) -- must emit an ALL-ZERO
 #      distribution row. Its token is bound only by the ALWAYS contract:
 #      the loop's fallback token for such rows is arbitrary.
-#   4. Emit-inertness: a second in-process launch with `emit_dist=False` and
-#      identical seeds must sample the identical tokens (the production
-#      sampler runs the same kernel without the distribution). Zero-dist
-#      rows are exempt: their token is a tie the two launch shapes may
-#      break differently.
+#   4. Cross-path nucleus agreement: a second in-process launch with
+#      `emit_dist=False` must sample a token the emitted distribution
+#      gives POSITIVE mass. `emit_dist` is a comptime dispatch switch,
+#      not a flag on one kernel -- True selects the cluster kernel
+#      (`topk_topp_sampling_emit_dist_cluster_*`, what speculative
+#      decoding's draft proposal runs), False the single-block one
+#      (`topk_topp_sampling_from_prob_*`, what the main token sampler
+#      runs). They are separate implementations whose rejection loops
+#      walk candidates in different orders, so one seed need not reach
+#      the same id in both, and comparing ids only measures that. What
+#      must agree is the NUCLEUS: truncation is a property of the
+#      logits and the sampling params, not of the decomposition. This
+#      is also the only contract that constrains the single-block
+#      path's truncation at all, since that path emits no distribution
+#      of its own to check. Zero-dist rows are exempt: their token is
+#      unconstrained (see contract 3).
 
 from std.math import exp
 from std.random import random_ui64, seed as set_seed
@@ -52,6 +63,7 @@ from std.sys.defines import get_defined_int
 
 from max.gpu.host import DeviceContext
 from std.utils.numerics import isfinite, isnan
+from algorithm.bisect import bisect_left
 from layout import TileTensor, row_major
 from nn.sampling import topk_topp_sampling_from_prob
 
@@ -65,7 +77,12 @@ from _fuzz import (
     value_dist_name,
 )
 
-comptime in_type = DType.float32
+# Speculative decoding exercises this kernel at BOTH precisions: float32
+# under `draft_proposal: argmax` and bfloat16 under `draft_proposal:
+# sampled`, which switches `sampling_logits_dtype` for the whole sampling
+# path. The dtype specializes the kernel, so it is a build-time axis.
+comptime in_bf16 = get_defined_int["ttsd_bf16", 0]() == 1
+comptime in_type = DType.bfloat16 if in_bf16 else DType.float32
 comptime out_idx_type = DType.int64
 comptime fuzz_seed = get_defined_int["fuzz_seed", 12345]()
 comptime budget = get_defined_int["budget", 16]()
@@ -121,10 +138,15 @@ def gen_specs(n: Int) -> List[CaseSpec]:
         var rows = boundary_int(1, 192, 8)
         var d_roll = Int(random_ui64(0, 9))
         var d: Int
-        if d_roll < 6:
+        if d_roll < 5:
             d = boundary_int(2, 8192, 8)
-        elif d_roll < 9:
+        elif d_roll < 7:
             d = boundary_int(8192, 65536, 8192)
+        elif d_roll < 9:
+            # Where production vocabularies actually sit -- MiniMax-M3 is
+            # 200064, Llama-3 128256, Qwen 152064. Without this band the
+            # generator jumps 65536 -> 221185 and never samples a real one.
+            d = boundary_int(65536, 221184, 8192)
         else:
             # Past the cluster shared-memory budget: single-block fallback.
             d = boundary_int(221185, 262144, 8192)
@@ -162,14 +184,10 @@ def _above(
     `sorted_e` is descending and `prefix[i]` holds the mass of its first
     `i + 1` entries, so both come from one binary search.
     """
-    var lo = 0
-    var hi = len(sorted_e)
-    while lo < hi:
-        var mid = (lo + hi) // 2
-        if sorted_e[mid] > threshold:
-            lo = mid + 1
-        else:
-            hi = mid
+    var lo = bisect_left(
+        len(sorted_e),
+        lambda i {sorted_e, threshold}: (sorted_e[i] > threshold),
+    )
     return Tuple[Int, Float64](lo, prefix[lo - 1] if lo > 0 else 0.0)
 
 
@@ -203,12 +221,8 @@ def _check_row(
         for i in range(d):
             if dist_row[i] != 0:
                 print(
-                    "FUZZ_CONTRACT_FAIL row=",
-                    row,
-                    "degenerate dist idx=",
-                    i,
-                    "value=",
-                    dist_row[i],
+                    t"FUZZ_CONTRACT_FAIL row= {row} degenerate dist idx="
+                    t" {i} value= {dist_row[i]}"
                 )
                 raise Error("degenerate row must emit a zero distribution")
         return
@@ -230,12 +244,8 @@ def _check_row(
     # The invariant spec decode reads `q` back through.
     if dist_row[token] <= 0:
         print(
-            "FUZZ_CONTRACT_FAIL row=",
-            row,
-            "token=",
-            token,
-            "token_prob=",
-            dist_row[token],
+            t"FUZZ_CONTRACT_FAIL row= {row} token= {token} token_prob="
+            t" {dist_row[token]}"
         )
         raise Error("sampled token has no mass in the emitted distribution")
 
@@ -251,7 +261,7 @@ def _check_row(
         acc += sorted_e[i]
         prefix.append(acc)
 
-    var min_kept = Float64.MAX_FINITE
+    var min_kept = Float64.max_finite
     var max_zeroed = Float64(-1)
     var kept_mass = Float64(0)
     var n_kept = 0
@@ -268,34 +278,22 @@ def _check_row(
 
     if max_zeroed > min_kept * (1.0 + VALUE_SLACK):
         print(
-            "FUZZ_CONTRACT_FAIL row=",
-            row,
-            "max_zeroed=",
-            max_zeroed,
-            "min_kept=",
-            min_kept,
+            t"FUZZ_CONTRACT_FAIL row= {row} max_zeroed= {max_zeroed} min_kept="
+            t" {min_kept}"
         )
         raise Error("zeroed token outweighs a kept token")
 
     var kept_above = _above(sorted_e, prefix, min_kept * (1.0 + VALUE_SLACK))
     if kept_above[0] >= k_eff:
         print(
-            "FUZZ_CONTRACT_FAIL row=",
-            row,
-            "count_above_kept=",
-            kept_above[0],
-            "k_eff=",
-            k_eff,
+            t"FUZZ_CONTRACT_FAIL row= {row} count_above_kept="
+            t" {kept_above[0]} k_eff= {k_eff}"
         )
         raise Error("kept token violates the top-k constraint")
     if kept_above[1] > p_eff * (1.0 + MASS_SLACK):
         print(
-            "FUZZ_CONTRACT_FAIL row=",
-            row,
-            "mass_above_kept=",
-            kept_above[1],
-            "p_eff=",
-            p_eff,
+            t"FUZZ_CONTRACT_FAIL row= {row} mass_above_kept="
+            t" {kept_above[1]} p_eff= {p_eff}"
         )
         raise Error("kept token violates the top-p constraint")
 
@@ -307,18 +305,9 @@ def _check_row(
         var mass_ok = zeroed_above[1] > p_eff * (1.0 - MASS_SLACK)
         if not count_ok and not mass_ok:
             print(
-                "FUZZ_CONTRACT_FAIL row=",
-                row,
-                "max_zeroed=",
-                max_zeroed,
-                "count_above=",
-                zeroed_above[0],
-                "mass_above=",
-                zeroed_above[1],
-                "k_eff=",
-                k_eff,
-                "p_eff=",
-                p_eff,
+                t"FUZZ_CONTRACT_FAIL row= {row} max_zeroed="
+                t" {max_zeroed} count_above= {zeroed_above[0]} mass_above="
+                t" {zeroed_above[1]} k_eff= {k_eff} p_eff= {p_eff}"
             )
             raise Error("zeroed token satisfies the accept predicate")
 
@@ -349,22 +338,22 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec, check: Bool) raises:
     var top_p = Float32(spec.top_p_milli) / 1000.0
     var temp = Float32(spec.temp_milli) / 1000.0
     var min_p = Float32(spec.min_p_milli) / 1000.0
-    var top_p_host = ctx.enqueue_create_host_buffer[DType.float32](rows)
+    var top_p_host = ctx.enqueue_create_host_buffer[.float32](rows)
     var top_k_host = ctx.enqueue_create_host_buffer[out_idx_type](rows)
-    var temp_host = ctx.enqueue_create_host_buffer[DType.float32](rows)
-    var min_p_host = ctx.enqueue_create_host_buffer[DType.float32](rows)
-    var seed_host = ctx.enqueue_create_host_buffer[DType.uint64](rows)
+    var temp_host = ctx.enqueue_create_host_buffer[.float32](rows)
+    var min_p_host = ctx.enqueue_create_host_buffer[.float32](rows)
+    var seed_host = ctx.enqueue_create_host_buffer[.uint64](rows)
     for r in range(rows):
         top_p_host[r] = top_p
         top_k_host[r] = Scalar[out_idx_type](spec.k)
         temp_host[r] = temp
         min_p_host[r] = min_p
         seed_host[r] = UInt64(spec.seed + r)
-    var top_p_dev = ctx.enqueue_create_buffer[DType.float32](rows)
+    var top_p_dev = ctx.enqueue_create_buffer[.float32](rows)
     var top_k_dev = ctx.enqueue_create_buffer[out_idx_type](rows)
-    var temp_dev = ctx.enqueue_create_buffer[DType.float32](rows)
-    var min_p_dev = ctx.enqueue_create_buffer[DType.float32](rows)
-    var seed_dev = ctx.enqueue_create_buffer[DType.uint64](rows)
+    var temp_dev = ctx.enqueue_create_buffer[.float32](rows)
+    var min_p_dev = ctx.enqueue_create_buffer[.float32](rows)
+    var seed_dev = ctx.enqueue_create_buffer[.uint64](rows)
     ctx.enqueue_copy(top_p_dev, top_p_host)
     ctx.enqueue_copy(top_k_dev, top_k_host)
     ctx.enqueue_copy(temp_dev, temp_host)
@@ -374,7 +363,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec, check: Bool) raises:
     # FRESH outputs every case: an unwritten token row or distribution element
     # is visible to the poison / initcheck / memcheck oracles.
     var tokens_dev = ctx.enqueue_create_buffer[out_idx_type](rows)
-    var dist_dev = ctx.enqueue_create_buffer[DType.float32](in_len)
+    var dist_dev = ctx.enqueue_create_buffer[.float32](in_len)
 
     topk_topp_sampling_from_prob[
         from_logits=True, emit_dist=True, dist_dtype=DType.float32
@@ -386,26 +375,26 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec, check: Bool) raises:
         top_p_val=top_p,
         rng_seed=TileTensor(seed_dev, row_major(rows))
         .as_unsafe_any_origin()
-        .as_immut(),
+        .as_imm(),
         top_k_arr=TileTensor(top_k_dev, row_major(rows))
         .as_unsafe_any_origin()
-        .as_immut(),
+        .as_imm(),
         top_p_arr=TileTensor(top_p_dev, row_major(rows))
         .as_unsafe_any_origin()
-        .as_immut(),
+        .as_imm(),
         temperature=TileTensor(temp_dev, row_major(rows))
         .as_unsafe_any_origin()
-        .as_immut(),
+        .as_imm(),
         min_p=TileTensor(min_p_dev, row_major(rows))
         .as_unsafe_any_origin()
-        .as_immut(),
+        .as_imm(),
         out_dist=TileTensor(
             dist_dev, row_major(rows, d)
         ).as_unsafe_any_origin(),
     )
 
     var tokens_host = ctx.enqueue_create_host_buffer[out_idx_type](rows)
-    var dist_host = ctx.enqueue_create_host_buffer[DType.float32](in_len)
+    var dist_host = ctx.enqueue_create_host_buffer[.float32](in_len)
     ctx.enqueue_copy(tokens_host, tokens_dev)
     ctx.enqueue_copy(dist_host, dist_dev)
     ctx.synchronize()
@@ -414,7 +403,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec, check: Bool) raises:
     for r in range(rows):
         var tok = Int(tokens_host[r])
         if tok < 0 or tok >= d:
-            print("FUZZ_CONTRACT_FAIL row=", r, "token=", tok, "d=", d)
+            print(t"FUZZ_CONTRACT_FAIL row= {r} token= {tok} d= {d}")
             raise Error("sampled token id out of range [0, d)")
 
     if check:
@@ -435,8 +424,9 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec, check: Bool) raises:
                 r,
             )
 
-        # Emit-inertness: the same seeds without the distribution must sample
-        # the same tokens.
+        # Cross-path nucleus agreement: the single-block path (what
+        # `emit_dist=False` dispatches to) must draw inside the nucleus the
+        # cluster path emitted. See contract 4.
         var tokens2_dev = ctx.enqueue_create_buffer[out_idx_type](rows)
         topk_topp_sampling_from_prob[from_logits=True](
             ctx,
@@ -446,39 +436,40 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec, check: Bool) raises:
             top_p_val=top_p,
             rng_seed=TileTensor(seed_dev, row_major(rows))
             .as_unsafe_any_origin()
-            .as_immut(),
+            .as_imm(),
             top_k_arr=TileTensor(top_k_dev, row_major(rows))
             .as_unsafe_any_origin()
-            .as_immut(),
+            .as_imm(),
             top_p_arr=TileTensor(top_p_dev, row_major(rows))
             .as_unsafe_any_origin()
-            .as_immut(),
+            .as_imm(),
             temperature=TileTensor(temp_dev, row_major(rows))
             .as_unsafe_any_origin()
-            .as_immut(),
+            .as_imm(),
             min_p=TileTensor(min_p_dev, row_major(rows))
             .as_unsafe_any_origin()
-            .as_immut(),
+            .as_imm(),
         )
         var tokens2_host = ctx.enqueue_create_host_buffer[out_idx_type](rows)
         ctx.enqueue_copy(tokens2_host, tokens2_dev)
         ctx.synchronize()
         for r in range(rows):
-            # A zero emitted row means the token was unconstrained (NaN
-            # weights or zero mass; see _check_row), and the two launch
-            # shapes may break that tie differently.
+            # A zero emitted row carries no nucleus to be inside of: the
+            # row is degenerate and its token is unconstrained (NaN weights
+            # or zero mass; see _check_row).
             if dist_host[r * d + Int(tokens_host[r])] == 0:
                 continue
-            if tokens_host[r] != tokens2_host[r]:
+            var tb = Int(tokens2_host[r])
+            if dist_host[r * d + tb] <= 0:
                 print(
-                    "FUZZ_CONTRACT_FAIL row=",
-                    r,
-                    "token_with_dist=",
-                    Int(tokens_host[r]),
-                    "token_without=",
-                    Int(tokens2_host[r]),
+                    t"FUZZ_CONTRACT_FAIL row= {r} single_block_token="
+                    t" {tb} its_emitted_mass="
+                    t" {Float64(dist_host[r * d + tb])} cluster_token="
+                    t" {Int(tokens_host[r])}"
                 )
-                raise Error("emit_dist changed which token was sampled")
+                raise Error(
+                    "emit_dist=False sampled outside the emitted nucleus"
+                )
         _ = tokens2_dev
 
     _ = in_dev
@@ -503,24 +494,11 @@ def main() raises:
         var specs = gen_specs(the_budget)
         for i in range(len(specs)):
             print(
-                "FUZZ_SPEC idx=",
-                i,
-                "rows=",
-                specs[i].rows,
-                "d=",
-                specs[i].d,
-                "k=",
-                specs[i].k,
-                "top_p_milli=",
-                specs[i].top_p_milli,
-                "temp_milli=",
-                specs[i].temp_milli,
-                "min_p_milli=",
-                specs[i].min_p_milli,
-                "dist=",
-                specs[i].dist,
-                "seed=",
-                specs[i].seed,
+                t"FUZZ_SPEC idx= {i} rows= {specs[i].rows} d= {specs[i].d} k="
+                t" {specs[i].k} top_p_milli= {specs[i].top_p_milli} temp_milli="
+                t" {specs[i].temp_milli} min_p_milli="
+                t" {specs[i].min_p_milli} dist= {specs[i].dist} seed="
+                t" {specs[i].seed}"
             )
         return
 
@@ -543,11 +521,8 @@ def main() raises:
         return
 
     print(
-        "=== fuzz_topk_topp_sampling_dist seed=",
-        the_seed,
-        "budget=",
-        the_budget,
-        "===",
+        t"=== fuzz_topk_topp_sampling_dist seed= {the_seed} budget="
+        t" {the_budget} ==="
     )
     var specs = gen_specs(the_budget)
     with DeviceContext() as ctx:

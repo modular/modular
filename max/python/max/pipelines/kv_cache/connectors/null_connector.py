@@ -19,14 +19,15 @@ All operations are no-ops that return immediately.
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
+from max.nn.kv_cache import KVCacheGroupId
 from max.nn.kv_cache.metrics import KVCacheMetrics
 from max.pipelines.kv_cache.kv_connector import (
     CompletedTransfer,
     KVConnector,
     KVConnectorTransfer,
-    TransferDirection,
+    KVTransfer,
 )
 
 
@@ -34,25 +35,47 @@ class NullConnector(KVConnector):
     """No-op connector for when external caching is disabled."""
 
     @property
+    def leaves(self) -> Mapping[str, KVCacheGroupId]:
+        """Returns the single ``full`` leaf this connector serves."""
+        return {"full": KVCacheGroupId.full()}
+
+    @property
     def name(self) -> str:
+        """Reports ``NullConnector`` as the connector name."""
         return "NullConnector"
+
+    def lookup(
+        self,
+        block_hashes: Sequence[bytes],
+        replica_idx: int = 0,
+        hint: bytes | None = None,
+        chain_start: int | None = None,
+    ) -> Mapping[str, Sequence[bool]]:
+        """Holds nothing, so every block is absent."""
+        return {leaf_id: [False] * len(block_hashes) for leaf_id in self.leaves}
 
     def load(
         self,
-        device_block_ids: list[int],
-        block_hashes: Sequence[bytes],
+        block_ids: Mapping[str, Sequence[int]],
+        block_hashes: Mapping[str, Sequence[bytes]],
         replica_idx: int = 0,
-    ) -> KVConnectorTransfer:
-        return CompletedTransfer(TransferDirection.LOAD)
+        hint: bytes | None = None,
+    ) -> KVTransfer:
+        """Returns a completed transfer without reading any block."""
+        return CompletedTransfer()
 
     def offload(
         self,
-        block_ids: list[int],
-        block_hashes: Sequence[bytes],
+        block_ids: Mapping[str, Sequence[int]],
+        block_hashes: Mapping[str, Sequence[bytes]],
         replica_idx: int = 0,
+        *,
+        placement_key: int,
     ) -> KVConnectorTransfer:
-        return CompletedTransfer(TransferDirection.OFFLOAD)
+        """Returns a completed transfer without writing any block."""
+        return CompletedTransfer()
 
     @property
     def metrics(self) -> KVCacheMetrics:
+        """Reports empty transfer metrics."""
         return KVCacheMetrics()

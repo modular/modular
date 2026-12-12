@@ -19,11 +19,13 @@ from typing import ClassVar
 
 from max.graph.weights import WeightsFormat
 from max.pipelines.context import PixelContext
+from max.pipelines.diffusion.config import GENERIC_TAYLORSEER_DEFAULTS
 from max.pipelines.lib import SupportedArchitecture
 from max.pipelines.lib.config import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.interfaces import ArchConfig
 from max.pipelines.modeling.config_enums import SupportedEncoding
 from max.pipelines.modeling.types import PipelineTask
+from transformers import AutoConfig
 from typing_extensions import Self
 
 from .pipeline_ideogram4 import Ideogram4Pipeline
@@ -32,6 +34,8 @@ from .tokenizer import Ideogram4Tokenizer
 
 @dataclass(kw_only=True)
 class Ideogram4ArchConfig(ArchConfig):
+    """Ideogram 4's architecture registration."""
+
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
 
@@ -39,6 +43,17 @@ class Ideogram4ArchConfig(ArchConfig):
     quantization_encoding: SupportedEncoding | None = None
 
     def get_max_seq_len(self) -> int:
+        """Zero: an image pipeline serves no token sequence."""
+        return 0
+
+    @classmethod
+    def calculate_max_seq_len(
+        cls,
+        huggingface_config: AutoConfig,
+        model_config: MAXModelConfig,
+    ) -> int:
+        """Zero: a checkpoint sets no token sequence length."""
+        del huggingface_config, model_config
         return 0
 
     @classmethod
@@ -46,7 +61,10 @@ class Ideogram4ArchConfig(ArchConfig):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
+        """Builds the config from the pipeline configuration."""
         # Diffusion pipelines have no single "main" model; component configs
         # live in ``pipeline_config.models``. Use any component to read the
         # device specs (all components share the same device set here).
@@ -70,4 +88,5 @@ ideogram4_arch = SupportedArchitecture(
     default_weights_format=WeightsFormat.safetensors,
     tokenizer=Ideogram4Tokenizer,
     config=Ideogram4ArchConfig,
+    denoising_cache_defaults=GENERIC_TAYLORSEER_DEFAULTS,
 )

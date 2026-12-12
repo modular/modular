@@ -37,15 +37,14 @@ physical page partition 0 already read, instead of its own back half.
 
 This is reachable and silent in a production build: `supported()` admits every
 `(depth, group, dtype)` cell in the shipping Layout-E grid at `page_size = 256`
-(`partition_keys` is 128 in every one of them, since `BN = 256` and
-`m_pack = 2`), `kv_cache_page_size` has no validator
+(see the plan's host-side table), `kv_cache_page_size` has no validator
 (`max/python/max/pipelines/kv_cache/config.py`), and with assertions off
 `PagedRowIndices.populate`'s `debug_assert` on `base_kv_row % page_size == 0`
 compiles out -- so this manifests as wrong keys, not a fault.
 
 The fix (`load_warp.mojo`) is `v_e_base_alignment = gcd(base_alignment,
-partition_keys)` -- the alignment promise is derived from the loop's own stride
-rather than inherited from the enclosing tile. `gcd(256, 128) == 128`, so
+partition_keys)`, the same shape as the shared-key V-walk's
+`v_sk_base_alignment` fix one section below it. `gcd(256, 128) == 128`, so
 `128 % 256 != 0` takes `populate`'s general (`row_idx`, full divmod) arm
 instead, which is correct for both partitions regardless of `p_base`'s
 alignment.
@@ -55,11 +54,10 @@ alignment.
 `num_q_heads=64` / `kv_heads=8` (`group=8`), `head_size=64`, `page_size=256`,
 `valid_length=8`. Per `test_mha_sm100_ws_bm32.mojo`'s module docstring:
 Layout-G's `BM_eff() = 32/8 = 4` fails an 8-token prompt, so the auto route
-(`FA4_FORCE_CONFIG == 0`, no copt needed) falls through to Layout-E, whose
-`BM_eff() = 64/8 = 8` accepts it.
+falls through to Layout-E, whose `BM_eff() = 64/8 = 8` accepts it.
 
-`cache_length=504` gives `num_keys=512`, two full 256-key WS tiles (`T=2`), so
-BOTH
+`cache_length=504` gives `num_keys=512`, two full 256-key WS tiles (`T=2`,
+inside the `T <= 3` WS cap `test_mha_sm100_ws_bm32.mojo` documents), so BOTH
 tiles' partition-1 V loads exercise the misaligned walk with real, distinct
 per-page KV data -- not merely an OOB-zero-filled or single-tile corner case.
 `CausalMask` at this cache/valid-length combination leaves nearly the whole
@@ -73,11 +71,10 @@ same mask, at the bf16 floor used throughout this datapath's other tests
 
 from std.math import ceildiv, isnan, rsqrt
 from std.random import seed
-from std.utils import IndexList
 from std.utils.numerics import nan
 
 from max.gpu.host import DeviceContext
-from layout import Layout, LayoutTensor, RuntimeLayout, UNKNOWN_VALUE
+from layout import Coord, Idx, TileTensor, row_major
 from layout._fillers import random
 from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from nn.attention.gpu.mha import flash_attention, mha_gpu_naive
@@ -108,53 +105,60 @@ def padded_lut_cols(cols: Int) -> Int:
 
 
 def main() raises:
-    comptime row_offsets_layout = Layout(UNKNOWN_VALUE)
-    comptime cache_lengths_layout = Layout(UNKNOWN_VALUE)
-    comptime qo_layout = Layout.row_major(UNKNOWN_VALUE, num_q_heads, head_size)
-    comptime paged_lut_layout = Layout.row_major[2]()
-    comptime kv_block_layout = Layout.row_major[6]()
-    comptime qo_shape = IndexList[3](valid_length, num_q_heads, head_size)
+    comptime Collection = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        page_size,
+        MutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
+        MutAnyOrigin,
+    ]
     comptime qo_size = valid_length * num_q_heads * head_size
 
     var scale = rsqrt(Float32(head_size))
     seed(0x5151)
 
     with DeviceContext() as ctx:
-        var row_offsets_host = ctx.enqueue_create_host_buffer[DType.uint32](2)
+        var row_offsets_host = ctx.enqueue_create_host_buffer[.uint32](2)
         row_offsets_host[0] = 0
         row_offsets_host[1] = UInt32(valid_length)
-        var row_offsets_dev = ctx.enqueue_create_buffer[DType.uint32](2)
+        var row_offsets_dev = ctx.enqueue_create_buffer[.uint32](2)
         ctx.enqueue_copy(row_offsets_dev, row_offsets_host)
-        var row_offsets = LayoutTensor[
-            mut=False, DType.uint32, row_offsets_layout
-        ](
-            row_offsets_dev,
-            RuntimeLayout[row_offsets_layout].row_major(IndexList[1](2)),
+        var row_offsets = (
+            TileTensor(row_offsets_dev, row_major(Int64(len(row_offsets_dev))))
+            .as_imm()
+            .as_unsafe_any_origin()
         )
 
-        var cache_lengths_host = ctx.enqueue_create_host_buffer[DType.uint32](1)
+        var cache_lengths_host = ctx.enqueue_create_host_buffer[.uint32](1)
         cache_lengths_host[0] = UInt32(cache_length)
-        var cache_lengths_dev = ctx.enqueue_create_buffer[DType.uint32](1)
+        var cache_lengths_dev = ctx.enqueue_create_buffer[.uint32](1)
         ctx.enqueue_copy(cache_lengths_dev, cache_lengths_host)
-        var cache_lengths = LayoutTensor[
-            mut=False, DType.uint32, cache_lengths_layout
-        ](
-            cache_lengths_dev,
-            RuntimeLayout[cache_lengths_layout].row_major(IndexList[1](1)),
+        var cache_lengths = (
+            TileTensor(
+                cache_lengths_dev,
+                row_major(Int64(len(cache_lengths_dev))),
+            )
+            .as_imm()
+            .as_unsafe_any_origin()
         )
 
         var q_host = ctx.enqueue_create_host_buffer[dtype](qo_size)
         random(
-            LayoutTensor[dtype, qo_layout](
-                q_host.unsafe_ptr(),
-                RuntimeLayout[qo_layout].row_major(qo_shape),
+            TileTensor(
+                q_host,
+                row_major(
+                    Int64(valid_length), Idx[num_q_heads], Idx[head_size]
+                ),
             )
         )
         var q_dev = ctx.enqueue_create_buffer[dtype](qo_size)
         ctx.enqueue_copy(q_dev, q_host)
-        var q = LayoutTensor[mut=False, dtype, qo_layout](
-            q_dev, RuntimeLayout[qo_layout].row_major(qo_shape)
-        )
+        var q = TileTensor(
+            q_dev,
+            row_major(Int64(valid_length), Idx[num_q_heads], Idx[head_size]),
+        ).as_imm()
 
         # One spare block, reserved as a NaN poison page (per
         # `test_mha_sm100_ws_bm32.mojo`): any TMA that reads past a
@@ -164,46 +168,47 @@ def main() raises:
         var num_pages = ceildiv(num_keys, page_size)
         var num_blocks = num_pages + 1
         var poison_block = num_blocks - 1
-        var kv_shape = IndexList[6](
-            num_blocks, 2, 1, page_size, kv_params.num_heads, head_size
+        comptime BlocksLayout = Collection.blocks_tt_layout
+        var blocks_shape = Coord[*BlocksLayout.shape_types]()
+        blocks_shape[0] = Int64(num_blocks)
+        blocks_shape[2] = Int64(1)
+        var blocks_strides = Coord[*BlocksLayout.stride_types]()
+        blocks_strides[0] = Int64(
+            2 * 1 * page_size * kv_params.num_heads * head_size
         )
+        blocks_strides[1] = Int64(
+            1 * page_size * kv_params.num_heads * head_size
+        )
+        var blocks_layout = BlocksLayout(blocks_shape, blocks_strides)
         var kv_size = (
             num_blocks * 2 * page_size * kv_params.num_heads * head_size
         )
         var kv_host = ctx.enqueue_create_host_buffer[dtype](kv_size)
-        random(
-            LayoutTensor[dtype, kv_block_layout](
-                kv_host.unsafe_ptr(),
-                RuntimeLayout[kv_block_layout].row_major(kv_shape),
-            )
-        )
+        random(TileTensor(kv_host, blocks_layout))
         var block_elems = 2 * page_size * kv_params.num_heads * head_size
         for i in range(block_elems):
             kv_host[poison_block * block_elems + i] = nan[dtype]()
         var kv_dev = ctx.enqueue_create_buffer[dtype](kv_size)
         ctx.enqueue_copy(kv_dev, kv_host)
-        var kv_blocks = LayoutTensor[dtype, kv_block_layout](
-            kv_dev, RuntimeLayout[kv_block_layout].row_major(kv_shape)
-        )
+        var kv_blocks = TileTensor(kv_dev, blocks_layout)
 
         # Identity LUT (logical page `i` -> physical block `i`) -- this bug is
         # about the intra-page row offset (`tok_in_block`), not physical block
         # shuffling, so no permutation is needed. Tail columns point at the
         # poison block (see `padded_lut_cols`'s docstring above).
         var lut_cols = padded_lut_cols(num_pages)
-        var lut_host = ctx.enqueue_create_host_buffer[DType.uint32](lut_cols)
+        var lut_host = ctx.enqueue_create_host_buffer[.uint32](lut_cols)
         for i in range(lut_cols):
             lut_host[i] = UInt32(poison_block if i >= num_pages else i)
-        var lut_dev = ctx.enqueue_create_buffer[DType.uint32](lut_cols)
+        var lut_dev = ctx.enqueue_create_buffer[.uint32](lut_cols)
         ctx.enqueue_copy(lut_dev, lut_host)
-        var lut = LayoutTensor[mut=False, DType.uint32, paged_lut_layout](
-            lut_dev,
-            RuntimeLayout[paged_lut_layout].row_major(
-                IndexList[2](1, lut_cols)
-            ),
+        var lut = (
+            TileTensor(lut_dev, row_major(Int64(1), Int64(lut_cols)))
+            .as_imm()
+            .as_unsafe_any_origin()
         )
 
-        var kv_collection = PagedKVCacheCollection[dtype, kv_params, page_size](
+        var kv_collection = Collection(
             kv_blocks.as_unsafe_any_origin(),
             cache_lengths,
             lut,
@@ -215,9 +220,11 @@ def main() raises:
 
         var test_dev = ctx.enqueue_create_buffer[dtype](qo_size)
         flash_attention[ragged=True](
-            LayoutTensor[dtype, qo_layout](
-                test_dev.unsafe_ptr(),
-                RuntimeLayout[qo_layout].row_major(qo_shape),
+            TileTensor(
+                test_dev,
+                row_major(
+                    Int64(valid_length), Idx[num_q_heads], Idx[head_size]
+                ),
             ),
             q,
             k_cache,
@@ -234,9 +241,11 @@ def main() raises:
             k_cache,
             v_cache,
             CausalMask(),
-            LayoutTensor[dtype, qo_layout](
-                ref_dev.unsafe_ptr(),
-                RuntimeLayout[qo_layout].row_major(qo_shape),
+            TileTensor(
+                ref_dev,
+                row_major(
+                    Int64(valid_length), Idx[num_q_heads], Idx[head_size]
+                ),
             ),
             row_offsets,
             scale,
@@ -258,11 +267,11 @@ def main() raises:
         var nan_count = 0
         var max_abs_diff = Float32(0)
         for i in range(qo_size):
-            var got = test_host[i].cast[DType.float32]()
+            var got = test_host[i].cast[.float32]()
             if isnan(got):
                 nan_count += 1
                 continue
-            var want = ref_host[i].cast[DType.float32]()
+            var want = ref_host[i].cast[.float32]()
             max_abs_diff = max(max_abs_diff, abs(got - want))
 
         _ = q_dev^
@@ -275,7 +284,7 @@ def main() raises:
 
         print("nan_count =", nan_count, " max-abs diff =", max_abs_diff)
         if nan_count > 0:
-            raise Error("NaN x" + String(nan_count))
+            raise Error(t"NaN x{nan_count}")
         if max_abs_diff > 0.04:
-            raise Error("max-abs diff too large: " + String(max_abs_diff))
+            raise Error(t"max-abs diff too large: {max_abs_diff}")
         print("PASSED")

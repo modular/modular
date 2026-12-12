@@ -17,8 +17,9 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import logging
-import random
+import re
 import time
 from collections.abc import Sequence
 
@@ -27,10 +28,19 @@ try:
 except ImportError:
     from taskgroup import TaskGroup  # Python < 3.11 backport
 
-import numpy as np
 from max.benchmark.benchmark_shared.config import SamplingConfig
-from max.benchmark.benchmark_shared.datasets import ChatSession
-from max.benchmark.benchmark_shared.datasets.types import TextContentBlock
+from max.benchmark.benchmark_shared.datasets import (
+    ChatSession,
+    IndexedChatSession,
+)
+from max.benchmark.benchmark_shared.datasets.types import (
+    AssistantToolCall,
+    ImageContentBlock,
+    ImageURLDetail,
+    OpenAIImage,
+    TextContentBlock,
+    ToolCallFunction,
+)
 from max.benchmark.benchmark_shared.lora_benchmark_manager import (
     LoRABenchmarkManager,
 )
@@ -38,27 +48,171 @@ from max.benchmark.benchmark_shared.request import (
     BaseRequestFuncInput,
     BaseRequestFuncOutput,
     ChatMessage,
+    ChatWireHistory,
     RequestCounter,
     RequestDriver,
     RequestFuncInput,
     RequestFuncOutput,
     mark_cancelled_if_past_deadline,
     progressbar_request_driver,
+    tag_lora_route,
+    tag_response_format_outcome,
 )
+from max.benchmark.benchmark_shared.seeds import Seed, Seeds
 from max.benchmark.benchmark_shared.utils import (
     deadline_passed,
     deadline_remaining_s,
     exceeds_deadline,
+    hold_until_deadline,
 )
 from transformers import PreTrainedTokenizerBase
 
 logger = logging.getLogger(__name__)
 
+# Roughly what a chat template spends on one message's role, delimiters and
+# tool_call_id. A replayed turn's extra messages carry no drawn text, so their
+# framing is all chat_len can charge for them.
+_MESSAGE_FRAMING_TOKENS = 8
 
-def _poisson_interval(request_rate: float, burstiness: float) -> float:
+# The special tokens of OpenAI's Harmony format. A model can echo them into
+# its message text, where a Harmony chat template rejects them.
+_HARMONY_WIRE_TAG = re.compile(
+    r"<\|(?:start|end|channel|message|constrain|return|call)\|>"
+)
+
+
+def _image_content_blocks(
+    images: Sequence[OpenAIImage],
+) -> list[ImageContentBlock]:
+    return [
+        ImageContentBlock(image_url=ImageURLDetail(url=img["image_url"]["url"]))
+        for img in images
+    ]
+
+
+def _poisson_interval(
+    seed: Seed, request_rate: float, burstiness: float
+) -> float:
     """Gamma-distributed inter-arrival time for a target Poisson session rate."""
     theta = 1.0 / (request_rate * burstiness)
-    return float(np.random.gamma(shape=burstiness, scale=theta))
+    return float(seed.stream().gamma(shape=burstiness, scale=theta))
+
+
+def _cap_output_len(output_len: int, max_output_len: int | None) -> int:
+    if max_output_len is None:
+        return output_len
+    return min(output_len, max_output_len)
+
+
+def _replayable_tool_calls(
+    calls: Sequence[AssistantToolCall],
+) -> list[AssistantToolCall] | None:
+    """Returns the calls a session can replay, or ``None`` for none of them.
+
+    A turn cut off by its output budget leaves a tool call whose arguments are
+    not valid JSON. The server would reject the replayed turn, so a session
+    with such a call replays its text instead.
+    """
+    if not calls:
+        return None
+    for call in calls:
+        try:
+            json.loads(call.function.arguments)
+        except ValueError:
+            return None
+    return list(calls)
+
+
+def _assistant_turn(
+    response: RequestFuncOutput,
+    plain_text: str,
+    strip_wire_tags: bool = False,
+) -> ChatMessage:
+    """The assistant message a session sends back for a finished turn.
+
+    The turn goes back the way the API returned it, as an OpenAI-compatible
+    agent harness sends it: ``content``, ``tool_calls``, and the reasoning
+    under the key the server used. Each model's chat template then decides
+    whether to keep or drop past reasoning; one that keeps it renders the turn
+    as generated, so the next prompt extends this one's prompt and reply.
+
+    A driver that records no chat fields replays ``plain_text`` instead, and so
+    does a turn whose tool calls were left with unusable arguments.
+    ``strip_wire_tags`` removes Harmony wire tags from every field replayed as
+    free text, so the option covers this path as well as the plain-text one.
+    """
+
+    def _strip(text: str) -> str:
+        return _HARMONY_WIRE_TAG.sub("", text) if strip_wire_tags else text
+
+    tool_calls = _replayable_tool_calls(
+        [
+            AssistantToolCall(
+                id=call.id,
+                function=ToolCallFunction(
+                    name=call.function.name,
+                    arguments=_strip(call.function.arguments),
+                ),
+            )
+            for call in response.tool_calls
+        ]
+    )
+    if not (response.content_text or response.reasoning_text or tool_calls):
+        return ChatMessage(
+            role="assistant",
+            content=[TextContentBlock(text=_strip(plain_text))],
+        )
+    message = ChatMessage(
+        role="assistant",
+        content=_strip(response.content_text),
+        tool_calls=tool_calls,
+    )
+    reasoning = _strip(response.reasoning_text)
+    if response.reasoning_field == "reasoning":
+        message.reasoning = reasoning or None
+    else:
+        message.reasoning_content = reasoning or None
+    return message
+
+
+def _next_turn_messages(
+    content: list[TextContentBlock | ImageContentBlock],
+    previous_turn: ChatMessage | None,
+) -> list[ChatMessage]:
+    """The messages that carry a session's next turn.
+
+    After a reply that called tools, the turn is the calls' result: the API
+    expects a ``tool`` message answering each call by id before the
+    conversation goes on. A tool result stands in for the user turn, which is
+    how an agent loop works, so no extra ``user`` message is added. The turn's
+    text answers the first call, and any further calls get an empty result.
+
+    A tool message's content is always plain text. MAX rejects image parts in a
+    tool message, so a turn that drew images sends them in a ``user`` message
+    after the results.
+    """
+    calls = previous_turn.tool_calls if previous_turn is not None else None
+    if not calls:
+        return [ChatMessage(role="user", content=content)]
+    text = "".join(
+        block.text for block in content if isinstance(block, TextContentBlock)
+    )
+    messages = [
+        ChatMessage(
+            role="tool",
+            content=text if index == 0 else "",
+            tool_call_id=call.id,
+        )
+        for index, call in enumerate(calls)
+    ]
+    # Widened to the union ``ChatMessage`` accepts: a list is invariant, so the
+    # narrower ``list[ImageContentBlock]`` inference would not fit its content.
+    images: list[TextContentBlock | ImageContentBlock] = [
+        block for block in content if isinstance(block, ImageContentBlock)
+    ]
+    if images:
+        messages.append(ChatMessage(role="user", content=images))
+    return messages
 
 
 async def chat_session_driver(
@@ -66,17 +220,28 @@ async def chat_session_driver(
     api_url: str,
     request_driver: RequestDriver,
     request_counter: RequestCounter,
-    chat_session: ChatSession,
+    indexed: IndexedChatSession,
     max_chat_len: int,
     sampling: SamplingConfig,
+    seeds: Seeds,
     ignore_first_turn_stats: bool = False,
     benchmark_should_end_time: int | None = None,
     run_prefix: str | None = None,
     run_prefix_len: int = 0,
     est_ttft_ms: float = 0.0,
     est_tpot_ms: float = 0.0,
+    rate_paced: bool = False,
     use_session_id_as_cache_salt: bool = False,
+    lora_id: str | None = None,
+    disable_ignore_eos: bool = False,
+    max_output_len: int | None = None,
+    strip_harmony_wire_tags: bool = False,
 ) -> list[RequestFuncOutput]:
+    """Runs one chat session's turns through the request driver.
+
+    The session's position in the sampled workload keys its random draws.
+    """
+    chat_session = indexed.session
     request_func_input = RequestFuncInput(
         model=model_id,
         session_id=str(chat_session.id),
@@ -90,6 +255,10 @@ async def chat_session_driver(
         prompt_len=0,
         max_tokens=0,
         ignore_eos=True,
+        lora_id=lora_id,
+        # The history below only ever grows, so the driver can reuse the wire
+        # form of the messages already sent and pay for the new one alone.
+        wire_history=ChatWireHistory(),
     )
     content_idx = 0  # Assume user initiates the conversation
 
@@ -117,9 +286,15 @@ async def chat_session_driver(
         message_history.append(
             ChatMessage(
                 role="user",
-                content=[TextContentBlock(text=user_prompt)],
+                content=[
+                    TextContentBlock(text=user_prompt),
+                    *_image_content_blocks(messages[content_idx].images),
+                ],
             )
         )
+        # Sticky: a prefix image is resent with every later turn's history.
+        if messages[content_idx].images:
+            request_func_input.prompt_carries_image = True
         # Synthetic placeholder for the assistant response.
         assistant_content = messages[content_idx + 1].content
         if not assistant_content:
@@ -141,8 +316,28 @@ async def chat_session_driver(
         chat_len += messages[content_idx].num_tokens
         if content_idx == 0 and run_prefix:
             chat_len += run_prefix_len
-        output_len = messages[content_idx + 1].num_tokens
-        if chat_len + output_len > max_chat_len:
+        # A fitted workload is already capped, before its context budgeting;
+        # this catches datasets whose lengths come from their own messages.
+        output_len = _cap_output_len(
+            messages[content_idx + 1].num_tokens, max_output_len
+        )
+        user_prompt = messages[content_idx].content
+        if content_idx == 0 and run_prefix:
+            user_prompt = run_prefix + user_prompt
+        turn_messages = _next_turn_messages(
+            [
+                TextContentBlock(text=user_prompt),
+                *_image_content_blocks(messages[content_idx].images),
+            ],
+            message_history[-1] if message_history else None,
+        )
+        # The drawn turn's text is already in chat_len above; what a replayed
+        # turn adds is the framing of every message past the first, which is a
+        # tool result answering a call, or the images' own message. Charged
+        # before the check, so a replayed turn cannot send a prompt past the
+        # limit.
+        added_framing = _MESSAGE_FRAMING_TOKENS * (len(turn_messages) - 1)
+        if chat_len + added_framing + output_len > max_chat_len:
             logger.warning(
                 f"Ending conversation: hitting max chat length {max_chat_len}"
             )
@@ -152,39 +347,57 @@ async def chat_session_driver(
         if not advance_request:  # reached max_requests
             break
 
-        user_prompt = messages[content_idx].content
-        if content_idx == 0 and run_prefix:
-            user_prompt = run_prefix + user_prompt
-        message_history.append(
-            ChatMessage(
-                role="user",
-                content=[TextContentBlock(text=user_prompt)],
-            )
-        )
+        message_history.extend(turn_messages)
+        chat_len += added_framing
+        if messages[content_idx].images:
+            request_func_input.prompt_carries_image = True
         request_func_input.prompt = message_history
         request_func_input.prompt_len = chat_len
         request_func_input.max_tokens = output_len
+        # Reassigned every turn, not just when set: one RequestFuncInput is
+        # reused for the whole session, so a constrained turn would otherwise
+        # constrain every turn after it.
+        turn_response_format = messages[content_idx].response_format
+        request_func_input.response_format = turn_response_format
+        # A constrained turn must let the grammar's stop token end it.
+        # Generating past a satisfied grammar makes the matcher reject the next
+        # token, and the server then disables enforcement for the rest of the
+        # request -- the turn would be reported as constrained while running
+        # mostly unconstrained. A schema-shaped response ends when the schema is
+        # satisfied anyway, so its length is the schema's to decide rather than
+        # the workload's output-length distribution. Ref DISTINF-499.
+        request_func_input.ignore_eos = (
+            turn_response_format is None and not disable_ignore_eos
+        )
+        request_func_input.tools = messages[content_idx].tools
 
         if not applied_initial_sleep:
             applied_initial_sleep = True
             if (
                 content_idx > 0
             ):  # pre-warmed: phase-spread across inter-turn window
-                # Spread the first measured turn across the just-completed
-                # turn's occupancy window R_{k} + D_{k} (generation + sleep).
-                # A draw landing in the generation portion (u < R_k) means the
-                # session would still be generating, so fire immediately;
-                # otherwise sleep the remaining delay u - R_k. With zero runtime
-                # estimates R_k = 0 and this is uniform[0, D_k] as before.
                 prev_msg = messages[content_idx - 1]
                 delay_ms = prev_msg.delay_until_next_message or 0.0
                 runtime_ms = est_ttft_ms + est_tpot_ms * prev_msg.num_tokens
                 window_ms = delay_ms + runtime_ms
                 if window_ms > 0:
-                    u = random.uniform(0, window_ms)
-                    sleep_s = max(0.0, u - runtime_ms) / 1000
+                    u = seeds.first_submit(indexed.index).stream().random()
+                    if rate_paced:
+                        # Open loop: the pre-warmed sessions are the population
+                        # already in flight, so a submit has to arrive at the
+                        # offered rate. A session sits at a uniform point of the
+                        # turn it just finished, so its next submit comes that
+                        # window's forward-recurrence time, uniform[0, R + D].
+                        sleep_s = u * window_ms / 1000
+                    else:
+                        # Closed loop: a draw inside the generation part fires
+                        # now, so sessions in reach of the delay submit at t0,
+                        # which is what the ramp-up trim assumes. With no
+                        # runtime estimates this is uniform[0, D].
+                        sleep_s = max(0.0, u * window_ms - runtime_ms) / 1000
                     if sleep_s > 0:
                         if exceeds_deadline(sleep_s, benchmark_should_end_time):
+                            await hold_until_deadline(benchmark_should_end_time)
                             return session_outputs
                         await asyncio.sleep(sleep_s)
 
@@ -217,6 +430,8 @@ async def chat_session_driver(
             # compare each measured turn against the previous one in-session.
             response.session_id = str(chat_session.id)
             response.turn_index = len(session_outputs)
+            tag_response_format_outcome(response, request_func_input)
+            tag_lora_route(response, request_func_input)
             session_outputs.append(response)
 
         if not response.success:
@@ -227,17 +442,36 @@ async def chat_session_driver(
                 )
             break
 
+        assistant_text = response.generated_text
+        stripped_tags = 0
+        if strip_harmony_wire_tags:
+            assistant_text, stripped_tags = _HARMONY_WIRE_TAG.subn(
+                "", assistant_text
+            )
         message_history.append(
-            ChatMessage(
-                role="assistant",
-                content=[TextContentBlock(text=response.generated_text)],
+            _assistant_turn(
+                response,
+                assistant_text,
+                strip_wire_tags=strip_harmony_wire_tags,
             )
         )
-        chat_len += output_len
+        # What the turn actually produced, not what it drew: a constrained turn
+        # stops at schema completion, so charging the drawn length would report
+        # a prompt_len the next turn never sends and compound it down the
+        # session. Falls back to the draw when the server reports no usage,
+        # which is exact for an ignore_eos turn. Each Harmony wire tag is one
+        # token, so a stripped tag is one token the next turn does not send.
+        chat_len += (
+            response.server_token_stats.completion_tokens or output_len
+        ) - stripped_tags
 
         if next_delay_ms := messages[content_idx + 1].delay_until_next_message:
             sleep_s = next_delay_ms / 1000
             if exceeds_deadline(sleep_s, benchmark_should_end_time):
+                # Hold the slot: in a closed loop, returning now would start a
+                # fresh session's first turn that a run continuing past the
+                # deadline would never send.
+                await hold_until_deadline(benchmark_should_end_time)
                 return session_outputs
             await asyncio.sleep(sleep_s)
 
@@ -256,6 +490,7 @@ async def prerun_warmup_turns(
     max_concurrency: int,
     disable_tqdm: bool = False,
     use_session_id_as_cache_salt: bool = False,
+    max_output_len: int | None = None,
 ) -> None:
     """Send one warmup request per session with prefix_turns > 0.
 
@@ -282,6 +517,8 @@ async def prerun_warmup_turns(
         chat_len = 0
         content_idx = 0
         pending_request: RequestFuncInput | None = None
+        prompt_end = 0
+        prompt_carries_image = False
         while content_idx < prefix_end_idx and content_idx + 1 < len(messages):
             chat_len += messages[content_idx].num_tokens
             output_len = messages[content_idx + 1].num_tokens
@@ -291,10 +528,16 @@ async def prerun_warmup_turns(
                 ChatMessage(
                     role="user",
                     content=[
-                        TextContentBlock(text=messages[content_idx].content)
+                        TextContentBlock(text=messages[content_idx].content),
+                        *_image_content_blocks(messages[content_idx].images),
                     ],
                 )
             )
+            if messages[content_idx].images:
+                prompt_carries_image = True
+            # History keeps growing below, so the slice this request sends is
+            # taken once after the loop rather than copied per turn.
+            prompt_end = len(message_history)
             # Overwrite each iteration; only the last fitting turn's
             # request fires. Its prompt covers every earlier prefix.
             pending_request = RequestFuncInput(
@@ -304,16 +547,23 @@ async def prerun_warmup_turns(
                 if use_session_id_as_cache_salt
                 else None,
                 sampling=sampling,
-                prompt=list(message_history),
+                prompt=message_history,
                 images=[],
                 api_url=api_url,
                 prompt_len=chat_len,
-                max_tokens=output_len,
+                # The reply is discarded; history takes the dataset's text.
+                max_tokens=_cap_output_len(output_len, max_output_len),
                 ignore_eos=True,
+                tools=messages[content_idx].tools,
+                prompt_carries_image=prompt_carries_image,
+                is_cache_warmup=True,
+                # wire_history stays None on purpose: this fires once per
+                # session, so a cache it filled would never be read again.
             )
             assistant_content = messages[content_idx + 1].content
             if not assistant_content:
-                assistant_content = " ".join(["token"] * max(output_len, 1))
+                # Same text as " ".join(["token"] * n), without the list.
+                assistant_content = ("token " * max(output_len, 1)).rstrip()
             message_history.append(
                 ChatMessage(
                     role="assistant",
@@ -323,6 +573,7 @@ async def prerun_warmup_turns(
             chat_len += output_len
             content_idx += 2
         if pending_request is not None:
+            pending_request.prompt = message_history[:prompt_end]
             requests_to_fire.append(pending_request)
 
     if not requests_to_fire:
@@ -370,7 +621,7 @@ async def prerun_warmup_turns(
 
 async def run_multiturn_benchmark(
     *,
-    chat_sessions: Sequence[ChatSession],
+    chat_sessions: Sequence[IndexedChatSession],
     max_requests: int,
     semaphore: contextlib.AbstractAsyncContextManager[None],
     benchmark_should_end_time: int | None,
@@ -383,6 +634,7 @@ async def run_multiturn_benchmark(
     warmup_delay_ms: float,
     max_concurrency: int | None,
     sampling: SamplingConfig,
+    seeds: Seeds,
     run_prefix: str | None = None,
     run_prefix_len: int = 0,
     request_rate: float = float("inf"),
@@ -390,13 +642,15 @@ async def run_multiturn_benchmark(
     est_ttft_ms: float = 0.0,
     est_tpot_ms: float = 0.0,
     use_session_id_as_cache_salt: bool = False,
+    disable_ignore_eos: bool = False,
+    max_output_len: int | None = None,
+    strip_harmony_wire_tags: bool = False,
 ) -> dict[str, list[RequestFuncOutput]]:
     """Run multi-turn chat benchmark scenario.
 
     chat_sessions is already reordered (warmup picks first, with
     prefix_turns set). The orchestrator runs warmup before the timer.
     """
-
     # Track total sent requests among chat sessions
     request_counter = RequestCounter(
         max_requests=max_requests,
@@ -406,14 +660,16 @@ async def run_multiturn_benchmark(
     # apply the semaphore at the session level
     # ex: with max_concurrency = 1,
     # the first session finishes before the second session starts
+    use_rate_pacing = request_rate != float("inf")
+
     async def limited_chat_session_driver(
-        chat_session: ChatSession,
-        session_idx: int,
+        indexed: IndexedChatSession,
     ) -> tuple[str, list[RequestFuncOutput]]:
+        chat_session = indexed.session
         # Determine which LoRA to use for this chat session
         lora_id = None
         if lora_manager:
-            lora_id = lora_manager.get_lora_for_request(session_idx)
+            lora_id = lora_manager.get_lora_for_request(indexed.index)
 
         async with semaphore:
             outputs = await chat_session_driver(
@@ -421,33 +677,41 @@ async def run_multiturn_benchmark(
                 api_url=api_url,
                 request_driver=request_driver,
                 request_counter=request_counter,
-                chat_session=chat_session,
+                indexed=indexed,
                 max_chat_len=tokenizer.model_max_length,
                 sampling=sampling,
+                seeds=seeds,
                 ignore_first_turn_stats=ignore_first_turn_stats,
                 benchmark_should_end_time=benchmark_should_end_time,
                 run_prefix=run_prefix,
                 run_prefix_len=run_prefix_len,
                 est_ttft_ms=est_ttft_ms,
                 est_tpot_ms=est_tpot_ms,
+                rate_paced=use_rate_pacing,
                 use_session_id_as_cache_salt=use_session_id_as_cache_salt,
+                lora_id=lora_id,
+                disable_ignore_eos=disable_ignore_eos,
+                max_output_len=max_output_len,
+                strip_harmony_wire_tags=strip_harmony_wire_tags,
             )
         session_id = (
             str(chat_session.id)
             if chat_session.id is not None
-            else f"anonymous-{session_idx}"
+            else f"anonymous-{indexed.index}"
         )
         return session_id, outputs
 
-    # Pre-warmed sessions (prefix_turns > 0) get phase-spread jitter inside
-    # chat_session_driver. Cold-start sessions are paced here: Poisson
-    # inter-arrival when request_rate is finite, warmup_delay_ms stagger otherwise.
-    use_rate_pacing = request_rate != float("inf")
-
-    async def _pace_cold_start(idx: int) -> bool:
-        """Pace a cold-start session launch. Returns True if the deadline was hit."""
+    # Pre-warmed sessions (prefix_turns > 0) phase-spread inside
+    # chat_session_driver and skip the gate below: they are the population
+    # already in flight, not sessions joining it. Cold-start sessions are
+    # paced here: Poisson inter-arrival when request_rate is finite,
+    # warmup_delay_ms stagger otherwise.
+    async def _pace_cold_start(idx: int, k: int) -> bool:
+        """Pace cold-start launch ``k``. Returns True if the deadline was hit."""
         if use_rate_pacing and idx > 0:
-            sleep_s = _poisson_interval(request_rate, burstiness)
+            sleep_s = _poisson_interval(
+                seeds.arrival(k), request_rate, burstiness
+            )
         elif warmup_delay_ms > 0 and max_concurrency and idx < max_concurrency:
             sleep_s = warmup_delay_ms / 1000
         else:
@@ -458,12 +722,13 @@ async def run_multiturn_benchmark(
         return False
 
     tasks: list[asyncio.Task[tuple[str, list[RequestFuncOutput]]]] = []
-    for idx, chat_session in enumerate(chat_sessions):
-        if chat_session.prefix_turns == 0 and await _pace_cold_start(idx):
-            break
-        tasks.append(
-            asyncio.create_task(limited_chat_session_driver(chat_session, idx))
-        )
+    cold_starts = 0
+    for idx, indexed in enumerate(chat_sessions):
+        if indexed.session.prefix_turns == 0:
+            if await _pace_cold_start(idx, cold_starts):
+                break
+            cold_starts += 1
+        tasks.append(asyncio.create_task(limited_chat_session_driver(indexed)))
 
     outputs_by_session: dict[str, list[RequestFuncOutput]] = dict(
         await asyncio.gather(*tasks)
@@ -495,7 +760,7 @@ class ConcurrentTurnsRequestDriver(RequestDriver):
     """Wraps a RequestDriver to cap the number of concurrent in-flight turns.
 
     Acquires a semaphore slot before issuing each turn request and releases it
-    as soon as the response returns. Inter-turn delays (e.g. delay_until_next_message)
+    as soon as the response returns. Inter-turn delays (such as delay_until_next_message)
     fall outside the slot's hold window, so idle user-think-time does not consume
     concurrency capacity.
 
@@ -509,7 +774,9 @@ class ConcurrentTurnsRequestDriver(RequestDriver):
         semaphore: contextlib.AbstractAsyncContextManager[None],
         benchmark_should_end_time: int | None = None,
     ) -> None:
-        super().__init__(tokenizer=request_driver.tokenizer)
+        super().__init__(
+            session=request_driver.session, tokenizer=request_driver.tokenizer
+        )
         self._request_driver = request_driver
         self._semaphore = semaphore
         self._benchmark_should_end_time = benchmark_should_end_time
@@ -517,6 +784,7 @@ class ConcurrentTurnsRequestDriver(RequestDriver):
     async def request(
         self, request_func_input: BaseRequestFuncInput
     ) -> BaseRequestFuncOutput:
+        """Sends the request under the driver's concurrency limit."""
         async with self._semaphore:
             if deadline_passed(self._benchmark_should_end_time):
                 return request_func_input.get_output_type()(
@@ -539,7 +807,7 @@ class ConcurrentTurnsRequestDriver(RequestDriver):
 
 async def run_kv_cache_stress_benchmark(
     *,
-    chat_sessions: Sequence[ChatSession],
+    chat_sessions: Sequence[IndexedChatSession],
     max_requests: int,
     max_concurrent_conversations: int,
     semaphore: contextlib.AbstractAsyncContextManager[None],
@@ -552,6 +820,7 @@ async def run_kv_cache_stress_benchmark(
     lora_manager: LoRABenchmarkManager | None,
     warmup_delay_ms: float,
     sampling: SamplingConfig,
+    seeds: Seeds,
     run_prefix: str | None = None,
     run_prefix_len: int = 0,
     request_rate: float = float("inf"),
@@ -559,6 +828,8 @@ async def run_kv_cache_stress_benchmark(
     est_ttft_ms: float = 0.0,
     est_tpot_ms: float = 0.0,
     use_session_id_as_cache_salt: bool = False,
+    disable_ignore_eos: bool = False,
+    strip_harmony_wire_tags: bool = False,
 ) -> dict[str, list[RequestFuncOutput]]:
     """Run a KV-cache stress benchmark with independent conversation and turn concurrency.
 
@@ -588,17 +859,14 @@ async def run_kv_cache_stress_benchmark(
         request_driver, semaphore, benchmark_should_end_time
     )
 
-    # Queue holds (original_index, session) pairs so LoRA assignment is stable.
     # Pre-warmed sessions (prefix_turns > 0) are enqueued first so workers
     # always dequeue them before cold-start sessions. This ensures a warm
     # session is never blocked behind a cold session that is rate-gating.
-    session_queue: asyncio.Queue[tuple[int, ChatSession]] = asyncio.Queue()
-    indexed = sorted(
-        enumerate(chat_sessions),
-        key=lambda pair: 0 if pair[1].prefix_turns > 0 else 1,
-    )
-    for idx, session in indexed:
-        await session_queue.put((idx, session))
+    session_queue: asyncio.Queue[IndexedChatSession] = asyncio.Queue()
+    for session in sorted(
+        chat_sessions, key=lambda s: 0 if s.session.prefix_turns > 0 else 1
+    ):
+        await session_queue.put(session)
 
     num_workers = min(max_concurrent_conversations, len(chat_sessions))
     worker_outputs: list[dict[str, list[RequestFuncOutput]]] = [
@@ -610,9 +878,13 @@ async def run_kv_cache_stress_benchmark(
 
     async def _emit_rate_tokens() -> None:
         """Produce session-start permits at the target Poisson/gamma rate."""
+        k = 0
         while True:
-            await asyncio.sleep(_poisson_interval(request_rate, burstiness))
+            await asyncio.sleep(
+                _poisson_interval(seeds.arrival(k), request_rate, burstiness)
+            )
             await session_rate_gate.put(None)
+            k += 1
 
     async def _wait_for_rate_token() -> bool:
         """Block until a session-start permit arrives.
@@ -644,35 +916,44 @@ async def run_kv_cache_stress_benchmark(
                 return
 
             try:
-                idx, chat_session = session_queue.get_nowait()
+                indexed = session_queue.get_nowait()
             except asyncio.QueueEmpty:
                 return
+            chat_session = indexed.session
 
             # Pre-warmed sessions (prefix_turns > 0) have their KV cache
-            # populated; start them immediately. Cold-start sessions
-            # (prefix_turns == 0) are rate-gated like new arrivals.
+            # populated and start immediately; they are the in-flight
+            # population, not arrivals. Cold-start sessions (prefix_turns ==
+            # 0) are rate-gated like new arrivals.
             if use_rate_pacing and chat_session.prefix_turns == 0:
                 if await _wait_for_rate_token():
                     return
 
             lora_id = (
-                lora_manager.get_lora_for_request(idx) if lora_manager else None
+                lora_manager.get_lora_for_request(indexed.index)
+                if lora_manager
+                else None
             )
             outputs = await chat_session_driver(
                 model_id=model_id if lora_id is None else lora_id,
                 api_url=api_url,
                 request_driver=request_driver,
                 request_counter=request_counter,
-                chat_session=chat_session,
+                indexed=indexed,
                 max_chat_len=tokenizer.model_max_length,
                 sampling=sampling,
+                seeds=seeds,
                 ignore_first_turn_stats=ignore_first_turn_stats,
                 benchmark_should_end_time=benchmark_should_end_time,
                 run_prefix=run_prefix,
                 run_prefix_len=run_prefix_len,
                 est_ttft_ms=est_ttft_ms,
                 est_tpot_ms=est_tpot_ms,
+                rate_paced=use_rate_pacing,
                 use_session_id_as_cache_salt=use_session_id_as_cache_salt,
+                lora_id=lora_id,
+                disable_ignore_eos=disable_ignore_eos,
+                strip_harmony_wire_tags=strip_harmony_wire_tags,
             )
             session_id = (
                 str(chat_session.id)
@@ -729,9 +1010,11 @@ async def chat_judge_session_driver(
     benchmark_should_end_time: int | None = None,
     use_session_id_as_cache_salt: bool = False,
 ) -> list[RequestFuncOutput]:
-    """Drive one chat-judge session: every turn already has its full
-    context inlined as text in the user message, so we send
-    ``[system?, user]`` per turn without accumulating assistant responses.
+    """Drive one chat-judge session.
+
+    Every turn already has its full context inlined as text in the user
+    message, so we send ``[system?, user]`` per turn without accumulating
+    assistant responses.
 
     If the session's first message is a system prompt
     (``source="system"``), it is prepended to every user turn; otherwise
@@ -817,6 +1100,7 @@ async def chat_judge_session_driver(
         if next_delay_ms := message.delay_until_next_message:
             sleep_s = next_delay_ms / 1000
             if exceeds_deadline(sleep_s, benchmark_should_end_time):
+                await hold_until_deadline(benchmark_should_end_time)
                 return session_outputs
             await asyncio.sleep(sleep_s)
 

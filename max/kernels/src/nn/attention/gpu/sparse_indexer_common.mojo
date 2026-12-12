@@ -27,24 +27,23 @@ which keeps it usable inside a CUDA-graph capture region. A register-heap fast
 path is a possible future optimization.
 """
 
-from std.gpu import block_dim, thread_idx
+from max.gpu import block_dim, thread_idx
 from max.gpu.sync import barrier
 from std.math import min
-from std.memory import unsafe_stack_allocation
 
 from nn.topk import TopK_2, _block_reduce_topk, _topk_dead_val
 
 
-@always_inline
+@inline(.always)
 def block_select_topk[
     T: DType,
     out_idx_type: DType,
     largest: Bool = True,
 ](
-    scores: UnsafePointer[Scalar[T], MutAnyOrigin],
+    scores: MutPointer[Scalar[T], MutAnyOrigin],
     num_blocks: Int,
     k: Int,
-    out_idxs: UnsafePointer[Scalar[out_idx_type], MutAnyOrigin],
+    out_idxs: MutPointer[Scalar[out_idx_type], MutAnyOrigin],
 ):
     """Select the top-k block indices from one row of block scores.
 
@@ -86,9 +85,9 @@ def block_select_topk[
 
     # 1-element shared scratch to broadcast the winner index so every thread
     # reaches the same control-flow decision (and thus the same barriers).
-    var winner_sram = unsafe_stack_allocation[
-        1, Int, address_space=AddressSpace.SHARED
-    ]()
+    @__address_space(.shared)
+    var winner_sram_storage = Array[Int, 1](uninitialized=True)
+    var winner_sram = winner_sram_storage.unsafe_ptr()
 
     var n_written = k_batch
     for kk in range(k_batch):
@@ -118,7 +117,7 @@ def block_select_topk[
             break
 
         if tid == 0:
-            out_idxs[kk] = Scalar[DType.int](winner_p).cast[out_idx_type]()
+            out_idxs[kk] = Int(winner_p).cast[out_idx_type]()
             # Evict the winner so the next iteration cannot reselect it.
             scores[winner_p] = _topk_dead_val[T, largest]()
         # Make the eviction visible before any thread re-reads `scores`.

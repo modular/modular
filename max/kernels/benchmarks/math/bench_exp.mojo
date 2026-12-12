@@ -15,9 +15,8 @@ from std.math import *
 from std.math.math import _exp_taylor, _ldexp_impl
 from std.math.polynomial import polynomial_evaluate
 from std.ffi import external_call
-from std.sys import llvm_intrinsic, simd_width_of, size_of
+from std.sys import align_of, llvm_intrinsic, simd_width_of, size_of
 from std.sys.arg import argv
-from std.utils import IndexList
 from std.algorithm.functional import vectorize
 from std.benchmark import (
     Bench,
@@ -30,7 +29,13 @@ from std.benchmark import (
 from layout import Coord, TileTensor, row_major
 from std.builtin.range import _StridedRange
 from std.compile import compile_info
-from std.memory import bitcast, dealloc, unsafe_stack_allocation
+from std.memory import (
+    alloc,
+    Alignment,
+    Layout as AllocLayout,
+    bitcast,
+    dealloc,
+)
 
 
 def _ri(v: Int) -> Int64:
@@ -47,9 +52,10 @@ def apply[
     output: TileTensor[mut=True, dtype, ...],
 ):
     def _func[width: Int](idx: Int) {imm}:
-        output.store_linear[width=width](
-            IndexList[1](idx),
-            func(input.load_linear[width=width](IndexList[1](idx))),
+        comptime alignment = align_of[SIMD[dtype, width]]()
+        output.store[alignment=alignment](
+            Coord(idx),
+            func(input.load[width=width, alignment=alignment](Coord(idx))),
         )
 
     vectorize[simd_width_of[dtype]()](input.num_elements(), _func)
@@ -60,7 +66,7 @@ def bench_unary[
         dtype, width
     ],
     dtype: DType,
-](mut m: Bench, size_range: _StridedRange[DType.int], op_name: String) raises:
+](mut m: Bench, size_range: _StridedRange[.int], op_name: String) raises:
     for i in size_range:
         bench_unary[func, dtype](m, i, op_name)
 
@@ -71,15 +77,22 @@ def bench_unary[
     ],
     dtype: DType,
 ](mut m: Bench, size: Int, op_name: String) raises:
-    comptime alignment = 64
-    var input_ptr_alloc = alloc[Scalar[dtype]](
-        {count = size, alignment = alignment}
+    comptime alignment = Alignment.of_bytes[64]()
+    var input_ptr_alloc = alloc(
+        AllocLayout[Scalar[dtype], alignment=alignment](length=size)
     ).into_managed()
-    var input_ptr = input_ptr_alloc.unsafe_ptr()
-    var output_ptr_alloc = alloc[Scalar[dtype]](
-        {count = size, alignment = alignment}
+    # TODO(https://github.com/modular/modular/issues/7552): Drop the origin
+    # casts once a closure can pass a captured interior-origin pointer to a
+    # generic function.
+    var input_ptr = input_ptr_alloc.unsafe_ptr().unsafe_origin_cast[
+        origin_of(input_ptr_alloc)
+    ]()
+    var output_ptr_alloc = alloc(
+        AllocLayout[Scalar[dtype], alignment=alignment](length=size)
     ).into_managed()
-    var output_ptr = output_ptr_alloc.unsafe_ptr()
+    var output_ptr = output_ptr_alloc.unsafe_ptr().unsafe_origin_cast[
+        origin_of(output_ptr_alloc)
+    ]()
 
     var linspace = range(0x3000_0000, 0x42B0_0000, 1)
     for i in range(size):
@@ -89,8 +102,8 @@ def bench_unary[
     def bench(mut b: Bencher, size: Int) raises {imm}:
         def iter_fn() {imm}:
             apply[func](
-                TileTensor(input_ptr, row_major(Coord(_ri(size)))),
-                TileTensor(output_ptr, row_major(Coord(_ri(size)))),
+                TileTensor(input_ptr, row_major(_ri(size))),
+                TileTensor(output_ptr, row_major(_ri(size))),
             )
             keep(output_ptr)
 
@@ -113,7 +126,7 @@ def bench_unary[
 
 def ldexp2kf_opt[
     dtype: DType, simd_width: SIMDLength
-](x_in: SIMD[dtype, simd_width], q_in: SIMD[DType.int32, simd_width]) -> SIMD[
+](x_in: SIMD[dtype, simd_width], q_in: SIMD[.int32, simd_width]) -> SIMD[
     dtype, simd_width
 ]:
     var m = q_in >> 31
@@ -132,29 +145,25 @@ def ldexp2kf_opt[
     var u = bitcast[dtype, simd_width](m << 23)
     var x = x_in * u * u * u * u
     #   u = intBitsToFloat(((int32_t)(q + 0x7f)) << 23);
-    var xu = (
-        (q + SIMD[DType.int32, simd_width](0x7F)).cast[DType.int32]()
-    ) << 23
+    var xu = (q + 0x7F) << 23
     return x * xu.cast[dtype]()
 
 
 def pow2if[
     simd_width: SIMDLength
-](q: SIMD[DType.int32, simd_width]) -> SIMD[DType.float32, simd_width]:
-    var x = (
-        ((q + SIMD[DType.int32, simd_width](0x7F)).cast[DType.int32]())
-    ) << 23
-    return bitcast[DType.float32, simd_width](x)
+](q: SIMD[.int32, simd_width]) -> SIMD[.float32, simd_width]:
+    var x = (q + 0x7F) << 23
+    return bitcast[.float32, simd_width](x)
 
 
 def ldexp2kf[
     dtype: DType, simd_width: SIMDLength
-](d: SIMD[dtype, simd_width], e: SIMD[DType.int32, simd_width]) -> SIMD[
+](d: SIMD[dtype, simd_width], e: SIMD[.int32, simd_width]) -> SIMD[
     dtype, simd_width
 ]:
     # return d * (pow2if[simd_width](e >> 1) * pow2if[simd_width](e - (e >> 1))).cast[dtype]();
     var result = d * (pow2if[simd_width](e)).cast[dtype]()
-    var y = bitcast[DType.int32, simd_width](result)
+    var y = bitcast[.int32, simd_width](result)
 
     var msb = y
     for _ in range(32):
@@ -172,7 +181,7 @@ def ldexp2kf[
 
 # `bench_unary` takes an unconstrained function, so the stdlib `exp` reaches it
 # through a wrapper that states no obligation of its own.
-@always_inline
+@inline(.always)
 def exp_mojo[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
@@ -180,7 +189,7 @@ def exp_mojo[
     return exp(x)
 
 
-@always_inline
+@inline(.always)
 def exp_libm[
     dtype: DType, simd_width: SIMDLength
 ](arg: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
@@ -191,10 +200,10 @@ def exp_libm[
     return res
 
 
-@always_inline
+@inline(.always)
 def ldexp_libm[
     dtype: DType, simd_width: SIMDLength
-](arg: SIMD[dtype, simd_width], e: SIMD[DType.int32, simd_width]) -> SIMD[
+](arg: SIMD[dtype, simd_width], e: SIMD[.int32, simd_width]) -> SIMD[
     dtype, simd_width
 ]:
     var res = SIMD[dtype, simd_width]()
@@ -227,15 +236,15 @@ def exp_sleef[
     u = u.fma(s, 0.5)
     u = s * s * u + s
 
-    return q.eq(0).select(u, ldexp2kf(u + 1, q.cast[DType.int32]()) - 1)
+    return q.eq(0).select(u, ldexp2kf(u + 1, q.cast[.int32]()) - 1)
 
 
-@always_inline
+@inline(.always)
 def _exp_taylor0[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
-    comptime coefficients: List[Scalar[dtype]] = [
-        1.0,
+    comptime coefficients = [
+        Scalar[dtype](1.0),
         1.0,
         0.5,
         0.16666666666666666667,
@@ -247,7 +256,7 @@ def _exp_taylor0[
     return polynomial_evaluate[coefficients](x)
 
 
-@always_inline
+@inline(.always)
 def exp_mojo_opt[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
@@ -268,14 +277,14 @@ def exp_mojo_opt[
 
     var r = k.fma(neg_ln2, xc)
     # var r = k.fma(-L2Lf, k.fma(-L2Uf, xc))
-    var taylor_result = _exp_taylor0(r.cast[im_type]()).cast[dtype]()
-    var expr = ldexp(taylor_result, k.cast[DType.int32]())
+    var taylor_result = _exp_taylor0(r).cast[dtype]()
+    var expr = ldexp(taylor_result, k.cast[.int32]())
     return expr
     # var val1 = (expr > min_val).select(expr, SIMD[dtype,simd_width](0))
     # return (val1 < max_val).select(val1, SIMD[dtype,simd_width](inf[dtype]()))
 
 
-@always_inline
+@inline(.always)
 def exp_mojo_opt2[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
@@ -296,16 +305,16 @@ def exp_mojo_opt2[
 
     var taylor_result = _exp_taylor(r)
 
-    var expr = ldexp(taylor_result, k.cast[DType.int32]())
+    var expr = ldexp(taylor_result, k.cast[.int32]())
     return expr
 
 
-@always_inline
+@inline(.always)
 def _exp_taylor3[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
-    comptime coefficients: List[Scalar[dtype]] = [
-        0.5,
+    comptime coefficients = [
+        Scalar[dtype](0.5),
         0.16666666666666666667,
         0.041666666666666666667,
         0.0083333333333333333333,
@@ -315,7 +324,7 @@ def _exp_taylor3[
     return polynomial_evaluate[coefficients](x)
 
 
-@always_inline
+@inline(.always)
 def exp_mojo_opt3[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
@@ -339,7 +348,7 @@ def exp_mojo_opt3[
     return expr
 
 
-@always_inline
+@inline(.always)
 def _exp_taylor_mlas[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
@@ -356,7 +365,7 @@ def _exp_taylor_mlas[
     ](x)
 
 
-@always_inline
+@inline(.always)
 def exp_mlas[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
@@ -374,19 +383,19 @@ def exp_mlas[
     var k = floor(xc.fma(inv_lg2, 0.5))
     var r = k.fma(neg_ln2_hi, xc)
     var rr = k.fma(neg_ln2_lo, r)
-    return max(ldexp(_exp_taylor_mlas(rr), k.cast[DType.int32]()), xc)
+    return max(ldexp(_exp_taylor_mlas(rr), k.cast[.int32]()), xc)
 
 
-@always_inline
+@inline(.always)
 def llvm_ldexp[
     dtype: DType, simd_width: SIMDLength
-](x: SIMD[dtype, simd_width], exp: SIMD[DType.int32, simd_width]) -> SIMD[
+](x: SIMD[dtype, simd_width], exp: SIMD[.int32, simd_width]) -> SIMD[
     dtype, simd_width
 ]:
     return llvm_intrinsic["llvm.ldexp", type_of(x)](x, exp)
 
 
-@always_inline
+@inline(.always)
 def mlas_llvm_ldexp[
     dtype: DType, simd_width: SIMDLength
 ](x: SIMD[dtype, simd_width]) -> SIMD[dtype, simd_width]:
@@ -404,7 +413,7 @@ def mlas_llvm_ldexp[
     var k = floor(xc.fma(inv_lg2, 0.5))
     var r = k.fma(neg_ln2_hi, xc)
     var rr = k.fma(neg_ln2_lo, r)
-    return max(llvm_ldexp(_exp_taylor_mlas(rr), k.cast[DType.int32]()), xc)
+    return max(llvm_ldexp(_exp_taylor_mlas(rr), k.cast[.int32]()), xc)
 
 
 def accuracy_test() raises:
@@ -412,18 +421,19 @@ def accuracy_test() raises:
     comptime delta_max = 15
     comptime delta_range = delta_max - delta_min + 1
 
-    var deltas_ptr = unsafe_stack_allocation[delta_range, DType.int32]()
+    var deltas_storage = Array[Int32, delta_range](uninitialized=True)
+    var deltas_ptr = deltas_storage.unsafe_ptr()
     var deltas = TileTensor(deltas_ptr, row_major[delta_range]())
-    _ = deltas.fill(Scalar[DType.int32](0))
+    _ = deltas.fill(Int32(0))
 
     for i in range(0x3000_0000, 0x42B0_0000, 1):
-        var f = bitcast[DType.float32, 1](UInt32(i))
+        var f = bitcast[.float32, 1](UInt32(i))
 
         var r1 = exp_mojo_opt3(f)
         var r2 = exp_libm(f)
 
-        var i1 = bitcast[DType.int32, 1](r1)
-        var i2 = bitcast[DType.int32, 1](r2)
+        var i1 = bitcast[.int32, 1](r1)
+        var i2 = bitcast[.int32, 1](r2)
 
         var diff = i1 - i2
         var id = Int(diff.clamp(delta_min, delta_max))
@@ -440,7 +450,7 @@ def main() raises:
     var args = argv()
     for arg in args:
         if arg == "-c":
-            print(compile_info[llvm_ldexp[DType.float32, 4]]())
+            print(compile_info[llvm_ldexp[.float32, 4]]())
             return
 
     var m = Bench()

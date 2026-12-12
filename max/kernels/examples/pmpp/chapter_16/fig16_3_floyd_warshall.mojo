@@ -16,12 +16,12 @@
 
 from std.itertools import product
 
-comptime INF = Float32.MAX
+comptime INF = Float32.max
 
 # ========================== CPU IMPLEMENTATION ==========================
 
 
-def floyd_warshall_cpu(dist: UnsafePointer[mut=True, Float32, _], V: Int):
+def floyd_warshall_cpu(dist: MutPointer[Float32, _], V: Int):
     """CPU version of Floyd-Warshall algorithm (matches Fig 16.3 pseudo-code).
 
     Args:
@@ -47,7 +47,7 @@ def floyd_warshall_cpu(dist: UnsafePointer[mut=True, Float32, _], V: Int):
                 dist[idx_ij] = new_dist
 
 
-def initialize_dist(dist: UnsafePointer[mut=True, Float32, _], V: Int):
+def initialize_dist(dist: MutPointer[Float32, _], V: Int):
     """Initialize distance matrix to infinity.
 
     Args:
@@ -59,8 +59,8 @@ def initialize_dist(dist: UnsafePointer[mut=True, Float32, _], V: Int):
 
 
 def verify_results(
-    result: UnsafePointer[Float32, _],
-    expected: UnsafePointer[Float32, _],
+    result: Pointer[Float32, _],
+    expected: Pointer[Float32, _],
     V: Int,
 ) -> Bool:
     """Verify Floyd-Warshall results.
@@ -101,10 +101,10 @@ def test_floyd_warshall() raises:
     print("Testing Floyd-Warshall algorithm (CPU version)...")
 
     var V = 4  # Number of vertices
-    var dist = alloc[Float32](V * V)
+    var dist = List(length=V * V, fill=Float32(0))
 
     # Initialize nearest neighbors to actual distance, all others = infinity
-    initialize_dist(dist, V)
+    initialize_dist(dist.unsafe_ptr(), V)
 
     # Example graph from typical Floyd-Warshall examples:
     # Set distances for edges
@@ -118,7 +118,7 @@ def test_floyd_warshall() raises:
         dist[i * V + i] = 0.0
 
     # Run Floyd-Warshall
-    floyd_warshall_cpu(dist, V)
+    floyd_warshall_cpu(dist.unsafe_ptr(), V)
 
     # Print results
     print("\nShortest distances between all pairs:")
@@ -133,7 +133,7 @@ def test_floyd_warshall() raises:
         print(row_str)
 
     # Verify expected results
-    var expected = alloc[Float32](V * V)
+    var expected = List(length=V * V, fill=Float32(0))
     # Expected shortest paths for the example graph
     expected[0 * V + 0] = 0.0  # 0 to 0
     expected[0 * V + 1] = 5.0  # 0 to 1 (direct)
@@ -152,15 +152,12 @@ def test_floyd_warshall() raises:
     expected[3 * V + 2] = INF  # 3 to 2 (no path)
     expected[3 * V + 3] = 0.0  # 3 to 3
 
-    var passed = verify_results(dist, expected, V)
+    var passed = verify_results(dist.unsafe_ptr(), expected.unsafe_ptr(), V)
 
     if passed:
         print("\n✓ All tests passed!")
     else:
         raise Error("Tests failed!")
-
-    dist.free()
-    expected.free()
 
 
 def main() raises:

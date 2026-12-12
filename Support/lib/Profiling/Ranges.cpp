@@ -38,7 +38,8 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
-#include <string_view>
+
+#include "llvm/ADT/StringRef.h"
 
 namespace M::Profiling {
 
@@ -106,7 +107,7 @@ void registerCurrentThreadSlow() {
 
 } // namespace Detail
 
-void rangeBegin(std::string_view name, uint32_t color) {
+void rangeBegin(StringRef name, uint32_t color) {
   // Gate first (contract in Ranges.h): outside a live trace this is one
   // predicted branch. enable()-driven traces raise the gate only after
   // acquire() stored the process-global sink, so the cache read below
@@ -120,13 +121,30 @@ void rangeBegin(std::string_view name, uint32_t color) {
     sink->rangeBegin(name, color);
 }
 
-void rangeBeginWithId(uint64_t correlationId, std::string_view name,
-                      uint32_t color) {
+void rangeBeginWithId(uint64_t correlationId, StringRef name, uint32_t color) {
   if (!isRangeRecordingActive())
     return;
   if (const Detail::RangeSink *sink =
           Detail::getCachedSink().load(std::memory_order_acquire))
     sink->rangeBeginWithId(correlationId, name, color);
+}
+
+bool rangeBeginSpanOnly(StringRef name, uint32_t color) {
+  if (!isRangeRecordingActive())
+    return false;
+  const Detail::RangeSink *sink =
+      Detail::getCachedSink().load(std::memory_order_acquire);
+  return sink && sink->rangeBeginSpanOnly &&
+         sink->rangeBeginSpanOnly(name, color);
+}
+
+void setTraceMetadata(StringRef key, StringRef value) {
+  if (!isRangeRecordingActive())
+    return;
+  const Detail::RangeSink *sink =
+      Detail::getCachedSink().load(std::memory_order_acquire);
+  if (sink && sink->setTraceMetadata)
+    sink->setTraceMetadata(key, value);
 }
 
 void rangeEnd() {
@@ -170,6 +188,12 @@ void disable() {
   Detail::getEnabledGate().store(false, std::memory_order_release);
 }
 
+bool disableCollecting(TraceVisitor visitor, bool save) {
+  const Detail::RangeSink *sink = Detail::acquire(Detail::SinkRequest::Observe);
+  return sink && sink->disableCollecting &&
+         sink->disableCollecting(visitor, save);
+}
+
 void activatePendingTrace() {
   if (const Detail::RangeSink *sink =
           Detail::acquire(Detail::SinkRequest::DeviceInit))
@@ -193,6 +217,15 @@ bool haveProfiler() noexcept {
   return Detail::acquire(Detail::SinkRequest::Attach) != nullptr;
 }
 
+bool requestBurst(StringRef reason) {
+  if (!isEnabled())
+    return false;
+  if (const Detail::RangeSink *sink =
+          Detail::acquire(Detail::SinkRequest::Observe))
+    return sink->requestBurst(reason);
+  return false;
+}
+
 bool canRecord() {
   if (const Detail::RangeSink *sink =
           Detail::acquire(Detail::SinkRequest::Attach))
@@ -210,7 +243,7 @@ ProfilerState state() {
   return isEnabled() ? ProfilerState::Active : ProfilerState::Idle;
 }
 
-std::string_view stateName(ProfilerState s) {
+StringRef stateName(ProfilerState s) {
   switch (s) {
   case ProfilerState::Idle:
     return "idle";
@@ -222,6 +255,25 @@ std::string_view stateName(ProfilerState s) {
     return "flushing";
   }
   return "idle";
+}
+
+RangeScope::RangeScope(StringRef name, uint32_t color)
+    : enabled_(isRangeRecordingActive()) {
+  if (enabled_)
+    rangeBegin(name, color);
+}
+
+RangeScope::~RangeScope() {
+  if (enabled_)
+    rangeEnd();
+}
+
+SpanScope::SpanScope(StringRef name, uint32_t color)
+    : enabled_(isRangeRecordingActive() && rangeBeginSpanOnly(name, color)) {}
+
+SpanScope::~SpanScope() {
+  if (enabled_)
+    rangeEnd();
 }
 
 } // namespace M::Profiling

@@ -11,18 +11,21 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.gpu import global_idx
+from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal, TestSuite
 
 
 def vec_func[
-    op: def(Float32, Float32) capturing[_] -> Float32
+    OpType: ImplicitlyCopyable
+    & RegisterPassable
+    & def(Float32, Float32) -> Float32
 ](
-    in0: Pointer[Float32, MutAnyOrigin],
-    in1: Pointer[Float32, MutAnyOrigin],
+    in0: Pointer[Float32, ImmAnyOrigin],
+    in1: Pointer[Float32, ImmAnyOrigin],
     output: Pointer[Float32, MutAnyOrigin],
     len_dev: Int32,
+    op: OpType,
 ):
     # `Int` is not device-passable; widen the fixed-width arg.
     var len = Int(len_dev)
@@ -35,42 +38,34 @@ def vec_func[
 
 
 # Force the capture to be captured instead of inlined away.
-@no_inline
+@inline(.never)
 def run_binary_add(ctx: DeviceContext, capture: Float32) raises:
     print("== run_binary_add")
 
     comptime length = 1024
 
-    var in0 = ctx.enqueue_create_buffer[DType.float32](length)
-    var in1 = ctx.enqueue_create_buffer[DType.float32](length)
-    var out = ctx.enqueue_create_buffer[DType.float32](length)
+    var in0 = ctx.enqueue_create_buffer[.float32](length)
+    var in1 = ctx.enqueue_create_buffer[.float32](length)
+    var out = ctx.enqueue_create_buffer[.float32](length)
 
     with in0.map_to_host() as in0_host, in1.map_to_host() as in1_host:
         for i in range(length):
             in0_host[i] = Float32(i)
             in1_host[i] = 2
 
-    @__parameter
-    def add(lhs: Float32, rhs: Float32) -> Float32:
+    def add(lhs: Float32, rhs: Float32) {var capture} -> Float32:
         return capture + lhs + rhs
 
     var block_dim = 32
-    comptime kernel = vec_func[add]
+    comptime kernel = vec_func[type_of(add)]
     ctx.enqueue_function[kernel](
         in0,
         in1,
         out,
         Int32(length),
+        host_args=(add,),
         grid_dim=(length // block_dim),
         block_dim=(block_dim),
-    )
-    print(
-        "number of captures:",
-        ctx.compile_function[vec_func[add]]()._func_impl.num_captures,
-    )
-    assert_equal(
-        ctx.compile_function[vec_func[add]]()._func_impl.num_captures,
-        1,
     )
     ctx.synchronize()
 

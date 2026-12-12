@@ -14,24 +14,23 @@
 from std.math import ceildiv
 from std.math.uutils import udivmod
 
-from std.gpu import block_idx, global_idx, thread_idx
+from max.gpu import block_idx, global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import (
-    unsafe_memset_zero,
-    unsafe_stack_allocation,
-)
-from layout import Coord, Idx, TileTensor, row_major
+from std.memory import unsafe_memset_zero
+from layout import TileTensor, row_major
 
 comptime TILE_SZ_A = 128
 comptime TILE_SZ_B = 16
 comptime TILE_SZ_RATIO = TILE_SZ_A // TILE_SZ_B
 
 
-def matmul(
-    a_ptr: UnsafePointer[Scalar[DType.int], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.int], MutAnyOrigin],
-    c_ptr: UnsafePointer[Scalar[DType.int], MutAnyOrigin],
+def matmul[
+    a_origin: MutOrigin, b_origin: MutOrigin, c_origin: MutOrigin
+](
+    a_ptr: MutPointer[Int, a_origin],
+    b_ptr: MutPointer[Int, b_origin],
+    c_ptr: MutPointer[Int, c_origin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
@@ -40,9 +39,9 @@ def matmul(
     var m = Int(m_dev)
     var n = Int(n_dev)
     var k = Int(k_dev)
-    var a = TileTensor(a_ptr, row_major(Coord(m, k)))
-    var b = TileTensor(b_ptr, row_major(Coord(k, n)))
-    var c = TileTensor(c_ptr, row_major(Coord(m, n)))
+    var a = TileTensor(a_ptr, row_major(m, k))
+    var b = TileTensor(b_ptr, row_major(k, n))
+    var c = TileTensor(c_ptr, row_major(m, n))
 
     # Compute C = A x B
     #   where A is a (m x k) matrix
@@ -54,18 +53,19 @@ def matmul(
     # NOTE: A and C are column major, B is row major.
 
     # Allocate B array into shared memory for tiling.
-    var b_shared = unsafe_stack_allocation[
-        TILE_SZ_RATIO * TILE_SZ_B,
-        DType.int,
-        address_space=AddressSpace.SHARED,
-    ]()
+    @__address_space(.shared)
+    var b_shared_storage = Array[Scalar[DType.int], TILE_SZ_RATIO * TILE_SZ_B](
+        uninitialized=True
+    )
+    var b_shared = b_shared_storage.unsafe_ptr()
 
     # Thread indexing offsets.
     var row = global_idx.x
     var col = block_idx.y * TILE_SZ_B
 
     # Privatization of the C matrix.
-    var c_reg = unsafe_stack_allocation[TILE_SZ_B, DType.int]()
+    var c_reg_storage = Array[Scalar[DType.int], TILE_SZ_B](uninitialized=True)
+    var c_reg = c_reg_storage.unsafe_ptr()
 
     unsafe_memset_zero(c_reg, TILE_SZ_B)
 
@@ -75,7 +75,7 @@ def matmul(
 
         # Load the B matrix into shared memory.
         var b_val = Int(b[tile_idx * TILE_SZ_RATIO + i, col + j])
-        b_shared[i * TILE_SZ_B + j] = Scalar[DType.int](b_val)
+        b_shared[i * TILE_SZ_B + j] = Int(b_val)
 
         barrier()
 
@@ -91,15 +91,14 @@ def matmul(
             # Compute the output element for each thread.
             for out_idx in range(TILE_SZ_B):
                 c_reg[out_idx] += (
-                    Scalar[DType.int](a_reg)
-                    * b_shared[idx * TILE_SZ_RATIO + out_idx]
+                    Int(a_reg) * b_shared[idx * TILE_SZ_RATIO + out_idx]
                 )
         barrier()
 
     # Store the values into the output matrix.
     for out_idx in range(TILE_SZ_B):
         if row < m and col + out_idx < n:
-            c[row, col + out_idx] = c_reg.load(out_idx)
+            c[row, col + out_idx] = c_reg.unsafe_load(out_idx)
 
 
 def run_matmul(ctx: DeviceContext) raises:
@@ -109,34 +108,22 @@ def run_matmul(ctx: DeviceContext) raises:
     comptime n = 512
     comptime k = 512
 
-    var a_host_ptr = alloc[Scalar[DType.int]](m * k)
-    var b_host_ptr = alloc[Scalar[DType.int]](k * n)
-    var c_host_ptr = alloc[Scalar[DType.int]](m * n)
+    var a_host_ptr = List(length=m * k, fill=1)
+    var b_host_ptr = List(length=k * n, fill=1)
+    var c_host_ptr = List(length=m * n, fill=0)
 
-    var a_host = TileTensor(a_host_ptr, row_major[m, k]())
-    var b_host = TileTensor(b_host_ptr, row_major[k, n]())
     var c_host = TileTensor(c_host_ptr, row_major[m, n]())
 
-    for i in range(m):
-        for j in range(k):
-            a_host[i, j] = 1
-
-    for i in range(k):
-        for j in range(n):
-            b_host[i, j] = 1
-
-    for i in range(m):
-        for j in range(n):
-            c_host[i, j] = 0
-
-    var a_device = ctx.enqueue_create_buffer[DType.int](m * k)
-    var b_device = ctx.enqueue_create_buffer[DType.int](k * n)
-    var c_device = ctx.enqueue_create_buffer[DType.int](m * n)
+    var a_device = ctx.enqueue_create_buffer[.int](m * k)
+    var b_device = ctx.enqueue_create_buffer[.int](k * n)
+    var c_device = ctx.enqueue_create_buffer[.int](m * n)
 
     ctx.enqueue_copy(a_device, a_host_ptr)
     ctx.enqueue_copy(b_device, b_host_ptr)
 
-    ctx.enqueue_function[matmul](
+    ctx.enqueue_function[
+        matmul[origin_of(a_device), origin_of(b_device), origin_of(c_device)]
+    ](
         a_device,
         b_device,
         c_device,
@@ -149,10 +136,13 @@ def run_matmul(ctx: DeviceContext) raises:
 
     ctx.enqueue_copy(c_host_ptr, c_device)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host_ptr^
+    _ = b_host_ptr^
 
     for i in range(10):
         for j in range(10):
-            print("at index = [", i, ",", j, "]the value is", c_host[i, j])
+            print(t"at index = [ {i} , {j} ]the value is {c_host[i, j]}")
 
 
 def main() raises:

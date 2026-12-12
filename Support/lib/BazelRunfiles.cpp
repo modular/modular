@@ -61,20 +61,20 @@ static constexpr llvm::StringLiteral kNVPTXWorkspace = "nvptxcompiler_x86_64";
 static constexpr RunfileMapping kRunfileMappings[] = {
     {"crash_reporting.handler_path", "crashpad", "modular-crashpad-handler",
      false, ""},
-    {"mojo-max.driver_path", "", "KGEN/tools/mojo/mojo", false, ""},
+    {"mojo-max.driver_path", "", "Mojo/tools/mojo/mojo", false, ""},
     {"mojo-max.lld_path", "llvm-project", "lld/lld", false, ""},
     {"mojo-max.lldb_path", "llvm-project", "lldb/lldb", false, ""},
     {"mojo-max.lsp_server_path", "",
-     "KGEN/tools/mojo-lsp-server/mojo-lsp-server", false, ""},
+     "Mojo/tools/mojo-lsp-server/mojo-lsp-server", false, ""},
     {"mojo-max.repl_entry_point", "",
-     "KGEN/tools/mojo-repl-entry-point/mojo-repl-entry-point", false, ""},
+     "Mojo/tools/mojo-repl-entry-point/mojo-repl-entry-point", false, ""},
 
     // Shared libraries
     {"mojo-max.mgprt_path", "", "GraphCompiler", true, "MGPRT"},
-    {"mojo-max.compilerrt_path", "", "KGEN", true, "KGENCompilerRTShared"},
-    {"mojo-max.lldb_plugin_path", "", "KGEN", true, "MojoLLDB"},
+    {"mojo-max.compilerrt_path", "", "Mojo", true, "KGENCompilerRTShared"},
+    {"mojo-max.lldb_plugin_path", "", "Mojo", true, "MojoLLDB"},
 
-    {"max.lib_path", "", "max/internal", true, "max"},
+    {"max.lib_path", "", "max/lib/max_license", true, "max"},
 
     // Directory paths. The upstream NIXL transport plugins live in per-vendor
     // cpu/, cuda/, cuda-verbs/, rocm/, rocm-verbs/, and rocm-uccl/
@@ -84,6 +84,11 @@ static constexpr RunfileMapping kRunfileMappings[] = {
     // cpu flavor: it is the only one staged unconditionally — the GPU flavors
     // are select()ed per vendor in consumers' data deps.
     {"nixl_plugin_dir", "nixl_upstream", "cpu/libplugin_UCX.so", false, ""},
+
+    // Compiler plugins are dlopened, so no RPATH points at them and a
+    // bazel-built compiler has to locate their directory here.
+    {"mojo-max.compiler_plugin_dir", "", "Mojo/mojo-compiler-plugins", false,
+     ""},
 
     // The NVPTX compiler (PTX->cubin) is dlopened on demand rather than linked,
     // so no RPATH points at it and it has to be located explicitly. Not a

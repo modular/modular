@@ -58,11 +58,16 @@ class BertModelConfig(ArchConfigWithBoundedMaxSeqLen, ArchConfig):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes a BertModelConfig instance from pipeline configuration.
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The model config entry this config is built from,
+                or ``None`` with the entry taken from ``pipeline_config``.
+            max_seq_len: The sequence length the graph is traced for.
 
         Returns:
             An initialized BertModelConfig instance.
@@ -88,8 +93,6 @@ class BertModelConfig(ArchConfigWithBoundedMaxSeqLen, ArchConfig):
             ),
             pool_embeddings=model_config.pool_embeddings,
             huggingface_config=huggingface_config,
-            max_seq_len=cls.calculate_max_seq_len(
-                pipeline_config, huggingface_config, model_config
-            ),
+            max_seq_len=max_seq_len,
             quantization_encoding=quantization_encoding,
         )

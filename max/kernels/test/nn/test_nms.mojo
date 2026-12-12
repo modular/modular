@@ -16,6 +16,7 @@ from layout import Coord, TileTensor, row_major
 from nn.nms import non_max_suppression, non_max_suppression_shape_func
 
 from std.utils import IndexList
+from std.utils.index import Index
 
 
 struct BoxCoords[dtype: DType](TrivialRegisterPassable):
@@ -78,7 +79,7 @@ def fill_scores[
 ):
     comptime assert scores.flat_rank == 3
     var num_boxes = len(scores_list) // batch_size // num_classes
-    var shape = IndexList[3](batch_size, num_classes, num_boxes)
+    var shape = Index(batch_size, num_classes, num_boxes)
     for i in range(len(scores_list)):
         var coords = linear_offset_to_coords(i, shape)
         scores[coords[0], coords[1], coords[2]] = scores_list[i]
@@ -97,7 +98,7 @@ def test_case[
     scores_list: Span[Scalar[dtype], ...],
 ):
     # Create boxes tensor
-    var boxes_shape = IndexList[3](batch_size, num_boxes, 4)
+    var boxes_shape = Index(batch_size, num_boxes, 4)
     var boxes_storage = List(
         length=boxes_shape.flattened_length(), fill=Scalar[dtype](0)
     )
@@ -108,7 +109,7 @@ def test_case[
     fill_boxes[dtype](batch_size, box_list, boxes)
 
     # Create scores tensor
-    var scores_shape = IndexList[3](batch_size, num_classes, num_boxes)
+    var scores_shape = Index(batch_size, num_classes, num_boxes)
     var scores_storage = List(
         length=scores_shape.flattened_length(), fill=Scalar[dtype](0)
     )
@@ -125,7 +126,7 @@ def test_case[
         iou_threshold,
         score_threshold,
     )
-    var idxs_shape = IndexList[2](shape[0], shape[1])
+    var idxs_shape = Index(shape[0], shape[1])
     var idxs_storage = List(length=idxs_shape.flattened_length(), fill=Int64(0))
     var selected_idxs = TileTensor(
         idxs_storage,
@@ -140,7 +141,7 @@ def test_case[
         score_threshold,
     )
 
-    for i in range(Int(selected_idxs.layout.shape[0]().value())):
+    for i in range(Int(selected_idxs.dim[0]())):
         print(selected_idxs[i, 0], end="")
         print(",", end="")
         print(selected_idxs[i, 1], end="")
@@ -154,103 +155,103 @@ def main():
     def test_no_score_threshold():
         print("== test_no_score_threshold")
         var box_list = [
-            BoxCoords[DType.float32](0.0, 0.0, 1.0, 1.0),
-            BoxCoords[DType.float32](0.0, 0.1, 1.0, 1.1),
-            BoxCoords[DType.float32](0.0, -0.1, 1.0, 0.9),
-            BoxCoords[DType.float32](0.0, 10.0, 1.0, 11.0),
-            BoxCoords[DType.float32](0.0, 10.1, 1.0, 11.1),
-            BoxCoords[DType.float32](0.0, 100.0, 1.0, 101.0),
+            BoxCoords[.float32](0.0, 0.0, 1.0, 1.0),
+            BoxCoords[.float32](0.0, 0.1, 1.0, 1.1),
+            BoxCoords[.float32](0.0, -0.1, 1.0, 0.9),
+            BoxCoords[.float32](0.0, 10.0, 1.0, 11.0),
+            BoxCoords[.float32](0.0, 10.1, 1.0, 11.1),
+            BoxCoords[.float32](0.0, 100.0, 1.0, 101.0),
         ]
         var scores_list: List[Float32] = [0.9, 0.75, 0.6, 0.95, 0.5, 0.3]
 
-        test_case[DType.float32](
+        test_case[.float32](
             1, 1, 6, Float32(0.5), Float32(0.0), 3, box_list, scores_list
         )
 
     def test_flipped_coords():
         print("== test_flipped_coords")
         var box_list = [
-            BoxCoords[DType.float32](1.0, 1.0, 0.0, 0.0),
-            BoxCoords[DType.float32](1.0, 1.1, 0.0, 0.1),
-            BoxCoords[DType.float32](1.0, 0.9, 0.0, -0.1),
-            BoxCoords[DType.float32](1.0, 11.0, 0.0, 10.0),
-            BoxCoords[DType.float32](1.0, 11.1, 0.0, 10.1),
-            BoxCoords[DType.float32](1.0, 101.0, 0.0, 100.0),
+            BoxCoords[.float32](1.0, 1.0, 0.0, 0.0),
+            BoxCoords[.float32](1.0, 1.1, 0.0, 0.1),
+            BoxCoords[.float32](1.0, 0.9, 0.0, -0.1),
+            BoxCoords[.float32](1.0, 11.0, 0.0, 10.0),
+            BoxCoords[.float32](1.0, 11.1, 0.0, 10.1),
+            BoxCoords[.float32](1.0, 101.0, 0.0, 100.0),
         ]
         var scores_list: List[Float32] = [0.9, 0.75, 0.6, 0.95, 0.5, 0.3]
 
-        test_case[DType.float32](
+        test_case[.float32](
             1, 1, 6, Float32(0.5), Float32(0.0), 3, box_list, scores_list
         )
 
     def test_reflect_over_yx():
         print("== test_reflect_over_yx")
         var box_list = [
-            BoxCoords[DType.float32](-1.0, -1.0, 0.0, 0.0),
-            BoxCoords[DType.float32](-1.0, -1.1, 0.0, -0.1),
-            BoxCoords[DType.float32](-1.0, -0.9, 0.0, 0.1),
-            BoxCoords[DType.float32](-1.0, -11.0, 0.0, -10.0),
-            BoxCoords[DType.float32](-1.0, -11.1, 0.0, -10.1),
-            BoxCoords[DType.float32](-1.0, -101.0, 0.0, -100.0),
+            BoxCoords[.float32](-1.0, -1.0, 0.0, 0.0),
+            BoxCoords[.float32](-1.0, -1.1, 0.0, -0.1),
+            BoxCoords[.float32](-1.0, -0.9, 0.0, 0.1),
+            BoxCoords[.float32](-1.0, -11.0, 0.0, -10.0),
+            BoxCoords[.float32](-1.0, -11.1, 0.0, -10.1),
+            BoxCoords[.float32](-1.0, -101.0, 0.0, -100.0),
         ]
         var scores_list: List[Float32] = [0.9, 0.75, 0.6, 0.95, 0.5, 0.3]
 
-        test_case[DType.float32](
+        test_case[.float32](
             1, 1, 6, Float32(0.5), Float32(0.0), 3, box_list, scores_list
         )
 
     def test_score_threshold():
         print("== test_score_threshold")
         var box_list = [
-            BoxCoords[DType.float32](0.0, 0.0, 1.0, 1.0),
-            BoxCoords[DType.float32](0.0, 0.1, 1.0, 1.1),
-            BoxCoords[DType.float32](0.0, -0.1, 1.0, 0.9),
-            BoxCoords[DType.float32](0.0, 10.0, 1.0, 11.0),
-            BoxCoords[DType.float32](0.0, 10.1, 1.0, 11.1),
-            BoxCoords[DType.float32](0.0, 100.0, 1.0, 101.0),
+            BoxCoords[.float32](0.0, 0.0, 1.0, 1.0),
+            BoxCoords[.float32](0.0, 0.1, 1.0, 1.1),
+            BoxCoords[.float32](0.0, -0.1, 1.0, 0.9),
+            BoxCoords[.float32](0.0, 10.0, 1.0, 11.0),
+            BoxCoords[.float32](0.0, 10.1, 1.0, 11.1),
+            BoxCoords[.float32](0.0, 100.0, 1.0, 101.0),
         ]
         var scores_list: List[Float32] = [0.9, 0.75, 0.6, 0.95, 0.5, 0.3]
 
-        test_case[DType.float32](
+        test_case[.float32](
             1, 1, 6, Float32(0.5), Float32(0.4), 3, box_list, scores_list
         )
 
     def test_limit_outputs():
         print("== test_limit_outputs")
         var box_list = [
-            BoxCoords[DType.float32](0.0, 0.0, 1.0, 1.0),
-            BoxCoords[DType.float32](0.0, 0.1, 1.0, 1.1),
-            BoxCoords[DType.float32](0.0, -0.1, 1.0, 0.9),
-            BoxCoords[DType.float32](0.0, 10.0, 1.0, 11.0),
-            BoxCoords[DType.float32](0.0, 10.1, 1.0, 11.1),
-            BoxCoords[DType.float32](0.0, 100.0, 1.0, 101.0),
+            BoxCoords[.float32](0.0, 0.0, 1.0, 1.0),
+            BoxCoords[.float32](0.0, 0.1, 1.0, 1.1),
+            BoxCoords[.float32](0.0, -0.1, 1.0, 0.9),
+            BoxCoords[.float32](0.0, 10.0, 1.0, 11.0),
+            BoxCoords[.float32](0.0, 10.1, 1.0, 11.1),
+            BoxCoords[.float32](0.0, 100.0, 1.0, 101.0),
         ]
         var scores_list: List[Float32] = [0.9, 0.75, 0.6, 0.95, 0.5, 0.3]
 
-        test_case[DType.float32](
+        test_case[.float32](
             1, 1, 6, Float32(0.5), Float32(0.0), 2, box_list, scores_list
         )
 
     def test_single_box():
         print("== test_single_box")
         var box_list = [
-            BoxCoords[DType.float32](0.0, 0.0, 1.0, 1.0),
+            BoxCoords[.float32](0.0, 0.0, 1.0, 1.0),
         ]
         var scores_list: List[Float32] = [0.9]
 
-        test_case[DType.float32](
+        test_case[.float32](
             1, 1, 1, Float32(0.5), Float32(0.0), 2, box_list, scores_list
         )
 
     def test_two_classes():
         print("== test_two_classes")
         var box_list = [
-            BoxCoords[DType.float32](0.0, 0.0, 1.0, 1.0),
-            BoxCoords[DType.float32](0.0, 0.1, 1.0, 1.1),
-            BoxCoords[DType.float32](0.0, -0.1, 1.0, 0.9),
-            BoxCoords[DType.float32](0.0, 10.0, 1.0, 11.0),
-            BoxCoords[DType.float32](0.0, 10.1, 1.0, 11.1),
-            BoxCoords[DType.float32](0.0, 100.0, 1.0, 101.0),
+            BoxCoords[.float32](0.0, 0.0, 1.0, 1.0),
+            BoxCoords[.float32](0.0, 0.1, 1.0, 1.1),
+            BoxCoords[.float32](0.0, -0.1, 1.0, 0.9),
+            BoxCoords[.float32](0.0, 10.0, 1.0, 11.0),
+            BoxCoords[.float32](0.0, 10.1, 1.0, 11.1),
+            BoxCoords[.float32](0.0, 100.0, 1.0, 101.0),
         ]
         var scores_list: List[Float32] = [
             0.9,
@@ -267,25 +268,25 @@ def main():
             0.3,
         ]
 
-        test_case[DType.float32](
+        test_case[.float32](
             1, 2, 6, Float32(0.5), Float32(0.0), 2, box_list, scores_list
         )
 
     def test_two_batches():
         print("== test_two_batches")
         var box_list = [
-            BoxCoords[DType.float32](0.0, 0.0, 1.0, 1.0),
-            BoxCoords[DType.float32](0.0, 0.1, 1.0, 1.1),
-            BoxCoords[DType.float32](0.0, -0.1, 1.0, 0.9),
-            BoxCoords[DType.float32](0.0, 10.0, 1.0, 11.0),
-            BoxCoords[DType.float32](0.0, 10.1, 1.0, 11.1),
-            BoxCoords[DType.float32](0.0, 100.0, 1.0, 101.0),
-            BoxCoords[DType.float32](0.0, 0.0, 1.0, 1.0),
-            BoxCoords[DType.float32](0.0, 0.1, 1.0, 1.1),
-            BoxCoords[DType.float32](0.0, -0.1, 1.0, 0.9),
-            BoxCoords[DType.float32](0.0, 10.0, 1.0, 11.0),
-            BoxCoords[DType.float32](0.0, 10.1, 1.0, 11.1),
-            BoxCoords[DType.float32](0.0, 100.0, 1.0, 101.0),
+            BoxCoords[.float32](0.0, 0.0, 1.0, 1.0),
+            BoxCoords[.float32](0.0, 0.1, 1.0, 1.1),
+            BoxCoords[.float32](0.0, -0.1, 1.0, 0.9),
+            BoxCoords[.float32](0.0, 10.0, 1.0, 11.0),
+            BoxCoords[.float32](0.0, 10.1, 1.0, 11.1),
+            BoxCoords[.float32](0.0, 100.0, 1.0, 101.0),
+            BoxCoords[.float32](0.0, 0.0, 1.0, 1.0),
+            BoxCoords[.float32](0.0, 0.1, 1.0, 1.1),
+            BoxCoords[.float32](0.0, -0.1, 1.0, 0.9),
+            BoxCoords[.float32](0.0, 10.0, 1.0, 11.0),
+            BoxCoords[.float32](0.0, 10.1, 1.0, 11.1),
+            BoxCoords[.float32](0.0, 100.0, 1.0, 101.0),
         ]
         var scores_list: List[Float32] = [
             0.9,
@@ -302,7 +303,7 @@ def main():
             0.3,
         ]
 
-        test_case[DType.float32](
+        test_case[.float32](
             2, 1, 6, Float32(0.5), Float32(0.0), 2, box_list, scores_list
         )
 

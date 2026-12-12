@@ -1,0 +1,428 @@
+---
+title: Mojo basics cheat sheet
+sidebar_label: Basics
+description: "Syntax essentials: the core you reach for first."
+hide_title: true
+hide_table_of_contents: true
+compiler_verified: "2026-10-02, Mojo 1.2.0.dev2026100205 (7791487a)"
+last_updated: "2026-10-15 (restores match)"
+---
+
+import {
+  Sheet,
+  Panel,
+} from '@site/src/components/CheatSheets/sheet';
+
+{/* markdownlint-disable MD033 MD034 */}
+
+<Sheet slug="basics">
+
+<Panel title="Hello, Mojo (application)" summary="Basic structure of a Mojo application.">
+
+```mojo
+def main():
+    print("Hello, Mojo!")
+```
+
+Run it: `mojo hello.mojo`. Every program starts at `main()`.
+
+Build it: `mojo build hello.mojo`. Creates a `hello` executable.
+
+</Panel>
+
+<Panel title="Comments & docstrings" summary="How to write comments and docstrings in Mojo.">
+
+```mojo
+"""Docstring: what this module (file) does.
+
+Further information goes here.
+"""
+
+# Single-line comment
+
+def greet():
+    """Docstring: what greet does."""
+    print("hi")
+```
+
+Triple quotes make multi-line strings.
+
+</Panel>
+
+<Panel title="Declare variables: var owns, ref refers" summary="How to declare and use variables in Mojo.">
+
+```mojo
+var count = 0 # owned value, `Int` inferred
+var name: String = "Mojo" # explicit `String`
+count = count + 1 # var is mutable
+
+var data: List = [1, 2, 3]
+ref view = data[0] # ref to an element, no copy
+view = 99 # writes through to `data`'s value
+
+comptime PI = 3.14159 # compile-time const
+```
+
+`var` declares an owned value, mutable by default.
+
+`ref` is a reference to a value it doesn't own. When mutable,
+changes update the value.
+
+</Panel>
+
+<Panel title="Built-in number types" table="numbertypes" summary="Overview of Mojo's numeric types.">
+
+```mojo
+Float32 == Scalar[DType.float32]
+        == SIMD[DType.float32, 1]
+```
+
+| Type             | Meaning                                                        |
+|------------------|----------------------------------------------------------------|
+| Int              | machine-word integer; default index type                       |
+| UInt             | machine-word unsigned integer                                  |
+| Int8 … Int64     | sized and signed integers                                      |
+| Float64          | default floating point                                         |
+| Float16, Float32 | half and single precision; FP8 and FP4 formats also available. |
+| Bool             | `True` / `False` (uppercase)                                   |
+| SIMD[dt, n]      | n-wide numeric vector; for n = 1: `Scalar[dt]`                 |
+
+Numeric types are `SIMD` vectors under the hood: scaling to vector
+math is built in.
+
+For types that are known, you can drop the type name before the dot. For
+example, `SIMD[.float32, 8]` is equivalent to `SIMD[DType.float32, 8]`.
+
+`SIMD` vectors always use a power-of-two width.
+
+No implicit numeric conversion: cast with `Float64(n)`, `Int(x)`,
+`String(v)`. Use `.cast()` for SIMD vectors.
+
+</Panel>
+
+<Panel title="Operators" table="ops" summary="Common operators in Mojo.">
+
+| Op                    | Meaning                         |
+|-----------------------|---------------------------------|
+| + - * /               | add, subtract, multiply, divide |
+| //   %                | floor divide, modulo            |
+| **                    | power (`2 ** 10`) and not `^`   |
+| == !=                 | equality and inequality         |
+| &lt; &lt;= &gt; &gt;= | comparisons (chainable)         |
+| and or not            | logical, short-circuit          |
+| += -=                 | compound assign (\*=, /=, …)    |
+
+```mojo
+a < b <= c # chains to (a < b) and (b <= c)
+```
+
+</Panel>
+
+<Panel title="Other standard types" table="othertypes" summary="Overview of other standard types in Mojo.">
+
+| Type        | Meaning                             |
+|-------------|-------------------------------------|
+| String      | UTF-8 with Unicode grapheme support |
+| Array[T, n] | fixed-size, homogeneous sequence    |
+| Dict[K, V]  | key-value mapping, homogeneous      |
+| List[T]     | growable, homogeneous sequence      |
+
+Use arrays for accelerator work and crossing foreign function boundaries.
+Arrays are fixed-size. You can't append to them.
+
+Types are *PascalCase* (`Array[Int, 1024]`);
+names are *lower_snake_case* (`count`, `max_value`).
+
+</Panel>
+
+<Panel title="Strings & printing" summary="How to work with strings and printing in Mojo.">
+
+```mojo
+var who = "Mojo"
+print("Hi, " + who) # concatenation
+print(t"Hi, {who}!") # interpolation, `t` prefix
+print(1, 2, 3, sep=": ") # keyword args, '1: 2: 3'
+
+var s = String(t"x = {1 + 1}") # to String
+var raw = r"C:\path" # raw string, keeps backslash
+```
+
+`print()` takes t-strings directly.
+Cast with `String(...)` to use one elsewhere.
+
+</Panel>
+
+<Panel title="Control flow" summary="Conditional statements and pattern matching in Mojo.">
+
+```mojo
+if x > 0:
+    print("positive")
+elif x == 0:
+    print("zero")
+else:
+    print("negative")
+
+# Pattern matching syntax
+match x:
+    case 2: # Match equality
+        print("is exactly two")
+    case _ if x.is_power_of_two(): # Match with condition
+        print("power of two")
+    case _:
+        print("not power of two") # Universal catch-all match
+
+# Ternary
+var kind = "even" if x % 2 == 0 else "odd"
+
+# Early exit
+guard case .some(value) = maybe_value else:
+    return # or continue or break, etc.
+guard count > 0 else:
+    return # or continue or break, etc.
+```
+
+With `match`, cases are checked top to bottom. Only the first match runs.
+
+`guard` statements use pattern matching and/or boolean conditions. Use nested
+statements when multiple conditions are needed. The `else` clause must leave
+the enclosing scope.
+
+</Panel>
+
+<Panel title="Loops" summary="Looping constructs in Mojo.">
+
+```mojo
+for i in range(5): # 0 1 2 3 4
+    print(i)
+
+for item in [10, 20, 30]: # iterate a collection
+    if item == 20:
+        continue # skip to next
+    if item == 30:
+        break # stop the loop
+    print(item)
+
+var n = 4
+while n > 0: # loop while true
+    print(n) # 4, then 3, 2, 1
+    n -= 1
+```
+
+Repeat n times with `for _ in range(n):`.
+Using the discard pattern `_` ignores the value.
+
+</Panel>
+
+<Panel title="Functions, closures, and lambda expressions" summary="Defining and using functions, closures, and lambda expressions in Mojo.">
+
+```mojo
+def add_two(a: Int, b: Int) -> Int: # basic
+    return a + b
+print(add_two(2, 3)) # 5
+
+var c = 10
+def add_c(a: Int) {imm c} -> Int: # closure
+    return a + c
+print(add_c(5)) # 15
+
+var anon = lambda (a: Int) {imm c} -> Int: a + c
+print(anon(10)) # 20, the same as add_c
+
+def greet(name: String = "world"): # default
+    print(t"Hi, {name}")
+
+def risky() raises: # raising
+    raise Error("boom")
+
+def nothing():
+    pass # do-nothing body
+```
+
+No return arrow means a function returns `None`.
+
+`def` can raise only if marked `raises`, so callers can see it coming.
+
+</Panel>
+
+<Panel title="Imports" summary="How to import modules and names in Mojo.">
+
+```mojo
+from std.math import sqrt # one name
+from std.math import sqrt as root # aliased
+```
+
+Built-ins like `Int`, `String`, `List`, and `print()` are in
+the Mojo *prelude*; no import needed.
+
+</Panel>
+
+<Panel title="Lists" summary="Working with lists in Mojo.">
+
+```mojo
+var xs: List = [1, 2, 3]
+xs.append(4)
+print(xs[0]) # 1
+print(len(xs)) # 4
+```
+
+Always type annotate `List`.
+The default type for a bracket list is the fixed-size `Array`.
+
+</Panel>
+
+<Panel title="Dictionaries" summary="Working with dictionaries in Mojo.">
+
+```mojo
+var xs: Dict = {"a": 1, "b": 2}
+xs["c"] = 3
+print(xs.get("a", 0)) # 1
+print(len(xs)) # 3
+```
+
+When reading, `get()` with a default fallback won't raise.
+Direct reads, like `xs["d"]`, raise an error when the key is missing.
+
+</Panel>
+
+<Panel title="Structs" summary="Defining and using structs in Mojo.">
+
+A user-defined data type. Use a struct when a value has its own state,
+behavior, and semantics, like a `Point` or a `Counter`. Structs are the
+only type that holds fields:
+
+```mojo
+@fieldwise_init # synthesizes __init__
+struct Point:
+    var x: Int
+    var y: Int
+
+struct Counter:
+    var n: Int
+    def __init__(out self): # builds self
+        self.n = 0
+    def bump(mut self): # modifies self
+        self.n += 1
+
+def main():
+    var p = Point(3, 4)
+    print(p.x, p.y) # 3 4
+```
+
+`@fieldwise_init` synthesizes an `__init__()` from your fields, or you can
+write your own. All fields must be initialized before use.
+
+All user-defined types support methods, static methods, initializers,
+operators, and comptime members. Unlike structs, if your type expresses one
+of several options, an enum or union may be a better fit.
+
+</Panel>
+
+<Panel title="Enums" summary="Defining and matching payload-free enums in Mojo.">
+
+A user-defined choice type. Use an enum when a value is exactly one of a
+fixed set of named cases, such as target hardware, error levels, colors,
+math operations, ordinal directions, or rounding modes. Enums carry no
+data, so they're trivially copyable:
+
+```mojo
+enum Level: # one of these names, no data
+    case debug
+    case info
+    case error
+
+def main():
+    var level = Level.info
+    var loud: Level = .error # `.case` when the type is known
+    print(level == loud) # False, `==` is automatic
+    match level:
+        case .debug | .info: # `|` joins cases
+            print("verbose")
+        case .error:
+            print("alert")
+```
+
+Enums get `==`, hashing, and implicit copies automatically. Declare
+`Writable` to print one. A `match` that misses a case warns.
+
+All user-defined types support methods, static methods, initializers,
+operators, and comptime members. If a case needs data instead of a
+name or marker, use a union.
+
+</Panel>
+
+<Panel title="Unions" summary="Defining and matching unions whose cases carry data in Mojo.">
+
+A user-defined variant type. Use a union when a value is one of several
+cases, and each case carries its own data. For example, use unions
+for JSON values, network messages, IPv4/IPv6 addresses, syntax tokens, and
+result types:
+
+```mojo
+union Frame(Writable): # one of these, each with its data
+    case data(List[Byte])
+    case ack(Int)
+    case close() # no payload, empty parentheses
+
+def main():
+    var frame: Frame = .ack(42) # build a case
+    match frame:
+        case .data(bytes): # bind the payload
+            print(len(bytes))
+        case .ack(seq):
+            print("ack", seq) # ack 42
+        case .close():
+            print("closed")
+    print(frame) # Frame.ack(42)
+```
+
+Read a payload only through a pattern: `match`, `if case`, or
+`guard case`. Bind with `ref` to change the payload in place.
+
+A union with no trait list only moves. Declare `Copyable`, `Equatable`,
+`Hashable`, or `Writable` to get default versions.
+
+All user-defined types support methods, static methods, initializers,
+operators, and comptime members. If no case needs data, use an enum.
+
+</Panel>
+
+<Panel title="Errors" summary="Error handling in Mojo.">
+
+```mojo
+def risky() raises:
+    raise Error("boom")
+
+def main():
+    try:
+        risky()
+    except e:
+        print("caught:", e)
+```
+
+Mark a raising function `raises`; `raise` signals, `try`/`except` catches.
+`except e` binds the error.
+
+</Panel>
+
+<Panel title="Coming from dynamic languages" summary="Key differences when transitioning from dynamic languages to Mojo.">
+
+- Every value has a fixed type. No implicit numeric conversion: write
+  `Float64(n)`, `Int(x)`.
+- Assignment copies the value implicitly or explicitly (adding `.copy()`);
+  it is not a shared reference.
+- Declare with `var` (and `ref`) rather than a bare `x = 5`.
+- Template strings use `t"..."`, not `f"..."`.
+
+</Panel>
+
+<Panel title="Coming from systems languages" summary="Key differences when transitioning from systems languages to Mojo.">
+
+- Python-style syntax: indentation and `def`, no braces around blocks, no headers,
+  parentheses for line continuation.
+- Value semantics with transfer: `^` transfers ownership of a value;
+  `__deinit__()` gives RAII cleanup.
+- Reusable behavior comes from `trait`s, not class inheritance or templates.
+
+</Panel>
+
+</Sheet>

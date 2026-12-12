@@ -10,6 +10,9 @@ package(default_visibility = ["//max:consumers"])
         copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
         deps = [
             "//max:algorithm",
+            "//max:builtin_kernels",
+            "//max:layout",
+            "//max:max_mojo",
             "@mojo//:std",
         ],
     )

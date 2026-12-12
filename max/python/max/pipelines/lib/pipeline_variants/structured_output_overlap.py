@@ -26,8 +26,8 @@ The state is consumed at iteration boundaries:
     exit (signalling even on exception, per
     ``Device.cpp:asyncHostFuncTrampoline``).
   * The captured model graph waits on ``bitmask_flag`` via
-    ``mo.wait_host_value_with_dep`` (keyed off :attr:`wait_payload`),
-    then ``mo.inplace_memcpy`` copies :attr:`pinned_bitmask` into
+    ``runtime.wait_host_value_with_dep`` (keyed off :attr:`wait_payload`),
+    then ``runtime.inplace_memcpy`` copies :attr:`pinned_bitmask` into
     :attr:`device_bitmask_scratch` for the sampler.
   * Cold-start paths (prefill -> decode boundary, capture-time warmup,
     first iter after a new-context join) use :meth:`prime` to pre-fill
@@ -43,6 +43,7 @@ in-graph H2D moves 8x less data than a bool representation.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
@@ -52,7 +53,7 @@ from max.driver import (
     Buffer,
     CompletionFlag,
     Device,
-    DevicePinnedBuffer,
+    Usage,
 )
 from max.dtype import DType
 from max.support.math import ceildiv
@@ -75,7 +76,7 @@ class StructuredOutputOverlapState:
         device: Device,
         cpu: CPU,
         max_batch_size: int,
-        num_positions: int,
+        num_positions: int | Sequence[int],
         vocab_size: int,
     ) -> None:
         """Allocates the flag and pinned/device buffers.
@@ -87,15 +88,24 @@ class StructuredOutputOverlapState:
                 async callbacks will dispatch onto.
             max_batch_size: Maximum batch capacity. Matches the
                 model's ``total_max_batch``.
-            num_positions: Per-batch positions per iteration. For
-                Eagle spec-decode this is ``num_speculative_tokens + 1``.
+            num_positions: Per-batch positions per iteration, which for
+                Eagle/MTP spec-decode is ``verified drafts + 1``.
             vocab_size: Tokenizer vocabulary size.
 
         Raises:
             ValueError: If any dimension is non-positive.
             RuntimeError: If ``device`` is not a CUDA accelerator.
         """
-        if max_batch_size <= 0 or num_positions <= 0 or vocab_size <= 0:
+        widths = (
+            (num_positions,)
+            if isinstance(num_positions, int)
+            else tuple(sorted(set(num_positions)))
+        )
+        if (
+            max_batch_size <= 0
+            or vocab_size <= 0
+            or any(w <= 0 for w in widths)
+        ):
             raise ValueError(
                 "max_batch_size, num_positions, and vocab_size must all be "
                 f"positive; got ({max_batch_size}, {num_positions}, "
@@ -108,8 +118,10 @@ class StructuredOutputOverlapState:
         """The host CPU device whose AsyncRT worker pool will execute callbacks dispatched via :meth:`enqueue_async_callback`."""
         self.max_batch_size: int = max_batch_size
         """Configured batch capacity."""
-        self.num_positions: int = num_positions
-        """Per-batch positions written per iteration (typically ``num_speculative_tokens + 1`` for spec-decode)."""
+        self.supported_num_positions: tuple[int, ...] = widths
+        """Every per-iteration width this state can bind, ascending."""
+        self.num_positions: int = widths[-1]
+        """Deepest per-batch position count (typically ``num_speculative_tokens + 1`` for spec-decode)."""
         self.vocab_size: int = vocab_size
         """Tokenizer vocabulary width."""
         # The bitmask is stored packed: 1 bit per token, 32 tokens per int32
@@ -122,36 +134,38 @@ class StructuredOutputOverlapState:
         self.bitmask_flag: CompletionFlag = CompletionFlag(device)
         """The 64-bit device-mapped pinned flag the callback signals. Single process-lifetime flag."""
 
-        # Payload consumed by the in-graph `mo.wait_host_value_with_dep`
+        # Payload consumed by the in-graph `runtime.wait_host_value_with_dep`
         # op. Contract: CPU int64[2] = [flag._unsafe_ptr,
         # expected_value]. Allocated as pinned host memory so the
         # engine's input binding sees a pinned -> CPU-graph-input
         # pairing and avoids a per-iteration pageable HtoD copy through
         # this 16-byte buffer. Written once here; the buffer is reused
         # across every iteration's wait.
-        self.wait_payload: DevicePinnedBuffer = DevicePinnedBuffer(
+        self.wait_payload: Buffer = Buffer(
             dtype=DType.int64,
             shape=(2,),
             device=device,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
-        """A CPU-resident ``int64[2]`` buffer holding ``[bitmask_flag._unsafe_ptr, 1]``. This is the payload consumed by the in-graph ``mo.wait_host_value_with_dep`` op. Allocated once; contents written once at construction."""
+        """A CPU-resident ``int64[2]`` buffer holding ``[bitmask_flag._unsafe_ptr, 1]``. This is the payload consumed by the in-graph ``runtime.wait_host_value_with_dep`` op. Allocated once; contents written once at construction."""
         payload_np = self.wait_payload.to_numpy()
         payload_np[0] = self.bitmask_flag._unsafe_ptr
         payload_np[1] = 1
 
-        shape = (max_batch_size, num_positions, self.packed_vocab_size)
-        self.pinned_bitmask: DevicePinnedBuffer = DevicePinnedBuffer(
-            dtype=DType.int32,
-            shape=shape,
-            device=device,
-        )
-        """Single persistent packed ``int32[max_batch_size, num_positions, packed_vocab_size]`` pinned buffer (1 bit per token, 32 tokens per word). The AsyncRT worker writes into this buffer's pinned host backing store and the in-graph wait gates the captured H2D on the worker's release-store of the flag, so writer and reader cannot race even though they share storage."""
-        self.device_bitmask_scratch: Buffer = Buffer(
-            dtype=DType.int32,
-            shape=shape,
-            device=device,
-        )
-        """A device-resident packed ``int32`` buffer with the same shape as :attr:`pinned_bitmask`. Destination of the in-graph H2D; the acceptance sampler unpacks and applies it in one fused pass (``apply_packed_bitmask``), so no bool tensor is ever materialized. A single scratch is safe because the model stream is FIFO: sampler reads serialise with the next-iter H2D write."""
+        # One buffer pair per width. Sharing a single deepest buffer is what
+        # would force a single verify width.
+        self._buffers: dict[int, tuple[Buffer, Buffer]] = {}
+        for width in widths:
+            shape = (max_batch_size, width, self.packed_vocab_size)
+            self._buffers[width] = (
+                Buffer(
+                    dtype=DType.int32,
+                    shape=shape,
+                    device=device,
+                    usage=Usage.STAGING | Usage.UNTRACKED,
+                ),
+                Buffer(dtype=DType.int32, shape=shape, device=device),
+            )
 
         # Cache of (batch_size, num_positions) -> view of pinned_bitmask
         # / device_bitmask_scratch. Populated lazily by
@@ -171,6 +185,12 @@ class StructuredOutputOverlapState:
             tuple[int, int], tuple[Buffer, Buffer]
         ] = {}
 
+        # Per width, how many leading pinned rows :meth:`prime_all_valid`
+        # left all-valid (-1) with no write since. Lets an unconstrained
+        # batch skip rewriting megabytes of -1 every step. Any other writer
+        # (:meth:`prime`, :meth:`pinned_for`, an async callback) drops it.
+        self._all_valid_rows: dict[int, int] = {}
+
     @property
     def max_bitmask_shape(self) -> tuple[int, int, int]:
         """Returns the persistent buffer's max shape.
@@ -185,6 +205,35 @@ class StructuredOutputOverlapState:
             self.num_positions,
             self.packed_vocab_size,
         )
+
+    def pinned_for(self, num_positions: int) -> Buffer:
+        """Returns the pinned buffer the given width binds.
+
+        The async bitmask callback writes the *next* step's rows, so it must
+        target the width that step will bind rather than the deepest one.
+
+        Raises:
+            ValueError: If ``num_positions`` has no allocated buffer pair.
+        """
+        pair = self._buffers.get(num_positions)
+        if pair is None:
+            raise ValueError(
+                f"pinned_for num_positions={num_positions} has no allocated "
+                f"buffer; supported widths are {self.supported_num_positions}."
+            )
+        # The caller is about to write rows of this buffer.
+        self._all_valid_rows.pop(num_positions, None)
+        return pair[0]
+
+    @property
+    def pinned_bitmask(self) -> Buffer:
+        """Persistent packed ``int32[max_batch_size, num_positions, packed_vocab_size]`` pinned buffer at the deepest width (1 bit per token, 32 tokens per word)."""
+        return self._buffers[self.num_positions][0]
+
+    @property
+    def device_bitmask_scratch(self) -> Buffer:
+        """Device-resident packed ``int32`` buffer matching :attr:`pinned_bitmask`."""
+        return self._buffers[self.num_positions][1]
 
     def get_input_views(
         self, batch_size: int, num_positions: int
@@ -210,44 +259,40 @@ class StructuredOutputOverlapState:
 
         Args:
             batch_size: Runtime batch size for this iteration.
-            num_positions: Per-batch positions (``num_speculative_tokens + 1``).
-                Must equal :attr:`num_positions` -- both
-                ``pinned_bitmask`` and ``device_bitmask_scratch`` are
-                laid out as ``(max_batch_size, self.num_positions,
-                vocab_size)``, so a contiguous prefix view with a
-                smaller second dim would alias an interleaved subset
-                of rows instead of the desired ``[:batch_size,
-                :num_positions, :]`` rectangle.
+            num_positions: Per-batch positions (``verified drafts + 1``).
+                Must be one of :attr:`supported_num_positions`. Each width owns
+                its own buffer pair, since the width is the middle axis and a
+                contiguous prefix view with a smaller second dim would alias an
+                interleaved subset of rows instead of the desired
+                ``[:batch_size, :num_positions, :]`` array.
 
         Returns:
             ``(pinned_view, device_scratch_view)`` tuple.
+
+        Raises:
+            ValueError: If ``num_positions`` has no allocated buffer pair.
         """
-        if num_positions != self.num_positions:
+        pair = self._buffers.get(num_positions)
+        if pair is None:
             raise ValueError(
-                f"get_input_views num_positions={num_positions} must equal "
-                f"state.num_positions={self.num_positions}; the underlying "
-                "buffers are laid out as (max_batch_size, num_positions, "
-                "vocab_size) so a smaller second dim would alias an "
-                "interleaved subset of rows."
+                f"get_input_views num_positions={num_positions} has no "
+                f"allocated buffer; supported widths are "
+                f"{self.supported_num_positions}."
             )
         key = (batch_size, num_positions)
         cached = self._input_view_cache.get(key)
         if cached is not None:
             return cached
+        pinned, scratch = pair
         num_elements = batch_size * num_positions * self.packed_vocab_size
-        pinned_flat = self.pinned_bitmask.view(
-            self.pinned_bitmask.dtype, (self.pinned_bitmask.num_elements,)
-        )
+        pinned_flat = pinned.view(pinned.dtype, (pinned.num_elements,))
         pinned_view = pinned_flat[:num_elements].view(
-            self.pinned_bitmask.dtype,
+            pinned.dtype,
             (batch_size, num_positions, self.packed_vocab_size),
         )
-        scratch_flat = self.device_bitmask_scratch.view(
-            self.device_bitmask_scratch.dtype,
-            (self.device_bitmask_scratch.num_elements,),
-        )
+        scratch_flat = scratch.view(scratch.dtype, (scratch.num_elements,))
         scratch_view = scratch_flat[:num_elements].view(
-            self.device_bitmask_scratch.dtype,
+            scratch.dtype,
             (batch_size, num_positions, self.packed_vocab_size),
         )
         self._input_view_cache[key] = (pinned_view, scratch_view)
@@ -257,11 +302,11 @@ class StructuredOutputOverlapState:
         """Pre-fills the pinned bitmask and signals the flag.
 
         Writes into :attr:`pinned_bitmask` and then release-stores
-        ``1`` to the flag so the next replay's ``mo.wait_host_value_with_dep``
+        ``1`` to the flag so the next replay's ``runtime.wait_host_value_with_dep``
         passes immediately.
 
         Used at cold-start sites where no prior async callback has
-        run and the next replay's ``mo.wait_host_value_with_dep`` would
+        run and the next replay's ``runtime.wait_host_value_with_dep`` would
         otherwise block forever:
 
           * Before the first decode iteration post-prefill.
@@ -272,12 +317,12 @@ class StructuredOutputOverlapState:
 
         Args:
             bitmask: A packed ``int32`` numpy array shaped
-                ``(batch, self.num_positions, self.packed_vocab_size)`` with
-                ``1 <= batch <= max_batch_size``. The trailing
-                ``num_positions`` and ``packed_vocab_size`` axes must match
-                state exactly so the in-graph wait reads consistent
-                rows regardless of which slot was used at warmup
-                capture. The graph only reads the leading ``batch``
+                ``(batch, num_positions, self.packed_vocab_size)`` with
+                ``1 <= batch <= max_batch_size`` and ``num_positions`` one of
+                :attr:`supported_num_positions`, which selects the buffer
+                written. The trailing axes must match that buffer exactly so
+                the in-graph wait reads consistent rows regardless of which
+                slot was used at warmup capture. The graph only reads the leading ``batch``
                 rows (via the symbolic ``batch_size`` graph input), so
                 rows past ``batch`` are left untouched.
 
@@ -300,15 +345,15 @@ class StructuredOutputOverlapState:
                 f"prime() batch dim {batch} out of bounds "
                 f"[1, {self.max_batch_size}]"
             )
-        # Strict equality keeps the contract consistent with
-        # ``get_input_views``: every iteration writes (and the captured
-        # graph reads) the same ``self.num_positions`` rows, so a
-        # shorter prefix would leave a stale tail under the
-        # ``num_bitmask_positions`` slot the graph binds to.
-        if num_positions != self.num_positions:
+        # The width selects the buffer rather than being checked against a
+        # single one: each supported width owns a pair, and a step primes the
+        # width its captured graph binds. Writing a short prefix of a wider
+        # buffer would leave a stale tail under the ``num_bitmask_positions``
+        # slot, which is why the width must match a buffer exactly.
+        if num_positions not in self._buffers:
             raise ValueError(
-                f"prime() num_positions {num_positions} must equal "
-                f"state.num_positions={self.num_positions}"
+                f"prime() num_positions {num_positions} has no allocated "
+                f"buffer; supported widths are {self.supported_num_positions}"
             )
         if packed_vocab != self.packed_vocab_size:
             raise ValueError(
@@ -316,12 +361,54 @@ class StructuredOutputOverlapState:
                 f"state packed_vocab_size {self.packed_vocab_size}"
             )
 
-        pinned_view = self.pinned_bitmask.to_numpy()
-        # DevicePinnedBuffer.to_numpy() returns a writable view that
+        pinned_view = self._buffers[num_positions][0].to_numpy()
+        # A staging Buffer's to_numpy() returns a writable view that
         # aliases the pinned host backing store. Copy in place so the
         # caller's source array can be freed.
+        self._all_valid_rows.pop(num_positions, None)
         pinned_view[:batch, :num_positions, :] = bitmask
         self.bitmask_flag.signal(1)
+
+    def prime_all_valid(
+        self, batch_size: int, num_positions: int, signal: bool = True
+    ) -> None:
+        """Primes an all-valid (unconstrained) bitmask and signals the flag.
+
+        Equivalent to :meth:`prime` with an all ``-1`` array, without building
+        one: the pinned rows are rewritten only when another writer touched
+        them since the last call, so a run of unconstrained steps writes the
+        buffer once instead of every step.
+
+        Args:
+            batch_size: Leading rows the next replay reads, in
+                ``[1, max_batch_size]``.
+            num_positions: The width the next replay binds; one of
+                :attr:`supported_num_positions`.
+            signal: Whether to signal the flag. Pass False while an async
+                callback that will signal it may still be running, so the
+                graph waiting on that callback cannot start early.
+
+        Raises:
+            ValueError: If ``batch_size`` is out of bounds or
+                ``num_positions`` has no allocated buffer.
+        """
+        if not (1 <= batch_size <= self.max_batch_size):
+            raise ValueError(
+                f"prime_all_valid() batch_size {batch_size} out of bounds "
+                f"[1, {self.max_batch_size}]"
+            )
+        if num_positions not in self._buffers:
+            raise ValueError(
+                f"prime_all_valid() num_positions {num_positions} has no "
+                "allocated buffer; supported widths are "
+                f"{self.supported_num_positions}"
+            )
+        if self._all_valid_rows.get(num_positions, 0) < batch_size:
+            pinned_view = self._buffers[num_positions][0].to_numpy()
+            pinned_view[:batch_size] = -1
+            self._all_valid_rows[num_positions] = batch_size
+        if signal:
+            self.bitmask_flag.signal(1)
 
     def enqueue_async_callback(self, fn: Any) -> None:
         """Dispatches ``fn`` onto the device default stream's AsyncRT worker.
@@ -335,7 +422,7 @@ class StructuredOutputOverlapState:
         Posts the kickoff host node on the **device default stream**, not
         a side stream. This is intentional: the trampoline's
         ``flag.reset()`` and the next iter's captured-graph
-        ``mo.wait_host_value_with_dep`` end up serialised on the same stream, so
+        ``runtime.wait_host_value_with_dep`` end up serialised on the same stream, so
         the wait can never observe a stale ``1`` left over from a prior
         iter's prime / worker signal. The trampoline body is small
         (atomic store + heap alloc + dispatch + return -- microseconds),
@@ -347,6 +434,8 @@ class StructuredOutputOverlapState:
             fn: A zero-argument callable. It will run on an AsyncRT
                 worker thread, not on the main Python thread.
         """
+        # ``fn`` may write any width's rows.
+        self._all_valid_rows.clear()
         # Use getattr to dodge the name-mangling of the dunder method.
         getattr(self.device, "__unsafe_enqueue_async_py_host_func")(
             fn, self.bitmask_flag, 1, self.cpu

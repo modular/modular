@@ -1,0 +1,216 @@
+---
+title: Embeddings
+description: Learn how to use the MAX embeddings endpoint to create embeddings for input text
+github_url: https://github.com/modular/modular/tree/main/max/examples/embedding-knowledge-base/
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import SmallCards from '@site/src/components/SmallCards';
+import InstallMAX from '../_includes/install-modular.mdx';
+import InstallOpenAI from '../_includes/install-openai.mdx';
+import Requirements from '@site/src/components/Requirements';
+import { requirementsWithGPU } from '../requirements';
+
+Text embeddings are rich numerical representations of text. They capture
+semantic meaning in a way that allows computers to compare, cluster, and search
+text effectively.
+
+Use embeddings whenever you need to measure similarity between pieces of text,
+perform semantic search, build recommendation systems, or cluster documents.
+They are foundational for many modern NLP tasks.
+
+In contemporary GenAI applications, embeddings are especially powerful in
+agentic workflows, including:
+
+- **Retrieval-augmented generation (RAG)**: Embeddings make it possible to store
+  and search large collections of documents, grounding model responses in your
+  own data instead of relying only on a model's training knowledge.
+- **Context injection for agents**: Embeddings help agents decide which pieces
+  of external knowledge (APIs, tools, or documents) are most relevant to the
+  current query.
+- **Personalization and recommendations**: By embedding both user data and
+  content, systems can deliver more tailored results.
+- **Clustering and analytics**: Embeddings allow grouping similar inputs for
+  downstream tasks like summarization, deduplication, and insight extraction.
+
+## Endpoint
+
+MAX supports the
+[`v1/embeddings`](/rest-api/create-embedding/) endpoint, which is
+compatible with the OpenAI API.
+
+To use the endpoint, provide the ID of an embedding model along with the text
+to embed. The API returns numerical embeddings that capture the semantic
+meaning of each input. The request payload should look similar to the following:
+
+```json
+{
+  "model": "Qwen/Qwen3-Embedding-0.6B",
+  "input": "The food was delicious and the service was excellent."
+}
+```
+
+## Quickstart
+
+Serve and interact with an embedding model using an OpenAI-compatible endpoint.
+Specifically, we'll use MAX to serve the
+[Qwen3-Embedding-0.6B](https://huggingface.co/Qwen/Qwen3-Embedding-0.6B)
+model, a small multilingual model that turns text into 1,024-dimensional
+embeddings.
+
+Qwen3-Embedding-0.6B needs a [compatible
+GPU](/system-requirements/#gpu-compatibility).
+
+System requirements:
+
+<Requirements requirementsData={requirementsWithGPU}
+url="/system-requirements/" />
+
+### Set up your environment
+
+Create a Python project to install our APIs and CLI tools:
+
+<InstallMAX folder="embeddings-quickstart" />
+
+### Serve your model
+
+Use the [`max serve`](/cli/serve) command to start a local model server:
+
+```sh
+max serve \
+  --model Qwen/Qwen3-Embedding-0.6B \
+  --task embeddings_generation
+```
+
+This model needs the `--task embeddings_generation` flag. Its checkpoint names
+the same architecture as the Qwen3 text generation models, so the flag tells
+MAX to run the embeddings pipeline.
+
+This creates a server running the embedding model on
+`http://localhost:8000/v1/embeddings`, an [OpenAI compatible
+endpoint](https://platform.openai.com/docs/api-reference/embeddings).
+
+The endpoint is ready when you see this message printed in your terminal:
+
+```output
+🚀 Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
+```
+
+For a complete list of `max` CLI commands and options, refer to the
+[MAX CLI reference](/cli).
+
+### Interact with your model
+
+MAX supports OpenAI's REST APIs and you can interact with
+the model using either the OpenAI Python SDK or curl:
+
+<Tabs groupId="client">
+<TabItem value="python" label="Python">
+
+You can use OpenAI's Python client to interact with the model.
+First, install the OpenAI API:
+
+<InstallOpenAI />
+
+Then, create a client and make a request to the model:
+
+```python title="generate-embeddings.py"
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
+
+# Create embeddings
+response = client.embeddings.create(
+    model="Qwen/Qwen3-Embedding-0.6B",
+    input="Run an embedding model with MAX!",
+)
+
+print(response.data[0].embedding[:5])
+```
+
+Run the script to print the first five values of the embedding:
+
+```sh
+python generate-embeddings.py
+```
+
+```output
+[-0.03990219905972481, 0.037040017545223236, -0.009891367517411709, -0.053202930837869644, -0.025086192414164543]
+```
+
+The full embedding is a list of 1,024 floats, a numerical representation of
+the input text that you can use for semantic comparisons.
+
+</TabItem>
+<TabItem value="curl" label="curl">
+
+The following `curl` command sends an embeddings request to the model:
+
+```sh
+curl http://localhost:8000/v1/embeddings \
+-H "Content-Type: application/json" \
+-d '{
+    "input": "Run an embedding model with MAX!",
+    "model": "Qwen/Qwen3-Embedding-0.6B"
+}'
+```
+
+You should receive a response similar to the following, which we've shortened
+for brevity:
+
+```output
+{"data":[{"embedding":[-0.03990219905972481,0.037040017545223236,-0.009891367517411709,...],"index":0,"object":"embedding"}],"model":"Qwen/Qwen3-Embedding-0.6B","object":"list","usage":{"prompt_tokens":0,"total_tokens":0}}
+```
+
+The `embedding` list is a numerical representation of the input text that you
+can use for semantic comparisons.
+
+</TabItem>
+</Tabs>
+
+### Embed several inputs
+
+To embed several texts in one request, pass a list of strings as `input`. The
+response holds one item for each string. Each item's `index` is the position
+of its string in the list:
+
+```python title="embed-several.py"
+from openai import OpenAI
+
+client = OpenAI(base_url="http://localhost:8000/v1", api_key="EMPTY")
+
+response = client.embeddings.create(
+    model="Qwen/Qwen3-Embedding-0.6B",
+    input=[
+        "The food was delicious.",
+        "The service was slow.",
+        "I'd come back for the dessert.",
+    ],
+)
+
+for item in response.data:
+    print(item.index, len(item.embedding))
+```
+
+The script prints the index and length of each embedding:
+
+```output
+0 1024
+1 1024
+2 1024
+```
+
+For complete details on all available API endpoints and options, see the
+[REST API documentation](/rest-api/).
+
+## Next steps
+
+Now that you have successfully set up MAX with an OpenAI-compatible embeddings
+endpoint, check out these other docs:
+
+- [Build a model graph with Module](/develop/modules): Learn how to
+  compose modules, write custom modules with explicit weights, load checkpoint
+  data, and construct a model graph.
+- [Build custom ops for GPUs](/develop/build-custom-ops): Write custom GPU
+  and CPU operations in Mojo and load them into a MAX graph.

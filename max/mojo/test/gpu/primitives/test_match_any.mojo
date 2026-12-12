@@ -19,17 +19,16 @@ NVIDIA's `match.any.sync`, the CDNA ballot loop, and the Apple Silicon shuffle
 emulation.
 """
 
-from std.gpu import lane_id
-from std.gpu.globals import WARP_SIZE
+from max.gpu import lane_id
 from max.gpu.host import DeviceContext
-from std.gpu.primitives.warp import match_any
+from max.gpu.primitives.warp import match_any
 from std.testing import assert_equal, TestSuite
 
 
 def _match_any_probe[
     dtype: DType,
 ](
-    values: Pointer[Scalar[dtype], MutAnyOrigin],
+    values: Pointer[Scalar[dtype], ImmAnyOrigin],
     out_masks: Pointer[UInt64, MutAnyOrigin],
 ):
     var lane = Int(lane_id())
@@ -43,13 +42,13 @@ def _check[
 ](ctx: DeviceContext, name: String, values: List[Scalar[dtype]]) raises:
     var n = len(values)
     var v_host = ctx.enqueue_create_host_buffer[dtype](n)
-    var out_host = ctx.enqueue_create_host_buffer[DType.uint64](n)
+    var out_host = ctx.enqueue_create_host_buffer[.uint64](n)
     ctx.synchronize()
     for i in range(n):
         v_host[i] = values[i]
 
     var v_dev = ctx.enqueue_create_buffer[dtype](n)
-    var out_dev = ctx.enqueue_create_buffer[DType.uint64](n)
+    var out_dev = ctx.enqueue_create_buffer[.uint64](n)
     ctx.enqueue_copy(v_dev, v_host)
     ctx.enqueue_function[_match_any_probe[dtype]](
         v_dev, out_dev, grid_dim=1, block_dim=n
@@ -72,14 +71,14 @@ def _check[
 def test_match_any_all_same() raises:
     # One group spanning the whole warp.
     with DeviceContext() as ctx:
-        comptime w = WARP_SIZE
+        comptime w = ctx.default_device_info.warp_size
         _check(ctx, "all_same", List[Int32](length=w, fill=Int32(7)))
 
 
 def test_match_any_all_distinct() raises:
     # Every lane its own singleton group.
     with DeviceContext() as ctx:
-        comptime w = WARP_SIZE
+        comptime w = ctx.default_device_info.warp_size
         var vals = List[Int32](length=w, fill=Int32(0))
         for i in range(w):
             vals[i] = Int32(i)
@@ -89,7 +88,7 @@ def test_match_any_all_distinct() raises:
 def test_match_any_interleaved_groups() raises:
     # Three interleaved groups.
     with DeviceContext() as ctx:
-        comptime w = WARP_SIZE
+        comptime w = ctx.default_device_info.warp_size
         var vals = List[Int32](length=w, fill=Int32(0))
         for i in range(w):
             vals[i] = Int32(i % 3)
@@ -99,7 +98,7 @@ def test_match_any_interleaved_groups() raises:
 def test_match_any_with_sentinel() raises:
     # Five groups plus a `-1` sentinel group folding into itself.
     with DeviceContext() as ctx:
-        comptime w = WARP_SIZE
+        comptime w = ctx.default_device_info.warp_size
         var vals = List[Int32](length=w, fill=Int32(0))
         for i in range(w):
             vals[i] = Int32(-1) if (i % 4 == 0) else Int32(i % 5)
@@ -110,7 +109,7 @@ def test_match_any_64bit() raises:
     # 64-bit values that differ in the high 32 bits exercise the
     # `match.any.sync.b64` / 64-bit fold path.
     with DeviceContext() as ctx:
-        comptime w = WARP_SIZE
+        comptime w = ctx.default_device_info.warp_size
         var vals = List[Int64](length=w, fill=Int64(0))
         for i in range(w):
             vals[i] = Int64(0x1_0000_0000) * Int64(i % 3)

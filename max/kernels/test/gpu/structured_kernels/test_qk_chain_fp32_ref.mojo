@@ -56,13 +56,12 @@ If FP8 fails -> K loader / mma_QK chain is wrong. The mismatch pattern
 ((m, n) positions, sign of error) localizes which loader is at fault.
 """
 
-from std.gpu import lane_id, thread_idx
+from max.gpu import lane_id, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import AddressSpace
 from std.testing import assert_true
 
-from layout.tile_layout import row_major
+from layout.layout import row_major
 from layout.tile_tensor import stack_allocation as tt_stack_allocation
 
 from nn.attention.gpu.amd_structured.mha_mma_op import (
@@ -89,7 +88,7 @@ comptime DEPTH = 128
 # --------------------------------------------------------------------------- #
 
 
-@always_inline
+@inline(.always)
 def _K_fp32(m_kv: Int, d: Int) -> Float32:
     # Distinct (m_kv, d) coefficients so a swap or off-by-one in the loader
     # produces wrong values. Range ~[-0.25, 1.5] -> FP8 e4m3fn representable
@@ -98,7 +97,7 @@ def _K_fp32(m_kv: Int, d: Int) -> Float32:
     return (Float32(m_kv) * 0.1 + Float32(d) * 0.05 - 0.3) / 16.0
 
 
-@always_inline
+@inline(.always)
 def _Q_fp32(n_q: Int, d: Int) -> Float32:
     # Different coefficients so K and Q can't trivially "swap" without
     # detection. Negative-tilt vs K so the product range spans sign.
@@ -123,10 +122,13 @@ def _Q_fp32(n_q: Int, d: Int) -> Float32:
 def kernel_qk_chain[
     cfg: MhaConfigV2,
     T: DType,
+    src_k_swz_origin: MutOrigin,
+    src_q_origin: MutOrigin,
+    dump_origin: MutOrigin,
 ](
-    src_k_swz_ptr: UnsafePointer[Scalar[T], MutAnyOrigin],
-    src_q_ptr: UnsafePointer[Scalar[T], MutAnyOrigin],
-    dump_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+    src_k_swz_ptr: MutPointer[Scalar[T], src_k_swz_origin],
+    src_q_ptr: MutPointer[Scalar[T], src_q_origin],
+    dump_ptr: MutPointer[Float32, dump_origin],
 ):
     """Loads K from pre-swizzled SMEM, fills Q per-lane from gmem, calls
     `mma_QK`, dumps per-lane FP32 accumulator to `dump_ptr`.
@@ -151,8 +153,8 @@ def kernel_qk_chain[
     comptime smem_layout_k = row_major[_K_SLOT_ROWS, _K_SUB_COLS]()
 
     # ---- K SMEM allocation + cooperative fill from gmem image -------------
-    var k_smem = tt_stack_allocation[T, AddressSpace.SHARED](smem_layout_k)
-    var tid = Int(thread_idx.x)
+    var k_smem = tt_stack_allocation[T, address_space=.shared](smem_layout_k)
+    var tid = thread_idx.x
     comptime _smem_total = _K_SLOT_ROWS * _K_SUB_COLS
     var i = tid
     while i < _smem_total:
@@ -161,7 +163,7 @@ def kernel_qk_chain[
     barrier()
 
     # ---- K register tile + load_K -----------------------------------------
-    var k_reg = tt_stack_allocation[T, AddressSpace.LOCAL](_Op.K_LAYOUT)
+    var k_reg = tt_stack_allocation[T, address_space=.local](_Op.K_LAYOUT)
     _Op.load_K(k_reg, k_smem)
 
     # ---- Q register tile + per-lane fill from gmem ------------------------
@@ -171,7 +173,7 @@ def kernel_qk_chain[
     #     Q_reg[register_row, register_col].frag[f]
     #         = Q[register_row * MMA_M + (lid % 32),
     #             register_col * MMA_K + ROWL_STRIDE * (lid // 32) + f]
-    var q_reg = tt_stack_allocation[T, AddressSpace.LOCAL](_Op.Q_LAYOUT)
+    var q_reg = tt_stack_allocation[T, address_space=.local](_Op.Q_LAYOUT)
     var lid = Int(lane_id())
     var row_offset = lid % 32
     var col_offset = _ROWL_STRIDE * (lid // 32)
@@ -189,7 +191,7 @@ def kernel_qk_chain[
             q_v[m, kk, 0] = rebind[q_v.ElementType](frag)
 
     # ---- Accumulator + mma_QK ---------------------------------------------
-    var att_reg = tt_stack_allocation[DType.float32, AddressSpace.LOCAL](
+    var att_reg = tt_stack_allocation[.float32, address_space=.local](
         _Op.ATT_LAYOUT
     )
     comptime _AH = _Op.ATT_LAYOUT.static_shape[0]
@@ -197,7 +199,7 @@ def kernel_qk_chain[
     var att_v = att_reg.vectorize[1, 1, 16]()
     comptime for n in range(_AH):
         comptime for m in range(_AW):
-            att_v[n, m, 0] = SIMD[DType.float32, 16](0.0)
+            att_v[n, m, 0] = SIMD[.float32, 16](0.0)
 
     _Op.mma_QK(att_reg, k_reg, q_reg)
 
@@ -219,17 +221,17 @@ def kernel_qk_chain[
 # --------------------------------------------------------------------------- #
 
 
-@always_inline
+@inline(.always)
 def _quantize_to_K[T: DType](v: Float32) -> Scalar[T]:
-    comptime if T == DType.bfloat16:
+    comptime if T == .bfloat16:
         return rebind[Scalar[T]](BFloat16(v))
     else:
         return rebind[Scalar[T]](Float8_e4m3fn(v))
 
 
-@always_inline
+@inline(.always)
 def _dequantize_to_f32[T: DType](v: Scalar[T]) -> Float32:
-    return v.cast[DType.float32]()
+    return v.cast[.float32]()
 
 
 # --------------------------------------------------------------------------- #
@@ -238,7 +240,7 @@ def _dequantize_to_f32[T: DType](v: Scalar[T]) -> Float32:
 
 
 def test_qk_chain[T: DType](ctx: DeviceContext) raises -> Bool:
-    var dtype_name = "BF16" if T == DType.bfloat16 else "FP8"
+    var dtype_name = "BF16" if T == .bfloat16 else "FP8"
     print("--- test_qk_chain[", dtype_name, "] ---")
 
     comptime CFG = MhaConfigV2(
@@ -262,11 +264,11 @@ def test_qk_chain[T: DType](ctx: DeviceContext) raises -> Bool:
     comptime _AW = _Op.ATT_LAYOUT.static_shape[1]
     comptime _per_lane = _AH * _AW * 16
     comptime _DUMP_SIZE = 64 * _per_lane
-    comptime _tol: Float32 = 5e-2 if T == DType.float8_e4m3fn else 1e-2
+    comptime _tol: Float32 = 5e-2 if T == .float8_e4m3fn else 1e-2
 
     var dev_k_swz = ctx.enqueue_create_buffer[T](_SMEM_SIZE)
     var dev_q = ctx.enqueue_create_buffer[T](_Q_SIZE)
-    var dev_dump = ctx.enqueue_create_buffer[DType.float32](_DUMP_SIZE)
+    var dev_dump = ctx.enqueue_create_buffer[.float32](_DUMP_SIZE)
 
     # ---- Build the pre-swizzled K SMEM image on host ----------------------
     # For each logical (m_kv, d), quantize K_fp32 to T, then write it into
@@ -275,7 +277,7 @@ def test_qk_chain[T: DType](ctx: DeviceContext) raises -> Bool:
         for i in range(_SMEM_SIZE):
             host_k[i] = _quantize_to_K[T](Float32(0.0))
 
-        comptime _T_size = 1 if T == DType.float8_e4m3fn else 2  # bytes/elt
+        comptime _T_size = 1 if T == .float8_e4m3fn else 2  # bytes/elt
         var sub_elts = _K_SUB_ROWS * _K_SUB_COLS  # elements per sub-block
         for m_kv in range(KV_BLOCK):
             for d in range(DEPTH):
@@ -298,7 +300,11 @@ def test_qk_chain[T: DType](ctx: DeviceContext) raises -> Bool:
                 host_q[n_q * DEPTH + d] = _quantize_to_K[T](_Q_fp32(n_q, d))
 
     # ---- Launch the kernel ------------------------------------------------
-    ctx.enqueue_function[kernel_qk_chain[CFG, T]](
+    ctx.enqueue_function[
+        kernel_qk_chain[
+            CFG, T, origin_of(dev_k_swz), origin_of(dev_q), origin_of(dev_dump)
+        ]
+    ](
         dev_k_swz.unsafe_ptr(),
         dev_q.unsafe_ptr(),
         dev_dump.unsafe_ptr(),
@@ -311,13 +317,11 @@ def test_qk_chain[T: DType](ctx: DeviceContext) raises -> Bool:
     # Build the FP8/BF16-quantized K and Q matrices in host arrays for the
     # reference computation. Each matrix is `(rows, DEPTH)` flattened. We
     # back the host arrays with DeviceContext buffers so we don't need
-    # manual `UnsafePointer.alloc` plumbing (the test never launches a
+    # manual pointer allocation plumbing (the test never launches a
     # kernel against these buffers).
-    var dev_k_quant = ctx.enqueue_create_buffer[DType.float32](KV_BLOCK * DEPTH)
-    var dev_q_quant = ctx.enqueue_create_buffer[DType.float32](
-        Q_BLOCK_SIZE * DEPTH
-    )
-    var dev_att_ref = ctx.enqueue_create_buffer[DType.float32](
+    var dev_k_quant = ctx.enqueue_create_buffer[.float32](KV_BLOCK * DEPTH)
+    var dev_q_quant = ctx.enqueue_create_buffer[.float32](Q_BLOCK_SIZE * DEPTH)
+    var dev_att_ref = ctx.enqueue_create_buffer[.float32](
         KV_BLOCK * Q_BLOCK_SIZE
     )
 
@@ -394,24 +398,10 @@ def test_qk_chain[T: DType](ctx: DeviceContext) raises -> Bool:
                         if diff > _tol:
                             if mismatches < 8:
                                 print(
-                                    "  MISMATCH lid=",
-                                    lid,
-                                    " n_out=",
-                                    n_out,
-                                    " m_out=",
-                                    m_out,
-                                    " k_local=",
-                                    k_local,
-                                    " m_kv=",
-                                    m_kv,
-                                    " n_q=",
-                                    n_q,
-                                    " got=",
-                                    got,
-                                    " expected=",
-                                    expected,
-                                    " diff=",
-                                    diff,
+                                    t"  MISMATCH lid= {lid}  n_out= {n_out} "
+                                    t" m_out= {m_out}  k_local= {k_local} "
+                                    t" m_kv= {m_kv}  n_q= {n_q}  got= {got} "
+                                    t" expected= {expected}  diff= {diff}"
                                 )
                             mismatches += 1
 
@@ -421,17 +411,8 @@ def test_qk_chain[T: DType](ctx: DeviceContext) raises -> Bool:
         cos_sim = dot_got_ref / denom
 
     print(
-        "  mismatches=",
-        mismatches,
-        " max_diff=",
-        max_diff,
-        " cos_sim=",
-        cos_sim,
-        " worst@(m=",
-        worst_m,
-        " n=",
-        worst_n,
-        ")",
+        t"  mismatches= {mismatches}  max_diff= {max_diff}  cos_sim= {cos_sim} "
+        t" worst@(m= {worst_m}  n= {worst_n} )"
     )
 
     _ = dev_k_swz^
@@ -445,7 +426,7 @@ def test_qk_chain[T: DType](ctx: DeviceContext) raises -> Bool:
         print("  PASSED")
         return True
     else:
-        print("  FAILED (", mismatches, " elements exceeded tol=", _tol, ")")
+        print(t"  FAILED ( {mismatches}  elements exceeded tol= {_tol} )")
         return False
 
 
@@ -460,13 +441,13 @@ def main() raises:
     print("=" * 60)
 
     with DeviceContext() as ctx:
-        var ok_bf16 = test_qk_chain[DType.bfloat16](ctx)
-        var ok_fp8 = test_qk_chain[DType.float8_e4m3fn](ctx)
+        var ok_bf16 = test_qk_chain[.bfloat16](ctx)
+        var ok_fp8 = test_qk_chain[.float8_e4m3fn](ctx)
 
         print("=" * 60)
         print("Summary:")
-        print("  BF16 = ", "PASS" if ok_bf16 else "FAIL")
-        print("  FP8  = ", "PASS" if ok_fp8 else "FAIL")
+        print(t"  BF16 =  {"PASS" if ok_bf16 else "FAIL"}")
+        print(t"  FP8  =  {"PASS" if ok_fp8 else "FAIL"}")
         print("=" * 60)
 
         assert_true(ok_bf16, "BF16 QK chain test failed")

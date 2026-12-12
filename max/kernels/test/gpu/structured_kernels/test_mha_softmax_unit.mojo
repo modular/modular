@@ -48,12 +48,12 @@ After all tiles:
   10. normalize_output(o_reg)
 """
 
-from std.gpu import lane_id
+from max.gpu import lane_id
 from max.gpu.host import DeviceContext
 from std.math import exp2 as math_exp2
 from std.testing import assert_almost_equal, assert_equal
 
-from layout.tile_layout import row_major
+from layout.layout import row_major
 
 from structured_kernels.amd_tile_io import RegTile, reg_alloc
 
@@ -94,9 +94,9 @@ comptime DIAG_PER_LANE = 5  # o_avg, max_vec, norm_vec, scale_vec, nan_count
 # ----------------------------------------------------------------------------
 
 
-@always_inline
+@inline(.always)
 def _fill_att_block(
-    mut att_block: RegTile[DType.float32, _, MutUntrackedOrigin],
+    mut att_block: RegTile[.float32, _, MutUntrackedOrigin],
     value: Float32,
 ):
     """Sets every per-lane element of `att_block` to `value`."""
@@ -108,9 +108,9 @@ def _fill_att_block(
             att_v[h, w, 0] = v_simd
 
 
-@always_inline
+@inline(.always)
 def _fill_att_block_one_hot(
-    mut att_block: RegTile[DType.float32, _, MutUntrackedOrigin],
+    mut att_block: RegTile[.float32, _, MutUntrackedOrigin],
     base_value: Float32,
     hot_value: Float32,
     hot_lane: Int,
@@ -130,9 +130,9 @@ def _fill_att_block_one_hot(
         att_v[0, 0, 0] = v0
 
 
-@always_inline
+@inline(.always)
 def _exp2_inplace(
-    mut att_block: RegTile[DType.float32, _, MutUntrackedOrigin],
+    mut att_block: RegTile[.float32, _, MutUntrackedOrigin],
 ):
     """Local copy of `MhaMmaOp.exp2_inplace_range[0, ATT_PER_LANE]` —
     avoids pulling in a full `MhaMmaOp` instantiation for the unit
@@ -144,10 +144,10 @@ def _exp2_inplace(
             att_v[h, w, 0] = math_exp2(att_v[h, w, 0])
 
 
-@always_inline
+@inline(.always)
 def _accumulate_o_from_att(
-    mut o_reg: RegTile[DType.float32, _, MutUntrackedOrigin],
-    att_block: RegTile[DType.float32, _, MutUntrackedOrigin],
+    mut o_reg: RegTile[.float32, _, MutUntrackedOrigin],
+    att_block: RegTile[.float32, _, MutUntrackedOrigin],
     v_value: Float32,
 ):
     """`o_reg[*] += sum(att_block) * v_value * 2`. Emulates PV MFMA
@@ -179,10 +179,10 @@ def _accumulate_o_from_att(
             o_v[h, w, 0] = elt
 
 
-@always_inline
+@inline(.always)
 def _emit_diag(
-    out_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-    o_reg: RegTile[DType.float32, _, MutUntrackedOrigin],
+    out_ptr: MutPointer[Float32, _],
+    o_reg: RegTile[.float32, _, MutUntrackedOrigin],
     softmax: OnlineSoftmax,
 ):
     """Writes 5 diag scalars (o_avg, max_vec, norm_vec, scale_vec,
@@ -215,11 +215,11 @@ def _emit_diag(
 # ----------------------------------------------------------------------------
 
 
-def kernel_case1_uniform(
-    out_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
-    var att_block = reg_alloc[DType.float32](ATT_LAYOUT)
-    var o_reg = reg_alloc[DType.float32](O_LAYOUT)
+def kernel_case1_uniform[
+    out_origin: MutOrigin,
+](out_ptr: MutPointer[Float32, out_origin],):
+    var att_block = reg_alloc[.float32](ATT_LAYOUT)
+    var o_reg = reg_alloc[.float32](O_LAYOUT)
     _ = att_block.fill(0)
     _ = o_reg.fill(0)
     var softmax = OnlineSoftmax()
@@ -252,11 +252,11 @@ def kernel_case1_uniform(
 # ----------------------------------------------------------------------------
 
 
-def kernel_case2_one_hot(
-    out_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
-    var att_block = reg_alloc[DType.float32](ATT_LAYOUT)
-    var o_reg = reg_alloc[DType.float32](O_LAYOUT)
+def kernel_case2_one_hot[
+    out_origin: MutOrigin,
+](out_ptr: MutPointer[Float32, out_origin],):
+    var att_block = reg_alloc[.float32](ATT_LAYOUT)
+    var o_reg = reg_alloc[.float32](O_LAYOUT)
     _ = att_block.fill(0)
     _ = o_reg.fill(0)
     var softmax = OnlineSoftmax()
@@ -289,11 +289,11 @@ def kernel_case2_one_hot(
 # ----------------------------------------------------------------------------
 
 
-def kernel_case3_negative(
-    out_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
-    var att_block = reg_alloc[DType.float32](ATT_LAYOUT)
-    var o_reg = reg_alloc[DType.float32](O_LAYOUT)
+def kernel_case3_negative[
+    out_origin: MutOrigin,
+](out_ptr: MutPointer[Float32, out_origin],):
+    var att_block = reg_alloc[.float32](ATT_LAYOUT)
+    var o_reg = reg_alloc[.float32](O_LAYOUT)
     _ = att_block.fill(0)
     _ = o_reg.fill(0)
     var softmax = OnlineSoftmax()
@@ -328,11 +328,11 @@ def kernel_case3_negative(
 # ----------------------------------------------------------------------------
 
 
-def kernel_case4_subnormal(
-    out_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
-    var att_block = reg_alloc[DType.float32](ATT_LAYOUT)
-    var o_reg = reg_alloc[DType.float32](O_LAYOUT)
+def kernel_case4_subnormal[
+    out_origin: MutOrigin,
+](out_ptr: MutPointer[Float32, out_origin],):
+    var att_block = reg_alloc[.float32](ATT_LAYOUT)
+    var o_reg = reg_alloc[.float32](O_LAYOUT)
     _ = att_block.fill(0)
     _ = o_reg.fill(0)
     var softmax = OnlineSoftmax()
@@ -372,7 +372,7 @@ def kernel_case4_subnormal(
 # ----------------------------------------------------------------------------
 
 
-@always_inline
+@inline(.always)
 def _logit_for_tile(t: Int) -> Float32:
     """Logit pattern for case 5; selected at runtime since the index is
     iteration-driven. Using a flat function instead of an Array
@@ -386,11 +386,11 @@ def _logit_for_tile(t: Int) -> Float32:
     return Float32(10.0)
 
 
-def kernel_case5_eager(
-    out_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
-    var att_block = reg_alloc[DType.float32](ATT_LAYOUT)
-    var o_reg = reg_alloc[DType.float32](O_LAYOUT)
+def kernel_case5_eager[
+    out_origin: MutOrigin,
+](out_ptr: MutPointer[Float32, out_origin],):
+    var att_block = reg_alloc[.float32](ATT_LAYOUT)
+    var o_reg = reg_alloc[.float32](O_LAYOUT)
     _ = att_block.fill(0)
     _ = o_reg.fill(0)
     var softmax = OnlineSoftmax()
@@ -416,11 +416,11 @@ def kernel_case5_eager(
     _emit_diag(out_ptr, o_reg, softmax)
 
 
-def kernel_case5_lazy(
-    out_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
-    var att_block = reg_alloc[DType.float32](ATT_LAYOUT)
-    var o_reg = reg_alloc[DType.float32](O_LAYOUT)
+def kernel_case5_lazy[
+    out_origin: MutOrigin,
+](out_ptr: MutPointer[Float32, out_origin],):
+    var att_block = reg_alloc[.float32](ATT_LAYOUT)
+    var o_reg = reg_alloc[.float32](O_LAYOUT)
     # `att_bf16_full` plays the role of the previous tile's already-exp'd
     # attention values still pending in the PV pipeline. Production's
     # `lazy_rescale_decision` rescales it by `scale_vec` alongside `o_reg`
@@ -430,7 +430,7 @@ def kernel_case5_lazy(
     # the next fill), so rescaling this scratch tile is inert on the
     # validated row-state (o_reg / max / norm / scale) — it exists only to
     # exercise the real 3-arg signature and keep lazy == eager exact.
-    var att_scratch = reg_alloc[DType.float32](ATT_LAYOUT)
+    var att_scratch = reg_alloc[.float32](ATT_LAYOUT)
     _ = att_block.fill(0)
     _ = o_reg.fill(0)
     _ = att_scratch.fill(0)
@@ -468,9 +468,9 @@ def kernel_case5_lazy(
 def test_case1_uniform(ctx: DeviceContext) raises:
     print("--- Case 1: Uniform positive logits ---")
     var size = NUM_LANES * DIAG_PER_LANE
-    var dev_out = ctx.enqueue_create_buffer[DType.float32](size)
+    var dev_out = ctx.enqueue_create_buffer[.float32](size)
     _ = dev_out.enqueue_fill(Float32(-1))
-    ctx.enqueue_function[kernel_case1_uniform](
+    ctx.enqueue_function[kernel_case1_uniform[origin_of(dev_out)]](
         dev_out, grid_dim=1, block_dim=NUM_LANES
     )
     with dev_out.map_to_host() as host_out:
@@ -478,16 +478,8 @@ def test_case1_uniform(ctx: DeviceContext) raises:
         for lane in range(NUM_LANES):
             total_nans += Int(host_out[lane * DIAG_PER_LANE + 4])
         print(
-            "  lane 0: o_avg=",
-            host_out[0],
-            " max=",
-            host_out[1],
-            " norm=",
-            host_out[2],
-            " scale=",
-            host_out[3],
-            " total_nans=",
-            total_nans,
+            t"  lane 0: o_avg= {host_out[0]}  max= {host_out[1]}  norm="
+            t" {host_out[2]}  scale= {host_out[3]}  total_nans= {total_nans}"
         )
         assert_equal(total_nans, 0)
         # Uniform inputs: every tile contributes ATT_PER_LANE elements of
@@ -503,9 +495,9 @@ def test_case1_uniform(ctx: DeviceContext) raises:
 def test_case2_one_hot(ctx: DeviceContext) raises:
     print("--- Case 2: One dominant logit ---")
     var size = NUM_LANES * DIAG_PER_LANE
-    var dev_out = ctx.enqueue_create_buffer[DType.float32](size)
+    var dev_out = ctx.enqueue_create_buffer[.float32](size)
     _ = dev_out.enqueue_fill(Float32(-1))
-    ctx.enqueue_function[kernel_case2_one_hot](
+    ctx.enqueue_function[kernel_case2_one_hot[origin_of(dev_out)]](
         dev_out, grid_dim=1, block_dim=NUM_LANES
     )
     with dev_out.map_to_host() as host_out:
@@ -513,26 +505,14 @@ def test_case2_one_hot(ctx: DeviceContext) raises:
         for lane in range(NUM_LANES):
             total_nans += Int(host_out[lane * DIAG_PER_LANE + 4])
         print(
-            "  hot lane 5: o_avg=",
-            host_out[5 * DIAG_PER_LANE + 0],
-            " max=",
-            host_out[5 * DIAG_PER_LANE + 1],
-            " norm=",
-            host_out[5 * DIAG_PER_LANE + 2],
-            " scale=",
-            host_out[5 * DIAG_PER_LANE + 3],
+            t"  hot lane 5: o_avg= {host_out[5 * DIAG_PER_LANE + 0]}  max="
+            t" {host_out[5 * DIAG_PER_LANE + 1]}  norm="
+            t" {host_out[5 * DIAG_PER_LANE + 2]}  scale="
+            t" {host_out[5 * DIAG_PER_LANE + 3]}"
         )
         print(
-            "  cold lane 0: o_avg=",
-            host_out[0],
-            " max=",
-            host_out[1],
-            " norm=",
-            host_out[2],
-            " scale=",
-            host_out[3],
-            " total_nans=",
-            total_nans,
+            t"  cold lane 0: o_avg= {host_out[0]}  max= {host_out[1]}  norm="
+            t" {host_out[2]}  scale= {host_out[3]}  total_nans= {total_nans}"
         )
         assert_equal(total_nans, 0)
         # Cold lanes: 2 tiles of all-zero -> uniform o = 1.0 (same logic
@@ -553,9 +533,9 @@ def test_case2_one_hot(ctx: DeviceContext) raises:
 def test_case3_negative(ctx: DeviceContext) raises:
     print("--- Case 3: All negative mean-shifted (-10) ---")
     var size = NUM_LANES * DIAG_PER_LANE
-    var dev_out = ctx.enqueue_create_buffer[DType.float32](size)
+    var dev_out = ctx.enqueue_create_buffer[.float32](size)
     _ = dev_out.enqueue_fill(Float32(-1))
-    ctx.enqueue_function[kernel_case3_negative](
+    ctx.enqueue_function[kernel_case3_negative[origin_of(dev_out)]](
         dev_out, grid_dim=1, block_dim=NUM_LANES
     )
     with dev_out.map_to_host() as host_out:
@@ -563,16 +543,8 @@ def test_case3_negative(ctx: DeviceContext) raises:
         for lane in range(NUM_LANES):
             total_nans += Int(host_out[lane * DIAG_PER_LANE + 4])
         print(
-            "  lane 0: o_avg=",
-            host_out[0],
-            " max=",
-            host_out[1],
-            " norm=",
-            host_out[2],
-            " scale=",
-            host_out[3],
-            " total_nans=",
-            total_nans,
+            t"  lane 0: o_avg= {host_out[0]}  max= {host_out[1]}  norm="
+            t" {host_out[2]}  scale= {host_out[3]}  total_nans= {total_nans}"
         )
         assert_equal(total_nans, 0)
         # Mean-shifted -10: subtract-max -> all zeros -> identical to case 1.
@@ -586,9 +558,9 @@ def test_case3_negative(ctx: DeviceContext) raises:
 def test_case4_subnormal(ctx: DeviceContext) raises:
     print("--- Case 4: Sub-normal boundary (lane 0 max=120 in tile 0) ---")
     var size = NUM_LANES * DIAG_PER_LANE
-    var dev_out = ctx.enqueue_create_buffer[DType.float32](size)
+    var dev_out = ctx.enqueue_create_buffer[.float32](size)
     _ = dev_out.enqueue_fill(Float32(-1))
-    ctx.enqueue_function[kernel_case4_subnormal](
+    ctx.enqueue_function[kernel_case4_subnormal[origin_of(dev_out)]](
         dev_out, grid_dim=1, block_dim=NUM_LANES
     )
     with dev_out.map_to_host() as host_out:
@@ -596,14 +568,8 @@ def test_case4_subnormal(ctx: DeviceContext) raises:
         for lane in range(NUM_LANES):
             total_nans += Int(host_out[lane * DIAG_PER_LANE + 4])
         print(
-            "  hot lane 0: o_avg=",
-            host_out[0],
-            " max=",
-            host_out[1],
-            " norm=",
-            host_out[2],
-            " scale=",
-            host_out[3],
+            t"  hot lane 0: o_avg= {host_out[0]}  max= {host_out[1]}  norm="
+            t" {host_out[2]}  scale= {host_out[3]}"
         )
         print("  cold lane 1: o_avg=", host_out[DIAG_PER_LANE + 0])
         print("  total_nans=", total_nans)
@@ -621,14 +587,14 @@ def test_case4_subnormal(ctx: DeviceContext) raises:
 def test_case5_lazy_vs_eager(ctx: DeviceContext) raises:
     print("--- Case 5: Lazy vs eager rescale equivalence ---")
     var size = NUM_LANES * DIAG_PER_LANE
-    var dev_eager = ctx.enqueue_create_buffer[DType.float32](size)
-    var dev_lazy = ctx.enqueue_create_buffer[DType.float32](size)
+    var dev_eager = ctx.enqueue_create_buffer[.float32](size)
+    var dev_lazy = ctx.enqueue_create_buffer[.float32](size)
     _ = dev_eager.enqueue_fill(Float32(-1))
     _ = dev_lazy.enqueue_fill(Float32(-1))
-    ctx.enqueue_function[kernel_case5_eager](
+    ctx.enqueue_function[kernel_case5_eager[origin_of(dev_eager)]](
         dev_eager, grid_dim=1, block_dim=NUM_LANES
     )
-    ctx.enqueue_function[kernel_case5_lazy](
+    ctx.enqueue_function[kernel_case5_lazy[origin_of(dev_lazy)]](
         dev_lazy, grid_dim=1, block_dim=NUM_LANES
     )
     with dev_eager.map_to_host() as host_e, dev_lazy.map_to_host() as host_l:
@@ -646,24 +612,12 @@ def test_case5_lazy_vs_eager(ctx: DeviceContext) raises:
             if d > max_diff:
                 max_diff = d
         print(
-            "  eager lane 0: o_avg=",
-            host_e[0],
-            " max=",
-            host_e[1],
-            " norm=",
-            host_e[2],
-            " scale=",
-            host_e[3],
+            t"  eager lane 0: o_avg= {host_e[0]}  max= {host_e[1]}  norm="
+            t" {host_e[2]}  scale= {host_e[3]}"
         )
         print(
-            "  lazy  lane 0: o_avg=",
-            host_l[0],
-            " max=",
-            host_l[1],
-            " norm=",
-            host_l[2],
-            " scale=",
-            host_l[3],
+            t"  lazy  lane 0: o_avg= {host_l[0]}  max= {host_l[1]}  norm="
+            t" {host_l[2]}  scale= {host_l[3]}"
         )
         print("  max o_avg divergence across lanes:", max_diff)
         print("  eager nans=", nans_e, " lazy nans=", nans_l)

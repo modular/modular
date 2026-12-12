@@ -18,9 +18,9 @@ from std.testing import assert_equal
 
 
 def main() raises:
-    var ctx = DeviceContext(api="cpu")
+    var ctx = DeviceContext.cpu()
 
-    def test_gather_ax1(ctx: DeviceContext) raises:
+    def test_gather_ax1(ctx: DeviceContext.CPU) raises:
         print("== test_gather_ax1")
 
         var data_stack: Array[Float32, 4] = [Float32(1), 2, 3, 4]
@@ -29,7 +29,7 @@ def main() raises:
         var indices_stack: Array[Int32, 4] = [Int32(0), 0, 1, 0]
         var indices = TileTensor(indices_stack, row_major[2, 2]())
 
-        var output_stack = Array[Float32, 4](uninitialized=True)
+        var output_stack = Array[Float32, 4](fill={})
         var output = TileTensor(output_stack, row_major[2, 2]())
 
         gather_elements(data, indices, 1, output, ctx)
@@ -43,7 +43,7 @@ def main() raises:
     # CHECK-NOT: FAIL
     test_gather_ax1(ctx)
 
-    def test_gather_ax0(ctx: DeviceContext) raises:
+    def test_gather_ax0(ctx: DeviceContext.CPU) raises:
         print("== test_gather_ax0")
 
         var data_stack: Array[Float32, 9] = [
@@ -62,7 +62,7 @@ def main() raises:
         var indices_stack: Array[Int32, 6] = [Int32(1), 2, 0, 2, 0, 0]
         var indices = TileTensor(indices_stack, row_major[2, 3]())
 
-        var output_stack = Array[Float32, 6](uninitialized=True)
+        var output_stack = Array[Float32, 6](fill={})
         var output = TileTensor(output_stack, row_major[2, 3]())
 
         gather_elements(data, indices, 0, output, ctx)
@@ -78,7 +78,7 @@ def main() raises:
     # CHECK-NOT: FAIL
     test_gather_ax0(ctx)
 
-    def test_gather_neg_indices(ctx: DeviceContext) raises:
+    def test_gather_neg_indices(ctx: DeviceContext.CPU) raises:
         print("== test_gather_neg_indices")
 
         var data_stack: Array[Float32, 9] = [
@@ -97,7 +97,7 @@ def main() raises:
         var indices_stack: Array[Int32, 6] = [Int32(-1), -2, 0, -2, 0, 0]
         var indices = TileTensor(indices_stack, row_major[2, 3]())
 
-        var output_stack = Array[Float32, 6](uninitialized=True)
+        var output_stack = Array[Float32, 6](fill={})
         var output = TileTensor(output_stack, row_major[2, 3]())
 
         gather_elements(data, indices, 0, output, ctx)

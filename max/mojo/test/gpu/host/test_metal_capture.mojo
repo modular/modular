@@ -11,12 +11,16 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from max._driver.max_license.device_context_dispatch.device_context import (
+    use_legacy_backend,
+)
 from max.gpu.host import DeviceContext
-from max.gpu.host._metal_capture import (
+from max.gpu.host import (
     _end_metal_trace_capture,
     _set_metal_gpu_print_enabled,
     _start_metal_trace_capture,
 )
+from std.os import getenv
 from std.pathlib import Path
 from std.tempfile import gettempdir
 from std.testing import assert_true
@@ -62,17 +66,38 @@ def test_print_lever_toggles(ctx: DeviceContext) raises:
         assert_true(enable_raised, "re-enabling print must raise off Metal")
 
 
+def launch_kernel_that_cannot_print(ctx: DeviceContext) raises:
+    # With print on, a kernel without `print` must leave the capture below
+    # possible. The legacy device context attaches Metal's log state to every
+    # kernel, which refuses later captures.
+    comptime if not use_legacy_backend():
+        _set_metal_gpu_print_enabled(ctx, True)
+
+        def quiet():
+            pass
+
+        ctx.enqueue_function[quiet](grid_dim=1, block_dim=1)
+        ctx.synchronize()
+
+
 def test_capture_roundtrip(ctx: DeviceContext) raises:
-    var tmp = gettempdir().value()
+    # Metal refuses to overwrite a trace, so prefer bazel's per-run directory
+    # over the shared temp directory, where an earlier run's trace remains.
+    var tmp = getenv("TEST_TMPDIR")
+    if not tmp:
+        tmp = gettempdir().value()
     var trace = tmp + "/modular_mojo_capture.gputrace"
-    var started = True
     try:
         _start_metal_trace_capture(ctx, trace)
-    except:
-        # Capture unavailable (MTL_CAPTURE_ENABLED unset, or unsupported on
-        # this OS) — skip gracefully.
-        started = False
-    if not started:
+    except e:
+        if getenv("MTL_CAPTURE_ENABLED") == "1":
+            raise e
+        # Without MTL_CAPTURE_ENABLED=1 at launch, capture is unavailable, and
+        # the error must name the fix.
+        assert_true(
+            "MTL_CAPTURE_ENABLED=1" in String(e),
+            "unavailable capture must name MTL_CAPTURE_ENABLED=1",
+        )
         return
     _end_metal_trace_capture(ctx)
     assert_true(Path(trace).exists(), "capture must produce a .gputrace file")
@@ -83,4 +108,5 @@ def main() raises:
     test_end_without_start_raises(ctx)
     test_print_lever_toggles(ctx)
     if ctx.api() == "metal":
+        launch_kernel_that_cannot_print(ctx)
         test_capture_roundtrip(ctx)

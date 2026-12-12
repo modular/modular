@@ -14,7 +14,7 @@
 from std.math import ceildiv
 from std.random import random_si64
 
-from std.gpu import WARP_SIZE, block_idx
+from max.gpu import block_idx
 from max.gpu.host import DeviceContext
 from max.gpu.compute.mma import mma
 from max.gpu.compute.mma_util import (
@@ -22,7 +22,7 @@ from max.gpu.compute.mma_util import (
     load_matrix_b,
     store_matrix_d,
 )
-from layout import Coord, Idx, TileTensor, row_major
+from layout import TileTensor, row_major
 from linalg.matmul.gpu import matmul_kernel_naive
 from std.testing import assert_false
 
@@ -30,22 +30,23 @@ from std.utils.numerics import isnan
 
 
 # TF32 Tensor core Matmul with shape m16n8k8
-def mma_kernel_fp32_tf32(
-    c_ptr: UnsafePointer[Float32, MutAnyOrigin],
-    a_ptr: UnsafePointer[Float32, ImmutAnyOrigin],
-    b_ptr: UnsafePointer[Float32, ImmutAnyOrigin],
+def mma_kernel_fp32_tf32[
+    c_origin: MutOrigin, a_origin: MutOrigin, b_origin: MutOrigin
+](
+    c_ptr: MutPointer[Float32, c_origin],
+    a_ptr: MutPointer[Float32, a_origin],
+    b_ptr: MutPointer[Float32, b_origin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
 ):
-    var m = Int(m_dev)
     var n = Int(n_dev)
     var k = Int(k_dev)
     comptime mma_m = 16
     comptime mma_n = 8
     comptime mma_k = 8
 
-    var d_reg = SIMD[DType.float32, 4](0)
+    var d_reg = SIMD[.float32, 4](0)
     var tile_loops = k // mma_k
 
     for i in range(tile_loops):
@@ -70,22 +71,23 @@ def mma_kernel_fp32_tf32(
 
 
 # FP32-BF16 (mixed precision) Tensor core Matmul with shape m16n8k8
-def mma_kernel_fp32_bf16(
-    c_ptr: UnsafePointer[Float32, MutAnyOrigin],
-    a_ptr: UnsafePointer[BFloat16, ImmutAnyOrigin],
-    b_ptr: UnsafePointer[BFloat16, ImmutAnyOrigin],
+def mma_kernel_fp32_bf16[
+    c_origin: MutOrigin, a_origin: MutOrigin, b_origin: MutOrigin
+](
+    c_ptr: MutPointer[Float32, c_origin],
+    a_ptr: MutPointer[BFloat16, a_origin],
+    b_ptr: MutPointer[BFloat16, b_origin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
 ):
-    var m = Int(m_dev)
     var n = Int(n_dev)
     var k = Int(k_dev)
     comptime mma_m = 16
     comptime mma_n = 8
     comptime mma_k = 8
 
-    var d_reg = SIMD[DType.float32, 4](0)
+    var d_reg = SIMD[.float32, 4](0)
     var tile_loops = k // mma_k
 
     for i in range(tile_loops):
@@ -110,22 +112,23 @@ def mma_kernel_fp32_bf16(
 
 
 # FP32-BF16 (mixed precision) Tensor core Matmul with shape m16n8k16
-def mma_kernel_fp32_bf16_2(
-    c_ptr: UnsafePointer[Float32, MutAnyOrigin],
-    a_ptr: UnsafePointer[BFloat16, ImmutAnyOrigin],
-    b_ptr: UnsafePointer[BFloat16, ImmutAnyOrigin],
+def mma_kernel_fp32_bf16_2[
+    c_origin: MutOrigin, a_origin: MutOrigin, b_origin: MutOrigin
+](
+    c_ptr: MutPointer[Float32, c_origin],
+    a_ptr: MutPointer[BFloat16, a_origin],
+    b_ptr: MutPointer[BFloat16, b_origin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
 ):
-    var m = Int(m_dev)
     var n = Int(n_dev)
     var k = Int(k_dev)
     comptime mma_m = 16
     comptime mma_n = 8
     comptime mma_k = 16
 
-    var d_reg = SIMD[DType.float32, 4](0)
+    var d_reg = SIMD[.float32, 4](0)
     var tile_loops = k // mma_k
 
     for i in range(tile_loops):
@@ -150,22 +153,23 @@ def mma_kernel_fp32_bf16_2(
 
 
 # FP32-FP16 (mixed precision) Tensor core Matmul with shape m16n8k8
-def mma_kernel_fp32_fp16(
-    c_ptr: UnsafePointer[Float32, MutAnyOrigin],
-    a_ptr: UnsafePointer[Float16, ImmutAnyOrigin],
-    b_ptr: UnsafePointer[Float16, ImmutAnyOrigin],
+def mma_kernel_fp32_fp16[
+    c_origin: MutOrigin, a_origin: MutOrigin, b_origin: MutOrigin
+](
+    c_ptr: MutPointer[Float32, c_origin],
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
 ):
-    var m = Int(m_dev)
     var n = Int(n_dev)
     var k = Int(k_dev)
     comptime mma_m = 16
     comptime mma_n = 8
     comptime mma_k = 8
 
-    var d_reg = SIMD[DType.float32, 4](0)
+    var d_reg = SIMD[.float32, 4](0)
     var tile_loops = k // mma_k
 
     for i in range(tile_loops):
@@ -190,22 +194,23 @@ def mma_kernel_fp32_fp16(
 
 
 # FP16 Tensor core Matmul with shape m16n8k8
-def mma_kernel_fp16_fp16(
-    c_ptr: UnsafePointer[Float16, MutAnyOrigin],
-    a_ptr: UnsafePointer[Float16, ImmutAnyOrigin],
-    b_ptr: UnsafePointer[Float16, ImmutAnyOrigin],
+def mma_kernel_fp16_fp16[
+    c_origin: MutOrigin, a_origin: MutOrigin, b_origin: MutOrigin
+](
+    c_ptr: MutPointer[Float16, c_origin],
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
     m_dev: Int32,
     n_dev: Int32,
     k_dev: Int32,
 ):
-    var m = Int(m_dev)
     var n = Int(n_dev)
     var k = Int(k_dev)
     comptime mma_m = 16
     comptime mma_n = 8
     comptime mma_k = 8
 
-    var d_reg = SIMD[DType.float16, 4](0)
+    var d_reg = SIMD[.float16, 4](0)
     var tile_loops = k // mma_k
 
     for i in range(tile_loops):
@@ -237,37 +242,33 @@ def run_mma_fp32_tf32(
     rand_max: Int64,
     iterations: Int,
     errorTolerance: Float32,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     print("== run_matmul fp32.tf32 tensor core kernel")
 
-    var a_host = alloc[Float32](M * K)
-    var b_host = alloc[Float32](K * N)
-    var c_host = alloc[Float32](M * N)
-    var a_host_ref = alloc[Float32](M * K)
-    var b_host_ref = alloc[Float32](K * N)
-    var c_host_ref = alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=Float32(0))
+    var b_host = List(length=K * N, fill=Float32(0))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
-        a_host[i] = val.cast[DType.float32]()
-        a_host_ref[i] = val.cast[DType.float32]()
+        a_host[i] = val.cast[.float32]()
+        a_host_ref[i] = val.cast[.float32]()
 
     for i in range(K * N):
         var val = random_si64(rand_min, rand_max)
-        b_host[i] = val.cast[DType.float32]()
-        b_host_ref[i] = val.cast[DType.float32]()
+        b_host[i] = val.cast[.float32]()
+        b_host_ref[i] = val.cast[.float32]()
 
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
-
-    var a_device = ctx.enqueue_create_buffer[DType.float32](M * K)
-    var b_device = ctx.enqueue_create_buffer[DType.float32](K * N)
-    var c_device = ctx.enqueue_create_buffer[DType.float32](M * N)
-    var a_device_ref = ctx.enqueue_create_buffer[DType.float32](M * K)
-    var b_device_ref = ctx.enqueue_create_buffer[DType.float32](K * N)
-    var c_device_ref = ctx.enqueue_create_buffer[DType.float32](M * N)
+    var a_device = ctx.enqueue_create_buffer[.float32](M * K)
+    var b_device = ctx.enqueue_create_buffer[.float32](K * N)
+    var c_device = ctx.enqueue_create_buffer[.float32](M * N)
+    var a_device_ref = ctx.enqueue_create_buffer[.float32](M * K)
+    var b_device_ref = ctx.enqueue_create_buffer[.float32](K * N)
+    var c_device_ref = ctx.enqueue_create_buffer[.float32](M * N)
 
     ctx.enqueue_copy(a_device, a_host)
     ctx.enqueue_copy(b_device, b_host)
@@ -277,22 +278,29 @@ def run_mma_fp32_tf32(
     comptime MMA_N = 8
     comptime MMA_K = 8
 
-    @always_inline
-    @__parameter
-    def run_func_mma(ctx: DeviceContext) raises:
-        comptime kernel = mma_kernel_fp32_tf32
-        ctx.enqueue_function[kernel](
-            c_device,
-            a_device,
-            b_device,
+    var c_dev_ptr = c_device.unsafe_ptr()
+    var a_dev_ptr = a_device.unsafe_ptr()
+    var b_dev_ptr = b_device.unsafe_ptr()
+    comptime mma_kernel = mma_kernel_fp32_tf32[
+        type_of(c_dev_ptr).origin,
+        type_of(a_dev_ptr).origin,
+        type_of(b_dev_ptr).origin,
+    ]
+
+    @inline(.always)
+    def run_func_mma(ctx: DeviceContext[]) raises {imm}:
+        ctx.enqueue_function[mma_kernel](
+            c_dev_ptr,
+            a_dev_ptr,
+            b_dev_ptr,
             Int32(M),
             Int32(N),
             Int32(K),
             grid_dim=(ceildiv(M, MMA_M), ceildiv(N, MMA_N)),
-            block_dim=WARP_PER_BLOCK * WARP_SIZE,
+            block_dim=WARP_PER_BLOCK * ctx.default_device_info.warp_size,
         )
 
-    var nstime = ctx.execution_time[run_func_mma](iterations)
+    var nstime = ctx.execution_time(run_func_mma, iterations)
     var flops = 2 * M * N * K
     var sectime = Float64(nstime) / Float64(iterations) / 1000000000
     print("Basic Tensor core kernel:")
@@ -309,29 +317,16 @@ def run_mma_fp32_tf32(
     comptime BLOCK_DIM = 16
 
     # Create TileTensors for the naive kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects (enqueue_function
-    # requires exact type matches).
+    # matmul_kernel_naive takes immutable a/b.
     var c_tt = TileTensor(
         c_device_ref,
-        row_major(Coord(M, N)),
+        row_major(M, N),
     )
-    var a_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(M, K)),
-    )
-    var b_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(K, N)),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
-    @always_inline
-    @__parameter
-    def run_func_naive(ctx: DeviceContext) raises:
+    @inline(.always)
+    def run_func_naive(ctx: DeviceContext[]) raises {imm}:
         comptime kernel = matmul_kernel_naive[
             DType.float32,
             DType.float32,
@@ -352,7 +347,7 @@ def run_mma_fp32_tf32(
             block_dim=(BLOCK_DIM, BLOCK_DIM),
         )
 
-    nstime = ctx.execution_time[run_func_naive](iterations)
+    nstime = ctx.execution_time(run_func_naive, iterations)
     var sectime2 = Float64(nstime) / Float64(iterations) / 1000000000
     print("Naive matmul kernel:")
     print(sectime2, "sec")
@@ -392,12 +387,11 @@ def run_mma_fp32_tf32(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def run_mma_fp32_bf16(
@@ -408,37 +402,33 @@ def run_mma_fp32_bf16(
     rand_max: Int64,
     iterations: Int,
     errorTolerance: Float32,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     print("== run_matmul fp32.bf16 1688 tensor core kernel")
 
-    var a_host = alloc[BFloat16](M * K)
-    var b_host = alloc[BFloat16](K * N)
-    var c_host = alloc[Float32](M * N)
-    var a_host_ref = alloc[Float32](M * K)
-    var b_host_ref = alloc[Float32](K * N)
-    var c_host_ref = alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=BFloat16(0))
+    var b_host = List(length=K * N, fill=BFloat16(0))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
-        a_host[i] = val.cast[DType.bfloat16]()
-        a_host_ref[i] = val.cast[DType.float32]()
+        a_host[i] = val.cast[.bfloat16]()
+        a_host_ref[i] = val.cast[.float32]()
 
     for i in range(K * N):
         var val = random_si64(rand_min, rand_max)
-        b_host[i] = val.cast[DType.bfloat16]()
-        b_host_ref[i] = val.cast[DType.float32]()
+        b_host[i] = val.cast[.bfloat16]()
+        b_host_ref[i] = val.cast[.float32]()
 
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
-
-    var a_device = ctx.enqueue_create_buffer[DType.bfloat16](M * K)
-    var b_device = ctx.enqueue_create_buffer[DType.bfloat16](K * N)
-    var c_device = ctx.enqueue_create_buffer[DType.float32](M * N)
-    var a_device_ref = ctx.enqueue_create_buffer[DType.float32](M * K)
-    var b_device_ref = ctx.enqueue_create_buffer[DType.float32](K * N)
-    var c_device_ref = ctx.enqueue_create_buffer[DType.float32](M * N)
+    var a_device = ctx.enqueue_create_buffer[.bfloat16](M * K)
+    var b_device = ctx.enqueue_create_buffer[.bfloat16](K * N)
+    var c_device = ctx.enqueue_create_buffer[.float32](M * N)
+    var a_device_ref = ctx.enqueue_create_buffer[.float32](M * K)
+    var b_device_ref = ctx.enqueue_create_buffer[.float32](K * N)
+    var c_device_ref = ctx.enqueue_create_buffer[.float32](M * N)
 
     ctx.enqueue_copy(a_device, a_host)
     ctx.enqueue_copy(b_device, b_host)
@@ -448,22 +438,29 @@ def run_mma_fp32_bf16(
     comptime MMA_N = 8
     comptime MMA_K = 8
 
-    @always_inline
-    @__parameter
-    def run_func_mma(ctx: DeviceContext) raises:
-        comptime kernel = mma_kernel_fp32_bf16
-        ctx.enqueue_function[kernel](
-            c_device,
-            a_device,
-            b_device,
+    var c_dev_ptr = c_device.unsafe_ptr()
+    var a_dev_ptr = a_device.unsafe_ptr()
+    var b_dev_ptr = b_device.unsafe_ptr()
+    comptime mma_kernel = mma_kernel_fp32_bf16[
+        type_of(c_dev_ptr).origin,
+        type_of(a_dev_ptr).origin,
+        type_of(b_dev_ptr).origin,
+    ]
+
+    @inline(.always)
+    def run_func_mma(ctx: DeviceContext[]) raises {imm}:
+        ctx.enqueue_function[mma_kernel](
+            c_dev_ptr,
+            a_dev_ptr,
+            b_dev_ptr,
             Int32(M),
             Int32(N),
             Int32(K),
             grid_dim=(ceildiv(M, MMA_M), ceildiv(N, MMA_N)),
-            block_dim=WARP_PER_BLOCK * WARP_SIZE,
+            block_dim=WARP_PER_BLOCK * ctx.default_device_info.warp_size,
         )
 
-    var nstime = ctx.execution_time[run_func_mma](iterations)
+    var nstime = ctx.execution_time(run_func_mma, iterations)
     var flops = 2 * M * N * K
     var sectime = Float64(nstime) / Float64(iterations) / 1000000000
     print("Basic Tensor core kernel:")
@@ -482,24 +479,13 @@ def run_mma_fp32_bf16(
     # Create TileTensors for the naive kernel.
     var c_tt = TileTensor(
         c_device_ref,
-        row_major(Coord(M, N)),
+        row_major(M, N),
     )
-    var a_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(M, K)),
-    )
-    var b_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(K, N)),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
-    @always_inline
-    @__parameter
-    def run_func_naive(ctx: DeviceContext) raises:
+    @inline(.always)
+    def run_func_naive(ctx: DeviceContext[]) raises {imm}:
         comptime kernel = matmul_kernel_naive[
             DType.float32,
             DType.float32,
@@ -520,7 +506,7 @@ def run_mma_fp32_bf16(
             block_dim=(BLOCK_DIM, BLOCK_DIM),
         )
 
-    nstime = ctx.execution_time[run_func_naive](iterations)
+    nstime = ctx.execution_time(run_func_naive, iterations)
     var sectime2 = Float64(nstime) / Float64(iterations) / 1000000000
     print("Naive matmul kernel:")
     print(sectime2, "sec")
@@ -559,12 +545,10 @@ def run_mma_fp32_bf16(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def run_mma_fp32_bf16_2(
@@ -575,37 +559,33 @@ def run_mma_fp32_bf16_2(
     rand_max: Int64,
     iterations: Int,
     errorTolerance: Float32,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     print("== run_matmul fp32.bf16 16816 tensor core kernel")
 
-    var a_host = alloc[BFloat16](M * K)
-    var b_host = alloc[BFloat16](K * N)
-    var c_host = alloc[Float32](M * N)
-    var a_host_ref = alloc[Float32](M * K)
-    var b_host_ref = alloc[Float32](K * N)
-    var c_host_ref = alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=BFloat16(0))
+    var b_host = List(length=K * N, fill=BFloat16(0))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
-        a_host[i] = val.cast[DType.bfloat16]()
-        a_host_ref[i] = val.cast[DType.float32]()
+        a_host[i] = val.cast[.bfloat16]()
+        a_host_ref[i] = val.cast[.float32]()
 
     for i in range(K * N):
         var val = random_si64(rand_min, rand_max)
-        b_host[i] = val.cast[DType.bfloat16]()
-        b_host_ref[i] = val.cast[DType.float32]()
+        b_host[i] = val.cast[.bfloat16]()
+        b_host_ref[i] = val.cast[.float32]()
 
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
-
-    var a_device = ctx.enqueue_create_buffer[DType.bfloat16](M * K)
-    var b_device = ctx.enqueue_create_buffer[DType.bfloat16](K * N)
-    var c_device = ctx.enqueue_create_buffer[DType.float32](M * N)
-    var a_device_ref = ctx.enqueue_create_buffer[DType.float32](M * K)
-    var b_device_ref = ctx.enqueue_create_buffer[DType.float32](K * N)
-    var c_device_ref = ctx.enqueue_create_buffer[DType.float32](M * N)
+    var a_device = ctx.enqueue_create_buffer[.bfloat16](M * K)
+    var b_device = ctx.enqueue_create_buffer[.bfloat16](K * N)
+    var c_device = ctx.enqueue_create_buffer[.float32](M * N)
+    var a_device_ref = ctx.enqueue_create_buffer[.float32](M * K)
+    var b_device_ref = ctx.enqueue_create_buffer[.float32](K * N)
+    var c_device_ref = ctx.enqueue_create_buffer[.float32](M * N)
 
     ctx.enqueue_copy(a_device, a_host)
     ctx.enqueue_copy(b_device, b_host)
@@ -615,22 +595,29 @@ def run_mma_fp32_bf16_2(
     comptime MMA_N = 8
     comptime MMA_K = 8
 
-    @always_inline
-    @__parameter
-    def run_func_mma(ctx: DeviceContext) raises:
-        comptime kernel = mma_kernel_fp32_bf16_2
-        ctx.enqueue_function[kernel](
-            c_device,
-            a_device,
-            b_device,
+    var c_dev_ptr = c_device.unsafe_ptr()
+    var a_dev_ptr = a_device.unsafe_ptr()
+    var b_dev_ptr = b_device.unsafe_ptr()
+    comptime mma_kernel = mma_kernel_fp32_bf16_2[
+        type_of(c_dev_ptr).origin,
+        type_of(a_dev_ptr).origin,
+        type_of(b_dev_ptr).origin,
+    ]
+
+    @inline(.always)
+    def run_func_mma(ctx: DeviceContext[]) raises {imm}:
+        ctx.enqueue_function[mma_kernel](
+            c_dev_ptr,
+            a_dev_ptr,
+            b_dev_ptr,
             Int32(M),
             Int32(N),
             Int32(K),
             grid_dim=(ceildiv(M, MMA_M), ceildiv(N, MMA_N)),
-            block_dim=WARP_PER_BLOCK * WARP_SIZE,
+            block_dim=WARP_PER_BLOCK * ctx.default_device_info.warp_size,
         )
 
-    var nstime = ctx.execution_time[run_func_mma](iterations)
+    var nstime = ctx.execution_time(run_func_mma, iterations)
     var flops = 2 * M * N * K
     var sectime = Float64(nstime) / Float64(iterations) / 1000000000
     print("Basic Tensor core kernel:")
@@ -649,24 +636,13 @@ def run_mma_fp32_bf16_2(
     # Create TileTensors for the naive kernel.
     var c_tt = TileTensor(
         c_device_ref,
-        row_major(Coord(M, N)),
+        row_major(M, N),
     )
-    var a_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(M, K)),
-    )
-    var b_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(K, N)),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
-    @always_inline
-    @__parameter
-    def run_func_naive(ctx: DeviceContext) raises:
+    @inline(.always)
+    def run_func_naive(ctx: DeviceContext[]) raises {imm}:
         comptime kernel = matmul_kernel_naive[
             DType.float32,
             DType.float32,
@@ -687,7 +663,7 @@ def run_mma_fp32_bf16_2(
             block_dim=(BLOCK_DIM, BLOCK_DIM),
         )
 
-    nstime = ctx.execution_time[run_func_naive](iterations)
+    nstime = ctx.execution_time(run_func_naive, iterations)
     var sectime2 = Float64(nstime) / Float64(iterations) / 1000000000
     print("Naive matmul kernel:")
     print(sectime2, "sec")
@@ -726,12 +702,10 @@ def run_mma_fp32_bf16_2(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def run_mma_fp32_fp16(
@@ -742,37 +716,33 @@ def run_mma_fp32_fp16(
     rand_max: Int64,
     iterations: Int,
     errorTolerance: Float32,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     print("== run_matmul fp32.fp16 tensor core kernel")
 
-    var a_host = alloc[Float16](M * K)
-    var b_host = alloc[Float16](K * N)
-    var c_host = alloc[Float32](M * N)
-    var a_host_ref = alloc[Float32](M * K)
-    var b_host_ref = alloc[Float32](K * N)
-    var c_host_ref = alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=Float16(0))
+    var b_host = List(length=K * N, fill=Float16(0))
+    var c_host = List(length=M * N, fill=Float32(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
-        a_host[i] = val.cast[DType.float16]()
-        a_host_ref[i] = val.cast[DType.float32]()
+        a_host[i] = val.cast[.float16]()
+        a_host_ref[i] = val.cast[.float32]()
 
     for i in range(K * N):
         var val = random_si64(rand_min, rand_max)
-        b_host[i] = val.cast[DType.float16]()
-        b_host_ref[i] = val.cast[DType.float32]()
+        b_host[i] = val.cast[.float16]()
+        b_host_ref[i] = val.cast[.float32]()
 
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
-
-    var a_device = ctx.enqueue_create_buffer[DType.float16](M * K)
-    var b_device = ctx.enqueue_create_buffer[DType.float16](K * N)
-    var c_device = ctx.enqueue_create_buffer[DType.float32](M * N)
-    var a_device_ref = ctx.enqueue_create_buffer[DType.float32](M * K)
-    var b_device_ref = ctx.enqueue_create_buffer[DType.float32](K * N)
-    var c_device_ref = ctx.enqueue_create_buffer[DType.float32](M * N)
+    var a_device = ctx.enqueue_create_buffer[.float16](M * K)
+    var b_device = ctx.enqueue_create_buffer[.float16](K * N)
+    var c_device = ctx.enqueue_create_buffer[.float32](M * N)
+    var a_device_ref = ctx.enqueue_create_buffer[.float32](M * K)
+    var b_device_ref = ctx.enqueue_create_buffer[.float32](K * N)
+    var c_device_ref = ctx.enqueue_create_buffer[.float32](M * N)
 
     ctx.enqueue_copy(a_device, a_host)
     ctx.enqueue_copy(b_device, b_host)
@@ -782,22 +752,29 @@ def run_mma_fp32_fp16(
     comptime MMA_N = 8
     comptime MMA_K = 8
 
-    @always_inline
-    @__parameter
-    def run_func_mma(ctx: DeviceContext) raises:
-        comptime kernel = mma_kernel_fp32_fp16
-        ctx.enqueue_function[kernel](
-            c_device,
-            a_device,
-            b_device,
+    var c_dev_ptr = c_device.unsafe_ptr()
+    var a_dev_ptr = a_device.unsafe_ptr()
+    var b_dev_ptr = b_device.unsafe_ptr()
+    comptime mma_kernel = mma_kernel_fp32_fp16[
+        type_of(c_dev_ptr).origin,
+        type_of(a_dev_ptr).origin,
+        type_of(b_dev_ptr).origin,
+    ]
+
+    @inline(.always)
+    def run_func_mma(ctx: DeviceContext[]) raises {imm}:
+        ctx.enqueue_function[mma_kernel](
+            c_dev_ptr,
+            a_dev_ptr,
+            b_dev_ptr,
             Int32(M),
             Int32(N),
             Int32(K),
             grid_dim=(ceildiv(M, MMA_M), ceildiv(N, MMA_N)),
-            block_dim=WARP_PER_BLOCK * WARP_SIZE,
+            block_dim=WARP_PER_BLOCK * ctx.default_device_info.warp_size,
         )
 
-    var nstime = ctx.execution_time[run_func_mma](iterations)
+    var nstime = ctx.execution_time(run_func_mma, iterations)
     var flops = 2 * M * N * K
     var sectime = Float64(nstime) / Float64(iterations) / 1000000000
     print("Basic Tensor core kernel:")
@@ -816,24 +793,13 @@ def run_mma_fp32_fp16(
     # Create TileTensors for the naive kernel.
     var c_tt = TileTensor(
         c_device_ref,
-        row_major(Coord(M, N)),
+        row_major(M, N),
     )
-    var a_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(M, K)),
-    )
-    var b_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(K, N)),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
-    @always_inline
-    @__parameter
-    def run_func_naive(ctx: DeviceContext) raises:
+    @inline(.always)
+    def run_func_naive(ctx: DeviceContext[]) raises {imm}:
         comptime kernel = matmul_kernel_naive[
             DType.float32,
             DType.float32,
@@ -854,7 +820,7 @@ def run_mma_fp32_fp16(
             block_dim=(BLOCK_DIM, BLOCK_DIM),
         )
 
-    nstime = ctx.execution_time[run_func_naive](iterations)
+    nstime = ctx.execution_time(run_func_naive, iterations)
     var sectime2 = Float64(nstime) / Float64(iterations) / 1000000000
     print("Naive matmul kernel:")
     print(sectime2, "sec")
@@ -893,12 +859,10 @@ def run_mma_fp32_fp16(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def run_mma_fp16_fp16(
@@ -909,37 +873,33 @@ def run_mma_fp16_fp16(
     rand_max: Int64,
     iterations: Int,
     errorTolerance: Float32,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     print("== run_matmul fp16.fp16 tensor core kernel")
 
-    var a_host = alloc[Float16](M * K)
-    var b_host = alloc[Float16](K * N)
-    var c_host = alloc[Float16](M * N)
-    var a_host_ref = alloc[Float32](M * K)
-    var b_host_ref = alloc[Float32](K * N)
-    var c_host_ref = alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=Float16(0))
+    var b_host = List(length=K * N, fill=Float16(0))
+    var c_host = List(length=M * N, fill=Float16(0))
+    var a_host_ref = List(length=M * K, fill=Float32(0))
+    var b_host_ref = List(length=K * N, fill=Float32(0))
+    var c_host_ref = List(length=M * N, fill=Float32(0))
 
     for i in range(M * K):
         var val = random_si64(rand_min, rand_max)
-        a_host[i] = val.cast[DType.float16]()
-        a_host_ref[i] = val.cast[DType.float32]()
+        a_host[i] = val.cast[.float16]()
+        a_host_ref[i] = val.cast[.float32]()
 
     for i in range(K * N):
         var val = random_si64(rand_min, rand_max)
-        b_host[i] = val.cast[DType.float16]()
-        b_host_ref[i] = val.cast[DType.float32]()
+        b_host[i] = val.cast[.float16]()
+        b_host_ref[i] = val.cast[.float32]()
 
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_ref[i] = 0
-
-    var a_device = ctx.enqueue_create_buffer[DType.float16](M * K)
-    var b_device = ctx.enqueue_create_buffer[DType.float16](K * N)
-    var c_device = ctx.enqueue_create_buffer[DType.float16](M * N)
-    var a_device_ref = ctx.enqueue_create_buffer[DType.float32](M * K)
-    var b_device_ref = ctx.enqueue_create_buffer[DType.float32](K * N)
-    var c_device_ref = ctx.enqueue_create_buffer[DType.float32](M * N)
+    var a_device = ctx.enqueue_create_buffer[.float16](M * K)
+    var b_device = ctx.enqueue_create_buffer[.float16](K * N)
+    var c_device = ctx.enqueue_create_buffer[.float16](M * N)
+    var a_device_ref = ctx.enqueue_create_buffer[.float32](M * K)
+    var b_device_ref = ctx.enqueue_create_buffer[.float32](K * N)
+    var c_device_ref = ctx.enqueue_create_buffer[.float32](M * N)
 
     ctx.enqueue_copy(a_device, a_host)
     ctx.enqueue_copy(b_device, b_host)
@@ -949,22 +909,29 @@ def run_mma_fp16_fp16(
     comptime MMA_N = 8
     comptime MMA_K = 8
 
-    @always_inline
-    @__parameter
-    def run_func_mma(ctx: DeviceContext) raises:
-        comptime kernel = mma_kernel_fp16_fp16
-        ctx.enqueue_function[kernel](
-            c_device,
-            a_device,
-            b_device,
+    var c_dev_ptr = c_device.unsafe_ptr()
+    var a_dev_ptr = a_device.unsafe_ptr()
+    var b_dev_ptr = b_device.unsafe_ptr()
+    comptime mma_kernel = mma_kernel_fp16_fp16[
+        type_of(c_dev_ptr).origin,
+        type_of(a_dev_ptr).origin,
+        type_of(b_dev_ptr).origin,
+    ]
+
+    @inline(.always)
+    def run_func_mma(ctx: DeviceContext[]) raises {imm}:
+        ctx.enqueue_function[mma_kernel](
+            c_dev_ptr,
+            a_dev_ptr,
+            b_dev_ptr,
             Int32(M),
             Int32(N),
             Int32(K),
             grid_dim=(ceildiv(M, MMA_M), ceildiv(N, MMA_N)),
-            block_dim=WARP_PER_BLOCK * WARP_SIZE,
+            block_dim=WARP_PER_BLOCK * ctx.default_device_info.warp_size,
         )
 
-    var nstime = ctx.execution_time[run_func_mma](iterations)
+    var nstime = ctx.execution_time(run_func_mma, iterations)
     var flops = 2 * M * N * K
     var sectime = Float64(nstime) / Float64(iterations) / 1000000000
     print("Basic Tensor core kernel:")
@@ -983,24 +950,13 @@ def run_mma_fp16_fp16(
     # Create TileTensors for the naive kernel.
     var c_tt = TileTensor(
         c_device_ref,
-        row_major(Coord(M, N)),
+        row_major(M, N),
     )
-    var a_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(M, K)),
-    )
-    var b_tt = TileTensor(
-        UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_ref.unsafe_ptr())
-        ),
-        row_major(Coord(K, N)),
-    )
+    var a_tt = TileTensor(a_device_ref, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_ref, row_major(K, N)).as_imm()
 
-    @always_inline
-    @__parameter
-    def run_func_naive(ctx: DeviceContext) raises:
+    @inline(.always)
+    def run_func_naive(ctx: DeviceContext[]) raises {imm}:
         comptime kernel = matmul_kernel_naive[
             DType.float32,
             DType.float32,
@@ -1021,7 +977,7 @@ def run_mma_fp16_fp16(
             block_dim=(BLOCK_DIM, BLOCK_DIM),
         )
 
-    nstime = ctx.execution_time[run_func_naive](iterations)
+    nstime = ctx.execution_time(run_func_naive, iterations)
     var sectime2 = Float64(nstime) / Float64(iterations) / 1000000000
     print("Naive matmul kernel:")
     print(sectime2, "sec")
@@ -1034,7 +990,7 @@ def run_mma_fp16_fp16(
     # Check correctness.
     var failed = False
     for i in range(M * N):
-        var outVal = c_host[i].cast[DType.float32]()
+        var outVal = c_host[i].cast[.float32]()
         # var outVal = c_host[i]
         var outRef = c_host_ref[i]
         var relDiff = (max(outVal, outRef) / min(outVal, outRef)) - 1.0
@@ -1061,12 +1017,10 @@ def run_mma_fp16_fp16(
     _ = b_device_ref
     _ = c_device_ref
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = a_host_ref
-    _ = a_host_ref
-    _ = c_host_ref
+    _ = a_host^
+    _ = b_host^
+    _ = a_host_ref^
+    _ = b_host_ref^
 
 
 def main() raises:

@@ -47,19 +47,23 @@ def test_nvfp4_quantization[
 ) raises:
     comptime out_dtype = DType.uint8
 
-    var _B = Int(batch.value())
-    var M = Int(m.value())
-    var N = Int(n.value())
+    var _B = Int(batch)
+    var M = Int(m)
+    var N = Int(n)
 
     var input_shape = Coord(m, n)
     comptime output_n = ceildiv(NType.static_value, 2)
     var output_shape = Coord(m, Idx[output_n])
 
-    var host_ptr = alloc[Scalar[dtype]](M * N)
+    var host_ptr = List(length=M * N, fill=Scalar[dtype](0))
     var host_tensor = TileTensor(host_ptr, row_major(input_shape))
 
-    var host_ptr_output = alloc[Scalar[out_dtype]](M * ceildiv(N, 2))
-    var host_ptr_output_ref = alloc[Scalar[out_dtype]](M * ceildiv(N, 2))
+    var host_ptr_output = List(
+        length=M * ceildiv(N, 2), fill=Scalar[out_dtype](0)
+    )
+    var host_ptr_output_ref = List(
+        length=M * ceildiv(N, 2), fill=Scalar[out_dtype](0)
+    )
 
     var device_buffer = ctx.enqueue_create_buffer[dtype](M * N)
 
@@ -91,8 +95,12 @@ def test_nvfp4_quantization[
         * SF_ATOM_K
     )
 
-    var scales_host_ptr = alloc[Scalar[scales_dtype]](scales_total)
-    var scales_host_ptr_ref = alloc[Scalar[scales_dtype]](scales_total)
+    var scales_host_ptr = List(
+        length=scales_total, fill=Scalar[scales_dtype](0)
+    )
+    var scales_host_ptr_ref = List(
+        length=scales_total, fill=Scalar[scales_dtype](0)
+    )
 
     var scales_device = ctx.enqueue_create_buffer[scales_dtype](scales_total)
     var scales_device_ref = ctx.enqueue_create_buffer[scales_dtype](
@@ -152,8 +160,8 @@ def test_nvfp4_quantization[
                     for m in range(SF_ATOM_K):
                         var coord = Coord(i, j, k, l, m)
                         assert_equal(
-                            scales_tensor_host_ref[coord].cast[DType.float64](),
-                            scales_tensor_host[coord].cast[DType.float64](),
+                            scales_tensor_host_ref[coord].cast[.float64](),
+                            scales_tensor_host[coord].cast[.float64](),
                         )
 
     var output_tensor_host_ref = TileTensor(
@@ -188,9 +196,8 @@ def test_nvfp4_quantization[
                 output_fp32_ref,
             )
 
-    host_ptr.free()
-    host_ptr_output.free()
-    scales_host_ptr.free()
+    # Keep `host_ptr` alive until its async copy completes.
+    _ = host_ptr^
 
 
 def main() raises:

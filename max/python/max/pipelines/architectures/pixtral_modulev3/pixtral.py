@@ -10,21 +10,26 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+"""The Pixtral language model."""
 
 from __future__ import annotations
 
-from max.experimental import functional as F
-from max.experimental.nn import Module
-from max.experimental.nn.common_layers.attention import AttentionWithRope
-from max.experimental.nn.common_layers.mlp import MLP
-from max.experimental.nn.common_layers.rotary_embedding import RotaryEmbedding
-from max.experimental.nn.embedding import Embedding
-from max.experimental.nn.linear import Linear
-from max.experimental.nn.norm import RMSNorm
-from max.experimental.tensor import Tensor
+from max import functional as F
 from max.graph import TensorValue, ops
-from max.nn.kv_cache import KVCacheInputs, KVCacheParamInterface
+from max.nn import Module
+from max.nn.common_layers.attention import AttentionWithRope
+from max.nn.common_layers.kv_cache import per_device_caches
+from max.nn.common_layers.mlp import MLP
+from max.nn.common_layers.rotary_embedding import RotaryEmbedding
+from max.nn.embedding import Embedding
+from max.nn.kv_cache import (
+    KVCacheParamInterface,
+    KVCacheParams,
+)
+from max.nn.linear import Linear
+from max.nn.norm import RMSNorm
 from max.pipelines.lib.vlm_utils import merge_multimodal_embeddings
+from max.tensor import Tensor
 
 from ..llama3_modulev3.layers.transformer_block import LlamaTransformerBlock
 from .llava.llava_decoder import Transformer
@@ -183,21 +188,22 @@ class PixtralLanguage(Module[..., tuple[Tensor, ...]]):
         image_token_indices: Tensor,
         *variadic_args: Tensor,
     ) -> tuple[Tensor, ...]:
+        """Runs the language model over the tokens and image embeddings."""
         assert self.kv_params is not None
-        kv_inputs = iter(x._graph_value for x in variadic_args)
-        symbolic_inputs = self.kv_params.unflatten_kv_inputs(kv_inputs)
-        assert isinstance(symbolic_inputs, KVCacheInputs)
-        kv_collections = symbolic_inputs.inputs
+        kv_collections = per_device_caches(self.kv_params, variadic_args)
 
         inputs_embeds = self.language_model.embed_tokens(input_ids)
 
-        # Merge image embeddings at pre-computed token positions
-        merged_value = merge_multimodal_embeddings(
-            inputs_embeds=TensorValue(inputs_embeds),
-            multimodal_embeddings=TensorValue(image_embeddings),
-            image_token_indices=TensorValue(image_token_indices),
-        )
-        merged = Tensor.from_graph_value(merged_value)
+        # Merge image embeddings at pre-computed token positions. Called
+        # eagerly, the graph values live in the context the block opens.
+        with F.ensure_context():
+            merged = Tensor.from_graph_value(
+                merge_multimodal_embeddings(
+                    inputs_embeds=TensorValue(inputs_embeds),
+                    multimodal_embeddings=TensorValue(image_embeddings),
+                    image_token_indices=TensorValue(image_token_indices),
+                )
+            )
 
         return self.language_model(
             merged, kv_collections[0], return_n_logits, input_row_offsets
@@ -215,6 +221,9 @@ class PixtralLanguage(Module[..., tuple[Tensor, ...]]):
             interleaved=False,
         )
 
+        kv_params = config.kv_params
+        assert isinstance(kv_params, KVCacheParams)
+
         layers = [
             LlamaTransformerBlock(
                 attention=AttentionWithRope(
@@ -222,7 +231,7 @@ class PixtralLanguage(Module[..., tuple[Tensor, ...]]):
                     num_attention_heads=config.num_attention_heads,
                     num_key_value_heads=config.num_key_value_heads,
                     hidden_size=config.hidden_size,
-                    kv_params=config.kv_params,
+                    kv_params=kv_params,
                     layer_idx=i,
                     scale=config.attention_multiplier,
                     stacked_qkv=False,
@@ -264,6 +273,6 @@ class PixtralLanguage(Module[..., tuple[Tensor, ...]]):
             ),
             output=output,
             embedding=embedding_layer,
-            kv_params=config.kv_params,
+            kv_params=kv_params,
             return_logits=config.return_logits,
         )

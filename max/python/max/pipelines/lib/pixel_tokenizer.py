@@ -28,15 +28,13 @@ import numpy as np
 import numpy.typing as npt
 import PIL.Image
 from max.pipelines.context import PixelContext, TokenBuffer
-from max.pipelines.context.exceptions import PromptTooLongError
+from max.pipelines.context.exceptions import InputError, PromptTooLongError
 from max.pipelines.context.outputs import GenerationOutput
 from max.pipelines.diffusion.schedulers import SchedulerFactory
-from max.pipelines.modeling.types import PipelineTokenizer
+from max.pipelines.lib.request_text import retrieve_input_text
+from max.pipelines.modeling.types import PipelineTokenizer, TokenIds
 from max.pipelines.request import OpenResponsesRequest
-from max.pipelines.request.open_responses import (
-    InputImageContent,
-    InputTextContent,
-)
+from max.pipelines.request.open_responses import InputImageContent
 from max.pipelines.request.provider_options import (
     ImageProviderOptions,
     PixelProviderOptionsBase,
@@ -174,7 +172,7 @@ class PixelGenerationTokenizer(
         model_path: Path to the model/tokenizer.
         pipeline_config: Pipeline configuration with ModelManifest metadata.
         subfolder: Subfolder within the model path for the primary tokenizer.
-        subfolder_2: Optional subfolder for a second tokenizer (e.g. text encoder).
+        subfolder_2: Optional subfolder for a second tokenizer (such as text encoder).
         revision: Git revision/branch to use.
         max_length: Maximum sequence length for the primary tokenizer.
         secondary_max_length: Maximum sequence length for the secondary tokenizer, if used.
@@ -253,6 +251,7 @@ class PixelGenerationTokenizer(
             raise ValueError(
                 "pipeline_config is required for PixelGenerationTokenizer."
             )
+        self._pipeline_config = pipeline_config
         models = pipeline_config.models
         metadata = models.metadata
 
@@ -645,11 +644,7 @@ class PixelGenerationTokenizer(
 
         return encoded_prompt, attention_mask_flat
 
-    async def decode(
-        self,
-        encoded: tuple[npt.NDArray[np.int64], npt.NDArray[np.bool_]],
-        **kwargs,
-    ) -> str:
+    async def decode(self, encoded: TokenIds, **kwargs) -> str:
         """Decodes token arrays to text (not implemented for this tokenizer)."""
         raise NotImplementedError(
             "Decoding is not implemented for this tokenizer."
@@ -677,11 +672,6 @@ class PixelGenerationTokenizer(
     def _retrieve_prompt(request: OpenResponsesRequest) -> str:
         """Retrieve the text prompt from an OpenResponsesRequest.
 
-        Supports three input formats:
-        1. input is a string - use directly as prompt
-        2. input is a list of messages where first message content is a string - use as prompt
-        3. input is a list of messages where first message content is a list - extract InputTextContent.text
-
         Args:
             request: The OpenResponsesRequest to extract the prompt from.
 
@@ -691,43 +681,7 @@ class PixelGenerationTokenizer(
         Raises:
             ValueError: If no valid prompt can be extracted from the request.
         """
-        # Case 1: input is a string
-        if isinstance(request.body.input, str):
-            return request.body.input
-
-        # Cases 2 & 3: input is a list of messages
-        if isinstance(request.body.input, list):
-            if not request.body.input:
-                raise ValueError("Input message list cannot be empty.")
-
-            first_message = request.body.input[0]
-
-            # Case 2: message.content is a string
-            if isinstance(first_message.content, str):
-                return first_message.content
-
-            # Case 3: message.content is a list
-            if isinstance(first_message.content, list):
-                # Extract text from all InputTextContent items
-                text_parts = [
-                    item.text
-                    for item in first_message.content
-                    if isinstance(item, InputTextContent)
-                ]
-                if not text_parts:
-                    raise ValueError(
-                        "No text content found in message. Please include at least one "
-                        "InputTextContent item with a text prompt."
-                    )
-                return " ".join(text_parts)
-
-            raise ValueError(
-                f"Unexpected message content type: {type(first_message.content).__name__}"
-            )
-
-        raise ValueError(
-            f"Input must be a string or list of messages, got {type(request.body.input).__name__}"
-        )
+        return retrieve_input_text(request)
 
     @staticmethod
     def _retrieve_image(
@@ -743,6 +697,10 @@ class PixelGenerationTokenizer(
 
         Returns:
             PIL Image if found, None otherwise.
+
+        Raises:
+            InputError: If the data URI is malformed or its bytes are not an
+                image.
         """
         # Only check list inputs
         if not isinstance(request.body.input, list):
@@ -763,11 +721,23 @@ class PixelGenerationTokenizer(
                 # Parse data URI and convert to PIL Image
                 image_url = item.image_url
                 if image_url.startswith("data:"):
-                    # Extract base64 data from data URI
-                    # Format: data:image/png;base64,<base64_data>
-                    _, base64_data = image_url.split(",", 1)
-                    image_bytes = base64.b64decode(base64_data)
-                    return PIL.Image.open(BytesIO(image_bytes))
+                    # Format: data:image/png;base64,<base64_data>. Decode the
+                    # whole image here so a bad one is a 400 for the client
+                    # rather than a failure inside the model worker.
+                    try:
+                        _, base64_data = image_url.split(",", 1)
+                        image_bytes = base64.b64decode(base64_data)
+                        image = PIL.Image.open(BytesIO(image_bytes))
+                        image.load()
+                    except (
+                        ValueError,
+                        OSError,
+                        PIL.Image.DecompressionBombError,
+                    ) as e:
+                        raise InputError(
+                            f"input_image couldn't be decoded as an image: {e}"
+                        ) from e
+                    return image
 
         return None
 
@@ -784,6 +754,21 @@ class PixelGenerationTokenizer(
 
         # Extract input image from request content (takes precedence over input_image parameter)
         input_image = self._retrieve_image(request) or input_image
+        # A Wan model compiles for text-to-video or for image-to-video, not
+        # both, so the other input set fails in the model worker.
+        # TI2V-5B runs as WanPipeline; its image conditioning isn't built.
+        if self._pipeline_class_name is PipelineClassName.WAN and (
+            input_image is not None
+        ):
+            raise InputError(
+                "This model is text-to-video and doesn't accept an input image."
+            )
+        if self._pipeline_class_name is PipelineClassName.WAN_I2V and (
+            input_image is None
+        ):
+            raise InputError(
+                "This model is image-to-video and requires an input_image."
+            )
 
         # Resolve generation options. Shared (modality-agnostic) fields are
         # read from whichever modality block the request carries; image-only
@@ -916,6 +901,22 @@ class PixelGenerationTokenizer(
             if pixel_options.steps is not None
             else self._default_num_inference_steps
         )
+        # Diffusion manifests have no "main" role. Every component carries
+        # the same request limits, so any one of them will do.
+        model_config = next(iter(self._pipeline_config.models.values()))
+        max_dimension = model_config.max_image_dimension
+        for name, value in (("width", width), ("height", height)):
+            if value > max_dimension:
+                raise InputError(
+                    f"{name}={value} exceeds the maximum of {max_dimension}."
+                )
+        max_steps = model_config.max_diffusion_steps
+        if num_inference_steps > max_steps:
+            raise InputError(
+                f"steps={num_inference_steps} exceeds the maximum of "
+                f"{max_steps}."
+            )
+
         timesteps, sigmas = self._scheduler.retrieve_timesteps_and_sigmas(
             image_seq_len, num_inference_steps, sigma_min=None
         )

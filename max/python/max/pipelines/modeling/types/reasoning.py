@@ -46,12 +46,12 @@ class ReasoningPipelineTokenizer(
 
     @property
     def reasoning_start_token_id(self) -> int:
-        """The token id that opens a reasoning span (e.g. ``<|channel>``)."""
+        """The token id that opens a reasoning span (such as ``<|channel>``)."""
         ...
 
     @property
     def reasoning_end_token_id(self) -> int:
-        """The token id that closes a reasoning span (e.g. ``<channel|>``)."""
+        """The token id that closes a reasoning span (such as ``<channel|>``)."""
         ...
 
 
@@ -132,7 +132,7 @@ class ReasoningParser(ABC):
     """Parser for identifying reasoning spans in model output."""
 
     REASONING_START: ClassVar[str | None] = None
-    """Text delimiter that opens a reasoning span (e.g. ``"<think>"``).
+    """Text delimiter that opens a reasoning span, such as ``"<think>"``.
 
     Subclasses declare their delimiters here and resolve token ids from them,
     so each model's delimiters are written down exactly once. Consumers that
@@ -148,7 +148,7 @@ class ReasoningParser(ABC):
     """
 
     REASONING_END: ClassVar[str | None] = None
-    """Text delimiter that closes a reasoning span (e.g. ``"</think>"``).
+    """Text delimiter that closes a reasoning span, such as ``"</think>"``.
 
     See :attr:`REASONING_START` for the declaration contract.
     """
@@ -170,7 +170,7 @@ class ReasoningParser(ABC):
                 finds an end delimiter. When ``False``, the parser only
                 enters reasoning if it actually finds a start delimiter in
                 this chunk — letting callers feed every chunk through and
-                catch mid-stream reasoning sections (e.g. Gemma 4 emitting
+                catch mid-stream reasoning sections (such as Gemma 4 emitting
                 ``<|channel>thought\n...<channel|>`` even when reasoning
                 wasn't pre-seeded).
 
@@ -191,10 +191,15 @@ class ReasoningParser(ABC):
         state machine and decide whether grammar enforcement should be
         suspended for the first generated tokens.
 
+        A prompt that no chat template rendered, such as a raw
+        ``/v1/completions`` prompt, has no pre-filled reasoning opener, so it
+        returns ``False``. Decide from the prompt's own tokens rather than
+        assuming the template's pre-fill.
+
         The default implementation delegates to :meth:`stream`, which
-        scans left-to-right and returns ``is_still_reasoning``.
-        Architectures should override this when they have a more
-        reliable signal (e.g., a dedicated think-enable token).
+        scans left-to-right from the content state and returns
+        ``is_still_reasoning``. Architectures should override this when they
+        have a more reliable signal (such as a dedicated think-enable token).
 
         Args:
             prompt_token_ids: The full prompt token id sequence.
@@ -203,7 +208,33 @@ class ReasoningParser(ABC):
             ``True`` if the model will start with reasoning tokens;
             ``False`` otherwise.
         """
-        return self.stream(prompt_token_ids).is_still_reasoning
+        return self.stream(
+            prompt_token_ids, is_currently_reasoning=False
+        ).is_still_reasoning
+
+    def may_reason_after_prompt(
+        self,
+        prompt_token_ids: Sequence[int],
+    ) -> bool:
+        """Whether constrained decoding should wait for the reasoning end.
+
+        Called once at turn initiation when the request carries a grammar or
+        JSON schema. ``True`` suspends grammar enforcement until the
+        reasoning-end token, so the model can reason before its constrained
+        output; ``False`` enforces the grammar from the first token.
+
+        Unlike :meth:`will_reason_after_prompt`, which must be exact because
+        it routes tokens to reasoning or content, this may also be ``True``
+        when the model only might reason, provided it always closes with the
+        end token either way. The default is :meth:`will_reason_after_prompt`.
+
+        Args:
+            prompt_token_ids: The full prompt token id sequence.
+
+        Returns:
+            ``True`` if grammar enforcement should wait for the reasoning end.
+        """
+        return self.will_reason_after_prompt(prompt_token_ids)
 
     def reset(self) -> None:
         """Resets per-request state.
@@ -239,9 +270,9 @@ class ReasoningParser(ABC):
         """Returns the single-token ID that closes a reasoning span.
 
         Used by callers that need to detect end-of-reasoning without
-        instantiating the full parser (e.g., grammar-region setup in the
+        instantiating the full parser (such as grammar-region setup in the
         tokenizer). Implementations should resolve their architecture's
-        end-marker string (``</think>``, ``<channel|>``, etc.) via
+        end-marker string (``</think>``, ``<channel|>`` and so on) via
         :func:`max.pipelines.lib.tokenizer.convert_token_to_id`.
 
         Args:

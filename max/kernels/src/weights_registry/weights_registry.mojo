@@ -12,6 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 
 
+from std.memory import OpaquePointer
+
+
 @fieldwise_init
 struct WeightsRegistry(ImplicitlyCopyable):
     """Bag of weights where names[i] names a weight with data weights[i]."""
@@ -30,7 +33,7 @@ struct WeightsRegistry(ImplicitlyCopyable):
         self, name: String
     ) raises -> OpaquePointer[ImmUntrackedOrigin]:
         var lookup = self.dict.get(name)
-        if lookup:
-            return lookup.value()
+        if case .some(lookup) = lookup:
+            return lookup
 
-        raise Error("no weight called " + name + " in weights registry")
+        raise Error(String(t"no weight called {name} in weights registry"))

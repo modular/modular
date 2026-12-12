@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.gpu import thread_idx, block_dim
+from max.gpu import thread_idx, block_dim
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.random import random_float64
@@ -24,8 +24,8 @@ comptime BLOCK_DIM = 256
 
 # ========================== KERNEL CODE ==========================
 def convergent_sum_reduction_kernel(
-    input: UnsafePointer[Float32, MutAnyOrigin],
-    output: UnsafePointer[Float32, MutAnyOrigin],
+    input: MutPointer[Float32, MutUntrackedOrigin],
+    output: MutPointer[Float32, MutUntrackedOrigin],
 ):
     """Convergent sum reduction with less control divergence (loop unrolled).
 
@@ -33,15 +33,15 @@ def convergent_sum_reduction_kernel(
         input: Input array (in global memory, modified in-place).
         output: Output scalar for the sum result.
     """
-    var i = UInt32(thread_idx.x)
+    var i = thread_idx.x
 
     # Unrolled reduction: strides 256, 128, 64, 32, 16, 8, 4, 2, 1
     comptime NUM_ITERATIONS = log2_floor(BLOCK_DIM) + 1
 
     comptime for s in range(NUM_ITERATIONS):
         comptime stride = BLOCK_DIM >> s
-        if UInt32(thread_idx.x) < UInt32(stride):
-            input[Int(i)] += input[Int(i + UInt32(stride))]
+        if thread_idx.x < stride:
+            input[i] += input[i + stride]
         barrier()
 
     if thread_idx.x == 0:
@@ -50,8 +50,8 @@ def convergent_sum_reduction_kernel(
 
 # ========================== TEST CODE ==========================
 def cpu_sum(
-    input: UnsafePointer[mut=False, Float32, _],
-    output: UnsafePointer[mut=True, Float32, _],
+    input: ImmPointer[Float32, _],
+    output: MutPointer[Float32, _],
     N: Int,
 ):
     """CPU reference sum implementation.
@@ -72,13 +72,13 @@ def main() raises:
     comptime N = BLOCK_DIM * 2
 
     # Host memory allocation
-    var h_input = alloc[Float32](N)
-    var h_output = alloc[Float32](1)
-    var h_ref = alloc[Float32](1)
+    var h_input = List(length=N, fill=Float32(0))
+    var h_output = List(length=1, fill=Float32(0))
+    var h_ref = List(length=1, fill=Float32(0))
 
     # Initialize input with random values
     for i in range(N):
-        h_input[i] = random_float64().cast[DType.float32]()
+        h_input[i] = random_float64().cast[.float32]()
 
     print(
         "Launching convergent sum reduction kernel (Fig 10.8) with 1 block and",
@@ -89,8 +89,8 @@ def main() raises:
 
     with DeviceContext() as ctx:
         # Device memory allocation
-        var d_input = ctx.enqueue_create_buffer[DType.float32](N)
-        var d_output = ctx.enqueue_create_buffer[DType.float32](1)
+        var d_input = ctx.enqueue_create_buffer[.float32](N)
+        var d_output = ctx.enqueue_create_buffer[.float32](1)
 
         # Copy data to device
         ctx.enqueue_copy(d_input, h_input)
@@ -108,7 +108,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_sum(h_input, h_ref, N)
+    cpu_sum(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var diff = abs(h_ref[0] - h_output[0])
@@ -127,8 +127,3 @@ def main() raises:
         )
     else:
         print("SUCCESS: CPU=", h_ref[0], ", GPU=", h_output[0], "match!")
-
-    # Cleanup
-    h_input.free()
-    h_output.free()
-    h_ref.free()

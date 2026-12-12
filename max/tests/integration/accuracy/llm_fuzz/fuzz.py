@@ -22,7 +22,6 @@ Usage (with ``LLM_FUZZ="./bazelw run //max/tests/integration/accuracy:llm-fuzz -
     $LLM_FUZZ --url http://localhost:8000 --model my-model --scenarios malformed_payloads,streaming_attacks
     $LLM_FUZZ --url http://localhost:8000 --model my-model --tags crash --verbose
     $LLM_FUZZ --url http://localhost:8000 --model my-model --validation-only
-    $LLM_FUZZ --url http://localhost:8200 --model kimi-k2.5 --model-profile kimi-k2.5
     $LLM_FUZZ --url http://localhost:8000 --model my-model --list
     $LLM_FUZZ --url https://api.openai.com --api-key sk-... --model gpt-4o-mini
 """
@@ -37,6 +36,7 @@ from typing import Any
 
 from _version import __version__
 from client import FuzzClient, RunConfig
+from helpers import normalize_test_id, parse_exclude
 from model_config import MODEL_PROFILES, build_model_config
 from reporting import (
     BOLD,
@@ -89,7 +89,6 @@ Examples:
   %(prog)s --url http://localhost:8000 --model llama3 --scenarios malformed_payloads
   %(prog)s --url http://localhost:8000 --model llama3 --tags crash,streaming
   %(prog)s --url http://localhost:8000 --model llama3 --validation-only
-  %(prog)s --url http://localhost:8200 --model kimi-k2.5 --model-profile kimi-k2.5
   %(prog)s --url https://api.openai.com --api-key $OPENAI_API_KEY --model gpt-4o-mini
   %(prog)s --list
         """,
@@ -130,7 +129,11 @@ Examples:
         help="Comma-separated tags to filter scenarios (runs scenarios matching ANY tag)",
     )
     p.add_argument(
-        "--exclude", help="Comma-separated scenario names to exclude"
+        "--exclude",
+        help=(
+            "Comma-separated scenarios to exclude. Use scenario:test to "
+            "exclude a single test instead of the whole scenario."
+        ),
     )
 
     p.add_argument(
@@ -222,13 +225,73 @@ Examples:
         "--model-profile",
         choices=list(MODEL_PROFILES.keys()),
         default=None,
-        help="Activate model-specific test scenarios (e.g. kimi-k2.5, glm-5.1, gemma4)",
+        help="Activate model-specific test scenarios (e.g. glm-5.1, gemma4)",
     )
     profile_group.add_argument(
-        "--k2vv-mode",
-        choices=["quick", "full"],
-        default="quick",
-        help="K2VV benchmark mode: quick=500 samples, full=2000 (default: quick)",
+        "--image-stress-nodes",
+        type=int,
+        default=1,
+        metavar="N",
+        help="Scale image_stress concurrency for an N-node deployment (default: 1)",
+    )
+    needle_group = p.add_argument_group(
+        "needle prefix cache",
+        "Size of the needle_prefix_cache scenario (defaults run in minutes; "
+        "raise them to exercise eviction and long prompts)",
+    )
+    needle_group.add_argument(
+        "--needle-conversations",
+        type=int,
+        default=8,
+        metavar="N",
+        help="Conversations advanced side by side (default: 8)",
+    )
+    needle_group.add_argument(
+        "--needle-long-conversations",
+        type=int,
+        default=2,
+        metavar="N",
+        help=(
+            "Conversations with a haystack of half the context window, up to "
+            "128K tokens, run alongside the short ones (default: 2, 0 to skip)"
+        ),
+    )
+    needle_group.add_argument(
+        "--needle-turns",
+        type=int,
+        default=3,
+        metavar="N",
+        help="Recall turns after the cold prefill (default: 3)",
+    )
+    needle_group.add_argument(
+        "--needle-strict-cache-hits",
+        action="store_true",
+        help=(
+            "Fail when any follow-up turn reuses less than its whole previous "
+            "prompt, for a deployment expected to serve every reload (a KV "
+            "connector behind a GPU pool sized to evict)"
+        ),
+    )
+    needle_group.add_argument(
+        "--needle-settle-seconds",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help=(
+            "Wait before each follow-up turn, so a KV tier that saves "
+            "asynchronously has stored the previous turn before it is "
+            "reloaded (default: 0)"
+        ),
+    )
+    needle_group.add_argument(
+        "--needle-context-tokens",
+        type=int,
+        default=None,
+        metavar="TOKENS",
+        help=(
+            "Approximate haystack size per conversation (default: a quarter "
+            "of the context window, at most 2048)"
+        ),
     )
 
     # Circuit breaker
@@ -307,13 +370,27 @@ def list_scenarios() -> None:
     print(f"  {DIM}Total: {len(scenarios)} scenarios{RESET}")
     if model_scenarios:
         profiles = sorted(
-            {cls.model_filter for _, cls in model_scenarios if cls.model_filter}
+            {
+                profile
+                for _, cls in model_scenarios
+                if cls.model_filter
+                for profile in _profiles(cls.model_filter)
+            }
         )
         print(f"  {DIM}Model profiles: {', '.join(profiles)}{RESET}")
     print()
 
 
-def select_scenarios(args: argparse.Namespace) -> list[Any]:
+def _profiles(model_filter: str | tuple[str, ...]) -> tuple[str, ...]:
+    """The profiles a scenario's `model_filter` runs under."""
+    if isinstance(model_filter, str):
+        return (model_filter,)
+    return model_filter
+
+
+def select_scenarios(
+    args: argparse.Namespace, exclude_groups: set[str]
+) -> list[Any]:
     """Select which scenarios to run based on CLI args."""
     all_scenarios = get_all_scenarios()
 
@@ -337,9 +414,8 @@ def select_scenarios(args: argparse.Namespace) -> list[Any]:
             print(f"{RED}No scenarios match tags: {args.tags}{RESET}")
             sys.exit(1)
 
-    if args.exclude:
-        exclude = {n.strip() for n in args.exclude.split(",")}
-        selected = [s for s in selected if s.name not in exclude]
+    if exclude_groups:
+        selected = [s for s in selected if s.name not in exclude_groups]
 
     # Filter by scenario type
     if args.fuzz_only:
@@ -353,7 +429,8 @@ def select_scenarios(args: argparse.Namespace) -> list[Any]:
         selected = [
             s
             for s in selected
-            if s.model_filter is None or s.model_filter == model_profile
+            if s.model_filter is None
+            or model_profile in _profiles(s.model_filter)
         ]
     else:
         selected = [s for s in selected if s.model_filter is None]
@@ -362,6 +439,24 @@ def select_scenarios(args: argparse.Namespace) -> list[Any]:
 
 
 async def run(args: argparse.Namespace) -> int:
+    for flag in (
+        "needle_conversations",
+        "needle_turns",
+        "needle_context_tokens",
+    ):
+        value = getattr(args, flag)
+        if value is not None and value < 1:
+            print(
+                f"{RED}--{flag.replace('_', '-')} must be >= 1, got {value}{RESET}"
+            )
+            return 1
+    if args.needle_long_conversations < 0:
+        print(f"{RED}--needle-long-conversations must be >= 0{RESET}")
+        return 1
+    if args.needle_settle_seconds < 0:
+        print(f"{RED}--needle-settle-seconds must be >= 0{RESET}")
+        return 1
+
     model_config = build_model_config(
         args.model,
         no_hf_fetch=args.no_hf_fetch,
@@ -379,9 +474,23 @@ async def run(args: argparse.Namespace) -> int:
         endurance_intensity=args.endurance_intensity,
         model_config=model_config,
         verbose=args.verbose,
+        image_stress_nodes=args.image_stress_nodes,
+        needle_conversations=args.needle_conversations,
+        needle_long_conversations=args.needle_long_conversations,
+        needle_turns=args.needle_turns,
+        needle_context_tokens=args.needle_context_tokens,
+        needle_strict_cache_hits=args.needle_strict_cache_hits,
+        needle_settle_seconds=args.needle_settle_seconds,
     )
 
-    scenario_classes = select_scenarios(args)
+    exclude_groups: set[str] = set()
+    exclude_tests: set[str] = set()
+    if args.exclude:
+        exclude_groups, exclude_tests = parse_exclude(
+            args.exclude, get_all_scenarios()
+        )
+
+    scenario_classes = select_scenarios(args, exclude_groups)
 
     # In endurance mode, only run scenarios tagged with "endurance"
     if args.endurance:
@@ -416,7 +525,6 @@ async def run(args: argparse.Namespace) -> int:
 
     # Store validator and extra config for scenarios to access
     config.validator = validator
-    config.k2vv_mode = args.k2vv_mode
 
     print_banner()
 
@@ -427,7 +535,7 @@ async def run(args: argparse.Namespace) -> int:
 
     try:
         return await _run_body(
-            args, config, scenario_classes, run_log, validator
+            args, config, scenario_classes, run_log, validator, exclude_tests
         )
     finally:
         if run_log:
@@ -465,6 +573,7 @@ async def _run_body(
     scenario_classes: list[Any],
     run_log: RunLog | None,
     validator: ValidatorClient | None,
+    exclude_tests: set[str],
 ) -> int:
     print(f"  Target:       {BOLD}{config.base_url}{RESET}")
     print(f"  Model:        {config.model}")
@@ -612,6 +721,17 @@ async def _run_body(
                                 error=health.error or "",
                             )
                         )
+                    if exclude_tests:
+                        # Entries may contain whitespace (the loaders strip it):
+                        # compare whitespace-free.
+                        scenario_results = [
+                            r
+                            for r in scenario_results
+                            if normalize_test_id(
+                                f"{r.scenario_name}:{r.test_name}"
+                            )
+                            not in exclude_tests
+                        ]
                     all_results.extend(scenario_results)
                     s_pass = s_fail = 0
                     for r in scenario_results:

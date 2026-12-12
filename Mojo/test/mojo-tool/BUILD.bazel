@@ -1,0 +1,112 @@
+load("//bazel:api.bzl", "lit_tests")
+
+package(default_visibility = ["//visibility:private"])
+
+lit_tests(
+    name = "mojo-tool",
+    srcs = glob(
+        [
+            "**/*.mlir",
+            "**/*.test",
+            "**/*.mojo",
+        ],
+        exclude = [
+            "**/inputs/**",
+            "build/mojo_build_sanitize*.mojo",
+            "crash-reporting/**",
+            "package/test_package/**/*.mojo",
+            "package/test_package_with_main/**/*.mojo",
+            "package/test_package_fixit/**/*.mojo",
+            "package/test_package_fixit_patch_empty/**/*.mojo",
+            "package/test_package_werror/**/*.mojo",
+        ],
+    ),
+    data = [
+        "//Mojo/tools/mblack",
+    ] + glob([
+        "**/inputs/**",
+        "package/test_package/**/*.mojo",
+        "package/test_package_with_main/**/*.mojo",
+        "package/test_package_fixit/**/*.mojo",
+        "package/test_package_fixit_patch_empty/**/*.mojo",
+        "package/test_package_werror/**/*.mojo",
+        "build/inputs/**/*.mojo",
+    ]),
+    env = {
+        "MODULAR_MOJO_MAX_MBLACK_PATH": "$(rootpath //Mojo/tools/mblack)",
+    },
+    force_strip = True,  # TODO(MOTO-1190): Debug and fix this duplicate symbol issue
+    mojo_deps = [
+        "//max:layout",
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+    tools = [
+        "//Mojo:MojoLLDB",
+        "//Mojo:gdb-server",
+        "//Mojo:mojo-lldb",
+        "//Mojo/tools/kgen",
+        "//Mojo/tools/kgen-opt",
+        "//Mojo/tools/mojo",
+        "@llvm-project//llvm:llvm-as",
+        "@llvm-project//llvm:llvm-objdump",
+    ],
+    deps = [
+        "//Mojo/tools/mblack",
+    ],
+)
+
+# Kept apart so that only these tests build the TSan runtime libraries, which
+# is a second LLVM build. Skipped in the sanitizer CI lanes (the test builds
+# its own TSan runtimes) and in the external CI (too expensive for one test).
+lit_tests(
+    name = "mojo-tool-sanitize",
+    srcs = glob(["build/mojo_build_sanitize*.mojo"]),
+    data = [
+        "//AsyncRT:RuntimeGlobalsTSan",
+        "//MLRT:Driver/RuntimeTSan",
+        "//Mojo:CompilerRTTSan",
+    ],
+    env = {
+        "MODULAR_MOJO_MAX_COMPILERRT_TSAN_PATH": "$(rootpath //Mojo:CompilerRTTSan)",
+        "MODULAR_MOJO_MAX_MDRIVER_TSAN_PATH": "$(rootpath //MLRT:Driver/RuntimeTSan)",
+        "MODULAR_MOJO_MAX_RUNTIME_GLOBALS_TSAN_PATH": "$(rootpath //AsyncRT:RuntimeGlobalsTSan)",
+    },
+    force_strip = True,  # TODO(MOTO-1190): Debug and fix this duplicate symbol issue
+    mojo_deps = [
+        "//max:max_mojo",
+        "@mojo//:std",
+    ],
+    tags = [
+        "skip-ci-asan",
+        "skip-ci-ubsan",
+        "skip-external-ci",
+    ],
+    target_compatible_with = ["@platforms//os:linux"],
+    tools = [
+        "//Mojo/tools/mojo",
+        "@llvm-project//llvm:llvm-objdump",
+    ],
+)
+
+# Kept apart so that only these tests build the Crashpad handler and run with
+# crash reporting on. Not for the sanitizers, which install their own
+# fatal-signal handlers.
+lit_tests(
+    name = "mojo-tool-crash-reporting",
+    srcs = glob(["crash-reporting/*.mojo"]),
+    data = ["@crashpad//:modular-crashpad-handler"],
+    env = {
+        "MODULAR_CRASH_REPORTING_ENABLED": "true",
+        "MODULAR_CRASH_REPORTING_HANDLER_PATH": "$(rootpath @crashpad//:modular-crashpad-handler)",
+        # A closed port: nothing is uploaded.
+        "MODULAR_CRASH_REPORTING_URL": "http://127.0.0.1:9",
+    },
+    mojo_deps = ["@mojo//:std"],
+    target_compatible_with = select({
+        "//:asan": ["@platforms//:incompatible"],
+        "//:ubsan": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    tools = ["//Mojo/tools/mojo"],
+)

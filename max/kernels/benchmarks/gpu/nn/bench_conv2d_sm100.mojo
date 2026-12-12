@@ -78,7 +78,7 @@ def bench_conv2d[
     filter_w: Int,
     pad_h: Int,
     pad_w: Int,
-](ctx: DeviceContext, num_iters: Int = 100, warmup_iters: Int = 10) raises:
+](ctx: DeviceContext[], num_iters: Int = 100, warmup_iters: Int = 10) raises:
     """Benchmark SM100 conv2d vs cuDNN using proper GPU timing.
 
     Both SM100 and cuDNN timings include the full conv2d operation.
@@ -106,31 +106,10 @@ def bench_conv2d[
         filter_w,
     )
     print(
-        "Conv2D: batch=",
-        batch,
-        " in=(",
-        in_height,
-        "x",
-        in_width,
-        "x",
-        in_channels,
-        ") filter=(",
-        filter_h,
-        "x",
-        filter_w,
-        ") out=(",
-        out_height,
-        "x",
-        out_width,
-        "x",
-        out_channels,
-        ") pad=(",
-        pad_h,
-        ",",
-        pad_w,
-        ") GFLOPS=",
-        Float64(flops) / 1e9,
-        sep="",
+        t"Conv2D: batch={batch} in=({in_height}x{in_width}x{in_channels})"
+        t" filter=({filter_h}x{filter_w})"
+        t" out=({out_height}x{out_width}x{out_channels}) pad=({pad_h},{pad_w})"
+        t" GFLOPS={Float64(flops) / 1e9}"
     )
 
     # Problem shape for implicit im2col
@@ -194,15 +173,11 @@ def bench_conv2d[
     )
     var filter_tt = TileTensor(
         filter_dev,
-        row_major(
-            Coord(IndexList[4](out_channels, filter_h, filter_w, in_channels))
-        ),
+        row_major(out_channels, filter_h, filter_w, in_channels),
     )
     var output_sm100_tt = TileTensor(
         output_sm100_dev,
-        row_major(
-            Coord(IndexList[4](batch, out_height, out_width, out_channels))
-        ),
+        row_major(batch, out_height, out_width, out_channels),
     )
 
     # Create TileTensor views for cuDNN
@@ -212,15 +187,11 @@ def bench_conv2d[
     )
     var filter_nchw_dev_tensor = TileTensor(
         filter_nchw_dev,
-        row_major(
-            Coord(IndexList[4](out_channels, in_channels, filter_h, filter_w))
-        ),
+        row_major(out_channels, in_channels, filter_h, filter_w),
     )
     var output_cudnn_dev_tensor = TileTensor(
         output_cudnn_dev,
-        row_major(
-            Coord(IndexList[4](batch, out_height, out_width, out_channels))
-        ),
+        row_major(batch, out_height, out_width, out_channels),
     )
 
     # ==================== Warmup ====================
@@ -230,42 +201,43 @@ def bench_conv2d[
             input_dev_tensor,
             filter_nchw_dev_tensor,
             output_cudnn_dev_tensor,
-            IndexList[2](1, 1),
-            IndexList[2](1, 1),
-            IndexList[2](pad_h, pad_w),
+            Coord(1, 1),
+            Coord(1, 1),
+            Coord(pad_h, pad_w),
             1,
             ctx,
         )
     ctx.synchronize()
 
     # ==================== Benchmark SM100 implicit im2col ====================
-    @__parameter
-    @__copy_capture(input_tt, filter_tt, output_sm100_tt)
-    def sm100_implicit_kernel() raises:
+    def sm100_implicit_kernel() raises {
+        var input_tt, var filter_tt, var output_sm100_tt, imm
+    }:
         conv2d_fprop(output_sm100_tt, input_tt, filter_tt, problem, ctx)
 
-    var sm100_time_ns = ctx.execution_time[sm100_implicit_kernel](num_iters)
+    var sm100_time_ns = ctx.execution_time(sm100_implicit_kernel, num_iters)
     var sm100_time_ms = Float64(sm100_time_ns) / 1e6 / Float64(num_iters)
     var sm100_tflops = Float64(flops) / (sm100_time_ms / 1000) / 1e12
 
     # ==================== Benchmark cuDNN ====================
-    @__parameter
-    @__copy_capture(
-        input_dev_tensor, filter_nchw_dev_tensor, output_cudnn_dev_tensor
-    )
-    def cudnn_kernel() raises:
+    def cudnn_kernel() raises {
+        var input_dev_tensor,
+        var filter_nchw_dev_tensor,
+        var output_cudnn_dev_tensor,
+        imm,
+    }:
         conv_cudnn[dtype, dtype, dtype](
             input_dev_tensor,
             filter_nchw_dev_tensor,
             output_cudnn_dev_tensor,
-            IndexList[2](1, 1),
-            IndexList[2](1, 1),
-            IndexList[2](pad_h, pad_w),
+            Coord(1, 1),
+            Coord(1, 1),
+            Coord(pad_h, pad_w),
             1,
             ctx,
         )
 
-    var cudnn_time_ns = ctx.execution_time[cudnn_kernel](num_iters)
+    var cudnn_time_ns = ctx.execution_time(cudnn_kernel, num_iters)
     var cudnn_time_ms = Float64(cudnn_time_ns) / 1e6 / Float64(num_iters)
     var cudnn_tflops = Float64(flops) / (cudnn_time_ms / 1000) / 1e12
 
@@ -279,37 +251,17 @@ def bench_conv2d[
     var max_diff: Float32 = 0.0
     for i in range(output_size):
         var diff = abs(
-            output_sm100_host_ptr[i].cast[DType.float32]()
-            - output_cudnn_host_ptr[i].cast[DType.float32]()
+            output_sm100_host_ptr[i].cast[.float32]()
+            - output_cudnn_host_ptr[i].cast[.float32]()
         )
         if diff > max_diff:
             max_diff = diff
 
     # Report
     var ratio = cudnn_time_ms / sm100_time_ms
-    print(
-        "  SM100 Im2col: ",
-        sm100_time_ms,
-        " ms  (",
-        sm100_tflops,
-        " TFLOPS)",
-        sep="",
-    )
-    print(
-        "  cuDNN conv2d: ",
-        cudnn_time_ms,
-        " ms  (",
-        cudnn_tflops,
-        " TFLOPS)",
-        sep="",
-    )
-    print(
-        "  Ratio: ",
-        ratio,
-        "x",
-        "  (Both include full conv with im2col)",
-        sep="",
-    )
+    print(t"  SM100 Im2col: {sm100_time_ms} ms  ({sm100_tflops} TFLOPS)")
+    print(t"  cuDNN conv2d: {cudnn_time_ms} ms  ({cudnn_tflops} TFLOPS)")
+    print(t"  Ratio: {ratio}x  (Both include full conv with im2col)")
     print("  Correctness: max_diff=", max_diff, sep="")
     print()
 
@@ -336,7 +288,7 @@ def bench_all_configs[
     filter_w: Int,
     pad_h: Int,
     pad_w: Int,
-](ctx: DeviceContext, num_iters: Int = 100, warmup_iters: Int = 10) raises:
+](ctx: DeviceContext[], num_iters: Int = 100, warmup_iters: Int = 10) raises:
     """Benchmark 1-SM vs 2-SM vs cuDNN."""
 
     comptime out_height = in_height + 2 * pad_h - filter_h + 1
@@ -368,21 +320,8 @@ def bench_all_configs[
     )
 
     print(
-        "Conv2D: ",
-        in_height,
-        "x",
-        in_width,
-        "x",
-        in_channels,
-        " -> ",
-        out_channels,
-        "ch (",
-        filter_h,
-        "x",
-        filter_w,
-        " filter)  GFLOPS=",
-        Float64(flops) / 1e9,
-        sep="",
+        t"Conv2D: {in_height}x{in_width}x{in_channels} -> {out_channels}ch"
+        t" ({filter_h}x{filter_w} filter)  GFLOPS={Float64(flops) / 1e9}"
     )
 
     # Allocate host memory
@@ -431,21 +370,15 @@ def bench_all_configs[
     )
     var filter_tt = TileTensor(
         filter_dev,
-        row_major(
-            Coord(IndexList[4](out_channels, filter_h, filter_w, in_channels))
-        ),
+        row_major(out_channels, filter_h, filter_w, in_channels),
     )
     var output_1sm_tt = TileTensor(
         output_1sm_dev,
-        row_major(
-            Coord(IndexList[4](batch, out_height, out_width, out_channels))
-        ),
+        row_major(batch, out_height, out_width, out_channels),
     )
     var output_2sm_tt = TileTensor(
         output_2sm_dev,
-        row_major(
-            Coord(IndexList[4](batch, out_height, out_width, out_channels))
-        ),
+        row_major(batch, out_height, out_width, out_channels),
     )
 
     # Create TileTensor views for cuDNN
@@ -455,15 +388,11 @@ def bench_all_configs[
     )
     var filter_nchw_dev_tensor = TileTensor(
         filter_nchw_dev,
-        row_major(
-            Coord(IndexList[4](out_channels, in_channels, filter_h, filter_w))
-        ),
+        row_major(out_channels, in_channels, filter_h, filter_w),
     )
     var output_cudnn_dev_tensor = TileTensor(
         output_cudnn_dev,
-        row_major(
-            Coord(IndexList[4](batch, out_height, out_width, out_channels))
-        ),
+        row_major(batch, out_height, out_width, out_channels),
     )
 
     # Get configs
@@ -482,88 +411,70 @@ def bench_all_configs[
             input_dev_tensor,
             filter_nchw_dev_tensor,
             output_cudnn_dev_tensor,
-            IndexList[2](1, 1),
-            IndexList[2](1, 1),
-            IndexList[2](pad_h, pad_w),
+            Coord(1, 1),
+            Coord(1, 1),
+            Coord(pad_h, pad_w),
             1,
             ctx,
         )
     ctx.synchronize()
 
     # Benchmark 1-SM
-    @__parameter
-    @__copy_capture(input_tt, filter_tt, output_1sm_tt)
-    def kernel_1sm() raises:
+    def kernel_1sm() raises {
+        var input_tt, var filter_tt, var output_1sm_tt, imm
+    }:
         conv2d_fprop[config=config_1sm](
             output_1sm_tt, input_tt, filter_tt, problem, ctx
         )
 
-    var time_1sm_ns = ctx.execution_time[kernel_1sm](num_iters)
+    var time_1sm_ns = ctx.execution_time(kernel_1sm, num_iters)
     var time_1sm_ms = Float64(time_1sm_ns) / 1e6 / Float64(num_iters)
     var tflops_1sm = Float64(flops) / (time_1sm_ms / 1000) / 1e12
 
     # Benchmark 2-SM
-    @__parameter
-    @__copy_capture(input_tt, filter_tt, output_2sm_tt)
-    def kernel_2sm() raises:
+    def kernel_2sm() raises {
+        var input_tt, var filter_tt, var output_2sm_tt, imm
+    }:
         conv2d_fprop[config=config_2sm](
             output_2sm_tt, input_tt, filter_tt, problem, ctx
         )
 
-    var time_2sm_ns = ctx.execution_time[kernel_2sm](num_iters)
+    var time_2sm_ns = ctx.execution_time(kernel_2sm, num_iters)
     var time_2sm_ms = Float64(time_2sm_ns) / 1e6 / Float64(num_iters)
     var tflops_2sm = Float64(flops) / (time_2sm_ms / 1000) / 1e12
 
     # Benchmark cuDNN
-    @__parameter
-    @__copy_capture(
-        input_dev_tensor, filter_nchw_dev_tensor, output_cudnn_dev_tensor
-    )
-    def cudnn_kernel() raises:
+    def cudnn_kernel() raises {
+        var input_dev_tensor,
+        var filter_nchw_dev_tensor,
+        var output_cudnn_dev_tensor,
+        imm,
+    }:
         conv_cudnn[dtype, dtype, dtype](
             input_dev_tensor,
             filter_nchw_dev_tensor,
             output_cudnn_dev_tensor,
-            IndexList[2](1, 1),
-            IndexList[2](1, 1),
-            IndexList[2](pad_h, pad_w),
+            Coord(1, 1),
+            Coord(1, 1),
+            Coord(pad_h, pad_w),
             1,
             ctx,
         )
 
-    var cudnn_time_ns = ctx.execution_time[cudnn_kernel](num_iters)
+    var cudnn_time_ns = ctx.execution_time(cudnn_kernel, num_iters)
     var cudnn_time_ms = Float64(cudnn_time_ns) / 1e6 / Float64(num_iters)
     var cudnn_tflops = Float64(flops) / (cudnn_time_ms / 1000) / 1e12
 
     # Report
     print(
-        "  1-SM (cta_group=1): ",
-        time_1sm_ms,
-        " ms  (",
-        tflops_1sm,
-        " TFLOPS)  ",
-        Int(tflops_1sm / cudnn_tflops * 100),
-        "% of cuDNN",
-        sep="",
+        t"  1-SM (cta_group=1): {time_1sm_ms} ms  ({tflops_1sm} TFLOPS) "
+        t" {Int(tflops_1sm / cudnn_tflops * 100)}% of cuDNN"
     )
     print(
-        "  2-SM (cta_group=2): ",
-        time_2sm_ms,
-        " ms  (",
-        tflops_2sm,
-        " TFLOPS)  ",
-        Int(tflops_2sm / cudnn_tflops * 100),
-        "% of cuDNN",
-        sep="",
+        t"  2-SM (cta_group=2): {time_2sm_ms} ms  ({tflops_2sm} TFLOPS) "
+        t" {Int(tflops_2sm / cudnn_tflops * 100)}% of cuDNN"
     )
-    print(
-        "  cuDNN:              ",
-        cudnn_time_ms,
-        " ms  (",
-        cudnn_tflops,
-        " TFLOPS)",
-        sep="",
-    )
+    print(t"  cuDNN:              {cudnn_time_ms} ms  ({cudnn_tflops} TFLOPS)")
     print()
 
     _ = input_dev^
@@ -588,7 +499,7 @@ def bench_residual[
     filter_w: Int,
     pad_h: Int,
     pad_w: Int,
-](ctx: DeviceContext, num_iters: Int = 100, warmup_iters: Int = 10) raises:
+](ctx: DeviceContext[], num_iters: Int = 100, warmup_iters: Int = 10) raises:
     """Benchmark conv2d vs conv2d+residual (fused) to measure fusion overhead.
     """
 
@@ -621,21 +532,9 @@ def bench_residual[
     )
 
     print(
-        "Conv2D+Residual: ",
-        in_height,
-        "x",
-        in_width,
-        "x",
-        in_channels,
-        " -> ",
-        out_channels,
-        "ch (",
-        filter_h,
-        "x",
-        filter_w,
-        " filter)  GFLOPS=",
-        Float64(flops) / 1e9,
-        sep="",
+        t"Conv2D+Residual: {in_height}x{in_width}x{in_channels} ->"
+        t" {out_channels}ch ({filter_h}x{filter_w} filter) "
+        t" GFLOPS={Float64(flops) / 1e9}"
     )
 
     # Allocate
@@ -663,27 +562,19 @@ def bench_residual[
     )
     var filter_tt = TileTensor(
         filter_dev,
-        row_major(
-            Coord(IndexList[4](out_channels, filter_h, filter_w, in_channels))
-        ),
+        row_major(out_channels, filter_h, filter_w, in_channels),
     )
     var output_tt = TileTensor(
         output_dev,
-        row_major(
-            Coord(IndexList[4](batch, out_height, out_width, out_channels))
-        ),
+        row_major(batch, out_height, out_width, out_channels),
     )
     var output_res_tt = TileTensor(
         output_res_dev,
-        row_major(
-            Coord(IndexList[4](batch, out_height, out_width, out_channels))
-        ),
+        row_major(batch, out_height, out_width, out_channels),
     )
     var source_tt = TileTensor(
         source_dev,
-        row_major(
-            Coord(IndexList[4](batch, out_height, out_width, out_channels))
-        ),
+        row_major(batch, out_height, out_width, out_channels),
     )
 
     comptime config_1sm = Conv2dConfig[dtype, dtype, dtype].default_bf16_1sm()
@@ -705,21 +596,19 @@ def bench_residual[
     ctx.synchronize()
 
     # Benchmark conv2d only
-    @__parameter
-    @__copy_capture(input_tt, filter_tt, output_tt)
-    def kernel_conv() raises:
+    def kernel_conv() raises {var input_tt, var filter_tt, var output_tt, imm}:
         conv2d_fprop[config=config_1sm](
             output_tt, input_tt, filter_tt, problem, ctx
         )
 
-    var time_conv_ns = ctx.execution_time[kernel_conv](num_iters)
+    var time_conv_ns = ctx.execution_time(kernel_conv, num_iters)
     var time_conv_ms = Float64(time_conv_ns) / 1e6 / Float64(num_iters)
     var tflops_conv = Float64(flops) / (time_conv_ms / 1000) / 1e12
 
     # Benchmark conv2d + fused residual
-    @__parameter
-    @__copy_capture(input_tt, filter_tt, output_res_tt, source_tt)
-    def kernel_residual() raises:
+    def kernel_residual() raises {
+        var input_tt, var filter_tt, var output_res_tt, var source_tt, imm
+    }:
         conv2d_fprop_with_residual[config=config_1sm, has_residual=True](
             output_res_tt,
             input_tt,
@@ -730,35 +619,15 @@ def bench_residual[
             ctx,
         )
 
-    var time_res_ns = ctx.execution_time[kernel_residual](num_iters)
+    var time_res_ns = ctx.execution_time(kernel_residual, num_iters)
     var time_res_ms = Float64(time_res_ns) / 1e6 / Float64(num_iters)
     var tflops_res = Float64(flops) / (time_res_ms / 1000) / 1e12
 
     # Report
     var overhead_pct = (time_res_ms - time_conv_ms) / time_conv_ms * 100
-    print(
-        "  Conv only:          ",
-        time_conv_ms,
-        " ms  (",
-        tflops_conv,
-        " TFLOPS)",
-        sep="",
-    )
-    print(
-        "  Conv+Residual fused:",
-        " ",
-        time_res_ms,
-        " ms  (",
-        tflops_res,
-        " TFLOPS)",
-        sep="",
-    )
-    print(
-        "  Fusion overhead:     ",
-        overhead_pct,
-        "%",
-        sep="",
-    )
+    print(t"  Conv only:          {time_conv_ms} ms  ({tflops_conv} TFLOPS)")
+    print(t"  Conv+Residual fused: {time_res_ms} ms  ({tflops_res} TFLOPS)")
+    print(t"  Fusion overhead:     {overhead_pct}%")
     print()
 
     _ = input_dev^

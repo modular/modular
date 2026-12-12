@@ -14,22 +14,18 @@
 from std.math import isclose
 from std.random import rand
 
-from layout import TileTensor, row_major
-from layout.tensor_storage import PointerStorage
+from layout import Coord, TileTensor, row_major
+from layout.tensor_engine import DefaultEngine
 from nn.conv.conv import Naive2dConvolution
 
-from std.utils.index import Index
 
-
-@always_inline
+@inline(.always)
 def matmul[
     dtype: DType, //, N: Int, K: Int, M: Int, transpose_b: Bool
 ](
-    C: TileTensor[
-        mut=True, dtype, Storage=PointerStorage[element_width=1], ...
-    ],
-    A: TileTensor[dtype, Storage=PointerStorage[element_width=1], ...],
-    B: TileTensor[dtype, Storage=PointerStorage[element_width=1], ...],
+    C: TileTensor[mut=True, dtype, Engine=DefaultEngine[element_width=1], ...],
+    A: TileTensor[dtype, Engine=DefaultEngine[element_width=1], ...],
+    B: TileTensor[dtype, Engine=DefaultEngine[element_width=1], ...],
 ):
     comptime assert C.flat_rank == 2
     comptime assert A.flat_rank == 2
@@ -60,12 +56,12 @@ def matmul[
 def winograd_2d_convolution_3x3[
     dtype: DType
 ](
-    signal: TileTensor[dtype, Storage=PointerStorage[element_width=1], ...],
+    signal: TileTensor[dtype, Engine=DefaultEngine[element_width=1], ...],
     kernel: TileTensor[
-        dtype, Storage=PointerStorage[element_width=1], ...
+        dtype, Engine=DefaultEngine[element_width=1], ...
     ],  # must be 3x3, let's comptime assert  somehow. Or parameter
     output: TileTensor[
-        mut=True, dtype, Storage=PointerStorage[element_width=1], ...
+        mut=True, dtype, Engine=DefaultEngine[element_width=1], ...
     ],
 ):
     comptime assert signal.flat_rank == 2
@@ -74,30 +70,30 @@ def winograd_2d_convolution_3x3[
 
     # Winograd transformation matrices as stack-allocated TileTensors
     # fmt: off
-    var b_stack = Array[Scalar[dtype], 16](uninitialized=True)
+    var b_stack = Array[Scalar[dtype], 16](fill={})
     var B = TileTensor(b_stack, row_major[4, 4]())
     B[0,0] = 1.0; B[0,1] =  0.0; B[0,2] = -1.0; B[0,3] =  0.0
     B[1,0] = 0.0; B[1,1] =  1.0; B[1,2] =  1.0; B[1,3] =  0.0
     B[2,0] = 0.0; B[2,1] = -1.0; B[2,2] =  1.0; B[2,3] =  0.0
     B[3,0] = 0.0; B[3,1] =  1.0; B[3,2] =  0.0; B[3,3] = -1.0
 
-    var g_stack = Array[Scalar[dtype], 12](uninitialized=True)
+    var g_stack = Array[Scalar[dtype], 12](fill={})
     var G = TileTensor(g_stack, row_major[4, 3]())
     G[0,0] = 1.0; G[0,1] =  0.0; G[0,2] = 0.0
     G[1,0] = 0.5; G[1,1] =  0.5; G[1,2] = 0.5
     G[2,0] = 0.5; G[2,1] = -0.5; G[2,2] = 0.5
     G[3,0] = 0.0; G[3,1] =  0.0; G[3,2] = 1.0
 
-    var a_stack = Array[Scalar[dtype], 8](uninitialized=True)
+    var a_stack = Array[Scalar[dtype], 8](fill={})
     var A = TileTensor(a_stack, row_major[2, 4]())
     A[0,0] = 1.0; A[0,1] = 1.0; A[0,2] =  1.0; A[0,3] =  0.0
     A[1,0] = 0.0; A[1,1] = 1.0; A[1,2] = -1.0; A[1,3] = -1.0
     # fmt: on
 
     # Temporary buffers for intermediate results
-    var scratch_stack = Array[Scalar[dtype], 16](uninitialized=True)
+    var scratch_stack = Array[Scalar[dtype], 16](fill={})
     var scratch = TileTensor(scratch_stack, row_major[4, 4]())
-    var g_t_stack = Array[Scalar[dtype], 16](uninitialized=True)
+    var g_t_stack = Array[Scalar[dtype], 16](fill={})
     var g_transformed = TileTensor(g_t_stack, row_major[4, 4]())
 
     # Transform kernel: G @ kernel @ G^T
@@ -111,18 +107,18 @@ def winograd_2d_convolution_3x3[
     var Ow = W - 2
 
     # Additional temporary buffers
-    var d_stack = Array[Scalar[dtype], 16](uninitialized=True)
+    var d_stack = Array[Scalar[dtype], 16](fill={})
     var d = TileTensor(d_stack, row_major[4, 4]())
-    var m_stack = Array[Scalar[dtype], 16](uninitialized=True)
+    var m_stack = Array[Scalar[dtype], 16](fill={})
     var m = TileTensor(m_stack, row_major[4, 4]())
-    var y_stack = Array[Scalar[dtype], 4](uninitialized=True)
+    var y_stack = Array[Scalar[dtype], 4](fill={})
     var y = TileTensor(y_stack, row_major[2, 2]())
 
     for i in range(0, Oh, 2):
         for j in range(0, Ow, 2):
             # Extract 4x4 input tile
-            comptime for di in range(4):
-                comptime for dj in range(4):
+            for di in range(4):
+                for dj in range(4):
                     var v = Scalar[dtype](0)
                     if (i + di) < H and (j + dj) < W:
                         v = signal[i + di, j + dj]
@@ -142,8 +138,8 @@ def winograd_2d_convolution_3x3[
             matmul[2, 2, 4, True](y, scratch, A)
 
             # Store results
-            comptime for di in range(2):
-                comptime for dj in range(2):
+            for di in range(2):
+                for dj in range(2):
                     if i + di < Oh and j + dj < Ow:
                         output[i + di, j + dj] = y[di, dj]
 
@@ -151,11 +147,9 @@ def winograd_2d_convolution_3x3[
 def outputs_are_close[
     dtype: DType
 ](
-    output_naive: TileTensor[
-        dtype, Storage=PointerStorage[element_width=1], ...
-    ],
+    output_naive: TileTensor[dtype, Engine=DefaultEngine[element_width=1], ...],
     output_winograd: TileTensor[
-        dtype, Storage=PointerStorage[element_width=1], ...
+        dtype, Engine=DefaultEngine[element_width=1], ...
     ],
     Oh: Int,
     Ow: Int,
@@ -171,7 +165,7 @@ def outputs_are_close[
                 atol=1e-6,  # absolute error tolerance
                 rtol=1e-6,  # relative error tolerance
             ):
-                print("Mismatch at position (", i, ",", j, ")")
+                print(t"Mismatch at position ( {i} , {j} )")
                 print("Naive:", output_naive[i, j])
                 print("Winograd:", output_winograd[i, j])
                 print("Difference:", output_naive[i, j] - output_winograd[i, j])
@@ -208,14 +202,14 @@ def test[dtype: DType, H: Int, W: Int]():  # Input Height/Width
     winograd_2d_convolution_3x3[dtype](input, filter, output_winograd)
 
     # Perform Naive convolution
-    comptime output_shape = Index(1, 1, Oh, Ow, 1)
-    comptime input_shape = Index(1, 1, H, W, 1)
-    comptime filter_shape = Index(1, Kh, Kw, 1, 1)
-    comptime pad_d = Index(0, 0)
-    comptime pad_h = Index(0, 0)
-    comptime pad_w = Index(0, 0)
-    comptime stride = Index(1, 1, 1)
-    comptime dilation = Index(1, 1, 1)
+    comptime output_shape = (1, 1, Oh, Ow, 1)
+    comptime input_shape = (1, 1, H, W, 1)
+    comptime filter_shape = (1, Kh, Kw, 1, 1)
+    comptime pad_d = Coord(0, 0)
+    comptime pad_h = Coord(0, 0)
+    comptime pad_w = Coord(0, 0)
+    comptime stride = Coord(1, 1, 1)
+    comptime dilation = Coord(1, 1, 1)
 
     Naive2dConvolution[dtype, dtype, dtype].run(
         output_ptr_naive.unsafe_ptr(),

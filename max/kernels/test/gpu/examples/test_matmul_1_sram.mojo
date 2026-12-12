@@ -14,11 +14,10 @@
 from std.math import align_down, ceildiv
 
 from std.algorithm.functional import tile_and_unswitch
-from std.gpu import global_idx, thread_idx
+from max.gpu import global_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from layout import TileTensor, Coord, Idx, row_major
-from std.memory import unsafe_stack_allocation
+from layout import TileTensor, row_major
 from std.testing import assert_false
 
 
@@ -27,10 +26,12 @@ from std.testing import assert_false
 comptime tile_size = 32
 
 
-def matmul_sram(
-    a_ptr: UnsafePointer[Float32, MutAnyOrigin],
-    b_ptr: UnsafePointer[Float32, MutAnyOrigin],
-    c_ptr: UnsafePointer[Float32, MutAnyOrigin],
+def matmul_sram[
+    a_origin: MutOrigin, b_origin: MutOrigin, c_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float32, a_origin],
+    b_ptr: MutPointer[Float32, b_origin],
+    c_ptr: MutPointer[Float32, c_origin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,
@@ -49,21 +50,21 @@ def matmul_sram(
     var M = Int(M_dev)
     var N = Int(N_dev)
     var K = Int(K_dev)
-    var a = TileTensor(a_ptr, row_major(Coord(M, K)))
-    var b = TileTensor(b_ptr, row_major(Coord(K, N)))
-    var c = TileTensor(c_ptr, row_major(Coord(M, N)))
+    var a = TileTensor(a_ptr, row_major(M, K))
+    var b = TileTensor(b_ptr, row_major(K, N))
+    var c = TileTensor(c_ptr, row_major(M, N))
 
     # Allocate A, B tile in shared memory.
-    var a_shared = unsafe_stack_allocation[
-        tile_size * tile_size,
-        DType.float32,
-        address_space=AddressSpace.SHARED,
-    ]()
-    var b_shared = unsafe_stack_allocation[
-        tile_size * tile_size,
-        DType.float32,
-        address_space=AddressSpace.SHARED,
-    ]()
+    @__address_space(.shared)
+    var a_shared_storage = Array[Float32, tile_size * tile_size](
+        uninitialized=True
+    )
+    var a_shared = a_shared_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var b_shared_storage = Array[Float32, tile_size * tile_size](
+        uninitialized=True
+    )
+    var b_shared = b_shared_storage.unsafe_ptr()
 
     # Global index in C.
     # These are the same indices in A and B when loading to SRAM.
@@ -82,7 +83,7 @@ def matmul_sram(
     # Can't use 0 as tile size so set to 1 when the remainder is 0.
     var K_remainder = K - K_roundbytile if K - K_roundbytile > 0 else 1
 
-    @always_inline
+    @inline(.always)
     def update_tile[
         full_tile: Bool
     ](offset: Int, end: Int, tile_size: Int) {
@@ -105,36 +106,30 @@ def matmul_sram(
         var a_val: Float32
 
         comptime if not full_tile:
-            a_val = a.load[width=1](Coord(row, offset + localCol)) if (
+            a_val = a[row, offset + localCol] if (
                 row < M and offset + localCol < K
             ) else 0.0
         else:
-            a_val = (
-                a.load[width=1](Coord(row, offset + localCol)) if row
-                < M else 0.0
-            )
+            a_val = a[row, offset + localCol] if row < M else 0.0
         a_shared[localRow * tile_size + localCol] = a_val
 
         # Load B tile into shared memory.
         var b_val: Float32
 
         comptime if not full_tile:
-            b_val = b.load[width=1](Coord(offset + localRow, col)) if (
+            b_val = b[offset + localRow, col] if (
                 col < N and offset + localRow < K
             ) else 0.0
         else:
-            b_val = (
-                b.load[width=1](Coord(offset + localRow, col)) if col
-                < N else 0.0
-            )
+            b_val = b[offset + localRow, col] if col < N else 0.0
         b_shared[localRow * tile_size + localCol] = b_val
 
         barrier()
 
         for k in range(tile_size):
-            result += a_shared.load(localRow * tile_size + k) * b_shared.load(
-                k * tile_size + localCol
-            )
+            result += a_shared.unsafe_load(
+                localRow * tile_size + k
+            ) * b_shared.unsafe_load(k * tile_size + localCol)
 
         barrier()
 
@@ -143,7 +138,7 @@ def matmul_sram(
     )
 
     if row < M and col < N:
-        c.store(Coord(row, col), result)
+        c.store((row, col), result)
 
 
 def run_matmul(ctx: DeviceContext) raises:
@@ -154,25 +149,23 @@ def run_matmul(ctx: DeviceContext) raises:
     comptime N = 502
     comptime K = 511
 
-    var a_host_ptr = alloc[Float32](M * K)
-    var a_host = TileTensor(a_host_ptr, row_major[M, K]())
-    var b_host_ptr = alloc[Float32](K * N)
-    var b_host = TileTensor(b_host_ptr, row_major[K, N]())
-    var c_host_ptr = alloc[Float32](M * N)
+    var a_host_ptr = List(length=M * K, fill=Float32(1))
+    var b_host_ptr = List(length=K * N, fill=Float32(1))
+    var c_host_ptr = List(length=M * N, fill=Float32(0))
     var c_host = TileTensor(c_host_ptr, row_major[M, N]())
 
-    _ = a_host.fill(Float32(1))
-    _ = b_host.fill(Float32(1))
-    _ = c_host.fill(Float32(0))
-
-    var a_device = ctx.enqueue_create_buffer[DType.float32](M * K)
-    var b_device = ctx.enqueue_create_buffer[DType.float32](K * N)
-    var c_device = ctx.enqueue_create_buffer[DType.float32](M * N)
+    var a_device = ctx.enqueue_create_buffer[.float32](M * K)
+    var b_device = ctx.enqueue_create_buffer[.float32](K * N)
+    var c_device = ctx.enqueue_create_buffer[.float32](M * N)
 
     ctx.enqueue_copy(a_device, a_host_ptr)
     ctx.enqueue_copy(b_device, b_host_ptr)
 
-    ctx.enqueue_function[matmul_sram](
+    ctx.enqueue_function[
+        matmul_sram[
+            origin_of(a_device), origin_of(b_device), origin_of(c_device)
+        ]
+    ](
         a_device,
         b_device,
         c_device,
@@ -185,21 +178,18 @@ def run_matmul(ctx: DeviceContext) raises:
 
     ctx.enqueue_copy(c_host_ptr, c_device)
     ctx.synchronize()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_host_ptr^
+    _ = b_host_ptr^
 
     var failed = False
     for i in range(M - 10, M):
         for j in range(N - 10, N):
-            var val = c_host.load[width=1](Coord(i, j))
+            var val = c_host[i, j]
             if val != Float32(K):
                 print(
-                    "Fail at index = [",
-                    i,
-                    ",",
-                    j,
-                    "] the value is",
-                    val,
-                    "the golden value is",
-                    K,
+                    t"Fail at index = [ {i} , {j} ] the value is {val} the"
+                    t" golden value is {K}"
                 )
                 failed = True
 

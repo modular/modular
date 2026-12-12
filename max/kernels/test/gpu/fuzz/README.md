@@ -55,6 +55,8 @@ python3 max/kernels/test/gpu/fuzz/fuzz.py --replay-corpus --timeout 30
 
 Confirmed failures and their shrunk specs are recorded under `corpus/<target>/`
 with their expected verdict, and the replay gate re-runs them deterministically.
+Entries whose target can't build on the local GPU (for example a B200-only
+target on MI355) are reported as `SKIP` rather than failing the replay.
 
 The orchestrator only writes an entry for a non-PASS verdict, so a `_pass_`
 entry is always hand-written: an anchor asserting a representative boundary
@@ -110,6 +112,24 @@ reference, special-value contract, or split-K decomposition exists; likewise
 the corresponding flag (`--rerun` / `--batch-invariance` / `--batch-variance`).
 Cross-run comparisons always live inside the target process — the orchestrator
 issues one verdict per subprocess and never holds two cases' outputs.
+The M3 decode pair carries the cross-run oracles: `msa_decode` supports
+`determinism` (`--rerun`), and `sparse_indexer_decode` supports
+`batch_invariance` (`--batch-invariance`) on top of its `schedule` mode. The
+indexer's gate is the load-bearing one -- its scorer sizes split-K from the
+batch size, so a request really is decomposed differently depending on its
+neighbours, and its scores pick the blocks attention reads.
+
+`megaffn_nvfp4` adds a contention axis that the other targets lack: every case
+runs alone on an idle GPU, where all CTAs of a persistent kernel start at
+once. Its `spin_*` fields queue a neighbour on a second stream before each
+launch, either an idle kernel holding `spin_sms` SMs or back-to-back 2-CTA
+grouped GEMMs, so clusters start late and land on SMs that earlier clusters
+freed. It checks every launch with the kernel's own arrival-slot audit and a
+byte-exact compare against the unfused chain, under the default `diff`
+oracle. The production failure it was built after (a cross-CTA ordering bug
+in the mirrored scheduler rings) did not reproduce here: treat a green run as
+no evidence about such races, and a red one as a finding.
+
 Targets that fuzz the input value distribution expose a `dist` spec field
 (uniform/normal/sparse/large/all-equal); NaN/Inf specials are reachable but kept
 out of the auto-mix — they drive the `contract` oracle, not `ref`.
@@ -118,6 +138,38 @@ out of the auto-mix — they drive the `contract` oracle, not `ref`.
 > reads**; OOB **reads** need `memcheck` with the device pool disabled (the
 > orchestrator sets `MEMORY_MANAGER_SIZE=0` in the subprocess env, which works
 > because it runs the built binary directly rather than via `bazel test`).
+
+## Build-time configs
+
+A target compiles once per dtype/config and reads shapes at run time, so any
+parameter the kernel specializes on is a `-D` define rather than a spec field.
+Build the target by name with the define, then run with `--no-build`:
+
+```bash
+./bazelw build \
+    //max/kernels/test/gpu/fuzz:fuzz_topk_topp_sampling_dist.mojo.test \
+    --mojocopt=-D --mojocopt=ttsd_bf16=1 --curses=no --noshow_progress
+python3 max/kernels/test/gpu/fuzz/fuzz.py --target topk_topp_sampling_dist \
+    --oracle ref --no-build --budget 24
+```
+
+The sampler targets carry a dtype axis because speculative decoding runs them
+at both precisions: `float32` under `draft_proposal: argmax` and `bfloat16`
+under `draft_proposal: sampled`, which switches `sampling_logits_dtype` for the
+whole sampling path. The in-source default is `float32`, so the bfloat16 arm
+only gets covered when it is built explicitly.
+
+| Define          | Target                    | Effect                                    |
+|-----------------|---------------------------|-------------------------------------------|
+| `ttsd_bf16=1`   | `topk_topp_sampling_dist` | bfloat16 logits in                        |
+| `ttmp_bf16=1`   | `topk_topp_masked_probs`  | bfloat16 logits in                        |
+| `argsort_i64=1` | `argsort`                 | int64 keys instead of float32.            |
+| `msas_fp8=1`    | `msa_mixed_split`         | FP8 e4m3 main KV cache                    |
+| `msas_heads=4`  | `msa_mixed_split`         | 4 KV and index heads per device (unsplit) |
+
+The corpus records a spec, not a build config, so a replay entry always runs
+under the in-source default. Alternate configs belong in a live sweep, not the
+replay gate.
 
 ## Adding a kernel target
 
@@ -148,11 +200,14 @@ design's non-gating → gating rollout:
 - **Presubmit (gating, fast, deterministic):** build the fuzz targets, then run
   the corpus-replay gate. Same seed/spec → same verdict, so it never flakes; it
   fails only when a verdict drifts (a regression, a fixed bug whose corpus entry
-  needs updating, or a broken oracle).
+  needs updating, or a broken oracle). Entries for closed-source kernels, whose
+  targets live in `//Kernels/test/fuzz`, are skipped where that package is
+  absent; in the internal repo, add `//Kernels/test/fuzz:all` to the build.
 
   ```bash
   ./bazelw build //max/kernels/test/gpu/fuzz:all
-  python3 max/kernels/test/gpu/fuzz/fuzz.py --replay-corpus --no-build --timeout 30
+  python3 max/kernels/test/gpu/fuzz/fuzz.py \
+      --replay-corpus --no-build --timeout 30
   ```
 
 - **Nightly (non-gating / notify-only, slow):** a time-boxed live search per
@@ -164,9 +219,9 @@ design's non-gating → gating rollout:
   section recommended), one matrix lane per oracle
   (`memcheck/initcheck/redzone/ref/determinism/contract`), driving
   `run_nightly_fuzz.sh <oracle>` over a curated per-oracle target list with a
-  fresh `${{ github.run_number }}` seed. It notifies #kernel-team-notifications
-  on a scheduled failure, mirroring the allocator-sweep and compute-sanitizer
-  nightlies.
+  fresh `${{ github.run_number }}` seed. The nightly CI monitor reports a
+  scheduled failure to #dev-max-kernels, with the failed lanes, as it does for
+  the allocator-sweep and compute-sanitizer nightlies.
 
   `synccheck`/`racecheck` are deliberately NOT nightly lanes: `synccheck`
   false-positives on warp-specialized SM100 kernels (block-wide `__syncthreads`

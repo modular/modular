@@ -19,7 +19,7 @@ from conftest import static_dims
 from hypothesis import HealthCheck, assume, given, settings
 from hypothesis import strategies as st
 from max import mlir
-from max._core.dialects import builtin, m, mo, mosh
+from max._core.dialects import m, mo, mosh
 from max.dtype import DType
 from max.graph import (
     BufferType,
@@ -30,7 +30,6 @@ from max.graph import (
     SymbolicDim,
     TensorType,
     _ChainType,
-    _OpaqueType,
 )
 from max.graph.type import FilterLayout, Type
 
@@ -178,23 +177,6 @@ def test_tensor_type_layout_default(mlir_context: mlir.Context) -> None:
     assert t._layout is None
 
 
-def test_opaque_type(mlir_context: mlir.Context) -> None:
-    """Tests opaque type creation and properties."""
-    opaque = mo.OpaqueType(
-        builtin.StringAttr("custom_type"), builtin.DictionaryAttr()
-    )
-    assert isinstance(opaque, mo.OpaqueType)
-    assert not isinstance(opaque, mo.TensorType)
-    assert opaque.symbol.value == "custom_type"
-
-
-@given(opaque_type=...)
-def test_opaque_type_to_mlir(
-    mlir_context: mlir.Context, opaque_type: _OpaqueType
-) -> None:
-    assert opaque_type == _OpaqueType.from_mlir(opaque_type.to_mlir())
-
-
 def test_type_checking(mlir_context: mlir.Context) -> None:
     """Tests type checking functions."""
     dtype = DType.float32
@@ -204,9 +186,6 @@ def test_type_checking(mlir_context: mlir.Context) -> None:
         dtype,
         m.DeviceRefAttr("cpu", 0),
     )
-    opaque_type = mo.OpaqueType(
-        builtin.StringAttr("custom_type"), builtin.DictionaryAttr()
-    )
     buffer_type = mo.BufferType(
         mosh.ShapeAttr([dim], mosh.ShapeType()),
         dtype,
@@ -215,23 +194,15 @@ def test_type_checking(mlir_context: mlir.Context) -> None:
     chain_type = mo.ChainType()
 
     assert isinstance(tensor_type, mo.TensorType)
-    assert not isinstance(tensor_type, mo.OpaqueType)
     assert not isinstance(tensor_type, mo.BufferType)
     assert not isinstance(tensor_type, mo.ChainType)
 
-    assert isinstance(opaque_type, mo.OpaqueType)
-    assert not isinstance(opaque_type, mo.TensorType)
-    assert not isinstance(opaque_type, mo.BufferType)
-    assert not isinstance(opaque_type, mo.ChainType)
-
     assert isinstance(buffer_type, mo.BufferType)
-    assert not isinstance(buffer_type, mo.OpaqueType)
     assert not isinstance(buffer_type, mo.TensorType)
     assert not isinstance(buffer_type, mo.ChainType)
 
     assert isinstance(chain_type, mo.ChainType)
     assert not isinstance(chain_type, mo.TensorType)
-    assert not isinstance(chain_type, mo.OpaqueType)
     assert not isinstance(chain_type, mo.BufferType)
 
 

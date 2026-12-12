@@ -15,7 +15,7 @@
 
 import enum
 from collections.abc import Iterator, Sequence
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, overload
 
 import max._mlir.ir
 from max.mlir import Context, Location
@@ -37,6 +37,9 @@ from . import (
     engine as engine,
 )
 from . import (
+    gguf as gguf,
+)
+from . import (
     graph as graph,
 )
 from . import (
@@ -52,7 +55,13 @@ from . import (
     profiler as profiler,
 )
 from . import (
+    request_context as request_context,
+)
+from . import (
     safetensors as safetensors,
+)
+from . import (
+    telemetry as telemetry,
 )
 from . import (
     xgrammar as xgrammar,
@@ -102,7 +111,7 @@ class Value(Generic[T]):
     @property
     def type(self) -> T: ...
     @type.setter
-    def type(self) -> T: ...
+    def type(self, type: T, /) -> None: ...
     @property
     def owner(self) -> Block | Operation: ...
     @property
@@ -181,6 +190,10 @@ class Operation:
     ) -> str: ...
     @property
     def bytecode(self) -> bytes: ...
+    @overload
+    @staticmethod
+    def from_bytecode(data: bytes) -> dialects.builtin.ModuleOp: ...
+    @overload
     @staticmethod
     def from_bytecode(
         data: bytes, context: Context

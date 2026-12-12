@@ -1,0 +1,447 @@
+---
+title: 'Tour of files and context managers'
+sidebar_label: 'Files and context managers'
+description: >
+  Process files: paths, reading and writing, with statements and context
+  managers, and temporary files and directories.
+---
+
+<!--
+Compiler verified: 2026-11-01, Mojo 1.2.0.dev2026100205.
+Last updated: 2026-11-02 (introduce context managers in the `with` section).
+Code: /Mojo/docs/site/code/manual/tour/files-and-context-managers/
+Links: std and reference links and anchors checked against mojolang.org.
+-->
+
+Mojo provides file handles that automatically close files when the
+handles are destroyed. For more control over resource cleanup, use
+a context manager with the `with` statement.
+
+In this section, you'll build paths, read and write files, delete files,
+and use context managers to control resource lifetimes.
+
+## Build a path
+
+A `Path` represents a location in the file system. You can build a path from
+several segments and inspect its parts:
+
+```mojo
+from std.pathlib import Path
+
+def main():
+    var notes_dir = Path("notes")
+    var notes_path = notes_dir / "todo.txt"
+    print(notes_path)
+    print(notes_path.name())
+    print(notes_path.suffix())
+    print(notes_path.exists())
+```
+
+This doesn't actually create the file, which is why `exists()` returns `False`:
+
+```output
+notes/todo.txt
+todo.txt
+.txt
+False
+```
+
+:::note Takeaways
+
+- The standard library's [`Path`](/docs/std/pathlib/path/Path/)
+  represents a location in the file system.
+- Creating a `Path` doesn't create anything on disk.
+- The `/` operator joins two path segments. You can chain it to go deeper, as
+  in `notes_dir / "archive" / "todo.txt"`.
+- Try adding "/" after `"notes"`. The `/` operator still joins the segments
+  correctly.
+- [`name()`](/docs/std/pathlib/path/Path/#name) returns the final segment, and
+  [`suffix()`](/docs/std/pathlib/path/Path/#suffix) returns its extension,
+  starting at the last dot.
+
+:::
+
+## Write and read an entire file
+
+When you want to read or write an entire file, you can use the convenient
+`read_text()` and `write_text()` functions:
+
+```mojo
+from std.pathlib import Path
+
+def main() raises:
+    var path = Path("notes") / "todo.txt"
+    path.write_text("Read the Mojo manual\nWrite some code\n")
+    print(path.exists())
+    print(path.read_text(), end="")
+```
+
+```output
+True
+Read the Mojo manual
+Write some code
+```
+
+:::note Takeaways
+
+- [`write_text()`](/docs/std/pathlib/path/Path/#write_text) creates a file or
+  replaces its contents. It also creates any missing parent directories.
+- [`read_text()`](/docs/std/pathlib/path/Path/#read_text) returns the whole file
+  as a `String`.
+- Both operations can raise an error, so `main()` declares `raises`.
+- The file already ends with a newline. Passing `end=""` prevents
+  [`print()`](/docs/std/io/io/print/) from adding another one.
+
+:::
+
+## Open a file with `with`
+
+For more complex file operations, such as appending text or reading line by
+line, you need to create a file handle. To do that safely and avoid
+resource leaks, prefer the `with ... as ...` statement to
+open the file.
+
+The `with ... as ...` statement uses a *context manager* to bind a resource
+(such as a file) to a name. A context manager controls how a resource is
+set up and cleaned up. It prepares the resource when entering the `with`
+block and performs cleanup when leaving it, even if an error occurs.
+
+The name bound by `as` (for example, `file`) is only valid inside the
+`with` block. When the block ends, the context manager performs cleanup,
+even if an error occurs.
+
+For example, this appends a new line to an existing file:
+
+```mojo
+from std.pathlib import Path
+
+def main() raises:
+    var path = Path("scores.txt")
+    path.write_text("Ada 95\nGrace 92\n")
+
+    var name = "Linus"
+    var score = 88
+    with open(path, "a") as file:
+        file.write(t"{name} {score}\n")
+
+    print(path.read_text(), end="")
+```
+
+```output
+Ada 95
+Grace 92
+Linus 88
+```
+
+:::note Takeaways
+
+- [`with ... as`](/docs/reference/compound-statements/#context-managers) binds
+  a resource to the name after `as`. Here, `file` exists only inside the
+  `with` block.
+- [`open()`](/docs/std/io/io/open/) returns a
+  [`FileHandle`](/docs/std/io/file/FileHandle/). The mode `"r"` opens a file
+  for reading, `"w"` replaces its contents, and `"a"` appends to it.
+- `FileHandle` defines `__enter__()`, but not `__exit__()`. Leaving the block
+  ends the lifetime of `file`, and destroying the handle closes the file.
+
+:::
+
+## Split a file into lines and fields
+
+To read the whole file as one `String`, call `read()` on the `FileHandle`.
+You can then split the string into lines and fields:
+
+```mojo
+from std.pathlib import Path
+
+def main() raises:
+    var path = Path("scores.txt")
+    path.write_text("Ada 95\nGrace 92\n")
+
+    with open(path, "r") as file:
+        var text = file.read()
+        for line in text.splitlines():
+            var fields = line.split(" ")
+            print(t"{fields[0]} scored {Int(fields[1])}")
+```
+
+```output
+Ada scored 95
+Grace scored 92
+```
+
+:::note Takeaways
+
+- [`read()`](/docs/std/io/file/FileHandle/#read) returns the file's contents as
+  one `String`.
+- [`splitlines()`](/docs/std/collections/string/string/String/#splitlines)
+  splits a string into a collection of lines, dropping each line ending.
+- [`split(" ")`](/docs/std/collections/string/string/String/#split) splits a
+  line into a collection of fields.
+- `Int(fields[1])` parses a field value as an integer.
+
+:::
+
+## Delete files and directories
+
+To delete a file, use the `remove()` function. To delete an empty directory, use
+the `rmdir()` function. For example:
+
+```mojo
+from std.os import remove, rmdir
+from std.pathlib import Path
+
+def main() raises:
+    var notes_dir = Path("notes")
+    var notes_path = notes_dir / "todo.txt"
+    notes_path.write_text("Read the Mojo manual\n")
+
+    if notes_path.exists():
+        remove(notes_path)
+        rmdir(notes_dir)
+
+    print(notes_dir.exists())
+```
+
+```output
+False
+```
+
+:::note Takeaways
+
+- [`remove()`](/docs/std/os/os/remove/) deletes a file.
+- [`rmdir()`](/docs/std/os/os/rmdir/) deletes a directory. It must be empty.
+- Both functions raise an error if the path doesn't exist. Check `exists()`
+  first when you expect the path to be missing.
+
+:::
+
+## Work in a temporary directory
+
+A `TemporaryDirectory` is a context manager that removes its directory and
+contents when the block ends:
+
+```mojo
+from std.os import listdir
+from std.pathlib import Path
+from std.tempfile import TemporaryDirectory
+
+def main() raises:
+    var directory_name: String
+    with TemporaryDirectory(prefix="scratch-") as directory:
+        directory_name = directory
+        var path = Path(directory) / "notes.txt"
+        path.write_text("temporary text\n")
+        print(listdir(directory))
+
+    print(Path(directory_name).exists())
+```
+
+```output
+[notes.txt]
+False
+```
+
+If an error occurs inside the block, `TemporaryDirectory` discards it as long as
+cleanup succeeds. If you need to handle or report the error, put a `try`
+statement inside the block:
+
+```mojo
+from std.pathlib import Path
+from std.tempfile import TemporaryDirectory
+
+def main() raises:
+    with TemporaryDirectory() as directory:
+        try:
+            var path = Path(directory) / "score.txt"
+            path.write_text("not a number")
+            print(Int(path.read_text()))
+        except e:
+            print(t"Could not read the score: {e}")
+```
+
+:::note Takeaways
+
+- [`TemporaryDirectory`](/docs/std/tempfile/tempfile/TemporaryDirectory/)
+  defines both `__enter__()` and `__exit__()`. Its `__exit__()` runs when the
+  block ends and removes the directory and everything in it.
+- The constructor accepts an optional prefix for the generated name, in case
+  you want to avoid conflicts with other temporary directories.
+- `TemporaryDirectory` discards errors raised inside the `with` block
+  if cleanup succeeds. Handle errors inside the block if you need to
+  report them.
+
+:::
+
+## What you learned
+
+- **Paths**: `Path`, joining with `/`, `name()`, `suffix()`, and
+  `exists()`
+- **Whole files**: `write_text()` and `read_text()`
+- **File handles**: `open()`, file modes, `write()`, and `read()`
+- **Context managers**: `with ... as`, `__enter__()`, `__exit__()`, and block
+  scope
+- **Text**: `splitlines()`, `split()`, and parsing with `Int()`
+- **Cleanup**: `remove()`, `rmdir()`, and `TemporaryDirectory`
+- **Standard library**: `pathlib`, [`io`](/docs/std/io/),
+  [`os`](/docs/std/os/), and [`tempfile`](/docs/std/tempfile/)
+
+## Test yourself
+
+Predict the output or solve the problem in each of these examples.
+
+### Inspect a compound path
+
+What does this print?
+
+```mojo
+from std.pathlib import Path
+
+def main():
+    var backup = Path("notes") / "archive" / "todo.txt.bak"
+    print(backup.name())
+    print(backup.suffix())
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+todo.txt.bak
+.bak
+```
+
+</details>
+
+### Fix the out-of-scope value
+
+What's wrong with this code?
+
+```mojo
+from std.pathlib import Path
+
+def main() raises:
+    var path = Path("notes.txt")
+    path.write_text("Read the Mojo manual\n")
+    with open(path, "r") as file:
+        var text = file.read()
+    print(text, end="")
+```
+
+<details>
+<summary>Answer</summary>
+
+`text` is out of scope. It belongs to the `with` block that declares
+it, so it doesn't exist at the final `print()`. Declare it before the block and
+assign it inside:
+
+```mojo
+    var path = Path("notes.txt")
+    path.write_text("Read the Mojo manual\n")
+    var text: String
+    with open(path, "r") as file:
+        text = file.read()
+    print(text, end="")
+```
+
+</details>
+
+### Compare `split()` with `splitlines()`
+
+What does this print?
+
+```mojo
+from std.pathlib import Path
+
+def main() raises:
+    var path = Path("scores.txt")
+    path.write_text("Ada 95\nGrace 92\n")
+    var lines = path.read_text().split("\n")
+    print(t"scores: {len(lines)}")
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+scores: 3
+```
+
+The file ends with a newline, so `split("\n")` returns an empty third element.
+`splitlines()` instead returns just the two lines.
+
+</details>
+
+### Find the file-mode bug
+
+What does this print?
+
+```mojo
+from std.pathlib import Path
+
+def main() raises:
+    var path = Path("colors.txt")
+    var colors = ["red", "green", "blue"]
+    for color in colors:
+        with open(path, "w") as file:
+            file.write(t"{color}\n")
+    print(path.read_text(), end="")
+```
+
+<details>
+<summary>Answer</summary>
+
+This is supposed to print the colors in the file, but it prints only the last
+color:
+
+```output
+blue
+```
+
+The `"w"` mode replaces the file's contents each time you open it, so only the
+last write remains. Instead open with `"a"` to append, or open the file once
+before the loop. (Remember to delete `colors.txt` between runs.)
+
+</details>
+
+### Find the discarded error
+
+What does this print?
+
+```mojo
+from std.pathlib import Path
+from std.tempfile import TemporaryDirectory
+
+def main() raises:
+    with TemporaryDirectory() as directory:
+        var path = Path(directory) / "score.txt"
+        path.write_text("unknown")
+        print(Int(path.read_text()))
+    print("Finished")
+```
+
+<details>
+<summary>Answer</summary>
+
+There's an error in the code even though it appears to work fine:
+
+```output
+Finished
+```
+
+The conversion to `Int` raises an error because `"unknown"` isn't a valid
+integer string. `TemporaryDirectory` discards the error after cleanup, so
+execution continues after the block. Put a `try` statement inside the block
+if you need to report the error:
+
+```mojo
+    with TemporaryDirectory() as directory:
+        try:
+            var path = Path(directory) / "score.txt"
+            path.write_text("unknown")
+            print(Int(path.read_text()))
+        except e:
+            print(t"Could not read the score: {e}")
+```
+
+</details>

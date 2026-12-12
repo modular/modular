@@ -1,0 +1,218 @@
+---
+title: Decisions
+description: Answer questions about an input with a probability for every option, without generating text
+---
+
+The [`/v1/decisions`](/rest-api/create-decisions/) endpoint returns
+probabilities for predefined answers instead of generating text. This reduces
+generation overhead, making it useful for applications that need fast,
+machine-readable decisions.
+
+Use the decisions API when you need to classify input, evaluate a condition, or
+assign a score. For other tasks, choose an approach based on the output you
+need: use [structured output](/serve/structured-output/) when you need the
+model to return an object with specific fields, or use [tool
+calling](/serve/tool-calling/) when the model needs to request a tool
+invocation with arguments.
+
+## Choose a question type
+
+Use the decisions API for the following question types.
+
+| Type                   | Use it to                                                                                 | Main result                                                                                                        |
+|------------------------|-------------------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------------------|
+| [`choice`](#choice)    | Select one option from a fixed set, such as a support team or issue category.             | `choice`: the selected option, and `probabilities`: a probability for each option.                                 |
+| [`score`](#score)      | Rate input against ordered levels, such as issue severity.                                | `score`: the probability-weighted average of the level numbers, and `probabilities`: a probability for each level. |
+| [`yes_no`](#yes-or-no) | Evaluate a condition with a binary answer, such as whether a customer requested a refund. | `probabilities`: probabilities for `yes` and `no`.                                                                 |
+
+## Send a request to `/v1/decisions`
+
+Start a server with a supported text generation model. The decisions API
+currently requires the `--legacy` flag:
+
+```sh
+max serve --model Qwen/Qwen3.5-2B --legacy
+```
+
+Send a request to `/v1/decisions` with an input and one or more questions. This
+example routes a support ticket to a team and checks whether the customer
+requested a refund.
+
+```sh
+curl -X POST http://localhost:8000/v1/decisions \
+  -H "Content-Type: application/json" \
+  -d '{
+    "input": "I was charged twice for order A-104. Please refund one.",
+    "questions": [
+      {
+        "id": "team",
+        "type": "choice",
+        "question": "Which team should handle this?",
+        "options": [
+          {"name": "billing", "description": "Charges and refunds"},
+          {"name": "technical", "description": "Bugs and outages"},
+          {"name": "other"}
+        ]
+      },
+      {"id": "refund", "type": "yes_no", "question": "Is a refund requested?"}
+    ]
+  }'
+```
+
+The first request can take several seconds longer
+than later ones, because MAX compiles a small label-gather graph.
+
+### Understand the response
+
+The response includes an `answers` object with one entry for each question ID:
+
+```json
+{
+  "object": "decisions",
+  "model": "Qwen/Qwen3.5-2B",
+  "prompt_format_version": 1,
+  "answers": {
+    "team": {
+      "type": "choice",
+      "probabilities": {"billing": 0.98, "technical": 0.01, "other": 0.01},
+      "label_mass": 1.0,
+      "choice": "billing"
+    },
+    "refund": {
+      "type": "yes_no",
+      "probabilities": {"yes": 0.98, "no": 0.02},
+      "label_mass": 0.02
+    }
+  },
+  "usage": {
+    "completion_tokens": 0,
+    "prompt_tokens": 115,
+    "total_tokens": 115,
+    "prompt_tokens_details": {"cached_tokens": 0}
+  }
+}
+```
+
+In this example, `billing` scored highest for the team that should handle the
+request, and `yes` scored highest for whether the customer requested a refund.
+
+Each answer also includes `label_mass`, the share of the model's next-token
+probability that went to the answer labels. A value near 1 means the model
+answered with one of the labels. A low value, like `0.02` for `refund`, means
+the model wanted to respond with something else, so treat that answer's
+probabilities with caution.
+
+The `usage` object reports token counts for the request. `prompt_tokens` totals
+the prompt tokens across all questions because MAX scores each question as its
+own prompt. `completion_tokens` is always `0` because the endpoint doesn't
+generate text. For comprehensive information about the response body, see the
+[decisions API reference](/rest-api/create-decisions/).
+
+## Format each question type
+
+The example above shows the structure of a `choice` question and a `yes_no`
+question. The following sections explain how to format each question type, so
+you can send a request of any type.
+
+### Choice
+
+A `choice` question picks one option from a list. It needs an `options` array
+of 2 to 26 options. Each option has a `name` and an optional `description` that
+helps the model tell the options apart.
+
+```json
+{
+  "id": "team",
+  "type": "choice",
+  "question": "Which team should handle this?",
+  "options": [
+    {"name": "billing", "description": "Charges and refunds"},
+    {"name": "technical", "description": "Bugs and outages"},
+    {"name": "other"}
+  ]
+}
+```
+
+The answer's `probabilities` uses the option names as keys, and its `choice`
+holds the most probable option.
+
+### Score
+
+A `score` question rates the input on an ordered scale. It needs a `levels`
+array of 2 to 10 level descriptions, ordered from lowest to highest.
+
+```json
+{
+  "id": "urgency",
+  "type": "score",
+  "question": "How urgent is this ticket?",
+  "levels": ["Not urgent", "Somewhat urgent", "Urgent", "Critical"]
+}
+```
+
+MAX labels the levels in order, starting at `0`, and asks the model for the
+number of one level.
+
+The answer's `probabilities` uses the level numbers as keys. Its `score` is the
+probability-weighted average of the level numbers. For example, a `score` of
+`1.5` for this question means that the model rated the ticket between
+`Somewhat urgent` and `Urgent`.
+
+### Yes or no
+
+A `yes_no` question checks whether a statement about the input is true. It
+needs only the `question`. You can also add `yes` and `no` descriptions that
+tell the model what each answer means.
+
+```json
+{
+  "id": "refund",
+  "type": "yes_no",
+  "question": "Is a refund requested?",
+  "yes": "The customer asks for money back.",
+  "no": "The customer asks for anything else."
+}
+```
+
+The answer's `probabilities` has a `yes` key and a `no` key.
+
+## Serve a decider model
+
+MAX supports using chat models and decider models with the decisions API. Use a
+chat model to get started without additional configuration. Use a decider model
+when you want a model trained for decision tasks and its matching prompt
+format.
+
+For example, MAX supports the decider model `Mapika/decider-2b`:
+
+```sh
+max serve --model Mapika/decider-2b --legacy
+```
+
+At startup, MAX checks for `decider_config.json`. If the file is present, MAX
+uses the decider format; otherwise, it uses the model's chat template.
+
+## Check compatibility and limitations
+
+The `/v1/decisions` request and response format follows SGLang's
+`/v1/decisions` endpoint. The OpenAI SDKs don't include a method for it, so
+send requests over HTTP.
+
+The decisions API works with text generation models on servers started with the
+`--legacy` flag. Without `--legacy`, requests to `/v1/decisions` return a 404
+error. Additionally, the decisions API doesn't work on servers that enable
+speculative decoding, LoRA adapters, or variable logits.
+
+## Next steps
+
+Now that you can answer typed questions with the decisions API, explore these
+related docs:
+
+- [Create decisions](/rest-api/create-decisions/): See every request and
+  response field of the `/v1/decisions` endpoint.
+- [Create System One answers](/rest-api/create-system-one/): Send System One
+  `noul`, `choice`, and `score` questions to a MAX server through the
+  `/v1/systemone` endpoint.
+- [Structured output](/serve/structured-output/): Constrain the model's output
+  to a JSON schema when you need specific fields instead of option
+  probabilities.

@@ -22,7 +22,7 @@ position. This enables vectorized 8-wide loads from the NHWC input: the same
 load width as the standard matmul kernel's A-tile loader.
 """
 
-from std.gpu import (
+from max.gpu import (
     WARP_SIZE,
     block_idx,
     thread_idx,
@@ -31,13 +31,17 @@ from std.gpu import (
 )
 from max.gpu.sync import barrier
 from max.gpu.compute.mma import mma as _mma_intrinsic
-from layout import TensorLayout, TileTensor
+from layout import Coord, TensorEngine, TensorLayout, TileTensor
 from std.math import ceildiv
-from std.memory import unsafe_stack_allocation
-from std.utils import Index, IndexList
+from std.sys.info import _is_amd_rdna4
 from std.utils.numerics import get_accum_type
 
-from linalg.utils import elementwise_epilogue_type
+from linalg.utils import (
+    ElementwiseComputeFn,
+    ElementwiseEpilogueFn,
+    no_compute_fn,
+    no_epilogue_fn,
+)
 from linalg.utils_gpu import block_swizzle
 
 # WMMA hardware constants
@@ -56,7 +60,7 @@ comptime SMEM_PAD = 8
 # =========================================================================
 
 
-@always_inline
+@inline(.always)
 def _load_im2col_a_tile[
     dtype: DType,
     BLOCK_M: Int,
@@ -64,10 +68,8 @@ def _load_im2col_a_tile[
     SMEM_STRIDE: Int,
     NUM_THREADS: Int,
 ](
-    smem: UnsafePointer[
-        mut=True, Scalar[dtype], _, address_space=AddressSpace.SHARED
-    ],
-    input_ptr: UnsafePointer[mut=False, Scalar[dtype], _],
+    smem: MutPointer[Scalar[dtype], _, address_space=.shared],
+    input_ptr: ImmPointer[Scalar[dtype], _],
     block_m_offset: Int,
     k_offset: Int,
     M: Int,
@@ -100,8 +102,7 @@ def _load_im2col_a_tile[
         var vec_idx = i * NUM_THREADS + tid
         if vec_idx < total_vectors:
             var elem_idx = vec_idx * VECTOR_WIDTH
-            var row = elem_idx // BLOCK_K
-            var col = elem_idx % BLOCK_K
+            var row, col = divmod(elem_idx, BLOCK_K)
             var global_m = block_m_offset + row
             var global_k = k_offset + col
 
@@ -109,18 +110,14 @@ def _load_im2col_a_tile[
 
             if global_m < M:
                 # Decompose m -> (batch, h_out, w_out)
-                var batch = global_m // HW_out
-                var spatial = global_m - batch * HW_out
-                var h_out = spatial // W_out
-                var w_out = spatial - h_out * W_out
+                var batch, spatial = divmod(global_m, HW_out)
+                var h_out, w_out = divmod(spatial, W_out)
 
                 # Decompose k -> (r, s, c)
                 # Since C_in % BLOCK_K == 0 and col < BLOCK_K,
                 # all VECTOR_WIDTH elements share the same (r, s).
-                var r = global_k // SC
-                var sc_val = global_k - r * SC
-                var s_val = sc_val // C_in
-                var c = sc_val - s_val * C_in
+                var r, sc_val = divmod(global_k, SC)
+                var s_val, c = divmod(sc_val, C_in)
 
                 var h_src = h_out - pad_h + r
                 var w_src = w_out - pad_w + s_val
@@ -129,9 +126,9 @@ def _load_im2col_a_tile[
                     var base_idx = (
                         batch * HWC_in + h_src * WC_in + w_src * C_in + c
                     )
-                    vec = input_ptr.load[width=VECTOR_WIDTH](base_idx)
+                    vec = input_ptr.unsafe_load[width=VECTOR_WIDTH](base_idx)
 
-            smem.store(row * SMEM_STRIDE + col, vec)
+            smem.unsafe_store(row * SMEM_STRIDE + col, vec)
 
 
 # =========================================================================
@@ -139,7 +136,7 @@ def _load_im2col_a_tile[
 # =========================================================================
 
 
-@always_inline
+@inline(.always)
 def _load_b_tile_to_smem[
     dtype: DType,
     tile_layout: TensorLayout,
@@ -147,11 +144,10 @@ def _load_b_tile_to_smem[
     BLOCK_K: Int,
     SMEM_STRIDE: Int,
     NUM_THREADS: Int,
+    tile_engine: TensorEngine,
 ](
-    smem: UnsafePointer[
-        mut=True, Scalar[dtype], _, address_space=AddressSpace.SHARED
-    ],
-    tile: TileTensor[mut=True, dtype, tile_layout, _],
+    smem: MutPointer[Scalar[dtype], _, address_space=.shared],
+    tile: TileTensor[mut=True, dtype, tile_layout, _, Engine=tile_engine],
     block_n_offset: Int,
     k_offset: Int,
     max_n: Int,
@@ -170,17 +166,16 @@ def _load_b_tile_to_smem[
         var vec_idx = i * NUM_THREADS + tid
         if vec_idx < total_vectors:
             var elem_idx = vec_idx * VECTOR_WIDTH
-            var row = elem_idx // BLOCK_K
-            var col = elem_idx % BLOCK_K
+            var row, col = divmod(elem_idx, BLOCK_K)
             var global_row = block_n_offset + row
 
             if global_row < max_n:
-                var vec = tile.load_linear[width=VECTOR_WIDTH](
-                    IndexList[2](global_row, k_offset + col)
+                var vec = tile.load[width=VECTOR_WIDTH](
+                    Coord(global_row, k_offset + col)
                 )
-                smem.store(row * SMEM_STRIDE + col, vec)
+                smem.unsafe_store(row * SMEM_STRIDE + col, vec)
             else:
-                smem.store(
+                smem.unsafe_store(
                     row * SMEM_STRIDE + col,
                     SIMD[dtype, VECTOR_WIDTH](0),
                 )
@@ -198,7 +193,12 @@ def conv2d_kernel_rdna[
     filter_type: DType,
     out_layout: TensorLayout,
     filter_nk_layout: TensorLayout,
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type] = None,
+    out_engine: TensorEngine,
+    filter_nk_engine: TensorEngine,
+    EpilogueFnType: ElementwiseEpilogueFn = type_of(no_epilogue_fn),
+    ComputeFnType: ElementwiseComputeFn = type_of(no_compute_fn),
+    has_epilogue_fn: Bool = False,
+    has_compute_fn: Bool = False,
     s_type: DType = get_accum_type[out_type](),
     BLOCK_K: Int = 32,
     BLOCK_M: Int = 128,
@@ -208,9 +208,11 @@ def conv2d_kernel_rdna[
     WARP_TILE_M: Int = 1,
     WARP_TILE_N: Int = 4,
 ](
-    output: TileTensor[out_type, out_layout, MutAnyOrigin],
-    input_ptr: UnsafePointer[Scalar[in_type], ImmutAnyOrigin],
-    filter_nk: TileTensor[filter_type, filter_nk_layout, MutAnyOrigin],
+    output: TileTensor[out_type, out_layout, MutAnyOrigin, Engine=out_engine],
+    input_ptr: ImmPointer[Scalar[in_type], ImmAnyOrigin],
+    filter_nk: TileTensor[
+        filter_type, filter_nk_layout, MutAnyOrigin, Engine=filter_nk_engine
+    ],
     # GEMM dimensions
     M: Int32,
     N: Int32,
@@ -225,6 +227,8 @@ def conv2d_kernel_rdna[
     S: Int32,
     pad_h: Int32,
     pad_w: Int32,
+    epilogue_fn: EpilogueFnType,
+    compute_fn: ComputeFnType,
 ):
     """Conv2D implicit GEMM kernel for RDNA 3+ GPUs.
 
@@ -248,8 +252,15 @@ def conv2d_kernel_rdna[
         out_layout: `TensorLayout` of the output `TileTensor`.
         filter_nk_layout: `TensorLayout` of the pre-transposed [N, K] filter
             `TileTensor`.
-        elementwise_lambda_fn: Optional fused epilogue lambda applied per
-            output element (defaults to `None`).
+        out_engine: `TensorEngine` of the output `TileTensor`.
+        filter_nk_engine: `TensorEngine` of the pre-transposed [N, K] filter
+            `TileTensor`.
+        EpilogueFnType: Type of `epilogue_fn`.
+        ComputeFnType: Type of `compute_fn`.
+        has_epilogue_fn: Whether `epilogue_fn` stores each output element
+            instead of the kernel (defaults to `False`).
+        has_compute_fn: Whether the kernel stores `compute_fn(idx, val)`
+            instead of `val` (defaults to `False`).
         s_type: `DType` used for the accumulator (defaults to the accumulator
             type for `out_type`).
         BLOCK_K: Tile size along the K reduction dimension (defaults to 32).
@@ -279,6 +290,10 @@ def conv2d_kernel_rdna[
         S: Filter width.
         pad_h: Zero padding applied to the input height.
         pad_w: Zero padding applied to the input width.
+        epilogue_fn: Stores each output element when `has_epilogue_fn` is
+            set.
+        compute_fn: Maps each output index and element to the value to
+            store when `has_compute_fn` is set.
     """
     var _M = Int(M)
     var _N = Int(N)
@@ -305,10 +320,8 @@ def conv2d_kernel_rdna[
     comptime NUM_C_TILES = WARP_TILE_M * WARP_TILE_N
 
     # Block coordinates with swizzle for L2 locality
-    var grid_dim = IndexList[2](ceildiv(_N, BLOCK_N), ceildiv(_M, BLOCK_M))
-    var swizzled = block_swizzle(
-        IndexList[2](block_idx.x, block_idx.y), grid_dim
-    )
+    var grid_dim = (ceildiv(_N, BLOCK_N), ceildiv(_M, BLOCK_M))
+    var swizzled = block_swizzle((block_idx.x, block_idx.y), grid_dim)
     var block_n = swizzled[0]
     var block_m = swizzled[1]
 
@@ -326,26 +339,26 @@ def conv2d_kernel_rdna[
     var SC = _S * _C_in
 
     # Double-buffered shared memory
-    var a_smem_0 = unsafe_stack_allocation[
-        BLOCK_M * SMEM_STRIDE,
-        in_type,
-        address_space=AddressSpace.SHARED,
-    ]()
-    var a_smem_1 = unsafe_stack_allocation[
-        BLOCK_M * SMEM_STRIDE,
-        in_type,
-        address_space=AddressSpace.SHARED,
-    ]()
-    var b_smem_0 = unsafe_stack_allocation[
-        BLOCK_N * SMEM_STRIDE,
-        filter_type,
-        address_space=AddressSpace.SHARED,
-    ]()
-    var b_smem_1 = unsafe_stack_allocation[
-        BLOCK_N * SMEM_STRIDE,
-        filter_type,
-        address_space=AddressSpace.SHARED,
-    ]()
+    @__address_space(.shared)
+    var a_smem_0_storage = Array[Scalar[in_type], BLOCK_M * SMEM_STRIDE](
+        uninitialized=True
+    )
+    var a_smem_0 = a_smem_0_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var a_smem_1_storage = Array[Scalar[in_type], BLOCK_M * SMEM_STRIDE](
+        uninitialized=True
+    )
+    var a_smem_1 = a_smem_1_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var b_smem_0_storage = Array[Scalar[filter_type], BLOCK_N * SMEM_STRIDE](
+        uninitialized=True
+    )
+    var b_smem_0 = b_smem_0_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var b_smem_1_storage = Array[Scalar[filter_type], BLOCK_N * SMEM_STRIDE](
+        uninitialized=True
+    )
+    var b_smem_1 = b_smem_1_storage.unsafe_ptr()
 
     # Initialize C accumulators
     var c_accum = Array[SIMD[s_type, CD_FRAG_SIZE], NUM_C_TILES](
@@ -379,6 +392,7 @@ def conv2d_kernel_rdna[
         BLOCK_K,
         SMEM_STRIDE,
         NUM_THREADS,
+        tile_engine=filter_nk_engine,
     ](b_smem_0, filter_nk, block_n_offset, 0, _N, tid)
     barrier()
 
@@ -399,7 +413,7 @@ def conv2d_kernel_rdna[
                     warp_m * WARP_TILE_M * MMA_M + wm * MMA_M + effective_lane
                 )
                 comptime k_base = k_inner * MMA_K
-                a_frag[wm] = a_cur.load[width=AB_FRAG_SIZE](
+                a_frag[wm] = a_cur.unsafe_load[width=AB_FRAG_SIZE](
                     a_row * SMEM_STRIDE + k_base
                 )
 
@@ -411,7 +425,7 @@ def conv2d_kernel_rdna[
                     warp_n * WARP_TILE_N * MMA_N + wn * MMA_N + effective_lane
                 )
                 comptime k_base = k_inner * MMA_K
-                b_frag[wn] = b_cur.load[width=AB_FRAG_SIZE](
+                b_frag[wn] = b_cur.unsafe_load[width=AB_FRAG_SIZE](
                     b_row * SMEM_STRIDE + k_base
                 )
 
@@ -454,12 +468,17 @@ def conv2d_kernel_rdna[
                 BLOCK_K,
                 SMEM_STRIDE,
                 NUM_THREADS,
+                tile_engine=filter_nk_engine,
             ](b_next, filter_nk, block_n_offset, next_k_offset, _N, tid)
 
         barrier()
 
     # --- Store C results to global memory ---
+    # WMMA output mapping: lane l, element v -> C[row, col=l%16], with
+    # row = v*2 + l//16 on RDNA3 and row = v + 8*(l//16) on RDNA4.
     var lane_row_offset, lane_col = divmod(lid, 16)
+    comptime v_row_stride = 1 if _is_amd_rdna4() else 2
+    comptime half_row_stride = 8 if _is_amd_rdna4() else 1
 
     comptime for wm in range(WARP_TILE_M):
         comptime for wn in range(WARP_TILE_N):
@@ -470,8 +489,8 @@ def conv2d_kernel_rdna[
                     block_m_offset
                     + warp_m * WARP_TILE_M * MMA_M
                     + wm * MMA_M
-                    + v * 2
-                    + lane_row_offset
+                    + v * v_row_stride
+                    + lane_row_offset * half_row_stride
                 )
                 var global_col = (
                     block_n_offset
@@ -481,15 +500,14 @@ def conv2d_kernel_rdna[
                 )
 
                 if global_row < _M and global_col < _N:
-                    comptime if elementwise_lambda_fn:
-                        comptime elementwise_lambda = (
-                            elementwise_lambda_fn.value()
+                    var val = c_accum[c_idx][v].cast[out_type]()
+                    comptime if has_epilogue_fn:
+                        epilogue_fn[out_type, 1, alignment=1](
+                            (global_row, global_col), val
                         )
-                        elementwise_lambda[out_type, 1](
-                            Index(global_row, global_col),
-                            c_accum[c_idx][v].cast[out_type](),
-                        )
+                    elif has_compute_fn:
+                        output[global_row, global_col] = compute_fn[
+                            out_type, 1, alignment=1
+                        ]((global_row, global_col), val)
                     else:
-                        output[global_row, global_col] = c_accum[c_idx][v].cast[
-                            out_type
-                        ]()
+                        output[global_row, global_col] = val

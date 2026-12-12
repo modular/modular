@@ -25,9 +25,9 @@ def execute_gather_nd_test[
     indices_rank: Int,
     batch_dims: Int,
 ](
-    data_host_ptr: UnsafePointer[Scalar[data_type], _],
+    data_host_ptr: Pointer[Scalar[data_type], _],
     data_shape: IndexList[data_rank],
-    indices_host_ptr: UnsafePointer[Scalar[indices_type], _],
+    indices_host_ptr: Pointer[Scalar[indices_type], _],
     indices_shape: IndexList[indices_rank],
     ctx: DeviceContext,
 ) raises:
@@ -64,9 +64,7 @@ def execute_gather_nd_test[
     )
 
     # Compute output size
-    var output_size = 1
-    for i in range(output_shape.size):
-        output_size *= output_shape[i]
+    var output_size = Int(output_shape.product())
 
     var actual_output_device = ctx.enqueue_create_buffer[data_type](output_size)
 
@@ -81,11 +79,11 @@ def execute_gather_nd_test[
         indices_device, row_major(Coord(indices_shape))
     )
     var actual_output_tensor = TileTensor(
-        actual_output_device, row_major(Coord(output_shape))
+        actual_output_device, row_major(output_shape)
     )
 
     # execute the kernel
-    gather_nd[batch_dims, target="gpu"](
+    gather_nd[batch_dims](
         data_device_tensor,
         indices_device_tensor,
         actual_output_tensor,
@@ -118,9 +116,7 @@ def test_gather_nd_oob(ctx: DeviceContext) raises:
     comptime indices_rank = 2
     var indices_shape = IndexList[indices_rank](2, 2)
     var indices_size = 4
-    var indices_host_ptr = ctx.enqueue_create_host_buffer[DType.int64](
-        indices_size
-    )
+    var indices_host_ptr = ctx.enqueue_create_host_buffer[.int64](indices_size)
     var indices_tensor = TileTensor(
         indices_host_ptr, row_major(Coord(indices_shape))
     )

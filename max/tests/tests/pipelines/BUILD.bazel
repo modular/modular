@@ -1,4 +1,4 @@
-load("//bazel:api.bzl", "modular_py_test", "requirement")
+load("//bazel:api.bzl", "modular_py_library", "modular_py_test", "requirement")
 
 package(default_visibility = [
     "//:__pkg__",
@@ -6,35 +6,415 @@ package(default_visibility = [
     "//oss/modular/max/tests:__subpackages__",
 ])
 
-modular_py_test(
-    name = "pipelines",
-    srcs = glob(["*.py"]),
-    data = glob(["testdata/*"]),
-    target_compatible_with = select({
-        "@platforms//os:macos": ["@platforms//:incompatible"],
-        "//conditions:default": [],
-    }),  # FIXME: MOCO-2411
+# Tests outside this package check their vision layouts against this snapshot.
+exports_files(
+    [
+        "testdata/minimax_m3_vision_metadata.json",
+        "testdata/vision_metadata.json",
+    ],
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//orchestrator/crates/orchestrator:__pkg__",
+        "//orchestrator/crates/orchestrator-engine:__pkg__",
+    ],
+)
+
+# The sampled-draft verdict tests, like the sampling suite, skip Apple GPUs.
+_SAMPLING_GPU_CONSTRAINTS = ["//:has_gpu"] + select({
+    "//:apple_gpu": ["@platforms//:incompatible"],
+    "//conditions:default": [],
+})
+
+# Skip only in macOS CI, so the tests still run on a developer's Mac.
+config_setting(
+    name = "macos_ci",
+    constraint_values = ["@platforms//os:macos"],
+    flag_values = {"//:modular_config": "ci_build"},
+)
+
+modular_py_library(
+    name = "spec_step_stubs",
+    testonly = True,
+    srcs = ["spec_step_stubs.py"],
+    imports = ["."],
     deps = [
         "//max/python/max/driver",
         "//max/python/max/dtype",
-        "//max/python/max/experimental/torch",
-        "//max/python/max/nn",
         "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_library(
+    name = "ragged_prefix_checks",
+    testonly = True,
+    srcs = ["ragged_prefix_checks.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "pipelines",
+    srcs = glob(
+        ["*.py"],
+        exclude = [
+            "ragged_prefix_checks.py",
+            "test_block_driver_sweep.py",
+            "test_ragged_prefix_merge_sweep.py",
+            "test_sequential_per_row_sweep.py",
+            "test_recurrent_spec_prefix_caching.py",
+            "test_tokenizer_context_forwarding.py",
+            "test_sampled_per_row_verdict.py",
+            "test_sampled_per_row_step.py",
+            "spec_step_stubs.py",
+            "test_flag_off_op_golden.py",
+            "test_block_flag_off_op_golden.py",
+            "test_dfly_shared.py",
+        ],
+    ),
+    data = glob(
+        ["testdata/*"],
+        exclude = [
+            # Claimed by the lib tests through their adaptive_sidecar_fixture
+            # filegroup, so the duplicate-srcs lint sees one owner.
+            "testdata/adaptive_verify_sidecar.json",
+            "testdata/block_flag_off_accept_op_sequence.txt",
+            "testdata/block_flag_off_step_op_sequence.txt",
+            "testdata/flag_off_host_mirror_op_sequence.txt",
+            "testdata/flag_off_op_sequence.txt",
+        ],
+    ),
+    target_compatible_with = select({
+        ":macos_ci": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),  # FIXME: MOCO-2411
+    deps = [
+        "//max/python/max:_core",
+        "//max/python/max:tree",
+        "//max/python/max/_artifact",
+        "//max/python/max/_artifact:export",
+        "//max/python/max/_artifact:model_artifact",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max:tensor",
+        "//max/python/max/experimental/torch",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/nn/kv_cache",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/graph",
+        "//max/python/max/mlir",
+        "//max/python/max/pipelines",
         "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/bert",
+        "//max/python/max/pipelines/architectures/deepseekV3",
+        "//max/python/max/pipelines/architectures/deepseekV3_2",
         "//max/python/max/pipelines/architectures/deepseekV3_modulev3",
+        "//max/python/max/pipelines/architectures/deepseekV41",
+        "//max/python/max/pipelines/architectures/deepseekV4_modulev3",
+        "//max/python/max/pipelines/architectures/eagle_common",
         "//max/python/max/pipelines/architectures/flux2",
-        "//max/python/max/pipelines/architectures/gemma3multimodal",
-        "//max/python/max/pipelines/architectures/gemma3multimodal_modulev3",
+        "//max/python/max/pipelines/architectures/flint",
+        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/gemma4_modulev3",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/architectures/gpt_oss",
+        "//max/python/max/pipelines/architectures/gpt_oss_modulev3",
+        "//max/python/max/pipelines/architectures/inkling",
+        "//max/python/max/pipelines/architectures/granite",
+        "//max/python/max/pipelines/architectures/granite_modulev3",
+        "//max/python/max/pipelines/architectures/hy_v4",
         "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/lfm2_vl",
+        "//max/python/max/pipelines/architectures/lfm3",
         "//max/python/max/pipelines/architectures/llama3",
-        "//max/python/max/pipelines/architectures/qwen3vl_moe",
+        "//max/python/max/pipelines/architectures/llama3_modulev3",
+        "//max/python/max/pipelines/architectures/llama4",
+        "//max/python/max/pipelines/architectures/mimo_v2_modulev3",
+        "//max/python/max/pipelines/architectures/mistral",
+        "//max/python/max/pipelines/architectures/mistral3",
+        "//max/python/max/pipelines/architectures/mpnet",
+        "//max/python/max/pipelines/architectures/mpnet_modulev3",
+        "//max/python/max/pipelines/architectures/muse_glimmer",
+        "//max/python/max/pipelines/architectures/nemotron_h_modulev3",
+        "//max/python/max/pipelines/architectures/olmo",
+        "//max/python/max/pipelines/architectures/olmo2",
+        "//max/python/max/pipelines/architectures/olmo2_modulev3",
+        "//max/python/max/pipelines/architectures/olmo3",
+        "//max/python/max/pipelines/architectures/olmo_modulev3",
+        "//max/python/max/pipelines/architectures/phi3",
+        "//max/python/max/pipelines/architectures/phi3_modulev3",
+        "//max/python/max/pipelines/architectures/qwen2",
+        "//max/python/max/pipelines/architectures/qwen2_5vl",
+        "//max/python/max/pipelines/architectures/qwen3_5",
+        "//max/python/max/pipelines/architectures/qwen3_embedding",
+        "//max/python/max/pipelines/architectures/ricursiveforcausallm",
         "//max/python/max/pipelines/architectures/step3p5",
+        "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
+        "//max/python/max/pipelines/sampling",
+        "//max/python/max/pipelines/speculative",
         "//max/python/max/pipelines/weights",
+        "//max/tests/integration/test_common:mixed_step_split_ops",
+        "//max/tests/tests/pipelines/driver_steps:block_step_helpers",
+        "//max/tests/tests/pipelines/driver_steps:cpu_step_session",
+        "//max/tests/tests/pipelines/driver_steps:sequential_step_helpers",
+        ":ragged_prefix_checks",
+        ":spec_step_stubs",
         # TODO(GEX-2238): replace data field in WeightData with driver tensor.
         requirement("numpy"),
         requirement("safetensors"),
         requirement("torch"),
         requirement("transformers"),
+    ],
+)
+
+modular_py_test(
+    name = "postsubmit_test_ragged_prefix_merge",
+    srcs = ["test_ragged_prefix_merge_sweep.py"],
+    tags = ["postsubmit"],
+    target_compatible_with = select({
+        ":macos_ci": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        ":ragged_prefix_checks",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines/driver_steps:cpu_step_session",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "postsubmit_test_block_driver",
+    srcs = ["test_block_driver_sweep.py"],
+    tags = ["postsubmit"],
+    target_compatible_with = select({
+        ":macos_ci": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines/driver_steps:block_step_helpers",
+        "//max/tests/tests/pipelines/driver_steps:cpu_step_session",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "postsubmit_test_sequential_per_row",
+    srcs = ["test_sequential_per_row_sweep.py"],
+    tags = ["postsubmit"],
+    target_compatible_with = select({
+        ":macos_ci": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines/driver_steps:cpu_step_session",
+        "//max/tests/tests/pipelines/driver_steps:sequential_step_helpers",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_sampled_per_row_verdict",
+    srcs = ["test_sampled_per_row_verdict.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = _SAMPLING_GPU_CONSTRAINTS,
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        ":spec_step_stubs",
+    ],
+)
+
+modular_py_test(
+    name = "test_sampled_per_row_step",
+    srcs = ["test_sampled_per_row_step.py"],
+    exec_properties = {
+        "test.resources:gpu-memory": "2",
+    },
+    gpu_constraints = _SAMPLING_GPU_CONSTRAINTS,
+    precompile_mefs = True,
+    tags = ["gpu"],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        ":spec_step_stubs",
+    ],
+)
+
+modular_py_test(
+    name = "test_flag_off_op_golden",
+    srcs = ["test_flag_off_op_golden.py"],
+    data = [
+        "testdata/flag_off_host_mirror_op_sequence.txt",
+        "testdata/flag_off_op_sequence.txt",
+    ],
+    deps = [
+        ":spec_step_stubs",
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn:core",
+        "//max/python/max/nn/_graph_ops",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_test(
+    name = "test_block_flag_off_op_golden",
+    srcs = ["test_block_flag_off_op_golden.py"],
+    data = [
+        "testdata/block_flag_off_accept_op_sequence.txt",
+        "testdata/block_flag_off_step_op_sequence.txt",
+    ],
+    deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
+        "//max/python/max/nn/legacy",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        ":spec_step_stubs",
+    ],
+)
+
+modular_py_test(
+    name = "test_dfly_shared",
+    srcs = ["test_dfly_shared.py"],
+    deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn",
+        "//max/python/max/nn:core",
+        "//max/python/max/pipelines/context",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/modeling",
+        "//max/python/max/pipelines/speculative",
+        requirement("numpy"),
+        requirement("transformers"),
+    ],
+)
+
+# Parses tokenizer sources with `ast` instead of importing them, so the test
+# itself stays fast, but it still needs each architecture's sources in the
+# runfiles and a bazel glob cannot reach across package boundaries. Hence the
+# explicit deps: this list and the expected set in
+# test_discovery_finds_the_known_tokenizers are the two places an added
+# architecture has to be registered, and the guard test fails loudly if one of
+# them drops out of discovery.
+modular_py_test(
+    name = "test_tokenizer_context_forwarding",
+    srcs = ["test_tokenizer_context_forwarding.py"],
+    # Depended on for their source text in the runfiles, never imported, so
+    # pydeps sees every one of them as unused.
+    ignore_extra_deps = [
+        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/idefics3",
+        "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
+        "//max/python/max/pipelines/architectures/qwen2_5vl",
+        "//max/python/max/pipelines/architectures/qwen3vl_moe",
+        "//max/python/max/pipelines/lib",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),  # FIXME: MOCO-2411
+    deps = [
+        "//max/python/max/pipelines/architectures/gemma4",
+        "//max/python/max/pipelines/architectures/idefics3",
+        "//max/python/max/pipelines/architectures/kimik2_5",
+        "//max/python/max/pipelines/architectures/kimik2_5_modulev3",
+        "//max/python/max/pipelines/architectures/qwen2_5vl",
+        "//max/python/max/pipelines/architectures/qwen3vl_moe",
+        "//max/python/max/pipelines/lib",
+    ],
+)
+
+modular_py_test(
+    name = "test_recurrent_spec_prefix_caching",
+    srcs = ["test_recurrent_spec_prefix_caching.py"],
+    # The architecture registry imports them by name, so pydeps sees them as
+    # unused.
+    ignore_extra_deps = [
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/architectures/mtp_glm5_next",
+        "//max/python/max/pipelines/architectures/mtp_qwen3_5",
+        "//max/python/max/pipelines/architectures/qwen3_5",
+    ],
+    target_compatible_with = select({
+        "@platforms//os:macos": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),  # FIXME: MOCO-2411
+    deps = [
+        "//max/python/max/pipelines/architectures",
+        "//max/python/max/pipelines/architectures/glm5_next",
+        "//max/python/max/pipelines/architectures/mtp_glm5_next",
+        "//max/python/max/pipelines/architectures/mtp_qwen3_5",
+        "//max/python/max/pipelines/architectures/qwen3_5",
+        "//max/python/max/pipelines/lib",
+    ],
+)
+
+# Mach's engine-batch and engine-rt tests check their graph contracts against
+# these; the adaptive sidecar fixture also feeds the Python writer test.
+exports_files(
+    [
+        "testdata/adaptive_verify_sidecar.json",
+        "testdata/graph_group_kinds.json",
+        "testdata/spec_decode_input_trees.json",
+        "testdata/vision_input_trees.json",
+    ],
+    visibility = [
+        "//max/mach:__subpackages__",
+        "//max/tests/tests/pipelines/lib:__pkg__",
+    ],
+)
+
+exports_files(
+    ["testdata/partial_block_speculative.json"],
+    visibility = [
+        "//max/mach/crates/engine-driver:__pkg__",
+        "//max/tests/tests/pipelines/muse_spark:__pkg__",
     ],
 )

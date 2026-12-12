@@ -39,7 +39,9 @@ from max.experimental.cascade.pipelines.chat_parser import (
     ChatParserConfig,
     ChatParserWorker,
 )
-from max.experimental.cascade.workers.max_tokenizer import MAXTokenizer
+from max.experimental.cascade.workers.max_tokenizer import (
+    make_tokenizer_worker,
+)
 
 Int32Array = npt.NDArray[np.int32]
 
@@ -60,7 +62,9 @@ class EchoTransformer(Worker):
     async def decode(
         self, req: TextGenOptions, tokens: Int32Array
     ) -> AsyncIterator[Int32Array]:
-        """Stream ``num_tokens`` tokens back, one per chunk, cycling the prompt.
+        """Stream ``num_tokens`` (default 10) tokens back, one per chunk.
+
+        The tokens cycle the prompt.
 
         Yielding one token per chunk mirrors decode-phase streaming (one token
         per scheduler step), so incremental detokenization and per-token
@@ -70,22 +74,27 @@ class EchoTransformer(Worker):
         prompt = np.asarray(tokens, dtype=np.int32).reshape(-1)
         if prompt.size == 0:
             return
-        for i in range(int(req.num_tokens)):
+        for i in range(10 if req.num_tokens is None else req.num_tokens):
             yield np.array([prompt[i % prompt.size]], dtype=np.int32)
 
 
 class EchoTextGenPipeline(GenAIPipeline):
     """Cascade pipeline pairing ``MAXTokenizer`` with ``EchoTransformer``."""
 
-    def __init__(self, model_path: str) -> None:
+    def __init__(
+        self, model_path: str, tokenizer_impl: str | None = None
+    ) -> None:
         """Build the pipeline for the tokenizer at *model_path*.
 
         Args:
             model_path: Hugging Face repo id (or local path) whose tokenizer the
                 worker loads. No model worker is created, so the pipeline config
                 is never resolved and no weights are downloaded.
+            tokenizer_impl: Import path (``"module.path:ClassName"``) of the
+                ``TokenizerWorker`` subclass to construct, or ``None`` to pick
+                per model.
         """
-        self.tokenizer = MAXTokenizer(model_path)
+        self.tokenizer = make_tokenizer_worker(model_path, tokenizer_impl)
         self.transformer = EchoTransformer()
         # Echoed prompt tokens carry no reasoning or tool markers, so the
         # default (plain text) parser keeps the stage in the chain -- and its
@@ -110,9 +119,40 @@ class EchoTextGenPipeline(GenAIPipeline):
         with the model worker replaced by the echo worker: every stage's stream
         flows worker-to-worker.
         """
-        tokens = await self.tokenizer.encode(req.messages)
-        gen_tokens = await self.transformer.decode(req.text, tokens)
-        text = await self.tokenizer.decode_stream(gen_tokens)
+        if isinstance(req.prompt, list):
+            token_array = np.asarray(req.prompt, dtype=np.int32)
+        else:
+            if req.prompt is not None:
+                encode_prompt = getattr(self.tokenizer, "encode_prompt", None)
+                if encode_prompt is None:
+                    raise ValueError(
+                        "This tokenizer does not accept raw completion prompts."
+                    )
+                tokens = await encode_prompt(req.prompt)
+            else:
+                encode_with_tools = (
+                    getattr(self.tokenizer, "encode_with_tools", None)
+                    if req.tools_enabled
+                    else None
+                )
+                if encode_with_tools is not None:
+                    tokens = await encode_with_tools(
+                        req.messages, req.tools, req.chat_template_kwargs
+                    )
+                else:
+                    tokens = await self.tokenizer.encode(
+                        req.messages, req.chat_template_kwargs
+                    )
+            token_array = await tokens
+        gen_tokens = await self.transformer.decode(
+            req.text.model_copy(update={"stop": None}), token_array
+        )
+        text = await self.tokenizer.decode_stream(gen_tokens, None)
         return await self.parser.parse_stream(
-            text, req.tools_enabled, req.tool_schemas()
+            text,
+            req.tools,
+            req.tool_choice,
+            req.text.stop,
+            int(token_array.shape[0]),
+            False,
         )

@@ -17,27 +17,24 @@
 #
 # ===----------------------------------------------------------------------=== #
 
-from std.gpu import thread_idx
+from max.gpu import thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.memory import unsafe_stack_allocation
 
 
 def _kernel(out_ptr: Pointer[UInt16, MutAnyOrigin]):
     # Keep the buffer as an `Pointer`: this test pins the
     # `Pointer` address-space-cast and bitcast codegen path.
-    var smem = unsafe_stack_allocation[
-        1,
-        UInt32,
-        address_space=AddressSpace.SHARED,
-    ]()
+    @__address_space(.shared)
+    var smem_storage = Array[UInt32, 1](uninitialized=True)
+    var smem = smem_storage.unsafe_ptr()
 
     if thread_idx.x == 0:
         smem[unsafe_offset=0] = UInt32(0xCAFEBABE)
     barrier()
 
     # Erase-then-reinterpret is what triggers the crash.
-    var generic = smem.unsafe_address_space_cast[AddressSpace.GENERIC]()
+    var generic = smem.unsafe_address_space_cast[.generic]()
     var halves = generic.unsafe_bitcast[UInt16]()
 
     if thread_idx.x == 0:
@@ -50,7 +47,7 @@ def main() raises:
     print("== test_shared_address_space_cast_bitcast")
 
     with DeviceContext() as ctx:
-        var out_device = ctx.enqueue_create_buffer[DType.uint16](2)
+        var out_device = ctx.enqueue_create_buffer[.uint16](2)
         var compiled = ctx.compile_function[_kernel]()
         ctx.enqueue_function(
             compiled, out_device, grid_dim=(1,), block_dim=(32,)

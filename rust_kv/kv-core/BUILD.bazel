@@ -1,0 +1,22 @@
+load("@rules_rust//rust:defs.bzl", "rust_library")
+load("//bazel/rust:defs.bzl", "modular_rust_test")
+
+package(default_visibility = ["//rust_kv:consumers"])
+
+# Pure host code, so unlike kv-tier-connector this is not gated to a GPU
+# platform. Third-party crates (sha2, for the SHA-256 block hash) come from
+# @crates, which the open-source build also defines.
+rust_library(
+    name = "kv-core",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2024",
+    deps = [
+        "@crates//:sha2",
+    ],
+)
+
+modular_rust_test(
+    name = "kv-core-test",
+    crate = ":kv-core",
+    edition = "2024",
+)

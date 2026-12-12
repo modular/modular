@@ -34,12 +34,12 @@ finally executing it on the GPU:
 pixi run test
 ```
 
-## Capturing a MEF with the new `max.experimental` API
+## Capturing a MEF with the `max.nn` and `max.tensor` API
 
 `test_capi_v3.py` is the new-API counterpart to `test_capi.py`. It builds the
-same vector-add graph as a `max.experimental.nn.Module`, compiles it with
+same vector-add graph as a `max.nn.Module`, compiles it with
 `Module.compile()`, and exports the compiled artifact to a MEF file using the
-public `CompiledModel.export_mef()` method. The resulting `graph.mef` is
+public `CompiledCallable.export_mef()` method. The resulting `graph.mef` is
 consumed by the same `example.c` executor: both APIs name graph inputs
 `input0`/`input1` and the output `output0`, so the C code is unchanged.
 
@@ -88,10 +88,10 @@ near-zero launch overhead on subsequent runs.
 
 The example shows the three key operations:
 
-1. **Capture** (`M_captureModelSync`): Run the model once and record the
-   execution as a device graph. Returns output tensors that are updated
-   in-place on each replay.
-2. **Replay** (`M_replayModelSync`): Re-execute the captured graph using the
+1. **Capture** (`M_captureModelSync`): Record the model's device work as a
+   device graph without running it. Returns output tensors that hold no
+   results until the first replay.
+2. **Replay** (`M_replayModelSync`): Execute the captured graph using the
    same input buffers. Results appear in the output tensors from capture.
 3. **Debug verify** (`M_debugVerifyReplayModelSync`): Run eagerly and compare
    the kernel launch trace against the captured graph to verify correctness.

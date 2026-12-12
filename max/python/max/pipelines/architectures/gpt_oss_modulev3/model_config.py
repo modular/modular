@@ -10,20 +10,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+"""GPT-OSS configuration."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from typing import ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
-from max.nn.kv_cache import KVCacheParams
-from max.nn.rotary_embedding import YarnScalingParams
-from max.nn.transformer import ReturnLogits
+from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
+from max.nn.outputs import ReturnLogits
+from max.nn.rope_scaling import YarnScalingParams
+from max.pipelines.architectures.gpt_oss.hybrid_kv_params_util import (
+    hybrid_swa_full_kv_params,
+)
 from max.pipelines.kv_cache import cache_dtype_for_encoding
-from max.pipelines.lib import MAXModelConfig, PipelineConfig
+from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
     _interleaved_rope_weights,
     _select_quantization_encoding,
@@ -32,8 +37,13 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
+    ModelOutputConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
+from max.pipelines.lib.registration_runtime import (
+    DeploymentConfig,
+    ModuleRuntime,
+)
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
@@ -47,6 +57,7 @@ class GptOssConfig(
     ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
     ArchConfigWithKVCache,
+    DeploymentConfig,
 ):
     """Configuration for GPT OSS models.
 
@@ -57,6 +68,7 @@ class GptOssConfig(
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
         "bfloat16",
+        "float16",
     }
 
     # GPT OSS specific parameters
@@ -145,8 +157,8 @@ class GptOssConfig(
     interleaved_rope_weights: bool
     """True if the rope weights are in interleaved complex format."""
 
-    kv_params: KVCacheParams
-    """KV cache parameters."""
+    kv_params: KVCacheParamInterface
+    """KV cache parameters (sliding-window and full-attention groups)."""
 
     tie_word_embeddings: bool = False
     """Whether to tie weight embeddings. When true, the output linear layer
@@ -156,6 +168,14 @@ class GptOssConfig(
     """Whether to return the last token, all logits, or a variable number of logits."""
 
     quantization_encoding: SupportedEncoding | None = None
+
+    runtime: ModuleRuntime | None = None
+    """The deployment the decoder is constructed for, set by
+    :meth:`apply_runtime`."""
+
+    def apply_runtime(self, runtime: ModuleRuntime) -> Self:
+        """Binds the deployment mesh used to construct the decoder."""
+        return replace(self, runtime=runtime)
 
     @staticmethod
     def get_num_layers(huggingface_config: AutoConfig) -> int:
@@ -169,12 +189,48 @@ class GptOssConfig(
         """
         return huggingface_config.num_hidden_layers
 
+    @classmethod
+    def construct_kv_params(
+        cls,
+        huggingface_config: AutoConfig,
+        pipeline_config: PipelineConfig,
+        devices: list[DeviceRef],
+        kv_cache_config: KVCacheConfig,
+        cache_dtype: DType,
+        *,
+        allow_kv_head_replication: bool = True,
+    ) -> MultiKVCacheParams:
+        """Constructor for hybrid sliding + full KV tree.
+
+        The attention repeats KV heads across devices, so replication is on
+        by default: the framework calls this without the flag.
+        """
+        layer_types = getattr(
+            huggingface_config,
+            "layer_types",
+            ["sliding_attention", "full_attention"]
+            * (huggingface_config.num_hidden_layers // 2),
+        )
+        return hybrid_swa_full_kv_params(
+            layer_types=layer_types,
+            sliding_window=huggingface_config.sliding_window,
+            pipeline_config=pipeline_config,
+            devices=devices,
+            kv_cache_config=kv_cache_config,
+            cache_dtype=cache_dtype,
+            n_kv_heads=huggingface_config.num_key_value_heads,
+            head_dim=cls.get_head_dim(huggingface_config),
+            allow_kv_head_replication=allow_kv_head_replication,
+        )
+
     @override
     @classmethod
     def initialize(
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes a GptOssConfig instance from pipeline configuration.
 
@@ -185,6 +241,9 @@ class GptOssConfig(
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The MAX model configuration to read the HuggingFace
+                config from. Defaults to ``pipeline_config.model``.
+            max_seq_len: The maximum sequence length the config allows.
 
         Returns:
             An initialized GptOssConfig instance.
@@ -289,9 +348,7 @@ class GptOssConfig(
             num_key_value_heads=huggingface_config.num_key_value_heads,
             head_dim=huggingface_config.head_dim,
             hidden_activation=hidden_activation,
-            max_position_embeddings=cls.calculate_max_seq_len(
-                pipeline_config, huggingface_config, model_config
-            ),
+            max_position_embeddings=max_seq_len,
             rms_norm_eps=huggingface_config.rms_norm_eps,
             rope_theta=get_rope_theta(huggingface_config),
             attention_bias=huggingface_config.attention_bias,
@@ -324,15 +381,18 @@ class GptOssConfig(
     def finalize(
         self,
         huggingface_config: AutoConfig,
-        state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
-    ) -> None:
-        """Define parameters that can't be determined just from the pipeline config.
+        state_dict: Mapping[str, WeightData],
+        outputs: ModelOutputConfig,
+    ) -> Self:
+        """Returns the config completed with checkpoint and output requirements.
 
         Args:
-            huggingface_config: The HuggingFace model configuration object.
-            state_dict: The model's state dictionary containing weights.
-            return_logits: Whether to return the last token, all tokens or a variable number of logits.
+            huggingface_config: The checkpoint's model configuration.
+            state_dict: The adapted checkpoint weights.
+            outputs: The outputs the pipeline requires.
+
+        Returns:
+            A copy of this config with the checkpoint-dependent fields set.
         """
         # When tie_word_embeddings=True, the embedding weights are shared with
         # the output weights.
@@ -340,9 +400,34 @@ class GptOssConfig(
             getattr(huggingface_config, "tie_word_embeddings", False)
             or "language_model.lm_head.weight" not in state_dict
         )
-
-        self.tie_word_embeddings = tie_word_embeddings
-        self.return_logits = return_logits
+        n_devices = len(self.devices)
+        # Each device needs whole query heads. A KV head may instead repeat
+        # across a group of devices, so the device count may also be a
+        # multiple of the KV head count.
+        kv_heads = self.num_key_value_heads
+        if n_devices > 1 and (
+            self.num_attention_heads % n_devices
+            or (kv_heads % n_devices and n_devices % kv_heads)
+        ):
+            raise ValueError(
+                f"GPT-OSS ModuleV3 tensor parallelism over {n_devices} devices"
+                f" requires the device count to divide the attention head"
+                f" count ({self.num_attention_heads}) and to divide, or be a"
+                f" multiple of, the KV head count ({kv_heads})"
+            )
+        # Each device takes whole gate/up column pairs and the matching rows
+        # of the down projection.
+        if n_devices > 1 and self.intermediate_size % n_devices:
+            raise ValueError(
+                f"GPT-OSS ModuleV3 tensor parallelism over {n_devices} devices"
+                f" requires intermediate_size ({self.intermediate_size}) to"
+                f" divide evenly across devices"
+            )
+        return replace(
+            self,
+            tie_word_embeddings=tie_word_embeddings,
+            return_logits=outputs.return_logits,
+        )
 
 
 _HIDDEN_ACTIVATION_MAP = {

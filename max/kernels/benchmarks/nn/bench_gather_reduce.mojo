@@ -19,14 +19,14 @@ from layout import Coord, TileTensor, row_major
 from nn.gather_scatter import gather_reduce
 
 from std.utils import IndexList
+from std.utils.index import Index
 
 
-@always_inline
+@inline(.always)
 def add(x: SIMD, y: type_of(x)) -> type_of(x):
     return x + y
 
 
-@__parameter
 def bench_gather_reduce(mut b: Bencher):
     comptime type = DType.float32
     var num_rows = 500000
@@ -37,9 +37,9 @@ def bench_gather_reduce(mut b: Bencher):
     var num_indices = clear_size // (
         size_of[type]() * embedding_dim * multi_hot_dim
     )
-    var input_shape = IndexList[2](num_rows, embedding_dim)
-    var output_shape = IndexList[2](num_indices, embedding_dim)
-    var indices_shape = IndexList[2](num_indices, multi_hot_dim)
+    var input_shape = Index(num_rows, embedding_dim)
+    var output_shape = Index(num_indices, embedding_dim)
+    var indices_shape = Index(num_indices, multi_hot_dim)
     var input_storage = List(
         length=input_shape.flattened_length(), fill=Scalar[type](1)
     )
@@ -54,10 +54,9 @@ def bench_gather_reduce(mut b: Bencher):
     var indices = TileTensor(indices_storage, row_major(Coord(indices_shape)))
     for i in range(Int(indices.dim[0]())):
         for j in range(Int(indices.dim[1]())):
-            indices[i, j] = random_si64(0, num_rows).cast[DType.int32]()
+            indices[i, j] = random_si64(0, num_rows).cast[.int32]()
 
-    @__parameter
-    def to_bench():
+    def to_bench() {imm}:
         gather_reduce[type, 0, 1, simd_width_of[type](), add](
             output,
             input,
@@ -65,14 +64,14 @@ def bench_gather_reduce(mut b: Bencher):
             0,
         )
 
-    b.iter[to_bench]()
+    b.iter(to_bench)
 
     print(output[0, 0])
 
 
 def main() raises:
     var m = Bench()
-    m.bench_function[bench_gather_reduce](
-        BenchId("gather_reduce_dlrm1_multihot")
+    m.bench_function(
+        bench_gather_reduce, BenchId("gather_reduce_dlrm1_multihot")
     )
     m.dump_report()

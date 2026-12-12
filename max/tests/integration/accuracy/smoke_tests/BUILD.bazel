@@ -26,8 +26,22 @@ modular_py_library(
     imports = [".."],
     tags = ["no-pydeps"],  # TODO: Fix and re-enable
     deps = [
-        requirement("requests"),
         requirement("lm-eval"),
+        requirement("pillow"),
+        requirement("requests"),
+    ],
+)
+
+modular_py_library(
+    name = "reasoning_parser_selection",
+    testonly = True,
+    srcs = ["reasoning_parser_selection.py"],
+    data = ["reasoning_parsers.yaml"],
+    imports = ["."],
+    deps = [
+        requirement("huggingface-hub"),
+        requirement("pyyaml"),
+        requirement("requests"),
     ],
 )
 
@@ -52,6 +66,7 @@ modular_py_binary(
     deps = [
         ":eval_runner",
         ":inference_server_harness",
+        ":reasoning_parser_selection",
         requirement("click"),
         requirement("pydantic"),
         requirement("pyyaml"),
@@ -60,17 +75,13 @@ modular_py_binary(
 )
 
 modular_py_binary(
-    name = "di_smoke_test",
+    name = "endpoint_smoke_test",
     testonly = True,
-    srcs = ["di_smoke_test.py"],
+    srcs = ["endpoint_smoke_test.py"],
     imports = [".."],
-    tags = ["no-pydeps"],  # TODO: Fix and re-enable
     deps = [
         ":eval_runner",
-        ":inference_server_harness",
         requirement("click"),
-        requirement("pyyaml"),
-        requirement("requests"),
     ],
 )
 
@@ -188,4 +199,10 @@ modular_py_test(
         ":smoke_test_github_matrix",
         requirement("click"),
     ],
+)
+
+modular_py_test(
+    name = "test_eval_metrics",
+    srcs = ["test_eval_metrics.py"],
+    deps = [":eval_runner"],
 )

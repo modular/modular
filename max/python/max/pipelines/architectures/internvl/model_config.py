@@ -20,12 +20,12 @@ from typing import ClassVar, Literal
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
-from max.nn.kv_cache import KVCacheParams
-from max.nn.transformer import ReturnLogits
+from max.nn.kv_cache import KVCacheParamInterface
+from max.nn.outputs import ReturnLogits
 from max.pipelines.architectures.llama3.model_config import (
     Llama3Config as Qwen2Config,
 )
-from max.pipelines.architectures.qwen3.model_config import Qwen3Config
+from max.pipelines.architectures.qwen3_common.model_config import Qwen3Config
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
@@ -39,9 +39,11 @@ from typing_extensions import Self, override
 def _select_llm_config_class(
     hf_llm_cfg: AutoConfig,
 ) -> type[Qwen2Config | Qwen3Config]:
-    """Choose the correct config class based on parameters in the HuggingFace
-    config. Qwen2 is a wrapper around Llama3 and doesn't have its own config, so
-    we alias Llama3Config as Qwen2Config for clarity."""
+    """Chooses the config class from the HuggingFace config's parameters.
+
+    Qwen2 is a wrapper around Llama3 and doesn't have its own config, so we
+    alias Llama3Config as Qwen2Config for clarity.
+    """
     mt = getattr(hf_llm_cfg, "model_type", None)
     archs = getattr(hf_llm_cfg, "architectures", None) or []
     if mt == "qwen3" or "Qwen3ForCausalLM" in archs:
@@ -166,7 +168,7 @@ class InternVLConfig(ArchConfigWithKVCache):
 
     quantization_encoding: SupportedEncoding | None = None
 
-    def get_kv_params(self) -> KVCacheParams:
+    def get_kv_params(self) -> KVCacheParamInterface:
         """Returns the KV cache parameters from the embedded LLM config."""
         return self.llm_config.get_kv_params()
 
@@ -181,7 +183,11 @@ class InternVLConfig(ArchConfigWithKVCache):
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
-    ) -> KVCacheParams:
+    ) -> KVCacheParamInterface:
+        """Returns the language model's KV cache parameters.
+
+        Delegates to the decoder family's ``construct_kv_params``.
+        """
         # Delegate to the selected decoder family for language model parameters.
         llm_hf_cfg = getattr(
             huggingface_config, "llm_config", huggingface_config
@@ -197,6 +203,10 @@ class InternVLConfig(ArchConfigWithKVCache):
 
     @staticmethod
     def get_num_layers(huggingface_config: AutoConfig) -> int:
+        """Returns the language model's layer count.
+
+        Delegates to the decoder family's ``get_num_layers``.
+        """
         # Delegate to the selected decoder family for language model parameters.
         llm_hf_cfg = getattr(
             huggingface_config, "llm_config", huggingface_config
@@ -204,9 +214,11 @@ class InternVLConfig(ArchConfigWithKVCache):
         ConfigCls = _select_llm_config_class(llm_hf_cfg)
         return ConfigCls.get_num_layers(llm_hf_cfg)
 
-    @staticmethod
+    @classmethod
     def calculate_max_seq_len(
-        pipeline_config: PipelineConfig, huggingface_config: AutoConfig
+        cls,
+        huggingface_config: AutoConfig,
+        model_config: MAXModelConfig,
     ) -> int:
         """Calculate maximum sequence length for InternVL."""
         # Delegate to the selected decoder family for language model parameters.
@@ -215,8 +227,8 @@ class InternVLConfig(ArchConfigWithKVCache):
         )
         ConfigCls = _select_llm_config_class(llm_hf_cfg)
         return ConfigCls.calculate_max_seq_len(
-            pipeline_config=pipeline_config,
             huggingface_config=llm_hf_cfg,
+            model_config=model_config,
         )
 
     @override
@@ -225,23 +237,34 @@ class InternVLConfig(ArchConfigWithKVCache):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes an InternVLConfig instance from pipeline configuration.
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The model configuration. Defaults to
+                ``pipeline_config.model``.
+            max_seq_len: The maximum sequence length.
 
         Returns:
             An InternVLConfig instance with fields initialized from config.
         """
         model_config = model_config or pipeline_config.model
         return cls.initialize_from_config(
-            pipeline_config, model_config.huggingface_config
+            pipeline_config,
+            model_config.huggingface_config,
+            max_seq_len=max_seq_len,
         )
 
     @classmethod
     def initialize_from_config(
-        cls, pipeline_config: PipelineConfig, huggingface_config: AutoConfig
+        cls,
+        pipeline_config: PipelineConfig,
+        huggingface_config: AutoConfig,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes an InternVLConfig from pipeline and HuggingFace configs.
 
@@ -253,6 +276,7 @@ class InternVLConfig(ArchConfigWithKVCache):
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
             huggingface_config: HuggingFace model configuration.
+            max_seq_len: The maximum sequence length.
 
         Returns:
             An InternVLConfig instance ready for finalization.
@@ -272,12 +296,12 @@ class InternVLConfig(ArchConfigWithKVCache):
         llm_config: Qwen2Config | Qwen3Config
         if ConfigCls is Qwen3Config:
             llm_config = Qwen3Config.initialize_from_config(
-                pipeline_config, hf_llm_config
+                pipeline_config, hf_llm_config, max_seq_len=max_seq_len
             )
         else:
             # Qwen2 semantics (delegates to Llama3-style config under the hood)
             llm_config = Qwen2Config.initialize_from_config(
-                pipeline_config, hf_llm_config
+                pipeline_config, hf_llm_config, max_seq_len=max_seq_len
             )
 
         quantization_encoding = _select_quantization_encoding(

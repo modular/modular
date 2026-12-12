@@ -1,0 +1,22 @@
+# ===----------------------------------------------------------------------=== #
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# ===----------------------------------------------------------------------=== #
+"""The GLM-5.3-Flash architecture.
+
+A multimodal MoE decoder with a vision tower, built on ModuleV3 from the
+DeepSeek V3.2 model.
+"""
+
+from .arch import glm5_next_arch
+from .model_config import Glm5NextConfig
+
+__all__ = ["Glm5NextConfig", "glm5_next_arch"]

@@ -44,18 +44,17 @@ in-place-FP32 helpers are not wired, so the kernel will not compile.
 from std.math import ceildiv, exp, rsqrt
 from std.memory import alloc
 from std.random import randn, seed
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, dump_kernel
 from std.sys import get_defined_int, get_defined_string
 
-from layout import LayoutTensor, TileTensor
-from layout.coord import Coord, Idx
-from layout.runtime_layout import RuntimeLayout
-from layout.tile_layout import row_major
+from layout import TileTensor
+from layout.coord import Idx
+from layout.layout import row_major
 
 from nn.attention.gpu.amd_structured.mha_mma_op import MlaConfigV2
 from nn.attention.gpu.amd_structured.mla_prefill_v2 import MlaPrefillV2
 from nn.attention.mha_mask import CausalMask, MHAMask, NullMask
-from nn.attention.mha_operand import LayoutTensorMHAOperand, MHAOperand
+from nn.attention.mha_operand import TileTensorMHAOperand, MHAOperand
 
 
 # ---- Shape constants. DeepSeek-V3 MLA at TP=4 production shard. -----
@@ -98,10 +97,10 @@ def _is_finite(v: Float32) -> Bool:
 
 
 def _mla_naive_fp32_ref_chunked(
-    host_q_src: UnsafePointer[mut=False, Scalar[DType.bfloat16], _],
-    host_knope_src: UnsafePointer[mut=False, Scalar[DType.bfloat16], _],
-    host_krope_src: UnsafePointer[mut=False, Scalar[DType.bfloat16], _],
-    host_out_ref_fp32: UnsafePointer[mut=True, Scalar[DType.float32], _],
+    host_q_src: ImmPointer[BFloat16, _],
+    host_knope_src: ImmPointer[BFloat16, _],
+    host_krope_src: ImmPointer[BFloat16, _],
+    host_out_ref_fp32: MutPointer[Float32, _],
     batch: Int,
     seq_len: Int,
     num_keys: Int,
@@ -122,7 +121,7 @@ def _mla_naive_fp32_ref_chunked(
     K_nope segment (DeepSeek-V3 convention).
     """
     var heads_per_kv = num_heads // num_kv_heads
-    var score_buf = alloc[Scalar[DType.float32]](chunk_size * num_keys)
+    var score_buf = List(length=chunk_size * num_keys, fill=Float32(0))
 
     for b in range(batch):
         for h in range(num_heads):
@@ -198,10 +197,8 @@ def _mla_naive_fp32_ref_chunked(
 
                 q_start = q_end
 
-    score_buf.free()
 
-
-@always_inline
+@inline(.always)
 def _mla_prefill_v2_launch[
     k_nope_t: MHAOperand,
     k_rope_t: MHAOperand,
@@ -247,14 +244,15 @@ def _mla_prefill_v2_launch[
         o.dtype,
         q.LayoutType,
         o.LayoutType,
+        q.Engine,
+        o.Engine,
         ragged=False,
     ]
 
     comptime _DUMP_ASM: StaticString = get_defined_string["dump_asm", ""]()
+    dump_kernel[kernel_run, compile_options=_PREFILL_IGLP_OPTS, asm=_DUMP_ASM]()
     var compiled = ctx.compile_function[
-        kernel_run,
-        compile_options=_PREFILL_IGLP_OPTS,
-        dump_asm=_DUMP_ASM,
+        kernel_run, compile_options=_PREFILL_IGLP_OPTS
     ]()
     # `MlaPrefillV2.run` gained 3 trailing persistent-work args
     # (`work_indptr_ptr`, `work_info_ptr`, `num_works`) for the
@@ -262,12 +260,8 @@ def _mla_prefill_v2_launch[
     # must pass EVERY kernel arg explicitly (defaults are not applied at the
     # launch boundary). The static-grid (non-persistent) path this test
     # drives uses the dangling-pointer / zero defaults.
-    var _work_indptr = UnsafePointer[
-        Scalar[DType.int32], ImmutAnyOrigin
-    ].unsafe_dangling()
-    var _work_info = UnsafePointer[
-        Scalar[DType.int32], ImmutAnyOrigin
-    ].unsafe_dangling()
+    var _work_indptr = ImmPointer[Int32, ImmAnyOrigin].unsafe_dangling()
+    var _work_info = ImmPointer[Int32, ImmAnyOrigin].unsafe_dangling()
     ctx.enqueue_function(
         compiled,
         q,
@@ -314,21 +308,9 @@ def test_mla_vs_fp32_ref[
     comptime NUM_KEYS = seq_len
 
     print(
-        "--- MlaPrefillV2 vs FP32 ref (qkv=",
-        qkv_type,
-        " out=",
-        output_type,
-        " mask=",
-        mask_name,
-        " kv_block=",
-        kv_block,
-        " heads=",
-        NUM_HEADS,
-        " kv_heads=",
-        NUM_KV_HEADS,
-        " seq=",
-        SEQ_LEN,
-        ") ---",
+        t"--- MlaPrefillV2 vs FP32 ref (qkv= {qkv_type}  out= {output_type} "
+        t" mask= {mask_name}  kv_block= {kv_block}  heads= {NUM_HEADS} "
+        t" kv_heads= {NUM_KV_HEADS}  seq= {SEQ_LEN} ) ---"
     )
 
     var scale = rsqrt(Float32(D_QK))
@@ -353,11 +335,11 @@ def test_mla_vs_fp32_ref[
     comptime SIZE_OUT = BATCH * SEQ_LEN * NUM_HEADS * D_NOPE
 
     # ---- BF16 source buffers + FP8 round-trip --------------------------
-    var host_q_src = ctx.enqueue_create_host_buffer[DType.bfloat16](SIZE_Q)
-    var host_knope_src = ctx.enqueue_create_host_buffer[DType.bfloat16](
+    var host_q_src = ctx.enqueue_create_host_buffer[.bfloat16](SIZE_Q)
+    var host_knope_src = ctx.enqueue_create_host_buffer[.bfloat16](
         BATCH * NUM_KEYS * NUM_KV_HEADS * D_NOPE
     )
-    var host_krope_src = ctx.enqueue_create_host_buffer[DType.bfloat16](
+    var host_krope_src = ctx.enqueue_create_host_buffer[.bfloat16](
         BATCH * NUM_KEYS * NUM_KV_HEADS * D_ROPE
     )
     ctx.synchronize()
@@ -374,7 +356,7 @@ def test_mla_vs_fp32_ref[
         var q_bf16 = host_q_src[i] * scale_factor
         var q_t = q_bf16.cast[qkv_type]()
         host_q[i] = q_t
-        host_q_src[i] = q_t.cast[DType.bfloat16]()
+        host_q_src[i] = q_t.cast[.bfloat16]()
 
     var host_knope = ctx.enqueue_create_host_buffer[qkv_type](
         BATCH * NUM_KEYS * NUM_KV_HEADS * D_NOPE
@@ -383,7 +365,7 @@ def test_mla_vs_fp32_ref[
         var k_bf16 = host_knope_src[i] * scale_factor
         var k_t = k_bf16.cast[qkv_type]()
         host_knope[i] = k_t
-        host_knope_src[i] = k_t.cast[DType.bfloat16]()
+        host_knope_src[i] = k_t.cast[.bfloat16]()
 
     var host_krope = ctx.enqueue_create_host_buffer[qkv_type](
         BATCH * NUM_KEYS * NUM_KV_HEADS * D_ROPE
@@ -392,7 +374,7 @@ def test_mla_vs_fp32_ref[
         var k_bf16 = host_krope_src[i] * scale_factor
         var k_t = k_bf16.cast[qkv_type]()
         host_krope[i] = k_t
-        host_krope_src[i] = k_t.cast[DType.bfloat16]()
+        host_krope_src[i] = k_t.cast[.bfloat16]()
 
     # ---- Latent K cache build ------------------------------------------
     var host_k_latent = ctx.enqueue_create_host_buffer[qkv_type](SIZE_K_LATENT)
@@ -428,41 +410,27 @@ def test_mla_vs_fp32_ref[
     # ---- TileTensor views for the launch ------------------------------
     var q_tt = TileTensor(
         dev_q,
-        row_major(
-            Coord(Int32(BATCH), Int32(SEQ_LEN), Idx[NUM_HEADS], Idx[D_QK])
-        ),
+        row_major(Int32(BATCH), Int32(SEQ_LEN), Idx[NUM_HEADS], Idx[D_QK]),
     )
     var o_tt = TileTensor(
         dev_out,
-        row_major(
-            Coord(Int32(BATCH), Int32(SEQ_LEN), Idx[NUM_HEADS], Idx[D_NOPE])
-        ),
+        row_major(Int32(BATCH), Int32(SEQ_LEN), Idx[NUM_HEADS], Idx[D_NOPE]),
     )
     var k_tt = TileTensor(
         dev_k_latent,
         row_major(
-            Coord(
-                Int32(BATCH),
-                Int32(NUM_KEYS),
-                Idx[NUM_KV_HEADS],
-                Idx[CACHE_DEPTH],
-            )
+            Int32(BATCH), Int32(NUM_KEYS), Idx[NUM_KV_HEADS], Idx[CACHE_DEPTH]
         ),
     )
-    var k_nope_op = LayoutTensorMHAOperand(k_tt)
-    var k_rope_op = LayoutTensorMHAOperand(k_tt)
+    var k_nope_op = TileTensorMHAOperand(k_tt)
+    var k_rope_op = TileTensorMHAOperand(k_tt)
     var v_tt = TileTensor(
         dev_k_latent,
         row_major(
-            Coord(
-                Int32(BATCH),
-                Int32(NUM_KEYS),
-                Idx[NUM_KV_HEADS],
-                Idx[CACHE_DEPTH],
-            )
+            Int32(BATCH), Int32(NUM_KEYS), Idx[NUM_KV_HEADS], Idx[CACHE_DEPTH]
         ),
     )
-    var v_op = LayoutTensorMHAOperand(v_tt)
+    var v_op = TileTensorMHAOperand(v_tt)
 
     _mla_prefill_v2_launch[config=CONFIG](
         q_tt,
@@ -485,13 +453,13 @@ def test_mla_vs_fp32_ref[
 
     # ---- FP32 host reference (full sweep) -----------------------------
     var size_ref = BATCH * SEQ_LEN * NUM_HEADS * D_NOPE
-    var host_out_ref_fp32 = alloc[Scalar[DType.float32]](size_ref)
+    var host_out_ref_fp32 = List(length=size_ref, fill=Float32(0))
     comptime CHUNK_SIZE = 64
     _mla_naive_fp32_ref_chunked(
         host_q_src.unsafe_ptr(),
         host_knope_src.unsafe_ptr(),
         host_krope_src.unsafe_ptr(),
-        host_out_ref_fp32,
+        host_out_ref_fp32.unsafe_ptr(),
         BATCH,
         SEQ_LEN,
         NUM_KEYS,
@@ -518,7 +486,7 @@ def test_mla_vs_fp32_ref[
             for h in range(NUM_HEADS):
                 for d in range(D_NOPE):
                     var idx = ((b * SEQ_LEN + s) * NUM_HEADS + h) * D_NOPE + d
-                    var a_val = host_out[idx].cast[DType.float32]()
+                    var a_val = host_out[idx].cast[.float32]()
                     var r_val = host_out_ref_fp32[idx]
                     if not _is_finite(a_val):
                         num_nonfinite += 1
@@ -550,30 +518,16 @@ def test_mla_vs_fp32_ref[
     var passed = min_cos >= 0.997 and num_nonfinite == 0
     if passed:
         print(
-            "  PASSED (",
-            mask_name,
-            " nkv=",
-            NUM_KV_HEADS,
-            ") — min cos_sim=",
-            Float32(min_cos),
-            " max_diff=",
-            max_diff,
+            t"  PASSED ( {mask_name}  nkv= {NUM_KV_HEADS} ) — min cos_sim="
+            t" {Float32(min_cos)}  max_diff= {max_diff}"
         )
     else:
         print(
-            "  FAILED (",
-            mask_name,
-            " nkv=",
-            NUM_KV_HEADS,
-            ") — min cos_sim=",
-            Float32(min_cos),
-            " (gate 0.997) max_diff=",
-            max_diff,
-            " nonfinite=",
-            num_nonfinite,
+            t"  FAILED ( {mask_name}  nkv= {NUM_KV_HEADS} ) — min cos_sim="
+            t" {Float32(min_cos)}  (gate 0.997) max_diff= {max_diff} "
+            t" nonfinite= {num_nonfinite}"
         )
 
-    host_out_ref_fp32.free()
     _ = host_q_src
     _ = host_knope_src
     _ = host_krope_src
@@ -600,12 +554,8 @@ def main() raises:
 
     print("=" * 60)
     print(
-        "MlaPrefillV2 R3 nkv-GATE  num_heads=",
-        _NH,
-        " seq=",
-        _SEQ,
-        " num_kv_heads=",
-        NUM_KV_HEADS,
+        t"MlaPrefillV2 R3 nkv-GATE  num_heads= {_NH}  seq= {_SEQ} "
+        t" num_kv_heads= {NUM_KV_HEADS}"
     )
     print("=" * 60)
 
@@ -638,23 +588,13 @@ def main() raises:
     print("=" * 60)
     if all_passed:
         print(
-            "GATE RESULT num_heads=",
-            _NH,
-            " seq=",
-            _SEQ,
-            " nkv=",
-            NUM_KV_HEADS,
-            ": PASSED",
+            t"GATE RESULT num_heads= {_NH}  seq= {_SEQ}  nkv= {NUM_KV_HEADS} :"
+            t" PASSED"
         )
     else:
         print(
-            "GATE RESULT num_heads=",
-            _NH,
-            " seq=",
-            _SEQ,
-            " nkv=",
-            NUM_KV_HEADS,
-            ": FAILED — see above",
+            t"GATE RESULT num_heads= {_NH}  seq= {_SEQ}  nkv= {NUM_KV_HEADS} :"
+            t" FAILED — see above"
         )
     print("=" * 60)
     if not all_passed:

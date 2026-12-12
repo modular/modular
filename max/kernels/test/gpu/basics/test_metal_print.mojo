@@ -11,7 +11,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import DeviceContext
+from std.io.io import _printf
+
+from max.gpu.host import DeviceContext, _set_metal_gpu_print_enabled
 
 
 # CHECK-LABEL: test_metal_print_basic
@@ -105,6 +107,39 @@ def test_metal_print_multiple_strings() raises:
     # CHECK: c = 3
 
 
+# CHECK-LABEL: test_metal_printf
+def test_metal_printf() raises:
+    print("test_metal_printf")
+
+    def do_printf():
+        _printf["printf from Metal GPU\n"]()
+
+    with DeviceContext() as ctx:
+        ctx.enqueue_function[do_printf](grid_dim=1, block_dim=1)
+        ctx.synchronize()
+
+    # CHECK: printf from Metal GPU
+
+
+# CHECK-LABEL: test_metal_print_disabled
+def test_metal_print_disabled() raises:
+    print("test_metal_print_disabled")
+
+    def do_print(marker: Int32):
+        print("marker", Int(marker))
+
+    with DeviceContext() as ctx:
+        _set_metal_gpu_print_enabled(ctx, False)
+        ctx.enqueue_function[do_print](Int32(1), grid_dim=1, block_dim=1)
+        ctx.synchronize()
+        _set_metal_gpu_print_enabled(ctx, True)
+        ctx.enqueue_function[do_print](Int32(2), grid_dim=1, block_dim=1)
+        ctx.synchronize()
+
+    # CHECK-NOT: marker 1
+    # CHECK: marker 2
+
+
 def main() raises:
     test_metal_print_basic()
     test_metal_print_int()
@@ -112,3 +147,5 @@ def main() raises:
     test_metal_print_empty()
     test_metal_print_string_slice()
     test_metal_print_multiple_strings()
+    test_metal_printf()
+    test_metal_print_disabled()

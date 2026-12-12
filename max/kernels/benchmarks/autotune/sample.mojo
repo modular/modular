@@ -31,9 +31,9 @@ from std.time import sleep
 def bench_func[
     dtype: DType, M: Int, N: Int, K: Int, stages: Int
 ](mut m: Bench, mode: Mode, pe_rank: Int) raises:
-    @always_inline
+    @inline(.always)
     def bench_iter(mut b: Bencher):
-        @always_inline
+        @inline(.always)
         def call_fn():
             sleep(0.01)
 
@@ -51,7 +51,7 @@ def bench_func[
             ),
         )
         # TODO: enable the following line after adding support for multi-output to kplot and kprofile.
-        # m.bench_function[bench_iter](BenchId(name, input_id=String("2nd-metric (pe_rank=",pe_rank,")")))
+        # m.bench_function(bench_iter, BenchId(name, input_id=String("2nd-metric (pe_rank=",pe_rank,")")))
     if Mode.VERIFY == mode:
         print("verifying dummy results...PASS")
     if Mode.RUN == mode:
@@ -59,7 +59,7 @@ def bench_func[
 
 
 def main() raises:
-    comptime dtype = get_defined_dtype["dtype", DType.float16]()
+    comptime dtype = get_defined_dtype["dtype", .float16]()
     comptime shape_int_list = get_defined_shape["shape", "1024x1024x1024"]()
     comptime shape = int_list_to_tuple[shape_int_list]()
     comptime stages = get_defined_int["stages", 0]()
@@ -81,6 +81,8 @@ def main() raises:
     var m = Bench(BenchConfig(max_iters=1, max_batch_size=1))
     var pe_rank = m.check_mpirun()
     update_bench_config_args(m)
-    bench_func[dtype, shape[0], shape[1], shape[2], stages](m, mode, pe_rank)
+    bench_func[dtype, Int(shape[0]), Int(shape[1]), Int(shape[2]), stages](
+        m, mode, pe_rank
+    )
 
     m.dump_report()

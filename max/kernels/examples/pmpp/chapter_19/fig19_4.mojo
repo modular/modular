@@ -30,9 +30,9 @@ def conv_layer_batched(
     H: Int,
     W: Int,
     K: Int,
-    X: UnsafePointer[mut=False, Float32, _],
-    F: UnsafePointer[mut=False, Float32, _],
-    Y: UnsafePointer[mut=True, Float32, _],
+    X: ImmPointer[Float32, _],
+    F: ImmPointer[Float32, _],
+    Y: MutPointer[Float32, _],
 ):
     """Batched convolution (Figure 19.4).
 
@@ -94,24 +94,15 @@ def main():
     var W_out = W - K + 1
 
     # Allocate memory
-    var X = alloc[Float32](N * C * H * W)
-    var F = alloc[Float32](M * C * K * K)
-    var Y = alloc[Float32](N * M * H_out * W_out)
-
-    # Initialize with simple values (all 1.0)
-    for i in range(N * C * H * W):
-        X[i] = 1.0
-
-    for i in range(M * C * K * K):
-        F[i] = 1.0
-
-    # Initialize output to 0
-    for i in range(N * M * H_out * W_out):
-        Y[i] = 0.0
+    var X = List(length=N * C * H * W, fill=Float32(1.0))
+    var F = List(length=M * C * K * K, fill=Float32(1.0))
+    var Y = List(length=N * M * H_out * W_out, fill=Float32(0))
 
     # Test batched convolution
     print("Testing batched convolution (Figure 19.4)...")
-    conv_layer_batched(N, M, C, H, W, K, X, F, Y)
+    conv_layer_batched(
+        N, M, C, H, W, K, X.unsafe_ptr(), F.unsafe_ptr(), Y.unsafe_ptr()
+    )
 
     print("Input shape: [", N, ",", C, ",", H, ",", W, "]")
     print("Filter shape: [", M, ",", C, ",", K, ",", K, "]")
@@ -142,8 +133,3 @@ def main():
         print("\nFigure 19.4 Test Passed!")
     else:
         print("\nFigure 19.4 Test Failed!")
-
-    # Cleanup
-    X.free()
-    F.free()
-    Y.free()

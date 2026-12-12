@@ -12,7 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 """Config parsing for vLLM speculators-format DSpark draft checkpoints.
 
-A speculators DSpark checkpoint (e.g.
+A speculators DSpark checkpoint (such as
 ``RedHatAI/gemma-4-31B-it-speculator.dspark``) has no top-level
 ``model_type`` (MAX's raw-JSON config fallback wraps it in a
 ``PretrainedConfig``), DSpark fields at the top level, and the llama-style
@@ -32,10 +32,13 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams
 from max.pipelines.lib.config import (
+    KVCacheConfig,
     MAXModelConfig,
     PipelineConfig,
     SpeculativeConfig,
 )
+from transformers import AutoConfig
+from typing_extensions import Self
 
 logger = logging.getLogger("max.pipelines")
 
@@ -43,7 +46,7 @@ _SLIDING = "sliding_attention"
 _FULL = "full_attention"
 
 
-def _get(obj: Any, name: str, default: Any = None) -> Any:
+def config_get(obj: object, name: str, default: object = None) -> Any:
     """Reads *name* from an HF config object or a plain (nested) dict."""
     if isinstance(obj, dict):
         return obj.get(name, default)
@@ -52,12 +55,18 @@ def _get(obj: Any, name: str, default: Any = None) -> Any:
 
 def construct_draft_kv_params(
     pipeline_config: PipelineConfig,
-    draft_config: DSparkSpeculatorsDraftConfig,
     devices: list[DeviceRef],
     *,
-    num_draft_tokens: int,
+    n_kv_heads: int,
+    head_dim: int,
+    num_layers: int,
+    num_draft_tokens: int = 0,
 ) -> KVCacheParams:
-    """Builds the draft KV leaf from the DSpark drafter's own geometry."""
+    """Builds a DSpark draft's KV leaf from its own geometry.
+
+    A draft served by the unified spec-decode model leaves
+    ``num_draft_tokens`` unset: the model stamps it on the whole KV tree.
+    """
     assert pipeline_config.speculative is not None
     # The dtype is deliberately pinned rather than derived from
     # ``kv_cache_format``: the draft block runs generic ``AttentionWithRope``,
@@ -67,9 +76,9 @@ def construct_draft_kv_params(
     # draft leaf; mixed-dtype trees are valid (dtype is per-leaf).
     return pipeline_config.model.kv_cache.to_params(
         dtype=DType.bfloat16,
-        n_kv_heads=draft_config.num_key_value_heads,
-        head_dim=draft_config.head_dim,
-        num_layers=draft_config.num_hidden_layers,
+        n_kv_heads=n_kv_heads,
+        head_dim=head_dim,
+        num_layers=num_layers,
         devices=devices,
         data_parallel_degree=pipeline_config.model.data_parallel_degree,
         speculative_method=pipeline_config.speculative.speculative_method,
@@ -125,11 +134,13 @@ class DSparkSpeculatorsDraftConfig:
 
     @property
     def num_speculative_tokens(self) -> int:
-        """Drafted tokens per step: the anchor slot never predicts unless
-        ``sample_from_anchor`` is set."""
+        """Drafted tokens per step.
+
+        The anchor slot never predicts unless ``sample_from_anchor`` is set.
+        """
         return self.block_size - (0 if self.sample_from_anchor else 1)
 
-    def resolve_num_speculative_tokens(
+    def checkpoint_draft_width(
         self, speculative_config: SpeculativeConfig
     ) -> int:
         """Resolves the per-step draft count against the trained block.
@@ -156,13 +167,11 @@ class DSparkSpeculatorsDraftConfig:
         """
         trained = self.num_speculative_tokens
         requested = speculative_config.num_speculative_tokens
-        if requested is None:
-            return trained
-        if requested < 1:
+        if requested is not None and requested < 1:
             raise ValueError(
                 f"num_speculative_tokens={requested} must be at least 1."
             )
-        if requested > trained:
+        if requested is not None and requested > trained:
             logger.warning(
                 "This DSpark drafter was trained at block_size=%d"
                 " (sample_from_anchor=%s), i.e. %d drafted tokens per step;"
@@ -174,7 +183,8 @@ class DSparkSpeculatorsDraftConfig:
                 trained,
                 requested,
             )
-        return requested
+        resolved = trained if requested is None else requested
+        return resolved
 
     @property
     def target_layer_ids(self) -> tuple[int, ...]:
@@ -188,7 +198,21 @@ class DSparkSpeculatorsDraftConfig:
 
     @property
     def num_context_features(self) -> int:
+        """The number of target layers the draft reads taps from."""
         return len(self.aux_hidden_state_layer_ids)
+
+    @property
+    def has_d2t(self) -> bool:
+        """Whether the checkpoint carries a draft-to-target vocabulary map.
+
+        ``d2t`` exists to undo vocabulary pruning, so a drafter trained on
+        the full target vocabulary ships none and its draft ids are already
+        target ids. Both cases occur in published checkpoints:
+        ``RedHatAI/gemma-4-31B-it-speculator.dspark`` prunes 262144 to 32000
+        and carries ``d2t``; ``RedHatAI/Kimi-K3-speculator.dspark`` keeps all
+        163840 and carries none.
+        """
+        return self.draft_vocab_size < self.vocab_size
 
     @classmethod
     def from_huggingface_config(
@@ -200,7 +224,7 @@ class DSparkSpeculatorsDraftConfig:
         """Parses a speculators-format DSpark config (object or dict)."""
         cfg = huggingface_config
 
-        speculators_model_type = _get(cfg, "speculators_model_type")
+        speculators_model_type = config_get(cfg, "speculators_model_type")
         if speculators_model_type != "dspark":
             raise ValueError(
                 "Expected a speculators checkpoint with"
@@ -208,16 +232,16 @@ class DSparkSpeculatorsDraftConfig:
                 f" {speculators_model_type!r}."
             )
 
-        layer_cfg = _get(cfg, "transformer_layer_config")
+        layer_cfg = config_get(cfg, "transformer_layer_config")
         if layer_cfg is None:
             raise ValueError(
                 "DSpark speculators config is missing transformer_layer_config."
             )
 
-        vocab_size = int(_get(layer_cfg, "vocab_size"))
-        num_hidden_layers = int(_get(layer_cfg, "num_hidden_layers"))
+        vocab_size = int(config_get(layer_cfg, "vocab_size"))
+        num_hidden_layers = int(config_get(layer_cfg, "num_hidden_layers"))
 
-        draft_vocab_size = int(_get(cfg, "draft_vocab_size", 0))
+        draft_vocab_size = int(config_get(cfg, "draft_vocab_size", 0))
         if not 0 < draft_vocab_size <= vocab_size:
             raise ValueError(
                 "DSpark draft_vocab_size must be in (0, vocab_size]. Got"
@@ -225,13 +249,13 @@ class DSparkSpeculatorsDraftConfig:
                 f" vocab_size={vocab_size}."
             )
 
-        block_size = int(_get(cfg, "block_size", 0))
+        block_size = int(config_get(cfg, "block_size", 0))
         if block_size < 2:
             raise ValueError(
                 f"DSpark block_size must be >= 2, got {block_size}."
             )
 
-        mask_token_id = int(_get(cfg, "mask_token_id", -1))
+        mask_token_id = int(config_get(cfg, "mask_token_id", -1))
         if not 0 <= mask_token_id < vocab_size:
             raise ValueError(
                 "DSpark mask_token_id must be in [0, vocab_size). Got"
@@ -239,7 +263,8 @@ class DSparkSpeculatorsDraftConfig:
             )
 
         aux_ids = tuple(
-            int(j) for j in (_get(cfg, "aux_hidden_state_layer_ids") or ())
+            int(j)
+            for j in (config_get(cfg, "aux_hidden_state_layer_ids") or ())
         )
         if not aux_ids:
             raise ValueError(
@@ -258,7 +283,7 @@ class DSparkSpeculatorsDraftConfig:
                 f" increasing. Got {list(aux_ids)}."
             )
 
-        layer_types = list(_get(layer_cfg, "layer_types") or [])
+        layer_types = list(config_get(layer_cfg, "layer_types") or [])
         if len(layer_types) != num_hidden_layers:
             raise ValueError(
                 "DSpark draft layer_types must list every layer. Got"
@@ -280,30 +305,30 @@ class DSparkSpeculatorsDraftConfig:
             )
         # The vLLM _dflash_layer_causal rule: an explicit `causal` field
         # overrides, else causal iff sliding_attention.
-        causal_override = _get(cfg, "causal", None)
+        causal_override = config_get(cfg, "causal", None)
         causal = (
             bool(causal_override)
             if causal_override is not None
             else layer_types[0] == _SLIDING
         )
-        if bool(_get(cfg, "sliding_window_non_causal", False)):
+        if bool(config_get(cfg, "sliding_window_non_causal", False)):
             raise ValueError(
                 "DSpark sliding_window_non_causal=true is not supported yet."
             )
 
-        sliding_window = int(_get(layer_cfg, "sliding_window") or 0)
+        sliding_window = int(config_get(layer_cfg, "sliding_window") or 0)
         if layer_types[0] == _SLIDING and sliding_window <= 0:
             raise ValueError(
                 "DSpark sliding_attention layers require sliding_window > 0."
                 f" Got {sliding_window}."
             )
 
-        sample_from_anchor = bool(_get(cfg, "sample_from_anchor", False))
+        sample_from_anchor = bool(config_get(cfg, "sample_from_anchor", False))
         expected_spec_tokens = block_size - (0 if sample_from_anchor else 1)
-        speculators_cfg = _get(cfg, "speculators_config") or {}
-        proposal_methods = _get(speculators_cfg, "proposal_methods") or []
+        speculators_cfg = config_get(cfg, "speculators_config") or {}
+        proposal_methods = config_get(speculators_cfg, "proposal_methods") or []
         if proposal_methods:
-            proposal_spec_tokens = _get(
+            proposal_spec_tokens = config_get(
                 proposal_methods[0], "speculative_tokens"
             )
             if (
@@ -318,8 +343,8 @@ class DSparkSpeculatorsDraftConfig:
                     f" {expected_spec_tokens}."
                 )
 
-        markov_rank = int(_get(cfg, "markov_rank", 0))
-        markov_head_type = str(_get(cfg, "markov_head_type", "vanilla"))
+        markov_rank = int(config_get(cfg, "markov_rank", 0))
+        markov_head_type = str(config_get(cfg, "markov_head_type", "vanilla"))
         if markov_head_type != "vanilla":
             raise ValueError(
                 "Only the vanilla markov head is supported, got"
@@ -330,21 +355,23 @@ class DSparkSpeculatorsDraftConfig:
                 f"DSpark markov_rank must be > 0, got {markov_rank}."
             )
 
-        rope_parameters = _get(layer_cfg, "rope_parameters") or {}
-        rope_theta = _get(rope_parameters, "rope_theta")
+        rope_parameters = config_get(layer_cfg, "rope_parameters") or {}
+        rope_theta = config_get(rope_parameters, "rope_theta")
         if rope_theta is None:
             raise ValueError(
                 "DSpark draft config is missing"
                 " transformer_layer_config.rope_parameters.rope_theta."
             )
-        rope_type = _get(rope_parameters, "rope_type", "default")
+        rope_type = config_get(rope_parameters, "rope_type", "default")
         if rope_type != "default":
             raise ValueError(
                 "DSpark draft supports only the default rope, got"
                 f" rope_type={rope_type!r}."
             )
 
-        max_position_embeddings = _get(layer_cfg, "max_position_embeddings")
+        max_position_embeddings = config_get(
+            layer_cfg, "max_position_embeddings"
+        )
         if max_seq_len is None and max_position_embeddings is None:
             raise ValueError(
                 "DSpark draft config is missing"
@@ -352,16 +379,20 @@ class DSparkSpeculatorsDraftConfig:
             )
 
         return cls(
-            hidden_size=int(_get(layer_cfg, "hidden_size")),
-            intermediate_size=int(_get(layer_cfg, "intermediate_size")),
+            hidden_size=int(config_get(layer_cfg, "hidden_size")),
+            intermediate_size=int(config_get(layer_cfg, "intermediate_size")),
             num_hidden_layers=num_hidden_layers,
-            num_attention_heads=int(_get(layer_cfg, "num_attention_heads")),
-            num_key_value_heads=int(_get(layer_cfg, "num_key_value_heads")),
-            head_dim=int(_get(layer_cfg, "head_dim")),
-            rms_norm_eps=float(_get(layer_cfg, "rms_norm_eps")),
+            num_attention_heads=int(
+                config_get(layer_cfg, "num_attention_heads")
+            ),
+            num_key_value_heads=int(
+                config_get(layer_cfg, "num_key_value_heads")
+            ),
+            head_dim=int(config_get(layer_cfg, "head_dim")),
+            rms_norm_eps=float(config_get(layer_cfg, "rms_norm_eps")),
             vocab_size=vocab_size,
             draft_vocab_size=draft_vocab_size,
-            hidden_activation=str(_get(layer_cfg, "hidden_act")),
+            hidden_activation=str(config_get(layer_cfg, "hidden_act")),
             rope_theta=float(rope_theta),
             max_seq_len=(
                 int(max_seq_len)
@@ -397,14 +428,17 @@ class DSparkSpeculatorsDraftArchConfig:
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
-    ) -> DSparkSpeculatorsDraftArchConfig:
+        *,
+        max_seq_len: int,
+    ) -> Self:
+        """Builds the config from the checkpoint's position bound."""
         del pipeline_config
         assert model_config is not None
         huggingface_config = model_config.huggingface_config
         assert huggingface_config is not None
-        layer_cfg = _get(huggingface_config, "transformer_layer_config")
+        layer_cfg = config_get(huggingface_config, "transformer_layer_config")
         max_pos = (
-            _get(layer_cfg, "max_position_embeddings")
+            config_get(layer_cfg, "max_position_embeddings")
             if layer_cfg is not None
             else None
         )
@@ -416,4 +450,66 @@ class DSparkSpeculatorsDraftArchConfig:
         return cls(max_position_embeddings=int(max_pos))
 
     def get_max_seq_len(self) -> int:
+        """The maximum sequence length the config allows."""
         return self.max_position_embeddings
+
+    @classmethod
+    def calculate_max_seq_len(
+        cls,
+        huggingface_config: AutoConfig,
+        model_config: MAXModelConfig,
+    ) -> int:
+        """Returns the checkpoint's ``max_position_embeddings``."""
+        del model_config
+        layer_cfg = config_get(huggingface_config, "transformer_layer_config")
+        max_pos = (
+            config_get(layer_cfg, "max_position_embeddings")
+            if layer_cfg is not None
+            else None
+        )
+        if max_pos is None:
+            raise ValueError(
+                "DSpark speculators draft config is missing"
+                " transformer_layer_config.max_position_embeddings."
+            )
+        return int(max_pos)
+
+    @classmethod
+    def construct_kv_params(
+        cls,
+        huggingface_config: AutoConfig,
+        pipeline_config: PipelineConfig,
+        devices: list[DeviceRef],
+        kv_cache_config: KVCacheConfig,
+        cache_dtype: DType,
+    ) -> KVCacheParams:
+        """Returns the draft's KV leaf, from its own geometry.
+
+        The draft's cache is bfloat16 whatever the target's is.
+        """
+        del kv_cache_config, cache_dtype
+        draft = DSparkSpeculatorsDraftConfig.from_huggingface_config(
+            huggingface_config
+        )
+        return construct_draft_kv_params(
+            pipeline_config,
+            devices,
+            n_kv_heads=draft.num_key_value_heads,
+            head_dim=draft.head_dim,
+            num_layers=draft.num_hidden_layers,
+        )
+
+
+def speculators_dspark_width(
+    speculative: SpeculativeConfig,
+    target_huggingface_config: Any,
+    draft_huggingface_config: Any,
+) -> int:
+    """Returns the user's width if set, else the draft's trained width."""
+    del target_huggingface_config
+    if draft_huggingface_config is None:
+        raise ValueError("DSpark requires a draft model.")
+    draft = DSparkSpeculatorsDraftConfig.from_huggingface_config(
+        draft_huggingface_config
+    )
+    return draft.checkpoint_draft_width(speculative)

@@ -1,0 +1,530 @@
+//===----------------------------------------------------------------------===//
+// Copyright (c) 2026, Modular Inc. All rights reserved.
+//
+// Licensed under the Apache License v2.0 with LLVM Exceptions:
+// https://llvm.org/LICENSE.txt
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+//===----------------------------------------------------------------------===//
+
+#include "Compilation.h"
+#include "Mojo/Compiler/KGENCompiler.h"
+#include "Mojo/Compiler/ObjectCompiler.h"
+#include "Mojo/KGENDialect/KGENAttrs.h"
+#include "Mojo/KGENDialect/KGENDialect.h"
+#include "Mojo/LITDialect/LITOps.h"
+#include "Mojo/MojoParser/EntryPoint.h"
+#include "Mojo/MojoParser/ParserStats.h"
+#include "Mojo/Support/Configuration.h"
+#include "Mojo/ToolCommon/ElaborationStats.h"
+#include "Mojo/ToolCommon/FrontendOptions.h"
+#include "Mojo/ToolCommon/InitAllDialects.h"
+#include "Mojo/ToolCommon/PipelineTiming.h"
+#include "Support/Compiler/Diags.h"
+#include "Support/MArchTarget/MArchTarget.h"
+#include "Support/MDialect/MAttrs.h"
+#include "TargetQueries.h"
+#include "mlir/Pass/PassManager.h"
+#include "mlir/Support/Timing.h"
+#include "llvm/ADT/StringExtras.h"
+#include "llvm/IR/PassTimingInfo.h"
+#include "llvm/Support/FileSystem.h"
+#include "llvm/Support/FormatVariadic.h"
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/Path.h"
+#include "llvm/Support/SourceMgr.h"
+#include "llvm/Support/TargetSelect.h"
+#include "llvm/Support/Timer.h"
+#include "llvm/Target/TargetMachine.h"
+
+using namespace M;
+using namespace KGEN;
+using namespace LIT;
+
+ErrorOr<CommonParseResult>
+M::parseCommonMojoArguments(State &state, const llvm::opt::InputArgList &args,
+                            llvm::SourceMgr &sourceManager, MLIRContext &ctx,
+                            ExpandMarshalledOptionsFn expandOptions) {
+  CommonParseResult result;
+
+  // Read every marshalled option now, since the target queries below need the
+  // target triple and the errors below need the diagnostic format. Invalid
+  // values are reported after the queries that exit early.
+  TargetArgs targetArgs;
+  MarshallingErrors errors;
+  DriverOptions &driverOptions = result.driverOptions;
+  expandOptions(args, state, driverOptions, result.frontendOptions,
+                result.compilationOptions, targetArgs, errors);
+
+  int targetQueryCount = driverOptions.printEffectiveTarget +
+                         driverOptions.printSupportedTargets +
+                         driverOptions.printSupportedCpus +
+                         driverOptions.printSupportedAccelerators;
+  if (targetQueryCount > 1)
+    return Error("only one --print-* option can be specified at a time");
+  if (driverOptions.printSupportedTargets) {
+    result.exitCode = printSupportedTargets();
+    return result;
+  }
+  if (driverOptions.printSupportedAccelerators) {
+    result.exitCode = printSupportedAccelerators();
+    return result;
+  }
+  if (driverOptions.printSupportedCpus) {
+    result.exitCode = printSupportedCpus(targetArgs.triple);
+    return result;
+  }
+
+  if (int exitCode = state.rejectInvalidArguments(args, errors)) {
+    result.exitCode = exitCode;
+    return result;
+  }
+
+  std::vector<std::string> inputs = getInputValues(args);
+  if (inputs.empty()) {
+    if (!targetQueryCount)
+      return Error("no input file provided");
+  } else if (inputs.size() > 1) {
+    return Error(llvm::formatv(
+        "too many input files, cannot process both '{0}' and '{1}'", inputs[0],
+        inputs[1]));
+  }
+
+  // Open the provided input file path, or exit with an error if it's not a
+  // valid argument that can be opened.
+  if (!inputs.empty()) {
+    auto bufferOrErr = openMojoInputFile(inputs.back());
+    if (failed(bufferOrErr))
+      return bufferOrErr.takeError();
+    sourceManager.AddNewSourceBuffer(std::move(*bufferOrErr), llvm::SMLoc());
+  }
+
+  configureSourceMgr(state, driverOptions, sourceManager);
+  initializeCompilation(ctx);
+
+  setWarningPolicy(state, result.frontendOptions);
+  if (ErrorOrSuccess err =
+          validateCompilationOptions(result.compilationOptions))
+    return err.takeError();
+
+  // Resolve the target from the target options.
+  if (ErrorOrSuccess err = parseTargetOptions(
+          targetArgs, result.compilationOptions, ctx, result.target))
+    return err.takeError();
+
+  if (driverOptions.printEffectiveTarget) {
+    result.exitCode = printEffectiveTarget(result.target);
+    return result;
+  }
+
+  // Apply the lld path override (equivalent to MODULAR_MOJO_MAX_LLD_PATH). This
+  // installs a process-wide override so every later `MojoConfig::open()` (for
+  // example, in the object compiler) observes it.
+  if (!driverOptions.lldPath.empty())
+    KGEN::MojoConfig::setLLDPathOverride(driverOptions.lldPath);
+
+  // Success - no exit code, continue with compilation.
+  return result;
+}
+
+void M::initializeCompilation(MLIRContext &ctx) {
+  DialectRegistry registry;
+  registerAllKGENDialects(registry);
+  registerKGENToLLVMTranslation(registry);
+  ctx.appendDialectRegistry(registry);
+  ctx.loadDialect<MDialect>();
+}
+
+void M::warnBuildingForDebugWithDebugBuiltCompiler(
+    const State &state,
+    KGEN::CompilationOptions::DebugInfoLevel debugInfoLevel) {
+#ifdef MODULAR_DEBUG
+  if (debugInfoLevel == M::KGEN::CompilationOptions::kFullDebugInfo)
+    state.reportWarning(
+        "Performing a debug build with the Mojo compiler built in debug mode:\n"
+        "It is not necessary to use a debug build of the Mojo compiler to "
+        "produce debuggable Mojo programs.\n"
+        "You can safely use a release build of the compiler for this, which "
+        "will result in faster build times.\n");
+#endif
+}
+
+ErrorOrSuccess
+M::TimingReportSink::configure(const DriverOptions &driverOptions) {
+  json = driverOptions.timingJSON;
+
+  StringRef path = driverOptions.timingFile;
+  if (path.empty())
+    return success();
+
+  std::error_code ec;
+  auto stream =
+      std::make_unique<llvm::raw_fd_ostream>(path, ec, llvm::sys::fs::OF_Text);
+  if (ec)
+    return Error(llvm::formatv("unable to open timing file '{0}': {1}", path,
+                               ec.message()));
+  file = std::move(stream);
+  return success();
+}
+
+llvm::raw_ostream &M::TimingReportSink::stream() {
+  return file ? static_cast<llvm::raw_ostream &>(*file) : llvm::errs();
+}
+
+llvm::raw_ostream &M::TimingReportSink::beginMember(StringRef name) {
+  assert(json && "the command asked for no JSON");
+  // The brace waits for the first member, so that a report on stderr does not
+  // open an object ahead of the diagnostics of the compilation.
+  stream() << (wroteMember ? "," : "{");
+  wroteMember = true;
+  stream() << "\n\"" << name << "\": ";
+  return stream();
+}
+
+void M::TimingReportSink::finish() {
+  if (finished)
+    return;
+  finished = true;
+  // JSON asked for without any timing option still gets a well-formed empty
+  // object.
+  if (json)
+    stream() << (wroteMember ? "\n}\n" : "{}\n");
+  stream().flush();
+  file.reset();
+}
+
+ErrorOrSuccess M::MLIRPassTiming::configure(const DriverOptions &driverOptions,
+                                            TimingReportSink &reportSink) {
+  StringLiteral kTree = "tree";
+  StringLiteral kList = "list";
+  // An incorrect mode is also an error when the compiler does not use the
+  // mode.
+  StringRef displayMode = driverOptions.mlirTimingDisplay.empty()
+                              ? StringRef(kTree)
+                              : StringRef(driverOptions.mlirTimingDisplay);
+  if (!llvm::is_contained({kTree, kList}, displayMode)) {
+    return Error(llvm::formatv(
+        "invalid mlir-timing-display '{0}', expected one of: `{1}` (the "
+        "default value), or `{2}`",
+        displayMode, kTree, kList));
+  }
+
+  if (!driverOptions.mlirTiming)
+    return success();
+
+  sink = &reportSink;
+  manager.setEnabled(true);
+  if (displayMode == kList)
+    manager.setDisplayMode(mlir::DefaultTimingManager::DisplayMode::List);
+  root = manager.getRootScope();
+  // The pass manager of an offload target is deep inside the elaboration of
+  // the host. The function that makes this pass manager gets no scope. That
+  // function reads the root from here. Then that function puts its own scope
+  // under the root.
+  KGEN::setMLIRTimingRoot(&root, /*decorateNames=*/!sink->isJSON());
+  return success();
+}
+
+KGEN::PassManagerConfigOptions M::MLIRPassTiming::passManagerOptions() {
+  KGEN::PassManagerConfigOptions options;
+  // The scope stays empty when the timing is off. Then `configurePassManager`
+  // uses the time-trace manager, which the trace builds need.
+  if (manager.isEnabled())
+    options.timingScope = &root;
+  return options;
+}
+
+/// The reports of MLIR and of LLVM are this many columns wide.
+static constexpr unsigned kTimingTitleWidth = 79;
+
+/// Writes a title above a timing report. MLIR and LLVM both write a report
+/// that does not name the tool that made it, and a command can ask for both
+/// reports. The title tells the two reports apart.
+static void printTimingReportTitle(StringRef title, llvm::raw_ostream &os) {
+  // The title is one line. A report starts with a box of three lines, and a
+  // box above a box looks like one damaged box.
+  std::string prefix = ("===--- " + title + " ").str();
+  unsigned fill = prefix.size() < kTimingTitleWidth - 3
+                      ? kTimingTitleWidth - 3 - prefix.size()
+                      : 0;
+  os << "\n" << prefix << std::string(fill, '-') << "===\n\n";
+}
+
+void M::MLIRPassTiming::finish() {
+  if (!manager.isEnabled())
+    return;
+  // Stop the root scope first. Then the total covers the compilation, and the
+  // scope is empty, so a later nest operation records nothing.
+  root.stop();
+  // A scope must not go under `root` after `root` stops.
+  KGEN::setMLIRTimingRoot(nullptr);
+  // The strategy captures the stream, so it must not outlive the sink: the
+  // manager prints immediately below, and nothing prints after.
+  if (sink->isJSON()) {
+    manager.setOutput(mlir::createOutputStrategy(
+        mlir::DefaultTimingManager::OutputFormat::Json,
+        sink->beginMember("mlir")));
+  } else {
+    printTimingReportTitle("MLIR pass timing (--mlir-timing)", sink->stream());
+    manager.setOutput(mlir::createOutputStrategy(
+        mlir::DefaultTimingManager::OutputFormat::Text, sink->stream()));
+  }
+  manager.print();
+  // The destructor of the manager also prints. A manager that is off prints
+  // nothing.
+  manager.setEnabled(false);
+}
+
+void M::LLVMPassTiming::configure(const DriverOptions &driverOptions,
+                                  KGEN::CompilationOptions &options,
+                                  TimingReportSink &reportSink) {
+  if (!driverOptions.llvmTiming)
+    return;
+
+  enabled = true;
+  // The legacy pass manager that does the code generation reads this global
+  // variable. `StandardInstrumentations` also reads the variable when it makes
+  // the `TimePassesHandler` for the optimization pipeline. Both of them write
+  // to the same timer groups.
+  llvm::TimePassesIsEnabled = true;
+
+  // The timers of LLVM are global to the process, and a timer of a code
+  // generation region has one object for each name. Two threads that run the
+  // same region thus start one timer two times, and LLVM stops with an
+  // assertion. One thread also keeps one row for each pass, because the report
+  // does not merge the rows of the units that a parallel build makes. The
+  // split of the report into one part for each pipeline needs one thread as
+  // well, because it reads the same global timers.
+  options.numThreads = 1;
+
+  sink = &reportSink;
+  KGEN::enableLLVMTimingRegions(/*asJSON=*/sink->isJSON());
+}
+
+void M::LLVMPassTiming::finish() {
+  if (!enabled)
+    return;
+  enabled = false;
+  // Stop the collection before the report. Then no more times go into a
+  // report that no one prints.
+  llvm::TimePassesIsEnabled = false;
+
+  // Each part holds one pipeline: the host, and one for each offload target.
+  // A pipeline that the compilation cache answered gives no part, so a run
+  // that gets all of its object code from the cache writes nothing at all.
+  llvm::SmallVector<KGEN::LLVMTimingReportPart> parts =
+      KGEN::takeLLVMTimingReport();
+  if (!sink->isJSON()) {
+    for (const KGEN::LLVMTimingReportPart &part : parts) {
+      printTimingReportTitle("LLVM pass timing (--llvm-timing): " + part.label,
+                             sink->stream());
+      sink->stream() << part.report;
+    }
+    return;
+  }
+
+  // Each `report` is a brace-less run of object pairs, so wrap it here.
+  llvm::raw_ostream &os = sink->beginMember("llvm");
+  os << "[";
+  StringRef separator = "";
+  for (const KGEN::LLVMTimingReportPart &part : parts) {
+    os << separator << "\n{\"pipeline\": ";
+    os << llvm::json::Value(part.label);
+    os << ", \"times\": {\n" << part.report << "\n}}";
+    separator = ",";
+  }
+  os << "\n]";
+}
+
+void M::ElaborationStatsReport::configure(const CompilationOptions &options,
+                                          TimingReportSink &reportSink) {
+  if (!options.elaborationStats)
+    return;
+  enabled = true;
+  sink = &reportSink;
+  KGEN::enableElaborationStats();
+}
+
+void M::ElaborationStatsReport::finish() {
+  if (!enabled)
+    return;
+  enabled = false;
+
+  // One part for each pipeline that elaborated: the host, and each offload
+  // target the compilation cache did not answer.
+  llvm::SmallVector<KGEN::ElaborationStatsPart> parts =
+      KGEN::takeElaborationStats();
+  if (!sink->isJSON()) {
+    for (const KGEN::ElaborationStatsPart &part : parts) {
+      printTimingReportTitle("Elaboration statistics (--elaboration-stats): " +
+                                 part.label,
+                             sink->stream());
+      KGEN::printElaborationStats(sink->stream(), part);
+    }
+    return;
+  }
+  KGEN::writeElaborationStatsJSON(sink->beginMember("elaboration"), parts);
+}
+
+void M::ParserStatsReport::configure(const CompilationOptions &options,
+                                     TimingReportSink &reportSink) {
+  if (!options.parserStats)
+    return;
+  enabled = true;
+  sink = &reportSink;
+  LIT::enableParserStats();
+}
+
+void M::ParserStatsReport::finish() {
+  if (!enabled)
+    return;
+  enabled = false;
+
+  llvm::SmallVector<LIT::ParserStatsPart> parts = LIT::takeParserStats();
+  if (!sink->isJSON()) {
+    for (const LIT::ParserStatsPart &part : parts) {
+      printTimingReportTitle(
+          "Parser statistics (--parser-stats): " + part.label, sink->stream());
+      LIT::printParserStats(sink->stream(), part);
+    }
+    return;
+  }
+  LIT::writeParserStatsJSON(sink->beginMember("parser"), parts);
+}
+
+ErrorOr<OwningOpRef<ModuleOp>> M::invokeMojoParser(
+    const State &state, const DriverOptions &driverOptions, bool tagEnvironment,
+    KGEN::CompilationOptions &compilationOptions,
+    KGEN::FrontendOptions frontendOptions, MLIRContext *ctx,
+    AsyncRT::CPUDevice &cpuDevice, mlir::TimingScope *timingScope,
+    function_ref<OwningOpRef<ModuleOp>(const FrontendOptions &,
+                                       mlir::TimingScope &)>
+        parseFn) {
+  StringRef exportPath = driverOptions.exportFixItsPath;
+  // Mutual exclusion check for fixit flags.
+  if (driverOptions.applyFixIts && !exportPath.empty()) {
+    return Error("cannot use both --experimental-fixit and "
+                 "--experimental-export-fixit simultaneously");
+  }
+
+  // A command with the `--mlir-timing` option holds the timing manager. Thus
+  // the report shows all of the compilation, not only the parse. The other
+  // commands use an empty scope, which records no data.
+  mlir::TimingScope disabledScope;
+  mlir::TimingScope &timing = timingScope ? *timingScope : disabledScope;
+
+  DialectRegistry registry;
+  registerAllKGENDialects(registry);
+  ctx->appendDialectRegistry(registry);
+  configureKGENContext(ctx);
+  // Before the parse, which builds parameter use-def graphs.
+  ctx->getOrLoadDialect<KGENDialect>()->setRunParameterVerifier(
+      compilationOptions.runParameterVerifier);
+
+  // Parse the input Mojo file into an MLIR module.
+  std::unique_ptr<AutoFixItHandler> fixItHandler;
+  if (driverOptions.applyFixIts) {
+    fixItHandler = std::make_unique<AutoFixItHandler>();
+    frontendOptions.autoFixItHandler = fixItHandler.get();
+  } else if (!exportPath.empty()) {
+    fixItHandler = std::make_unique<AutoFixItHandler>(exportPath);
+    frontendOptions.autoFixItHandler = fixItHandler.get();
+  }
+
+  mlir::TimingScope mojoScope = timing.nest("Import Mojo");
+  OwningOpRef<ModuleOp> module = parseFn(frontendOptions, mojoScope);
+
+  // Handle fix-it output based on mode.
+  if (fixItHandler) {
+    if (fixItHandler->isApplyMode()) {
+      // Apply mode: apply fix-its and return a null module
+      // (re-run is expected after applying fixes).
+      if (fixItHandler->hasFixIts()) {
+        fixItHandler->applyFixIts();
+        llvm::outs() << "Fixits applied.\n";
+      } else {
+        llvm::outs() << "No fixits to apply.\n";
+      }
+      return OwningOpRef<ModuleOp>();
+    }
+
+    // Export mode: write the YAML file but continue with normal execution.
+    // Unliek clang-tidy, we create the file even if there are no fix-its.
+    if (auto err = fixItHandler->exportFixIts())
+      return err.takeError();
+    llvm::outs() << "Fix-its exported to: " << exportPath << "\n";
+    llvm::outs() << "Apply with: 'clang-apply-replacements "
+                 << llvm::sys::path::parent_path(exportPath) << "'\n";
+  }
+
+  if (!module)
+    return Error("failed to parse the provided Mojo source module");
+
+  // Create LLVMBitcodeLibAttr instances from command line and package bitcode
+  // libraries.
+  SmallVector<LLVMBitcodeLibAttr> bitcodeLibAttrs;
+
+  // Add command line bitcode libraries as StringAttr.
+  for (const std::string &libPath : compilationOptions.bitcodeLibs) {
+    StringAttr pathAttr = StringAttr::get(ctx, libPath);
+    LLVMBitcodeLibAttr libAttr = LLVMBitcodeLibAttr::get(false, pathAttr);
+    bitcodeLibAttrs.push_back(libAttr);
+  }
+
+  // Extract external LLVM bitcode modules from imported packages and add as
+  // DenseResourceElementsAttr.
+  module->walk([&](LIT::PackageOp packageOp) {
+    if (auto bitcodeModules = packageOp.getExternLLVMBitcodeModulesAttr()) {
+      for (auto bitcodeAttr : bitcodeModules) {
+        LLVMBitcodeLibAttr libAttr =
+            LLVMBitcodeLibAttr::get(false, bitcodeAttr);
+        bitcodeLibAttrs.push_back(libAttr);
+      }
+    }
+  });
+
+  // Set the LLVMBitcodeLibArrayAttr on the ModuleOp if there are any bitcode
+  // libraries.
+  if (!bitcodeLibAttrs.empty()) {
+    LLVMBitcodeLibArrayAttr arrayAttr =
+        LLVMBitcodeLibArrayAttr::get(ctx, bitcodeLibAttrs);
+    (*module)->setAttr(LLVMBitcodeLibArrayAttr::getBitcodeLibsAttrName(),
+                       arrayAttr);
+  }
+
+  // Tag the module with the environment, which includes any definitions the
+  // user may have specified on the command line.
+  ctx->loadDialect<KGENDialect>();
+  if (tagEnvironment) {
+    ErrorOr<EnvAttr> envOrErr =
+        compilationOptions.parseDefinesWithDefaults(ctx, driverOptions.defines);
+    if (failed(envOrErr)) {
+      return Error(
+          llvm::formatv("an internal error occurred when initializing the Mojo "
+                        "MLIR module: {0}",
+                        envOrErr.getError()));
+    }
+    (*module)->setAttr(EnvAttr::getEnvAttrName(), *envOrErr);
+  }
+  return module;
+}
+
+void M::configureCPUDeviceOptions(AsyncRT::CPUDeviceOptions &cpuDeviceOptions,
+                                  const KGEN::CompilationOptions &options) {
+  if (options.numThreads != 0) {
+    // AsyncRT has a sophisticated thread pool configuration system.
+    // There are two parameters: numThreads and maxThreads.
+    // Setting numThreads to non-zero means "Use exactly this many threads"
+    // Setting maxThreads to non-zero means numThreads=min(maxThreads,
+    // heuristicBasedOnNumCores)
+    //
+    // Here we take the stance that mojo build -j 5 means "Use at most 5
+    // threads"
+    cpuDeviceOptions.numThreads = 0;
+    cpuDeviceOptions.maxThreads = options.numThreads;
+  }
+}

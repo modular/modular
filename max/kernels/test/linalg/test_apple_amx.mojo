@@ -17,7 +17,7 @@
 # ===----------------------------------------------------------------------=== #
 
 from layout import TileTensor
-from layout.tile_layout import row_major
+from layout.layout import row_major
 from layout.tile_tensor import stack_allocation
 from linalg.arch.cpu.apple_amx_intrinsics import *
 from std.testing import *
@@ -68,5 +68,5 @@ def test_dot_at_b[dtype: DType, M: Int, N: Int]() raises:
 
 
 def main() raises:
-    test_dot_at_b[DType.float32, 16, 16]()
-    test_dot_at_b[DType.float16, 32, 32]()
+    test_dot_at_b[.float32, 16, 16]()
+    test_dot_at_b[.float16, 32, 32]()
