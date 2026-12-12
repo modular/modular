@@ -327,14 +327,11 @@ CValue IREmitter::emitRValue(ASTExprAnd<AnyValue> value, ExprDest &dest) {
     return emitCResult(rvRep, value.expr, dest);
 
   // If the value dest expects a different result type than the lvalue or bvalue
-  // that we have, then we'll need to do a conversion, and that conversion will
-  // return an rvalue. Use it first which may avoid a copy of a value.
+  // that we have, convert before copying. A conversion such as rebinding a
+  // thin function can preserve the borrow; the caller will copy if needed.
   if (auto knownDestType = dest.getExpectedTypeIfSpecified()) {
-    if (!cValue.getRValueType().isEqualCanon(knownDestType)) {
-      return emitConstructorCall(
-          knownDestType, CallOperands(CallSyntax::kImplicitConvert, value.expr,
-                                      std::move(dest), value));
-    }
+    if (!cValue.getRValueType().isEqualCanon(knownDestType))
+      return emitCResult(cValue, value.expr, dest);
   }
 
   // Otherwise, this is an LValue or BValue, emit a copy.
