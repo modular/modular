@@ -544,8 +544,12 @@ static M_driver_status_t mock_alloc(uint64_t size, bool host_accessible,
                                     M_driver_memory_t *memory) {
   if (!memory)
     return M_DRIVER_STATUS_INVALID_ARG;
-  if (size == 0)
-    return M_DRIVER_STATUS_INVALID_ARG;
+  // As in the CPU and Metal plugins, a zero-byte allocation is the null
+  // handle, which every free accepts.
+  if (size == 0) {
+    *memory = NULL;
+    return M_DRIVER_STATUS_SUCCESS;
+  }
   void *ptr = malloc((size_t)size);
   if (!ptr)
     return M_DRIVER_STATUS_OUT_OF_MEMORY;
@@ -664,7 +668,7 @@ M_driver_status_t M_driver_memory_property(M_driver_memory_t memory,
                                            const char *property_name,
                                            void *value) {
   mock_maybe_stall(__func__);
-  if (!property_name || !value)
+  if (!memory || !property_name || !value)
     return M_DRIVER_STATUS_INVALID_ARG;
 
   if (strcmp(property_name, M_DRIVER_MEMORY_PROPERTY_ADDRESS) == 0) {

@@ -442,6 +442,11 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Enqueues on this queue. Totally ordered with respect to other
         operations within this queue if backed by a stream.
         """
+        # As in `copy`: an empty buffer's view may hold the null memory
+        # handle of a zero-byte allocation, and plugins that predate the
+        # size-zero contract may reject it.
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_to_device(self._handle, dst._view, src)
 
     def copy_from_device(
@@ -454,6 +459,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Enqueues on this queue. Totally ordered with respect to other
         operations within this queue if backed by a stream.
         """
+        if src.byte_size() == 0:
+            return
         self._raw[].copy_from_device(self._handle, dst, src._view)
 
     def copy_intra_device(
@@ -470,6 +477,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             src.byte_size() >= dst.byte_size(),
             "copy_intra_device source view smaller than destination",
         )
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_intra_device(self._handle, dst._view, src._view)
 
     def copy_inter_device(
@@ -486,6 +495,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
             src.byte_size() >= dst.byte_size(),
             "copy_inter_device source view smaller than destination",
         )
+        if dst.byte_size() == 0:
+            return
         self._raw[].copy_inter_device(
             self._handle, dst._view, src._view, src_context
         )
@@ -509,6 +520,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         Set every byte of `dst` to `value`. Enqueues on this queue. Sets
         `dst.byte_size` bytes.
         """
+        if dst.byte_size() == 0:
+            return
         self._raw[].set_memory(self._handle, dst._view, value)
 
     def fill(
@@ -522,6 +535,8 @@ struct Queue[target: CompilationTarget](Deinitable, Movable):
         queue. Fills `dst.byte_size` bytes. `value_size` must be one of 1, 2, 4,
         or 8; a `value_size` of 1 is equivalent to `set_memory`.
         """
+        if dst.byte_size() == 0:
+            return
         self._raw[].fill(self._handle, dst._view, value, value_size)
 
     # ===-------------------------------------------------------------------===#

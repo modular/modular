@@ -113,16 +113,15 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
 
         var byte_size = UInt64(size * size_of[Self.dtype]())
         var buffer = ctx._impl._context[].alloc_host_pinned(byte_size)
-        var addr = UInt64(0)
-        var host_ptr: Pointer[UInt8, MutUntrackedOrigin]
+        # `Pointer` is non-nullable, so an empty buffer gets a dangling
+        # address, as an empty `DeviceBuffer` does.
+        # SAFETY: Nothing reads or writes through the pointer of an empty
+        # buffer.
+        var host_ptr = Self._HostPtr.unsafe_dangling().unsafe_bitcast[UInt8]()
         if byte_size > 0:
             host_ptr = ctx._impl._context[].memory_get_host_address[
                 MutUntrackedOrigin
             ](buffer)
-        else:
-            host_ptr = Pointer[UInt8, MutUntrackedOrigin](
-                unsafe_from_address=Int(addr)
-            )
         self._impl = Self._HAL(
             ctx.copy().into_unknown_target(),
             ArcPointer(
@@ -376,15 +375,16 @@ struct HostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
         var host_ptr = self._impl._inner[]._host_ptr.unsafe_offset(
             byte_range[0]
         )
-        var addr = UInt64(Int(host_ptr))
         # The view's buffer is a non-owning wrapper over the parent's pinned
-        # memory. The plugin rejects wrapping a null address, so an empty
-        # parent's view uses a zero-byte allocation instead, as `DeviceBuffer`
-        # does; both are released with `free_sync`.
+        # memory. An empty view has no memory to wrap, so it takes a zero-byte
+        # allocation instead, as `DeviceBuffer` does; both are released with
+        # `free_sync`.
         var context = self._impl._inner[]._buffer._context
         var buffer = context[].alloc_sync(
             0
-        ) if addr == 0 else context[].wrap_memory(addr, UInt64(byte_size))
+        ) if byte_size == 0 else context[].wrap_memory(
+            UInt64(Int(host_ptr)), UInt64(byte_size)
+        )
         return HostBuffer[view_type](
             _impl=_HALHostBuffer[view_type](
                 self._impl._ctx,

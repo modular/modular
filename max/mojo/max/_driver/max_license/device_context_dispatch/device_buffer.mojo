@@ -233,22 +233,28 @@ struct DeviceBuffer[dtype: DType](
         var byte_size = UInt64(size * size_of[Self.dtype]())
         var addr = UInt64(Int(ptr))
         try:
-            # The plugin rejects wrapping a null address; give the empty buffer
-            # the null memory handle that a zero-byte allocation has.
-            var buffer = ctx._impl._context[].alloc_sync(
-                0
-            ) if addr == 0 else ctx._impl._context[].wrap_memory(
+            # Plugins reject wrapping a null address, and some (Metal) wrap
+            # only memory they allocated, so an empty or null buffer takes the
+            # null memory handle of a zero-byte allocation instead.
+            var wraps = addr != 0 and byte_size != 0
+            ref hal = ctx._impl._context[]
+            var buffer = hal.wrap_memory(
                 addr, byte_size, owning=owning
-            )
-            # The plugin may give the wrapped region an address of its own.
-            # If it can't report one, keep the address we were given.
-            if addr != 0:
+            ) if wraps else hal.alloc_sync(0)
+            # As in legacy, the pointer of an empty or null buffer (an absent
+            # tensor's) stays as given: TMA descriptors and kernels take its
+            # address as is.
+            var device_ptr = rebind[Self._DevicePtr](ptr)
+            if wraps:
+                # The plugin may give the wrapped region an address of its
+                # own. If it can't report one, keep the address we were given.
                 try:
-                    addr = ctx._impl._context[].memory_get_address(buffer)
+                    addr = hal.memory_get_address(buffer)
                 except:
                     pass
+                device_ptr = Self._DevicePtr(unsafe_from_address=Int(addr))
             self._impl = Self._HAL(
-                Self._DevicePtr(unsafe_from_address=Int(addr)),
+                device_ptr,
                 ctx.copy().into_unknown_target(),
                 ArcPointer(
                     _HALBufferInner(buffer^.into_unknown_target(), addr, None)
@@ -275,8 +281,8 @@ struct DeviceBuffer[dtype: DType](
         comptime guard not use_legacy_backend() else:
             return Self(_impl=Self._Legacy.empty(context._impl))
 
-        # `empty` has no error channel, and only a broken plugin refuses to
-        # wrap zero bytes.
+        # `empty` has no error channel, and only a broken plugin refuses a
+        # zero-byte allocation.
         try:
             return Self(
                 context, Self._DevicePtr.unsafe_dangling(), 0, owning=False
@@ -437,13 +443,13 @@ struct DeviceBuffer[dtype: DType](
             size_of[view_type](),
             self._impl._inner[]._buffer._core.byte_size,
         )
+        # Offset the parent's pointer rather than rebuild one from its
+        # address, which is 0 for a wrapped null pointer.
         var view = DeviceBuffer[view_type](
             self.context_unknown(),
-            Pointer[Scalar[view_type], MutUntrackedOrigin](
-                unsafe_from_address=Int(
-                    self._impl._inner[]._device_addr + UInt64(byte_range[0])
-                )
-            ),
+            self._impl._device_ptr.unsafe_bitcast[UInt8]()
+            .unsafe_offset(byte_range[0])
+            .unsafe_bitcast[Scalar[view_type]](),
             size,
             owning=False,
         )
@@ -472,11 +478,13 @@ struct DeviceBuffer[dtype: DType](
                 self._impl.unsafe_ptr()
             )
 
-        # The HAL reports an untracked origin; rebuild it against the caller's
-        # borrow so the result behaves like the legacy pointer.
-        return Pointer[Scalar[Self.dtype], origin](
-            unsafe_from_address=Int(self._impl._device_ptr)
-        )
+        # The HAL reports an untracked origin; rebind it to the caller's
+        # borrow so the result behaves like the legacy pointer. A cast, not a
+        # rebuild from the address, so a wrapped null pointer is returned as
+        # legacy returns it.
+        return self._impl._device_ptr.unsafe_mut_cast[mut]().unsafe_origin_cast[
+            origin
+        ]()
 
     def unsafe_host_ptr[
         mut: Bool, //, origin: Origin[mut=mut]
@@ -547,18 +555,18 @@ struct DeviceBuffer[dtype: DType](
 
         # Ownership of the underlying allocation transfers to the caller: the
         # wrapper handle (freed when the last reference drops) no longer frees
-        # the memory.
-        try:
-            _ = (
-                self._impl._inner[]
-                ._buffer._context[]
-                .unwrap_memory(self._impl._inner[]._buffer)
-            )
-        except e:
-            abort("DeviceBuffer.take_ptr: failed to release ownership")
-        return Self._DevicePtr(
-            unsafe_from_address=Int(self._impl._inner[]._device_addr)
-        )
+        # the memory. Every empty buffer holds the null handle of a zero-byte
+        # allocation, which owns nothing and which plugins refuse to unwrap.
+        if self._impl._inner[]._buffer._core.byte_size != 0:
+            try:
+                _ = (
+                    self._impl._inner[]
+                    ._buffer._context[]
+                    .unwrap_memory(self._impl._inner[]._buffer)
+                )
+            except e:
+                abort("DeviceBuffer.take_ptr: failed to release ownership")
+        return self._impl._device_ptr
 
     def enqueue_copy_to(self, dst: DeviceBuffer[Self.dtype]) raises:
         """Enqueues an asynchronous copy from this buffer to another device
