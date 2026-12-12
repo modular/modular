@@ -2905,6 +2905,14 @@ void UninitializedValueScan::checkDef(Value value, Operation &op,
                                       bool isDeref) {
   checkDirectAccess(value, op, isDeref, /*isMutable=*/true);
 
+  // An overwrite needs a valid address but not a live value at that address.
+  // In `list[] = mutate_and_return_value(list)`, the subscript can return a
+  // reference before the RHS resizes the list. The store must reject that
+  // reference if the resize invalidates it.
+  if (isDeref && valueSet.accessesInteriorOrigin(
+                     cast<RefType>(value.getType()).getOrigin()))
+    checkInteriorOriginUsage(value, op);
+
   // Invalidate the variables that hold an interior origin derived from the
   // defined value.
   invalidateInteriorOriginsForOperand(value, isDeref, op);
