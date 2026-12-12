@@ -74,6 +74,9 @@ from max.pipelines.architectures.mistral_large4_modulev3.layers import (
     MistralLarge4MLP,
     MistralLarge4TensorParallelMoE,
 )
+from max.pipelines.architectures.mistral_large4_modulev3.layers.add_norm_quant import (
+    FUSED_ADD_NORM_QUANT_ENV,
+)
 from max.pipelines.architectures.mistral_large4_modulev3.layers.mega_moe_tp import (
     MAX_FUSED_TOKENS,
     MEGA_MOE_TP_ENV,
@@ -1245,3 +1248,134 @@ def test_each_flag_alone_stages_only_its_own_change(
         assert REGION.search(graph) is None, (
             f"the fused-only {arm} graph stages a side-stream region"
         )
+
+
+@contextmanager
+def _add_norm_quant_flag(on: bool) -> Iterator[None]:
+    """``MODULAR_ML4_FUSED_ADD_NORM_QUANT`` as an export sets it: read when
+    the model is built, so it brackets the module's construction."""
+    old = os.environ.pop(FUSED_ADD_NORM_QUANT_ENV, None)
+    if on:
+        os.environ[FUSED_ADD_NORM_QUANT_ENV] = "1"
+    try:
+        yield
+    finally:
+        os.environ.pop(FUSED_ADD_NORM_QUANT_ENV, None)
+        if old is not None:
+            os.environ[FUSED_ADD_NORM_QUANT_ENV] = old
+
+
+def _stage_add_norm_quant(
+    on: bool, *, expert_parallel: bool = False
+) -> tuple[str, list[str]]:
+    """The combined prefill/decode graph Mach serves and its inputs, with the
+    fused add+norm+quant flag set or cleared and the other two flags off."""
+    with (
+        _add_norm_quant_flag(on),
+        _mega_moe_tp_flag(False),
+        _overlap_arm(False),
+        _virtual_devices(DEVICES),
+    ):
+        module, inputs = _build(
+            [DeviceRef.GPU(i) for i in range(DEVICES)],
+            graph_mode="auto",
+            expert_parallel=expert_parallel,
+        )
+        return _trace(module, inputs), [f"{k}: {v}" for k, v in inputs.items()]
+
+
+@pytest.fixture(scope="module")
+def add_norm_quant_arms() -> dict[bool, tuple[str, list[str]]]:
+    """The TP8 graph and its inputs with the flag cleared and set."""
+    return {on: _stage_add_norm_quant(on) for on in (False, True)}
+
+
+OP_KIND = re.compile(r'=\s*r?(mo\.[\w.]+)(?:.*?symbol = "([\w.]+)")?')
+"""An op's kind: its ``mo.`` name, and a ``mo.custom``'s kernel."""
+
+
+def _op_kinds(graph: str) -> Counter[str]:
+    """The graph's ops by kind, one entry per device run."""
+    kinds: Counter[str] = Counter()
+    for line in graph.splitlines():
+        if (match := OP_KIND.search(line)) and not TRIVIA.search(line):
+            op, symbol = match.groups()
+            kinds[f"{op}:{symbol}" if symbol else op] += 1
+    return kinds
+
+
+def test_the_cleared_flag_stages_no_add_norm_quant(
+    add_norm_quant_arms: dict[bool, tuple[str, list[str]]],
+) -> None:
+    """Without the flag every block keeps its add and norm."""
+    assert '"add_normq.fp8_block"' not in add_norm_quant_arms[False][0]
+
+
+def test_the_flag_fuses_each_post_attention_norm(
+    add_norm_quant_arms: dict[bool, tuple[str, list[str]]],
+) -> None:
+    """Each block's attention residual add, post-attention norm and FFN input
+    quantize (the shared expert's; layer 0's dense FFN's) become one
+    ``add_normq.fp8_block`` per rank, and nothing else moves: the MLP
+    residual add stays with its all-reduce."""
+    off, on = (_op_kinds(add_norm_quant_arms[arm][0]) for arm in (False, True))
+    sites = DEVICES * LAYERS
+    assert on - off == Counter({"mo.custom:add_normq.fp8_block": sites})
+    assert off - on == Counter(
+        {
+            "mo.add": sites,
+            "mo.composite.reduce.rms_norm": sites,
+            "mo.composite.quantize_dynamic_scaled_fp8": sites,
+        }
+    )
+
+
+def test_the_fused_norm_returns_the_matmuls_scale_layout(
+    add_norm_quant_arms: dict[bool, tuple[str, list[str]]],
+) -> None:
+    """The op returns the sum, its norm, the norm in FP8 and the float32
+    block scales group-major, ``[6144 / 128, rows padded to 4]``: the layout
+    the FP8 block matmul reads."""
+    line = next(
+        line
+        for line in add_norm_quant_arms[True][0].splitlines()
+        if '"add_normq.fp8_block"' in line
+    )
+    rows = "!mo.tensor<[total_seq_len, 6144]"
+    scales = "!mo.tensor<[48, mul_no_wrap(div(add(total_seq_len, 3), 4), 4)]"
+    assert re.sub(r"gpu:\d+", "gpu", line.rsplit(" -> ", 1)[1]) == (
+        f"({rows}, bf16, gpu>, {rows}, bf16, gpu>, {rows}, f8e4m3fn, gpu>,"
+        f" {scales}, f32, gpu>)"
+    )
+
+
+def test_the_fused_norms_keep_the_decode_step_capture_safe(
+    add_norm_quant_arms: dict[bool, tuple[str, list[str]]],
+) -> None:
+    """The op's epsilon is a host scalar, so the flagged graph holds neither
+    capture breaker: no copy between GPUs and no readback to the host."""
+    graph = add_norm_quant_arms[True][0]
+    assert not CROSS_DEVICE.findall(graph)
+    to_host = [
+        line
+        for line in graph.splitlines()
+        if "mo.transfer" in line
+        and line.rsplit(" to ", 1)[-1].strip()[:6] == '<"cpu"'
+    ]
+    assert not to_host, to_host
+
+
+def test_the_fused_norms_keep_the_exports_inputs(
+    add_norm_quant_arms: dict[bool, tuple[str, list[str]]],
+) -> None:
+    """The flag changes no graph input, so Mach serves the export unchanged."""
+    assert add_norm_quant_arms[True][1] == add_norm_quant_arms[False][1]
+
+
+def test_the_expert_parallel_layout_ignores_the_fused_norms() -> None:
+    """EP8 stages byte-identically with the flag set: only ``TP_TP`` blocks
+    read it, so the EP export cannot move."""
+    assert (
+        _stage_add_norm_quant(True, expert_parallel=True)[0]
+        == _stage_add_norm_quant(False, expert_parallel=True)[0]
+    )
