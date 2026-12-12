@@ -382,6 +382,8 @@ def LIT_MetaType : LITType<"Meta", "meta",
     // Sugar support: non-parameterized types get aliases.
     mlir::OpAsmAliasResult getAlias(raw_ostream &os) const;
 
+    bool isMetaType() { return true; }
+
     MetaType getMetaType();
   }];
 }
