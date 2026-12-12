@@ -1124,6 +1124,22 @@ def test_ceildiv_unsigned_overflow() raises:
     )
 
 
+def test_ceildiv_signed_min() raises:
+    # Regression test for https://github.com/modular/modular/issues/7756:
+    # negating the denominator overflowed at the signed minimum, so the
+    # result wrapped to a wrong value instead of the true ceiling.
+    assert_equal(ceildiv(Int(5), Int.min), 0)
+    assert_equal(ceildiv(Int(-5), Int.min), 1)
+    assert_equal(ceildiv(Int.min, Int.min), 1)
+    assert_equal(ceildiv(Int.min, Int(1)), Int.min)
+
+    # Narrower elements share the same SIMD code path.
+    assert_equal(ceildiv(Int8(5), Int8.min), 0)
+    assert_equal(ceildiv(Int8(-5), Int8.min), 1)
+    assert_equal(ceildiv(Int8.min, Int8.min), 1)
+    assert_equal(ceildiv(Int8.min, Int8(1)), Int8.min)
+
+
 def test_align_down() raises:
     assert_equal(align_down(1, 7), 0)
     assert_equal(align_down(548, -7), 553)

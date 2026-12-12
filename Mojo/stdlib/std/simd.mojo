@@ -2422,11 +2422,13 @@ struct SIMD[dtype: DType, length: SIMDLength](
             The ceiling of dividing numerator by denominator.
         """
 
-        comptime if Self.dtype.is_signed():
+        comptime if Self.dtype.is_floating_point():
             return -(self // -denominator)
-        # Biasing the numerator (`self + denominator - 1`) overflows and wraps
-        # when `self` is near the unsigned type's max, so correct the floor
-        # division with the remainder instead.
+        # Negating the denominator overflows at the signed type's minimum,
+        # and biasing the numerator (`self + denominator - 1`) overflows near
+        # the max of either type, so correct the floor division with the
+        # remainder instead: a nonzero remainder always means the quotient
+        # rounded down, so the ceiling is one more.
         var quotient, remainder = divmod(self, denominator)
         return quotient + remainder.ne(Self(0)).cast[Self.dtype]()
 
