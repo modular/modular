@@ -24,11 +24,11 @@ from dcs_utils import GridDim, init_atoms, compute_total_energy
 
 
 def cenergy_cpu_optimized(
-    energygrid: UnsafePointer[mut=True, Float32, _],
+    energygrid: MutPointer[Float32, _],
     grid: GridDim,
     gridspacing: Float32,
     z: Float32,
-    atoms: UnsafePointer[mut=False, Float32, _],
+    atoms: ImmPointer[Float32, _],
     numatoms: Int,
 ):
     """Optimized CPU implementation of DCS energy calculation.
@@ -82,21 +82,23 @@ def main() raises:
     var atoms_size = numatoms * 4
     var grid_size = grid.x * grid.y
 
-    var h_atoms = alloc[Float32](atoms_size)
-    var h_energygrid = alloc[Float32](grid_size)
+    var h_atoms = List(length=atoms_size, fill=Float32(0))
+    var h_energygrid = List(length=grid_size, fill=Float32(0))
 
-    init_atoms(h_atoms, numatoms, gridspacing, grid.x, grid.y, 1)
-    for i in range(grid_size):
-        h_energygrid[i] = 0.0
+    init_atoms(h_atoms.unsafe_ptr(), numatoms, gridspacing, grid.x, grid.y, 1)
 
     cenergy_cpu_optimized(
-        h_energygrid, grid, gridspacing, z_coord, h_atoms, numatoms
+        h_energygrid.unsafe_ptr(),
+        grid,
+        gridspacing,
+        z_coord,
+        h_atoms.unsafe_ptr(),
+        numatoms,
     )
 
     print("Figure 21.4 CPU Optimized Execution Completed.")
 
-    var total_energy = compute_total_energy(h_energygrid, grid_size)
+    var total_energy = compute_total_energy(
+        h_energygrid.unsafe_ptr(), grid_size
+    )
     print("Total Energy:", total_energy)
-
-    h_atoms.free()
-    h_energygrid.free()

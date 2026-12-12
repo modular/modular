@@ -19,7 +19,6 @@ Provider options
    :toctree: generated
    :template: autosummary/class.rst
 
-   MaxProviderOptions
    ProviderOptions
 
 Audio options
@@ -44,3 +43,10 @@ Image and video options
    ImageProviderOptions
    PixelProviderOptionsBase
    VideoProviderOptions
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/data.rst
+
+   MAX_NUM_IMAGES

@@ -11,15 +11,12 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-"""
-Placeholder file for any configs (runtime, models, pipelines, etc)
-"""
+"""Placeholder file for any configs (runtime, models, pipelines, etc)."""
 
 from __future__ import annotations
 
 import functools
 import logging
-import os
 from enum import Enum
 from pathlib import Path
 
@@ -31,15 +28,12 @@ logger = logging.getLogger("max.serve")
 
 
 class APIType(Enum):
+    """The API dialect a server exposes."""
+
     KSERVE = "kserve"
     OPENAI = "openai"
     SAGEMAKER = "sagemaker"
     OPENRESPONSES = "responses"
-
-
-class RunnerType(Enum):
-    PYTORCH = "pytorch"
-    TOKEN_GEN = "token_gen"
 
 
 class MetricRecordingMethod(Enum):
@@ -60,10 +54,15 @@ class KernelTraceLevel(Enum):
     """Controls GPU kernel-trace capture depth.
 
     Members are declared in increasing capture depth and compare in that
-    order, so gates can be written as e.g. ``level >= BATCH``. Each level
+    order, so gates can be written as, for example, ``level >= BATCH``. Each level
     includes everything at the levels below it. All levels above ``off`` add
     overhead to the model worker process. Use the minimum level that
     satisfies your observability needs.
+
+    Each level describes the whole session. At every level below ``kernel``,
+    ``kernel_trace_headers`` also lets a request's ``x-max-trace-level``
+    header capture the passes it runs in, with ``max.batch`` spans and GPU
+    kernels.
     """
 
     OFF = "off"
@@ -71,9 +70,9 @@ class KernelTraceLevel(Enum):
     phase spans are governed by the tracing exporter config, not this flag."""
 
     BATCH = "batch"
-    """Emit a ``max.batch`` OTel span per forward pass (requires tracing to
-    be configured, see ``disable_telemetry``). No per-kernel GPU detail.
-    Minimal overhead."""
+    """Emit a ``max.batch`` OTel span per forward pass (requires
+    ``OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`` to be set and telemetry enabled).
+    No per-kernel GPU detail. Minimal overhead."""
 
     OP = "op"
     """Op-level NVTX annotation. Enables Nsight / libkineto user-annotation
@@ -91,6 +90,8 @@ class KernelTraceLevel(Enum):
 
 
 class Settings(BaseSettings):
+    """Server settings, read from the environment."""
+
     # env files, direct initialization, and aliases interact in some confusing
     # ways.  this is the way:
     #   1. extra="allow"
@@ -121,11 +122,6 @@ class Settings(BaseSettings):
         description="If True, the server is run in offline inference mode. While it will still spin up workers, it will not spin up the API endpoint or use an HTTP port.",
         default=False,
         alias="MAX_SERVE_OFFLINE_INFERENCE",
-    )
-    headless: bool = Field(
-        default=False,
-        description="If True, runs a model worker and dispatch worker without starting an API server.",
-        alias="MAX_SERVE_HEADLESS",
     )
     host: str = Field(
         description="Hostname to use", default="0.0.0.0", alias="MAX_SERVE_HOST"
@@ -202,6 +198,19 @@ class Settings(BaseSettings):
         alias="MAX_SERVE_MAX_REQUEST_BYTES",
     )
 
+    request_body_timeout_s: float = Field(
+        description=(
+            "Maximum time in seconds a client may take to deliver a complete "
+            "HTTP request body. Requests that do not finish sending their body "
+            "in time (for example, a Content-Length larger than the bytes "
+            "actually sent) are rejected with HTTP 408 instead of holding the "
+            "connection open. Set 0 to disable the timeout."
+        ),
+        default=30.0,
+        ge=0,
+        alias="MAX_SERVE_REQUEST_BODY_TIMEOUT_S",
+    )
+
     # File URI configuration
     allowed_image_roots: list[str] = Field(
         description="List of allowed root directories for file:// URI access",
@@ -214,18 +223,27 @@ class Settings(BaseSettings):
         alias="MAX_SERVE_MAX_LOCAL_IMAGE_BYTES",
     )
     # Media (image/video) resolution configuration for http(s):// and data:
-    # URIs. ``max_bytes`` is a server-level cap applied on top of any
-    # per-model cap (the smaller of the two wins); 0 disables the
-    # server-level cap. ``media_kind`` is only the default label used in
-    # size-limit error messages when a resolver caller does not pass one.
-    max_bytes: int = Field(
+    # URIs. The size of resolved media is bounded in aggregate by
+    # ``max_media_bytes`` (all fetched and decoded media for a request must fit
+    # within it), not by a per-item cap. ``media_kind`` is only the default
+    # label used in size-limit error messages when a resolver caller does not
+    # pass one.
+    max_media_bytes: int = Field(
         description=(
-            "Server-level maximum size in bytes for media resolved from "
-            "http(s):// or data: URIs. Applied on top of any per-model cap "
-            "(the smaller wins). 0 disables the server-level cap."
+            "Maximum total size in bytes of the media (images and videos) one "
+            "request may pull in, across every http(s)://, data:, and file: "
+            "reference it names. Bounds both what is fetched and what a single "
+            "image may decode to, so a small on-the-wire image that expands to "
+            "hundreds of MB is rejected from its header before the pixel "
+            "buffer is allocated. Distinct from 'max_request_bytes', which "
+            "bounds the request body itself: a tiny body can name URLs the "
+            "server then fetches on the client's behalf, so the two limits "
+            "govern different resources and are set independently. Set 0 to "
+            "disable the limit."
         ),
-        default=0,
-        alias="MAX_SERVE_MAX_BYTES",
+        default=100 * 1024 * 1024,  # 100 MiB
+        ge=0,
+        alias="MAX_SERVE_MAX_MEDIA_BYTES",
     )
     media_kind: str = Field(
         description=(
@@ -326,13 +344,31 @@ class Settings(BaseSettings):
     kernel_trace_level: KernelTraceLevel = Field(
         default=KernelTraceLevel.OFF,
         description=(
-            "GPU kernel-trace capture depth. 'off' (default) adds zero "
-            "overhead. 'batch' enables per-forward-pass max.batch OTel "
-            "spans (when tracing is enabled) with no GPU capture. 'op' "
-            "adds NVTX op-level ranges. 'kernel' enables full libkineto "
-            "GPU kernel timeline capture (highest overhead)."
+            "GPU kernel-trace capture depth for the whole session. 'off' "
+            "(default) adds zero overhead. 'batch' enables per-forward-pass "
+            "max.batch OTel spans (when tracing is enabled) with no GPU "
+            "capture. 'op' adds NVTX op-level ranges. 'kernel' enables "
+            "full libkineto GPU kernel timeline capture (highest "
+            "overhead). Below 'kernel', kernel_trace_headers also lets a "
+            "request capture the GPU kernels of the passes it runs in."
         ),
         alias="MAX_SERVE_KERNEL_TRACE_LEVEL",
+    )
+    kernel_trace_headers: bool = Field(
+        default=False,
+        description=(
+            "Honor the per-request x-max-trace-level header: the model "
+            "worker captures GPU kernels for the passes a request with the "
+            "header runs in, saving the capture to kernel-capture.json in "
+            "a private per-worker directory, "
+            "$TMPDIR/max-kernel-capture-<random>. Needs the profiler "
+            "plugin, and is refused when kernel_trace_level is 'kernel'. "
+            "Passes run while another capture, such as a Dynolog trace, "
+            "holds the profiler are not captured. Ignored while tracing is "
+            "off, and for a request whose span is unsampled. Off by default: "
+            "the header is then never read."
+        ),
+        alias="MAX_SERVE_KERNEL_TRACE_HEADERS",
     )
 
     # Model worker configuration
@@ -351,15 +387,6 @@ class Settings(BaseSettings):
         default=60.0,
         description="Maximum time to wait for a heartbeat & remain healthy.  This should be longer than ITL",
         alias="MAX_SERVE_MW_HEALTH_FAIL",
-    )
-    eplb_profile: bool = Field(
-        default=False,
-        description=(
-            "When True, enables expert-parallel load balancing (EPLB) MoE routing "
-            "histogram profiling in the model worker. The accumulator "
-            "is opt-in and unused unless this flag is set."
-        ),
-        alias="MAX_SERVE_EPLB_PROFILE",
     )
 
     gc_debug: bool = Field(
@@ -403,15 +430,14 @@ class Settings(BaseSettings):
     )
 
     stream_min_chunk_tokens: int = Field(
-        default=1,
+        default=10,
         ge=1,
         description=(
             "Minimum number of generated tokens to coalesce into a single "
-            "streaming (SSE) chunk. 1 (default) emits each scheduler response "
-            "as its own chunk with no buffering. Higher values buffer decode "
-            "tokens into larger chunks and suppress empty deltas; the first "
-            "chunk is always flushed early so time-to-first-token is "
-            "unaffected."
+            "streaming (SSE) chunk. 1 emits each scheduler response as its own "
+            "chunk with no buffering. Higher values buffer decode tokens into "
+            "larger chunks and suppress empty deltas; the first chunk is "
+            "always flushed early so time-to-first-token is unaffected."
         ),
         alias="MAX_SERVE_STREAM_MIN_CHUNK_TOKENS",
     )
@@ -426,6 +452,7 @@ class Settings(BaseSettings):
     def validate_transaction_recording_file(
         cls, path: Path | None
     ) -> Path | None:
+        """Validates the transaction recording path, if one is set."""
         if path is None:
             return None
         if not path.name.endswith(".rec.jsonl"):
@@ -439,32 +466,6 @@ class Settings(BaseSettings):
         description="When recording HTTP transactions, whether to include responses",
         alias="MAX_SERVE_TRANSACTION_RECORDING_INCLUDE_RESPONSES",
     )
-
-    di_bind_address: str = Field(
-        default="tcp://127.0.0.1:5555",
-        description=(
-            "Bind address for the disaggregated inference dispatcher. "
-            "This address is used for communication between the decode and prefill workers."
-        ),
-        alias="MAX_SERVE_DI_BIND_ADDRESS",
-    )
-
-    @field_validator("di_bind_address", mode="before")
-    def validate_di_bind_address(cls, value: str) -> str:
-        """Validate that deprecated MAX_SERVE_DISPATCHER_CONFIG is not being used.
-
-        This validator checks if the deprecated environment variable
-        MAX_SERVE_DISPATCHER_CONFIG is set and fails loudly if it is,
-        directing users to use MAX_SERVE_DI_BIND_ADDRESS instead.
-        """
-        deprecated_var = "MAX_SERVE_DISPATCHER_CONFIG"
-        if deprecated_var in os.environ:
-            raise ValueError(
-                f"The environment variable '{deprecated_var}' is deprecated and no longer supported. "
-                f"Please use 'MAX_SERVE_DI_BIND_ADDRESS' instead. "
-                f"For more information, see: https://linear.app/modularml/issue/CLIN-608"
-            )
-        return value
 
     log_prefix: str | None = Field(
         default=None,
@@ -485,8 +486,6 @@ class Settings(BaseSettings):
         mode_flags = []
         if self.offline_inference:
             mode_flags.append("offline_inference")
-        if self.headless:
-            mode_flags.append("headless")
         mode_str = ", ".join(mode_flags) if mode_flags else "standard"
 
         # Build allowed roots string
@@ -519,6 +518,12 @@ class Settings(BaseSettings):
             else "unbounded"
         )
         logger.info(f"    max_request_bytes      : {max_request_str}")
+        max_media_str = (
+            to_human_readable_bytes(self.max_media_bytes)
+            if self.max_media_bytes
+            else "unbounded"
+        )
+        logger.info(f"    max_media_bytes        : {max_media_str}")
         logger.info("")
 
         # File System Configuration
@@ -528,12 +533,6 @@ class Settings(BaseSettings):
         logger.info(
             f"    max_local_image_bytes  : {to_human_readable_bytes(self.max_local_image_bytes)}"
         )
-        max_bytes_str = (
-            to_human_readable_bytes(self.max_bytes)
-            if self.max_bytes
-            else "None"
-        )
-        logger.info(f"    max_bytes              : {max_bytes_str}")
         logger.info(f"    media_kind             : {self.media_kind}")
         media_url_allowed_hosts_str = (
             ", ".join(self.media_url_allowed_hosts)
@@ -558,6 +557,7 @@ class Settings(BaseSettings):
         logger.info(
             f"    kernel_trace_level     : {self.kernel_trace_level.value}"
         )
+        logger.info(f"    kernel_trace_headers   : {self.kernel_trace_headers}")
 
         # Transaction recording (part of telemetry)
         if self.transaction_recording_file:
@@ -589,12 +589,28 @@ class Settings(BaseSettings):
         logger.info("")
 
 
+# Device-API name for each Mojo ``--target-accelerator`` vendor name. Mojo
+# names the vendor after the LLVM backend while a device API is named after its
+# runtime, so one target has two spellings; accepting both lets ``--target``
+# take a ``--target-accelerator`` value unchanged. ``metal`` needs no entry:
+# its two names already coincide.
+_API_BY_VENDOR = {
+    "nvidia": "cuda",
+    "amdgpu": "hip",
+    "amd": "hip",
+}
+
+
 def parse_api_and_target_arch(compile_spec: str) -> tuple[str, str]:
-    """Parse the compile-only specification into API and target architecture.
+    """Parses the compile-only specification into API and target architecture.
 
     Supports two formats:
     1. <api> - Uses default target architecture for the API
     2. <api>:<target_arch> - Uses explicit target architecture
+
+    ``<api>`` is either a device-API name (``cuda``, ``hip``, ``metal``) or the
+    Mojo ``--target-accelerator`` vendor name for the same device (``nvidia``,
+    ``amdgpu``/``amd``), which is returned as its device-API name.
 
     Args:
         compile_spec: The compile-only specification string
@@ -610,6 +626,8 @@ def parse_api_and_target_arch(compile_spec: str) -> tuple[str, str]:
         ('cuda', 'sm_80')
         >>> parse_api_and_target_arch("cuda:sm_90")
         ('cuda', 'sm_90')
+        >>> parse_api_and_target_arch("nvidia:sm_90")
+        ('cuda', 'sm_90')
     """
     # Default target architectures for each API
     default_target_archs = {
@@ -621,16 +639,19 @@ def parse_api_and_target_arch(compile_spec: str) -> tuple[str, str]:
     # Parse the compile-only value as <api> or <api>:<target_arch>
     if ":" in compile_spec:
         api, target_arch = compile_spec.split(":", 1)
+        api = _API_BY_VENDOR.get(api, api)
     else:
-        api = compile_spec
+        api = _API_BY_VENDOR.get(compile_spec, compile_spec)
         target_arch = default_target_archs.get(api, "")
 
     # Validate API
     valid_apis = ["cuda", "hip", "metal"]
     if api not in valid_apis:
         raise ValueError(
-            f"Invalid API in --target: '{api}'. "
-            f"Valid APIs are: {', '.join(valid_apis)}"
+            f"Invalid API in --target: '{api}'. Valid APIs are: "
+            f"{', '.join(valid_apis)} (or the equivalent "
+            f"--target-accelerator vendor name: "
+            f"{', '.join(_API_BY_VENDOR)})"
         )
 
     return api, target_arch

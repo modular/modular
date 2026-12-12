@@ -32,11 +32,11 @@ struct MemExample(ImplicitlyCopyable):
   def mutate(mut self): pass
 
 # CHECK-LABEL: lit.fn @"borrow{{.*}}"<{{.*}}>(%a: !lit.ref<!MemExample, imm *"lt._mlir_origin`">
-def borrow[lt: ImmOrigin](a: Pointer[MemExample, lt]._mlir_lit_ref):
+def borrow[lt: ImmOrigin](a: Pointer[MemExample, lt]._mlir_type):
   pass
 
 # CHECK-LABEL: lit.fn @"mutate{{.*}}"<{{.*}}>(%a: !lit.ref<!MemExample, mut *"lt._mlir_origin`">
-def mutate[lt: MutOrigin](a: Pointer[MemExample, lt]._mlir_lit_ref):
+def mutate[lt: MutOrigin](a: Pointer[MemExample, lt]._mlir_type):
   pass
 
 # CHECK-LABEL: lit.fn @"implicit_borrow
@@ -55,8 +55,8 @@ def implicit_owned(var a: MemExample):
 # CHECK-LABEL: lit.fn @"parametricMut
 # CHECK-SAME: (%a: !lit.ref<!MemExample, mut=#lit.struct.extract<:!Bool *"o.mut`", "_mlir_value">, *"o._mlir_origin`1">) ->
 # CHECK-SAME: !lit.ref<!MemExample, mut=#lit.struct.extract<:!Bool *"o.mut`", "_mlir_value">, *"o._mlir_origin`1">
-def parametricMut[o: Origin](a: Pointer[MemExample, o]._mlir_lit_ref)
-   -> Pointer[MemExample, o]._mlir_lit_ref:
+def parametricMut[o: Origin](a: Pointer[MemExample, o]._mlir_type)
+   -> Pointer[MemExample, o]._mlir_type:
   return a
 
 # CHECK-LABEL: lit.fn @"testParametricMut
@@ -239,9 +239,9 @@ def testLifetimeOf1(a: MemExample) -> Pointer[MemExample, origin_of(a)]:
 # CHECK-LABEL: lit.fn @"testLifetimeOf2
 # CHECK-SAME: (%a: !lit.ref<!MemExample, imm *"a`"> imm_mem) ->
 # CHECK-SAME: !lit.ref<!MemExample, imm *"a`">
-def testLifetimeOf2(a: MemExample) -> Pointer[MemExample, origin_of(a)]._mlir_lit_ref:
+def testLifetimeOf2(a: MemExample) -> Pointer[MemExample, origin_of(a)]._mlir_type:
 
-  # CHECK: kgen.return {{.*}} : !lit.ref<!MemExample, imm *"a`">
+  # CHECK: hlcf.return {{.*}} : !lit.ref<!MemExample, imm *"a`">
   return __get_mvalue_as_litref(a)
 
 # CHECK-LABEL: lit.fn @"callByRefResultLifetime
@@ -302,7 +302,7 @@ def test_immortal_to_mortal(arg: Pointer[Int, _])
   # CHECK-NEXT: [[PTRVAL:%.*]] = lit.call {{.*}}Pointer::@"__init__{{.*}}([[ARGREF]])
   # CHECK-NEXT: [[REF:%.*]] = lit.call {{.*}}Pointer::@"__getitem__{{.*}}([[PTRVAL]])
   # CHECK-NEXT: [[RES:%.*]] = lit.call {{.*}}@Pointer::@"__init__{{.*}}([[REF]])
-  # CHECK-NEXT: kgen.return [[RES]]
+  # CHECK-NEXT: hlcf.return [[RES]]
   return Pointer[Int, arg.origin](to=Pointer(to=arg[])[])
 
 
@@ -449,35 +449,6 @@ def test_inout_raising_init(mut a: HasRaisingInit, mut b: RaisingInitWrapper) ra
   # EH logic.
   # CHECK: lit.call {{.*}}HasRaisingInit::@"__init__{{.*}}(*, "move":
 
-# CHECK-LABEL: lit.fn @"test_parameter_closure_captures
-def test_parameter_closure_captures(var x: MemExample, var y: MemExample):
-  # CHECK: lit.fn *"capture
-  @__parameter
-  def capture():
-    _ = x^
-    _ = y^
-
-  # CHECK: lit.call[!lit.generator<:{mut *"x`{{.*}}", mut *"y`{{.*}}"}:
-  # CHECK-NEXT: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%y)
-  # CHECK-NEXT: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%x)
-  capture()
-
-def higher_order_function[lts: __mlir_type.`!lit.origin.set`, //, f: def() capturing [lts] -> None]():
-  pass
-
-# CHECK-LABEL: lit.fn @"test_higher_order_capture
-def test_higher_order_capture(var x: MemExample, var y: MemExample):
-  # CHECK: lit.fn *"capture
-  @__parameter
-  def capture():
-    _ = x^
-    _ = y^
-
-  # CHECK: lit.call {{.*}}higher_order_function{{.*}} !lit.generator<:{mut *"x`{{.*}}", mut *"y`{{.*}}"}
-  # CHECK-NEXT: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%y)
-  # CHECK-NEXT: lit.call {{.*}}MemExample::@"__deinit__{{.*}}(%x)
-  higher_order_function[capture]()
-
 # CHECK-LABEL: lit.fn @"test_origin_ref_spec
 # CHECK-SAME: !lit.ref<!Int, mut *"our_origin._mlir_origin`"> mutref)
 def test_origin_ref_spec[our_origin: Origin[mut=True]](ref[our_origin] a: Int):
@@ -540,10 +511,10 @@ struct TestDict[K: AnyType, V: Deinitable](Movable where False):
 # ===----------------------------------------------------------------------=== #
 
 struct MyListInterior[T: Movable](Movable where False):
-    var data: UnsafePointer[Self.T, UntrackedOrigin[mut=True]]
+    var data: Pointer[Self.T, UntrackedOrigin[mut=True]]
 
     def __init__(out self):
-        self.data = UnsafePointer[Self.T, UntrackedOrigin[mut=True]].unsafe_dangling()
+        self.data = Pointer[Self.T, UntrackedOrigin[mut=True]].unsafe_dangling()
 
     def __deinit__(deinit self):
         pass # Explicit deinit so it isn't considered trivial and elided.

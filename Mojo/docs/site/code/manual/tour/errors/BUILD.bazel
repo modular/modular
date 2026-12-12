@@ -1,0 +1,57 @@
+load("//bazel:api.bzl", "modular_run_binary_test", "mojo_binary", "mojo_filecheck_test")
+
+package(default_visibility = ["//visibility:private"])
+
+# The examples use only memory-safe code, so sanitizer builds add CI cost
+# without coverage.
+_NO_SANITIZERS = select({
+    "//:asan": ["@platforms//:incompatible"],
+    "//:ubsan": ["@platforms//:incompatible"],
+    "//conditions:default": [],
+})
+
+mojo_binary(
+    name = "tests",
+    srcs = ["tests.mojo"],
+    target_compatible_with = _NO_SANITIZERS,
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+modular_run_binary_test(
+    name = "tests_test",
+    size = "small",
+    binary = "tests",
+    data = [
+        # Compiles the unhandled-error example. FileCheck only reads stdout,
+        # and this program writes its message to stderr.
+        ":step1_raise",
+    ],
+    target_compatible_with = _NO_SANITIZERS,
+)
+
+mojo_binary(
+    name = "step1_raise",
+    srcs = ["step1_raise.mojo"],
+    target_compatible_with = _NO_SANITIZERS,
+    deps = [
+        "@mojo//:std",
+    ],
+)
+
+[
+    mojo_filecheck_test(
+        name = src.split(".")[0] + "_test",
+        size = "small",
+        srcs = [src],
+        target_compatible_with = _NO_SANITIZERS,
+        deps = [
+            "@mojo//:std",
+        ],
+    )
+    for src in glob(
+        ["step*.mojo"],
+        exclude = ["step1_raise.mojo"],
+    )
+]

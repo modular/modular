@@ -14,12 +14,12 @@
 from std.sys.info import size_of
 
 from std.compile import compile_info
-from std.hashlib import hash
+from std.hash import hash
 from std.memory import MaybeUninit
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from test_utils import (
     CopyCounter,
@@ -94,42 +94,70 @@ def test_array_int() raises:
     var arr3: Array[Int, 1] = [5]
     assert_equal(arr3[0], 5)
 
-    def test_init_fill[
-        size: Int, batch_size: Int, dt: DType
-    ](arg: Scalar[dt]) raises {imm}:
-        var arr = Array[Scalar[dt], size].__init__[batch_size=batch_size](
-            fill=arg
-        )
+    def test_init_fill[size: Int, dt: DType](arg: Scalar[dt]) raises {imm}:
+        var arr = Array[Scalar[dt], size](fill=arg)
         for i in range(size):
             assert_equal(arr[i], arg)
 
-    def test_init_fill_scalars[
-        *dts: DType, sizes: List[Int], batch_sizes: List[Int]
-    ]() raises {imm}:
-        comptime for current_batch_size in range(len(batch_sizes)):
-            comptime for current_size in range(len(sizes)):
-                comptime for current_type in range(dts.size):
-                    test_init_fill[
-                        sizes[current_size], batch_sizes[current_batch_size]
-                    ](Scalar[dts[current_type]].MAX)
+    def test_init_fill_scalars[*dts: DType, sizes: List[Int]]() raises {imm}:
+        comptime for current_size in range(len(sizes)):
+            comptime for current_type in range(dts.length):
+                test_init_fill[sizes[current_size]](
+                    Scalar[dts[current_type]].max
+                )
 
+    # Both the full-unroll threshold and the batch below it are derived from
+    # the element width. The four dtypes unroll fully up to 64 elements, above
+    # which 8-byte elements batch at 32 and the rest at 64. The sizes straddle
+    # each of those boundaries in both directions.
     test_init_fill_scalars[
-        Int64.dtype,
         Int8.dtype,
-        sizes=[1, 32, 64, 129, 256, 512, 768, 1000],
-        batch_sizes=[1, 8, 32, 64, 128],
+        Int16.dtype,
+        Int32.dtype,
+        Int64.dtype,
+        sizes=[1, 31, 32, 33, 63, 64, 65, 129, 256, 1000],
     ]()
 
-    test_init_fill[2048, 512](Int64.MAX)
-    test_init_fill[2048, 1](Int64.MAX)
+    test_init_fill[2048](Int64.max)
+
+
+def test_array_getitem_slice() raises:
+    var arr: Array[Int, 5] = [1, 2, 3, 4, 5]
+
+    var middle = arr[1:4]
+    assert_equal(len(middle), 3)
+    assert_equal(middle[0], 2)
+    assert_equal(middle[1], 3)
+    assert_equal(middle[2], 4)
+
+    var prefix = arr[:2]
+    assert_equal(len(prefix), 2)
+    assert_equal(prefix[0], 1)
+    assert_equal(prefix[1], 2)
+
+    var suffix = arr[3:]
+    assert_equal(len(suffix), 2)
+    assert_equal(suffix[0], 4)
+    assert_equal(suffix[1], 5)
+
+    var full = arr[:]
+    assert_equal(len(full), 5)
+    assert_true(full == Span(arr))
+
+    assert_equal(len(arr[2:2]), 0)
+
+    # The span is a mutable view when the array is mutable.
+    var mutable = arr[1:3]
+    mutable[0] = 20
+    assert_equal(arr[1], 20)
 
 
 def test_array_fill_with() raises:
-    var squares = Array[Int, 5](fill_with=lambda (i: Int) -> Int: i * i)
+    var squares = Array[Int, 5](fill_with=lambda i: i * i)
     for i in range(5):
         assert_equal(squares[i], i * i)
 
-    var strs = Array[String, 3](fill_with=lambda (i: Int) -> String: String(i))
+    var strs = Array[String, 3](fill_with=lambda i: String(i))
     for i in range(3):
         assert_equal(strs[i], String(i))
 
@@ -144,32 +172,66 @@ def test_array_fill_with_named_function() raises:
 
 
 def test_array_fill_with_non_movable() raises:
-    # `fill_with=` constructs each element in place, so it works even for a
-    # non-`Movable` element type -- no constraint on `T` at all.
-    var arr = Array[NonMovable, 3](
-        fill_with=lambda (i: Int) -> NonMovable: NonMovable(i * 10)
-    )
+    var arr = Array[NonMovable, 3](fill_with=lambda i: NonMovable(i * 10))
     assert_equal(arr[0].value, 0)
     assert_equal(arr[1].value, 10)
     assert_equal(arr[2].value, 20)
 
 
-def test_array_fill_with_explicit_batch_size() raises:
-    var arr = Array[Int, 10].__init__[batch_size=4](
-        fill_with=lambda (i: Int) -> Int: i * 2
+def test_array_fill_with_wide_element() raises:
+    # A 32-byte element derives an 8-element batch, leaving a 5-element
+    # remainder here -- a different batch/remainder split than any scalar case.
+    comptime size = 21
+    var arr = Array[Array[Int, 4], size](
+        fill_with=lambda i: Array[Int, 4](fill=i)
     )
-    for i in range(10):
-        assert_equal(arr[i], i * 2)
+    for i in range(size):
+        for j in range(4):
+            assert_equal(arr[i][j], i)
 
 
 def test_array_fill_with_crosses_batch_boundary() raises:
-    # The default `batch_size` is 64: indices `>= 64` come from a runtime
-    # loop rather than a `comptime for` unroll, so this exercises the
-    # `batch_start + i` arithmetic on both sides of that boundary.
     comptime size = 130
-    var arr = Array[Int, size](fill_with=lambda (i: Int) -> Int: i + 1)
+    var arr = Array[Int, size](fill_with=lambda i: i + 1)
     for i in range(size):
         assert_equal(arr[i], i + 1)
+
+
+def test_array_fill_with_non_raising_closure_constructs_in_place() raises:
+    var squares = Array[MoveCounter[Int], 3](
+        fill_with=lambda i: MoveCounter(i * i)
+    )
+    for i in range(3):
+        assert_equal(squares[i].move_count, 0)
+
+
+def test_array_fill_with_raising_closure() raises:
+    var squares = Array[Int, 3](fill_with=lambda (i) raises: i * i)
+    for i in range(3):
+        assert_equal(squares[i], i * i)
+
+
+def destroyed_by_fill_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def fill(i: Int) raises FillError {imm} -> DelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise FillError(i)
+        return DelRecorder(i, ptr)
+
+    try:
+        _ = Array[DelRecorder[ptr.origin], 4](fill_with=fill)
+    except e:
+        assert_equal(e.index, fail_at)
+    return destructor_recorder^
+
+
+def test_array_fill_with_raises_destroys_written_elements() raises:
+    assert_equal(destroyed_by_fill_with(fail_at=0), List[Int]())
+    assert_equal(destroyed_by_fill_with(fail_at=2), [0, 1])
+    assert_equal(destroyed_by_fill_with(fail_at=3), [0, 1, 2])
+    assert_equal(destroyed_by_fill_with(fail_at=4), [0, 1, 2, 3])
 
 
 def test_array_String() raises:
@@ -227,21 +289,21 @@ def test_array_int_pointer() raises:
     var arr: Array[Int, 3] = [0, 10, 20]
 
     var ptr = arr.unsafe_ptr()
-    assert_equal(ptr[unsafe_offset=0], 0)
-    assert_equal(ptr[unsafe_offset=1], 10)
-    assert_equal(ptr[unsafe_offset=2], 20)
+    assert_equal(ptr.unsafe_offset(0)[], 0)
+    assert_equal(ptr.unsafe_offset(1)[], 10)
+    assert_equal(ptr.unsafe_offset(2)[], 20)
 
-    ptr[unsafe_offset=0] = 0
-    ptr[unsafe_offset=1] = 1
-    ptr[unsafe_offset=2] = 2
+    ptr.unsafe_offset(0)[] = 0
+    ptr.unsafe_offset(1)[] = 1
+    ptr.unsafe_offset(2)[] = 2
 
     assert_equal(arr[0], 0)
     assert_equal(arr[1], 1)
     assert_equal(arr[2], 2)
 
-    assert_equal(ptr[unsafe_offset=0], 0)
-    assert_equal(ptr[unsafe_offset=1], 1)
-    assert_equal(ptr[unsafe_offset=2], 2)
+    assert_equal(ptr.unsafe_offset(0)[], 0)
+    assert_equal(ptr.unsafe_offset(1)[], 1)
+    assert_equal(ptr.unsafe_offset(2)[], 2)
 
     # We make sure it lives long enough
     _ = arr
@@ -316,7 +378,7 @@ def test_unsafe_ptr() raises:
 
     var ptr = arr.unsafe_ptr()
     for i in range(N):
-        assert_equal(arr[i], ptr[unsafe_offset=i])
+        assert_equal(arr[i], ptr.unsafe_offset(i)[])
 
 
 def _test_size_of_array[current_type: Copyable, capacity: Int]() raises:
@@ -439,13 +501,13 @@ def test_write_repr_to() raises:
 
 
 def test_array_triviality() raises:
-    assert_true(IsTriviallyDeinitable[Array[Int, 1]])
-    assert_true(IsTriviallyCopyable[Array[Int, 1]])
-    assert_true(IsTriviallyMovable[Array[Int, 1]])
+    assert_true(is_trivially_deinitable[Array[Int, 1]])
+    assert_true(is_trivially_copyable[Array[Int, 1]])
+    assert_true(is_trivially_movable[Array[Int, 1]])
 
-    assert_false(IsTriviallyDeinitable[Array[String, 1]])
-    assert_false(IsTriviallyCopyable[Array[String, 1]])
-    assert_true(IsTriviallyMovable[Array[String, 1]])
+    assert_false(is_trivially_deinitable[Array[String, 1]])
+    assert_false(is_trivially_copyable[Array[String, 1]])
+    assert_true(is_trivially_movable[Array[String, 1]])
 
 
 def _return_array[copy: Bool = False]() -> Array[Int32, 4]:
@@ -457,8 +519,8 @@ def _return_array[copy: Bool = False]() -> Array[Int32, 4]:
         return arr^
 
 
-def _return_batched_array[copy: Bool = False]() -> Array[Int32, 64]:
-    var arr = Array[Int32, 64](fill=0)
+def _return_batched_array[copy: Bool = False]() -> Array[Int32, 128]:
+    var arr = Array[Int32, 128](fill=0)
 
     comptime if copy:
         return arr.copy()
@@ -467,11 +529,12 @@ def _return_batched_array[copy: Bool = False]() -> Array[Int32, 64]:
 
 
 def test_array_batched_copy_and_move_llvm_ir() raises:
-    # 64 elements reaches `fill=`'s batched runtime loop, unlike the 4-element
-    # case above which unrolls at compile time. A callsite marker is expected
-    # for the live loop, so this checks only the range attribute.
-    def _test(ir: StringSlice) raises:
-        assert_true("initializes((0, 256))" in ir)
+    # `Int32` batches 64 elements at a time, so 128 reaches `fill=`'s batched
+    # runtime loop, unlike the 4-element case above which unrolls at compile
+    # time. A callsite marker is expected for the live loop, so this checks
+    # only the range attribute.
+    def _test(ir: StringSpan) raises:
+        assert_true("initializes((0, 512))" in ir)
 
     var move_info = compile_info[
         _return_batched_array[copy=False], emission_kind="llvm-opt"
@@ -484,7 +547,7 @@ def test_array_batched_copy_and_move_llvm_ir() raises:
 
 
 def test_array_copy_and_move_llvm_ir() raises:
-    def _test(ir: StringSlice) raises:
+    def _test(ir: StringSpan) raises:
         assert_true("initializes((0, 16))" in ir)
         assert_false('asm sideeffect "nop"' in ir)
 
@@ -531,12 +594,17 @@ def _test_array_iter_bounds[
     for i in range(array_len):
         var lower, upper = iter.bounds()
         assert_equal(array_len - i, lower)
-        assert_equal(array_len - i, upper.value())
+        assert_equal(Optional(array_len - i), upper)
         _ = iter.__next__()
 
     var lower, upper = iter.bounds()
     assert_equal(0, lower)
-    assert_equal(0, upper.value())
+    assert_equal(Optional(0), upper)
+
+
+@fieldwise_init
+struct FillError(Movable):
+    var index: Int
 
 
 struct NonWritable(Copyable):
@@ -545,7 +613,7 @@ struct NonWritable(Copyable):
     var value: Int
 
 
-struct NonMovable(Movable where False):
+struct NonMovable(not Movable):
     """A non-`Movable` (pinned) type; still implicitly deletable by default."""
 
     var value: Int
@@ -554,7 +622,7 @@ struct NonMovable(Movable where False):
         self.value = value
 
 
-struct LinearNonMovable(Deinitable where False, Movable where False):
+struct LinearNonMovable(not Deinitable, not Movable):
     """A fully linear type: neither `Movable` nor `Deinitable`."""
 
     var value: Int
@@ -564,7 +632,7 @@ struct NonDefaultable:
     pass
 
 
-struct DefaultableNonMovable(Defaultable, Movable where False):
+struct DefaultableNonMovable(Defaultable, not Movable):
     """A `Defaultable` type that is not `Movable`."""
 
     var value: Int
@@ -861,11 +929,8 @@ def test_array_concat_list_literal_rhs() raises:
 
 
 def test_array_concat_list_literal_to_rvalue() raises:
-    def returns_array() -> Array[Int, 2]:
-        return [1, 2]
-
     # An rvalue array concatenates with a literal directly.
-    var a = returns_array().concat([3, 4])
+    var a = (lambda () -> Array[Int, 2]: [1, 2])().concat([3, 4])
     comptime assert type_of(a).length == 4
     for i in range(4):
         assert_equal(a[i], i + 1)

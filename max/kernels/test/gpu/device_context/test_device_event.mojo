@@ -13,14 +13,21 @@
 
 from std.math import ceildiv
 from max.gpu import global_idx
-from max.gpu.host import DeviceBuffer, DeviceContext, DeviceEvent, DeviceStream
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    DeviceEvent,
+    DeviceStream,
+)
 from std.testing import assert_equal
 
 
 # Simple kernel for testing event synchronization
-def simple_kernel(
-    input: ImmPointer[Float32, ImmutAnyOrigin],
-    output: MutPointer[Float32, MutAnyOrigin],
+def simple_kernel[
+    in_origin: ImmOrigin, out_origin: MutOrigin
+](
+    input: ImmPointer[Float32, in_origin],
+    output: MutPointer[Float32, out_origin],
     len_dev: Int32,
     multiplier: Float32,
 ):
@@ -34,8 +41,8 @@ def simple_kernel(
 
 # Kernel that does more work to test timing
 def heavy_kernel(
-    input: ImmPointer[Float32, ImmutAnyOrigin],
-    output: MutPointer[Float32, MutAnyOrigin],
+    input: ImmPointer[Float32, _],
+    output: MutPointer[Float32, _],
     len: Int,
     iterations: Int,
 ):
@@ -73,7 +80,9 @@ def test_event_record_and_synchronize(ctx: DeviceContext) raises:
     # Create event and stream
     var event = ctx.create_event()
     var stream = ctx.create_stream()
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
 
     # Launch kernel on stream
     stream.enqueue_function(
@@ -111,7 +120,6 @@ def test_stream_enqueue_wait_for(ctx: DeviceContext) raises:
 
     # Create buffers
     var input_host = ctx.enqueue_create_host_buffer[.float32](length)
-    var intermediate_host = ctx.enqueue_create_host_buffer[.float32](length)
     var output_host = ctx.enqueue_create_host_buffer[.float32](length)
 
     # Initialize input
@@ -129,7 +137,9 @@ def test_stream_enqueue_wait_for(ctx: DeviceContext) raises:
     var stream1 = ctx.create_stream()
     var stream2 = ctx.create_stream()
     var event = ctx.create_event()
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
 
     # Stream 1: input -> intermediate (multiply by multiplier1)
     stream1.enqueue_function(
@@ -187,7 +197,7 @@ def test_multiple_events_synchronization(ctx: DeviceContext) raises:
     ctx.synchronize()
 
     # Create multiple streams, events, and output buffers
-    var streams = List[DeviceStream]()
+    var streams = List[DeviceStream[ctx.target]]()
     var events = List[DeviceEvent]()
     var output_devices = List[DeviceBuffer[.float32]]()
     var multipliers = List[Float32]()
@@ -198,7 +208,9 @@ def test_multiple_events_synchronization(ctx: DeviceContext) raises:
         output_devices.append(ctx.enqueue_create_buffer[.float32](length))
         multipliers.append(Float32(i + 1))
 
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
 
     # Launch kernels on all streams
     for i in range(num_streams):
@@ -259,7 +271,9 @@ def test_event_dependency_chain(ctx: DeviceContext) raises:
     var event1_copied = event1
     var event2_moved = event2^
 
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
 
     # Stage 1: input -> buffer1 (multiply by 2)
     stream1.enqueue_function(
@@ -344,7 +358,9 @@ def test_event_across_context_streams(ctx: DeviceContext) raises:
     custom_stream.enqueue_wait_for(event)
 
     # Launch kernel on custom stream
-    var func = ctx.compile_function[simple_kernel]()
+    var func = ctx.compile_function[
+        simple_kernel[ImmUntrackedOrigin, MutUntrackedOrigin]
+    ]()
     custom_stream.enqueue_function(
         func,
         input_device,

@@ -47,6 +47,16 @@ struct LowerSuspensionPointsPass
 };
 } // namespace
 
+/// Ops safe to re-execute on every resume entry (constants, address
+/// arithmetic, and fixed-size allocas that must span the coroutine).
+static bool canHoistToResumeEntry(Operation *op) {
+  if (auto alloca = dyn_cast<AllocaOp>(op))
+    return isa_and_present<ConstantOp>(alloca.getArraySize().getDefiningOp());
+  return isa<ConstantOp, UndefOp, ZeroOp, GEPOp, AddressOfOp, BitcastOp,
+             AddrSpaceCastOp, IntToPtrOp, PtrToIntOp, TruncOp, ZExtOp, SExtOp>(
+      op);
+}
+
 struct BuildContext {
   BuildContext(LLVMBuilder &builder, Type continuationType)
       : builder(builder), continuationType(continuationType) {}
@@ -79,9 +89,7 @@ struct BuildContext {
   Type continuationType;
 };
 
-static void addSuspensionPoint(SuspendOp suspend, Block *currentBlock,
-                               int32_t suspensionPointID,
-                               BuildContext &buildContext) {
+static void addSuspensionPoint(SuspendOp suspend, BuildContext &buildContext) {
   buildContext.builder.setInsertionPoint(suspend);
   // Move operations from suspend region. They represent code to execute after
   // update state but before return.
@@ -98,6 +106,8 @@ static void addSuspensionPoint(SuspendOp suspend, Block *currentBlock,
       if (isa<SuspendEndOp>(currentOp)) {
         auto savePoint = buildContext.builder.saveInsertionPoint();
         buildContext.builder.setInsertionPoint(currentOp);
+        // Suspension points are lowered inside llvm.func after KGEN→LLVM, so
+        // emit llvm.return (not hlcf.return).
         ReturnOp::create(buildContext.builder, ValueRange({}));
         currentOp->erase();
         buildContext.builder.restoreInsertionPoint(savePoint);
@@ -118,12 +128,13 @@ static void addSuspensionPoint(SuspendOp suspend, Block *currentBlock,
     }
   }
   buildContext.blockList.push_back(targetBlock);
-  buildContext.resumeValues.push_back(suspensionPointID);
+  IntegerAttr state = suspend.getStateAttr();
+  assert(state && "suspension point was not numbered before lowering");
+  buildContext.resumeValues.push_back(state.getInt());
 }
 
 static LogicalResult lowerSuspensionPoints(LLVMFuncOp funcOp,
                                            StringAttr coroAttrName) {
-  int32_t suspensionPointID = 0;
   if (!funcOp->hasAttr(coroAttrName))
     return success();
 
@@ -139,8 +150,11 @@ static LogicalResult lowerSuspensionPoints(LLVMFuncOp funcOp,
   LLVMBuilder b(opBuilder, target);
 
   // Find all suspension points. Create a new block for each suspension point.
+  // The resume switch reads each suspend's state number, so a suspend that
+  // reached here unnumbered is an error rather than a crash.
   BuildContext buildContext(b, coroType.getValue());
   SmallVector<Block *> exitPaths;
+  bool missingState = false;
   Block *block = &funcOp.getBody().front();
   while (block) {
     Block *nextBlock = block->getNextNode();
@@ -153,8 +167,12 @@ static LogicalResult lowerSuspensionPoints(LLVMFuncOp funcOp,
                                              : block);
       if (auto suspend = dyn_cast<SuspendOp>(current)) {
         current = suspend->getNextNode();
-        Block *b = continueInResume ? buildContext.blockList.back() : block;
-        addSuspensionPoint(suspend, b, ++suspensionPointID, buildContext);
+        if (!suspend.getStateAttr()) {
+          mlir::emitError(suspend.getLoc(),
+                          "suspension point has no state number");
+          missingState = true;
+        }
+        addSuspensionPoint(suspend, buildContext);
         suspend->erase();
         continueInResume = true;
         continue;
@@ -163,8 +181,9 @@ static LogicalResult lowerSuspensionPoints(LLVMFuncOp funcOp,
     }
     block = nextBlock;
   }
+  if (missingState)
+    return failure();
 
-  DenseSet<Block *> visited;
   bool hasSuspensionPoints = !buildContext.blockList.empty();
   if (hasSuspensionPoints) {
     // Create the initial switch to direct to the correct resume point.
@@ -194,6 +213,30 @@ static LogicalResult lowerSuspensionPoints(LLVMFuncOp funcOp,
             buildContext.resumeValues),
         /*caseDestinations=*/buildContext.blockList,
         /*caseOperands=*/operands);
+
+    // `initialBlock` is now only reachable for state 0. Resume cases jump here
+    // without going through it, so SSA values defined there no longer dominate
+    // resume uses. Hoist rematerializable entry ops (and their deps) to the
+    // dispatcher so every path sees them.
+    Operation *switchOp = controlBlock->getTerminator();
+    auto operandsDominate = [&](Operation *op) {
+      return llvm::all_of(op->getOperands(), [&](Value value) {
+        if (auto blockArg = dyn_cast<BlockArgument>(value))
+          return blockArg.getOwner() == controlBlock;
+        return value.getDefiningOp()->getBlock() == controlBlock;
+      });
+    };
+    bool changed = true;
+    while (changed) {
+      changed = false;
+      for (Operation &op :
+           llvm::make_early_inc_range(initialBlock.without_terminator())) {
+        if (!canHoistToResumeEntry(&op) || !operandsDominate(&op))
+          continue;
+        op.moveBefore(switchOp);
+        changed = true;
+      }
+    }
   }
 
   // Invoke callback in final block before return.

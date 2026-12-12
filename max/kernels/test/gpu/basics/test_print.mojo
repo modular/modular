@@ -35,7 +35,7 @@ def test_gpu_print_formattable() raises:
         # Test printing SIMD values
         #
 
-        var simd = SIMD[.float64, 4](0.0, -1.0, Float64.MIN, Float64.MAX_FINITE)
+        var simd = SIMD[.float64, 4](0.0, -1.0, Float64.min, Float64.max_finite)
         # CHECK: SIMD values are: [0.0, -1.0, -inf, 1.7976931348623157e+308]
         print("SIMD values are:", simd)
 

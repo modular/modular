@@ -22,10 +22,13 @@ are spelled as `reflect[T].method()` (no parens after `[T]`).
 - `field_names()` - `Array[StaticString, N]` of field names.
 - `field_types()` - a `TypeList` of field types.
 - `field_index[name]()` - index of the named field.
-- `field[name]` - `Reflected[FieldT]` for the named field's type.
-- `field_at[idx]` - `Reflected[FieldT]` for the field at index `idx`.
+- `Field[name]` - `Reflected[FieldT]` for the named field's type.
+- `FieldAt[idx]` - `Reflected[FieldT]` for the field at index `idx`.
 - `field_offset[name=...]()` / `field_offset[index=...]()` - byte offset.
 - `field_ref[idx](s)` - reference to field at index `idx` in value `s`.
+- `annotations()` - the struct's `@__annotation` values as a `Tuple`.
+- `field_annotations[field_idx]()` - a field's `@__annotation` values as a
+  `Tuple`.
 
 `reflect` is auto-imported via the prelude, so it is available without
 an explicit import. `Reflected[T]` must be imported from `std.reflection`
@@ -48,17 +51,18 @@ def main():
 ```
 
 The wrapped type is exposed as the `T` parameter, so the result of
-`field[name]` can be used as a type directly:
+`Field[name]` can be used as a type directly:
 
 ```mojo
 def main():
-    comptime y_type = reflect[Point].field["y"]
+    comptime y_type = reflect[Point].Field["y"]
     var v: y_type.T = 3.14  # y_type.T is Float64
 ```
 """
 
+from std.builtin.rebind import downcast
 from std.builtin.variadics import ParameterList, TypeList
-from std.sys.info import _TargetType, _current_target
+from std.sys import CompilationTarget
 
 
 # ===----------------------------------------------------------------------=== #
@@ -87,6 +91,126 @@ comptime _field_names_of[T: AnyType] = ParameterList[
     ]
 ]
 
+# `#kgen.get_num_annotations` and its siblings read the struct's own list
+# when no field index is given, so struct and field reads are spelled
+# separately. `@__annotation` stores each type at `AnyType`, so a type is
+# downcast to the bound `Tuple` needs, and a value is rebound onto its tuple
+# element once the read folds; both hold while `T` is still generic.
+comptime _struct_annotation_count[T: AnyType] = Int(
+    Scalar[DType.int](
+        mlir_value=__mlir_attr[`#kgen.get_num_annotations<`, T, `>`]
+    )
+)
+
+comptime _field_annotation_count[T: AnyType, field_index: Int] = Int(
+    Scalar[DType.int](
+        mlir_value=__mlir_attr[
+            `#kgen.get_num_annotations<`,
+            T,
+            `, `,
+            field_index._mlir_value,
+            `>`,
+        ]
+    )
+)
+
+comptime _StructAnnotationType[
+    T: AnyType, index: Int
+]: Movable & Deinitable = downcast[
+    __mlir_attr[
+        `#kgen.get_annotation_type<`,
+        T,
+        `, `,
+        index._mlir_value,
+        `> : `,
+        AnyType,
+    ],
+    Movable & Deinitable,
+]
+
+comptime _FieldAnnotationType[
+    T: AnyType, field_index: Int, index: Int
+]: Movable & Deinitable = downcast[
+    __mlir_attr[
+        `#kgen.get_annotation_type<`,
+        T,
+        `, `,
+        index._mlir_value,
+        `, `,
+        field_index._mlir_value,
+        `> : `,
+        AnyType,
+    ],
+    Movable & Deinitable,
+]
+
+comptime _struct_annotation_types_of[T: AnyType] = TypeList.Tabulate[
+    _struct_annotation_count[T], _StructAnnotationType[T, _]
+]
+
+comptime _field_annotation_types_of[
+    T: AnyType, field_index: Int
+] = TypeList.Tabulate[
+    _field_annotation_count[T, field_index],
+    _FieldAnnotationType[T, field_index, _],
+]
+
+
+# The read's type is the matching `#kgen.get_annotation_type`, so no `: type`
+# suffix is spelled here.
+comptime _struct_annotation_of[T: AnyType, index: Int] = __mlir_attr[
+    `#kgen.get_annotation_value<`,
+    T,
+    `, `,
+    AnyType,
+    `, `,
+    index._mlir_value,
+    `>`,
+]
+
+comptime _field_annotation_of[
+    T: AnyType, field_index: Int, index: Int
+] = __mlir_attr[
+    `#kgen.get_annotation_value<`,
+    T,
+    `, `,
+    AnyType,
+    `, `,
+    index._mlir_value,
+    `, `,
+    field_index._mlir_value,
+    `>`,
+]
+
+
+# Builds the runtime tuple of one annotation list. `Tuple` has no constructor
+# that takes a per-index generator, so this mirrors how `Tuple.__init__`
+# itself fills its storage.
+@inline(.nodebug)
+def _struct_annotations_tuple[
+    T: AnyType
+](out result: Tuple[*_struct_annotation_types_of[T]()]):
+    __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(result))
+    comptime for i in range(_struct_annotation_count[T]):
+        comptime value = _struct_annotation_of[T, i]
+        comptime assert conforms_to(type_of(value), Movable)
+        Pointer(to=result[i]).unsafe_write(
+            rebind_var[type_of(result[i])](materialize[value]())
+        )
+
+
+@inline(.nodebug)
+def _field_annotations_tuple[
+    T: AnyType, field_index: Int
+](out result: Tuple[*_field_annotation_types_of[T, field_index]()]):
+    __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(result))
+    comptime for i in range(_field_annotation_count[T, field_index]):
+        comptime value = _field_annotation_of[T, field_index, i]
+        comptime assert conforms_to(type_of(value), Movable)
+        Pointer(to=result[i]).unsafe_write(
+            rebind_var[type_of(result[i])](materialize[value]())
+        )
+
 
 # ===----------------------------------------------------------------------=== #
 # `reflect` / `Reflected[T]`
@@ -101,7 +225,7 @@ comptime _field_names_of[T: AnyType] = ParameterList[
 # ===----------------------------------------------------------------------=== #
 
 
-comptime reflect[T: AnyType] = Reflected[T]
+comptime reflect = Reflected[_]
 """A compile-time alias for the reflection handle type of `T`.
 
 Resolves to `Reflected[T]`, whose static methods expose introspection of `T`.
@@ -136,8 +260,8 @@ struct Reflected[T: AnyType]:
 
     - A member that returns a **type** (e.g. `Reflected[FieldT]`) is a
       `comptime` member alias and is spelled without `()`. This keeps it
-      composable in type position: `reflect[T].field["x"].T` reads as a
-      type. `field[name]` and `field_at[idx]` are the type-returning
+      composable in type position: `reflect[T].Field["x"].T` reads as a
+      type. `Field[name]` and `FieldAt[idx]` are the type-returning
       members today.
     - A member that returns a **value** (an `Int`, `StaticString`,
       `Array`, a `TypeList`, a typed `ref`, etc.) is an
@@ -220,15 +344,14 @@ struct Reflected[T: AnyType]:
                 print(reflect[Point].name())  # "Point" (or module-qualified if defined)
             ```
         """
-        return StaticString(
-            __mlir_attr[
-                `#kgen.get_type_name<`,
-                Self.T,
-                `, `,
-                qualified_builtins._mlir_value,
-                `> : !kgen.string`,
-            ]
-        )
+        comptime name = __mlir_attr[
+            `#kgen.get_type_name<`,
+            Self.T,
+            `, `,
+            qualified_builtins._mlir_value,
+            `> : !kgen.string`,
+        ]
+        return StringLiteral[name]().as_string_slice()
 
     @staticmethod
     def base_name() -> StaticString:
@@ -253,13 +376,10 @@ struct Reflected[T: AnyType]:
                 print(reflect[Int].base_name())                # "Int"
             ```
         """
-        return StaticString(
-            __mlir_attr[
-                `#kgen.get_base_type_name<`,
-                Self.T,
-                `> : !kgen.string`,
-            ]
-        )
+        comptime name = __mlir_attr[
+            `#kgen.get_base_type_name<`, Self.T, `> : !kgen.string`
+        ]
+        return StringLiteral[name]().as_string_slice()
 
     @staticmethod
     @always_inline("builtin")
@@ -314,12 +434,11 @@ struct Reflected[T: AnyType]:
         comptime count = _field_types_of[Self.T]().length
         comptime raw = _field_names_of[Self.T]()
 
-        # Safety: uninitialized=True is safe because the comptime for loop
-        # below initializes every element.
-        var result = Array[StaticString, count](uninitialized=True)
-
-        comptime for i in range(raw.size):
-            result[i] = comptime (StaticString(raw[i]))
+        var result = Array[StaticString, count](
+            fill_with_unrolled=lambda [i](): comptime (
+                StringLiteral[raw[i]]().as_string_slice()
+            )
+        )
 
         return result^
 
@@ -347,11 +466,11 @@ struct Reflected[T: AnyType]:
             ]
         )
 
-    # `field` is a parametric `comptime` member alias rather than a
-    # static method, so callers spell `reflect[T].field["y"]` (no
+    # `Field` is a parametric `comptime` member alias rather than a
+    # static method, so callers spell `reflect[T].Field["y"]` (no
     # parens) and get back `Reflected[FieldT]` directly. The result is
     # itself a reflection handle type — fully composable.
-    comptime field[name: StringLiteral] = Reflected[
+    comptime Field[name: StringLiteral] = Reflected[
         __mlir_attr[
             `#kgen.struct_field_type_by_name<`,
             Self.T,
@@ -363,7 +482,7 @@ struct Reflected[T: AnyType]:
     ]
     """A reflection handle type for the named field's type.
 
-    The result is `Reflected[FieldT]`, so `reflect[T].field["x"].T` can
+    The result is `Reflected[FieldT]`, so `reflect[T].Field["x"].T` can
     be used in type position and `.name()`, `.field_count()`, etc. compose
     directly without an additional `()`.
 
@@ -380,20 +499,25 @@ struct Reflected[T: AnyType]:
             var y: Float64
 
         def main():
-            comptime y_type = reflect[Point].field["y"]
+            comptime y_type = reflect[Point].Field["y"]
             var v: y_type.T = 3.14  # y_type.T is Float64
         ```
     """
 
-    # A separate name (not an overload of `field`) because `comptime`
+    @doc_hidden
+    @deprecated(use=Field)
+    comptime field[name: StringLiteral] = Self.Field[name]
+    """Alias for `Field`."""
+
+    # A separate name (not an overload of `Field`) because `comptime`
     # member aliases cannot be overloaded on parameter type.
-    comptime field_at[idx: Int] = Reflected[_field_types_of[Self.T]()[idx]]
+    comptime FieldAt[idx: Int] = Reflected[_field_types_of[Self.T]()[idx]]
     """A reflection handle type for the type of the field at the given index.
 
-    The by-index dual of `field[name]`. Unlike the by-name form, it works
+    The by-index dual of `Field[name]`. Unlike the by-name form, it works
     when only the field index is available, such as inside a `comptime for` over
     a struct's fields, and `T` may be a generic type parameter. The result is
-    `Reflected[FieldT]`, so `reflect[T].field_at[idx].T` reads as a type.
+    `Reflected[FieldT]`, so `reflect[T].FieldAt[idx].T` reads as a type.
 
     Parameters:
         idx: The zero-based index of the field.
@@ -408,15 +532,20 @@ struct Reflected[T: AnyType]:
             var y: Float64
 
         def main():
-            comptime y_type = reflect[Point].field_at[1]
+            comptime y_type = reflect[Point].FieldAt[1]
             var v: y_type.T = 3.14  # y_type.T is Float64
         ```
     """
 
+    @doc_hidden
+    @deprecated(use=FieldAt)
+    comptime field_at[idx: Int] = Self.FieldAt[idx]
+    """Alias for `FieldAt`."""
+
     # `nodebug` (not `builtin`) because the body emits a `lit.ref.struct.ger`
     # MLIR op, which is not legal inside a `@always_inline("builtin")` function.
     @staticmethod
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def field_ref[
         idx: Int
     ](ref s: Self.T) -> ref[s] _field_types_of[Self.T]()[idx]:
@@ -471,7 +600,7 @@ struct Reflected[T: AnyType]:
     def field_offset[
         *,
         name: StringLiteral,
-        target: _TargetType = _current_target(),
+        target: CompilationTarget = CompilationTarget.current(),
     ]() -> Int:
         """Returns the byte offset of the named field within struct `T`.
 
@@ -507,7 +636,7 @@ struct Reflected[T: AnyType]:
                 `, `,
                 str_value,
                 `, `,
-                target,
+                target._mlir_value,
                 `> : index`,
             ]
         )
@@ -516,7 +645,7 @@ struct Reflected[T: AnyType]:
     def field_offset[
         *,
         index: Int,
-        target: _TargetType = _current_target(),
+        target: CompilationTarget = CompilationTarget.current(),
     ]() -> Int:
         """Returns the byte offset of the field at the given index.
 
@@ -541,7 +670,73 @@ struct Reflected[T: AnyType]:
                 `, `,
                 index.__mlir_index__(),
                 `, `,
-                target,
+                target._mlir_value,
                 `> : index`,
             ]
         )
+
+    @staticmethod
+    def annotations() -> Tuple[*_struct_annotation_types_of[Self.T]()]:
+        """Returns the `@__annotation` values on struct `T` as a `Tuple`.
+
+        Repeated decorators accumulate into one list in source order. Each
+        value is materialized from its compile-time form, so the result is an
+        ordinary runtime tuple. Its `Ts` parameter lists the annotation types,
+        and `len()` gives their count; a struct with no annotations yields an
+        empty tuple. A literal is stored in its materialized form, so
+        `@__annotation(9)` reads back as an `Int` and `@__annotation("x")` as
+        a `String`.
+
+        Constraints:
+            `T` must be a struct type.
+
+        Returns:
+            A `Tuple` with one element per annotation value, in source order.
+
+        Example:
+            ```mojo
+            @__annotation("a", 2)
+            struct Target:
+                var value: String
+
+            def main():
+                var values = reflect[Target].annotations()
+                print(len(values), values[0], values[1])  # 2 a 2
+                comptime assert type_of(values).Ts[1] == Int
+            ```
+        """
+        return _struct_annotations_tuple[Self.T]()
+
+    @staticmethod
+    def field_annotations[
+        field_index: Int
+    ]() -> Tuple[*_field_annotation_types_of[Self.T, field_index]()]:
+        """Returns the `@__annotation` values on a field of `T` as a `Tuple`.
+
+        Each value is materialized from its compile-time form, so the result
+        is an ordinary runtime tuple. Its `Ts` parameter lists the annotation
+        types, and `len()` gives their count; an undecorated field yields an
+        empty tuple.
+
+        Parameters:
+            field_index: The zero-based index of the field.
+
+        Constraints:
+            `T` must be a struct type. `field_index` must be in range
+            `[0, field_count())`.
+
+        Returns:
+            A `Tuple` with one element per annotation value, in source order.
+
+        Example:
+            ```mojo
+            struct Target:
+                @__annotation(3, "tag")
+                var value: String
+
+            def main():
+                var values = reflect[Target].field_annotations[0]()
+                print(values[0], values[1])  # 3 tag
+            ```
+        """
+        return _field_annotations_tuple[Self.T, field_index]()

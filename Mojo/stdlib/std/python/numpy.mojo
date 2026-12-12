@@ -34,36 +34,37 @@ from std.utils.coord import Coord, CoordLike, DynamicCoord
 from .python import Python
 from .python_object import PythonObject
 
-comptime _PY_C_CONTIGUOUS = "C_CONTIGUOUS"
-comptime _PY_WRITEABLE = "WRITEABLE"
+comptime _py_c_contiguous = "C_CONTIGUOUS"
+comptime _py_writeable = "WRITEABLE"
 
 
 def _numpy_dtype_name[dtype: DType]() -> Optional[StaticString]:
     """Returns the NumPy dtype string for `dtype`, or `None` if unsupported."""
-    if dtype == .int8:
-        return StaticString("int8")
-    elif dtype == .int16:
-        return StaticString("int16")
-    elif dtype == .int32:
-        return StaticString("int32")
-    elif dtype == .int64:
-        return StaticString("int64")
-    elif dtype == .uint8:
-        return StaticString("uint8")
-    elif dtype == .uint16:
-        return StaticString("uint16")
-    elif dtype == .uint32:
-        return StaticString("uint32")
-    elif dtype == .uint64:
-        return StaticString("uint64")
-    elif dtype == .float16:
-        return StaticString("float16")
-    elif dtype == .float32:
-        return StaticString("float32")
-    elif dtype == .float64:
-        return StaticString("float64")
-    else:
-        return None
+    match dtype:
+        case .int8:
+            return StaticString("int8")
+        case .int16:
+            return StaticString("int16")
+        case .int32:
+            return StaticString("int32")
+        case .int64:
+            return StaticString("int64")
+        case .uint8:
+            return StaticString("uint8")
+        case .uint16:
+            return StaticString("uint16")
+        case .uint32:
+            return StaticString("uint32")
+        case .uint64:
+            return StaticString("uint64")
+        case .float16:
+            return StaticString("float16")
+        case .float32:
+            return StaticString("float32")
+        case .float64:
+            return StaticString("float64")
+        case _:
+            return None
 
 
 def _is_numpy_dtype[dtype: DType]() -> Bool:
@@ -143,10 +144,8 @@ def copy_to_numpy_array[
 
 
 def copy_to_numpy_tensor[
-    dtype: DType, origin: ImmOrigin, *shape_types: CoordLike
-](
-    data: Span[Scalar[dtype], origin], shape: Coord[*shape_types]
-) raises -> PythonObject:
+    dtype: DType, origin: ImmOrigin, *Ts: CoordLike
+](data: Span[Scalar[dtype], origin], shape: Coord[*Ts]) raises -> PythonObject:
     """Builds an N-D NumPy array from a Mojo `Span` of scalars and a shape.
 
     The span supplies the elements in C order (last axis varying fastest) and
@@ -172,7 +171,7 @@ def copy_to_numpy_tensor[
     Parameters:
         dtype: The element dtype of the span (inferred).
         origin: The origin of the span (inferred).
-        shape_types: The per-dimension types of `shape` (inferred).
+        Ts: The per-dimension types of `shape` (inferred).
 
     Args:
         data: The scalars to copy into a NumPy array, in C order.
@@ -204,17 +203,12 @@ def copy_to_numpy_tensor[
         "copy_to_numpy_tensor: nested `Coord` shapes are not supported; pass"
         " one element per axis."
     )
-    comptime assert not shape.contains_slices, (
-        "copy_to_numpy_tensor: `All` is not a dimension; pass a concrete"
-        " extent for every axis."
-    )
-
     var np = Python.import_module("numpy")
     var dtype_str = _numpy_dtype_name[dtype]().value()
 
     var dims = List[PythonObject](capacity=shape.rank)
     comptime for i in range(shape.rank):
-        dims.append(PythonObject(Int(shape[i].value())))
+        dims.append(PythonObject(Int(shape[i])))
 
     var n = Int(shape.product())
     if n != len(data):
@@ -287,9 +281,9 @@ struct NumPyView[
         var offset = 0
 
         comptime for i in range(Self.rank):
-            var extent = Int(self.shape[i].value())
+            var extent = Int(self.shape[i])
             var index = Int(idx[i])
-            check_bounds(index, extent)
+            check_bounds(index, length=extent)
             offset = offset * extent + index
 
         return self.data[offset]
@@ -316,11 +310,11 @@ def _check_borrowable[
             t" '{expected_dtype}' was requested"
         )
 
-    if not Bool(py=array.flags[_PY_C_CONTIGUOUS]):
+    if not Bool(py=array.flags[_py_c_contiguous]):
         raise Error(t"{name}: array must be C-contiguous")
 
     comptime if mut:
-        if not Bool(py=array.flags[_PY_WRITEABLE]):
+        if not Bool(py=array.flags[_py_writeable]):
             raise Error(
                 t"{name}: a mutable borrow requires a writable array (bind"
                 t" `array` as a `read` argument to borrow a read-only array)"

@@ -37,7 +37,7 @@ def get_locs() -> Tuple[SourceLocation, SourceLocation]:
     )
 
 
-@always_inline
+@inline(.always)
 def get_locs_inlined() -> Tuple[SourceLocation, SourceLocation]:
     return (
         source_location(),
@@ -58,7 +58,7 @@ def get_four_locs() -> (
     return (p1[0], p1[1], p2[0], p2[1])
 
 
-@always_inline
+@inline(.always)
 def get_four_locs_inlined() -> (
     Tuple[
         SourceLocation,
@@ -108,7 +108,7 @@ def get_inner_location_statically_with_debug() -> SourceLocation:
     return source_loc_with_debug()
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def get_callsite_statically() -> SourceLocation:
     return call_location()
 
@@ -131,7 +131,7 @@ def test_parameter_context() raises:
     check_source_loc(108, 33, iloc2)
 
 
-@always_inline
+@inline(.always)
 def capture_call_loc[depth: Int = 1](cond: Bool = False) -> SourceLocation:
     if (
         not cond
@@ -140,7 +140,7 @@ def capture_call_loc[depth: Int = 1](cond: Bool = False) -> SourceLocation:
     return SourceLocation(-1, -1, "")
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def capture_call_loc_nodebug[
     depth: Int = 1
 ](cond: Bool = False) -> SourceLocation:
@@ -158,7 +158,7 @@ def get_call_locs() -> Tuple[SourceLocation, SourceLocation]:
     )
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def get_call_locs_inlined[
     depth: Int = 1
 ]() -> Tuple[SourceLocation, SourceLocation]:
@@ -168,7 +168,7 @@ def get_call_locs_inlined[
     )
 
 
-@always_inline
+@inline(.always)
 def get_call_locs_inlined_twice[
     depth: Int = 1
 ]() -> Tuple[SourceLocation, SourceLocation]:
@@ -188,7 +188,7 @@ def get_four_call_locs() -> (
     return (p1[0], p1[1], p2[0], p2[1])
 
 
-@always_inline
+@inline(.always)
 def get_four_call_locs_inlined() -> (
     Tuple[
         SourceLocation,
@@ -230,24 +230,31 @@ def test_builtin_call_loc() raises:
     check_source_loc(l[3], c[3], loc_quad[3])
 
 
-@always_inline
+@inline(.always)
 def source_loc_with_debug() -> SourceLocation:
     var line: __mlir_type.index
     var col: __mlir_type.index
-    var file_name: __mlir_type.`!kgen.string`
-    line, col, file_name = __mlir_op.`kgen.source_loc`[
+    var file_name: __mlir_type.`!kgen.pointer<scalar<si8>>`
+    var file_size: __mlir_type.index
+    line, col, file_name, file_size = __mlir_op.`kgen.source_loc`[
         inlineCount=Int(0).__mlir_index__(),
         _type=Tuple[
             __mlir_type.index,
             __mlir_type.index,
-            __mlir_type.`!kgen.string`,
+            __mlir_type.`!kgen.pointer<scalar<si8>>`,
+            __mlir_type.index,
         ],
     ]()
 
     return SourceLocation(
         SIMDLength(mlir_value=line),
         SIMDLength(mlir_value=col),
-        StaticString(file_name),
+        StaticString(
+            _static_bytes=ImmPointer[_, ImmStaticOrigin](
+                kgen_pointer=file_name
+            ).unsafe_bitcast[Byte](),
+            length=Int(mlir_value=file_size),
+        ),
     )
 
 

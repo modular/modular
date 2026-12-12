@@ -11,10 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.os import abort
 from std.testing import (
     assert_raises,
-    assert_equal,
     assert_true,
     assert_false,
     TestSuite,
@@ -62,7 +60,7 @@ def test_rng_rand_scalar() raises:
     ]:
         comptime scalar = Scalar[dtype]
 
-        test_dtype[dtype](scalar.MIN_FINITE, scalar.MAX_FINITE)
+        test_dtype[dtype](scalar.min_finite, scalar.max_finite)
 
         comptime if dtype.is_signed():
             test_dtype[dtype](scalar(-10), scalar(10))

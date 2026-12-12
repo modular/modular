@@ -15,13 +15,12 @@ from std.python import PythonObject, Python
 from std.python.bindings import PythonModuleBuilder
 from std.python._cpython import GILAcquired, GILReleased
 from std.os import abort
-import std.math
 from max.algorithm.functional import parallelize
 from std.sys.info import num_physical_cores
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
+def PyInit_mojo_module() abi(.c) -> PythonObject:
     try:
         var m = PythonModuleBuilder("mojo_module")
         m.def_function[plus_one]("plus_one")

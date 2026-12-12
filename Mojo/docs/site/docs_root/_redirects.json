@@ -20,6 +20,16 @@
     "status": 301
   },
   {
+    "source": "/docs/manual/structs/reference/",
+    "dest": "/docs/manual/pointers/reference/",
+    "status": 301
+  },
+  {
+    "source": "/docs/manual/c-ffi/",
+    "dest": "/docs/manual/interop/interoperability/",
+    "status": 301
+  },
+  {
     "source": "/docs/manual/values/closures/",
     "dest": "/docs/manual/functions/closures/",
     "status": 301
@@ -55,6 +65,16 @@
     "status": 302
   },
   {
+    "source": "/docs/reference/decorators/parameter/",
+    "dest": "/docs/manual/functions/closures/",
+    "status": 301
+  },
+  {
+    "source": "/docs/reference/decorators/copy-capture/",
+    "dest": "/docs/manual/functions/closures/",
+    "status": 301
+  },
+  {
     "source": "/docs/reference/decorators/extensibility-register/",
     "dest": "https://max.modular.com/api/mojo/extensibility/decorators/register/",
     "status": 302
@@ -63,6 +83,41 @@
     "source": "/docs/std/gpu/(.*)",
     "dest": "https://max.modular.com/api/mojo/max/gpu/{0}",
     "status": 302
+  },
+  {
+    "source": "/docs/std/builtin/simd/(.*)",
+    "dest": "/docs/std/simd/{0}",
+    "status": 302
+  },
+  {
+    "source": "/docs/std/hashlib/(.*)",
+    "dest": "/docs/std/hash/{0}",
+    "status": 302
+  },
+  {
+    "source": "/docs/std/memory/unsafe_pointer/(.*)",
+    "dest": "/docs/std/memory/pointer/Pointer/",
+    "status": 302
+  },
+  {
+    "source": "/docs/(?:stdlib|lib)/?",
+    "dest": "/docs/std/",
+    "status": 302
+  },
+  {
+    "source": "/docs/(?:stdlib|lib)/(.*)",
+    "dest": "/docs/std/{0}",
+    "status": 302
+  },
+  {
+    "source": "/docs/(vision|roadmap|faq)/?",
+    "dest": "https://mojolang.org/project/{0}/",
+    "status": 301
+  },
+  {
+    "source": "/docs/(vision|roadmap|faq)\\.md",
+    "dest": "https://mojolang.org/project/{0}.md",
+    "status": 301
   },
   {
     "source": "/nightly/releases/(.*)",

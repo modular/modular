@@ -19,7 +19,7 @@ from std.python.bindings import PythonModuleBuilder, raise_python_exception
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
+def PyInit_mojo_module() abi(.c) -> PythonObject:
     try:
         var b = PythonModuleBuilder("mojo_module")
 
@@ -247,7 +247,7 @@ def fastcall_concat(
     py_self: PyObjectPtr,
     args: Pointer[PyObjectPtr, MutUntrackedOrigin],
     nargs: Py_ssize_t,
-) abi("C") -> PyObjectPtr:
+) abi(.c) -> PyObjectPtr:
     """Hand-written METH_FASTCALL wrapper that concatenates `nargs` strings.
 
     Exercises the `def_py_c_function(PyCFunctionFast, ...)` overload directly:

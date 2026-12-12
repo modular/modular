@@ -33,14 +33,14 @@ def main():
 ```
 
 Example using `call_location()` for a custom assertion that reports the
-caller's location. Note that `@always_inline` is required for `call_location()`
+caller's location. Note that `@inline(.always)` is required for `call_location()`
 to work - the function must be inlined so the compiler can capture the caller's
 location:
 
 ```mojo
 from std.reflection import call_location
 
-@always_inline  # Required for call_location() to work
+@inline(.always)  # Required for call_location() to work
 def my_assert(cond: Bool, msg: String = "assertion failed") raises:
     if not cond:
         raise Error(call_location().prefix(msg))
@@ -91,7 +91,7 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
     var _file_name: StaticString
     """The file name."""
 
-    @always_inline
+    @inline(.always)
     @doc_hidden
     def __init__(out self, line: Int, col: Int, file_name: StaticString):
         """Constructs a `SourceLocation` from line, column, and file name.
@@ -110,7 +110,7 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
         self._col = col
         self._file_name = file_name
 
-    @always_inline
+    @inline(.always)
     def line(self) -> Int:
         """Returns the 1-indexed line number.
 
@@ -119,7 +119,7 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
         """
         return self._line
 
-    @always_inline
+    @inline(.always)
     def column(self) -> Int:
         """Returns the 1-indexed column number.
 
@@ -128,7 +128,7 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
         """
         return self._col
 
-    @always_inline
+    @inline(.always)
     def file_name(self) -> StaticString:
         """Returns the file name.
 
@@ -137,7 +137,7 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
         """
         return self._file_name
 
-    @no_inline
+    @inline(.never)
     def prefix[T: Writable](self, msg: T) -> String:
         """Returns the given message prefixed with the source location.
 
@@ -161,30 +161,30 @@ struct SourceLocation(TrivialRegisterPassable, UnsafeSingleNicheable, Writable):
         """
         writer.write(self._file_name, ":", self._line, ":", self._col)
 
-    comptime _LineNiche = -1
-    comptime _LineByteOffset = reflect[Self].field_offset[name="_line"]()
+    comptime _line_niche = -1
+    comptime _line_byte_offset = reflect[Self].field_offset[name="_line"]()
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     @doc_hidden
     def write_niche(memory: MutPointer[MaybeUninit[Self], _]):
         memory.unsafe_bitcast[Byte]().unsafe_offset(
-            Self._LineByteOffset
-        ).unsafe_bitcast[Int]().write(Self._LineNiche)
+            Self._line_byte_offset
+        ).unsafe_bitcast[Int]().write(Self._line_niche)
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     @doc_hidden
     def isa_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> Bool:
         return (
             memory.unsafe_bitcast[Byte]()
-            .unsafe_offset(Self._LineByteOffset)
+            .unsafe_offset(Self._line_byte_offset)
             .unsafe_bitcast[Int]()[]
-            == Self._LineNiche
+            == Self._line_niche
         )
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def source_location() -> SourceLocation:
     """Returns the location for where this function is called.
 
@@ -206,35 +206,41 @@ def source_location() -> SourceLocation:
         log_message("hello")  # Prints: [ /path/to/file.mojo : 4 ] hello
     ```
     """
-    var line, col, file_name = __mlir_op.`kgen.source_loc`[
+    var line, col, file_name, file_size = __mlir_op.`kgen.source_loc`[
         inlineCount=Int(0).__mlir_index__(),
         _type=Tuple[
             __mlir_type.index,
             __mlir_type.index,
-            __mlir_type.`!kgen.string`,
+            __mlir_type.`!kgen.pointer<scalar<si8>>`,
+            __mlir_type.index,
         ],
     ]()
 
     return SourceLocation(
         Int(SIMDLength(mlir_value=line)),
         Int(SIMDLength(mlir_value=col)),
-        StaticString(file_name),
+        StaticString(
+            _static_bytes=ImmPointer[_, ImmStaticOrigin](
+                kgen_pointer=file_name
+            ).unsafe_bitcast[Byte](),
+            length=Int(mlir_value=file_size),
+        ),
     )
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def call_location[*, inline_count: Int = 1]() -> SourceLocation:
     """Returns the location for where the caller of this function is called.
 
     An optional `inline_count` parameter can be specified to skip over that many
     levels of calling functions.
 
-    This should only be used when enclosed in a series of `@always_inline` or
-    `@always_inline("nodebug")` function calls, where the layers of calling
+    This should only be used when enclosed in a series of `@inline(.always)` or
+    `@inline(.nodebug)` function calls, where the layers of calling
     functions is no fewer than `inline_count`.
 
     For example, when `inline_count = 1`, only the caller of this function needs
-    to be `@always_inline` or `@always_inline("nodebug")`. This function will
+    to be `@inline(.always)` or `@inline(.nodebug)`. This function will
     return the source location of the caller's invocation.
 
     When `inline_count = 2`, the caller of the caller of this function also
@@ -256,7 +262,7 @@ def call_location[*, inline_count: Int = 1]() -> SourceLocation:
     ```mojo
     from std.reflection import call_location
 
-    @always_inline  # Required for call_location() to work
+    @inline(.always)  # Required for call_location() to work
     def assert_positive(value: Int) raises:
         # call_location() returns where assert_positive() was called,
         # not where call_location() itself is called.
@@ -270,17 +276,23 @@ def call_location[*, inline_count: Int = 1]() -> SourceLocation:
             print(e)
     ```
     """
-    var line, col, file_name = __mlir_op.`kgen.source_loc`[
+    var line, col, file_name, file_size = __mlir_op.`kgen.source_loc`[
         inlineCount=inline_count.__mlir_index__(),
         _type=Tuple[
             __mlir_type.index,
             __mlir_type.index,
-            __mlir_type.`!kgen.string`,
+            __mlir_type.`!kgen.pointer<scalar<si8>>`,
+            __mlir_type.index,
         ],
     ]()
 
     return SourceLocation(
         Int(SIMDLength(mlir_value=line)),
         Int(SIMDLength(mlir_value=col)),
-        StaticString(file_name),
+        StaticString(
+            _static_bytes=ImmPointer[_, ImmStaticOrigin](
+                kgen_pointer=file_name
+            ).unsafe_bitcast[Byte](),
+            length=Int(mlir_value=file_size),
+        ),
     )

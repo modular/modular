@@ -1,0 +1,443 @@
+---
+title: 'Tour of functions'
+sidebar_label: 'Functions'
+description: >
+  Write functions: typed arguments and return types, default values and
+  keyword arguments, Optional results, mutable arguments, and compile-time
+  parameters.
+---
+
+<!--
+Compiler verified: 2026-11-11, Mojo 1.2.0.dev2026100205.
+Last updated: 2026-11-11 (add parameterized functions).
+Code: /Mojo/docs/site/code/manual/tour/functions/
+Links: std and reference links and anchors checked against mojolang.org.
+-->
+
+Mojo functions are defined with `def` and offer a variety of features to
+write clear, safe, and high-performance code.
+
+In this section, declare functions, set default argument
+values, pass arguments by keyword, return results, accept mutable arguments
+to change the caller's variable in place, and pass compile-time parameters.
+
+## Define a function with typed arguments
+
+A function must be declared with `def` and list each argument with its type.
+If it has a return type, put it after `->`.
+
+```mojo
+def add(left: Int, right: Int) -> Int:
+    return left + right
+
+def main():
+    print(add(2, 3))
+```
+
+```output
+5
+```
+
+:::note Takeaways
+
+- By default, arguments are read-only references, so you can't assign a new
+  value to them inside the function. You'll see how to make them mutable later.
+- A function with a
+  [return type](/docs/reference/function-declarations/#return-type) must
+  return a value for every code path.
+
+:::
+
+## Add argument defaults and pass values by keyword
+
+When an argument declares a default value, the caller can omit that argument.
+Using keyword arguments allows the caller to pass arguments by name in any
+order:
+
+```mojo
+def scale(n: Int, factor: Int = 2) -> Int:
+    return n * factor
+
+def main():
+    print(scale(5))
+    print(scale(5, factor=3))
+    print(scale(factor=4, n=5))
+```
+
+The first call uses the default. The others name `factor` or both
+arguments by keyword:
+
+```output
+10
+15
+20
+```
+
+:::note Takeaways
+
+- `factor: Int = 2` specifies the argument's [default
+  value](/docs/reference/function-declarations/#default-values). A call
+  omitting `factor` defaults to `2`.
+- `factor=3` passes an argument by
+  [keyword](/docs/reference/expressions/#positional-and-keyword-arguments).
+  Keyword arguments can be in any order, as the third call shows.
+- Once an argument uses a default, every positional argument declared after
+  it must also declare a default. The compiler rejects a required argument
+  that follows an optional one.
+
+:::
+
+## Return `None` with `Optional`
+
+When a function sometimes has no result, you can declare `Optional[T]` as
+the return type, where `T` is the type of the normal result, and return
+`None` in that case:
+
+```mojo
+def countdown(n: Int) -> Optional[Int]:
+    if n <= 0:
+        return None
+    return n - 1
+
+def main():
+    var n = 3
+    var remaining: Optional[Int]
+    while remaining := countdown(n):
+        n = remaining.value()
+        print(n)
+```
+
+The loop stops when `countdown()` returns `None`:
+
+```output
+2
+1
+0
+```
+
+:::note Takeaways
+
+- An `Optional[Int]` holds an `Int` or nothing. Returning `None` creates an
+  empty `Optional`. Returning an `Int` wraps it in an `Optional` for you.
+
+- Bracket notation on a type like `Optional[Int]` is called
+  [parameterization](/docs/manual/parameters/). It's a way to generate a
+  specific type at compile time. That is, instead of hard-coding different
+  types of `Optional` for every possible type, you just specify the type
+  you want to be optional inside the brackets.
+
+- An [`Optional`](/docs/std/collections/optional/Optional/) is true when it
+  holds any value. The last result holds `0`, which is normally falsy, but
+  it's in an `Optional`, so the loop still runs. Optionals care whether
+  a value is present, not whether that value is truthy.
+
+- `:=` is the [walrus
+  operator](/docs/reference/expressions/#walrus-operator) (look at it
+  sideways). It assigns a value _and_ evaluates to that value. When
+  `countdown()` returns `None`, the `while` loop stops.
+
+- The walrus operator assigns to a name that already exists. It doesn't
+  declare one, so declare `remaining` before the loop.
+
+- [`value()`](/docs/std/collections/optional/Optional/#value) returns the
+  value in the `Optional`. On an empty `Optional`, it aborts the program.
+  Always check that the `Optional` isn't empty before calling `value()`.
+
+:::
+
+## Make an argument mutable with `mut`
+
+By default, function arguments are immutable references, so you can't
+change their values. To make an argument a mutable reference, mark it with
+`mut`. Then, if you change the value inside the function, it changes the
+caller's variable in place.
+
+```mojo
+def step_down(mut number: Int) -> Bool:
+    if number == 0:
+        return False
+    number -= 1
+    return True
+
+def main():
+    var n = 3
+    while step_down(n):
+        print(n)
+```
+
+Assigning to `number` inside `step_down()` changes `n` in `main()`:
+
+```output
+2
+1
+0
+```
+
+:::note Takeaways
+
+- `mut` makes `number` a mutable reference. Changing `number` inside
+  `step_down()` also changes `n` in `main()`.
+- A `mut` argument can't specify a default value. The function changes the
+  caller's variable, so the caller must always supply one.
+- The caller must pass a value that can change, such as a variable. Passing a
+  literal like `3` is a compile error.
+- To instead copy the argument into a variable owned by the function, use the
+  `var` keyword. For more details, read about all the
+  [function argument conventions](/docs/reference/function-declarations/#argument-conventions).
+
+:::
+
+## Parameterize a function
+
+Just like `Optional[Int]` supplies `Int` as a compile-time parameter, a
+function can also accept parameters in square brackets. Mojo uses the
+parameter values to create specialized versions of the function at compile
+time.
+
+When a function must know a value at compile time, pass it as a parameter.
+In the following example, `size` is part of the return type, so it has to
+be known at compile time:
+
+```mojo
+def filled[size: Int](value: Int) -> Array[Int, size]:
+    return Array[Int, size](fill=value)
+
+def main():
+    print(filled[4](7))
+```
+
+```output
+[7, 7, 7, 7]
+```
+
+In Mojo, "parameter" always means a compile-time value, and "argument"
+always means a run-time value. The array `size` can't be passed as an
+argument because `Array[Int, size]` works only if `size` is known at
+compile time.
+
+The first parameter to `Array` is a _type parameter_, a compile-time
+parameter that accepts a type rather than a value like `4`.
+
+Functions can also use type parameters. In the following example, the
+parameter `T` specifies the type of the argument `value`. The constraint
+`T: Sized` limits `T` to types that conform to the `Sized` trait, such as
+`List` and `Array`:
+
+```mojo
+def is_empty[T: Sized](value: T) -> Bool:
+    return len(value) == 0
+
+def main():
+    var empty: List[Int] = []
+    var nums = [1, 2, 3]
+    print(is_empty(empty))
+    print(is_empty(nums))
+```
+
+```output
+True
+False
+```
+
+The parameter name can be anything, but `T` is a common naming convention
+for a type parameter (you can change it to `type` or `Type` or something
+else).
+
+You don't have to specify the type parameter `T` at the call site. Mojo
+infers it from the given argument value: `List[Int]` for `empty`, and
+`Array[Int, 3]` for `nums`. This way, the single `is_empty()` definition
+covers both argument types (and more).
+
+:::note Takeaways
+
+- Parameters go in `[]` and are known at compile time. Arguments go in
+  `()` and are supplied at run time. For more, see
+  [parameterization](/docs/manual/parameters/).
+- `filled[4](7)` passes `4` as a parameter because it appears in the
+  return type `Array[Int, size]`. A runtime `var` isn't enough.
+- `[T: Sized]` declares a type parameter `T` with a trait constraint.
+  The constraint ensures that the function can use
+  [`len()`](/docs/std/builtin/len/len/) on its argument. The compiler
+  infers `T` from the argument, so you can call `is_empty(empty)`
+  rather than `is_empty[List[Int]](empty)`.
+
+:::
+
+## What you learned
+
+- **Expressions**: keyword arguments in calls, and the walrus operator
+- **Control flow**: `while` loops that test a variable you advance
+- **Functions**: read-only arguments, a `return` on every path, default
+  values, keyword arguments, `mut` arguments, and compile-time parameters
+- **Types**: `Optional`, `None`, `value()`, `Array`, `List`, and `Sized`
+
+## Test yourself
+
+Predict the output or solve the problem in each of these examples.
+
+### Predict the output of the function calls
+
+What does this print?
+
+```mojo
+def subtract(x: Int, y: Int = 1) -> Int:
+    return x - y
+
+def main():
+    print(subtract(y=5, x=3))
+    print(subtract(3))
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+-2
+2
+```
+
+The first call passes both arguments by name, so their order doesn't matter.
+The second call uses the default value for `y`.
+
+</details>
+
+### Fix the problem with the walrus operator
+
+What's wrong with this code?
+
+```mojo
+def countdown(n: Int) -> Optional[Int]:
+    if n <= 0:
+        return None
+    return n - 1
+
+def main():
+    var n = 3
+    while remaining := countdown(n):
+        n = remaining.value()
+    print(n)
+```
+
+<details>
+<summary>Answer</summary>
+
+The walrus operator can only assign to an existing name, so you need to
+declare `remaining` before the loop:
+
+```mojo
+    var remaining: Optional[Int]
+    while remaining := countdown(n):
+```
+
+The program then prints `0`.
+
+</details>
+
+### Fix the problem with the arguments
+
+What's wrong with this code?
+
+```mojo
+def subtract(left: UInt8, right: UInt8) -> UInt8:
+    return left - right
+
+def main():
+    var a: UInt8 = 10
+    var b: UInt8 = 3
+    print(subtract(b, a))
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+249
+```
+
+The call passes the arguments in the wrong order. It subtracts `10` from `3`
+instead of `3` from `10`. `UInt8` is unsigned and wraps, so `3 - 10` is `249`
+instead of a negative number. You can simply swap the arguments to get the
+correct result or specify the arguments by name.
+
+Perhaps better, update the function to raise an error if the result would be
+out of range:
+
+```mojo
+def subtract(left: UInt8, right: UInt8) raises Error -> UInt8:
+    if left < right:
+        raise Error("result is negative")
+    return left - right
+```
+
+For more about raising errors, see
+[Errors](/docs/manual/tour/errors).
+
+</details>
+
+### Fix the problem with the `Optional` access
+
+What's wrong with this code?
+
+```mojo
+def countdown(n: Int) -> Optional[Int]:
+    if n <= 0:
+        return None
+    return n - 1
+
+def main():
+    var remaining = countdown(0)
+    print(remaining.value())
+    print("done")
+```
+
+<details>
+<summary>Answer</summary>
+
+The program aborts and prints nothing. `countdown(0)` returns `None`, so
+`remaining` is empty, and `value()` on an empty `Optional` ends the
+program. Always check that remaining isn't empty before calling `value()`
+or use pattern matching:
+
+```mojo
+    if remaining:
+        print(remaining.value())
+    print("done")
+
+    # Or use pattern matching:
+
+    if case .some(value) = remaining:
+        print(value)
+    print("done")
+```
+
+</details>
+
+### Fix the compile-time size
+
+Why doesn't this compile?
+
+```mojo
+def filled[size: Int](value: Int) -> Array[Int, size]:
+    return Array[Int, size](fill=value)
+
+def main():
+    var size = 4
+    print(filled[size](7))
+```
+
+<details>
+<summary>Answer</summary>
+
+The code doesn't compile. `size` is a runtime variable, but
+`filled[size]` needs a compile-time value because `size` is part of the
+return type `Array[Int, size]`. Declare it with `comptime`:
+
+```mojo
+def main():
+    comptime size = 4
+    print(filled[size](7))
+```
+
+This prints `[7, 7, 7, 7]`.
+
+</details>

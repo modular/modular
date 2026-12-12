@@ -22,25 +22,25 @@ comptime BLOCK_SIZE = 256
 comptime WARP_SIZE = 32
 
 
-@always_inline
+@inline(.always)
 def max_op(a: Float32, b: Float32) -> Float32:
     if a > b:
         return a
     return b
 
 
-@always_inline
+@inline(.always)
 def sum_op(a: Float32, b: Float32) -> Float32:
     return a + b
 
 
 # Robust Block Reduce using Shared Memory (No Shuffle)
-@always_inline
+@inline(.always)
 def block_reduce[
     op: def(Float32, Float32) thin -> Float32
 ](
     val: Float32,
-    shared_mem: UnsafePointer[Float32, MutAnyOrigin, address_space=.SHARED],
+    shared_mem: MutPointer[Float32, _, address_space=.shared],
 ) -> Float32:
     var tid = thread_idx.x
     var smem = shared_mem
@@ -63,9 +63,9 @@ def block_reduce[
 
 
 def softmax_kernel(
-    S: UnsafePointer[Float32, MutAnyOrigin],
-    D: UnsafePointer[Float32, MutAnyOrigin],
-    P: UnsafePointer[Float32, MutAnyOrigin],
+    S: ImmPointer[Float32, ImmUntrackedOrigin],
+    D: MutPointer[Float32, MutUntrackedOrigin],
+    P: MutPointer[Float32, MutUntrackedOrigin],
     N_dev: Int32,
 ):
     # Int is not device-passable; widen the fixed-width arg.
@@ -76,21 +76,21 @@ def softmax_kernel(
     var temp_store = unsafe_stack_allocation[
         BLOCK_SIZE,
         Float32,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
     var broadcast_slot = unsafe_stack_allocation[
         1,
         Float32,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     var row = block_idx.x
     var tid = thread_idx.x
 
-    var S_row = S + (row * N)
-    var P_row = P_ptr + (row * N)
+    var S_row = S.unsafe_offset(row * N)
+    var P_row = P_ptr.unsafe_offset(row * N)
 
-    var neg_inf = Float32(-3.40282e38)
+    comptime neg_inf = Float32(-3.40282e38)
     var max_val_thread = neg_inf
 
     var col = tid
@@ -103,9 +103,7 @@ def softmax_kernel(
 
     barrier()
 
-    var max_val_row = block_reduce[max_op](
-        max_val_thread, temp_store.as_unsafe_any_origin()
-    )
+    var max_val_row = block_reduce[max_op](max_val_thread, temp_store)
 
     if tid == 0:
         broadcast_slot[0] = max_val_row
@@ -121,9 +119,7 @@ def softmax_kernel(
 
     barrier()
 
-    var sum_row = block_reduce[sum_op](
-        sum_thread, temp_store.as_unsafe_any_origin()
-    )
+    var sum_row = block_reduce[sum_op](sum_thread, temp_store)
 
     if tid == 0:
         broadcast_slot[0] = sum_row
@@ -143,12 +139,12 @@ def softmax_kernel(
 
 
 def cpu_softmax(
-    h_S: UnsafePointer[mut=False, Float32, _],
-    h_P: UnsafePointer[mut=True, Float32, _],
+    h_S: ImmPointer[Float32, _],
+    h_P: MutPointer[Float32, _],
     N: Int,
 ):
     var P_ptr = h_P
-    var neg_inf = Float32(-3.40282e38)
+    comptime neg_inf = Float32(-3.40282e38)
     for i in range(N):
         var max_val = neg_inf
         for j in range(N):
@@ -182,16 +178,16 @@ def main() raises:
         var size_D = N
         var size_P = N * N
 
-        var h_S = alloc[Float32](size_S)
-        var h_D = alloc[Float32](size_D)
-        var h_P = alloc[Float32](size_P)
-        var h_P_ref = alloc[Float32](size_P)
+        var h_S = List(length=size_S, fill=Float32(0))
+        var h_D = List(length=size_D, fill=Float32(0))
+        var h_P = List(length=size_P, fill=Float32(0))
+        var h_P_ref = List(length=size_P, fill=Float32(0))
 
-        rand(h_S, size_S)
+        rand(h_S)
         for k in range(size_S):
             h_S[k] = h_S[k] * 10.0 - 5.0
 
-        cpu_softmax(h_S, h_P_ref, N)
+        cpu_softmax(h_S.unsafe_ptr(), h_P_ref.unsafe_ptr(), N)
 
         var d_S = device.enqueue_create_buffer[.float32](size_S)
         var d_D = device.enqueue_create_buffer[.float32](size_D)
@@ -229,7 +225,6 @@ def main() raises:
         else:
             print("FAILED")
 
-        h_S.free()
-        h_D.free()
-        h_P.free()
-        h_P_ref.free()
+        # Keep these host lists alive until their async copies complete.
+        _ = h_S^
+        _ = h_D^

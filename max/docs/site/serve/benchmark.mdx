@@ -1,0 +1,474 @@
+---
+title: Benchmark MAX on NVIDIA or AMD GPUs
+sidebar_label: Benchmark performance
+description: Learn how to use our benchmarking script to measure the performance of MAX.
+is_tutorial: true
+---
+
+import InstallMAX from '../_includes/install-modular.mdx';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+import Requirements from '@site/src/components/Requirements';
+import { requirementsWithDockerAndGPU } from '../requirements';
+
+In this tutorial, you'll deploy a MAX inference endpoint using our
+[GPU-enabled containers](/container) and evaluate endpoint performance with
+the [`max benchmark`](/cli/benchmark) CLI command. You'll collect key
+metrics such as request throughput, latency, and token throughput to benchmark
+under production-like workloads and establish a baseline before scaling or
+integrating MAX into your deployments.
+
+:::caution Datacenter GPU required
+
+For the best performance, use an **NVIDIA B200 / H200 / H100** or **AMD
+MI355X / MI325X / MI300X**.
+
+MAX can serve models on a wide range of CPUs and GPUs, but the largest models
+require memory that's available only on the latest datacenter GPUs. This
+tutorial uses [Qwen/Qwen3.8-27B](https://huggingface.co/Qwen/Qwen3.8-27B),
+which needs a GPU with more than 80 GB of memory.
+
+:::
+
+Deploying AI inference workloads means balancing accuracy, latency, and cost.
+This tutorial benchmarks a Qwen3.8 endpoint with the `max benchmark` CLI
+command, which reports the following metrics:
+
+- Request throughput
+- Input and output token throughput
+- Time-to-first-token (TTFT)
+- Time per output token (TPOT)
+
+We adapted the benchmark from vLLM, with additions such as client-side GPU
+metric collection tailored to MAX. You can see the
+[benchmark script
+source](https://github.com/modular/modular/tree/main/max/python/max/benchmark).
+
+An AI coding agent can run the benchmark for you with the `benchmark-model`
+skill, which drives load against an endpoint you're already serving and
+reports the same throughput and latency metrics, plus GPU utilization when it
+runs on the same NVIDIA host as the endpoint. See
+[Modular skills](/coding-assistants#skills) to install it.
+
+System requirements:
+
+<Requirements requirementsData={requirementsWithDockerAndGPU}
+url="/system-requirements/" />
+
+:::note
+
+This tutorial targets production environments using Docker, which can be
+difficult to set up with GPU access on some systems. If you have any trouble
+with Docker, you can instead run benchmarks on an endpoint created with the
+[`max serve`](/cli/serve) command. For instructions, see the
+[quickstart guide](/get-started).
+
+:::
+
+## Start the model endpoint
+
+From here on, run commands on the system with your GPU.
+If you haven't already, open a shell to that system now.
+
+We provide a pre-configured GPU-enabled Docker container that simplifies
+deploying an endpoint with MAX. For more information, see [MAX
+container](/container).
+
+Use this command to pull the MAX container and start the model endpoint:
+
+<Tabs groupId="docker">
+  <TabItem value="nvidia" label="NVIDIA">
+
+  ```bash
+  docker run --rm --gpus=all \
+    --ipc=host \
+    -p 8000:8000 \
+    -v ~/.cache/huggingface:/root/.cache/huggingface \
+    -v ~/.cache/max_cache:/opt/venv/share/max/.max_cache \
+    modular/max-nvidia-full:latest \
+    --model Qwen/Qwen3.8-27B
+  ```
+
+  </TabItem>
+  <TabItem value="amd" label="AMD">
+
+  ```bash
+  docker run \
+    --device /dev/kfd \
+    --device /dev/dri \
+    --group-add video \
+    --ipc=host \
+    -p 8000:8000 \
+    -v ~/.cache/huggingface:/root/.cache/huggingface \
+    -v ~/.cache/max_cache:/opt/venv/share/max/.max_cache \
+    modular/max-amd:latest \
+    --model Qwen/Qwen3.8-27B
+  ```
+
+  </TabItem>
+</Tabs>
+
+If you want to try a different model, see our
+[supported models](/models/).
+
+The endpoint is running when you see the following terminal
+message (Docker prints [JSON logs by default](/container#logs)):
+
+```output
+🚀 Server ready on http://0.0.0.0:8000 (Press CTRL+C to quit)
+```
+
+## Start benchmarking
+
+Open a second terminal and install the `max[all]` or `max[benchmark]` package
+to get the `max` CLI.
+
+### Set up your environment
+
+<InstallMAX folder="max-benchmark"/>
+
+### Benchmark the model
+
+To benchmark MAX with the `sonnet` dataset, use this command:
+
+```bash
+max benchmark \
+  --model Qwen/Qwen3.8-27B \
+  --backend modular \
+  --endpoint /v1/chat/completions \
+  --dataset-name sonnet \
+  --num-prompts 500 \
+  --sonnet-input-len 550 \
+  --output-lengths 256 \
+  --sonnet-prefix-len 200
+```
+
+The `sonnet` dataset is a text file of poem lines that ships with MAX, so
+the command doesn't download a dataset.
+
+:::note
+
+By default, this sends requests to `localhost:8000`, but you can override the
+address with the `--host` and `--port` arguments.
+
+`max benchmark` downloads the model's tokenizer from Hugging Face, so you must
+have permission to write to your Hugging Face cache. You might need to change
+permissions with `chown`.
+
+:::
+
+When you want to save your own benchmark configurations, you can define one in a
+YAML file and pass it to the `--config-file` option. For example, this file
+runs the same benchmark as the previous command:
+
+```yaml title="qwen3.8-sonnet.yaml"
+benchmark_config:
+  model: Qwen/Qwen3.8-27B
+  backend: modular
+  endpoint: /v1/chat/completions
+  dataset_name: sonnet
+  num_prompts: 500
+  sonnet_input_len: 550
+  output_lengths: 256
+  sonnet_prefix_len: 200
+```
+
+To run the benchmark from the file, use this command:
+
+```sh
+max benchmark --config-file qwen3.8-sonnet.yaml
+```
+
+For more information, including other datasets and configuration options, see
+the [`max benchmark` documentation](/cli/benchmark).
+
+### Use your own dataset
+
+To benchmark with a local file, pass its path to `--dataset-path`. A dataset
+that reads one file takes the path in place of the download, so you can
+benchmark `sharegpt` against a local copy. Every other dataset rejects the
+option. Each dataset expects its own file format. For the datasets that read a
+local file, see [Dataset selection](/cli/benchmark#dataset-selection) in the
+`max benchmark` reference.
+
+The `instruct-coder` dataset downloads its file from Hugging Face unless you
+pass a local copy. The file is a JSON array of objects with an `instruction`,
+an optional `input`, and an `output`. The prompt is the instruction followed by
+the input, and the length of the `output` text sets the output length of the
+request. The dataset skips entries without an `instruction` or an `output`.
+
+To benchmark with a local copy of the dataset, download the file:
+
+```bash
+wget https://huggingface.co/datasets/likaixin/InstructCoder/resolve/main/train.json
+```
+
+Then pass the file with `--dataset-path`:
+
+```bash
+max benchmark \
+  --model Qwen/Qwen3.8-27B \
+  --backend modular \
+  --endpoint /v1/chat/completions \
+  --dataset-name instruct-coder \
+  --dataset-path train.json \
+  --num-prompts 500
+```
+
+To benchmark with your own prompts, write a JSON file with the same format and
+pass its path instead. The dataset sends each entry at most once, so the file
+needs at least as many entries as `--num-prompts`:
+
+```json title="my-prompts.json"
+[
+  {
+    "instruction": "Add type hints to this function.",
+    "input": "def add(a, b):\n    return a + b",
+    "output": "def add(a: int, b: int) -> int:\n    return a + b"
+  }
+]
+```
+
+### Benchmark with image inputs
+
+Vision models such as Qwen3.8 accept image inputs, and a single
+image can add hundreds of prefill tokens, depending on the model's vision
+encoder. `max benchmark` can generate images and mix them into any text
+dataset's requests.
+
+To attach one generated 512x512 image to half of the requests in the `sonnet`
+workload, add the image-mixing flags to the benchmark command:
+
+```bash
+max benchmark \
+  --model Qwen/Qwen3.8-27B \
+  --backend modular \
+  --endpoint /v1/chat/completions \
+  --dataset-name sonnet \
+  --num-prompts 500 \
+  --output-lengths 256 \
+  --image-fraction 0.5 \
+  --image-count 1 \
+  --image-long-side 512 \
+  --image-aspect-ratio 1.0
+```
+
+This run selects half of the requests for images, and each selected request
+carries one 512x512 image.
+
+`--image-fraction` controls image mixing: at the default `0.0` the workload
+stays text-only, and raising it starts mixing images into the selected
+requests. `--image-count` sets how many images each selected request carries,
+`--image-long-side` sets each image's longer pixel dimension, and
+`--image-aspect-ratio` sets width divided by height. `1.0` produces square
+images, values above `1.0` produce landscape images, and values below `1.0`
+produce portrait images.
+
+In a multiturn workload, such as `instruct-coder` with `--num-chat-sessions`,
+`--image-turn` picks which user turn carries the image: `first`, `last`, or
+`every`. `--image-count` then applies to each selected turn.
+
+`--image-count`, `--image-long-side`, and `--image-aspect-ratio` each accept
+a distribution string, so image counts and sizes can vary from request to
+request. `Cat()` samples from a list of values with explicit weights:
+
+```bash
+max benchmark \
+  --model Qwen/Qwen3.8-27B \
+  --backend modular \
+  --endpoint /v1/chat/completions \
+  --dataset-name sonnet \
+  --num-prompts 500 \
+  --output-lengths 256 \
+  --image-fraction 0.5 \
+  --image-long-side "Cat(1024:0.7, 512:0.2, 2048:0.1)"
+```
+
+In this example, 70% of images have a 1024px long side, 20% have 512px,
+and 10% have 2048px. `Cat()` normalizes the weights, so
+`Cat(1024:7, 512:2, 2048:1)` behaves the same, and values without weights are
+equally likely.
+
+The `random` dataset has its own image flags, `--random-image-count` and
+`--random-image-size`, which attach the same fixed image count and size to
+every request. The `random` dataset's image flags and the image-mixing flags
+are mutually exclusive: `max benchmark` exits with an error at startup when
+you set both.
+
+To preview the workload before sending traffic, add `--dry-run`. It samples
+the generated requests and prints distribution statistics, including the
+image count per request and the long-side pixel distribution, without sending
+any benchmark requests. A dry run doesn't need a running server.
+
+For the full flag reference and the distribution grammar, see the
+[`max benchmark` documentation](/cli/benchmark). For a deeper walkthrough, see
+[Mix generated images into any benchmark workload](https://github.com/modular/modular/blob/main/max/python/max/benchmark/benchmarking_mixed_images.md).
+
+## Interpret the results
+
+Your results depend on your hardware, but the structure of the output
+should look like this. This sample comes from the `sonnet` command earlier on
+this page, run with Qwen3.8 on one NVIDIA B200:
+
+```output
+============ Serving Benchmark Result ============
+Successful requests:                     400
+Failed requests:                         0
+Benchmark duration (s):                  35.19
+Total input tokens:                      238428
+Total generated tokens:                  102400
+Total nonempty serving response chunks:  10800
+Input request rate (req/s):              inf
+Request throughput (req/s):              11.36783
+Max Concurrency:                         400
+Total TPM (input+output, whole bench):   581171.41
+------------------Latency Stats-------------------
+┌──────────────────────┬──────────┬─────────┬──────────┬──────────┬──────────┬──────────┐
+│ Metric               │     Mean │     Std │      P50 │      P90 │      P95 │      P99 │
+├──────────────────────┼──────────┼─────────┼──────────┼──────────┼──────────┼──────────┤
+│ TTFT (ms)            │  7241.18 │ 3502.42 │  6899.67 │ 12043.15 │ 12409.65 │ 12764.00 │
+│ TPOT (ms)            │    80.15 │    9.87 │    80.94 │    93.67 │    95.11 │    97.87 │
+│ Step TPOT (ms)       │    78.41 │  142.83 │    54.45 │    57.98 │   135.70 │   897.71 │
+│ ITL (ms)             │   544.78 │   52.86 │   548.32 │   563.97 │   676.95 │   695.89 │
+│ Request Latency (ms) │ 26389.70 │   23.80 │ 26383.27 │ 26450.62 │ 26451.87 │ 26452.46 │
+└──────────────────────┴──────────┴─────────┴──────────┴──────────┴──────────┴──────────┘
+  TPOT = (latency - TTFT) / (output_tokens - 1)
+  Step TPOT = ITL / tokens_per_step, per decode step
+-----------------Throughput Stats-----------------
+┌───────────────────────────┬────────┬───────┬───────┬───────┬───────┬───────┐
+│ Metric                    │   Mean │   Std │   P50 │   P90 │   P95 │   P99 │
+├───────────────────────────┼────────┼───────┼───────┼───────┼───────┼───────┤
+│ Input throughput (tok/s)  │ 100.02 │ 73.92 │ 67.42 │ 43.57 │ 18.67 │ 17.98 │
+│ Output throughput (tok/s) │  14.90 │  8.60 │ 12.39 │ 10.68 │ 10.51 │ 10.22 │
+└───────────────────────────┴────────┴───────┴───────┴───────┴───────┴───────┘
+  Throughput P90/P95/P99 are reversed (bottom 10/5/1%; higher is better)
+┌──────────────────────────────────────┬────────┬───────┬───────┬───────┬───────┬───────┐
+│ Metric                               │   Mean │   P50 │   P75 │   P90 │   P95 │   P99 │
+├──────────────────────────────────────┼────────┼───────┼───────┼───────┼───────┼───────┤
+│ Interactivity (tok/s)                │  13.10 │ 12.39 │ 11.56 │ 10.68 │ 10.51 │ 10.22 │
+│ Full-response interactivity (tok/s)  │  13.10 │ 12.39 │ 11.56 │ 10.68 │ 10.51 │ 10.22 │
+│ E2E normalized interactivity (tok/s) │   9.09 │  9.70 │  7.97 │  7.89 │  7.29 │  7.29 │
+└──────────────────────────────────────┴────────┴───────┴───────┴───────┴───────┴───────┘
+  Interactivity is content-bounded (first to last content chunk); full-response spans to request completion; E2E normalized is content-bounded with TTFT included
+-------------------Cache Stats--------------------
+Global Cached Token Rate:                0.00      %
+┌────────────────────────────────┬────────┬───────┬───────┬───────┬───────┬───────┐
+│ Metric                         │   Mean │   Std │   P50 │   P90 │   P95 │   P99 │
+├────────────────────────────────┼────────┼───────┼───────┼───────┼───────┼───────┤
+│ Per-Turn Cached Token Rate (%) │   0.00 │  0.00 │  0.00 │  0.00 │  0.00 │  0.00 │
+└────────────────────────────────┴────────┴───────┴───────┴───────┴───────┴───────┘
+-------------------Token Stats--------------------
+Max input tokens:                        569
+Max output tokens:                       256
+Max total tokens:                        825
+---GPU Statistics (aggregated across 1 device)----
+┌────────────────────────────┬───────────┬───────┬───────────┬───────────┬───────────┬───────────┐
+│ Metric                     │      Mean │   Std │       P50 │       P90 │       P95 │       P99 │
+├────────────────────────────┼───────────┼───────┼───────────┼───────────┼───────────┼───────────┤
+│ Peak GPU memory (MiB)      │ 174839.81 │  0.00 │ 174839.81 │ 174839.81 │ 174839.81 │ 174839.81 │
+│ Available GPU memory (MiB) │   7784.50 │  0.00 │   7784.50 │   7784.50 │   7784.50 │   7784.50 │
+│ GPU utilization (%)        │    100.00 │  0.00 │    100.00 │    100.00 │    100.00 │    100.00 │
+└────────────────────────────┴───────────┴───────┴───────────┴───────────┴───────────┴───────────┘
+  For per-GPU metrics, dump the result JSON instead (--result-filename)
+------------------CPU Statistics------------------
+CPU utilization user (%):                451.52
+CPU utilization system (%):              34.17
+```
+
+After these sections, the output shows run diagnostics and the metrics that
+`max benchmark` scrapes from the server's Prometheus endpoint. The command also
+saves the results in a `sweep-serving-<timestamp>` directory.
+
+By default, `max benchmark` detects the steady-state window of the run and
+reports metrics over that window, so the request counts can be lower than
+`--num-prompts`. In this run, 400 of the 500 requests fall in the window. To
+report metrics over every request, add `--no-steady-state-filtering`.
+
+For a description of each metric, see [Output](/cli/benchmark#output) in the
+`max benchmark` reference.
+
+### Measure latency with finite request rates
+
+Latency metrics like time-to-first-token (TTFT) and time per output token
+(TPOT) are most meaningful when the endpoint keeps up with the request rate.
+When the endpoint is overloaded, requests queue, and queue time dominates the
+results: a benchmark with more prompts produces a deeper queue and higher
+measured latency.
+
+To control the queue depth, set the average request rate with the
+`--request-rate` flag. Requests then arrive at randomized intervals,
+averaging `N` requests per second.
+
+### Comparing to alternatives
+
+You can run `max benchmark` against other LLM serving frameworks to compare
+their performance with MAX. Before running the benchmark, set up and launch the
+corresponding inference engine so the benchmark can send requests to it. Then
+set `--backend` to the value for that server.
+
+The following table lists the `--backend` values:
+
+| Server       | `--backend` values                  |
+|--------------|-------------------------------------|
+| MAX          | `modular` (default), `modular-chat` |
+| vLLM         | `vllm`, `vllm-chat`                 |
+| SGLang       | `sglang`, `sglang-chat`             |
+| TensorRT-LLM | `trtllm`, `trtllm-chat`             |
+| ATOM         | `atom`, `atom-chat`                 |
+| TokenSpeed   | `tokenspeed`, `tokenspeed-chat`     |
+
+Each `-chat` value works the same as the value without the suffix. The
+`--endpoint` option sets the API that requests use, such as
+`/v1/chat/completions` or `/v1/completions`. The backend sets how
+`max benchmark` checks that the server is ready and resets its prefix cache.
+For details, see the [`max benchmark` reference](/cli/benchmark).
+
+:::tip Optional cleanup
+
+When you're done benchmarking, you can clean up the Docker image with the
+following command:
+
+<Tabs groupId="cleanup">
+  <TabItem value="nvidia" label="NVIDIA">
+
+  ```bash
+  docker rmi $(docker images -q modular/max-nvidia-full:latest)
+  ```
+
+  </TabItem>
+  <TabItem value="amd" label="AMD">
+
+  ```bash
+  docker rmi $(docker images -q modular/max-amd:latest)
+  ```
+
+  </TabItem>
+</Tabs>
+
+:::
+
+## Next steps
+
+Now that you have detailed benchmarking results, you can explore more advanced
+scaling optimizations:
+
+- [Deploy MAX on a cloud GPU](/serve/local-to-cloud/): Serve a model on a
+  GPU VM from any cloud provider.
+- [Using LoRA adapters](/serve/lora-adapters): Use LoRA adapters with MAX
+  to serve task-specific, fine-tuned variants of LLMs.
+- [The `benchmark-model` skill](https://github.com/modular/skills/tree/main/benchmark-model):
+  An AI coding agent skill that runs this benchmark workflow for you, then hands
+  off to the `profile-model` skill when the numbers show a bottleneck. See
+  [GPU system profiling](/gpu-system-profiling) for that next step.
+
+To read more about our performance methodology, see our blog post,
+[MAX GPU: State of the Art Throughput on a New GenAI platform](https://www.modular.com/blog/max-gpu-state-of-the-art-throughput-on-a-new-genai-platform).
+
+You can also share your experience on the [Modular
+Forum](https://forum.modular.com/) and in our [Discord
+Community](https://discord.gg/modular).
+
+Read the LLM Inference Handbook to learn more about
+[inference metrics](https://handbook.modular.com/llm-inference-basics/llm-inference-metrics/)
+and
+[performance benchmarks](https://handbook.modular.com/inference-optimization/llm-performance-benchmarks/).

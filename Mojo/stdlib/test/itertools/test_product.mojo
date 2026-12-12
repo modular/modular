@@ -16,7 +16,6 @@ from std.itertools.itertools import _Product2, _Product3, _Product4
 from std.testing import (
     TestSuite,
     assert_equal,
-    assert_false,
     assert_true,
     assert_raises,
 )
@@ -59,8 +58,8 @@ def test_product2() raises:
     assert_equal(elem[0], "hello")
     assert_equal(elem[1], 30)
 
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_product2_param() raises:
@@ -121,8 +120,8 @@ def test_product2_unequal() raises:
     assert_equal(elem[0], "holla")
     assert_equal(elem[1], 30)
 
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_product3() raises:
@@ -175,8 +174,8 @@ def test_product3() raises:
     assert_equal(elem[1], 20)
     assert_equal(elem[2], 200)
 
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_product3_param() raises:
@@ -258,7 +257,7 @@ def test_product_bounds() raises:
     var it = product(range(3), range(2))
     for i in range(6, -1, -1):
         assert_equal(it.bounds()[0], i)
-        assert_equal(it.bounds()[1].value(), i)
+        assert_equal(it.bounds()[1], Optional(i))
         try:
             _ = next(it)
         except:
@@ -391,7 +390,7 @@ def test_product2_owned() raises:
     assert_equal(elem[0], 3)
     assert_equal(elem[1], 20)
 
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = it.__next__()
 
 
@@ -438,7 +437,7 @@ def test_product3_owned() raises:
     assert_equal(elem[1], 20)
     assert_equal(elem[2], 200)
 
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = it.__next__()
 
 

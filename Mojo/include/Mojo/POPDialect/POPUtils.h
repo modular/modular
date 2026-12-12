@@ -26,11 +26,6 @@
 
 namespace M::KGEN::POP {
 
-/// Get the value of a scalar index-like parameter value.
-/// This is a temporary helper utility during the Int->SIMD unification project.
-/// After it's done, we should remove the IntegerAttr case.
-ErrorOr<int64_t> getScalarIndexValue(TypedAttr value);
-
 /// Fold a cast between two SIMD types.
 OpFoldResult foldCast(TypedAttr operand, SIMDType resultType,
                       SIMDType inputType, SIMDType outputType,
@@ -61,6 +56,24 @@ FoldValue foldSIMDDiv(FoldValues operands, TargetInfoAttr target = {});
 /// Fold a SIMD floordiv operation.
 FoldValue foldSIMDFloorDiv(FoldValues operands, TargetInfoAttr target = {});
 
+/// Returns the argument list of a `pop.external_call`, `pop.inline_asm` or
+/// `pop.call_llvm_intrinsic`: `operands`, with the operand at
+/// `expandPackOperandIdx`, if it is set, replaced by the elements of that
+/// struct. Only one level is expanded, so a struct element stays one argument.
+SmallVector<Attribute>
+getOperandsWithPackExpanded(ArrayRef<Attribute> operands,
+                            IntegerAttr expandPackOperandIdx);
+/// Returns the argument list of a call-like op as the overload above does, and
+/// extracts the elements with `kgen.struct.extract` ops.
+SmallVector<Value>
+getOperandsWithPackExpanded(OpBuilder &builder, Location loc,
+                            ValueRange operands,
+                            IntegerAttr expandPackOperandIdx);
+/// Verifies that `expandPackOperandIdx`, if it is set, refers to an operand of
+/// `!kgen.struct` type.
+LogicalResult verifyPackOperand(Operation *op,
+                                IntegerAttr expandPackOperandIdx);
+
 /// Interpret a memcpy operation.
 ErrorTreeOrSuccess interpretMemcpy(Attribute dst, Attribute src, Attribute len,
                                    Location loc, InterpreterState &state);
@@ -68,6 +81,17 @@ ErrorTreeOrSuccess interpretMemcpy(Attribute dst, Attribute src, Attribute len,
 ErrorTreeOrSuccess interpretMemcpy(Attribute dst, Attribute src, Attribute len,
                                    Location loc,
                                    ParametricInterpreterState &state);
+
+/// Whether `op` is an access that may be volatile. A pass walking arbitrary
+/// IR asks this rather than `mightBeVolatile`, which each access op declares
+/// for itself.
+bool isVolatileAccess(Operation *op);
+
+/// The byte offset of each element of `aggregate`, with its own store size
+/// appended, so `offsets[i + 1] - offsets[i]` is the span element `i` owns.
+/// Declines anything that is not a resolved struct or array.
+std::optional<SmallVector<int64_t>>
+getAggregateElementOffsets(TargetInfoAttr target, Type aggregate);
 
 } // namespace M::KGEN::POP
 

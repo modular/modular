@@ -507,7 +507,7 @@ def _log2_floor(n: Int) -> Int:
     return Int(floor(log2(Float64(n))))
 
 
-@always_inline
+@inline(.always)
 def _log2_ceil(n: Scalar) -> type_of(n):
     return {ceil(log2(Float64(n)))}
 
@@ -528,7 +528,7 @@ def test_log2_floor() raises:
         )
 
     # test UInt
-    assert_equal(log2_floor(UInt(0)), UInt.MAX)  # returns MAX for 0
+    assert_equal(log2_floor(UInt(0)), UInt.max)  # returns MAX for 0
     assert_equal(log2_floor(UInt(1)), 0)
     assert_equal(log2_floor(UInt(2)), 1)
     assert_equal(log2_floor(UInt(3)), 1)

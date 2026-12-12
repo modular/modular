@@ -15,6 +15,7 @@ from std.sys import simd_width_of, size_of
 from std.os import abort
 
 from std.memory import (
+    alloc,
     Allocation,
     unsafe_memcmp,
     unsafe_memcpy,
@@ -27,6 +28,7 @@ from std.memory import (
     forget_deinit,
     dealloc,
 )
+from std.memory.memory import _memcmp_short_bytes
 from std.testing import TestSuite
 from std.testing import (
     assert_almost_equal,
@@ -39,7 +41,6 @@ from test_utils import (
     CopyCounter,
     DelCounter,
     MoveCounter,
-    MoveCopyCounter,
 )
 
 from std.utils.numerics import nan
@@ -69,16 +70,16 @@ def test_memcpy() raises:
     assert_equal(pair2.hi, 2)
 
     def _test_memcpy_buf[size: Int]() raises:
-        var buf_allocation = alloc[UInt8]({count = size * 2}).into_managed()
+        var buf_allocation = alloc[UInt8]({length = size * 2}).into_managed()
         var buf = buf_allocation.unsafe_ptr()
         unsafe_memset_zero(buf.unsafe_offset(size), size)
-        var src_allocation = alloc[UInt8]({count = size * 2}).into_managed()
+        var src_allocation = alloc[UInt8]({length = size * 2}).into_managed()
         var src = src_allocation.unsafe_ptr()
-        var dst_allocation = alloc[UInt8]({count = size * 2}).into_managed()
+        var dst_allocation = alloc[UInt8]({length = size * 2}).into_managed()
         var dst = dst_allocation.unsafe_ptr()
         for i in range(size * 2):
-            buf[unsafe_offset=i] = src[unsafe_offset=i] = 2
-            dst[unsafe_offset=i] = 0
+            buf.unsafe_offset(i)[] = src.unsafe_offset(i)[] = 2
+            dst.unsafe_offset(i)[] = 0
 
         unsafe_memcpy(dest=dst, src=src, count=size)
         var err = unsafe_memcmp(dst, buf, size)
@@ -98,25 +99,25 @@ def test_memcpy() raises:
 
 
 def test_memcpy_dtype() raises:
-    var a_allocation = alloc[Int32]({count = 4}).into_managed()
+    var a_allocation = alloc[Int32]({length = 4}).into_managed()
     var a = a_allocation.unsafe_ptr()
-    var b_allocation = alloc[Int32]({count = 4}).into_managed()
+    var b_allocation = alloc[Int32]({length = 4}).into_managed()
     var b = b_allocation.unsafe_ptr()
     for i in range(4):
-        a[unsafe_offset=i] = Int32(i)
-        b[unsafe_offset=i] = -1
+        a.unsafe_offset(i)[] = Int32(i)
+        b.unsafe_offset(i)[] = -1
 
-    assert_equal(b[unsafe_offset=0], -1)
-    assert_equal(b[unsafe_offset=1], -1)
-    assert_equal(b[unsafe_offset=2], -1)
-    assert_equal(b[unsafe_offset=3], -1)
+    assert_equal(b.unsafe_offset(0)[], -1)
+    assert_equal(b.unsafe_offset(1)[], -1)
+    assert_equal(b.unsafe_offset(2)[], -1)
+    assert_equal(b.unsafe_offset(3)[], -1)
 
     unsafe_memcpy(dest=b, src=a, count=4)
 
-    assert_equal(b[unsafe_offset=0], 0)
-    assert_equal(b[unsafe_offset=1], 1)
-    assert_equal(b[unsafe_offset=2], 2)
-    assert_equal(b[unsafe_offset=3], 3)
+    assert_equal(b.unsafe_offset(0)[], 0)
+    assert_equal(b.unsafe_offset(1)[], 1)
+    assert_equal(b.unsafe_offset(2)[], 2)
+    assert_equal(b.unsafe_offset(3)[], 3)
 
 
 def test_memcmp() raises:
@@ -156,9 +157,9 @@ def test_memcmp_non_multiple_of_int32() raises:
 
 
 def test_memcmp_overflow() raises:
-    var p1_allocation = alloc[Byte]({count = 1}).into_managed()
+    var p1_allocation = alloc[Byte]({length = 1}).into_managed()
     var p1 = p1_allocation.unsafe_ptr()
-    var p2_allocation = alloc[Byte]({count = 1}).into_managed()
+    var p2_allocation = alloc[Byte]({length = 1}).into_managed()
     var p2 = p2_allocation.unsafe_ptr()
     p1.unsafe_store(-120)
     p2.unsafe_store(120)
@@ -173,9 +174,9 @@ def test_memcmp_overflow() raises:
 def test_memcmp_simd() raises:
     var length = simd_width_of[DType.int8]() + 10
 
-    var p1_allocation = alloc[Int8]({count = length}).into_managed()
+    var p1_allocation = alloc[Int8]({length = length}).into_managed()
     var p1 = p1_allocation.unsafe_ptr()
-    var p2_allocation = alloc[Int8]({count = length}).into_managed()
+    var p2_allocation = alloc[Int8]({length = length}).into_managed()
     var p2 = p2_allocation.unsafe_ptr()
     unsafe_memset_zero(p1, length)
     unsafe_memset_zero(p2, length)
@@ -208,27 +209,27 @@ def test_memcmp_simd() raises:
 def _test_memcmp_extensive[
     dtype: DType, extremes: StaticString = ""
 ](count: Int) raises:
-    var ptr1_allocation = alloc[Scalar[dtype]]({count = count}).into_managed()
+    var ptr1_allocation = alloc[Scalar[dtype]]({length = count}).into_managed()
     var ptr1 = ptr1_allocation.unsafe_ptr()
-    var ptr2_allocation = alloc[Scalar[dtype]]({count = count}).into_managed()
+    var ptr2_allocation = alloc[Scalar[dtype]]({length = count}).into_managed()
     var ptr2 = ptr2_allocation.unsafe_ptr()
-    var dptr1_allocation = alloc[Scalar[dtype]]({count = count}).into_managed()
+    var dptr1_allocation = alloc[Scalar[dtype]]({length = count}).into_managed()
     var dptr1 = dptr1_allocation.unsafe_ptr()
-    var dptr2_allocation = alloc[Scalar[dtype]]({count = count}).into_managed()
+    var dptr2_allocation = alloc[Scalar[dtype]]({length = count}).into_managed()
     var dptr2 = dptr2_allocation.unsafe_ptr()
     for i in range(count):
-        ptr1[unsafe_offset=i] = Scalar[dtype](i)
-        dptr1[unsafe_offset=i] = Scalar[dtype](i)
+        ptr1.unsafe_offset(i)[] = Scalar[dtype](i)
+        dptr1.unsafe_offset(i)[] = Scalar[dtype](i)
 
         comptime if extremes == "":
-            ptr2[unsafe_offset=i] = Scalar[dtype](i + 1)
-            dptr2[unsafe_offset=i] = Scalar[dtype](i + 1)
+            ptr2.unsafe_offset(i)[] = Scalar[dtype](i + 1)
+            dptr2.unsafe_offset(i)[] = Scalar[dtype](i + 1)
         elif extremes == "nan":
-            ptr2[unsafe_offset=i] = nan[dtype]()
-            dptr2[unsafe_offset=i] = nan[dtype]()
+            ptr2.unsafe_offset(i)[] = nan[dtype]()
+            dptr2.unsafe_offset(i)[] = nan[dtype]()
         elif extremes == "inf":
-            ptr2[unsafe_offset=i] = Scalar[dtype].MAX
-            dptr2[unsafe_offset=i] = Scalar[dtype].MAX
+            ptr2.unsafe_offset(i)[] = Scalar[dtype].max
+            dptr2.unsafe_offset(i)[] = Scalar[dtype].max
 
     assert_equal(
         unsafe_memcmp(ptr1, ptr1, count),
@@ -288,30 +289,102 @@ def test_memcmp_extensive() raises:
     _test_memcmp_extensive[.float32, "inf"](254)
 
 
+def _test_memcmp_every_length_and_position[dtype: DType]() raises:
+    # Lengths up to past two vectors take every window width of the short
+    # path and the overlapping tail of the vector path. Each one gets a
+    # difference at every position in both directions, plus an opposite
+    # difference at the last element that must not decide the result. The
+    # values cross 0x80, so a signed comparison would fail.
+    comptime max_length = 2 * simd_width_of[dtype]() + 1
+    var a = List[Scalar[dtype]](
+        length=max_length,
+        fill_with=lambda i: Scalar[dtype](1 + i * 37 % 254),
+    )
+    var b = a.copy()
+
+    for length in range(max_length + 1):
+        assert_equal(unsafe_memcmp(a.unsafe_ptr(), b.unsafe_ptr(), length), 0)
+        for pos in range(length):
+            var last = length - 1
+            b[pos] += 1
+            if last > pos:
+                b[last] -= 1
+            var msg = String(t"length {length}, position {pos}")
+            assert_equal(
+                unsafe_memcmp(a.unsafe_ptr(), b.unsafe_ptr(), length), -1, msg
+            )
+            assert_equal(
+                unsafe_memcmp(b.unsafe_ptr(), a.unsafe_ptr(), length), 1, msg
+            )
+            b[pos] = a[pos]
+            b[last] = a[last]
+
+
+def test_memcmp_every_length_and_position() raises:
+    _test_memcmp_every_length_and_position[.uint8]()
+    _test_memcmp_every_length_and_position[.uint32]()
+
+
+def test_memcmp_short_bytes_64_byte_limit() raises:
+    # CI targets CPUs with at most 32-byte vectors, so only this direct call
+    # builds the 32-byte windows that 64-byte vector CPUs take.
+    comptime limit = 64
+    var a = List[Byte](length=limit, fill_with=lambda i: Byte(1 + i * 37 % 254))
+    var b = a.copy()
+
+    for length in range(4, limit):
+        assert_equal(
+            _memcmp_short_bytes[limit](a.unsafe_ptr(), b.unsafe_ptr(), length),
+            0,
+        )
+        for pos in range(length):
+            var last = length - 1
+            b[pos] += 1
+            if last > pos:
+                b[last] -= 1
+            var msg = String(t"length {length}, position {pos}")
+            assert_equal(
+                _memcmp_short_bytes[limit](
+                    a.unsafe_ptr(), b.unsafe_ptr(), length
+                ),
+                -1,
+                msg,
+            )
+            assert_equal(
+                _memcmp_short_bytes[limit](
+                    b.unsafe_ptr(), a.unsafe_ptr(), length
+                ),
+                1,
+                msg,
+            )
+            b[pos] = a[pos]
+            b[last] = a[last]
+
+
 def test_memcmp_simd_boundary() raises:
     """Test edge cases in SIMD memcmp implementation that could expose bugs."""
     comptime simd_width = simd_width_of[DType.int8]()
 
     # Test 1: Difference exactly at SIMD boundary
     comptime size = simd_width + 1
-    var ptr1_allocation = alloc[Int8]({count = size}).into_managed()
+    var ptr1_allocation = alloc[Int8]({length = size}).into_managed()
     var ptr1 = ptr1_allocation.unsafe_ptr()
-    var ptr2_allocation = alloc[Int8]({count = size}).into_managed()
+    var ptr2_allocation = alloc[Int8]({length = size}).into_managed()
     var ptr2 = ptr2_allocation.unsafe_ptr()
     # Fill with identical data
     for i in range(size):
-        ptr1[unsafe_offset=i] = 42
-        ptr2[unsafe_offset=i] = 42
+        ptr1.unsafe_offset(i)[] = 42
+        ptr2.unsafe_offset(i)[] = 42
 
     # Make difference at SIMD boundary
-    ptr2[unsafe_offset=simd_width] = 43
+    ptr2.unsafe_offset(simd_width)[] = 43
 
     var result = unsafe_memcmp(ptr1, ptr2, size)
     assert_equal(result, -1, "Should detect difference at SIMD boundary")
 
     # Test opposite direction
-    ptr1[unsafe_offset=simd_width] = 44
-    ptr2[unsafe_offset=simd_width] = 42
+    ptr1.unsafe_offset(simd_width)[] = 44
+    ptr2.unsafe_offset(simd_width)[] = 42
     result = unsafe_memcmp(ptr1, ptr2, size)
     assert_equal(
         result, 1, "Should detect difference at SIMD boundary (reverse)"
@@ -332,21 +405,21 @@ def test_memcmp_simd_overlap() raises:
 
     for i in range(len(test_sizes)):
         var size = test_sizes[i]
-        var ptr1_allocation = alloc[Int8]({count = size}).into_managed()
+        var ptr1_allocation = alloc[Int8]({length = size}).into_managed()
         var ptr1 = ptr1_allocation.unsafe_ptr()
-        var ptr2_allocation = alloc[Int8]({count = size}).into_managed()
+        var ptr2_allocation = alloc[Int8]({length = size}).into_managed()
         var ptr2 = ptr2_allocation.unsafe_ptr()
         # Fill with identical data
         for j in range(size):
-            ptr1[unsafe_offset=j] = 42
-            ptr2[unsafe_offset=j] = 42
+            ptr1.unsafe_offset(j)[] = 42
+            ptr2.unsafe_offset(j)[] = 42
 
         # Should be equal
         var result = unsafe_memcmp(ptr1, ptr2, size)
         assert_equal(result, 0, "Overlapping regions should be equal")
 
         # Make difference in overlap region
-        ptr2[unsafe_offset=size - 1] = ptr2[unsafe_offset=size - 1] + 1
+        ptr2.unsafe_offset(size - 1)[] = ptr2.unsafe_offset(size - 1)[] + 1
         result = unsafe_memcmp(ptr1, ptr2, size)
         assert_equal(result, -1, "Should detect difference in overlap region")
 
@@ -357,17 +430,17 @@ def test_memcmp_simd_index_finding() raises:
 
     # Test difference at each possible SIMD lane position
     for lane in range(simd_width):
-        var ptr1_allocation = alloc[Int8]({count = simd_width}).into_managed()
+        var ptr1_allocation = alloc[Int8]({length = simd_width}).into_managed()
         var ptr1 = ptr1_allocation.unsafe_ptr()
-        var ptr2_allocation = alloc[Int8]({count = simd_width}).into_managed()
+        var ptr2_allocation = alloc[Int8]({length = simd_width}).into_managed()
         var ptr2 = ptr2_allocation.unsafe_ptr()
         # Fill with identical data
         for i in range(simd_width):
-            ptr1[unsafe_offset=i] = 100
-            ptr2[unsafe_offset=i] = 100
+            ptr1.unsafe_offset(i)[] = 100
+            ptr2.unsafe_offset(i)[] = 100
 
         # Create difference at specific lane
-        ptr2[unsafe_offset=lane] = 101
+        ptr2.unsafe_offset(lane)[] = 101
 
         var result = unsafe_memcmp(ptr1, ptr2, simd_width)
         assert_equal(
@@ -375,8 +448,8 @@ def test_memcmp_simd_index_finding() raises:
         )
 
         # Test opposite direction
-        ptr1[unsafe_offset=lane] = 102
-        ptr2[unsafe_offset=lane] = 100
+        ptr1.unsafe_offset(lane)[] = 102
+        ptr2.unsafe_offset(lane)[] = 100
         result = unsafe_memcmp(ptr1, ptr2, simd_width)
         assert_equal(
             result,
@@ -387,27 +460,27 @@ def test_memcmp_simd_index_finding() raises:
 
 def test_memcmp_simd_signed_overflow() raises:
     """Test signed byte overflow cases in SIMD memcmp."""
-    var ptr1_allocation = alloc[Int8]({count = 4}).into_managed()
+    var ptr1_allocation = alloc[Int8]({length = 4}).into_managed()
     var ptr1 = ptr1_allocation.unsafe_ptr()
-    var ptr2_allocation = alloc[Int8]({count = 4}).into_managed()
+    var ptr2_allocation = alloc[Int8]({length = 4}).into_managed()
     var ptr2 = ptr2_allocation.unsafe_ptr()
     # Test extreme signed values
-    ptr1[unsafe_offset=0] = -128  # Most negative
-    ptr1[unsafe_offset=1] = -1
-    ptr1[unsafe_offset=2] = 0
-    ptr1[unsafe_offset=3] = 127  # Most positive
+    ptr1.unsafe_offset(0)[] = -128  # Most negative
+    ptr1.unsafe_offset(1)[] = -1
+    ptr1.unsafe_offset(2)[] = 0
+    ptr1.unsafe_offset(3)[] = 127  # Most positive
 
-    ptr2[unsafe_offset=0] = -128
-    ptr2[unsafe_offset=1] = -1
-    ptr2[unsafe_offset=2] = 0
-    ptr2[unsafe_offset=3] = 127
+    ptr2.unsafe_offset(0)[] = -128
+    ptr2.unsafe_offset(1)[] = -1
+    ptr2.unsafe_offset(2)[] = 0
+    ptr2.unsafe_offset(3)[] = 127
 
     var result = unsafe_memcmp(ptr1, ptr2, 4)
     assert_equal(result, 0, "Identical extreme values should be equal")
 
     # Test signed comparison edge cases
-    ptr1[unsafe_offset=0] = -1  # 0xFF as unsigned
-    ptr2[unsafe_offset=0] = 1  # 0x01 as unsigned
+    ptr1.unsafe_offset(0)[] = -1  # 0xFF as unsigned
+    ptr2.unsafe_offset(0)[] = 1  # 0x01 as unsigned
 
     result = unsafe_memcmp(ptr1, ptr2, 4)
     assert_equal(
@@ -418,14 +491,14 @@ def test_memcmp_simd_signed_overflow() raises:
 def test_memcmp_simd_alignment() raises:
     """Test alignment-related bugs in SIMD memcmp."""
     var size = 64
-    var large_ptr1_allocation = alloc[Int8]({count = size}).into_managed()
+    var large_ptr1_allocation = alloc[Int8]({length = size}).into_managed()
     var large_ptr1 = large_ptr1_allocation.unsafe_ptr()
-    var large_ptr2_allocation = alloc[Int8]({count = size}).into_managed()
+    var large_ptr2_allocation = alloc[Int8]({length = size}).into_managed()
     var large_ptr2 = large_ptr2_allocation.unsafe_ptr()
     # Fill with pattern
     for i in range(size):
-        large_ptr1[unsafe_offset=i] = Int8(i % 256)
-        large_ptr2[unsafe_offset=i] = Int8(i % 256)
+        large_ptr1.unsafe_offset(i)[] = Int8(i % 256)
+        large_ptr2.unsafe_offset(i)[] = Int8(i % 256)
 
     # Test various unaligned starting positions
     for offset in range(1, 8):
@@ -441,8 +514,8 @@ def test_memcmp_simd_alignment() raises:
         )
 
         # Create difference and test
-        ptr2[unsafe_offset=test_size - 1] = (
-            ptr2[unsafe_offset=test_size - 1] + 1
+        ptr2.unsafe_offset(test_size - 1)[] = (
+            ptr2.unsafe_offset(test_size - 1)[] + 1
         )
         result = unsafe_memcmp(ptr1, ptr2, test_size)
         assert_equal(
@@ -450,8 +523,8 @@ def test_memcmp_simd_alignment() raises:
         )
 
         # Restore for next iteration
-        ptr2[unsafe_offset=test_size - 1] = (
-            ptr2[unsafe_offset=test_size - 1] - 1
+        ptr2.unsafe_offset(test_size - 1)[] = (
+            ptr2.unsafe_offset(test_size - 1)[] - 1
         )
 
 
@@ -474,14 +547,14 @@ def test_memcmp_simd_width_edge_cases() raises:
 
     for i in range(len(critical_sizes)):
         var size = critical_sizes[i]
-        var ptr1_allocation = alloc[Int8]({count = size}).into_managed()
+        var ptr1_allocation = alloc[Int8]({length = size}).into_managed()
         var ptr1 = ptr1_allocation.unsafe_ptr()
-        var ptr2_allocation = alloc[Int8]({count = size}).into_managed()
+        var ptr2_allocation = alloc[Int8]({length = size}).into_managed()
         var ptr2 = ptr2_allocation.unsafe_ptr()
         # Fill with identical sequential data
         for j in range(size):
-            ptr1[unsafe_offset=j] = Int8(j % 256)
-            ptr2[unsafe_offset=j] = Int8(j % 256)
+            ptr1.unsafe_offset(j)[] = Int8(j % 256)
+            ptr2.unsafe_offset(j)[] = Int8(j % 256)
 
         var result = unsafe_memcmp(ptr1, ptr2, size)
         assert_equal(
@@ -492,7 +565,7 @@ def test_memcmp_simd_width_edge_cases() raises:
 
         # Test difference at end
         if size > 0:
-            ptr2[unsafe_offset=size - 1] = ptr2[unsafe_offset=size - 1] + 1
+            ptr2.unsafe_offset(size - 1)[] = ptr2.unsafe_offset(size - 1)[] + 1
             result = unsafe_memcmp(ptr1, ptr2, size)
             assert_equal(
                 result,
@@ -504,9 +577,9 @@ def test_memcmp_simd_width_edge_cases() raises:
 def test_memcmp_simd_zero_bytes() raises:
     """Test handling of zero bytes in SIMD memcmp."""
     comptime size = simd_width_of[DType.int8]() * 2
-    var ptr1_allocation = alloc[Int8]({count = size}).into_managed()
+    var ptr1_allocation = alloc[Int8]({length = size}).into_managed()
     var ptr1 = ptr1_allocation.unsafe_ptr()
-    var ptr2_allocation = alloc[Int8]({count = size}).into_managed()
+    var ptr2_allocation = alloc[Int8]({length = size}).into_managed()
     var ptr2 = ptr2_allocation.unsafe_ptr()
     # Fill with zeros
     unsafe_memset_zero(ptr1, size)
@@ -526,7 +599,7 @@ def test_memcmp_simd_zero_bytes() raises:
         unsafe_memset_zero(ptr2, size)
 
         # Create difference at position
-        ptr2[unsafe_offset=pos] = 1
+        ptr2.unsafe_offset(pos)[] = 1
         result = unsafe_memcmp(ptr1, ptr2, size)
         assert_equal(
             result,
@@ -535,8 +608,8 @@ def test_memcmp_simd_zero_bytes() raises:
         )
 
         # Test opposite
-        ptr1[unsafe_offset=pos] = 2
-        ptr2[unsafe_offset=pos] = 0
+        ptr1.unsafe_offset(pos)[] = 2
+        ptr2.unsafe_offset(pos)[] = 0
         result = unsafe_memcmp(ptr1, ptr2, size)
         assert_equal(
             result,
@@ -638,19 +711,19 @@ def test_memset() raises:
     assert_equal(pair.lo, 0)
     assert_equal(pair.hi, 0)
 
-    var buf0_allocation = alloc[Int32]({count = 2}).into_managed()
+    var buf0_allocation = alloc[Int32]({length = 2}).into_managed()
     var buf0 = buf0_allocation.unsafe_ptr()
     unsafe_memset(buf0, 1, 2)
     assert_equal(buf0.unsafe_load(0), 16843009)
     unsafe_memset(buf0, -1, 2)
     assert_equal(buf0.unsafe_load(0), -1)
 
-    var buf1_allocation = alloc[Int8]({count = 2}).into_managed()
+    var buf1_allocation = alloc[Int8]({length = 2}).into_managed()
     var buf1 = buf1_allocation.unsafe_ptr()
     unsafe_memset(buf1, 5, 2)
     assert_equal(buf1.unsafe_load(0), 5)
 
-    var buf3_allocation = alloc[Int32]({count = 2}).into_managed()
+    var buf3_allocation = alloc[Int32]({length = 2}).into_managed()
     var buf3 = buf3_allocation.unsafe_ptr()
     unsafe_memset(buf3, 1, 2)
     unsafe_memset_zero[count=2](buf3)
@@ -661,21 +734,21 @@ def test_memset() raises:
 
 
 def test_pointer_string() raises:
-    var allocation = alloc[Int]({count = 1}).into_managed()
+    var allocation = alloc[Int]({length = 1}).into_managed()
     var ptr = allocation.unsafe_ptr()
     assert_true(String(ptr).startswith("0x"))
     assert_not_equal(String(ptr), "0x0")
 
 
 def test_dtypepointer_string() raises:
-    var allocation = alloc[Float32]({count = 1}).into_managed()
+    var allocation = alloc[Float32]({length = 1}).into_managed()
     var ptr = allocation.unsafe_ptr()
     assert_true(String(ptr).startswith("0x"))
     assert_not_equal(String(ptr), "0x0")
 
 
 def test_pointer_explicit_copy() raises:
-    var allocation = alloc[Int]({count = 1}).into_managed()
+    var allocation = alloc[Int]({length = 1}).into_managed()
     var ptr = allocation.unsafe_ptr()
     ptr[] = 42
     var copy = ptr.copy()
@@ -683,7 +756,7 @@ def test_pointer_explicit_copy() raises:
 
 
 def test_pointer_refitem() raises:
-    var allocation = alloc[Int]({count = 1}).into_managed()
+    var allocation = alloc[Int]({length = 1}).into_managed()
     var ptr = allocation.unsafe_ptr()
     ptr[] = 42
     assert_equal(ptr[], 42)
@@ -691,9 +764,9 @@ def test_pointer_refitem() raises:
 
 def test_pointer_refitem_string() raises:
     comptime payload = "$Modular!Mojo!HelloWorld^"
-    var allocation = alloc[String]({count = 1})
+    var allocation = alloc[String]({length = 1})
     var ptr = allocation.unsafe_ptr()
-    ptr.unsafe_write(init_with=lambda () -> String: String())
+    ptr.unsafe_write(init_with=lambda (): String())
     ptr[] = payload
     # `assert_equal` can raise, and an `Allocation` must be consumed on every
     # path (including the raising one), so capture the value first.
@@ -704,7 +777,7 @@ def test_pointer_refitem_string() raises:
 
 
 def test_pointer_refitem_pair() raises:
-    var allocation = alloc[Pair]({count = 1}).into_managed()
+    var allocation = alloc[Pair]({length = 1}).into_managed()
     var ptr = allocation.unsafe_ptr()
     ptr[].lo = 42
     ptr[].hi = 24
@@ -715,12 +788,12 @@ def test_pointer_refitem_pair() raises:
 
 
 def test_address_space_str() raises:
-    assert_equal(String(AddressSpace.GENERIC), "AddressSpace.GENERIC")
+    assert_equal(String(AddressSpace.generic), "AddressSpace.generic")
     assert_equal(String(AddressSpace(17)), "AddressSpace(17)")
 
 
 def test_dtypepointer_gather() raises:
-    var allocation = alloc[Float32]({count = 4}).into_managed()
+    var allocation = alloc[Float32]({length = 4}).into_managed()
     var ptr = allocation.unsafe_ptr()
     ptr.unsafe_store(0, SIMD[ptr.T.dtype, 4](0.0, 1.0, 2.0, 3.0))
 
@@ -762,7 +835,7 @@ def test_dtypepointer_gather() raises:
 
 
 def test_dtypepointer_scatter() raises:
-    var allocation = alloc[Float32]({count = 4}).into_managed()
+    var allocation = alloc[Float32]({length = 4}).into_managed()
     var ptr = allocation.unsafe_ptr()
     ptr.unsafe_store(0, SIMD[ptr.T.dtype, 4](0.0))
 
@@ -834,13 +907,13 @@ def test_dtypepointer_scatter() raises:
 
 
 def test_indexing() raises:
-    var allocation = alloc[Float32]({count = 4}).into_managed()
+    var allocation = alloc[Float32]({length = 4}).into_managed()
     var ptr = allocation.unsafe_ptr()
     for i in range(4):
-        ptr[unsafe_offset=i] = Float32(i)
+        ptr.unsafe_offset(i)[] = Float32(i)
 
-    assert_equal(ptr[unsafe_offset=Int(2)], 2)
-    assert_equal(ptr[unsafe_offset=1], 1)
+    assert_equal(ptr.unsafe_offset(Int(2))[], 2)
+    assert_equal(ptr.unsafe_offset(1)[], 1)
 
 
 def test_memmove_overlapping_regions() raises:
@@ -853,6 +926,44 @@ def test_memmove_overlapping_regions() raises:
         count=len(list) - 1,
     )
     assert_equal(list, [2, 3, 4, 5, 6, 7, 7])
+
+
+def shift_up_with_memmove() -> List[Int]:
+    var list: List[Int] = [1, 2, 3, 4, 5, 6, 7]
+    # UntrackedOrigin is needed to prevent exclusivity violations
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    unsafe_memmove(dest=ptr.unsafe_offset(2), src=ptr, count=5)
+    return list^
+
+
+def shift_down_with_memmove() -> List[Int]:
+    var list: List[Int] = [1, 2, 3, 4, 5, 6, 7]
+    # UntrackedOrigin is needed to prevent exclusivity violations
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    unsafe_memmove(dest=ptr, src=ptr.unsafe_offset(2), count=5)
+    return list^
+
+
+def shift_strings_up_with_memmove() -> List[String]:
+    var list: List[String] = ["a", "b", "c"]
+    # UntrackedOrigin is needed to prevent exclusivity violations
+    var ptr = list.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin]()
+    var last = ptr.unsafe_offset(2).unsafe_take_pointee()
+    unsafe_memmove(dest=ptr.unsafe_offset(1), src=ptr, count=2)
+    ptr.unsafe_write(last^)
+    return list^
+
+
+def test_memmove_overlapping_regions_at_compile_time() raises:
+    comptime shifted_up = shift_up_with_memmove()
+    comptime shifted_down = shift_down_with_memmove()
+    assert_equal(materialize[shifted_up](), [1, 2, 1, 2, 3, 4, 5])
+    assert_equal(materialize[shifted_down](), [3, 4, 5, 6, 7, 6, 7])
+
+
+def test_memmove_pointer_holding_type_at_compile_time() raises:
+    comptime rotated = shift_strings_up_with_memmove()
+    assert_equal(materialize[rotated](), ["c", "a", "b"])
 
 
 def test_memmove_non_overlapping_regions() raises:
@@ -870,25 +981,25 @@ def test_uninit_move_n_trivial() raises:
     # Test with trivial move type - should use unsafe_memcpy, not call move
     # constructor
     comptime Counter = MoveCounter[Int, trivial_move=True]
-    var src_allocation = alloc[Counter]({count = 3}).into_managed()
+    var src_allocation = alloc[Counter]({length = 3}).into_managed()
     var src = src_allocation.unsafe_ptr()
     src.unsafe_offset(0).unsafe_write(Counter(10))
     src.unsafe_offset(1).unsafe_write(Counter(20))
     src.unsafe_offset(2).unsafe_write(Counter(30))
 
-    var dest_allocation = alloc[Counter]({count = 3}).into_managed()
+    var dest_allocation = alloc[Counter]({length = 3}).into_managed()
     var dest = dest_allocation.unsafe_ptr()
     unsafe_uninit_move_n[overlapping=False](dest=dest, src=src, count=3)
 
     # Verify values were moved
-    assert_equal(dest[unsafe_offset=0].value, 10)
-    assert_equal(dest[unsafe_offset=1].value, 20)
-    assert_equal(dest[unsafe_offset=2].value, 30)
+    assert_equal(dest.unsafe_offset(0)[].value, 10)
+    assert_equal(dest.unsafe_offset(1)[].value, 20)
+    assert_equal(dest.unsafe_offset(2)[].value, 30)
 
     # Move should only be called once when moving into the allocation.
-    assert_equal(dest[unsafe_offset=0].move_count, 1)
-    assert_equal(dest[unsafe_offset=1].move_count, 1)
-    assert_equal(dest[unsafe_offset=2].move_count, 1)
+    assert_equal(dest.unsafe_offset(0)[].move_count, 1)
+    assert_equal(dest.unsafe_offset(1)[].move_count, 1)
+    assert_equal(dest.unsafe_offset(2)[].move_count, 1)
 
     # Don't destroy src - it's uninitialized after move
     unsafe_destroy_n(dest, count=3)
@@ -896,24 +1007,24 @@ def test_uninit_move_n_trivial() raises:
 
 def test_uninit_move_n_nontrivial() raises:
     # Test with non-trivial type that tracks moves
-    var src_allocation = alloc[MoveCounter[String]]({count = 3})
+    var src_allocation = alloc[MoveCounter[String]]({length = 3})
     var src = src_allocation.unsafe_ptr()
     src.unsafe_offset(0).unsafe_write(MoveCounter("foo"))
     src.unsafe_offset(1).unsafe_write(MoveCounter("bar"))
     src.unsafe_offset(2).unsafe_write(MoveCounter("baz"))
 
-    var dest_allocation = alloc[MoveCounter[String]]({count = 3})
+    var dest_allocation = alloc[MoveCounter[String]]({length = 3})
     var dest = dest_allocation.unsafe_ptr()
     unsafe_uninit_move_n[overlapping=False](dest=dest, src=src, count=3)
 
     # `assert_equal` can raise, and an `Allocation` must be consumed on every
     # path (including the raising one), so capture the values first.
-    var value0 = dest[unsafe_offset=0].value
-    var value1 = dest[unsafe_offset=1].value
-    var value2 = dest[unsafe_offset=2].value
-    var move_count0 = dest[unsafe_offset=0].move_count
-    var move_count1 = dest[unsafe_offset=1].move_count
-    var move_count2 = dest[unsafe_offset=2].move_count
+    var value0 = dest.unsafe_offset(0)[].value
+    var value1 = dest.unsafe_offset(1)[].value
+    var value2 = dest.unsafe_offset(2)[].value
+    var move_count0 = dest.unsafe_offset(0)[].move_count
+    var move_count1 = dest.unsafe_offset(1)[].move_count
+    var move_count2 = dest.unsafe_offset(2)[].move_count
 
     # Don't destroy src - it's uninitialized after move
     unsafe_destroy_n(dest, count=3)
@@ -936,56 +1047,56 @@ def test_uninit_move_n_nontrivial() raises:
 def test_uninit_copy_n_trivial() raises:
     # Test with trivial copy type - should use unsafe_memcpy, not call copy ctor
     comptime Counter = CopyCounter[Int, trivial_copy=True]
-    var src_allocation = alloc[Counter]({count = 3}).into_managed()
+    var src_allocation = alloc[Counter]({length = 3}).into_managed()
     var src = src_allocation.unsafe_ptr()
     src.unsafe_write(Counter(0))
     src.unsafe_offset(1).unsafe_write(Counter(1))
     src.unsafe_offset(2).unsafe_write(Counter(2))
 
-    var dest_allocation = alloc[Counter]({count = 3}).into_managed()
+    var dest_allocation = alloc[Counter]({length = 3}).into_managed()
     var dest = dest_allocation.unsafe_ptr()
     unsafe_uninit_copy_n[overlapping=False](dest=dest, src=src, count=3)
 
     # Both src and dest should have the values
-    assert_equal(src[unsafe_offset=0].value, 0)
-    assert_equal(src[unsafe_offset=1].value, 1)
-    assert_equal(src[unsafe_offset=2].value, 2)
-    assert_equal(dest[unsafe_offset=0].value, 0)
-    assert_equal(dest[unsafe_offset=1].value, 1)
-    assert_equal(dest[unsafe_offset=2].value, 2)
+    assert_equal(src.unsafe_offset(0)[].value, 0)
+    assert_equal(src.unsafe_offset(1)[].value, 1)
+    assert_equal(src.unsafe_offset(2)[].value, 2)
+    assert_equal(dest.unsafe_offset(0)[].value, 0)
+    assert_equal(dest.unsafe_offset(1)[].value, 1)
+    assert_equal(dest.unsafe_offset(2)[].value, 2)
 
     # Verify copy constructor was NOT called (trivial copy uses unsafe_memcpy)
-    assert_equal(dest[unsafe_offset=0].copy_count, 0)
-    assert_equal(dest[unsafe_offset=1].copy_count, 0)
-    assert_equal(dest[unsafe_offset=2].copy_count, 0)
+    assert_equal(dest.unsafe_offset(0)[].copy_count, 0)
+    assert_equal(dest.unsafe_offset(1)[].copy_count, 0)
+    assert_equal(dest.unsafe_offset(2)[].copy_count, 0)
 
 
 def test_uninit_copy_n_nontrivial() raises:
     # Test with non-trivial type that tracks copies
-    var src_allocation = alloc[CopyCounter[String]]({count = 3})
+    var src_allocation = alloc[CopyCounter[String]]({length = 3})
     var src = src_allocation.unsafe_ptr()
     src.unsafe_write(CopyCounter("alpha"))
     src.unsafe_offset(1).unsafe_write(CopyCounter("beta"))
     src.unsafe_offset(2).unsafe_write(CopyCounter("gamma"))
 
-    var dest_allocation = alloc[CopyCounter[String]]({count = 3})
+    var dest_allocation = alloc[CopyCounter[String]]({length = 3})
     var dest = dest_allocation.unsafe_ptr()
     unsafe_uninit_copy_n[overlapping=False](dest=dest, src=src, count=3)
 
     # `assert_equal` can raise, and an `Allocation` must be consumed on every
     # path (including the raising one), so capture the values first.
-    var dest_value0 = dest[unsafe_offset=0].value
-    var dest_value1 = dest[unsafe_offset=1].value
-    var dest_value2 = dest[unsafe_offset=2].value
-    var dest_copy_count0 = dest[unsafe_offset=0].copy_count
-    var dest_copy_count1 = dest[unsafe_offset=1].copy_count
-    var dest_copy_count2 = dest[unsafe_offset=2].copy_count
-    var src_value0 = src[unsafe_offset=0].value
-    var src_value1 = src[unsafe_offset=1].value
-    var src_value2 = src[unsafe_offset=2].value
-    var src_copy_count0 = src[unsafe_offset=0].copy_count
-    var src_copy_count1 = src[unsafe_offset=1].copy_count
-    var src_copy_count2 = src[unsafe_offset=2].copy_count
+    var dest_value0 = dest.unsafe_offset(0)[].value
+    var dest_value1 = dest.unsafe_offset(1)[].value
+    var dest_value2 = dest.unsafe_offset(2)[].value
+    var dest_copy_count0 = dest.unsafe_offset(0)[].copy_count
+    var dest_copy_count1 = dest.unsafe_offset(1)[].copy_count
+    var dest_copy_count2 = dest.unsafe_offset(2)[].copy_count
+    var src_value0 = src.unsafe_offset(0)[].value
+    var src_value1 = src.unsafe_offset(1)[].value
+    var src_value2 = src.unsafe_offset(2)[].value
+    var src_copy_count0 = src.unsafe_offset(0)[].copy_count
+    var src_copy_count1 = src.unsafe_offset(1)[].copy_count
+    var src_copy_count2 = src.unsafe_offset(2)[].copy_count
 
     unsafe_destroy_n(src, count=3)
     unsafe_destroy_n(dest, count=3)
@@ -1020,7 +1131,7 @@ def _untracked[
 
 
 def test_uninit_move_n_overlapping_trivial() raises:
-    var allocation = alloc[Int]({count = 4})
+    var allocation = alloc[Int]({length = 4})
     var ptr = _untracked(allocation)
 
     ptr.unsafe_offset(0).unsafe_write(1)
@@ -1030,24 +1141,24 @@ def test_uninit_move_n_overlapping_trivial() raises:
         dest=ptr.unsafe_offset(1), src=ptr.unsafe_offset(0), count=3
     )
     var right = [
-        ptr[unsafe_offset=1],
-        ptr[unsafe_offset=2],
-        ptr[unsafe_offset=3],
+        ptr.unsafe_offset(1)[],
+        ptr.unsafe_offset(2)[],
+        ptr.unsafe_offset(3)[],
     ]
 
     unsafe_uninit_move_n[overlapping=True](
         dest=ptr.unsafe_offset(0), src=ptr.unsafe_offset(1), count=3
     )
     var left = [
-        ptr[unsafe_offset=0],
-        ptr[unsafe_offset=1],
-        ptr[unsafe_offset=2],
+        ptr.unsafe_offset(0)[],
+        ptr.unsafe_offset(1)[],
+        ptr.unsafe_offset(2)[],
     ]
 
     unsafe_uninit_move_n[overlapping=True](
         dest=ptr.unsafe_offset(1), src=ptr.unsafe_offset(0), count=0
     )
-    var empty = [ptr[unsafe_offset=0], ptr[unsafe_offset=1]]
+    var empty = [ptr.unsafe_offset(0)[], ptr.unsafe_offset(1)[]]
 
     dealloc(allocation^)
 
@@ -1059,7 +1170,7 @@ def test_uninit_move_n_overlapping_trivial() raises:
 def test_uninit_move_n_overlapping_shift_right_nontrivial() raises:
     # Walking forward would move slot 0 onto slot 1 and then read slot 1
     # again, leaving "foo" in every slot.
-    var allocation = alloc[MoveCounter[String]]({count = 4})
+    var allocation = alloc[MoveCounter[String]]({length = 4})
     var ptr = _untracked(allocation)
     ptr.unsafe_offset(0).unsafe_write(MoveCounter("foo"))
     ptr.unsafe_offset(1).unsafe_write(MoveCounter("bar"))
@@ -1069,10 +1180,10 @@ def test_uninit_move_n_overlapping_shift_right_nontrivial() raises:
         dest=ptr.unsafe_offset(1), src=ptr.unsafe_offset(0), count=3
     )
 
-    var value1 = ptr[unsafe_offset=1].value
-    var value2 = ptr[unsafe_offset=2].value
-    var value3 = ptr[unsafe_offset=3].value
-    var move_count1 = ptr[unsafe_offset=1].move_count
+    var value1 = ptr.unsafe_offset(1)[].value
+    var value2 = ptr.unsafe_offset(2)[].value
+    var value3 = ptr.unsafe_offset(3)[].value
+    var move_count1 = ptr.unsafe_offset(1)[].move_count
 
     # Slot 0 was moved out of, so the live range is now [1, 4).
     unsafe_destroy_n(ptr.unsafe_offset(1), count=3)
@@ -1087,7 +1198,7 @@ def test_uninit_move_n_overlapping_shift_right_nontrivial() raises:
 
 
 def test_uninit_move_n_overlapping_shift_left_nontrivial() raises:
-    var allocation = alloc[MoveCounter[String]]({count = 4})
+    var allocation = alloc[MoveCounter[String]]({length = 4})
     var ptr = _untracked(allocation)
     ptr.unsafe_offset(1).unsafe_write(MoveCounter("foo"))
     ptr.unsafe_offset(2).unsafe_write(MoveCounter("bar"))
@@ -1097,10 +1208,10 @@ def test_uninit_move_n_overlapping_shift_left_nontrivial() raises:
         dest=ptr.unsafe_offset(0), src=ptr.unsafe_offset(1), count=3
     )
 
-    var value0 = ptr[unsafe_offset=0].value
-    var value1 = ptr[unsafe_offset=1].value
-    var value2 = ptr[unsafe_offset=2].value
-    var move_count0 = ptr[unsafe_offset=0].move_count
+    var value0 = ptr.unsafe_offset(0)[].value
+    var value1 = ptr.unsafe_offset(1)[].value
+    var value2 = ptr.unsafe_offset(2)[].value
+    var move_count0 = ptr.unsafe_offset(0)[].move_count
 
     unsafe_destroy_n(ptr, count=3)
     dealloc(allocation^)
@@ -1113,7 +1224,7 @@ def test_uninit_move_n_overlapping_shift_left_nontrivial() raises:
 
 def test_uninit_copy_n_overlapping_nontrivial() raises:
     comptime Counter = CopyCounter[Int]
-    var allocation = alloc[Counter]({count = 4})
+    var allocation = alloc[Counter]({length = 4})
     var ptr = _untracked(allocation)
 
     ptr.unsafe_offset(0).unsafe_write(Counter(1))
@@ -1123,11 +1234,11 @@ def test_uninit_copy_n_overlapping_nontrivial() raises:
         dest=ptr.unsafe_offset(1), src=ptr.unsafe_offset(0), count=3
     )
     var right = [
-        ptr[unsafe_offset=1].value,
-        ptr[unsafe_offset=2].value,
-        ptr[unsafe_offset=3].value,
+        ptr.unsafe_offset(1)[].value,
+        ptr.unsafe_offset(2)[].value,
+        ptr.unsafe_offset(3)[].value,
     ]
-    var right_copy_count = ptr[unsafe_offset=1].copy_count
+    var right_copy_count = ptr.unsafe_offset(1)[].copy_count
 
     ptr.unsafe_offset(1).unsafe_write(Counter(1))
     ptr.unsafe_offset(2).unsafe_write(Counter(2))
@@ -1136,11 +1247,11 @@ def test_uninit_copy_n_overlapping_nontrivial() raises:
         dest=ptr.unsafe_offset(0), src=ptr.unsafe_offset(1), count=3
     )
     var left = [
-        ptr[unsafe_offset=0].value,
-        ptr[unsafe_offset=1].value,
-        ptr[unsafe_offset=2].value,
+        ptr.unsafe_offset(0)[].value,
+        ptr.unsafe_offset(1)[].value,
+        ptr.unsafe_offset(2)[].value,
     ]
-    var left_copy_count = ptr[unsafe_offset=0].copy_count
+    var left_copy_count = ptr.unsafe_offset(0)[].copy_count
 
     unsafe_destroy_n(ptr, count=4)
     dealloc(allocation^)
@@ -1157,7 +1268,7 @@ def test_destroy_n_trivial() raises:
     var counter_ptr = Pointer(to=del_count)
     comptime Counter = DelCounter[origin_of(del_count), trivial_del=True]
 
-    var allocation = alloc[Counter]({count = 3}).into_managed()
+    var allocation = alloc[Counter]({length = 3}).into_managed()
     var ptr = allocation.unsafe_ptr()
     ptr.unsafe_offset(0).unsafe_write(Counter(counter_ptr))
     ptr.unsafe_offset(1).unsafe_write(Counter(counter_ptr))
@@ -1175,7 +1286,7 @@ def test_destroy_n_nontrivial() raises:
     var counter_ptr = Pointer(to=del_count)
     comptime Counter = DelCounter[origin_of(del_count)]
 
-    var allocation = alloc[Counter]({count = 3})
+    var allocation = alloc[Counter]({length = 3})
     var ptr = allocation.unsafe_ptr()
     ptr.unsafe_offset(0).unsafe_write(Counter(counter_ptr))
     ptr.unsafe_offset(1).unsafe_write(Counter(counter_ptr))
@@ -1189,19 +1300,19 @@ def test_destroy_n_nontrivial() raises:
 
 def test_uninit_move_n_zero_count() raises:
     # Test with zero count - should be no-op
-    var src_allocation = alloc[MoveCounter[String]]({count = 1})
+    var src_allocation = alloc[MoveCounter[String]]({length = 1})
     var src = src_allocation.unsafe_ptr()
     # Use unsafe_memcpy to initialize without calling move constructor
     var tmp = MoveCounter("test")
     unsafe_memcpy(dest=src, src=Pointer(to=tmp), count=1)
 
-    var dest_allocation = alloc[MoveCounter[String]]({count = 1})
+    var dest_allocation = alloc[MoveCounter[String]]({length = 1})
     var dest = dest_allocation.unsafe_ptr()
     unsafe_uninit_move_n[overlapping=False](dest=dest, src=src, count=0)
 
     # `assert_equal` can raise, and an `Allocation` must be consumed on every
     # path (including the raising one), so capture the value first.
-    var move_count = src[unsafe_offset=0].move_count
+    var move_count = src.unsafe_offset(0)[].move_count
 
     # Cleanup/free the memory
     unsafe_destroy_n(src, count=1)
@@ -1214,17 +1325,17 @@ def test_uninit_move_n_zero_count() raises:
 
 def test_uninit_copy_n_zero_count() raises:
     # Test with zero count - should be no-op
-    var src_allocation = alloc[CopyCounter[String]]({count = 1})
+    var src_allocation = alloc[CopyCounter[String]]({length = 1})
     var src = src_allocation.unsafe_ptr()
     src.unsafe_write(CopyCounter("test"))
 
-    var dest_allocation = alloc[CopyCounter[String]]({count = 1})
+    var dest_allocation = alloc[CopyCounter[String]]({length = 1})
     var dest = dest_allocation.unsafe_ptr()
     unsafe_uninit_copy_n[overlapping=False](dest=dest, src=src, count=0)
 
     # `assert_equal` can raise, and an `Allocation` must be consumed on every
     # path (including the raising one), so capture the value first.
-    var copy_count = src[unsafe_offset=0].copy_count
+    var copy_count = src.unsafe_offset(0)[].copy_count
 
     # Cleanup/free the memory
     unsafe_destroy_n(src, count=1)
@@ -1240,7 +1351,7 @@ def test_destroy_n_zero_count() raises:
     var counter_ptr = Pointer(to=del_count)
     comptime Counter = DelCounter[origin_of(del_count), trivial_del=True]
 
-    var allocation = alloc[Counter]({count = 1}).into_managed()
+    var allocation = alloc[Counter]({length = 1}).into_managed()
     var ptr = allocation.unsafe_ptr()
     ptr.unsafe_write(Counter(counter_ptr))
 

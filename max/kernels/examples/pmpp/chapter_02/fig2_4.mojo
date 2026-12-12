@@ -11,6 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+
 # Figure 2.4: Simple CPU-only vector addition
 # Compute vector sum C_h = A_h + B_h
 
@@ -19,9 +20,9 @@
 
 
 def vec_add(
-    a_h: UnsafePointer[Float32, MutUntrackedOrigin],
-    b_h: UnsafePointer[Float32, MutUntrackedOrigin],
-    c_h: UnsafePointer[Float32, MutUntrackedOrigin],
+    a_h: ImmPointer[Float32, _],
+    b_h: ImmPointer[Float32, _],
+    c_h: MutPointer[Float32, _],
     n: Int,
 ):
     """Compute vector sum C_h = A_h + B_h on the CPU.
@@ -41,20 +42,10 @@ def vec_add(
 
 def main() raises:
     # Memory allocation for arrays A, B, and C
-    var n = 10
-    var a = alloc[Float32](n)
-    var b = alloc[Float32](n)
-    var c = alloc[Float32](n)
-
-    # Initialize input arrays
-    for i in range(n):
-        a[i] = Float32(i)
-        b[i] = Float32(i)
+    comptime n = 10
+    var a = List[Float32](length=n, fill_with=lambda i: Float32(i))
+    var b = List[Float32](length=n, fill_with=lambda i: Float32(i))
+    var c = List(length=n, fill=Float32(0))
 
     # Perform vector addition
-    vec_add(a, b, c, n)
-
-    # Clean up
-    a.free()
-    b.free()
-    c.free()
+    vec_add(a.unsafe_ptr(), b.unsafe_ptr(), c.unsafe_ptr(), n)

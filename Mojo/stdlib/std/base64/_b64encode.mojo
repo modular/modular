@@ -29,9 +29,7 @@ from std.math import iota, ceildiv
 from std.sys import llvm_intrinsic, simd_byte_width
 
 from std.memory import bitcast, unsafe_memcpy
-from std.collections import Span
 
-from std.utils import IndexList
 
 comptime Bytes = SIMD[.uint8, _]
 
@@ -64,15 +62,15 @@ def _6bit_to_byte[width: SIMDLength](input: Bytes[width]) -> Bytes[width]:
         64,
     ], "width must be between 4 and 64"
 
-    def indices() -> IndexList[width]:
+    def indices() -> Array[SIMDLength, width]:
         var perm = [1, 0, 2, 1]
-        var res = IndexList[width]()
+        var res = Array[SIMDLength, width](fill=0)
         for i in range(width // 4):
             for j in range(4):
                 res[4 * i + j] = 3 * i + perm[j]
-        return res
+        return res^
 
-    @always_inline
+    @inline(.always)
     def combine[
         mask: Bytes[4], shift: Int
     ](shuffled: Bytes[width]) -> Bytes[width]:
@@ -103,25 +101,25 @@ def _6bit_to_byte[width: SIMDLength](input: Bytes[width]) -> Bytes[width]:
 # | 62          | +           | 11           | -19                     |
 # | 63          | /           | 12           | -16                     |
 # fmt: off
-comptime UNUSED = 0
-comptime OFFSETS = Bytes[16](
+comptime unused = 0
+comptime offsets = Bytes[16](
     71,                                     # a ... z
     -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, # 0 ... 9
     -19,                                    # +
     -16,                                    # /
     65,                                     # A ... Z
-    UNUSED, UNUSED
+    unused, unused
 )
-comptime END_FIRST_RANGE = 25
-comptime END_SECOND_RANGE = 51
+comptime end_first_range = 25
+comptime end_second_range = 51
 # fmt: on
 
 
 def _to_b64_ascii[width: SIMDLength, //](input: Bytes[width]) -> Bytes[width]:
     var abcd = _6bit_to_byte(input)
-    var target_indices = _sub_with_saturation(abcd, END_SECOND_RANGE)
-    var offset_indices = abcd.gt(END_FIRST_RANGE).select(target_indices, 13)
-    return abcd + OFFSETS._dynamic_shuffle(offset_indices)
+    var target_indices = _sub_with_saturation(abcd, end_second_range)
+    var offset_indices = abcd.gt(end_first_range).select(target_indices, 13)
+    return abcd + offsets._dynamic_shuffle(offset_indices)
 
 
 def _get_table_number_of_bytes_to_store_from_number_of_bytes_to_load[
@@ -206,7 +204,7 @@ def load_incomplete_simd[
     return result
 
 
-@no_inline
+@inline(.never)
 def _b64encode(input_bytes: ImmSpan[Byte, _], mut result: String):
     comptime simd_width = simd_byte_width()
     comptime input_simd_width = simd_width * 3 // 4
@@ -296,7 +294,7 @@ def _rshift_bits_in_u16[shift: Int](input: Bytes) -> type_of(input):
     return bitcast[.uint8, input.length](res)
 
 
-@always_inline
+@inline(.always)
 def _sub_with_saturation[
     width: SIMDLength, //
 ](a: SIMD[.uint8, width], b: SIMD[.uint8, width]) -> SIMD[.uint8, width]:

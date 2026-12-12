@@ -37,8 +37,8 @@ def borrowed_generic[T: AnyType](x: T):
 # CHECK-SAME: %arg0: !kgen.struct<(scalar<f32>, scalar<f32>)> owned,
 # CHECK-SAME: %arg1: !kgen.pointer<struct<(scalar<index>, scalar<index>) memoryOnly>> owned_in_mem)
 @export
-def test_owned(var x: RegPassable, var y: MemOnly) abi("Mojo"):
-    # CHECK: [[LEN:%.*]] = kgen.param.constant = <16>
+def test_owned(var x: RegPassable, var y: MemOnly) abi(.mojo):
+    # CHECK: [[LEN:%.*]] = kgen.param.constant: scalar<index> = <16>
     # CHECK: kgen.call {{.*}}borrowed_generic{{.*}}"(%arg0)
     borrowed_generic(x)
 
@@ -65,8 +65,8 @@ def test_owned(var x: RegPassable, var y: MemOnly) abi("Mojo"):
 # CHECK-SAME: %arg0: !kgen.struct<(scalar<f32>, scalar<f32>)>,
 # CHECK-SAME: %arg1: !kgen.pointer<struct<(scalar<index>, scalar<index>) memoryOnly>> imm_mem)
 @export
-def test_borrowed(x: RegPassable, y: MemOnly) abi("Mojo"):
-    # CHECK: [[LEN:%.*]] = kgen.param.constant = <16>
+def test_borrowed(x: RegPassable, y: MemOnly) abi(.mojo):
+    # CHECK: [[LEN:%.*]] = kgen.param.constant: scalar<index> = <16>
     # CHECK: kgen.call {{.*}}borrowed_generic{{.*}}"(%arg0)
     borrowed_generic(x)
 

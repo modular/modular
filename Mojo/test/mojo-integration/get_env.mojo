@@ -13,9 +13,11 @@
 # RUN: %mojo -DVAR=1 %s | FileCheck %s
 # RUN: %mojo -D VAR=1 %s | FileCheck %s
 
-from std.sys import get_defined_bool
+from std.sys import get_defined_bool, get_defined_string
 
 
 def main() raises:
     # CHECK: True
     print(get_defined_bool["VAR", False]())
+    # CHECK-NEXT: 1
+    print(get_defined_string["VAR"]())

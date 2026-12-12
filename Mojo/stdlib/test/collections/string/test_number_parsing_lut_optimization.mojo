@@ -11,12 +11,12 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# Test that number parsing lookup tables (powers_of_5_table and POWERS_OF_10)
+# Test that number parsing lookup tables (powers_of_5_table and powers_of_10)
 # are optimized to use global constants instead of stack allocation.
 #
 # This verifies that the global_constant optimization is working correctly.
 # Before the optimization, these lookup tables would be materialized on the
-# stack (10,416 bytes for powers_of_5_table, 184 bytes for POWERS_OF_10) every
+# stack (10,416 bytes for powers_of_5_table, 184 bytes for powers_of_10) every
 # time they were accessed. With the optimization, they live as global constants
 # in the read-only data section.
 
@@ -28,13 +28,13 @@
 # Verify that powers_of_5_table (1302 x i64) exists as a global constant
 # GLOBAL-CONSTANTS-DAG: @{{.*}}global_constant{{.*}} = {{.*}}constant {{.*}}[1302 x i64]
 
-# Verify that POWERS_OF_10 (23 x double) exists as a global constant
+# Verify that powers_of_10 (23 x double) exists as a global constant
 # GLOBAL-CONSTANTS-DAG: @{{.*}}global_constant{{.*}} = {{.*}}constant {{.*}}[23 x double]
 
 # Verify that powers_of_5_table is NOT allocated on the stack
 # NO-STACK-ALLOC-NOT: alloca {{.*}}[1302 x i64]
 
-# Verify that POWERS_OF_10 is NOT allocated on the stack
+# Verify that powers_of_10 is NOT allocated on the stack
 # NO-STACK-ALLOC-NOT: alloca {{.*}}[23 x double]
 
 
@@ -43,7 +43,7 @@ def test_number_parsing() raises -> String:
     """
     var result = String()
 
-    # Test float parsing that uses POWERS_OF_10
+    # Test float parsing that uses powers_of_10
     var f1 = atof("1.23e10")
     var f2 = atof("4.56e-5")
     var f3 = atof("789.012")

@@ -1,0 +1,350 @@
+---
+title: Tensor cores and matrix engines
+sidebar_label: Tensor cores
+description: Use a GPU's matrix units from a Mojo kernel with the portable TensorCore API, from choosing an instruction shape to a weight-only int4 matmul.
+github_url: https://github.com/modular/modular/tree/main/max/examples/gpu-tensor-cores
+---
+
+A kernel whose inner loop is multiply-adds over tiles, such as a matmul, an
+attention block, or a convolution, runs many times faster on a GPU's matrix
+units than on its ordinary SIMT lanes. NVIDIA calls these units Tensor Cores
+and AMD calls them Matrix Cores. This page shows how to drive them from a tiled
+Mojo kernel with [`TensorCore`](/api/mojo/layout/tensor_core/TensorCore/),
+first in a float32 matmul and then in a matmul with 4-bit weights. It assumes
+you know the [memory hierarchy](/gpu/memory/), how to tile data with
+[`TileTensor`](/api/mojo/layout/tile_tensor/TileTensor/), and how
+[threads, blocks, and warps](/gpu/block-and-warp/) fit together.
+
+`TensorCore` is the portable warp-level API for matrix units today. A
+building-block API for matrix units is in development, so expect the
+recommended pattern to change.
+
+## How a matrix unit works
+
+One matrix instruction computes `D = A × B + C` on a tile of fixed shape
+`M × N × K`: `A` is `M × K`, `B` is `K × N`, and `C` and `D` are `M × N`. Three
+things differ from SIMT code:
+
+- A whole warp issues the instruction together. On AMD CDNA GPUs, that's a
+  64-thread wavefront.
+- No thread holds a whole operand. Each thread holds a *fragment* of each
+  operand: a few elements of `A`, `B`, or the accumulator, in its own
+  registers. The hardware fixes which elements each lane holds, so you load and
+  store fragments through `TensorCore` methods, not by indexing.
+- The inputs are narrow and the accumulator is wide. A typical instruction takes
+  bfloat16 or float8 inputs and accumulates in float32.
+
+The fragment size is the operand's element count divided by the warp size. A
+16 × 8 accumulator spread over a 32-thread NVIDIA warp is 4 values per lane, and
+a 16 × 16 accumulator over a 64-thread CDNA wavefront is also 4. Figure 1 shows
+which elements each lane holds for one NVIDIA instruction, and why one output
+element needs values from several lanes.
+
+<figure>
+
+![Three grids side by side: A is 16 by 16, B is 16 by 8, and the accumulator C and D is 16 by 8. Each cell shows the number of the lane that holds it. Row 1 of A is outlined and colored blue; its 16 elements are held by lanes 4 to 7. Column 2 of B is outlined and colored orange; its 16 elements are held by lanes 8 to 11. The element at row 1, column 2 of C is outlined and colored half blue and half orange, and lane 5 holds it.](../images/gpu/mma-fragments.svg#light)
+![Three grids side by side: A is 16 by 16, B is 16 by 8, and the accumulator C and D is 16 by 8. Each cell shows the number of the lane that holds it. Row 1 of A is outlined and colored blue; its 16 elements are held by lanes 4 to 7. Column 2 of B is outlined and colored orange; its 16 elements are held by lanes 8 to 11. The element at row 1, column 2 of C is outlined and colored half blue and half orange, and lane 5 holds it.](../images/gpu/mma-fragments-dark.svg#dark)
+
+<figcaption><b>Figure 1.</b> The lane that holds each element of the NVIDIA 16
+× 8 × 16 bfloat16 instruction's operands. Lane 5 holds the output element at
+row 1, column 2, but the row of <code>A</code> and the column of <code>B</code>
+it needs are spread across lanes 4 to 11, so the whole warp runs the
+instruction together. Lane 5 also holds (1, 3), (9, 2), and (9, 3), each
+computed from its own row of <code>A</code> and column of
+<code>B</code>.</figcaption>
+
+</figure>
+
+Matrix units help when a kernel reuses each loaded value across many
+multiply-adds. A matrix-vector product, such as decoding one token at a time,
+reuses each weight once, so it's limited by memory bandwidth and gains little
+from them.
+
+## Choose an instruction shape
+
+Each GPU supports a few instruction shapes for each input type. Pass the shape
+as the `shape` parameter of `TensorCore`, and make your warp tile a whole
+number of instruction tiles in each dimension. Table 1 lists the shapes that
+[`get_mma_shape()`](/api/mojo/layout/tensor_core/get_mma_shape/) returns,
+with float32 accumulation.
+
+| Input type               | NVIDIA                      | AMD CDNA     |
+|--------------------------|-----------------------------|--------------|
+| float32 (TF32 on NVIDIA) | 16 × 8 × 8 (or 16 × 8 × 4)  | 16 × 16 × 4  |
+| bfloat16, float16        | 16 × 8 × 16 (or 16 × 8 × 8) | 16 × 16 × 16 |
+| float8                   | 16 × 8 × 32                 | 16 × 16 × 32 |
+
+**Table 1**. Instruction shapes as M × N × K. The first shape is the default;
+pass `shape_id=1` to `get_mma_shape()` for the one in parentheses.
+
+Call `get_mma_shape[input_type, accum_type]()` instead of writing the shape by
+hand, so the same kernel compiles for each vendor. It returns an `(M, N, K)`
+tuple for the GPU you're compiling for. Don't use
+[`TensorCore.get_shapes()`](/api/mojo/layout/tensor_core/TensorCore/#get_shapes)
+for this: it returns the NVIDIA shapes on every GPU. The shapes in parentheses
+work with the per-tile methods in the float32 example below, but the warp-tile
+methods in the int4 example accept only the default shapes on NVIDIA GPUs.
+
+## Choose a precision
+
+Accumulate in float32. `TensorCore` takes the accumulator type first and the
+input type second: `TensorCore[out_type, in_type, shape]`.
+
+On NVIDIA GPUs, float32 inputs run as TF32, which keeps about 10 bits of
+mantissa. Results are less precise than a float32 matmul on SIMT lanes, so
+compare them against a reference with a tolerance. Most production kernels
+use bfloat16 inputs instead, as the int4 example later on this page does.
+
+## Multiply a warp tile with `TensorCore`
+
+This kernel computes `C = A × B` in float32 on NVIDIA and AMD CDNA GPUs. Each
+block computes one output tile, copies the matching tiles of `A` and `B` into
+shared memory, and splits the output tile into warp tiles. Each warp then walks
+its warp tile in instruction-sized steps on the matrix unit. The code is from
+the tensor-core stage of the
+[matrix multiplication example](https://github.com/modular/modular/tree/main/max/examples/custom_ops/kernels/matrix_multiplication.mojo).
+
+First, create the operation and allocate the accumulator in registers. The
+accumulator holds one fragment for each instruction tile in the warp tile, and
+`c_reg_type.length` is the fragment size:
+
+```mojo
+comptime MmaOp = TensorCore[C.dtype, A.dtype, coord[MMA_M, MMA_N, MMA_K]]
+var mma_op = MmaOp()
+comptime c_frag_size = MmaOp.c_reg_type.length
+
+var c_reg = stack_allocation[C.dtype, address_space=.local](
+    row_major[WM // MMA_M, (WN // MMA_N) * c_frag_size]()
+).fill(0)
+```
+
+Then, for each tile of `K` that the block has copied to shared memory, multiply
+the warp's tiles. [`load_a()`](/api/mojo/layout/tensor_core/TensorCore/#load_a)
+and [`load_b()`](/api/mojo/layout/tensor_core/TensorCore/#load_b) take an
+instruction-sized tile and return this lane's fragment.
+[`mma_op()`](/api/mojo/layout/tensor_core/TensorCore/#mma_op) multiplies the
+fragments and returns the new accumulator fragment:
+
+```mojo
+var A_warp_tile = A_sram_tile.tile[WM, BK](warp_y, 0)
+var B_warp_tile = B_sram_tile.tile[BK, WN](0, warp_x)
+
+comptime for mma_k in range(BK // MMA_K):
+    comptime for mma_m in range(WM // MMA_M):
+        comptime for mma_n in range(WN // MMA_N):
+            var c_reg_m_n = c_reg.tile[1, c_frag_size](mma_m, mma_n)
+            var A_mma_tile = A_warp_tile.tile[MMA_M, MMA_K](mma_m, mma_k)
+            var B_mma_tile = B_warp_tile.tile[MMA_K, MMA_N](mma_k, mma_n)
+
+            var a_reg = mma_op.load_a(A_mma_tile)
+            var b_reg = mma_op.load_b(B_mma_tile)
+            var d_reg_m_n = mma_op.mma_op(a_reg, b_reg, c_reg_m_n)
+            c_reg_m_n.copy_from(d_reg_m_n)
+```
+
+The loops are `comptime for` because the number of fragments is known at
+compile time. Unrolling them lets the compiler keep every fragment in
+registers.
+
+Finally, [`store_d()`](/api/mojo/layout/tensor_core/TensorCore/#store_d)
+writes each lane's accumulator values to their places in the output tile:
+
+```mojo
+comptime for mma_m in range(WM // MMA_M):
+    comptime for mma_n in range(WN // MMA_N):
+        var C_mma_tile = C_warp_tile.tile[MMA_M, MMA_N](mma_m, mma_n)
+        var c_reg_m_n = c_reg.tile[1, c_frag_size](mma_m, mma_n)
+        mma_op.store_d(C_mma_tile, c_reg_m_n)
+```
+
+The kernel requires `WM`, `WN`, and `K` to be multiples of `MMA_M`, `MMA_N`, and
+`MMA_K`, and it doesn't handle partial tiles. For how this kernel compares with
+the SIMT kernels before it, see
+[Kernel 7](/develop/custom-ops-matmul/#kernel-7-use-tensor-cores-for-matrix-multiplication)
+of the matrix multiplication tutorial.
+
+## Multiply by 4-bit weights
+
+Weight-only quantization stores a linear layer's weights as 4-bit integers,
+with a bfloat16 scale for each group of rows, so a model fits in less memory.
+This is often called W4A16: 4-bit weights, 16-bit activations. The matmul
+reads the packed weights into shared memory and dequantizes them to bfloat16 in
+registers, on their way from shared memory to the matrix unit. The weights
+never exist as bfloat16 in global or shared memory.
+
+`TensorCore` has a `load_b()` overload that does the dequantizing. It supports
+only NVIDIA GPUs from Ampere (`sm_80`) on, with bfloat16 inputs and the 16 × 8 ×
+16 shape. The complete program is
+[`int4_matmul.mojo`](https://github.com/modular/modular/tree/main/max/examples/gpu-tensor-cores/int4_matmul.mojo).
+A weight `q` decodes as `(q - 8) × scale`.
+
+### Pack the weights
+
+The int4 `load_b()` reads four 32-bit words for each lane from a 128-word block
+of shared memory. One 128-word block holds a 16 × 64 tile of weights: one
+`MMA_K` step for eight instruction tiles side by side. Shared memory must hold
+the words in the order the lanes read them, not in matrix order, so pack the
+weights before you copy them to the GPU.
+
+Table 2 shows which elements of a 16 × 8 instruction tile each lane holds in
+its four bfloat16 B registers. Lane `4c + t` holds column `c`. The int4 loader
+fills these registers from one word: word `j` of a lane supplies instruction
+tiles `2j` and `2j + 1`.
+
+| B register | Row of the 16 × 8 tile | Column |
+|------------|------------------------|--------|
+| 0          | `2t`                   | `c`    |
+| 1          | `2t + 1`               | `c`    |
+| 2          | `2t + 8`               | `c`    |
+| 3          | `2t + 9`               | `c`    |
+
+**Table 2**. The B fragment of the NVIDIA 16 × 8 × 16 bfloat16 instruction, for
+lane `4c + t`.
+
+<figure>
+
+![The top grid is a 16 by 64 tile of weights split into eight 16 by 8 instruction tiles. Lane 5 holds column 1 of each tile at rows 2, 3, 10, and 11, colored blue in even tiles and orange in odd tiles. Below it, a row of 128 shared-memory words is grouped four per lane, with lane 5's words 20 to 23 striped blue and orange to match the nibbles inside them. An expanded view of those four words shows eight nibbles each. Word j holds tiles 2j and 2j + 1, and each word's nibbles hold rows 2, 10, 2, 10, 3, 11, 3, 11, alternating two even-tile nibbles and two odd-tile nibbles.](../images/gpu/int4-packing.svg#light)
+![The top grid is a 16 by 64 tile of weights split into eight 16 by 8 instruction tiles. Lane 5 holds column 1 of each tile at rows 2, 3, 10, and 11, colored blue in even tiles and orange in odd tiles. Below it, a row of 128 shared-memory words is grouped four per lane, with lane 5's words 20 to 23 striped blue and orange to match the nibbles inside them. An expanded view of those four words shows eight nibbles each. Word j holds tiles 2j and 2j + 1, and each word's nibbles hold rows 2, 10, 2, 10, 3, 11, 3, 11, alternating two even-tile nibbles and two odd-tile nibbles.](../images/gpu/int4-packing-dark.svg#dark)
+
+<figcaption><b>Figure 2.</b> Where lane 5's weights go in one 128-word block. The
+lane's four words hold the same rows of column 1 in each instruction tile, and
+the nibble order within a word interleaves two tiles.</figcaption>
+
+</figure>
+
+Figure 2 shows the result for one lane. The example's packing function turns
+Table 2 around: for each weight, it computes the lane, word, and nibble that
+hold it.
+
+```mojo
+var kk = k % MMA_K
+var nn = n % BN
+var frag = nn // MMA_N
+var lane = (nn % MMA_N) * 4 + (kk % 8) // 2
+var reg = kk % 2 + 2 * (kk // 8)
+var word = frag // 2
+var nibble = (frag % 2) * 2 + reg // 2 + 4 * (reg % 2)
+var col = (k // MMA_K) * WORDS_PER_MMA_K + lane * 4 + word
+```
+
+Each 64-column panel of the weight matrix becomes one row of the packed
+tensor, with 128 words for each `MMA_K` step.
+
+### Load, dequantize, and multiply
+
+The kernel has the same structure as the float32 one: copy a tile of `A` and a
+block of packed words into shared memory, then step through `K` on the matrix
+unit. One warp computes a 32 × 64 output tile, which is two instruction tiles
+in M and eight in N.
+
+This kernel fills all of a warp's fragments for one `MMA_K` step at a time.
+Each operand gets a register tile with one row per instruction tile, and the
+scales get one row per instruction tile in N:
+
+```mojo
+comptime MmaOp = TensorCore[.float32, .bfloat16, coord[MMA_M, MMA_N, MMA_K]]
+comptime a_frag_size = MmaOp.a_reg_type.length
+comptime b_frag_size = MmaOp.b_reg_type.length
+comptime c_frag_size = MmaOp.c_reg_type.length
+var mma_op = MmaOp()
+
+var a_frags = stack_allocation[.bfloat16, address_space=.local](
+    row_major[NUM_M_MMAS, a_frag_size]()
+)
+var b_frags = stack_allocation[.bfloat16, address_space=.local](
+    row_major[NUM_N_MMAS, b_frag_size]()
+)
+var b_scales = stack_allocation[.bfloat16, address_space=.local](
+    row_major[NUM_N_MMAS, 1]()
+)
+var c_frags = stack_allocation[.float32, address_space=.local](
+    row_major[NUM_M_MMAS * NUM_N_MMAS, c_frag_size]()
+).fill(0)
+```
+
+Each iteration covers one group of `K` rows, so each lane loads one scale for
+each instruction tile in N: the scale of the column it holds, from Table 2.
+Then, for each `MMA_K` step, the warp-tile form of
+`load_a()` fills the A
+fragments, the int4 `load_b()` reads this lane's four words and writes
+dequantized bfloat16 B fragments, and
+[`mma()`](/api/mojo/layout/tensor_core/TensorCore/#mma) runs all 16
+instructions:
+
+```mojo
+for k_i in range(K // BK):
+    copy_dram_to_sram[thread_layout=row_major[4, 8]()](
+        a_smem, a.tile[BM, BK](block_idx.y, k_i)
+    )
+    copy_dram_to_sram[thread_layout=row_major[1, WARP_SIZE]()](
+        w_smem, w_packed.tile[1, WORDS_PER_BK](block_idx.x, k_i)
+    )
+
+    comptime for f in range(NUM_N_MMAS):
+        b_scales[f, 0] = scales[
+            k_i, block_idx.x * BN + f * MMA_N + lane // 4
+        ]
+
+    barrier()
+
+    comptime for mma_k in range(BK // MMA_K):
+        mma_op.load_a(a_smem, a_frags, mma_k)
+        mma_op.load_b(w_smem, b_frags, b_scales, mma_k)
+        mma_op.mma(
+            a_frags.vectorize[1, a_frag_size](),
+            b_frags.vectorize[1, b_frag_size](),
+            c_frags.vectorize[1, c_frag_size](),
+        )
+
+    barrier()
+```
+
+`mma()` takes each operand as a tile of register groups, which is what
+[`vectorize()`](/api/mojo/layout/tile_tensor/TileTensor/#vectorize) produces.
+It stores the accumulator for instruction tile `(m, n)` in row
+`n * NUM_M_MMAS + m`, so the kernel reads it back from that row when it calls
+`store_d()`, as in the float32 kernel.
+
+The example uses one warp per block and no pipelining so the steps stay visible.
+For a production kernel built from the same loader, with several warps and
+multi-stage copies, see
+[`matmul_gpu_qint4()`](/api/mojo/quantization/qmatmul_gpu/matmul_gpu_qint4/) in
+[`qmatmul_gpu.mojo`](https://github.com/modular/modular/tree/main/max/kernels/src/quantization/qmatmul_gpu.mojo).
+Its
+[`gpu_qint4_repack_Q4_0()`](/api/mojo/quantization/qmatmul_gpu/gpu_qint4_repack_Q4_0/)
+and
+[`gpu_qint4_repack_GPTQ()`](/api/mojo/quantization/qmatmul_gpu/gpu_qint4_repack_GPTQ/)
+functions pack weights from GGUF Q4_0 and GPTQ checkpoints, with a scale layout
+of their own, so use them for real checkpoints and keep this example's packing
+for weights you quantize yourself.
+
+## What `TensorCore` doesn't cover
+
+`TensorCore` issues warp-level matrix instructions: `mma.sync` on NVIDIA GPUs
+and MFMA on AMD CDNA GPUs. Some matrix-unit features are outside it:
+
+- **Hopper and Blackwell instructions**: Hopper's warpgroup MMA (`wgmma`) and
+  Blackwell's `tcgen05` instructions, which use tensor memory, aren't part of
+  `TensorCore`. The library's matmuls for these GPUs are in
+  [`linalg/matmul/gpu/sm90`](https://github.com/modular/modular/tree/main/max/kernels/src/linalg/matmul/gpu/sm90)
+  and
+  [`linalg/matmul/gpu/sm100`](https://github.com/modular/modular/tree/main/max/kernels/src/linalg/matmul/gpu/sm100).
+- **AMD RDNA and Apple silicon GPUs**: the `load_a()` and `load_b()` methods
+  this page uses support only NVIDIA GPUs and AMD CDNA GPUs.
+- **Block-scaled formats**: `TensorCore` multiplies unscaled inputs. Formats
+  with a scale for each small block of elements, such as MXFP8 and NVFP4, use
+  other instructions.
+- **Other 4-bit formats**: the int4 `load_b()` reads only the int4 word order
+  described on this page, not FP4 weights.
+
+Matrix instructions on NVIDIA GPUs also need a minimum architecture, as listed
+in [GPU hardware compatibility](/gpu/hardware-compatibility/).
+
+## Next steps
+
+- [Kernel 7](/develop/custom-ops-matmul/#kernel-7-use-tensor-cores-for-matrix-multiplication)
+  of the matrix multiplication tutorial: the float32 kernel as a MAX custom
+  operation, with benchmarks against SIMT kernels.
+- The [`TensorCore`](/api/mojo/layout/tensor_core/TensorCore/) API reference.
+- [`gpu-tensor-cores`](https://github.com/modular/modular/tree/main/max/examples/gpu-tensor-cores):
+  the int4 matmul example.

@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+# RUN: env MOJO_ENABLE_PARAMETRIC_CLOSURE_TRAIT=1 %mojo %s AA BB CC foo | FileCheck %s
 # RUN: %mojo %s AA BB CC foo | FileCheck %s
 
 
@@ -45,6 +46,25 @@ struct MovableMem(ImplicitlyCopyable):
 
     def to_string(self) -> String:
         return self.str1 + self.str2
+
+
+struct CopyOnlyMem(Copyable):
+    var str1: String
+
+    def __init__(out self, str1: String):
+        self.str1 = str1
+
+    def __init__(out self, *, copy: Self):
+        self.str1 = copy.str1
+        print("copied copy-only mem")
+
+
+def dup[F: Copyable](f: F) -> F:
+    return F(copy=f)
+
+
+def dupWithCopy[F: Copyable](f: F) -> F:
+    return f.copy()
 
 
 def takeIt[T: def() -> String](state: T):
@@ -108,3 +128,28 @@ def main() raises:
     copyMem()
     # CHECK: foofoo
     copyOfClosure()
+
+    # COM: A capture that is `Copyable` but not `ImplicitlyCopyable` makes the
+    # COM: closure `Copyable`.
+    var copyOnlyMem = CopyOnlyMem(x)
+
+    def readCopyOnly() {var^} -> String:
+        return copyOnlyMem.str1
+
+    # CHECK: copied copy-only mem
+    var dupOfClosure = dup(readCopyOnly)
+    # CHECK: captures:  foo
+    takeIt(dupOfClosure)
+
+    # COM: `copy()` on a closure in generic code calls the closure's copy
+    # COM: initializer, for a capturing closure and for a thin one.
+    # CHECK: copied copy-only mem
+    var copiedWithMethod = dupWithCopy(readCopyOnly)
+    # CHECK: captures:  foo
+    takeIt(copiedWithMethod)
+
+    def thinClosure() {} -> String:
+        return "thin"
+
+    # CHECK: copied thin
+    print("copied", dupWithCopy(thinClosure)())

@@ -29,7 +29,7 @@
 * `ExplicitDestroy`
 """
 
-from std.hashlib import Hasher
+from std.hash import Hasher
 from std.memory import MaybeUninit
 from std.os import abort
 from std.reflection import call_location
@@ -40,9 +40,10 @@ from std.utils._nicheable import UnsafeNicheable, NicheIndex
 # ===----------------------------------------------------------------------=== #
 
 
-@explicit_destroy("Use .destroy() to consume `ExplicitDestroy`")
 @fieldwise_init
-struct ExplicitDestroy(Deinitable where False, Movable):
+struct ExplicitDestroy(
+    not Deinitable else "Use .destroy() to consume `ExplicitDestroy`", Movable
+):
     """Test type that is explicitly-destroyed."""
 
     var value: Int
@@ -58,9 +59,13 @@ struct ExplicitDestroy(Deinitable where False, Movable):
 # ===----------------------------------------------------------------------=== #
 
 
-@explicit_destroy("Use .destroy() to consume `ExplicitDestroyKey`")
 @fieldwise_init
-struct ExplicitDestroyKey(Deinitable where False, Equatable, Hashable, Movable):
+struct ExplicitDestroyKey(
+    not Deinitable else "Use .destroy() to consume `ExplicitDestroyKey`",
+    Equatable,
+    Hashable,
+    Movable,
+):
     """Linear key type for testing linear-keyed containers: `Movable`,
     `Hashable`, and `Equatable`, but explicitly-destroyed (not
     `Deinitable`)."""
@@ -100,10 +105,12 @@ struct ExplicitDestroyKey(Deinitable where False, Equatable, Hashable, Movable):
 # ===----------------------------------------------------------------------=== #
 
 
-@explicit_destroy("Use .destroy() to consume `CopyableExplicitDestroyKey`")
 @fieldwise_init
 struct CopyableExplicitDestroyKey(
-    Copyable, Deinitable where False, Equatable, Hashable
+    Copyable,
+    not Deinitable else "Use .destroy() to consume `CopyableExplicitDestroyKey`",
+    Equatable,
+    Hashable,
 ):
     """Linear key type that is nonetheless `Copyable`: `Copyable`, `Hashable`,
     and `Equatable`, but explicitly-destroyed (not `Deinitable`).
@@ -333,7 +340,7 @@ struct CopyCounter[
         trivial_copy: Weather the copy constructor should be considered trivial.
     """
 
-    comptime __copy_ctor_is_trivial = Self.trivial_copy
+    comptime __unsafe_is_trivially_copyable = Self.trivial_copy
 
     var value: Self.T
     """The wrapped value."""
@@ -351,7 +358,7 @@ struct CopyCounter[
             s: The value to wrap.
         """
         comptime assert (
-            Self.T.__copy_ctor_is_trivial or not Self.trivial_copy
+            Self.T.__unsafe_is_trivially_copyable or not Self.trivial_copy
         ), (
             "You cannot override CopyCounter's trivial copy construct when T"
             " does not have one"
@@ -394,7 +401,7 @@ struct MoveCounter[T: Copyable & Deinitable, *, trivial_move: Bool = False](
         trivial_move: Weather the move constructor should be treated as trivial.
     """
 
-    comptime __move_ctor_is_trivial = Self.trivial_move
+    comptime __unsafe_is_trivially_movable = Self.trivial_move
 
     var value: Self.T
     """The wrapped value."""
@@ -409,7 +416,7 @@ struct MoveCounter[T: Copyable & Deinitable, *, trivial_move: Bool = False](
             value: The value to wrap.
         """
         comptime assert (
-            Self.T.__move_ctor_is_trivial or not Self.trivial_move
+            Self.T.__unsafe_is_trivially_movable or not Self.trivial_move
         ), (
             "You cannot override MoveCounter's trivial move construct when T"
             " does not have one"
@@ -482,7 +489,7 @@ struct TriviallyCopyableMoveCounter(Copyable):
     """Number of times this instance has been moved."""
 
     # Copying this type is trivial, it doesn't care to track copies.
-    comptime __copy_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_copyable = True
 
     def __init__(out self, *, deinit move: Self):
         """Moves from an existing instance and increments the count.
@@ -543,7 +550,7 @@ struct ObservableDel[origin: MutOrigin = MutAnyOrigin](ImplicitlyCopyable):
 
 
 @fieldwise_init
-struct ExplicitDelOnly(Deinitable where False, Movable):
+struct ExplicitDelOnly(not Deinitable, Movable):
     """Utility for testing container support for linear types."""
 
     var data: Int
@@ -561,7 +568,7 @@ struct ExplicitDelOnly(Deinitable where False, Movable):
 
 
 @fieldwise_init
-struct PinnedExplicitDelOnly(Deinitable where False, Movable where False):
+struct PinnedExplicitDelOnly(not Deinitable, not Movable):
     """Utility for testing container support for linear types that also
     cannot be moved."""
 
@@ -580,7 +587,7 @@ struct PinnedExplicitDelOnly(Deinitable where False, Movable where False):
 
 
 @fieldwise_init
-struct Pinned(Movable where False):
+struct Pinned(Defaultable, not Movable):
     """Utility testing container which is non-movable."""
 
     var data: Int
@@ -607,7 +614,7 @@ struct DelCounter[counter_origin: ImmOrigin, *, trivial_del: Bool = False](
         trivial_del: Whether the destructor is trivial.
     """
 
-    comptime __del__is_trivial = Self.trivial_del
+    comptime __unsafe_is_trivially_deinitable = Self.trivial_del
 
     var counter: Pointer[Int, Self.counter_origin]
     """Pointer to counter incremented on destruction."""
@@ -640,7 +647,7 @@ struct AbortOnDel(Copyable):
     var value: Int
     """Test value payload."""
 
-    @always_inline
+    @inline(.always)
     def __deinit__(deinit self):
         """Aborts the program if called."""
         abort(
@@ -750,8 +757,8 @@ struct Observable[
         self._copies = copy._copies.copy()
         self._moves = copy._moves.copy()
         self._dels = copy._dels.copy()
-        if self._copies:
-            self._copies.value()[] += 1
+        if case .some(copies) = self._copies:
+            copies[] += 1
 
     def __init__(out self, *, deinit move: Self):
         """Move initialize the Observable and increment the move count.
@@ -763,25 +770,25 @@ struct Observable[
         self._copies = move._copies^
         self._moves = move._moves^
         self._dels = move._dels^
-        if self._moves:
-            self._moves.value()[] += 1
+        if case .some(moves) = self._moves:
+            moves[] += 1
 
     def __deinit__(deinit self):
         """Destroy the Observable and increment the deinit count."""
-        if self._dels:
-            self._dels.value()[] += 1
+        if case .some(dels) = self._dels:
+            dels[] += 1
 
     @staticmethod
     def niche_count() -> Int where Self.opt_into_unsafe_niche:
         """Returns the number of niche values available.
 
         Uses `_always_zero` (which is always `0` in a live instance) to store
-        niche indices as non-zero bytes, giving `Byte.MAX - 1` possible niches.
+        niche indices as non-zero bytes, giving `Byte.max - 1` possible niches.
 
         Returns:
-            `Byte.MAX - 1`.
+            `Byte.max - 1`.
         """
-        return Int(Byte.MAX - 1)
+        return Int(Byte.max - 1)
 
     @staticmethod
     def write_niche[
@@ -826,7 +833,7 @@ struct Observable[
             .unsafe_load()
         )
         if value == 0:
-            return NicheIndex.NotANiche
+            return .not_a_niche
         else:
             return NicheIndex(Int(value - 1))
 
@@ -851,9 +858,9 @@ struct ConfigureTrivial[
         moveinit_is_trivial: Whether the move initializer is trivial.
     """
 
-    comptime __del__is_trivial = Self.del_is_trivial
-    comptime __copy_ctor_is_trivial = Self.copyinit_is_trivial
-    comptime __move_ctor_is_trivial = Self.moveinit_is_trivial
+    comptime __unsafe_is_trivially_deinitable = Self.del_is_trivial
+    comptime __unsafe_is_trivially_copyable = Self.copyinit_is_trivial
+    comptime __unsafe_is_trivially_movable = Self.moveinit_is_trivial
 
 
 # ===----------------------------------------------------------------------=== #
@@ -862,7 +869,7 @@ struct ConfigureTrivial[
 
 
 @fieldwise_init
-struct NonMovable(Movable where False):
+struct NonMovable(not Movable):
     """A non-movable type."""
 
     var value: Int

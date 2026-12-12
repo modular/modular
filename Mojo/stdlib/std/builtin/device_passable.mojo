@@ -12,10 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 """Implements the `DevicePassable` trait for types transferable to accelerator devices."""
 
-from std.sys import size_of
+from std.sys import size_of, CompilationTarget
 from std.sys.info import _TargetType
-from std.builtin.rebind import downcast
 from std.collections.array import Array
+from std.memory import MutOpaquePointer, OpaquePointer
 from std.reflection import reflect
 from std.utils.static_tuple import StaticTuple, _StaticTupleTraits
 
@@ -94,16 +94,18 @@ trait DevicePassable:
     def get_type_name() -> String:
         """
         Gets the name of the host type (the one implementing this trait).
-        For example, Int would return "Int", DeviceBuffer[.float32] would
-        return "DeviceBuffer[DType.float32]". This is used for error messages
-        when passing types to the device.
+
+        The default is the type's base name without its parameters, so a
+        `Foo[1]` returns "Foo". A type that wants its parameters in the name,
+        such as `DeviceBuffer[DType.float32]`, overrides it. This is used for
+        error messages when passing types to the device.
         TODO: This method will be retired soon when better kernel call error
         messages arrive.
 
         Returns:
             The host type's name.
         """
-        ...
+        return String(reflect[Self].base_name())
 
 
 trait DevicePointerLike:
@@ -150,6 +152,11 @@ def _contains_device_passable_field[T: AnyType]() -> Bool:
     # reflection is not functional for _RegTuple, assume it is bit copyable.
     comptime if r.base_name() == "_RegTuple":
         return False
+    # `Bool` stores a `!kgen.scalar<bool>`, which `is_struct()` reports as a
+    # struct but `field_types()` rejects, so recursing into it fails to
+    # elaborate. It holds nothing `DevicePassable` either way.
+    comptime if r.base_name() == "Bool":
+        return False
     comptime field_types = r.field_types()
     comptime for i in range(r.field_count()):
         comptime FieldType = field_types[i]
@@ -168,8 +175,10 @@ trait DeviceTypeEncoder:
     execution on an accelerator device.
     """
 
+    comptime _raw_mlir_target: _TargetType
+
     @staticmethod
-    def target() -> _TargetType:
+    def target() -> CompilationTarget[_mlir_value=Self._raw_mlir_target]:
         """Returns the target architecture this encoder is encoding for.
 
         Layout-sensitive queries (`size_of`, `align_of`,
@@ -181,7 +190,7 @@ trait DeviceTypeEncoder:
         Returns:
             The target architecture this encoder is encoding for.
         """
-        ...
+        return {}
 
     def encode[
         ValueType: AnyType
@@ -314,8 +323,8 @@ trait DeviceTypeEncoder:
                 encoded fields.
 
         Constraints:
-            - `StructType` must conform to `RegisterPassable` and be a Mojo
-              struct type.
+            - `StructType` must be a Mojo struct type conforming to
+              `DevicePassable` or `RegisterPassable`.
             - Every field must either conform to `DevicePassable`, be a
               composite transitively containing a `DevicePassable` member,
               conform to `ImplicitlyCopyable & Deinitable`, or
@@ -325,9 +334,11 @@ trait DeviceTypeEncoder:
         # DevicePassable if a RegisterPassable struct field is DevicePassable.
         # Instead we allow non-DevicePassable types to be encoded when they are
         # RegisterPassable.
-        comptime assert conforms_to(StructType, RegisterPassable), String(
+        comptime assert conforms_to(StructType, DevicePassable) or conforms_to(
+            StructType, RegisterPassable
+        ), String(
             t"encode_fields: StructType '{reflect[StructType].base_name()}'"
-            t" must conform to RegisterPassable"
+            t" must conform to DevicePassable or RegisterPassable"
         )
         comptime assert reflect[StructType].is_struct(), String(
             t"encode_fields: StructType '{reflect[StructType].base_name()}'"

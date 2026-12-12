@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.ffi import CStringSlice, c_int, external_call
+from std.ffi import CStringSpan, c_char, c_int, external_call
 from std.sys.info import CompilationTarget, platform_map
 
 
@@ -75,8 +75,8 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
             var err = get_errno()
             if err == ErrNo.ENOENT:
                 # Handle missing path, clear errno, and continue
-                set_errno(ErrNo.SUCCESS)
-            elif err != ErrNo.SUCCESS:
+                set_errno(ErrNo.success)
+            elif err != ErrNo.success:
                 # Else abort on error
                 abort("unexpected errno")
         ```
@@ -85,9 +85,15 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
     var value: c_int
     """The numeric error code value."""
 
-    # fmt: off
-    comptime SUCCESS        = Self(0)
+    comptime success = Self(0)
     """Success."""
+
+    @doc_hidden
+    @deprecated(use=success)
+    comptime SUCCESS = Self.success
+    """Alias for `success`."""
+
+    # fmt: off
     comptime EPERM          = Self(1)
     """Operation not permitted."""
     comptime ENOENT         = Self(2)
@@ -404,7 +410,7 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
             value: The numeric error code.
         """
         assert (
-            0 <= value <= Int(c_int.MAX)
+            0 <= value <= Int(c_int.max)
         ), "constructed ErrNo from an `Int` out of range of `c_int`"
         self.value = c_int(value)
 
@@ -416,20 +422,13 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
         """
 
         comptime if CompilationTarget.is_macos():
-            assert self != ErrNo.SUCCESS, "macos can't stringify ErrNo.SUCCESS"
-        var ptr = external_call["strerror", Pointer[Byte, MutUntrackedOrigin]](
-            self.value
-        )
-        var string = StringSlice(
-            unsafe_from_utf8=CStringSlice(
-                unsafe_from_ptr=ptr.unsafe_bitcast[Int8]().unsafe_mut_cast[
-                    False
-                ]()
-            )
-        )
-        string.write_to(writer)
+            assert self != ErrNo.success, "macos can't stringify ErrNo.success"
+        var ptr = external_call[
+            "strerror", Pointer[c_char, ImmUntrackedOrigin]
+        ](self.value)
+        CStringSpan(unsafe_from_ptr=ptr).write_to(writer)
 
-    @always_inline
+    @inline(.always)
     def __eq__(self, other: Self) -> Bool:
         """Checks if two `ErrNo` values are equal.
 
@@ -441,7 +440,7 @@ struct ErrNo(Equatable, TrivialRegisterPassable, Writable):
         """
         return self.value == other.value
 
-    @always_inline
+    @inline(.always)
     def __ne__(self, other: Self) -> Bool:
         """Checks if two `ErrNo` values are not equal.
 

@@ -1,0 +1,318 @@
+---
+title: 'Tour of values and types'
+sidebar_label: 'Values and types'
+description: >
+  Declare values and their types: mutable variables, type inference,
+  references, explicit conversions, and compile-time constants.
+---
+
+<!--
+Compiler verified: 2026-10-01, Mojo 1.2.0.dev2026093005.
+Last updated: 2026-10-05 (refine pass: the "What deserves words" hierarchy).
+Code: /Mojo/docs/site/code/manual/tour/values-and-types/
+Links: std and reference links and anchors checked against mojolang.org.
+-->
+
+Mojo is a statically typed language. Every value has a specific type (such
+as `Int` or `String`) that's known at compile time. You can specify types
+explicitly or let the compiler infer them. To convert a value to another
+type, use an explicit conversion.
+
+Mojo provides three ways to name values: `var` declares a mutable variable,
+`ref` binds a name to an existing value, and `comptime` declares a
+compile-time constant.
+
+## Declare a variable with `var`
+
+Use `var` to declare a mutable variable. You can assign new values to the
+variable, but its type can't change. To specify a type, add a colon and the
+type name after the variable name:
+
+```mojo
+def main():
+    var x: Int = 5
+    var y: Int = 2
+
+    x = 10  # Mutable
+```
+
+You don't always need to specify a type. In this example, the compiler
+infers `Int` from the integer literals:
+
+```mojo
+def main():
+    var x = 5
+    var y = 2
+    print(x / y)
+    print(x // y)
+```
+
+This results in integer arithmetic:
+
+```output
+2
+2
+```
+
+With integer arithmetic on positive numbers, division (`/`) rounds down to
+the nearest integer, so it gives the same result as floor division (`//`).
+Choose a floating-point type when you want fractional division.
+
+If the inferred type isn't what you need, you can declare a type explicitly.
+This example uses 32-bit floating-point division:
+
+```mojo
+def main():
+    var x: Float32 = 5.0
+    var y: Float32 = 2.0
+    print(x / y)
+    print(x // y)
+```
+
+Floating-point division (`/`) preserves the fractional result. Floor
+division (`//`) rounds down:
+
+```output
+2.5
+2.0
+```
+
+:::note Takeaways
+
+- `var` declares a mutable variable.
+- The compiler can infer the variable's type from its initial value.
+- Specify a type explicitly when inference doesn't produce the type you
+  need.
+- You can reassign a variable but can't change its type. Assigning `1.5`
+  to an `Int` variable causes a compilation error.
+
+:::
+
+:::tip Worth knowing
+
+Integer literals always default to `Int`. Floating-point literals always
+default to `Float64`. You can override these defaults by specifying a type.
+
+You can initialize floating point variables with
+both [integer](/docs/reference/literals/#integer-literals) and
+[floating-point](/docs/reference/literals/#floating-point-literals) literals,
+but not vice versa.
+
+```mojo
+var x: Float32 = 1  # Legal but not recommended
+var y: Int = 1.0  # Compiler error
+```
+
+:::
+
+## Declare a reference with `ref`
+
+A variable declared with `var` holds a value in its own logical storage.
+To bind a name to an existing value instead, use the `ref` keyword:
+
+```mojo
+def main():
+    var numbers = [1, 2, 3]
+    var num_copy = numbers[1]  # var creates a copy of the value
+    ref num_ref = numbers[1]   # ref creates a reference to the value
+    num_ref = 4
+    print(num_copy)
+    print(numbers[1])
+```
+
+Assigning to `num_ref` updates `numbers[1]` because both refer to the same
+value. The assignment leaves `num_copy` unchanged:
+
+```output
+2
+4
+```
+
+:::note Takeaways
+
+- `var num_copy = numbers[1]` copies the element into independent storage.
+- `ref num_ref = numbers[1]` binds a name to the element itself. Assigning
+  through the reference updates the original element.
+
+:::
+
+For more information, read about [assignment
+statements](/docs/reference/simple-statements/#assignment-statements).
+
+## Declare a compile-time constant with `comptime`
+
+Use `comptime` to declare a constant whose value is known at compile time
+and can't change at runtime. The syntax is similar to a `var` declaration:
+
+```mojo
+comptime the_answer = 42
+
+def main():
+    print(the_answer)
+    the_answer = 43  # Compiler error
+```
+
+:::note Takeaways
+
+- `comptime` declares a name whose value is known at compile time and can't
+  be reassigned.
+- Reassigning a `comptime` name causes a compilation error.
+- You can use `comptime` to evaluate expressions at compile time.
+
+For more information, see
+[compile-time
+evaluation](/docs/manual/metaprogramming/comptime-evaluation/).
+
+:::
+
+## Convert between numeric types
+
+When you need to convert a value to another type, pass it to the new type's
+constructor:
+
+```mojo
+def main():
+    var x = 5  # Infers `Int`
+    var y = 2
+    print(Float64(x) / Float64(y))
+```
+
+Now the result is fractional:
+
+```output
+2.5
+```
+
+:::note Takeaways
+
+- Division on two `Int` values with `/` truncates toward zero unless you
+  convert to a floating-point type first.
+- Division between a positive and negative `Int` value with `//` truncates
+  towards negative infinity. `print(x // -y)`, using these assignments, is -3.
+- Mojo doesn't widen an `Int` to `Float64` implicitly in an assignment or a
+  mixed-type expression; use a type constructor such as `Float64(x)`.
+
+For more information, read about [explicit
+conversions](/docs/reference/numeric-types/#explicit-conversions).
+
+:::
+
+## What you learned
+
+- **Literals**: integer and floating-point literals, and exact compile-time
+  arithmetic on them
+- **Expressions**: arithmetic division `/` and floor division `//`
+- **Statements**: `var` declarations with and without a type, `ref`
+  declarations, and `comptime` constants
+- **Types**: `Int`, `Float64`, `Float32`,and explicit conversions
+
+## Test yourself
+
+Predict the output or solve the problem in each of these examples.
+
+### Compare variable and literal division
+
+What does this print?
+
+```mojo
+def main():
+    var x = 5
+    var y = 2
+
+    print(x / y)
+    print(5 / 2)
+    print(5 // 2)
+    print(-5 / 2)
+    print(-x // y)
+```
+
+<details>
+<summary>Answer</summary>
+
+```output
+2
+2.5
+2
+-2.5
+-3
+```
+
+Division (`/`) on two `Int` values truncates toward zero. Floor division
+(`//`) rounds toward negative infinity.
+
+Arithmetic on numeric literals takes place at compile time and preserves
+exact results.
+</details>
+
+### Fix the conversion error
+
+Why doesn't this code compile, and how would you fix it?
+
+```mojo
+def main():
+    var x = 5
+    var y: Float64 = x / 2
+    print(y)
+```
+
+<details>
+<summary>Answer</summary>
+
+`x` is an `Int`, which makes `x / 2` an `Int`, and an `Int` doesn't
+automatically convert to `Float64`. Convert to a floating-point type before
+dividing:
+
+```mojo
+    var y = Float64(x) / 2
+```
+
+</details>
+
+### Choose between a copy and a reference
+
+What does this print?
+
+```mojo
+def main():
+    var numbers = [1, 2, 3]
+    var num = numbers[1]
+    num = 4
+    print(numbers[1])
+```
+
+<details>
+<summary>Answer</summary>
+
+It prints `2`. The `var` declaration copies the element, so assigning to
+`num` leaves `numbers[1]` unchanged. To update the original element through
+`num`, declare it with `ref` instead of `var`.
+
+The compiler also warns that the assignment to `num` is never used.
+
+</details>
+
+### Reassign a compile-time constant
+
+Does this code compile? Why or why not?
+
+```mojo
+def main():
+    comptime x = 5
+    x = 10
+    print(x)
+```
+
+<details>
+<summary>Answer</summary>
+
+No. A `comptime` name can't be reassigned. Use `var` instead of `comptime`
+if you need to assign a new value.
+
+</details>
+
+:::tip Worth knowing
+
+Unlike many other programming languages, Mojo doesn't offer multi-line
+comments. The hash character `#` excludes all text to the end of a line.
+
+:::

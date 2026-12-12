@@ -22,7 +22,7 @@ foo():
 
 # // -----
 
-async
+__async
 # expected-error @+1 {{'def' keyword may not appear at the start of the line}}
 def foo():
     pass
@@ -202,7 +202,6 @@ from std.builtin._coroutine import Coroutine,
 # A parenthesized import list may span multiple lines.
 from std.builtin._coroutine import (
     Coroutine,
-    RaisingCoroutine,
 )
 
 

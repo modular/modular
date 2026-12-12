@@ -19,13 +19,12 @@
 # ===----------------------------------------------------------------------=== #
 
 from max.gpu.host import DeviceContext
-from std.memory.address_space import AddressSpace
 
 
 def _kernel(addr: Int64):
     # `addr` is a runtime value larger than a 32-bit `SHARED` pointer can hold.
     # `Int` is not device-passable, so it arrives as a fixed-width `Int64`.
-    var p = Pointer[Int, MutAnyOrigin, address_space=.SHARED](
+    var p = Pointer[Int, MutAnyOrigin, address_space=.shared](
         unsafe_from_address=Int(addr)
     )
     _ = p

@@ -13,7 +13,10 @@
 
 #include "Mojo/Support/Configuration.h"
 #include "Support/Configuration.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/FileSystem.h"
+#include "llvm/Support/Path.h"
+#include <system_error>
 #include <variant> // IWYU pragma: keep (std::visit)
 
 using namespace M;
@@ -74,26 +77,44 @@ void MojoConfig::getParserImportPaths(SmallVectorImpl<StringRef> &paths) {
   importPaths.split(paths, ',', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
 }
 
-//===----------------------------------------------------------------------===//
-// Plugin Configurations
-//===----------------------------------------------------------------------===//
-
-SmallVector<std::string> MojoConfig::getPluginPaths() {
-  SmallVector<StringRef> paths;
-  StringRef pluginPaths = getValue(STRINGIFY_MOJO_CONFIG(".mojo_plugin_paths"));
-  pluginPaths.split(paths, ';', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
-  return SmallVector<std::string>(paths.begin(), paths.end());
-}
-
-//===----------------------------------------------------------------------===//
-// LLDB Configurations
-//===----------------------------------------------------------------------===//
-
 #ifdef __APPLE__
 #define EXT ".dylib"
 #else
 #define EXT ".so"
 #endif
+
+//===----------------------------------------------------------------------===//
+// Plugin Configurations
+//===----------------------------------------------------------------------===//
+
+SmallVector<std::string> MojoConfig::getPluginPaths(StringRef defaultPaths) {
+  SmallVector<StringRef> selected;
+  getConfig()
+      .getValueOr(STRINGIFY_MOJO_CONFIG(".mojo_plugin_paths"), defaultPaths)
+      .split(selected, ';', /*MaxSplit=*/-1, /*KeepEmpty=*/false);
+  SmallVector<std::string> paths(selected.begin(), selected.end());
+
+  // The plugin directory holds targets that ship with the compiler, so they
+  // load even when nothing names them. They load after the named plugins
+  // because the first plugin to claim a target handles it. A locally built
+  // plugin therefore overrides its shipped copy. Directory order varies by
+  // file system, so sort for a stable load order.
+  size_t numSelected = paths.size();
+  StringRef pluginDir = getPath(STRINGIFY_MOJO_CONFIG(".compiler_plugin_dir"),
+                                "lib/mojo-compiler-plugins");
+  std::error_code ec;
+  for (llvm::sys::fs::directory_iterator it(pluginDir, ec), end;
+       !ec && it != end; it.increment(ec)) {
+    if (llvm::sys::path::extension(it->path()) == EXT)
+      paths.push_back(it->path());
+  }
+  llvm::sort(paths.begin() + numSelected, paths.end());
+  return paths;
+}
+
+//===----------------------------------------------------------------------===//
+// LLDB Configurations
+//===----------------------------------------------------------------------===//
 
 StringRef MojoConfig::getLLDBPluginPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".lldb_plugin_path"),
@@ -113,6 +134,21 @@ StringRef MojoConfig::getCompilerRTPath() {
                  "lib/libKGENCompilerRTShared" EXT);
 }
 
+StringRef MojoConfig::getCompilerRTTSanPath() {
+  return getPath(STRINGIFY_MOJO_CONFIG(".compilerrt_tsan_path"),
+                 "lib/tsan/libKGENCompilerRTShared" EXT);
+}
+
+StringRef MojoConfig::getMDriverTSanPath() {
+  return getPath(STRINGIFY_MOJO_CONFIG(".mdriver_tsan_path"),
+                 "lib/tsan/libMDriver" EXT);
+}
+
+StringRef MojoConfig::getRuntimeGlobalsTSanPath() {
+  return getPath(STRINGIFY_MOJO_CONFIG(".runtime_globals_tsan_path"),
+                 "lib/tsan/libAsyncRTRuntimeGlobals" EXT);
+}
+
 StringRef MojoConfig::getMGPRTPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".mgprt_path"), "lib/libMGPRT" EXT);
 }
@@ -123,11 +159,6 @@ StringRef MojoConfig::getMGPRTPath() {
 
 StringRef MojoConfig::getDriverPath() {
   return getPath(STRINGIFY_MOJO_CONFIG(".driver_path"), "bin/mojo");
-}
-
-StringRef MojoConfig::getJupyterPath() {
-  return getPath(STRINGIFY_MOJO_CONFIG(".jupyter_path"),
-                 "lib/libMojoJupyter" EXT);
 }
 
 StringRef MojoConfig::getLSPServerPath() {

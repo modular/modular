@@ -21,7 +21,7 @@ encode/decode/session-build tasks for the lifetime of the `TokenizerPool`.
 
 Use as a context manager so the pool is closed and joined deterministically
 on exit. Worker processes are created lazily on the first encode/decode/map
-call, so constructing a `TokenizerPool` you never use (e.g. when a dry-run
+call, so constructing a `TokenizerPool` you never use (such as when a dry-run
 test mocks out the dataset method) is free.
 """
 
@@ -31,9 +31,10 @@ import logging
 import logging.handlers
 import multiprocessing as mp
 import os
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from typing import TypeVar
 
+from tqdm import tqdm
 from transformers.tokenization_utils_base import PreTrainedTokenizerBase
 
 _T = TypeVar("_T")
@@ -135,10 +136,17 @@ def _decode_text(ids: list[int]) -> str:
     return _WORKER_TOK.decode(ids, skip_special_tokens=False)
 
 
+def _truncate_text(item: tuple[str, int]) -> str:
+    text, max_tokens = item
+    assert _WORKER_TOK is not None
+    ids = _WORKER_TOK.encode(text, add_special_tokens=False)
+    return _WORKER_TOK.decode(ids[:max_tokens], skip_special_tokens=False)
+
+
 def worker_tokenizer() -> PreTrainedTokenizerBase:
     """Return the tokenizer loaded inside the current worker process.
 
-    Worker callables that need direct tokenizer access (e.g. the multiturn
+    Worker callables that need direct tokenizer access (such as the multiturn
     session builder) call this to read the worker-local tokenizer instance.
     """
     assert _WORKER_TOK is not None
@@ -160,6 +168,9 @@ class TokenizerPool:
 
     Worker processes are spawned lazily on the first encode/decode/map
     call. Constructing a pool you never use is free.
+
+    Each encode/decode/map call shows a progress bar on stderr unless
+    `disable_tqdm` is set.
     """
 
     def __init__(
@@ -167,8 +178,10 @@ class TokenizerPool:
         tokenizer: PreTrainedTokenizerBase,
         *,
         loader: _LoaderFn | None = None,
+        disable_tqdm: bool = False,
     ) -> None:
         self.tokenizer = tokenizer
+        self._disable_tqdm = disable_tqdm
         # Make sure to always leave at least one core free for the main thread.
         # If the core count is unknown, limit to 1 core only.
         cpu_count = os.cpu_count()
@@ -260,32 +273,66 @@ class TokenizerPool:
         return self._pool
 
     def _chunksize(self, n: int) -> int:
-        return max(1, n // (self._workers * 4))
+        # Capped so the progress bar advances steadily instead of in a few
+        # large jumps; 64 items per chunk already amortizes the IPC cost.
+        return max(1, min(n // (self._workers * 4), 64))
 
-    def encode_lens(self, texts: list[str]) -> list[int]:
+    def encode_lens(
+        self, texts: list[str], desc: str = "tokenizing"
+    ) -> list[int]:
         """Encode each text and return only its token count.
 
         Workload is fanned out across the pool's workers.
         """
-        return self.map(_encode_len, texts)
+        return self.map(_encode_len, texts, desc=desc)
 
-    def decode_texts(self, id_lists: list[list[int]]) -> list[str]:
+    def decode_texts(
+        self, id_lists: list[list[int]], desc: str = "detokenizing"
+    ) -> list[str]:
         """Decode each token-id list to text.
 
         Workload is fanned out across the pool's workers.
         """
-        return self.map(_decode_text, id_lists)
+        return self.map(_decode_text, id_lists, desc=desc)
 
-    def map(self, fn: Callable[[_T], _R], items: Iterable[_T]) -> list[_R]:
+    def truncate_texts(
+        self,
+        texts: Sequence[str],
+        max_tokens: Sequence[int],
+        desc: str = "truncating",
+    ) -> list[str]:
+        """Keeps the first ``max_tokens`` tokens of each matching text.
+
+        Workload is fanned out across the pool's workers.
+        """
+        return self.map(
+            _truncate_text, zip(texts, max_tokens, strict=True), desc=desc
+        )
+
+    def map(
+        self,
+        fn: Callable[[_T], _R],
+        items: Iterable[_T],
+        desc: str | None = None,
+    ) -> list[_R]:
         """Run `fn` across the pool for every element of `items`.
 
-        Used by coarser per-task workers (e.g. session builders) that
-        access their tokenizer via `worker_tokenizer()`.
+        Used by coarser per-task workers (such as session builders) that
+        access their tokenizer via `worker_tokenizer()`. Results keep the
+        order of `items`; `desc` labels the progress bar.
         """
         items_list = list(items)
         if not items_list:
             return []
         pool = self._ensure_pool()
-        return pool.map(
+        results = pool.imap(
             fn, items_list, chunksize=self._chunksize(len(items_list))
+        )
+        return list(
+            tqdm(
+                results,
+                total=len(items_list),
+                desc=desc,
+                disable=self._disable_tqdm,
+            )
         )

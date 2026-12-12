@@ -14,11 +14,20 @@ max.pipelines.diffusion
 Submodules
 ----------
 
+.. autosummary::
+   :nosignatures:
+
+   max.pipelines.diffusion.config
+   max.pipelines.diffusion.schedulers
+   max.pipelines.diffusion.vae
+
 .. toctree::
    :maxdepth: 1
+   :hidden:
 
    pipelines.diffusion.config
    pipelines.diffusion.schedulers
+   pipelines.diffusion.vae
 
 Pipelines
 ---------

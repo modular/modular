@@ -10,12 +10,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+
+"""Request scheduling and batching for the serving loop."""
+
 from __future__ import annotations
 
 import contextlib
 import logging
 from collections.abc import AsyncGenerator
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 _logger = logging.getLogger("max.pipelines")
 
@@ -53,21 +56,19 @@ from max.serve.scheduler.interface import Scheduler
 from max.serve.scheduler_result import SchedulerResult
 from max.serve.worker_interface import WorkerQueues
 
-from .base import CancelRequest, PrefillRequest, PrefillResponse
 from .config import TokenGenerationSchedulerConfig
-from .decode_scheduler import load_decode_scheduler
 from .embeddings_scheduler import EmbeddingsScheduler, EmbeddingsSchedulerConfig
 from .one_shot_scheduler import OneShotScheduler
-from .prefill_scheduler import load_prefill_scheduler
 from .text_generation_scheduler import load_text_generation_scheduler
 
+# Annotation only: the model worker imports the module lazily.
+if TYPE_CHECKING:
+    from max.serve.telemetry._kernel_capture import KernelCapture
+
 __all__ = [
-    "CancelRequest",
     "EmbeddingsScheduler",
     "EmbeddingsSchedulerConfig",
     "OneShotScheduler",
-    "PrefillRequest",
-    "PrefillResponse",
     "TokenGenerationSchedulerConfig",
     "load_scheduler",
 ]
@@ -79,7 +80,9 @@ def load_scheduler(
     settings: Settings,
     worker_queues: WorkerQueues[BaseContextType, PipelineOutputType],
     memory_plan: MemoryPlan | None,
+    kernel_capture: KernelCapture | None = None,
 ) -> Scheduler:
+    """Returns the scheduler that matches the kind of pipeline it is given."""
     request_queue = worker_queues.request_queue
     response_queue = worker_queues.response_queue
     cancel_queue = worker_queues.cancel_queue
@@ -157,7 +160,7 @@ def load_scheduler(
             ),
             cancel_queue=cancel_queue,
         )
-    elif pipeline_config.runtime.pipeline_role == "prefill_and_decode":
+    else:
         text_pipeline = cast(TextGenerationPipeline[TextContext], pipeline)
         return load_text_generation_scheduler(
             text_pipeline,
@@ -172,29 +175,5 @@ def load_scheduler(
             cancel_queue=cancel_queue,
             memory_plan=memory_plan,
             max_pending_requests=settings.max_pending_requests,
-        )
-    elif pipeline_config.runtime.pipeline_role == "decode_only":
-        text_pipeline = cast(TextGenerationPipeline[TextContext], pipeline)
-        return load_decode_scheduler(
-            text_pipeline,
-            pipeline_config,
-            request_queue=cast(MAXPullQueue[TextContext], request_queue),
-            response_queue=cast(
-                MAXPushQueue[
-                    dict[RequestID, SchedulerResult[TextGenerationOutput]]
-                ],
-                response_queue,
-            ),
-            cancel_queue=cancel_queue,
-            settings=settings,
-            memory_plan=memory_plan,
-        )
-    elif pipeline_config.runtime.pipeline_role == "prefill_only":
-        text_pipeline = cast(TextGenerationPipeline[TextContext], pipeline)
-        return load_prefill_scheduler(
-            text_pipeline, pipeline_config, settings, memory_plan
-        )
-    else:
-        raise ValueError(
-            f"No scheduler support for pipeline_role ({pipeline_config.runtime.pipeline_role})."
+            kernel_capture=kernel_capture,
         )

@@ -29,12 +29,13 @@ from _cufft.cufft import (
 from _cufft.types import Type
 from _cufft.utils import check_error
 from std.complex import ComplexFloat32
+from std.memory import OpaquePointer
 from max.gpu.host import DeviceContext
-from max.gpu.host._nvidia_cuda import CUDA
+from max.gpu.host import CUDA
 from layout import TileTensor, coord_to_index_list
 
 
-@always_inline
+@inline(.always)
 def global_cache_insert(key: String, value: OpaquePointer):
     """Inserts a key-value pair into the global compiler runtime cache.
 
@@ -43,7 +44,7 @@ def global_cache_insert(key: String, value: OpaquePointer):
         value: Opaque pointer value to store under the key.
     """
     external_call["KGEN_CompilerRT_InsertGlobal", NoneType](
-        StringSlice(key),
+        StringSpan(key),
         value,
     )
 
@@ -53,13 +54,13 @@ def _get_fft_workarea(
 ) raises -> OpaquePointer[MutUntrackedOrigin]:
     # Include device ID in cache key to ensure per-device workspace buffers.
     var fft_buffer_key = String(
-        "CUFFT_BUFFER_PTR_", buffer_size, "_DEV_", ctx.id()
+        "CUFFT_BUFFER_PTR_", buffer_size, "_DEV_", ctx.device().id
     )
 
     var lookup = _get_global_or_null(fft_buffer_key)
-    if lookup:
+    if case .some(lookup) = lookup:
         # we found the allocated device buffer
-        return lookup.unsafe_value()
+        return lookup
 
     # manually allocate the memory on the device, and cache the pointer
     var work_space = ctx.enqueue_create_buffer[.uint8](buffer_size)
@@ -71,9 +72,7 @@ def _get_fft_workarea(
         device_ptr.unsafe_bitcast[NoneType](),
     )
 
-    return device_ptr.unsafe_bitcast[NoneType]().unsafe_origin_cast[
-        MutUntrackedOrigin
-    ]()
+    return device_ptr.unsafe_bitcast[NoneType]()
 
 
 def _get_fft_plan[
@@ -86,13 +85,13 @@ def _get_fft_plan[
 ) raises -> cufftHandle:
     # Include device ID in cache key to ensure per-device cuFFT plans.
     var cached_plan_key = String(
-        "CUFFT_PLAN_", output_size, ",", batch_size, "_DEV_", ctx.id()
+        "CUFFT_PLAN_", output_size, ",", batch_size, "_DEV_", ctx.device().id
     )
 
     var lookup = _get_global_or_null(cached_plan_key)
-    if lookup:
+    if case .some(lookup) = lookup:
         # We found the plan in the cache, so just return it
-        return cufftHandle(Int(lookup.unsafe_value()))
+        return cufftHandle(Int(lookup))
 
     comptime if not create_if_not_found:
         # a valid cufft handle is always non-zero
@@ -118,9 +117,10 @@ def _get_fft_plan[
 
     if work_size > workspace_size:
         raise Error(
-            "Need "
-            + String(work_size // 1024 // 1024)
-            + " MB of buffer allocated for cuFFT."
+            String(
+                t"Need {work_size // 1024 // 1024} MB of buffer allocated for"
+                t" cuFFT."
+            )
         )
 
     check_error(cufftSetWorkArea(plan, work_space_ptr))
@@ -141,8 +141,8 @@ def _irfft[
     input_type: DType,
     output_type: DType,
 ](
-    input: TileTensor[input_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[input_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     n: Int,
     buffer_size_mb: Int,
     ctx: DeviceContext,
@@ -175,10 +175,10 @@ def _irfft[
     var output_shape = coord_to_index_list(output.layout.shape_coord())
     if output_shape[axis] != output_size:
         raise Error(
-            "Output shape mismatch: got "
-            + String(output_shape[axis])
-            + " expected "
-            + String(output_size)
+            String(
+                t"Output shape mismatch: got {output_shape[axis]} expected"
+                t" {output_size}"
+            )
         )
 
     # Calculate batch size.
@@ -193,8 +193,8 @@ def _irfft[
     )
     if plan:
         check_error(cufftSetStream(plan, cuda_stream))
-        var input_ptr = input.ptr.unsafe_bitcast[ComplexFloat32]()
-        var output_ptr = output.ptr.unsafe_bitcast[Float32]()
+        var input_ptr = input.unsafe_ptr().unsafe_bitcast[ComplexFloat32]()
+        var output_ptr = output.unsafe_ptr().unsafe_bitcast[Float32]()
         check_error(cufftExecC2R(plan, input_ptr, output_ptr))
 
         return
@@ -222,8 +222,8 @@ def _irfft[
         # stream from the context we are executing within
         check_error(cufftSetStream(plan, cuda_stream))
 
-        var input_ptr = input.ptr.unsafe_bitcast[ComplexFloat32]()
-        var output_ptr = output.ptr.unsafe_bitcast[Float32]()
+        var input_ptr = input.unsafe_ptr().unsafe_bitcast[ComplexFloat32]()
+        var output_ptr = output.unsafe_ptr().unsafe_bitcast[Float32]()
         check_error(cufftExecC2R(plan, input_ptr, output_ptr))
 
     else:
@@ -262,8 +262,8 @@ def _irfft[
         # Set up cuda stream.
         check_error(cufftSetStream(plan, cuda_stream))
 
-        var input_ptr = input.ptr
-        var output_ptr = output.ptr
+        var input_ptr = input.unsafe_ptr()
+        var output_ptr = output.unsafe_ptr()
 
         while batch_size >= reduced_batch_size:
             # Execute the cuFFT plan for the current batch size
@@ -305,8 +305,8 @@ def irfft[
     input_type: DType,
     output_type: DType,
 ](
-    input: TileTensor[input_type, address_space=.GENERIC, ...],
-    output: TileTensor[mut=True, output_type, address_space=.GENERIC, ...],
+    input: TileTensor[input_type, address_space=.generic, ...],
+    output: TileTensor[mut=True, output_type, address_space=.generic, ...],
     n: Int,
     buffer_size_mb: Int,
     ctx: DeviceContext,

@@ -141,19 +141,19 @@ def test_dtype_parameterized() raises:
 def test_int_constants() raises:
     # BITWIDTH is platform-dependent; on supported platforms today it's 64.
     assert_equal(bit_width_of[DType.int](), 64)
-    assert_equal(Int.MAX, 9223372036854775807)
-    assert_equal(Int.MIN, -9223372036854775808)
+    assert_equal(Int.max, 9223372036854775807)
+    assert_equal(Int.min, -9223372036854775808)
 
 
 # --- Sized integer bounds ---
 
 
 def test_sized_int_bounds() raises:
-    assert_equal(UInt8.MAX, 255)
-    assert_equal(Int8.MIN, -128)
-    assert_equal(UInt32.MAX, 4294967295)
-    assert_equal(Int32.MIN, -2147483648)
-    assert_equal(SIMD[.int16, 1].MIN, -32768)
+    assert_equal(UInt8.max, 255)
+    assert_equal(Int8.min, -128)
+    assert_equal(UInt32.max, 4294967295)
+    assert_equal(Int32.min, -2147483648)
+    assert_equal(SIMD[.int16, 1].min, -32768)
 
 
 # --- Byte is UInt8 ---
@@ -169,16 +169,16 @@ def test_byte_alias() raises:
     assert_equal(b, u)
 
 
-# --- Float MAX / MIN / MAX_FINITE / MIN_FINITE ---
+# --- Float max / min / max_finite / min_finite ---
 
 
 def test_float_bounds() raises:
-    # Float32.MAX_FINITE is the largest finite Float32 value
-    var max_f = Float32.MAX_FINITE
-    var min_f = Float32.MIN_FINITE
+    # Float32.max_finite is the largest finite Float32 value
+    var max_f = Float32.max_finite
+    var min_f = Float32.min_finite
     assert_equal(max_f > 0.0, True)
     assert_equal(min_f < 0.0, True)
-    # MIN_FINITE is the most negative finite value, equal to -MAX_FINITE
+    # min_finite is the most negative finite value, equal to -max_finite
     assert_equal(min_f, -max_f)
 
 
@@ -310,7 +310,7 @@ def test_float_to_int_truncates() raises:
 
 
 def test_nan_comparisons() raises:
-    var x = Float32.MAX_FINITE * 2.0  # +inf (overflow)
+    var x = Float32.max_finite * 2.0  # +inf (overflow)
     var nan = x - x  # inf - inf = NaN
     # NaN is never equal to itself
     assert_equal(nan == nan, False)

@@ -38,6 +38,7 @@ class FuncTypeGeneratorType;
 namespace M::KGEN::LIT {
 struct ParsedArgument;
 struct ParsedConstraint;
+struct ParsedOriginAccess;
 enum class CaptureConvention : uint8_t;
 class SRValue;
 
@@ -83,8 +84,11 @@ struct IntLiteralNode final : public ExprNode {
   SourceRange getRange() const override { return {getLoc(), getLoc()}; }
 
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
+  llvm::StringRef getLiteralSpelling() const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
@@ -100,8 +104,11 @@ struct FloatLiteralNode final : public ExprNode {
   SMLoc getLoc() const override { return getSMLocFromStringRef(spelling); }
   SourceRange getRange() const override { return {getLoc(), getLoc()}; }
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
+  llvm::StringRef getLiteralSpelling() const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
@@ -119,8 +126,11 @@ struct BoolLiteralNode final : public ExprNode {
   SMLoc getLoc() const override { return loc; }
   SourceRange getRange() const override { return {getLoc(), getLoc()}; }
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
+  llvm::StringRef getLiteralSpelling() const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
@@ -144,8 +154,10 @@ struct SimpleLiteralNode final : public ExprNode {
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
   LogicalResult emitDestructuringPValue(PValue value,
                                         IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
@@ -177,8 +189,11 @@ struct StringLiteralNode final : public ExprNode {
     return {getLoc(), getSMLocFromStringRef(spellings.back())};
   }
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
+  llvm::StringRef getLiteralSpelling() const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
@@ -257,8 +272,10 @@ struct DeclRefNode final : public LValueCapableExprNode, Identifier {
                                         IREmitter &emitter) const override;
   ELVIITResult emitLCVIR(ExprDest &dest, IREmitter &emitter,
                          bool isSpeculative) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
@@ -281,8 +298,10 @@ struct AttributeRefNode final : public LValueCapableExprNode, Identifier {
   }
   ELVIITResult emitLCVIR(ExprDest &dest, IREmitter &emitter,
                          bool isSpeculative) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   void print(mlir::raw_indented_ostream &os) const override;
 
   /// Emit a reference to a stored field with a base that is known not to be a
@@ -311,8 +330,10 @@ struct InferredAttributeRefNode final : public LValueCapableExprNode,
   SourceRange getRange() const override { return {dotLoc, getIdentifierLoc()}; }
   ELVIITResult emitLCVIR(ExprDest &dest, IREmitter &emitter,
                          bool isSpeculative) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
@@ -374,16 +395,22 @@ struct CallNode final : public ExprNode {
     return {callee->getRangeStart(), rparenLoc};
   }
   SourceRange getParenRange() const { return {lparenLoc, rparenLoc}; }
+  ELVIITResult
+  emitLValueIfImplicitlyTyped(IREmitter &emitter, PatternDeclKind kind,
+                              bool hasInferrableRHS) const override;
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   void print(mlir::raw_indented_ostream &os) const override;
 
 private:
-  /// Match `Type.Case(payload...)` against an `EnumLike` subject: check the
-  /// active discriminant, then deep-match payload subpatterns.
-  CValue emitEnumMatch(IREmitter &emitter, CValue subject,
-                       PatternDeclKind patternKind) const;
+  /// Build commands for `Type.Case(payload...)` against an `EnumLike` subject.
+  LogicalResult
+  buildEnumCheckList(PatternMatchBuilder &builder, CValue subject,
+                     const PatternPath *path,
+                     SmallVectorImpl<const PatternCommand *> &out) const;
 };
 
 /// This represents `A[i,j]`.  In the case of slices (e.g. `A[i, ::]`), the
@@ -465,8 +492,10 @@ struct ParenNode final : public ExprNode {
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
   LogicalResult emitDestructuringPValue(PValue value,
                                         IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   ELVIITResult
   emitLValueIfImplicitlyTyped(IREmitter &emitter, PatternDeclKind kind,
                               bool hasInferrableRHS) const override {
@@ -501,20 +530,31 @@ struct TupleNode final : public LValueCapableExprNode {
                          bool isSpeculative) const override;
   LogicalResult emitDestructuringPValue(PValue value,
                                         IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+
+  /// Split an rvalue tuple into owned element references and disarm the tuple.
+  ///
+  /// For example, `var (a, b) = get_tuple()` moves each result element into
+  /// its binding without destroying it again through the aggregate.
+  static LogicalResult getConsumedElements(CValue tuple, const ExprNode *expr,
+                                           IREmitter &emitter,
+                                           SmallVectorImpl<CValue> &elements);
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
 /// [a, b, c]
 struct ListLiteralNode final : public LValueCapableExprNode {
   ListLiteralNode(SMLoc lsquareLoc, ArrayRef<ExprNode *> exprs,
-                  SMLoc rsquareLoc)
+                  std::optional<size_t> starIndex, SMLoc rsquareLoc)
       : LValueCapableExprNode(kListLiteral), lsquareLoc(lsquareLoc),
-        exprs(exprs), rsquareLoc(rsquareLoc) {}
+        exprs(exprs), starIndex(starIndex), rsquareLoc(rsquareLoc) {}
 
   const SMLoc lsquareLoc;
   ArrayRef<ExprNode *> exprs;
+  const std::optional<size_t> starIndex;
   const SMLoc rsquareLoc;
 
   static bool classof(const ExprNode *node) {
@@ -526,6 +566,10 @@ struct ListLiteralNode final : public LValueCapableExprNode {
                          bool isSpeculative) const override;
   LogicalResult emitDestructuringPValue(PValue value,
                                         IREmitter &emitter) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
@@ -615,6 +659,10 @@ struct SetInitLiteralNode final : public ExprNode {
   SourceRange getRange() const override { return {lbraceLoc, rbraceLoc}; }
 
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   void print(mlir::raw_indented_ostream &os) const override;
 };
 
@@ -666,8 +714,10 @@ struct BinOpNode final : public ExprNode {
   emitLValueIfImplicitlyTyped(IREmitter &emitter, PatternDeclKind kind,
                               bool hasInferrableRHS) const override;
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   void print(mlir::raw_indented_ostream &os) const override;
 
 private:
@@ -675,18 +725,28 @@ private:
   AnyValue emitAssign(ExprDest &dest, IREmitter &emitter) const;
   AnyValue emitWalrus(ExprDest &dest, IREmitter &emitter) const;
   AnyValue emitInplace(ExprDest &dest, IREmitter &emitter) const;
-  CValue emitAsMatch(IREmitter &emitter, CValue subject,
-                     PatternDeclKind patternKind) const;
-  CValue emitOrMatch(IREmitter &emitter, CValue subject,
-                     PatternDeclKind patternKind) const;
+  LogicalResult
+  buildAsCheckList(PatternMatchBuilder &builder, CValue subject,
+                   const PatternPath *path,
+                   SmallVectorImpl<const PatternCommand *> &out) const;
+  LogicalResult
+  buildOrCheckList(PatternMatchBuilder &builder, CValue subject,
+                   const PatternPath *path,
+                   SmallVectorImpl<const PatternCommand *> &out) const;
 };
 
 struct UnaryOpNode final : public ExprNode {
-  UnaryOpNode(Kind kind, SMLoc opLoc, ExprNode *subExpr)
-      : ExprNode(kind), opLoc(opLoc), subExpr(subExpr) {}
+  UnaryOpNode(Kind kind, SMLoc opLoc, ExprNode *subExpr,
+              ExprNode *addressSpace = nullptr)
+      : ExprNode(kind), opLoc(opLoc), subExpr(subExpr),
+        addressSpace(addressSpace) {}
 
   const SMLoc opLoc;
   ExprNode *const subExpr;
+
+  /// For a statement-level 'var' pattern, the operand of its
+  /// address-space decorator, if any.
+  ExprNode *addressSpace;
 
   static bool classof(const ExprNode *node) {
     return node->kind >= kFirstUnaryOp && node->kind <= kLastUnaryOp;
@@ -698,11 +758,14 @@ struct UnaryOpNode final : public ExprNode {
                        : SourceRange(opLoc, subExpr->getRangeEnd());
   }
   AnyValue emitIR(ExprDest &dest, IREmitter &emitter) const override;
-  CValue emitMatch(IREmitter &emitter, CValue subject,
-                   PatternDeclKind patternKind) const override;
+  LogicalResult
+  buildCheckList(PatternMatchBuilder &builder, CValue subject,
+                 const PatternPath *path,
+                 SmallVectorImpl<const PatternCommand *> &out) const override;
   ELVIITResult
   emitLValueIfImplicitlyTyped(IREmitter &emitter, PatternDeclKind kind,
                               bool hasInferrableRHS) const override;
+  llvm::StringRef getLiteralSpelling() const override;
   void print(mlir::raw_indented_ostream &os) const override;
   AnyValue emitTransfer(AnyValue argValue, ExprDest &dest,
                         IREmitter &emitter) const;
@@ -745,14 +808,19 @@ struct FunctionTypeNode final : public ExprNode {
   FunctionTypeNode(SMLoc baseLoc, ArrayRef<ParsedArgument> parsedParams,
                    ArrayRef<ParsedArgument> parsedArgs,
                    const ParsedArgument &resultArg, FnEffects effects,
-                   bool isThin, bool isExperimentalParamTrait,
-                   const ExprNode *thrownTypeExpr, const ExprNode *originExpr,
-
+                   bool isThin, const ExprNode *thrownTypeExpr,
+                   const ExprNode *abiExpr,
+                   NestedOriginAccess nestedOriginAccess,
+                   ArrayRef<ParsedOriginAccess> refinedAccesses,
+                   const ExprNode *originExpr,
+                   std::optional<ArgConvention> closureConvention,
                    ArrayRef<ParsedConstraint> parsedConstraints, SMLoc endLoc)
       : ExprNode(kFunctionType), baseLoc(baseLoc), parsedParams(parsedParams),
         parsedArgs(parsedArgs), resultArg(resultArg), effects(effects),
-        isThin(isThin), isExperimentalParamTrait(isExperimentalParamTrait),
-        thrownTypeExpr(thrownTypeExpr), originExpr(originExpr),
+        isThin(isThin), thrownTypeExpr(thrownTypeExpr), abiExpr(abiExpr),
+        nestedOriginAccess(nestedOriginAccess),
+        refinedAccesses(refinedAccesses), originExpr(originExpr),
+        closureConvention(closureConvention),
         parsedConstraints(parsedConstraints), endLoc(endLoc) {}
 
   SMLoc baseLoc;
@@ -761,9 +829,12 @@ struct FunctionTypeNode final : public ExprNode {
   const ParsedArgument &resultArg;       // Result argument
   FnEffects effects;
   bool isThin;
-  bool isExperimentalParamTrait;
   const ExprNode *thrownTypeExpr;
+  const ExprNode *abiExpr; // `abi(x)` operand, else null
+  NestedOriginAccess nestedOriginAccess;
+  ArrayRef<ParsedOriginAccess> refinedAccesses;
   const ExprNode *originExpr;
+  std::optional<ArgConvention> closureConvention;
   ArrayRef<ParsedConstraint> parsedConstraints; // Trailing body constraints
   SMLoc endLoc;
 
@@ -807,14 +878,14 @@ struct LambdaNode final : public ExprNode {
   LambdaNode(SMLoc baseLoc, ArrayRef<ParsedArgument> parsedParams,
              ArrayRef<ParsedArgument> parsedArgs,
              const ParsedArgument &resultArg, FnEffects effects,
-             const ExprNode *thrownTypeExpr,
+             const ExprNode *thrownTypeExpr, const ExprNode *abiExpr,
              ArrayRef<std::tuple<StringRef, CaptureConvention, SMLoc>> captures,
              bool hasExplicitCaptureList,
              std::optional<CaptureConvention> captureAllByConvention,
              const ExprNode *body, SMLoc endLoc)
       : ExprNode(kLambda), baseLoc(baseLoc), parsedParams(parsedParams),
         parsedArgs(parsedArgs), resultArg(resultArg), effects(effects),
-        thrownTypeExpr(thrownTypeExpr), captures(captures),
+        thrownTypeExpr(thrownTypeExpr), abiExpr(abiExpr), captures(captures),
         hasExplicitCaptureList(hasExplicitCaptureList),
         captureAllByConvention(captureAllByConvention), body(body),
         endLoc(endLoc) {}
@@ -825,6 +896,7 @@ struct LambdaNode final : public ExprNode {
   const ParsedArgument &resultArg;       // -> result_type (default if elided)
   FnEffects effects;                     // raises, async, etc.
   const ExprNode *thrownTypeExpr;        // explicit `raises T`, else null
+  const ExprNode *abiExpr;               // `abi(x)` operand, else null
   // The capture list `{...}` decomposes into two parts that are NOT mutually
   // exclusive and may both be set by a single list (e.g. `{mut, x}`):
   //
@@ -886,11 +958,6 @@ struct MagicFunctionNode final : public ExprNode {
                                           IREmitter &emitter) const;
 
 private:
-  /// Helper to validate and extract the type argument for struct field
-  /// reflection magic functions. Returns the PValue if valid, or emits an
-  /// error and returns std::nullopt.
-  std::optional<PValue>
-  getValidatedStructTypeArg(IREmitter &emitter, StringRef publicApiName) const;
 };
 
 } // namespace M::KGEN::LIT

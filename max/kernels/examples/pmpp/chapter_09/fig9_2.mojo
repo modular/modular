@@ -10,10 +10,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+
+
 # ========================== KERNEL CODE ==========================
 def histogram_sequential(
-    input: UnsafePointer[mut=False, Float32, _],
-    output: UnsafePointer[mut=True, Float32, _],
+    input: ImmPointer[Float32, _],
+    output: MutPointer[Float32, _],
     w: Int,
     h: Int,
 ):
@@ -34,35 +36,33 @@ def histogram_sequential(
 def main() raises:
     """Example usage of histogram_sequential."""
     # Create simple test data: 16 values in range [0, 5)
-    var size = 16
     var num_bins = 6
 
     # Allocate and initialize input
-    var input = alloc[Float32](size)
-    input[0] = 0.0
-    input[1] = 1.0
-    input[2] = 2.0
-    input[3] = 3.0
-    input[4] = 1.0
-    input[5] = 2.0
-    input[6] = 0.0
-    input[7] = 4.0
-    input[8] = 1.0
-    input[9] = 2.0
-    input[10] = 3.0
-    input[11] = 0.0
-    input[12] = 1.0
-    input[13] = 2.0
-    input[14] = 3.0
-    input[15] = 1.0
+    var input: List[Float32] = [
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        1.0,
+        2.0,
+        0.0,
+        4.0,
+        1.0,
+        2.0,
+        3.0,
+        0.0,
+        1.0,
+        2.0,
+        3.0,
+        1.0,
+    ]
 
     # Allocate and initialize output bins to zero
-    var output = alloc[Float32](num_bins)
-    for i in range(num_bins):
-        output[i] = 0.0
+    var output = List(length=num_bins, fill=Float32(0))
 
     # Run histogram
-    histogram_sequential(input, output, 4, 4)
+    histogram_sequential(input.unsafe_ptr(), output.unsafe_ptr(), 4, 4)
 
     # Print results
     print("Histogram results:")
@@ -95,7 +95,3 @@ def main() raises:
         print("✓ Test PASSED")
     else:
         print("✗ Test FAILED")
-
-    # Clean up
-    input.free()
-    output.free()

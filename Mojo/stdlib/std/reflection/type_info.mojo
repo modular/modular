@@ -42,42 +42,40 @@ def main():
 ```
 """
 
-from std.sys.info import _current_target, _TargetType
+from std.sys.info import CompilationTarget
 from std.collections.string.string_span import get_static_string
 
 from .reflect import reflect
 
 
 def get_linkage_name[
-    func_type: AnyType,
+    FuncType: AnyType,
     //,
-    func: func_type,
+    func: FuncType,
     *,
-    target: _TargetType = _current_target(),
+    target: CompilationTarget = CompilationTarget.current(),
 ]() -> StaticString:
     """Returns `func`'s symbol name.
 
     Parameters:
-        func_type: Type of func.
+        FuncType: Type of func.
         func: A mojo function.
         target: The compilation target, defaults to the current target.
 
     Returns:
         Symbol name.
     """
-    var res = __mlir_attr[
+    comptime res = __mlir_attr[
         `#kgen.get_linkage_name<`,
-        target,
+        target._mlir_value,
         `,`,
         func,
         `> : !kgen.string`,
     ]
-    return StaticString(res)
+    return StringLiteral[res]().as_string_slice()
 
 
-def get_function_name[
-    func_type: AnyType, //, func: func_type
-]() -> StaticString:
+def get_function_name[FuncType: AnyType, //, func: FuncType]() -> StaticString:
     """Returns `func`'s name as declared in the source code.
 
     The returned name does not include any information about the function's
@@ -85,29 +83,30 @@ def get_function_name[
     source code.
 
     Parameters:
-        func_type: Type of func.
+        FuncType: Type of func.
         func: A mojo function.
 
     Returns:
         The function's name as declared in the source code.
     """
-    var res = __mlir_attr[`#kgen.get_source_name<`, func, `> : !kgen.string`]
-    return StaticString(res)
+    comptime res = __mlir_attr[
+        `#kgen.get_source_name<`, func, `> : !kgen.string`
+    ]
+    return StringLiteral[res]().as_string_slice()
 
 
 # TODO: This currently does not strip the module name from the inner type name.
 # For example, Generic[Foo] should return "Generic[Foo]" but currently returns
 # "Generic[module_name.Foo]".
-def _unqualified_type_name[type: AnyType]() -> StaticString:
-    comptime name = reflect[type].name()
-    comptime parameter_list_start = name.find("[")
-    comptime if parameter_list_start == -1:
-        # HACK: Split is evaluated twice because `List[StringSlice]` cannot
-        # be materialized to runtime from a comptime context.
-        comptime n = len(name.split("."))
-        return name.split(".")[n - 1]
-    else:
+def _unqualified_type_name[T: AnyType]() -> StaticString:
+    comptime name = reflect[T].name()
+    comptime if case .some(parameter_list_start) = name.find("["):
         comptime split = name[byte=:parameter_list_start].split(".")
         comptime base_name = split[len(split) - 1]
         comptime parameters = name[byte=parameter_list_start:]
         return get_static_string[base_name, parameters]()
+    else:
+        # HACK: Split is evaluated twice because `List[StringSpan]` cannot
+        # be materialized to runtime from a comptime context.
+        comptime n = len(name.split("."))
+        return name.split(".")[n - 1]

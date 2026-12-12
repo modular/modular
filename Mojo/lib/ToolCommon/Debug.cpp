@@ -11,8 +11,6 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 #include "Mojo/ToolCommon/Debug.h"
-#include "Support/LLVMForwardDecls.h"
-#include "mlir/IR/Threading.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/CommandLine.h"
@@ -20,6 +18,8 @@
 
 using namespace M;
 using namespace M::KGEN;
+using llvm::SmallVector;
+using llvm::StringRef;
 
 #undef isCurrentDebugTypeLevel
 

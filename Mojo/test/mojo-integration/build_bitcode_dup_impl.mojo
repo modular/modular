@@ -30,7 +30,7 @@
 
 
 @extern("extern_add")
-def extern_add(a: Int32, b: Int32) abi("Mojo") -> Int32:
+def extern_add(a: Int32, b: Int32) abi(.mojo) -> Int32:
     ...
 
 

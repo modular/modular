@@ -192,9 +192,9 @@ def function(arg: Foo):
         "__deinit__",
         "__init__",
         "__dunder__",
-        "__copy_ctor_is_trivial",
-        "__del__is_trivial",
-        "__move_ctor_is_trivial",
+        "__unsafe_is_trivially_copyable",
+        "__unsafe_is_trivially_deinitable",
+        "__unsafe_is_trivially_movable",
         "___another__",
         "__other",
       ]
@@ -213,7 +213,7 @@ def function(arg: Foo):
       `
 from std.collections import Deque
 from std.collections import Deque as RenamedDeque
-from std.hashlib import Hasher
+from std.hash import Hasher
 from std.math import sqrt
 from std import collections
 
@@ -236,6 +236,27 @@ def function() -> De
     assert.strictEqual(kindOf("collections"), CompletionItemKind.Module);
   });
 
+  it("should render function docs that import from packages that uses __init__.mojo files", async () => {
+    let doc = new Document(
+      server,
+      "test:///package_init_function_docs.mojo",
+      `
+from std.iter import zip
+
+`
+    );
+
+    await doc.open();
+    const completions = await doc.complete(Position.create(2, 0));
+    assert.ok(completions);
+
+    // helper function that returns the completion kind
+    let kindOf = (label: string) =>
+      completions!.find((i) => i.label === label)?.kind;
+
+    assert.strictEqual(kindOf("zip"), CompletionItemKind.Function);
+  })
+
   it("should complete members", async function () {
     let doc = new Document(
       server,
@@ -257,6 +278,106 @@ def function(arg: Int):
     assert.ok(
       completions.some(
         (i) => i.label === "_mlir_value" && i.kind! == CompletionItemKind.Field
+      )
+    );
+  });
+
+  // Completion resolves only the declarations enclosing the cursor. These cover
+  // the cases where skipping the rest of the file could lose results.
+  it("should complete self members inside a method", async function () {
+    let doc = new Document(
+      server,
+      "test:///test.mojo",
+      `
+struct Point:
+    var x: Int
+    var y: Int
+
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+
+    def norm(self) -> Int:
+        return self.
+
+def unrelated() -> Int:
+    return 0
+`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(
+      doc.findFirstRange("return self.").end
+    );
+    assert.ok(completions);
+    assert.ok(
+      completions.some(
+        (i) => i.label === "x" && i.kind! == CompletionItemKind.Field
+      )
+    );
+    assert.ok(
+      completions.some(
+        (i) => i.label === "norm" && i.kind! === CompletionItemKind.Function
+      )
+    );
+  });
+
+  it("should complete members of a type declared later", async function () {
+    let doc = new Document(
+      server,
+      "test:///test.mojo",
+      `
+def first():
+    var p = Point(1, 2)
+    p.
+
+struct Point:
+    var x: Int
+    var y: Int
+
+    def __init__(out self, x: Int, y: Int):
+        self.x = x
+        self.y = y
+
+    def norm(self) -> Int:
+        return self.x * self.x + self.y * self.y
+`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("    p.").end);
+    assert.ok(completions);
+    assert.ok(
+      completions.some(
+        (i) => i.label === "x" && i.kind! == CompletionItemKind.Field
+      )
+    );
+    assert.ok(
+      completions.some(
+        (i) => i.label === "norm" && i.kind! === CompletionItemKind.Function
+      )
+    );
+  });
+
+  it("should complete when a later function has errors", async function () {
+    let doc = new Document(
+      server,
+      "test:///test.mojo",
+      `
+def first(arg: Int):
+    arg.
+
+def broken() -> Int:
+    return undefined_name +
+`
+    );
+    await doc.open();
+
+    let completions = await doc.complete(doc.findFirstRange("arg.").end);
+    assert.ok(completions);
+    assert.ok(
+      completions.some(
+        (i) => i.label === "__add__" && i.kind! === CompletionItemKind.Function
       )
     );
   });
@@ -347,17 +468,6 @@ def function(arg: Int):
   if False:
     return
   elif arg.value:`
-      );
-      await checkSnippet(doc, "value");
-    });
-
-    it("should complete for partial while", async function () {
-      let doc = new Document(
-        server,
-        "test:///while_no_colon.mojo",
-        `
-def function(arg: Int):
-  while arg.value`
       );
       await checkSnippet(doc, "value");
     });

@@ -19,7 +19,7 @@ internally.
 
 Every `bench_*.mojo` source produces two Bazel targets:
 
-- `<src>.smoke` — runs the benchmark once in `Mode.Test` (the `Bench`
+- `<src>.smoke` — runs the benchmark once in `Mode.test` (the `Bench`
   framework's `-t` flag). This is the cheap compile-and-smoke check that runs
   in presubmit on every PR, so that benchmarks do not silently bitrot.
 - `<src>.bench` — runs the benchmark with its configured repetitions and

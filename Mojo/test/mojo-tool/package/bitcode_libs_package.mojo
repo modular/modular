@@ -26,7 +26,7 @@
 # RUN: kgen-opt -mlir-print-debuginfo %t_with_bitcode.mojoc | FileCheck %s
 
 # CHECK: lit.package @{{.*}}_with_bitcode
-# CHECK-SAME: externLLVMBitcodeModules = #lit<dense_resource_elements_array[dense_resource<[[LLVM_BITCODE_NAME:llvm_bitcode_[[:alnum:]]+]]
+# CHECK: } <{{.*}}externLLVMBitcodeModules = [dense_resource<[[LLVM_BITCODE_NAME:llvm_bitcode_[[:alnum:]]+]]
 # CHECK: dialect_resources:
 # CHECK: [[LLVM_BITCODE_NAME]]
 
@@ -39,5 +39,5 @@
 
 
 @export("my_add_one")
-def my_add_one(x: Int32) abi("Mojo") -> Int32:
+def my_add_one(x: Int32) abi(.mojo) -> Int32:
     return x + 1

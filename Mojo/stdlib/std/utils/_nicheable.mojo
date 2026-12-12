@@ -11,7 +11,9 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from std.builtin.rebind import downcast
 from std.memory import MaybeUninit
+from std.sys import size_of
 
 
 struct NicheIndex(Equatable, TrivialRegisterPassable):
@@ -19,7 +21,7 @@ struct NicheIndex(Equatable, TrivialRegisterPassable):
 
     A `NicheIndex` either identifies which niche bit pattern was found in a
     memory location, or indicates that the memory holds a valid (non-niche)
-    instance via the sentinel `NicheIndex.NotANiche`.
+    instance via the sentinel `NicheIndex.not_a_niche`.
 
     Niche indices are zero-based: `NicheIndex(0)` refers to the first niche,
     `NicheIndex(1)` to the second, and so on up to
@@ -28,17 +30,17 @@ struct NicheIndex(Equatable, TrivialRegisterPassable):
 
     var _index: Int
 
-    @always_inline
+    @inline(.always)
     def __init__(out self, index: Int):
         """Construct a `NicheIndex` with the given index value. Must be in the
-        range (`0` <= index <= `Int.MAX`).
+        range (`0` <= index <= `Int.max`).
 
         Args:
             index: The niche index value.
         """
         self._index = index
 
-    @always_inline
+    @inline(.always)
     def __eq__(self, other: Self) -> Bool:
         """Returns whether two `NicheIndex` values are equal.
 
@@ -50,7 +52,7 @@ struct NicheIndex(Equatable, TrivialRegisterPassable):
         """
         return self._index == other._index
 
-    comptime NotANiche: Self = Self(-1)
+    comptime not_a_niche: Self = Self(-1)
     """Sentinel returned by `classify_niche` when the memory holds a valid
     `Self` instance rather than a niche bit pattern.
     """
@@ -103,7 +105,7 @@ trait UnsafeNicheable:
 
     Example:
 
-    A `NonMaxUInt` that uses `UInt.MAX` as its single niche:
+    A `NonMaxUInt` that uses `UInt.max` as its single niche:
 
     ```mojo
     from std.utils._nicheable import UnsafeNicheable, NicheIndex
@@ -113,8 +115,8 @@ trait UnsafeNicheable:
         var _n: UInt
 
         def __init__(out self, var n: UInt) raises:
-            if n == UInt.MAX:
-                raise Error("NonMaxUInt cannot be constructed from a UInt.MAX!")
+            if n == UInt.max:
+                raise Error("NonMaxUInt cannot be constructed from a UInt.max!")
             else:
                 self._n = n
 
@@ -127,17 +129,17 @@ trait UnsafeNicheable:
         def write_niche[index: Int](
             memory: MutPointer[MaybeUninit[Self], _]
         ):
-            # Write UInt.MAX into the storage, not a valid NonMaxUInt.
-            memory.unsafe_bitcast[UInt]().unsafe_store(UInt.MAX)
+            # Write UInt.max into the storage, not a valid NonMaxUInt.
+            memory.unsafe_bitcast[UInt]().unsafe_store(UInt.max)
 
         @staticmethod
         def classify_niche(
             memory: ImmPointer[MaybeUninit[Self], _]
         ) -> NicheIndex:
-            # UInt.MAX is the niche (index 0), anything else is a valid value.
-            if memory.unsafe_bitcast[UInt]()[] == UInt.MAX:
+            # UInt.max is the niche (index 0), anything else is a valid value.
+            if memory.unsafe_bitcast[UInt]()[] == UInt.max:
                 return NicheIndex(0)
-            return NicheIndex.NotANiche
+            return .not_a_niche
     ```
     """
 
@@ -186,7 +188,7 @@ trait UnsafeNicheable:
                 contains either a niche bit pattern or a valid `Self` value.
 
         Returns:
-            `NicheIndex.NotANiche` if the memory holds a valid `Self`
+            `NicheIndex.not_a_niche` if the memory holds a valid `Self`
             instance, or a `NicheIndex` with value `i`
             (where `0 <= i < Self.niche_count()`) if the memory holds
             niche bit pattern `i`.
@@ -218,7 +220,7 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
 
     Example:
 
-    A `NonMaxUInt` that uses `UInt.MAX` as its single niche:
+    A `NonMaxUInt` that uses `UInt.max` as its single niche:
 
     ```mojo
     from std.utils._nicheable import UnsafeSingleNicheable
@@ -228,8 +230,8 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
         var _n: UInt
 
         def __init__(out self, var n: UInt) raises:
-            if n == UInt.MAX:
-                raise Error("NonMaxUInt cannot be constructed from UInt.MAX!")
+            if n == UInt.max:
+                raise Error("NonMaxUInt cannot be constructed from UInt.max!")
             else:
                 self._n = n
 
@@ -237,13 +239,13 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
         def write_niche(
             memory: MutPointer[MaybeUninit[Self], _]
         ):
-            memory.unsafe_bitcast[UInt]().unsafe_store(UInt.MAX)
+            memory.unsafe_bitcast[UInt]().unsafe_store(UInt.max)
 
         @staticmethod
         def isa_niche(
             memory: ImmPointer[MaybeUninit[Self], _]
         ) -> Bool:
-            return memory.unsafe_bitcast[UInt]()[] == UInt.MAX
+            return memory.unsafe_bitcast[UInt]()[] == UInt.max
     ```
     """
 
@@ -277,7 +279,7 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
         ...
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     @doc_hidden
     def niche_count() -> Int:
         """Returns `1`, since this type has exactly one niche.
@@ -288,7 +290,7 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
         return 1
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     @doc_hidden
     def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self], _]):
         """Implements `UnsafeNicheable.write_niche` by delegating to the
@@ -304,7 +306,7 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
         Self.write_niche(memory)
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     @doc_hidden
     def classify_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> NicheIndex:
         """Implements `UnsafeNicheable.classify_niche` by delegating to
@@ -316,6 +318,101 @@ trait UnsafeSingleNicheable(UnsafeNicheable):
 
         Returns:
             `NicheIndex(0)` if `isa_niche` returns `True`,
-            `NicheIndex.NotANiche` otherwise.
+            `NicheIndex.not_a_niche` otherwise.
         """
-        return NicheIndex(0) if Self.isa_niche(memory) else NicheIndex.NotANiche
+        return NicheIndex(0) if Self.isa_niche(memory) else .not_a_niche
+
+
+trait _FieldNicheable(UnsafeNicheable):
+    """Implements `UnsafeNicheable` for a type that has a field that already
+    implements the trait.
+    """
+
+    comptime _kgen_niched_field_name: __mlir_type.`!kgen.string`
+    comptime _NichedField: UnsafeNicheable = downcast[
+        reflect[Self].Field[StringLiteral[Self._kgen_niched_field_name]()].T,
+        UnsafeNicheable,
+    ]
+
+    @staticmethod
+    @inline(.always)
+    def _niched_field[
+        memory_origin: Origin, //
+    ](memory: Pointer[MaybeUninit[Self], memory_origin]) -> Pointer[
+        MaybeUninit[Self._NichedField], memory_origin
+    ]:
+        comptime offset = reflect[Self].field_offset[
+            name=StringLiteral[Self._kgen_niched_field_name]()
+        ]()
+        return (
+            memory.unsafe_bitcast[Byte]()
+            .unsafe_offset(offset)
+            .unsafe_bitcast[MaybeUninit[Self._NichedField]]()
+        )
+
+    @staticmethod
+    @inline(.always)
+    @doc_hidden
+    def niche_count() -> Int:
+        return Self._NichedField.niche_count()
+
+    @staticmethod
+    @inline(.always)
+    @doc_hidden
+    def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self], _]):
+        Self._NichedField.write_niche[index](Self._niched_field(memory))
+
+    @staticmethod
+    @inline(.always)
+    @doc_hidden
+    def classify_niche(memory: ImmPointer[MaybeUninit[Self], _]) -> NicheIndex:
+        return Self._NichedField.classify_niche(Self._niched_field(memory))
+
+
+struct _NonNegativeScalarNiche[
+    T: AnyType, name: StringLiteral, dtype: DType = .int
+] where (dtype.is_integral() and dtype.is_signed()):
+    """Implements the niches of `T` as the negative values of its scalar field
+    named `name`, for a type whose live values never hold a negative value
+    there, such as a length.
+
+    Niche `i` is stored as `~i` (`-1 - i`). That reaches every negative value
+    but `scalar.min`, which would need a niche count of `scalar.max + 1`. A
+    scalar wider than `Int` is capped at `Int.max` niches.
+    """
+
+    @staticmethod
+    @inline(.always)
+    def _field[
+        origin: Origin, //
+    ](memory: Pointer[MaybeUninit[Self.T], origin]) -> Pointer[
+        Scalar[Self.dtype], origin
+    ]:
+        comptime assert reflect[Self.T].Field[Self.name].T == Scalar[Self.dtype]
+        comptime offset = reflect[Self.T].field_offset[name=Self.name]()
+        return (
+            memory.unsafe_bitcast[Byte]()
+            .unsafe_offset(offset)
+            .unsafe_bitcast[Scalar[Self.dtype]]()
+        )
+
+    @staticmethod
+    @inline(.always)
+    def niche_count() -> Int:
+        comptime if size_of[Self.dtype]() > size_of[DType.int]():
+            return Int.max
+        else:
+            return Int(Scalar[Self.dtype].max)
+
+    @staticmethod
+    @inline(.always)
+    def write_niche[index: Int](memory: MutPointer[MaybeUninit[Self.T], _]):
+        Self._field(memory).unsafe_write(Scalar[Self.dtype](~index))
+
+    @staticmethod
+    @inline(.always)
+    def classify_niche(
+        memory: ImmPointer[MaybeUninit[Self.T], _]
+    ) -> NicheIndex:
+        var value = Self._field(memory)[]
+        return NicheIndex(Int(~value)) if value < 0 else .not_a_niche

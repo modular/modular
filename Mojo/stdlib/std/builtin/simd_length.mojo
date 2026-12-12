@@ -12,9 +12,11 @@
 # ===----------------------------------------------------------------------=== #
 """Implements `SIMDLength`, which is a wrapper around the MLIR `index` type."""
 
+from std.os import abort
 from std.utils._select import _select_register_value as select
 
 
+@__transparent_wrapper
 struct SIMDLength(
     Comparable, Equatable, ImplicitlyCopyable, Indexer, TrivialRegisterPassable
 ):
@@ -53,7 +55,7 @@ struct SIMDLength(
         """
         self._mlir_value = value.__mlir_index__()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def __init__[T: Indexer](out self, value: T):
         """Construct a SIMDLength from the given Indexer.
 
@@ -235,6 +237,25 @@ struct SIMDLength(
         )
 
     @always_inline("builtin")
+    def __floordiv__(self, rhs: Self) -> Self:
+        """Returns `self` divided by `rhs`, rounded down.
+
+        Rounds toward negative infinity, so `SIMDLength(-7) // 2` is `-4`.
+        The result is undefined if `rhs` is zero.
+
+        Args:
+            rhs: The value to divide on.
+
+        Returns:
+            `self // rhs` value.
+        """
+        return Self(
+            mlir_value=__mlir_op.`index.floordivs`(
+                self._mlir_value, rhs._mlir_value
+            )
+        )
+
+    @always_inline("builtin")
     def __mul__(self, rhs: Self) -> Self:
         """Return `self * rhs`.
 
@@ -248,7 +269,7 @@ struct SIMDLength(
             mlir_value=__mlir_op.`index.mul`(self._mlir_value, rhs._mlir_value)
         )
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def __imul__(mut self, rhs: Self):
         """Compute self*rhs and save the result in self.
 
@@ -277,7 +298,7 @@ struct SIMDLength(
             ),
         )
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def __irshift__(mut self, rhs: Self):
         """Compute `self >> rhs` and save the result in self.
 
@@ -286,11 +307,12 @@ struct SIMDLength(
         """
         self = self >> rhs
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def __pow__(self, exp: Self) -> Self:
         """Return the value raised to the power of the given exponent.
 
         Computes the power of an integer using the Russian Peasant Method.
+        A negative exponent aborts.
 
         Args:
             exp: The exponent value.
@@ -299,9 +321,10 @@ struct SIMDLength(
             The value of `self` raised to the power of `exp`.
         """
         if exp < 0:
-            # Not defined for Integers, this should raise an
-            # exception.
-            return 0
+            abort(
+                "an integer cannot be raised to a negative power; use a"
+                " floating point base, e.g. 'Float64(x) ** n'"
+            )
         var res: Int = 1
         var x = self
         var n = exp

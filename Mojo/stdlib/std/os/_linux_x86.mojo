@@ -13,6 +13,7 @@
 
 from std.collections import Array
 from std.ffi import external_call
+from std.io import IOError
 from std.time.time import _CTimeSpec
 
 from .fstat import stat_result
@@ -28,7 +29,7 @@ comptime blkcnt_t = Int64
 comptime blksize_t = Int64
 
 
-struct _c_stat(Copyable, Defaultable, Writable):
+struct _CStat(Copyable, Defaultable, Writable):
     var st_dev: dev_t
     """ID of device containing file."""
     var st_ino: Int64
@@ -61,24 +62,6 @@ struct _c_stat(Copyable, Defaultable, Writable):
     """Time of file creation(birth)."""
     var unused: Array[Int64, 3]
     """RESERVED: DO NOT USE!."""
-
-    def __init__(out self):
-        self.st_dev = 0
-        self.st_mode = 0
-        self.st_nlink = 0
-        self.st_ino = 0
-        self.st_uid = 0
-        self.st_gid = 0
-        self.__pad0 = 0
-        self.st_rdev = 0
-        self.st_size = 0
-        self.st_blksize = 0
-        self.st_blocks = 0
-        self.st_atimespec = _CTimeSpec()
-        self.st_mtimespec = _CTimeSpec()
-        self.st_ctimespec = _CTimeSpec()
-        self.st_birthtimespec = _CTimeSpec()
-        self.unused: Array[Int64, 3] = [0, 0, 0]
 
     def write_to(self, mut writer: Some[Writer]):
         # fmt: off
@@ -121,23 +104,23 @@ struct _c_stat(Copyable, Defaultable, Writable):
         )
 
 
-@always_inline
-def _stat(var path: String) raises -> _c_stat:
-    var stat = _c_stat()
+@inline(.always)
+def _stat(var path: String) raises IOError -> _CStat:
+    var stat = _CStat()
     var err = external_call["__xstat", Int32](
-        Int32(0), path.as_c_string_slice(), Pointer(to=stat)
+        Int32(0), path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to stat '", path, "'")
+        raise IOError.last_os_error("stat")._with_subject(.path(path))
     return stat^
 
 
-@always_inline
-def _lstat(var path: String) raises -> _c_stat:
-    var stat = _c_stat()
+@inline(.always)
+def _lstat(var path: String) raises IOError -> _CStat:
+    var stat = _CStat()
     var err = external_call["__lxstat", Int32](
-        Int32(0), path.as_c_string_slice(), Pointer(to=stat)
+        Int32(0), path.as_c_string_span(), Pointer(to=stat)
     )
     if err == -1:
-        raise Error("unable to lstat '", path, "'")
+        raise IOError.last_os_error("lstat")._with_subject(.path(path))
     return stat^

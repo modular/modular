@@ -16,9 +16,10 @@
 from std.builtin.device_passable import DevicePassable
 from std.builtin.int import index
 from max.gpu.host import DevicePointer
+from max.gpu.host._launch_args import SlotLayout
 from std.math import exp
 from std.os import abort
-from std.sys import align_of, simd_width_of, size_of
+from std.sys import CompilationTarget, align_of, simd_width_of, size_of
 from std.sys.info import is_gpu
 from layout import Coord, CoordLike, Idx, TensorLayout
 
@@ -27,18 +28,21 @@ def _layout_row_major[L: TensorLayout]() -> Bool:
     """Returns True if `L` has fully static, gap-free row-major strides.
 
     Checks the flattened dimensions: the layout is row-major when each flat
-    stride equals the product of all trailing flat shapes (rightmost stride 1).
-    Used to decide whether `copy_from` can widen its loads/stores into a
-    contiguous raw-scalar walk.
+    stride equals the product of all trailing flat shapes (rightmost stride 1),
+    so flat index `i` lands at offset `i`. A dimension of extent 1 is skipped,
+    since its stride never contributes to an offset; a `(1, N)` row view of a
+    larger tile is row-major whatever its leading stride. Used to decide
+    whether `copy_from` can widen its loads/stores into a contiguous
+    raw-scalar walk.
     """
     comptime if not L.all_dims_known:
         return False
-    comptime for i in range(L.flat_rank):
-        var expected = 1
-        comptime for j in range(i + 1, L.flat_rank):
-            expected *= L.static_shape[j]
-        if L.static_stride[i] != expected:
-            return False
+    var expected = 1
+    comptime for i in range(L.flat_rank - 1, -1, -1):
+        comptime if L.static_shape[i] != 1:
+            if L.static_stride[i] != expected:
+                return False
+            expected *= L.static_shape[i]
     return True
 
 
@@ -73,15 +77,31 @@ def _copy_widen_factor[
     return 1
 
 
+@inline(.always)
+def _offset_elements(offset_coord: Coord) -> Int:
+    """Sums a flat offset coordinate into one scalar-element count.
+
+    A view hands the engine its offset in one component per provenance: a
+    `ComptimeInt` for the part the type system folded and a `Scalar` for the
+    part only known at runtime. Adding them here, rather than demanding a
+    single component, is what lets a subscript keep the folded part static.
+    """
+    var total = 0
+    comptime for i in range(offset_coord.flat_rank):
+        total += Int(offset_coord[i])
+    return total
+
+
 trait TensorEngine:
     """Defines how tile tensor operates on borrowed storage.
 
     A conforming engine names a concrete, register-passable `StorageType`
     handle for storage that is owned elsewhere, and supplies the static
-    operations that act on it: load, store, offset, distance, and
-    reinterpretation. An engine never owns the underlying memory; the handle's
-    `origin` parameter tracks the lifetime and mutability of the borrowed
-    storage.
+    operations that act on it: offset, distance, reinterpretation, and raw
+    pointer access. Element loads and stores go through the raw pointer
+    `unsafe_ptr` returns. An engine never owns the underlying memory; the
+    handle's `origin` parameter tracks the lifetime and mutability of the
+    borrowed storage.
     """
 
     comptime element_size: Int = 1
@@ -135,13 +155,18 @@ trait TensorEngine:
         //,
     ](
         storage: Self.StorageType[dtype, origin, address_space],
-    ) raises -> Pointer[Scalar[dtype], origin, address_space=address_space]:
+    ) -> Pointer[
+        Scalar[dtype], origin, address_space=address_space
+    ]:
         """Returns a raw scalar pointer to the borrowed storage.
 
         Reinterprets the storage handle as a `Pointer` to the scalar
         base of the referenced storage; no conversion of the stored elements
         takes place. The returned pointer borrows the same externally owned
         memory that the handle refers to; the trait still does not own it.
+        Element loads and stores go through this pointer, so it must not
+        carry a runtime failure path: an engine whose storage cannot be
+        viewed as a pointer rejects the call with a `comptime assert`.
 
         Parameters:
             mut: The mutability of the borrowed storage, inferred from `origin`.
@@ -155,10 +180,6 @@ trait TensorEngine:
         Returns:
             A `Pointer` to `Scalar[dtype]` referring to the base of the
             borrowed storage.
-
-        Raises:
-            An error if the backing storage does not support accessing a
-            pointer to the underlying data.
         """
         ...
 
@@ -194,119 +215,6 @@ trait TensorEngine:
         """
         ...
 
-    @staticmethod
-    def load[
-        dtype: DType,
-        //,
-        width: SIMDLength,
-        alignment: Int,
-        invariant: Bool = False,
-        non_temporal: Bool = False,
-    ](storage: Self.StorageType[mut=False, dtype, ...]) -> SIMD[dtype, width]:
-        """Loads a `SIMD` value from the storage.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            width: The number of elements to load.
-            alignment: The alignment guarantee for the load.
-            invariant: If True, the compiler may assume the memory won't be
-                modified during the kernel, enabling load hoisting and caching.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming loads).
-
-        Args:
-            storage: The storage to load from.
-
-        Returns:
-            The loaded `SIMD` value.
-        """
-        ...
-
-    @staticmethod
-    def load[
-        dtype: DType,
-        //,
-        width: SIMDLength,
-        alignment: Int,
-        invariant: Bool = False,
-        non_temporal: Bool = False,
-    ](
-        storage: Self.StorageType[mut=False, dtype, ...],
-        offset: Some[Indexer],
-    ) -> SIMD[dtype, width]:
-        """Loads a `SIMD` value at a scalar-element offset from the storage.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            width: The number of elements to load.
-            alignment: The alignment guarantee for the load.
-            invariant: If True, the compiler may assume the memory won't be
-                modified during the kernel, enabling load hoisting and caching.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming loads).
-
-        Args:
-            storage: The storage to load from.
-            offset: The scalar-element offset to load at.
-
-        Returns:
-            The loaded `SIMD` value.
-        """
-        ...
-
-    @staticmethod
-    def store[
-        dtype: DType,
-        alignment: Int,
-        *,
-        non_temporal: Bool = False,
-    ](storage: Self.StorageType[mut=True, dtype, ...], value: SIMD[dtype, _]):
-        """Stores a `SIMD` value into the storage.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            alignment: The alignment guarantee for the store.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming stores).
-
-        Args:
-            storage: The storage to store into.
-            value: The `SIMD` value to store.
-        """
-        ...
-
-    @staticmethod
-    def store[
-        dtype: DType,
-        alignment: Int,
-        *,
-        non_temporal: Bool = False,
-    ](
-        storage: Self.StorageType[mut=True, dtype, ...],
-        offset: Some[Indexer],
-        value: SIMD[dtype, _],
-    ):
-        """Stores a `SIMD` value at a scalar-element offset in the storage.
-
-        The caller is responsible for ensuring the storage is actually mutable.
-        The `dtype`, `origin`, and `address_space` are inferred from the
-        `storage` argument for concrete engines; callers using the trait
-        through an abstract `TensorEngine` bound must pass them explicitly
-        (before `alignment`).
-
-        Parameters:
-            dtype: The element data type of the storage.
-            alignment: The alignment guarantee for the store.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming stores).
-
-        Args:
-            storage: The storage to store into.
-            offset: The scalar-element offset to store at.
-            value: The `SIMD` value to store.
-        """
-        ...
-
     comptime OffsetResultType[
         offset_types: TypeList[Trait=CoordLike, ...],
     ]: TensorEngine
@@ -317,7 +225,7 @@ trait TensorEngine:
     """
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def offset[
         offset_mut: Bool,
         offset_types: TypeList[Trait=CoordLike, ...],
@@ -345,8 +253,8 @@ trait TensorEngine:
 
         Args:
             storage: The storage to offset from.
-            offset_coord: A rank-1 coordinate holding the number of scalar
-                elements to advance the handle by.
+            offset_coord: A flat coordinate whose components sum to the
+                number of scalar elements to advance the handle by.
 
         Returns:
             A handle of the same type starting the given number of scalar
@@ -390,6 +298,10 @@ trait TensorEngine:
         scalar logical element, the copy widens to SIMD load + cast + SIMD
         store using the narrower of the two dtypes' native SIMD widths.
 
+        `TileTensor.copy_from` reaches this through the source engine's
+        `copy_to`, whose default forwards here; the source is read through
+        `OtherEngine.unsafe_ptr`.
+
         Parameters:
             SelfLayoutType: The layout type of the destination storage.
             self_origin: The origin of the destination storage.
@@ -420,31 +332,62 @@ trait TensorEngine:
         ...
 
     @staticmethod
-    def distance[
-        dtype: DType, address_space: AddressSpace, //
+    @inline(.always)
+    def copy_to[
+        SelfLayoutType: TensorLayout,
+        self_mut: Bool,
+        self_origin: Origin[mut=self_mut],
+        self_address_space: AddressSpace,
+        OtherLayoutType: TensorLayout,
+        other_origin: MutOrigin,
+        other_address_space: AddressSpace,
+        //,
+        src_dtype: DType,
+        dst_dtype: DType,
+        OtherEngine: TensorEngine,
     ](
-        storage: Self.StorageType[mut=False, dtype, _, address_space],
-        other: Self.StorageType[mut=False, dtype, _, address_space],
-    ) -> Int:
-        """Returns the scalar-element distance from `other` to `storage`.
+        storage: Tuple[
+            Self.StorageType[src_dtype, self_origin, self_address_space],
+            SelfLayoutType,
+        ],
+        other: Tuple[
+            OtherEngine.StorageType[
+                dst_dtype, other_origin, other_address_space
+            ],
+            OtherLayoutType,
+        ],
+    ):
+        """Copies the elements of `storage` into `other`, in place.
+
+        This is the source side of a copy. `TileTensor.copy_from` calls it on
+        the source tensor's engine, and the default forwards to
+        `OtherEngine.copy_from`, so an engine only overrides it when reading
+        its storage takes more than `unsafe_ptr`: an engine with no pointer
+        representation runs its own load loop here and stores through the
+        destination's pointer.
 
         Parameters:
-            dtype: The storages' `DType`.
-            address_space: The storages' `AddressSpace`.
+            SelfLayoutType: The layout type of the source storage.
+            self_mut: The mutability of the source storage.
+            self_origin: The origin of the source storage.
+            self_address_space: The address space of the source storage.
+            OtherLayoutType: The layout type of the destination storage.
+            other_origin: The origin of the destination storage.
+            other_address_space: The address space of the destination
+                storage.
+            src_dtype: The element data type of the source storage.
+            dst_dtype: The element data type of the destination storage.
+            OtherEngine: The engine of the destination.
 
         Args:
-            storage: The storage to measure the distance to.
-            other: The storage to measure the distance from.
-
-        Returns:
-            The number of scalar elements separating the two handles. The
-            value is positive when `storage` is ahead of `other` and negative
-            when it precedes `other`.
+            storage: A tuple of the source storage and its layout.
+            other: A tuple of the destination storage (modified in place)
+                and its layout.
         """
-        ...
+        OtherEngine.copy_from(other, storage)
 
 
-@always_inline
+@inline(.always)
 def _copy_from[
     SelfLayoutType: TensorLayout,
     self_origin: MutOrigin,
@@ -471,11 +414,11 @@ def _copy_from[
     """Shared copy loop backing every `TensorEngine.copy_from` implementation.
 
     Copies each logical element of `other` into `storage`, loading through the
-    source engine (`OtherEngine`) and storing through the destination engine
-    (`DstEngine`). When both operands have fully static, row-major layouts and
-    a scalar logical element, the copy widens to SIMD load + cast + SIMD store
-    using the narrower of the two dtypes' native SIMD widths. Expressed entirely
-    in terms of each engine's `load`, `store`, and `unsafe_cast`.
+    source engine's raw pointer (`OtherEngine.unsafe_ptr`) and storing through
+    the destination engine's (`DstEngine.unsafe_ptr`). When both operands have
+    fully static, row-major layouts and a scalar logical element, the copy
+    widens to SIMD load + cast + SIMD store using the narrower of the two
+    dtypes' native SIMD widths.
 
     Parameters:
         SelfLayoutType: The layout type of the destination storage.
@@ -497,15 +440,8 @@ def _copy_from[
     """
     ref dst_storage = storage[0]
     ref dst_layout = storage[1]
+    ref src_storage = other[0]
     ref src_layout = other[1]
-
-    # An immutable view of the source, needed because `load` requires an
-    # immutable-origin handle while the source may be mutable.
-    var src_engine = OtherEngine.unsafe_cast[
-        src_dtype,
-        other_origin.unsafe_mut_cast[False](),
-        other_address_space,
-    ](other[0])
 
     comptime assert (
         DstEngine.element_size == OtherEngine.element_size
@@ -539,6 +475,9 @@ def _copy_from[
         SIMD[src_dtype, width]
     ]() if is_gpu() else 1
 
+    var dst_ptr = DstEngine.unsafe_ptr(dst_storage)
+    var src_ptr = OtherEngine.unsafe_ptr(src_storage)
+
     comptime if widen > 1:
         # Widening requires both operands to be gap-free with unit inner
         # stride. In that case each side is a `num_elements * element_size`
@@ -548,27 +487,25 @@ def _copy_from[
         comptime num_scalars = num_elements * DstEngine.element_size
         comptime num_chunks = num_scalars // width
         comptime for i in range(num_chunks):
-            DstEngine.store[alignment=dst_alignment](
-                dst_storage,
+            dst_ptr.unsafe_store[alignment=dst_alignment](
                 i * width,
-                OtherEngine.load[width=width, alignment=src_alignment](
-                    src_engine, i * width
+                src_ptr.unsafe_load[width=width, alignment=src_alignment](
+                    i * width
                 ).cast[dst_dtype](),
             )
     else:
         comptime for i in range(num_elements):
             var src_offset = src_layout(Idx[i])
             var dst_offset = dst_layout(Idx[i])
-            DstEngine.store[alignment=dst_alignment](
-                dst_storage,
+            dst_ptr.unsafe_store[alignment=dst_alignment](
                 dst_offset,
-                OtherEngine.load[
+                src_ptr.unsafe_load[
                     width=DstEngine.element_size, alignment=src_alignment
-                ](src_engine, src_offset).cast[dst_dtype](),
+                ](src_offset).cast[dst_dtype](),
             )
 
 
-@always_inline
+@inline(.always)
 def _elementwise_binary_out_with_broadcast[
     DstLayoutType: TensorLayout,
     dst_origin: MutOrigin,
@@ -608,8 +545,7 @@ def _elementwise_binary_out_with_broadcast[
 
     Applies `func` between elements of `lhs` and `rhs` with limited
     broadcasting support, writing results into `dst`. Each operand is loaded
-    or stored through its own engine. Expressed entirely in terms of
-    each engine's `load`, `store`, and `unsafe_cast`.
+    or stored through its own engine's raw pointer (`unsafe_ptr`).
 
     Parameters:
         DstLayoutType: The layout type of the destination storage.
@@ -649,21 +585,14 @@ def _elementwise_binary_out_with_broadcast[
     """
     ref dst_storage = dst[0]
     ref dst_layout = dst[1]
+    ref lhs_storage = lhs[0]
     ref lhs_layout = lhs[1]
+    ref rhs_storage = rhs[0]
     ref rhs_layout = rhs[1]
 
-    # Immutable views for loading: `load` requires an immutable-origin handle
-    # while operands may be mutable.
-    var lhs_storage = LhsEngine.unsafe_cast[
-        dtype,
-        lhs_origin.unsafe_mut_cast[False](),
-        lhs_address_space,
-    ](lhs[0])
-    var rhs_storage = RhsEngine.unsafe_cast[
-        dtype,
-        rhs_origin.unsafe_mut_cast[False](),
-        rhs_address_space,
-    ](rhs[0])
+    var dst_ptr = DstEngine.unsafe_ptr(dst_storage)
+    var lhs_ptr = LhsEngine.unsafe_ptr(lhs_storage)
+    var rhs_ptr = RhsEngine.unsafe_ptr(rhs_storage)
 
     comptime assert (
         width == DstEngine.element_size
@@ -729,15 +658,14 @@ def _elementwise_binary_out_with_broadcast[
             var lhs_idx = lhs_layout(Idx[i])
             var rhs_idx = rhs_layout(Idx[i % rhs_size])
 
-            DstEngine.store[alignment=alignment](
-                dst_storage,
+            dst_ptr.unsafe_store[alignment=alignment](
                 dst_idx,
                 func(
-                    LhsEngine.load[width=width, alignment=alignment](
-                        lhs_storage, lhs_idx
+                    lhs_ptr.unsafe_load[width=width, alignment=alignment](
+                        lhs_idx
                     ),
-                    RhsEngine.load[width=width, alignment=alignment](
-                        rhs_storage, rhs_idx
+                    rhs_ptr.unsafe_load[width=width, alignment=alignment](
+                        rhs_idx
                     ),
                 ),
             )
@@ -746,21 +674,20 @@ def _elementwise_binary_out_with_broadcast[
             var dst_idx = dst_layout(Idx[i])
             var lhs_idx = lhs_layout(Idx[i])
             var rhs_idx = rhs_layout(Idx[i])
-            DstEngine.store[alignment=alignment](
-                dst_storage,
+            dst_ptr.unsafe_store[alignment=alignment](
                 dst_idx,
                 func(
-                    LhsEngine.load[width=width, alignment=alignment](
-                        lhs_storage, lhs_idx
+                    lhs_ptr.unsafe_load[width=width, alignment=alignment](
+                        lhs_idx
                     ),
-                    RhsEngine.load[width=width, alignment=alignment](
-                        rhs_storage, rhs_idx
+                    rhs_ptr.unsafe_load[width=width, alignment=alignment](
+                        rhs_idx
                     ),
                 ),
             )
 
 
-@always_inline
+@inline(.always)
 def _elementwise_binary_with_broadcast[
     SelfLayoutType: TensorLayout,
     self_origin: MutOrigin,
@@ -796,20 +723,11 @@ def _elementwise_binary_with_broadcast[
     """
     ref dst_storage = storage[0]
     ref self_layout = storage[1]
+    ref other_storage = other[0]
     ref other_layout = other[1]
 
-    # Immutable views for loading: `load` requires an immutable-origin handle
-    # while both operands may be mutable.
-    var lhs_storage = DstEngine.unsafe_cast[
-        dtype,
-        self_origin.unsafe_mut_cast[False](),
-        self_address_space,
-    ](storage[0])
-    var rhs_storage = OtherEngine.unsafe_cast[
-        dtype,
-        other_origin.unsafe_mut_cast[False](),
-        other_address_space,
-    ](other[0])
+    var dst_ptr = DstEngine.unsafe_ptr(dst_storage)
+    var other_ptr = OtherEngine.unsafe_ptr(other_storage)
 
     comptime assert (
         width == DstEngine.element_size and width == OtherEngine.element_size
@@ -856,15 +774,14 @@ def _elementwise_binary_with_broadcast[
             var lhs_idx = self_layout(Idx[i])
             var rhs_idx = other_layout(Idx[i % other_size])
 
-            DstEngine.store[alignment=alignment](
-                dst_storage,
+            dst_ptr.unsafe_store[alignment=alignment](
                 lhs_idx,
                 func(
-                    DstEngine.load[width=width, alignment=alignment](
-                        lhs_storage, lhs_idx
+                    dst_ptr.unsafe_load[width=width, alignment=alignment](
+                        lhs_idx
                     ),
-                    OtherEngine.load[width=width, alignment=alignment](
-                        rhs_storage, rhs_idx
+                    other_ptr.unsafe_load[width=width, alignment=alignment](
+                        rhs_idx
                     ),
                 ),
             )
@@ -872,21 +789,20 @@ def _elementwise_binary_with_broadcast[
         comptime for i in range(type_of(self_layout).static_product):
             var lhs_idx = self_layout(Idx[i])
             var rhs_idx = other_layout(Idx[i])
-            DstEngine.store[alignment=alignment](
-                dst_storage,
+            dst_ptr.unsafe_store[alignment=alignment](
                 lhs_idx,
                 func(
-                    DstEngine.load[width=width, alignment=alignment](
-                        lhs_storage, lhs_idx
+                    dst_ptr.unsafe_load[width=width, alignment=alignment](
+                        lhs_idx
                     ),
-                    OtherEngine.load[width=width, alignment=alignment](
-                        rhs_storage, rhs_idx
+                    other_ptr.unsafe_load[width=width, alignment=alignment](
+                        rhs_idx
                     ),
                 ),
             )
 
 
-@always_inline
+@inline(.always)
 def _elementwise_unary_out[
     DstLayoutType: TensorLayout,
     dst_origin: MutOrigin,
@@ -937,13 +853,8 @@ def _elementwise_unary_out[
     """
     ref dst_storage = dst[0]
     ref dst_layout = dst[1]
+    ref src_storage = src[0]
     ref src_layout = src[1]
-
-    var src_engine = SrcEngine.unsafe_cast[
-        dtype,
-        src_origin.unsafe_mut_cast[False](),
-        src_address_space,
-    ](src[0])
 
     comptime assert (
         width == DstEngine.element_size and width == SrcEngine.element_size
@@ -963,16 +874,16 @@ def _elementwise_unary_out[
 
     comptime alignment = align_of[SIMD[dtype, width]]() if is_gpu() else 1
 
+    var dst_ptr = DstEngine.unsafe_ptr(dst_storage)
+    var src_ptr = SrcEngine.unsafe_ptr(src_storage)
+
     comptime for i in range(type_of(dst_layout).static_product):
         var dst_idx = dst_layout(Idx[i])
         var src_idx = src_layout(Idx[i])
-        DstEngine.store[alignment=alignment](
-            dst_storage,
+        dst_ptr.unsafe_store[alignment=alignment](
             dst_idx,
             func(
-                SrcEngine.load[width=width, alignment=alignment](
-                    src_engine, src_idx
-                )
+                src_ptr.unsafe_load[width=width, alignment=alignment](src_idx)
             ),
         )
 
@@ -1968,6 +1879,253 @@ trait TensorOps(TensorEngine):
         ...
 
 
+trait StaticTileOffset(TensorEngine):
+    """Extends `TensorEngine` for an engine that keeps a tile's offset in its
+    type.
+
+    `TileTensor.tile` normally advances the parent's storage handle by the
+    tile's element offset with `offset`. An engine that can't advance its
+    handle at runtime conforms to this trait instead. It names the tile's
+    engine, with the offset in its parameters, in `TileOffsetResultType`, and
+    `tile_offset` returns the handle that engine's storage uses.
+    """
+
+    comptime TileOffsetResultType[
+        LayoutType: TensorLayout,
+        tile_shape_types: TypeList[Trait=CoordLike, ...],
+        coord_types: TypeList[Trait=CoordLike, ...],
+        linear_idx_type: DType,
+        address_space: AddressSpace,
+    ]: TensorEngine
+    """The engine of a tile that `TileTensor.tile` takes from this engine's
+    storage, with the tile's offset in its parameters.
+
+    Parameters:
+        LayoutType: The layout type of the parent tensor.
+        tile_shape_types: The coordinate element types of the tile shape.
+        coord_types: The coordinate element types of the tile position.
+        linear_idx_type: The integer type of the parent's linear index.
+        address_space: The address space of the storage.
+    """
+
+    @staticmethod
+    @inline(.always)
+    def tile_offset[
+        LayoutType: TensorLayout,
+        tile_shape_types: TypeList[Trait=CoordLike, ...],
+        coord_types: TypeList[Trait=CoordLike, ...],
+        storage_mut: Bool,
+        dtype: DType,
+        storage_origin: Origin[mut=storage_mut],
+        address_space: AddressSpace,
+        linear_idx_type: DType,
+        //,
+    ](
+        storage: Self.StorageType[dtype, storage_origin, address_space],
+        layout: LayoutType,
+        tile_shape: Coord[*tile_shape_types],
+        tile_coords: Coord[*coord_types],
+        offset: Scalar[linear_idx_type],
+    ) -> Self.StorageType[dtype, storage_origin, address_space]:
+        """Returns the storage handle of the tile at `tile_coords`.
+
+        `TileTensor.tile` gives the handle the storage type of
+        `TileOffsetResultType`, so the two must have the same representation.
+        `offset` is the index in `storage` of the tile's first element, which
+        `TileTensor.tile` computes from `layout`.
+
+        Parameters:
+            LayoutType: The layout type of the parent tensor.
+            tile_shape_types: The coordinate element types of the tile shape.
+            coord_types: The coordinate element types of the tile position.
+            storage_mut: The mutability of the storage, inferred from
+                `storage_origin`.
+            dtype: The element data type of the storage.
+            storage_origin: The origin tracking the lifetime of the storage.
+            address_space: The address space the storage resides in.
+            linear_idx_type: The integer type of `offset`.
+
+        Args:
+            storage: The storage of the parent tensor.
+            layout: The layout of the parent tensor.
+            tile_shape: The shape of the tile.
+            tile_coords: The position of the tile, in tiles.
+            offset: The index in `storage` of the tile's first element.
+
+        Returns:
+            A handle to the tile's storage.
+
+        Constraints:
+            The tile position must be known at compile time.
+        """
+        ...
+
+
+trait TileIO(TensorEngine):
+    """Extends `TensorEngine` with loads and stores of a window of a tile.
+
+    A conforming engine names the register value type that holds a window,
+    `TileValueType`, and moves storage into and out of it. The layout travels
+    with the storage handle, as in `TensorOps`, so an engine whose storage
+    bakes in its extents can check them against the layout.
+
+    `TileTensor` routes every load and store of a conforming engine through
+    this trait, in place of the raw pointer `unsafe_ptr` returns:
+
+    - `load[*dims](at=coord)` and `store[*dims](value, at=coord)` move the
+      window of extents `dims` whose first element is at `coord`. The engine
+      receives `coord` as the caller wrote it.
+    - `load()` and `store(value)` move the whole tile, the window with the
+      tile's extents at offset zero.
+    - Element access (element indexing, coordinate loads and stores that
+      name no extents, `raw_load` and `raw_store`, and fills) moves a rank-1
+      window of `width` elements, and takes its value as
+      `SIMD[dtype, width]`. An engine that supports element access in an
+      address space names that `SIMD` type as its `TileValueType` there.
+
+    The position of a window reaches the engine as a coordinate, so an
+    engine can use one index per dimension where a caller gave them. The
+    whole tile and element access have only a linear index, as the tile's
+    layout computes it, and pass it as a coordinate of one element. The
+    engine decides which windows and offsets it supports.
+    """
+
+    # TODO(HWB-749): Unify with a generic `InlineTensor`, whose rank-1 case
+    # is `SIMD`. The value type then no longer depends on the address space.
+    comptime TileValueType[
+        dtype: DType,
+        dims: ParameterList[T=Int, ...],
+        address_space: AddressSpace,
+    ]: TrivialRegisterPassable
+    """The register value holding a window of `dtype` elements.
+
+    Parameters:
+        dtype: The element data type of the window.
+        dims: The extents of the window, one per dimension.
+        address_space: The address space the storage resides in.
+    """
+
+    @staticmethod
+    def load[
+        mut: Bool,
+        dtype: DType,
+        origin: Origin[mut=mut],
+        address_space: AddressSpace,
+        LayoutType: TensorLayout,
+        offset_types: TypeList[Trait=CoordLike, ...],
+        //,
+        *dims: Int,
+    ](
+        storage: Tuple[
+            Self.StorageType[dtype, origin, address_space], LayoutType
+        ],
+        offset: Coord[*offset_types],
+    ) -> Self.TileValueType[dtype, dims, address_space]:
+        """Loads the window at `offset` into a register value.
+
+        Parameters:
+            mut: The mutability of the storage, inferred from `origin`.
+            dtype: The element data type of the storage.
+            origin: The origin tracking the lifetime of the storage.
+            address_space: The address space the storage resides in.
+            LayoutType: The layout type of the tile.
+            offset_types: The coordinate element types of `offset`.
+            dims: The extents of the window to load, one per dimension.
+
+        Args:
+            storage: A tuple of the storage handle and its layout.
+            offset: The position of the window's first element: the
+                coordinate a caller gave, or one element holding the linear
+                index the tile's layout computes.
+
+        Returns:
+            The window's contents.
+        """
+        ...
+
+    @staticmethod
+    def store[
+        dtype: DType,
+        origin: MutOrigin,
+        address_space: AddressSpace,
+        LayoutType: TensorLayout,
+        offset_types: TypeList[Trait=CoordLike, ...],
+        //,
+        *dims: Int,
+    ](
+        storage: Tuple[
+            Self.StorageType[dtype, origin, address_space], LayoutType
+        ],
+        offset: Coord[*offset_types],
+        value: Self.TileValueType[dtype, dims, address_space],
+    ):
+        """Stores a register value over the window at `offset`.
+
+        Parameters:
+            dtype: The element data type of the storage.
+            origin: The origin tracking the lifetime of the storage.
+            address_space: The address space the storage resides in.
+            LayoutType: The layout type of the tile.
+            offset_types: The coordinate element types of `offset`.
+            dims: The extents of the window to store, one per dimension.
+
+        Args:
+            storage: A tuple of the storage handle (modified in place) and its
+                layout.
+            offset: The position of the window's first element: the
+                coordinate a caller gave, or one element holding the linear
+                index the tile's layout computes.
+            value: The register value to store.
+        """
+        ...
+
+
+trait DeviceArgEngine(TensorEngine):
+    """Extends `TensorEngine` so a host value of another type can fill a
+    kernel argument that is a `TileTensor` with this engine.
+
+    `TileTensor` is a `DeviceArgAcceptor` and forwards to its engine when the
+    engine conforms to this trait. For any other engine it accepts nothing,
+    so only the usual encoding rules apply.
+    """
+
+    @doc_hidden
+    @staticmethod
+    def _accepts_device_arg[
+        ActualT: DevicePassable, dtype: DType, LayoutType: TensorLayout
+    ]() -> Bool:
+        """Returns whether a host `ActualT` may fill a kernel argument that is
+        a `TileTensor` with this engine.
+
+        Parameters:
+            ActualT: The type passed for the argument.
+            dtype: The element data type of the declared `TileTensor`.
+            LayoutType: The layout type of the declared `TileTensor`.
+
+        Returns:
+            True if an `ActualT` may fill the argument.
+        """
+        ...
+
+    @doc_hidden
+    @staticmethod
+    def _device_arg_slot[
+        ActualT: DevicePassable, target: CompilationTarget
+    ]() -> SlotLayout:
+        """Returns the argument slot an accepted `ActualT` fills.
+
+        Only called when `_accepts_device_arg` returns True.
+
+        Parameters:
+            ActualT: The type passed for the argument.
+            target: The compilation target of the kernel.
+
+        Returns:
+            The slot's size and alignment.
+        """
+        ...
+
+
 struct DefaultEngine[*, element_width: Int = 1](TensorOps):
     """Implements `TensorOps` backed by a raw `Pointer`.
 
@@ -2016,7 +2174,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
 
     @doc_hidden
     @staticmethod
-    @always_inline
+    @inline(.always)
     def unsafe_ptr[
         mut: Bool,
         dtype: DType,
@@ -2025,7 +2183,9 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         //,
     ](
         storage: Self.StorageType[dtype, origin, address_space],
-    ) raises -> Pointer[Scalar[dtype], origin, address_space=address_space]:
+    ) -> Pointer[
+        Scalar[dtype], origin, address_space=address_space
+    ]:
         """Returns a raw scalar pointer to the borrowed storage.
 
         Parameters:
@@ -2045,10 +2205,10 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         # it to the scalar base pointer. For non-vectorized storage
         # (`element_width == 1`) this is the identity; for a vectorized view it
         # yields the scalar base address of the underlying storage.
-        return storage.bitcast[Scalar[dtype]]()
+        return storage.unsafe_bitcast[Scalar[dtype]]()
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def unsafe_cast[
         to_mut: Bool,
         //,
@@ -2076,136 +2236,12 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
             A handle referring to the same storage, viewed with the new type
             parameters.
         """
-        result = {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=type_of(result)._mlir_type,
-            ](storage._get_kgen_pointer())
-        }
-
-    @staticmethod
-    @always_inline
-    def load[
-        dtype: DType,
-        //,
-        width: SIMDLength,
-        alignment: Int,
-        invariant: Bool = False,
-        non_temporal: Bool = False,
-    ](storage: Self.StorageType[mut=False, dtype, ...]) -> SIMD[dtype, width]:
-        """Loads a `SIMD` value from the storage.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            width: The number of elements to load.
-            alignment: The alignment guarantee for the load.
-            invariant: If True, the compiler may assume the memory won't be
-                modified during the kernel, enabling load hoisting and caching.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming loads).
-
-        Args:
-            storage: The storage to load from.
-
-        Returns:
-            The loaded `SIMD` value.
-        """
-        return storage.bitcast[Scalar[dtype]]().load[
-            width=width,
-            alignment=alignment,
-            invariant=invariant,
-            non_temporal=non_temporal,
-        ]()
-
-    @staticmethod
-    @always_inline
-    def load[
-        dtype: DType,
-        //,
-        width: SIMDLength,
-        alignment: Int,
-        invariant: Bool = False,
-        non_temporal: Bool = False,
-    ](
-        storage: Self.StorageType[mut=False, dtype, ...],
-        offset: Some[Indexer],
-    ) -> SIMD[dtype, width]:
-        """Loads a `SIMD` value at a scalar-element offset from the storage.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            width: The number of elements to load.
-            alignment: The alignment guarantee for the load.
-            invariant: If True, the compiler may assume the memory won't be
-                modified during the kernel, enabling load hoisting and caching.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming loads).
-
-        Args:
-            storage: The storage to load from.
-            offset: The scalar-element offset to load at.
-
-        Returns:
-            The loaded `SIMD` value.
-        """
-        return storage.bitcast[Scalar[dtype]]().load[
-            width=width,
-            alignment=alignment,
-            invariant=invariant,
-            non_temporal=non_temporal,
-        ](offset)
-
-    @staticmethod
-    @always_inline
-    def store[
-        dtype: DType,
-        alignment: Int,
-        *,
-        non_temporal: Bool = False,
-    ](storage: Self.StorageType[mut=True, dtype, ...], value: SIMD[dtype, _]):
-        """Stores a `SIMD` value into the storage.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            alignment: The alignment guarantee for the store.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming stores).
-
-        Args:
-            storage: The storage to store into.
-            value: The `SIMD` value to store.
-        """
-        storage.bitcast[Scalar[dtype]]().store[
-            alignment=alignment, non_temporal=non_temporal
-        ](value)
-
-    @staticmethod
-    @always_inline
-    def store[
-        dtype: DType,
-        alignment: Int,
-        *,
-        non_temporal: Bool = False,
-    ](
-        storage: Self.StorageType[mut=True, dtype, ...],
-        offset: Some[Indexer],
-        value: SIMD[dtype, _],
-    ):
-        """Stores a `SIMD` value at a scalar-element offset in the storage.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            alignment: The alignment guarantee for the store.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming stores).
-
-        Args:
-            storage: The storage to store into.
-            offset: The scalar-element offset to store at.
-            value: The `SIMD` value to store.
-        """
-        storage.bitcast[Scalar[dtype]]().store[
-            alignment=alignment, non_temporal=non_temporal
-        ](offset, value)
+        result = (
+            storage.unsafe_bitcast[type_of(result).T]()
+            .unsafe_mut_cast[to_mut]()
+            .unsafe_origin_cast[to_origin]()
+            .unsafe_address_space_cast[to_address_space]()
+        )
 
     comptime OffsetResultType[
         offset_types: TypeList[Trait=CoordLike, ...],
@@ -2219,7 +2255,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
     """
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def offset[
         offset_mut: Bool,
         offset_types: TypeList[Trait=CoordLike, ...],
@@ -2241,7 +2277,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         advanced by the scalar-element offset in `offset_coord`. The offset is
         measured in scalar elements (not logical SIMD elements) so that it
         matches the scalar-unit offsets produced by a tensor's layout and
-        consumed by `load`/`store`; for a vectorized storage
+        applied to the pointer `unsafe_ptr` returns; for a vectorized storage
         (`element_width > 1`) advancing the raw SIMD-typed handle directly would
         over-advance by `element_width`.
 
@@ -2255,8 +2291,8 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
 
         Args:
             storage: The storage to offset from.
-            offset_coord: A rank-1 coordinate holding the number of scalar
-                elements to advance the handle by.
+            offset_coord: A flat coordinate whose components sum to the
+                number of scalar elements to advance the handle by.
 
         Returns:
             A handle of the same type starting the given number of scalar
@@ -2265,37 +2301,14 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         # `storage` is a `Pointer[SIMD[dtype, element_width]]`. Reinterpret
         # it as a scalar pointer so `+ offset` advances in scalar (not SIMD)
         # units, then `rebind` back to the original handle type.
-        comptime assert offset_coord.flat_rank == 1
         return (
-            storage.bitcast[Scalar[offset_dtype]]() + offset_coord[0].value()
-        ).bitcast[SIMD[offset_dtype, Self.element_width]]()
+            storage.unsafe_bitcast[Scalar[offset_dtype]]().unsafe_offset(
+                _offset_elements(offset_coord)
+            )
+        ).unsafe_bitcast[SIMD[offset_dtype, Self.element_width]]()
 
     @staticmethod
-    def distance[
-        dtype: DType, address_space: AddressSpace, //
-    ](
-        storage: Self.StorageType[mut=False, dtype, _, address_space],
-        other: Self.StorageType[mut=False, dtype, _, address_space],
-    ) -> Int:
-        """Returns the scalar-element distance from `other` to `storage`.
-
-        Parameters:
-            dtype: The storages' `DType`.
-            address_space: The storages' `AddressSpace`.
-
-        Args:
-            storage: The storage to measure the distance to.
-            other: The storage to measure the distance from.
-
-        Returns:
-            The number of scalar elements separating the two handles. The
-            value is positive when `storage` is ahead of `other` and negative
-            when it precedes `other`.
-        """
-        return (Int(storage) - Int(other)) // size_of[dtype]()
-
-    @staticmethod
-    @always_inline
+    @inline(.always)
     def copy_from[
         SelfLayoutType: TensorLayout,
         self_origin: MutOrigin,
@@ -2667,9 +2680,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         ](
             storage,
             other,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): min(lhs, rhs),
+            lambda lhs, rhs: min(lhs, rhs),
         )
 
     @staticmethod
@@ -2724,12 +2735,10 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         ](
             storage,
             other,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): max(lhs, rhs),
+            lambda lhs, rhs: max(lhs, rhs),
         )
 
-    @always_inline
+    @inline(.always)
     @staticmethod
     def _elementwise_unary[
         dtype: DType, //
@@ -2763,10 +2772,10 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
 
         comptime for i in range(type_of(layout).static_product):
             var idx = layout(Idx[i])
-            storage.bitcast[Scalar[dtype]]().store(
+            storage.unsafe_bitcast[Scalar[dtype]]().unsafe_store(
                 idx,
                 func(
-                    storage.bitcast[Scalar[dtype]]().load[
+                    storage.unsafe_bitcast[Scalar[dtype]]().unsafe_load[
                         width=Self.element_width
                     ](idx)
                 ),
@@ -2794,9 +2803,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         Self._elementwise_unary(
             storage,
             layout,
-            lambda (val: SIMD[dtype, Self.element_width]) -> type_of(val): abs(
-                val
-            ),
+            lambda val: abs(val),
         )
 
     @staticmethod
@@ -2826,9 +2833,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         Self._elementwise_unary(
             storage,
             layout,
-            lambda (val: SIMD[dtype, Self.element_width]) -> type_of(val): (
-                1 / val
-            ),
+            lambda val: (1 / val),
         )
 
     @staticmethod
@@ -2877,10 +2882,10 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         # during elaboration when passed as a function value.
         comptime for i in range(type_of(layout).static_product):
             var idx = layout(Idx[i])
-            storage.bitcast[Scalar[dtype]]().store(
+            storage.unsafe_bitcast[Scalar[dtype]]().unsafe_store(
                 idx,
                 exp(
-                    storage.bitcast[Scalar[dtype]]().load[
+                    storage.unsafe_bitcast[Scalar[dtype]]().unsafe_load[
                         width=Self.element_width
                     ](idx)
                     * scale.cast[dtype]()
@@ -3309,9 +3314,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
             dst,
             lhs,
             rhs,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): min(lhs, rhs),
+            lambda lhs, rhs: min(lhs, rhs),
         )
 
     @staticmethod
@@ -3386,9 +3389,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
             dst,
             lhs,
             rhs,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): max(lhs, rhs),
+            lambda lhs, rhs: max(lhs, rhs),
         )
 
     @staticmethod
@@ -3442,9 +3443,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         ](
             dst,
             src,
-            lambda (val: SIMD[dtype, Self.element_size]) -> type_of(val): abs(
-                val
-            ),
+            lambda val: abs(val),
         )
 
     @staticmethod
@@ -3501,9 +3500,7 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         ](
             dst,
             src,
-            lambda (val: SIMD[dtype, Self.element_size]) -> type_of(val): (
-                1 / val
-            ),
+            lambda val: (1 / val),
         )
 
     @staticmethod
@@ -3574,12 +3571,8 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
 
         ref dst_storage = dst[0]
         ref dst_layout = dst[1]
+        ref src_storage = src[0]
         ref src_layout = src[1]
-        var src_engine = SrcEngine.unsafe_cast[
-            dtype,
-            src_origin.unsafe_mut_cast[False](),
-            src_address_space,
-        ](src[0])
 
         comptime width = Self.element_size
         comptime alignment = align_of[SIMD[dtype, width]]() if is_gpu() else 1
@@ -3588,26 +3581,28 @@ struct DefaultEngine[*, element_width: Int = 1](TensorOps):
         # closure defined in a function with a dependent-typed value
         # parameter (`scale: Scalar[scale_dtype]`) fails parameter resolution
         # during elaboration when passed as a function value.
+        var dst_ptr = Self.unsafe_ptr(dst_storage)
+        var src_ptr = SrcEngine.unsafe_ptr(src_storage)
         comptime for i in range(type_of(dst_layout).static_product):
             var dst_idx = dst_layout(Idx[i])
             var src_idx = src_layout(Idx[i])
-            Self.store[alignment=alignment](
-                dst_storage,
+            dst_ptr.unsafe_store[alignment=alignment](
                 dst_idx,
                 exp(
-                    SrcEngine.load[width=width, alignment=alignment](
-                        src_engine, src_idx
+                    src_ptr.unsafe_load[width=width, alignment=alignment](
+                        src_idx
                     )
                     * scale.cast[dtype]()
                 ),
             )
 
 
-@always_inline
+@inline(.always)
 def _device_leaf_ptr[
-    dtype: DType, //
-](storage: DevicePointer[dtype, _]) -> MutPointer[
-    Scalar[dtype], MutAnyOrigin, address_space=.GLOBAL
+    dtype: DType,
+    origin: Origin,
+](storage: DevicePointer[dtype, origin]) -> Pointer[
+    Scalar[dtype], origin, address_space=.global
 ]:
     """Returns the encoded device-leaf pointer held in `storage`'s first bytes.
 
@@ -3630,6 +3625,7 @@ def _device_leaf_ptr[
 
     Parameters:
         dtype: The element data type of the referenced storage.
+        origin: The origin of the referenced storage.
 
     Args:
         storage: The device-pointer handle to reinterpret.
@@ -3642,8 +3638,8 @@ def _device_leaf_ptr[
         # Reinterpret the handle's first bytes as the encoded device address.
         # The leaf must be `GLOBAL` (device), not `GENERIC` — see the docstring:
         # a `GENERIC` leaf silently misses device memory on Metal.
-        return Pointer(to=storage).bitcast[
-            MutPointer[Scalar[dtype], MutAnyOrigin, address_space=.GLOBAL]
+        return Pointer(to=storage).unsafe_bitcast[
+            Pointer[Scalar[dtype], origin, address_space=.global]
         ]()[]
     else:
         abort("DevicePointerEngine operations are not supported on host")
@@ -3662,12 +3658,14 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
     Because the handle conforms to `DevicePassable`, a host-side
     `DevicePointer` shrinks to a real device address when the enclosing
     `TileTensor` encodes its fields for a kernel launch. The address is written
-    into the first bytes of the handle's slot, so the memory operations here
-    reinterpret those bytes (`_device_leaf_ptr`) on device. They abort on host:
-    device memory is not guaranteed to be host-dereferenceable. The operations
-    that don't dereference storage (`offset`, `distance`, `unsafe_cast`) work
-    on both host and device using `DevicePointer` arithmetic or pure
-    reinterprets.
+    into the first bytes of the handle's slot, so the in-place `TensorOps`
+    here reinterpret those bytes (`_device_leaf_ptr`) on device. They abort on
+    host: device memory is not guaranteed to be host-dereferenceable.
+    `unsafe_ptr`, which `TileTensor` element loads and stores go through,
+    recovers the same device address on device and the raw buffer address
+    through the owning `DeviceBuffer` on host. The operations that don't
+    dereference storage (`offset`, `distance`, `unsafe_cast`) work on both
+    host and device using `DevicePointer` arithmetic or pure reinterprets.
 
     Parameters:
         element_width: Number of scalar elements per logical element. A value
@@ -3717,7 +3715,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
 
     @doc_hidden
     @staticmethod
-    @always_inline
+    @inline(.always)
     def unsafe_ptr[
         mut: Bool,
         dtype: DType,
@@ -3734,8 +3732,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         On device the owning `DeviceBuffer` is unavailable, so this reinterprets
         the encoded device address out of the handle (`_device_leaf_ptr`); on
         host it recovers the raw (offset-adjusted) address through the owning
-        `DeviceBuffer`. Stopgap for the in-progress `LayoutTensor` migration,
-        see GPUA-6.
+        `DeviceBuffer`. See GPUA-6.
 
         Parameters:
             mut: The mutability of the borrowed storage, inferred from `origin`.
@@ -3754,24 +3751,23 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         ]
         # `_device_leaf_ptr` returns a `GLOBAL` (device) leaf because Metal has
         # no usable `GENERIC` device space and the compiler does not insert the
-        # address-space conversion itself. `rebind` cannot change a pointer's
-        # address space, so cast the leaf to the tile's declared space, then
-        # `rebind` the origin. On flat-address targets (CUDA/HIP) `GLOBAL` and
+        # address-space conversion itself, so cast the leaf to the tile's
+        # declared space. On flat-address targets (CUDA/HIP) `GLOBAL` and
         # `GENERIC` are the same address so this cast is a no-op reinterpret; on
         # segmented targets like Metal a `GENERIC` result cannot reach device
         # memory, but `.ptr`'s return type is fixed to the tile's (`GENERIC`)
         # space, so Metal is out of scope for this stopgap (see GPUA-6).
         comptime if is_gpu():
-            return rebind[ResultPtr](
-                _device_leaf_ptr(storage).address_space_cast[address_space]()
-            )
+            return _device_leaf_ptr(storage).unsafe_address_space_cast[
+                address_space
+            ]()
         else:
             return rebind[ResultPtr](
-                storage.unsafe_ptr().address_space_cast[address_space]()
+                storage.unsafe_ptr().unsafe_address_space_cast[address_space]()
             )
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def unsafe_cast[
         to_mut: Bool,
         //,
@@ -3804,144 +3800,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
             A handle referring to the same storage, viewed with the new type
             parameters.
         """
-        result = Pointer(to=storage).bitcast[type_of(result)]()[]
-
-    @staticmethod
-    @always_inline
-    def load[
-        dtype: DType,
-        //,
-        width: SIMDLength,
-        alignment: Int,
-        invariant: Bool = False,
-        non_temporal: Bool = False,
-    ](storage: Self.StorageType[mut=False, dtype, ...]) -> SIMD[dtype, width]:
-        """Loads a `SIMD` value from the storage.
-
-        Device-only: reinterprets the encoded device pointer, which aborts on
-        host. Device memory is not guaranteed to be host-dereferenceable.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            width: The number of elements to load.
-            alignment: The alignment guarantee for the load.
-            invariant: If True, the compiler may assume the memory won't be
-                modified during the kernel, enabling load hoisting and caching.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming loads).
-
-        Args:
-            storage: The storage to load from.
-
-        Returns:
-            The loaded `SIMD` value.
-        """
-        return _device_leaf_ptr(storage).load[
-            width=width,
-            alignment=alignment,
-            invariant=invariant,
-            non_temporal=non_temporal,
-        ]()
-
-    @staticmethod
-    @always_inline
-    def load[
-        dtype: DType,
-        //,
-        width: SIMDLength,
-        alignment: Int,
-        invariant: Bool = False,
-        non_temporal: Bool = False,
-    ](
-        storage: Self.StorageType[mut=False, dtype, ...],
-        offset: Some[Indexer],
-    ) -> SIMD[dtype, width]:
-        """Loads a `SIMD` value at a scalar-element offset from the storage.
-
-        Device-only: reinterprets the encoded device pointer, which aborts on
-        host. Device memory is not guaranteed to be host-dereferenceable.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            width: The number of elements to load.
-            alignment: The alignment guarantee for the load.
-            invariant: If True, the compiler may assume the memory won't be
-                modified during the kernel, enabling load hoisting and caching.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming loads).
-
-        Args:
-            storage: The storage to load from.
-            offset: The scalar-element offset to load at.
-
-        Returns:
-            The loaded `SIMD` value.
-        """
-        return _device_leaf_ptr(storage).load[
-            width=width,
-            alignment=alignment,
-            invariant=invariant,
-            non_temporal=non_temporal,
-        ](offset)
-
-    @staticmethod
-    @always_inline
-    def store[
-        dtype: DType,
-        alignment: Int,
-        *,
-        non_temporal: Bool = False,
-    ](storage: Self.StorageType[mut=True, dtype, ...], value: SIMD[dtype, _]):
-        """Stores a `SIMD` value into the storage.
-
-        Device-only: reinterprets the encoded device pointer, which aborts on
-        host. Device memory is not guaranteed to be host-dereferenceable.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            alignment: The alignment guarantee for the store.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming stores).
-
-        Args:
-            storage: The storage to store into.
-            value: The `SIMD` value to store.
-        """
-        _device_leaf_ptr(storage).store[
-            alignment=alignment, non_temporal=non_temporal
-        ](value)
-
-    @staticmethod
-    @always_inline
-    def store[
-        dtype: DType,
-        alignment: Int,
-        *,
-        non_temporal: Bool = False,
-    ](
-        storage: Self.StorageType[mut=True, dtype, ...],
-        offset: Some[Indexer],
-        value: SIMD[dtype, _],
-    ):
-        """Stores a `SIMD` value at a scalar-element offset in the storage.
-
-        Device-only: reinterprets the encoded device pointer, which aborts on
-        host. Device memory is not guaranteed to be host-dereferenceable.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            alignment: The alignment guarantee for the store.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming stores).
-
-        Args:
-            storage: The storage to store into.
-            offset: The scalar-element offset to store at.
-            value: The `SIMD` value to store.
-        """
-        _device_leaf_ptr(storage).store[
-            alignment=alignment, non_temporal=non_temporal
-        ](offset, value)
+        result = Pointer(to=storage).unsafe_bitcast[type_of(result)]()[]
 
     comptime OffsetResultType[
         offset_types: TypeList[Trait=CoordLike, ...],
@@ -3955,7 +3814,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
     """
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def offset[
         offset_mut: Bool,
         offset_types: TypeList[Trait=CoordLike, ...],
@@ -3988,63 +3847,31 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
 
         Args:
             storage: The storage to offset from.
-            offset_coord: A rank-1 coordinate holding the number of scalar
-                elements to advance the handle by.
+            offset_coord: A flat coordinate whose components sum to the
+                number of scalar elements to advance the handle by.
 
         Returns:
             A handle of the same type starting the given number of scalar
             elements into the referenced storage.
         """
-        comptime assert offset_coord.flat_rank == 1
         comptime if is_gpu():
             var result = storage
-            var leaf = Pointer(to=result).bitcast[
-                MutPointer[Scalar[type_of(storage).dtype], MutAnyOrigin]
+            var leaf = Pointer(to=result).unsafe_bitcast[
+                Pointer[Scalar[offset_dtype], offset_origin]
             ]()
-            leaf[] = leaf[] + offset_coord[0].value()
+            leaf[] = leaf[].unsafe_offset(_offset_elements(offset_coord))
             return result
         else:
             # Keep this non-raising (matching the pointer-backed engine and
             # `TileTensor`'s `DeviceBuffer` constructor) by aborting on the
             # out-of-bounds case `DevicePointer` arithmetic raises on.
             try:
-                return storage + Int(offset_coord[0].value())
+                return storage + _offset_elements(offset_coord)
             except e:
                 abort(String("DevicePointerEngine.offset: ", e))
 
     @staticmethod
-    def distance[
-        dtype: DType, address_space: AddressSpace, //
-    ](
-        storage: Self.StorageType[mut=False, dtype, _, address_space],
-        other: Self.StorageType[mut=False, dtype, _, address_space],
-    ) -> Int:
-        """Returns the scalar-element distance from `other` to `storage`.
-
-        Parameters:
-            dtype: The storages' `DType`.
-            address_space: The storages' `AddressSpace`.
-
-        Args:
-            storage: The storage to measure the distance to.
-            other: The storage to measure the distance from.
-
-        Returns:
-            The number of scalar elements separating the two handles. The
-            value is positive when `storage` is ahead of `other` and negative
-            when it precedes `other`.
-        """
-        comptime if is_gpu():
-            return (
-                Int(_device_leaf_ptr(storage)) - Int(_device_leaf_ptr(other))
-            ) // size_of[dtype]()
-        else:
-            # The element offsets are available on host without dereferencing;
-            # their difference is the scalar-element distance (element_size 1).
-            return storage.offset() - other.offset()
-
-    @staticmethod
-    @always_inline
+    @inline(.always)
     def copy_from[
         SelfLayoutType: TensorLayout,
         self_origin: MutOrigin,
@@ -4417,9 +4244,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         ](
             storage,
             other,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): min(lhs, rhs),
+            lambda lhs, rhs: min(lhs, rhs),
         )
 
     @staticmethod
@@ -4474,19 +4299,17 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         ](
             storage,
             other,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): max(lhs, rhs),
+            lambda lhs, rhs: max(lhs, rhs),
         )
 
-    @always_inline
+    @inline(.always)
     @staticmethod
     def _elementwise_unary[
         self_origin: MutOrigin,
         //,
         dtype: DType,
     ](
-        storage: Self.StorageType[dtype, self_origin, AddressSpace.GENERIC],
+        storage: Self.StorageType[dtype, self_origin, AddressSpace.generic],
         layout: Some[TensorLayout],
         func: Some[
             def(
@@ -4519,12 +4342,12 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
 
         comptime for i in range(type_of(layout).static_product):
             var idx = layout(Idx[i])
-            _device_leaf_ptr(storage).store(
+            _device_leaf_ptr(storage).unsafe_store(
                 idx,
                 func(
-                    _device_leaf_ptr(storage).load[width=Self.element_width](
-                        idx
-                    )
+                    _device_leaf_ptr(storage).unsafe_load[
+                        width=Self.element_width
+                    ](idx)
                 ),
             )
 
@@ -4552,9 +4375,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         Self._elementwise_unary(
             storage,
             layout,
-            lambda (val: SIMD[dtype, Self.element_width]) -> type_of(val): abs(
-                val
-            ),
+            lambda val: abs(val),
         )
 
     @staticmethod
@@ -4585,9 +4406,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         Self._elementwise_unary(
             storage,
             layout,
-            lambda (val: SIMD[dtype, Self.element_width]) -> type_of(val): (
-                1 / val
-            ),
+            lambda val: (1 / val),
         )
 
     @staticmethod
@@ -4638,12 +4457,12 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         # during elaboration when passed as a function value.
         comptime for i in range(type_of(layout).static_product):
             var idx = layout(Idx[i])
-            _device_leaf_ptr(storage).store(
+            _device_leaf_ptr(storage).unsafe_store(
                 idx,
                 exp(
-                    _device_leaf_ptr(storage).load[width=Self.element_width](
-                        idx
-                    )
+                    _device_leaf_ptr(storage).unsafe_load[
+                        width=Self.element_width
+                    ](idx)
                     * scale.cast[dtype]()
                 ),
             )
@@ -5070,9 +4889,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
             dst,
             lhs,
             rhs,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): min(lhs, rhs),
+            lambda lhs, rhs: min(lhs, rhs),
         )
 
     @staticmethod
@@ -5147,9 +4964,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
             dst,
             lhs,
             rhs,
-            lambda (
-                lhs: SIMD[dtype, Self.element_size], rhs: type_of(lhs)
-            ) -> type_of(lhs): max(lhs, rhs),
+            lambda lhs, rhs: max(lhs, rhs),
         )
 
     @staticmethod
@@ -5203,9 +5018,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         ](
             dst,
             src,
-            lambda (val: SIMD[dtype, Self.element_size]) -> type_of(val): abs(
-                val
-            ),
+            lambda val: abs(val),
         )
 
     @staticmethod
@@ -5254,7 +5067,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
             dtype.is_floating_point()
         ), "recip requires a floating-point dtype"
 
-        @always_inline
+        @inline(.always)
         def recip_fn(val: SIMD[dtype, Self.element_size]) -> type_of(val):
             return 1 / val
 
@@ -5266,9 +5079,7 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         ](
             dst,
             src,
-            lambda (val: SIMD[dtype, Self.element_size]) -> type_of(val): (
-                1 / val
-            ),
+            lambda val: (1 / val),
         )
 
     @staticmethod
@@ -5339,12 +5150,8 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
 
         ref dst_storage = dst[0]
         ref dst_layout = dst[1]
+        ref src_storage = src[0]
         ref src_layout = src[1]
-        var src_engine = SrcEngine.unsafe_cast[
-            dtype,
-            src_origin.unsafe_mut_cast[False](),
-            src_address_space,
-        ](src[0])
 
         comptime width = Self.element_size
         comptime alignment = align_of[SIMD[dtype, width]]() if is_gpu() else 1
@@ -5353,17 +5160,16 @@ struct DevicePointerEngine[*, element_width: Int = 1](TensorOps):
         # closure defined in a function with a dependent-typed value
         # parameter (`scale: Scalar[scale_dtype]`) fails parameter resolution
         # during elaboration when passed as a function value.
+        var src_ptr = SrcEngine.unsafe_ptr(src_storage)
         comptime for i in range(type_of(dst_layout).static_product):
             var dst_idx = dst_layout(Idx[i])
             var src_idx = src_layout(Idx[i])
-            # Store through the device leaf pointer, matching `iexp`. Calling
-            # `Self.store` here fails to infer `address_space` from the
-            # tuple-projected destination handle.
-            _device_leaf_ptr(dst_storage).store(
+            # Store through the device leaf pointer, matching `iexp`.
+            _device_leaf_ptr(dst_storage).unsafe_store(
                 dst_idx,
                 exp(
-                    SrcEngine.load[width=width, alignment=alignment](
-                        src_engine, src_idx
+                    src_ptr.unsafe_load[width=width, alignment=alignment](
+                        src_idx
                     )
                     * scale.cast[dtype]()
                 ),
@@ -5417,7 +5223,7 @@ struct StaticOffsetEngine[*, static_offset: Int, element_width: Int = 1](
 
     @doc_hidden
     @staticmethod
-    @always_inline
+    @inline(.always)
     def unsafe_ptr[
         mut: Bool,
         dtype: DType,
@@ -5426,7 +5232,9 @@ struct StaticOffsetEngine[*, static_offset: Int, element_width: Int = 1](
         //,
     ](
         storage: Self.StorageType[dtype, origin, address_space],
-    ) raises -> Pointer[Scalar[dtype], origin, address_space=address_space]:
+    ) -> Pointer[
+        Scalar[dtype], origin, address_space=address_space
+    ]:
         """Returns a raw scalar pointer to the start of the viewed region.
 
         Parameters:
@@ -5443,10 +5251,12 @@ struct StaticOffsetEngine[*, static_offset: Int, element_width: Int = 1](
             element the engine exposes, i.e. `static_offset` scalar elements
             past the handle.
         """
-        return storage.bitcast[Scalar[dtype]]() + Self.static_offset
+        return storage.unsafe_bitcast[Scalar[dtype]]().unsafe_offset(
+            Self.static_offset
+        )
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def unsafe_cast[
         to_mut: Bool,
         //,
@@ -5477,138 +5287,12 @@ struct StaticOffsetEngine[*, static_offset: Int, element_width: Int = 1](
             A handle referring to the same storage, viewed with the new type
             parameters.
         """
-        result = {
-            _mlir_value = __mlir_op.`pop.pointer.bitcast`[
-                _type=type_of(result)._mlir_type,
-            ](storage._get_kgen_pointer())
-        }
-
-    @staticmethod
-    @always_inline
-    def load[
-        dtype: DType,
-        //,
-        width: SIMDLength,
-        alignment: Int,
-        invariant: Bool = False,
-        non_temporal: Bool = False,
-    ](storage: Self.StorageType[mut=False, dtype, ...]) -> SIMD[dtype, width]:
-        """Loads a `SIMD` value from the start of the viewed region.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            width: The number of elements to load.
-            alignment: The alignment guarantee for the load.
-            invariant: If True, the compiler may assume the memory won't be
-                modified during the kernel, enabling load hoisting and caching.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming loads).
-
-        Args:
-            storage: The storage to load from.
-
-        Returns:
-            The loaded `SIMD` value.
-        """
-        return (storage.bitcast[Scalar[dtype]]() + Self.static_offset).load[
-            width=width,
-            alignment=alignment,
-            invariant=invariant,
-            non_temporal=non_temporal,
-        ]()
-
-    @staticmethod
-    @always_inline
-    def load[
-        dtype: DType,
-        //,
-        width: SIMDLength,
-        alignment: Int,
-        invariant: Bool = False,
-        non_temporal: Bool = False,
-    ](
-        storage: Self.StorageType[mut=False, dtype, ...],
-        offset: Some[Indexer],
-    ) -> SIMD[dtype, width]:
-        """Loads a `SIMD` value at a scalar-element offset into the region.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            width: The number of elements to load.
-            alignment: The alignment guarantee for the load.
-            invariant: If True, the compiler may assume the memory won't be
-                modified during the kernel, enabling load hoisting and caching.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming loads).
-
-        Args:
-            storage: The storage to load from.
-            offset: The scalar-element offset to load at, relative to the
-                start of the viewed region.
-
-        Returns:
-            The loaded `SIMD` value.
-        """
-        return (storage.bitcast[Scalar[dtype]]() + Self.static_offset).load[
-            width=width,
-            alignment=alignment,
-            invariant=invariant,
-            non_temporal=non_temporal,
-        ](offset)
-
-    @staticmethod
-    @always_inline
-    def store[
-        dtype: DType,
-        alignment: Int,
-        *,
-        non_temporal: Bool = False,
-    ](storage: Self.StorageType[mut=True, dtype, ...], value: SIMD[dtype, _]):
-        """Stores a `SIMD` value at the start of the viewed region.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            alignment: The alignment guarantee for the store.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming stores).
-
-        Args:
-            storage: The storage to store into.
-            value: The `SIMD` value to store.
-        """
-        (storage.bitcast[Scalar[dtype]]() + Self.static_offset).store[
-            alignment=alignment, non_temporal=non_temporal
-        ](value)
-
-    @staticmethod
-    @always_inline
-    def store[
-        dtype: DType,
-        alignment: Int,
-        *,
-        non_temporal: Bool = False,
-    ](
-        storage: Self.StorageType[mut=True, dtype, ...],
-        offset: Some[Indexer],
-        value: SIMD[dtype, _],
-    ):
-        """Stores a `SIMD` value at a scalar-element offset into the region.
-
-        Parameters:
-            dtype: The element data type of the storage.
-            alignment: The alignment guarantee for the store.
-            non_temporal: If True, indicates the data will not be reused soon,
-                allowing the hardware to bypass caches (e.g., streaming stores).
-
-        Args:
-            storage: The storage to store into.
-            offset: The scalar-element offset to store at, relative to the
-                start of the viewed region.
-            value: The `SIMD` value to store.
-        """
-        (storage.bitcast[Scalar[dtype]]() + Self.static_offset).store[
-            alignment=alignment, non_temporal=non_temporal
-        ](offset, value)
+        result = (
+            storage.unsafe_bitcast[type_of(result).T]()
+            .unsafe_mut_cast[to_mut]()
+            .unsafe_origin_cast[to_origin]()
+            .unsafe_address_space_cast[to_address_space]()
+        )
 
     comptime OffsetResultType[
         offset_types: TypeList[Trait=CoordLike, ...],
@@ -5623,7 +5307,7 @@ struct StaticOffsetEngine[*, static_offset: Int, element_width: Int = 1](
     """
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def offset[
         offset_mut: Bool,
         offset_types: TypeList[Trait=CoordLike, ...],
@@ -5654,47 +5338,21 @@ struct StaticOffsetEngine[*, static_offset: Int, element_width: Int = 1](
 
         Args:
             storage: The storage to offset from.
-            offset_coord: A rank-1 coordinate holding the number of scalar
-                elements to advance the handle by.
+            offset_coord: A flat coordinate whose components sum to the
+                number of scalar elements to advance the handle by.
 
         Returns:
             A handle of the same type starting the given number of scalar
             elements into the referenced storage.
         """
-        comptime assert offset_coord.flat_rank == 1
         return (
-            storage.bitcast[Scalar[offset_dtype]]() + offset_coord[0].value()
-        ).bitcast[SIMD[offset_dtype, Self.element_width]]()
+            storage.unsafe_bitcast[Scalar[offset_dtype]]().unsafe_offset(
+                _offset_elements(offset_coord)
+            )
+        ).unsafe_bitcast[SIMD[offset_dtype, Self.element_width]]()
 
     @staticmethod
-    def distance[
-        dtype: DType, address_space: AddressSpace, //
-    ](
-        storage: Self.StorageType[mut=False, dtype, _, address_space],
-        other: Self.StorageType[mut=False, dtype, _, address_space],
-    ) -> Int:
-        """Returns the scalar-element distance from `other` to `storage`.
-
-        Both handles carry the same static offset, so it cancels out of the
-        distance.
-
-        Parameters:
-            dtype: The storages' `DType`.
-            address_space: The storages' `AddressSpace`.
-
-        Args:
-            storage: The storage to measure the distance to.
-            other: The storage to measure the distance from.
-
-        Returns:
-            The number of scalar elements separating the two handles. The
-            value is positive when `storage` is ahead of `other` and negative
-            when it precedes `other`.
-        """
-        return (Int(storage) - Int(other)) // size_of[dtype]()
-
-    @staticmethod
-    @always_inline
+    @inline(.always)
     def copy_from[
         SelfLayoutType: TensorLayout,
         self_origin: MutOrigin,
@@ -5722,7 +5380,7 @@ struct StaticOffsetEngine[*, static_offset: Int, element_width: Int = 1](
         """Copies the elements of `other` into `storage`, in place.
 
         Delegates to the shared `_copy_from` loop; destination accesses go
-        through this engine's `load`/`store`, so the static offset applies.
+        through this engine's `unsafe_ptr`, so the static offset applies.
 
         Parameters:
             SelfLayoutType: The layout type of the destination storage.

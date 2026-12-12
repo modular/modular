@@ -42,7 +42,6 @@ from std.testing import assert_true
 from std.utils import StaticTuple
 
 from layout import (
-    Coord,
     Idx,
     TensorLayout,
     TensorEngine,
@@ -90,12 +89,12 @@ def _mfma_format[fmt: FP6Format]() -> CDNA4F8F6F4MatrixFormat:
 def _mxfp6_matmul_ref[
     fmt: FP6Format
 ](
-    a_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    b_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    a_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    b_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    c_ptr: MutPointer[Float32, MutAnyOrigin],
-    mag_ptr: MutPointer[Float32, MutAnyOrigin],
+    a_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
+    b_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
+    a_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
+    b_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
+    c_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    mag_ptr: MutPointer[Float32, MutUntrackedOrigin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,
@@ -128,10 +127,10 @@ def _mxfp6_matmul_ref[
         var fb = SIMD[.uint8, 32](0)
         comptime for chunk in range(3):
             fa = fa.insert[offset=chunk * 8](
-                a_ptr.load[width=8](a_base + chunk * 8)
+                a_ptr.unsafe_load[width=8](a_base + chunk * 8)
             )
             fb = fb.insert[offset=chunk * 8](
-                b_ptr.load[width=8](b_base + chunk * 8)
+                b_ptr.unsafe_load[width=8](b_base + chunk * 8)
             )
 
         var av = decode_fp6_to_f32[fmt](unpack_fp6_x32(fa)) * a_scale
@@ -188,16 +187,17 @@ def _preb_grid_kernel[
     SFBEngine: TensorEngine,
     N: Int,
     K_BYTES: Int,
+    c_origin: MutOrigin,
+    a_origin: ImmOrigin,
+    b_pre_origin: ImmOrigin,
+    sfa_origin: ImmOrigin,
+    sfb_origin: ImmOrigin,
 ](
-    c: TileTensor[mut=True, out_dtype, LayoutC, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, LayoutA, ImmutAnyOrigin, Engine=AEngine],
-    b_pre: TileTensor[.uint8, LayoutBPre, ImmutAnyOrigin, Engine=BPreEngine],
-    sfa: TileTensor[
-        .float8_e8m0fnu, LayoutSFA, ImmutAnyOrigin, Engine=SFAEngine
-    ],
-    sfb: TileTensor[
-        .float8_e8m0fnu, LayoutSFB, ImmutAnyOrigin, Engine=SFBEngine
-    ],
+    c: TileTensor[out_dtype, LayoutC, c_origin, Engine=CEngine],
+    a: TileTensor[.uint8, LayoutA, a_origin, Engine=AEngine],
+    b_pre: TileTensor[.uint8, LayoutBPre, b_pre_origin, Engine=BPreEngine],
+    sfa: TileTensor[.float8_e8m0fnu, LayoutSFA, sfa_origin, Engine=SFAEngine],
+    sfb: TileTensor[.float8_e8m0fnu, LayoutSFB, sfb_origin, Engine=SFBEngine],
 ):
     BlockScaledMatmulAMD_PreB[
         BM=BM,
@@ -225,7 +225,7 @@ def _preb_grid_kernel[
         N,
         K_BYTES,
     ](
-        c, a, b_pre, sfa, sfb, Int(block_idx.x), Int(block_idx.y)
+        c, a, b_pre, sfa, sfb, block_idx.x, block_idx.y
     )
 
 
@@ -265,25 +265,9 @@ def _test_case[
     comptime fmt_name = "E2M3" if fmt == FP6Format.E2M3 else "E3M2"
 
     print(
-        "  ",
-        fmt_name,
-        name,
-        " M=",
-        M_static,
-        " N=",
-        N_static,
-        " K=",
-        K_static,
-        " BM=",
-        BM,
-        " BN=",
-        BN,
-        " BK_ELEMS=",
-        BK_ELEMS,
-        " WN=",
-        WN,
-        " b_prefetch=",
-        b_prefetch,
+        t"   {fmt_name} {name}  M= {M_static}  N= {N_static}  K= {K_static} "
+        t" BM= {BM}  BN= {BN}  BK_ELEMS= {BK_ELEMS}  WN= {WN}  b_prefetch="
+        t" {b_prefetch}"
     )
 
     # Scale buffers stay uint8 throughout (E8M0 is byte-equivalent) so
@@ -312,10 +296,10 @@ def _test_case[
     # The scale path is format-independent: one E8M0 byte per 32 elements per
     # lane, identical for every f8f6f4 format.
     var sfa_h_tt = TileTensor(
-        sfa_h, row_major(Coord(Idx[1], Idx[M_static], Idx[scale_K]))
+        sfa_h, row_major(Idx[1], Idx[M_static], Idx[scale_K])
     )
     var sfb_h_tt = TileTensor(
-        sfb_h, row_major(Coord(Idx[1], Idx[N_static], Idx[scale_K]))
+        sfb_h, row_major(Idx[1], Idx[N_static], Idx[scale_K])
     )
     _ = Shuffler[1].preshuffle_scale_4d[MN=M_static, K_SCALES=scale_K](
         sfa_h_tt, sfa_pre_h
@@ -347,7 +331,7 @@ def _test_case[
 
     # GPU preshuffle B -> b_pre_d through the plane-split kernel; the tuned
     # 16-byte atom path cannot express a 24-byte fragment.
-    var b_raw_tt = TileTensor(b_d, row_major[1, N_static, K_BYTES]()).as_immut()
+    var b_raw_tt = TileTensor(b_d, row_major[1, N_static, K_BYTES]()).as_imm()
     var b_pre_dst_tt = TileTensor(b_pre_d, row_major[1, N_static, K_BYTES]())
     Shuffler[1].preshuffle_b_planes[
         N=N_static, K_BYTES=K_BYTES, lane_bytes=FP6_LANE_BYTES
@@ -357,8 +341,8 @@ def _test_case[
     ctx.enqueue_function[_mxfp6_matmul_ref[fmt]](
         a_d.unsafe_ptr(),
         b_d.unsafe_ptr(),
-        sfa_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
-        sfb_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
+        sfa_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu](),
+        sfb_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu](),
         c_ref_d.unsafe_ptr(),
         mag_d.unsafe_ptr(),
         Int32(M_static),
@@ -368,23 +352,21 @@ def _test_case[
         block_dim=(BLOCK_DIM, BLOCK_DIM),
     )
 
-    var a_tt = TileTensor(
-        a_d, row_major(Coord(M_static, Idx[K_BYTES]))
-    ).as_immut()
+    var a_tt = TileTensor(a_d, row_major(M_static, Idx[K_BYTES])).as_imm()
     var b_pre_tt = TileTensor(
         b_pre_d, row_major[1, N_static * K_BYTES]()
-    ).as_immut()
+    ).as_imm()
     # Scales: the preshuffled buffers wrapped in a row-major layout -- the
     # kernel reads the underlying bytes through `PreshuffledScaleLoader`, so
     # the TileTensor layout is unused.
     var sfa_tt = TileTensor(
-        sfa_pre_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
+        sfa_pre_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu](),
         row_major[padded_M, scale_K](),
-    ).as_immut()
+    ).as_imm()
     var sfb_tt = TileTensor(
-        sfb_pre_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
+        sfb_pre_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu](),
         row_major[N_static, scale_K](),
-    ).as_immut()
+    ).as_imm()
     var c_tt = TileTensor(c_d, row_major[M_static, N_static]())
 
     comptime kernel = _preb_grid_kernel[
@@ -411,6 +393,11 @@ def _test_case[
         type_of(sfb_tt).Engine,
         N_static,
         K_BYTES,
+        c_origin=c_tt.origin,
+        a_origin=a_tt.origin,
+        b_pre_origin=b_pre_tt.origin,
+        sfa_origin=sfa_tt.origin,
+        sfb_origin=sfb_tt.origin,
     ]
     ctx.enqueue_function[kernel](
         c_tt,
@@ -454,16 +441,8 @@ def _test_case[
         if abs(got - want) > rel_tol * Float64(mag_h[i]):
             if mismatches < 3:
                 print(
-                    "      [",
-                    i // N_static,
-                    ",",
-                    i % N_static,
-                    "] got=",
-                    got,
-                    " want=",
-                    want,
-                    " mag=",
-                    Float64(mag_h[i]),
+                    t"      [ {i // N_static} , {i % N_static} ] got= {got} "
+                    t" want= {want}  mag= {Float64(mag_h[i])}"
                 )
             mismatches += 1
 

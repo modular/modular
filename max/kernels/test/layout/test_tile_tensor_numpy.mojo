@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 
 from layout import TileTensor, from_numpy, row_major, to_numpy
-from layout.coord import Coord, Idx
-from std.python import Python, PythonObject
+from layout.coord import Idx
+from std.python import Python
 from std.testing import (
     assert_almost_equal,
     assert_equal,
@@ -71,10 +71,8 @@ def test_from_numpy_non_contiguous_raises() raises:
 
 
 def test_to_numpy_contiguous() raises:
-    var storage = Array[Float32, 6](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var tensor = TileTensor(Span(storage), row_major(Coord(Idx[2], Idx[3])))
+    var storage = Array[Float32, 6](fill_with=lambda i: Float32(i))
+    var tensor = TileTensor(Span(storage), row_major(Idx[2], Idx[3]))
     var array = to_numpy(tensor)
 
     assert_equal(Int(py=array.ndim), 2)
@@ -87,10 +85,8 @@ def test_to_numpy_contiguous() raises:
 
 
 def test_to_numpy_is_independent() raises:
-    var storage = Array[Float32, 4](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var tensor = TileTensor(Span(storage), row_major(Coord(Idx[2], Idx[2])))
+    var storage = Array[Float32, 4](fill_with=lambda i: Float32(i))
+    var tensor = TileTensor(Span(storage), row_major(Idx[2], Idx[2]))
     var array = to_numpy(tensor)
     storage[0] = 99.0
     assert_almost_equal(Float64(py=array[0][0]), 0.0)
@@ -99,12 +95,8 @@ def test_to_numpy_is_independent() raises:
 def test_to_numpy_gathers_non_contiguous() raises:
     # A tile has the parent's strides, so it is not row-major contiguous and
     # must be gathered element by element.
-    var storage = Array[Float32, 24](
-        fill_with=lambda (i: Int) -> Float32: Float32(i)
-    )
-    var tensor = TileTensor(
-        Span(storage), row_major(Coord(Idx[2], Idx[3], Idx[4]))
-    )
+    var storage = Array[Float32, 24](fill_with=lambda i: Float32(i))
+    var tensor = TileTensor(Span(storage), row_major(Idx[2], Idx[3], Idx[4]))
     var tile = tensor.tile[1, 2, 2](0, 0, 0)
     var array = to_numpy(tile)
 

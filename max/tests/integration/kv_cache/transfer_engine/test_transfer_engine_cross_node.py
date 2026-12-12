@@ -74,10 +74,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--role", choices=["sender", "receiver"], required=True)
     p.add_argument(
         "--sender-addr",
-        default=os.environ.get("MAX_SERVE_DI_BIND_ADDRESS"),
-        required=os.environ.get("MAX_SERVE_DI_BIND_ADDRESS") is None,
-        help="ZMQ address the sender binds (receiver connects to this). "
-        "Defaults to MAX_SERVE_DI_BIND_ADDRESS if set.",
+        required=True,
+        help="ZMQ address the sender binds (receiver connects to this).",
     )
     p.add_argument("--bytes-per-page", type=int, default=65536)
     p.add_argument(
@@ -245,8 +243,8 @@ def run_sender(
         for src_idxs, dst_idxs in requests:
             req = engine.initiate_send_transfer(
                 remote_md,
-                src_idxs,
-                dst_idxs,
+                {g: list(src_idxs) for g in remote_md.leaf_ids},
+                {g: list(dst_idxs) for g in remote_md.leaf_ids},
                 src_replica_idx=0,
                 dst_replica_idx=0,
             )
@@ -332,8 +330,10 @@ def run_receiver(
             for blocks in all_blocks:
                 result = blocks.to_numpy()
                 for req in in_flight:
+                    (src_idxs,) = req.src_idxs.values()
+                    (dst_idxs,) = req.dst_idxs.values()
                     for src_idx, dst_idx in zip(
-                        req.src_idxs, req.dst_idxs, strict=True
+                        src_idxs, dst_idxs, strict=True
                     ):
                         expected = (src_idx % 127) + 1
                         page = result[

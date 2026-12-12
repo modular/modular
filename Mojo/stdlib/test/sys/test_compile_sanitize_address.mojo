@@ -15,10 +15,10 @@
 # RUN: %mojo-build  %s -o %t 2>&1
 # RUN: %t | FileCheck %s --check-prefix=CHECK-OFF
 
-from std.sys.compile import SanitizeAddress
+from std.sys.compile import sanitize_address
 
 
 def main() raises:
-    print(SanitizeAddress)
+    print(sanitize_address)
     # CHECK-ON: True
     # CHECK-OFF: False

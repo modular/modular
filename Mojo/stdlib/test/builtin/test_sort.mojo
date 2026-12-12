@@ -13,7 +13,12 @@
 
 from std.collections.string.string_span import _to_string_list
 from std.pathlib import _dir_of_current_file
-from std.random import rand, random_float64, random_si64, random_ui64, seed
+from std.random import (
+    random_float64,
+    random_si64,
+    random_ui64,
+    seed,
+)
 
 from std.builtin.sort import (
     _heap_sort,
@@ -67,10 +72,10 @@ def test_sort_small_3() raises:
     list.append(1)
     list.append(2)
 
-    def _less_than(lhs: Int, rhs: Int) -> Bool:
-        return lhs < rhs
-
-    _small_sort[length](list, _less_than)
+    _small_sort[length](
+        list,
+        lambda lhs, rhs: lhs < rhs,
+    )
 
     var expected = [1, 2, 9]
     for i in range(length):
@@ -167,10 +172,7 @@ def test_sort3_dupe_elements() raises:
         for i in range(length):
             assert_equal(expected[i], list[i])
 
-    def _lt(lhs: Int, rhs: Int) -> Bool:
-        return lhs < rhs
-
-    test(_lt)
+    test(lambda lhs, rhs: lhs < rhs)
 
 
 def test_sort4() raises:
@@ -443,19 +445,19 @@ def test_sort_stress() raises:
         for i in range(length - 1):
             assert_true(check_fn(list[i], list[i + 1]))
 
-    @always_inline
+    @inline(.always)
     def _gt(lhs: Int, rhs: Int) -> Bool:
         return lhs > rhs
 
-    @always_inline
+    @inline(.always)
     def _geq(lhs: Int, rhs: Int) -> Bool:
         return lhs >= rhs
 
-    @always_inline
+    @inline(.always)
     def _lt(lhs: Int, rhs: Int) -> Bool:
         return lhs < rhs
 
-    @always_inline
+    @inline(.always)
     def _leq(lhs: Int, rhs: Int) -> Bool:
         return lhs <= rhs
 
@@ -588,11 +590,11 @@ def test_stable_sort_stress() raises:
 
     # sort by only comparing the x value of the IntPair, then check the sort is
     # stable by making sure that for the same x value, the idx field is sorted.
-    @always_inline
+    @inline(.always)
     def _lt(lhs: IntPair, rhs: IntPair) -> Bool:
         return lhs.x < rhs.x
 
-    @always_inline
+    @inline(.always)
     def _lt_check(lhs: IntPair, rhs: IntPair) -> Bool:
         return lhs.idx < rhs.idx if lhs.x == rhs.x else lhs.x < rhs.x
 
@@ -601,14 +603,14 @@ def test_stable_sort_stress() raises:
 
 
 def test_sort_scalar() raises:
-    var listi32 = random_numbers[.int32](50, max=Int(Int32.MAX))
+    var listi32 = random_numbers[.int32](50, max=Int(Int32.max))
     sort(listi32)
     assert_sorted(listi32)
 
-    # Note: We'd use Float32.MAX_FINITE here, but it doesn't fit in Int
-    # (random_numbers takes Int max). Float32.MAX returns inf, so we use Int.MAX
+    # Note: We'd use Float32.max_finite here, but it doesn't fit in Int
+    # (random_numbers takes Int max). Float32.max returns inf, so we use Int.max
     # which is safe and provides good coverage (9.2e18 >> typical float32 values)
-    var listf32 = random_numbers[.float32](50, max=Int.MAX)
+    var listf32 = random_numbers[.float32](50, max=Int.max)
     sort(listf32)
     assert_sorted(listf32)
 
@@ -618,7 +620,7 @@ def test_ensure_no_copies() raises:
         seed(0)
         var list = List[CopyCounter[UInt64]](capacity=50)
         for _ in range(50):
-            list.append(CopyCounter[UInt64](random_ui64(min=0, max=UInt64.MAX)))
+            list.append(CopyCounter[UInt64](random_ui64(min=0, max=UInt64.max)))
         return list^
 
     def verify_list(list: List[CopyCounter[UInt64]]) raises:

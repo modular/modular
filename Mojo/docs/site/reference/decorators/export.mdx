@@ -17,13 +17,13 @@ def internal_helper():
 
 # This function is exported under its own name, "my_exported_function"
 @export
-def my_exported_function() abi("Mojo"):
+def my_exported_function() abi(.mojo):
     print("Exported!")
     internal_helper()
 
 # This function is exported under the name "my_renamed_function"
 @export("my_renamed_function")
-def my_other_function() abi("Mojo"):
+def my_other_function() abi(.mojo):
     print("Another function.")
 ```
 
@@ -31,16 +31,18 @@ The `@export` decorator can take an optional argument:
 
 - An alternate name to export the function under, as shown above.
 
-Use the name specifier and `abi("C")` effect to export a function that complies
+Use the name specifier and `abi(.c)` effect to export a function that complies
 with the C calling conventions. You must also supply a function name that is a
 valid C identifier. For example:
 
 ```mojo
+from std.memory import OpaquePointer
+
 @export("my_func")
 def my_function(
     name: StaticString,
-    ptr: OpaquePointer[MutUntrackedOrigin],
-) abi("C") -> None:
+    ptr: OpaquePointer[MutUnsafeUntrackedOrigin],
+) abi(.c) -> None:
     pass
 ```
 

@@ -27,7 +27,7 @@ def test_drop_basic() raises:
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
     assert_equal(next(it), 5)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -36,7 +36,7 @@ def test_drop_more_than_available() raises:
     var nums = [1, 2, 3]
     var it = drop(nums, 10)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -48,7 +48,7 @@ def test_drop_zero() raises:
     assert_equal(next(it), 1)
     assert_equal(next(it), 2)
     assert_equal(next(it), 3)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -57,7 +57,7 @@ def test_drop_empty() raises:
     var empty = List[Int]()
     var it = drop(empty, 5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -66,7 +66,7 @@ def test_drop_all() raises:
     var nums = [10, 20, 30]
     var it = drop(nums, 3)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -76,7 +76,7 @@ def test_drop_single() raises:
     var it = drop(nums, 1)
 
     assert_equal(next(it), 99)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -100,7 +100,7 @@ def test_drop_from_range() raises:
 
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -129,26 +129,26 @@ def test_drop_bounds() raises:
     var it1 = drop(nums, 2)
     var lower1, upper1 = it1.bounds()
     assert_equal(lower1, 3)
-    assert_equal(upper1.value(), 3)
+    assert_equal(upper1, Optional(3))
 
     # count greater than iterable length
     var it2 = drop(nums, 10)
     var lower2, upper2 = it2.bounds()
     assert_equal(lower2, 0)
-    assert_equal(upper2.value(), 0)
+    assert_equal(upper2, Optional(0))
 
     # count == 0
     var it3 = drop(nums, 0)
     var lower3, upper3 = it3.bounds()
     assert_equal(lower3, 5)
-    assert_equal(upper3.value(), 5)
+    assert_equal(upper3, Optional(5))
 
     # empty iterable
     var empty = List[Int]()
     var it4 = drop(empty, 5)
     var lower4, upper4 = it4.bounds()
     assert_equal(lower4, 0)
-    assert_equal(upper4.value(), 0)
+    assert_equal(upper4, Optional(0))
 
 
 def test_drop_owned() raises:
@@ -159,7 +159,7 @@ def test_drop_owned() raises:
     assert_equal(next(it), 3)
     assert_equal(next(it), 4)
     assert_equal(next(it), 5)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -188,9 +188,9 @@ def test_drop_exhausted_stays_exhausted() raises:
     var nums = [1, 2, 3]
     var it = drop(nums, 5)
 
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
-    with assert_raises(contains="StopIteration"):
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 

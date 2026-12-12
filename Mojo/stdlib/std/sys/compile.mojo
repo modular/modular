@@ -20,7 +20,7 @@ from std.collections.string.string_span import _get_kgen_string
 # ===----------------------------------------------------------------------=== #
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def codegen_unreachable[cond: Bool, msg: StaticString, *extra: StaticString]():
     """Compilation fails if cond is True and the caller of the function
     is being generated as runtime code.
@@ -39,7 +39,7 @@ def codegen_unreachable[cond: Bool, msg: StaticString, *extra: StaticString]():
 
 
 # ===----------------------------------------------------------------------=== #
-# OptimizationLevel
+# optimization_level
 # ===----------------------------------------------------------------------=== #
 
 
@@ -64,17 +64,23 @@ struct _OptimizationLevel(ImplicitlyCopyable, Intable, Writable):
         """
         return Self.level
 
-    @no_inline
+    @inline(.never)
     def write_to(self, mut writer: Some[Writer]):
         """Writes the optimization level to a writer."""
         writer.write(Self.level)
 
 
-comptime OptimizationLevel = _OptimizationLevel()
+comptime optimization_level = _OptimizationLevel()
 """Represents the optimization level used during compilation."""
 
+
+@doc_hidden
+@deprecated(use=optimization_level)
+comptime OptimizationLevel = optimization_level
+"""Alias for `optimization_level`."""
+
 # ===----------------------------------------------------------------------=== #
-# DebugLevel
+# debug_level
 # ===----------------------------------------------------------------------=== #
 
 
@@ -91,20 +97,32 @@ struct _DebugLevel(ImplicitlyCopyable, Writable):
 
     comptime level = get_defined_string["__DEBUG_LEVEL", "none"]()
 
-    @no_inline
+    @inline(.never)
     def write_to(self, mut writer: Some[Writer]):
         """Writes the optimization level to a writer."""
         writer.write(Self.level)
 
 
-comptime DebugLevel = _DebugLevel()
+comptime debug_level = _DebugLevel()
 """Represents the debug level used during compilation."""
 
+
+@doc_hidden
+@deprecated(use=debug_level)
+comptime DebugLevel = debug_level
+"""Alias for `debug_level`."""
+
 # ===----------------------------------------------------------------------=== #
-# SanitizeAddress
+# sanitize_address
 # ===----------------------------------------------------------------------=== #
 
-comptime SanitizeAddress = is_defined[
+comptime sanitize_address = is_defined[
     "__SANITIZE_ADDRESS"
 ]() and get_defined_int["__SANITIZE_ADDRESS"]() == 1
 """True if address sanitizer is enabled at compile-time."""
+
+
+@doc_hidden
+@deprecated(use=sanitize_address)
+comptime SanitizeAddress = sanitize_address
+"""Alias for `sanitize_address`."""

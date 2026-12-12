@@ -24,12 +24,12 @@ def export_me() -> None:
 
 @export
 # CHECK: lit.fn export @"not_c_exported()"
-def not_c_exported() abi("Mojo"):
+def not_c_exported() abi(.mojo):
     pass
 
 
 struct Thing(Movable where False):
     # CHECK: lit.fn export @"member
     @export
-    def member(self) abi("Mojo"):
+    def member(self) abi(.mojo):
         pass

@@ -15,7 +15,7 @@ name: Documentation issue
 description: Report a problem with the docs
 title: "[Docs]"
 labels:
-  - "documentation,Needs Triage"
+  - "documentation,needs: triage"
 body:
   - type: markdown
     attributes:

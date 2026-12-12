@@ -16,7 +16,7 @@
 # These tests aren't _great_. They're platform specific, and implementation
 # specific. But for now they test behavior and reproducibility.
 
-from std.hashlib import default_comp_time_hasher
+from std.hash import DefaultComptimeHasher
 
 from std.testing import assert_equal, assert_not_equal, assert_true
 from std.testing import TestSuite
@@ -31,19 +31,31 @@ def same_low_bits(i1: UInt64, i2: UInt64, bits: Int = 5) raises -> UInt8:
 
 def test_hash_byte_array() raises:
     # Test that values hash deterministically
-    assert_equal(hash("a".ptr(), 1), hash("a".ptr(), 1))
-    assert_equal(hash("b".ptr(), 1), hash("b".ptr(), 1))
-    assert_equal(hash("c".ptr(), 1), hash("c".ptr(), 1))
-    assert_equal(hash("d".ptr(), 1), hash("d".ptr(), 1))
+    assert_equal(hash_bytes("a".as_bytes()), hash_bytes("a".as_bytes()))
+    assert_equal(hash_bytes("b".as_bytes()), hash_bytes("b".as_bytes()))
+    assert_equal(hash_bytes("c".as_bytes()), hash_bytes("c".as_bytes()))
+    assert_equal(hash_bytes("d".as_bytes()), hash_bytes("d".as_bytes()))
 
     # Test that low bits are different
     var num_same: UInt8 = 0
-    num_same += same_low_bits(hash("a".ptr(), 1), hash("b".ptr(), 1))
-    num_same += same_low_bits(hash("a".ptr(), 1), hash("c".ptr(), 1))
-    num_same += same_low_bits(hash("a".ptr(), 1), hash("d".ptr(), 1))
-    num_same += same_low_bits(hash("b".ptr(), 1), hash("c".ptr(), 1))
-    num_same += same_low_bits(hash("b".ptr(), 1), hash("d".ptr(), 1))
-    num_same += same_low_bits(hash("c".ptr(), 1), hash("d".ptr(), 1))
+    num_same += same_low_bits(
+        hash_bytes("a".as_bytes()), hash_bytes("b".as_bytes())
+    )
+    num_same += same_low_bits(
+        hash_bytes("a".as_bytes()), hash_bytes("c".as_bytes())
+    )
+    num_same += same_low_bits(
+        hash_bytes("a".as_bytes()), hash_bytes("d".as_bytes())
+    )
+    num_same += same_low_bits(
+        hash_bytes("b".as_bytes()), hash_bytes("c".as_bytes())
+    )
+    num_same += same_low_bits(
+        hash_bytes("b".as_bytes()), hash_bytes("d".as_bytes())
+    )
+    num_same += same_low_bits(
+        hash_bytes("c".as_bytes()), hash_bytes("d".as_bytes())
+    )
 
     # This test is just really bad. We really need to re-evaluate the
     # right way to test these. Hash function behavior varies a bit  based
@@ -158,8 +170,8 @@ def test_hash_signed_zero() raises:
     assert_not_equal(hash(Float64(1.5)), hash(Float64(-1.5)))
 
     # The comptime hasher takes its own `_update_with_simd` path.
-    comptime pos = hash[default_comp_time_hasher](Float64(0.0))
-    comptime neg = hash[default_comp_time_hasher](Float64(-0.0))
+    comptime pos = hash[DefaultComptimeHasher](Float64(0.0))
+    comptime neg = hash[DefaultComptimeHasher](Float64(-0.0))
     assert_equal(pos, neg)
 
 
@@ -179,11 +191,11 @@ def test_issue_31111() raises:
 
 
 def test_hash_comptime() raises:
-    comptime hash_123 = hash[default_comp_time_hasher](StaticString("123"))
-    assert_equal(hash_123, hash[default_comp_time_hasher](StaticString("123")))
+    comptime hash_123 = hash[DefaultComptimeHasher](StaticString("123"))
+    assert_equal(hash_123, hash[DefaultComptimeHasher](StaticString("123")))
 
-    comptime hash_22 = hash[default_comp_time_hasher](22)
-    assert_equal(hash_22, hash[default_comp_time_hasher](22))
+    comptime hash_22 = hash[DefaultComptimeHasher](22)
+    assert_equal(hash_22, hash[DefaultComptimeHasher](22))
 
 
 @fieldwise_init

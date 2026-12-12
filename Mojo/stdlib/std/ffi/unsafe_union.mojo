@@ -25,12 +25,11 @@ type results in undefined behavior, just like in C. Prefer `Variant` for safe,
 type-checked sum types.
 """
 
-from std.builtin.rebind import downcast
 from std.format._utils import FormatStruct, Named, TypeNames
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.sys import align_of, size_of
 
@@ -53,7 +52,7 @@ def _all_types_unique[*Ts: AnyType]() -> Bool:
     return True
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def _check_union_types[*Ts: AnyType]():
     """Compile-time check that union types are valid.
 
@@ -67,13 +66,13 @@ def _check_union_types[*Ts: AnyType]():
         *Ts
     ](), "UnsafeUnion requires all types to be unique"
     comptime assert Ts.all[
-        IsTriviallyDeinitable
+        is_trivially_deinitable
     ](), "UnsafeUnion requires all types to have trivial destructors"
     comptime assert Ts.all[
-        IsTriviallyCopyable
+        is_trivially_copyable
     ](), "UnsafeUnion requires all types to have trivial copy constructors"
     comptime assert Ts.all[
-        IsTriviallyMovable
+        is_trivially_movable
     ](), "UnsafeUnion requires all types to have trivial move constructors"
 
 
@@ -141,9 +140,9 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
 
     # Union uses bitwise copy/move and has no destructor, so all operations
     # are trivial regardless of element types.
-    comptime __del__is_trivial = True
-    comptime __copy_ctor_is_trivial = True
-    comptime __move_ctor_is_trivial = True
+    comptime __unsafe_is_trivially_deinitable = True
+    comptime __unsafe_is_trivially_copyable = True
+    comptime __unsafe_is_trivially_movable = True
 
     # Use pop.union directly for C-compatible memory layout
     comptime _union_type = __mlir_type[
@@ -159,7 +158,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
     # Life cycle methods
     # ===-------------------------------------------------------------------===#
 
-    def __init__(out self, *, unsafe_uninitialized: ()):
+    def __init__(out self, *, unsafe_uninitialized: Tuple[]):
         """Unsafely create an uninitialized `UnsafeUnion`.
 
         The storage contains garbage data. You must call `unsafe_set` before
@@ -223,7 +222,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
     # Internal methods
     # ===-------------------------------------------------------------------===#
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def _get_ptr[
         origin: Origin, address_space: AddressSpace, //, T: AnyType
     ](ref[origin, address_space] self) -> Pointer[
@@ -233,17 +232,18 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
         comptime assert Self._is_element[
             T
         ](), "type is not a union element type"
-        var ptr = Pointer(to=self._storage)._get_kgen_pointer()
-        var typed_ptr = __mlir_op.`pop.union.bitcast`[
-            _type=Pointer[T, origin, address_space=address_space]._mlir_type,
-        ](ptr)
-        return {_mlir_value = typed_ptr}
+        # Every union member starts at the address of the storage.
+        return (
+            Pointer(to=self._storage)
+            .unsafe_bitcast[T]()
+            .unsafe_origin_cast[origin]()
+        )
 
     # ===-------------------------------------------------------------------===#
     # Operator dunders
     # ===-------------------------------------------------------------------===#
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def unsafe_get[
         origin: Origin, address_space: AddressSpace, //, T: AnyType
     ](ref[origin, address_space] self) -> ref[origin, address_space] T:
@@ -309,7 +309,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
     # Methods
     # ===-------------------------------------------------------------------===#
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def unsafe_take[T: Movable](mut self) -> T:
         """Move the stored value out of the union.
 
@@ -343,7 +343,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
         ](), "type is not a union element type"
         return self._get_ptr[T]().unsafe_take_pointee()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def unsafe_set[T: Movable](mut self, var value: T):
         """Set the union to hold the given value.
 
@@ -371,7 +371,7 @@ struct UnsafeUnion[*Ts: AnyType](ImplicitlyCopyable, Movable, Writable):
         ](), "type is not a union element type"
         self._get_ptr[T]().unsafe_write(value^)
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def unsafe_ptr[
         origin: Origin, address_space: AddressSpace, //, T: AnyType
     ](ref[origin, address_space] self) -> Pointer[

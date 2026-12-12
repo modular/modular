@@ -27,24 +27,21 @@ from nn.gather_scatter import gather
 def test_gather() raises:
     print("== test_gather")
 
-    @always_inline
-    @__parameter
+    @inline(.always)
     def _test_gather[indices_type: DType]() raises:
         comptime num_rows = 16
         comptime row_size = 4
 
         # Setup input.
         var input_stack = Array[Float32, num_rows * row_size](
-            fill_with=lambda (idx: Int) -> Float32: Float32(idx // row_size)
+            fill_with=lambda idx: Float32(idx // row_size)
         )
         var input = TileTensor(input_stack, row_major[num_rows, row_size]())
 
         # Setup indices.
         comptime num_indices = 16
         var indices_stack = Array[Scalar[indices_type], num_indices](
-            fill_with=lambda (i: Int) -> Scalar[indices_type]: Scalar[
-                indices_type
-            ](i // 2)
+            fill_with=lambda i: Scalar[indices_type](i // 2)
         )
         var indices = TileTensor(indices_stack, row_major[num_indices]())
 
@@ -64,7 +61,7 @@ def test_gather() raises:
             output.make_dynamic[.int64](),
             input.make_dynamic[.int64](),
             indices.make_dynamic[.int64](),
-            context=DeviceContext(api="cpu"),
+            context=DeviceContext.cpu(),
         )
 
         print(output[0, 0])
@@ -89,24 +86,21 @@ def test_gather() raises:
 def test_gather_3d() raises:
     print("== test_gather_3d\n")
 
-    @always_inline
-    @__parameter
+    @inline(.always)
     def _test_gather[indices_type: DType]() raises:
         comptime num_rows = 16
         comptime row_size = 4
 
         # Setup input.
         var input_stack = Array[Float32, num_rows * row_size * 1](
-            fill_with=lambda (idx: Int) -> Float32: Float32(idx // row_size)
+            fill_with=lambda idx: Float32(idx // row_size)
         )
         var input = TileTensor(input_stack, row_major[num_rows, row_size, 1]())
 
         # Setup indices.
         comptime num_indices = 16
         var indices_stack = Array[Scalar[indices_type], num_indices * 1](
-            fill_with=lambda (i: Int) -> Scalar[indices_type]: Scalar[
-                indices_type
-            ](i // 2)
+            fill_with=lambda i: Scalar[indices_type](i // 2)
         )
         var indices = TileTensor(indices_stack, row_major[num_indices, 1]())
 
@@ -125,7 +119,7 @@ def test_gather_3d() raises:
             output.make_dynamic[.int64](),
             input.make_dynamic[.int64](),
             indices.make_dynamic[.int64](),
-            context=DeviceContext(api="cpu"),
+            context=DeviceContext.cpu(),
         )
 
         print(output[0, 0, 0, 0])
@@ -149,8 +143,7 @@ def test_gather_3d() raises:
 def test_gather_empty_indices() raises:
     print("== test_gather_empty_indices")
 
-    @always_inline
-    @__parameter
+    @inline(.always)
     def _test_gather[indices_type: DType]() raises:
         comptime num_rows = 16
         comptime row_size = 4
@@ -158,7 +151,7 @@ def test_gather_empty_indices() raises:
 
         # Setup input.
         var input_stack = Array[Float32, num_rows * row_size](
-            fill_with=lambda (idx: Int) -> Float32: Float32(idx // row_size)
+            fill_with=lambda idx: Float32(idx // row_size)
         )
         var input = TileTensor(input_stack, row_major[num_rows, row_size]())
 
@@ -184,7 +177,7 @@ def test_gather_empty_indices() raises:
             output.make_dynamic[.int64](),
             input.make_dynamic[.int64](),
             indices.make_dynamic[.int64](),
-            context=DeviceContext(api="cpu"),
+            context=DeviceContext.cpu(),
         )
 
     _test_gather[.int32]()

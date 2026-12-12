@@ -12,9 +12,10 @@
 # ===----------------------------------------------------------------------=== #
 
 from debug_test_utils import keep_alive
+from std.memory import alloc
 
 
 def main():
-    var int_pointer = alloc[Int]({count = 1}).unsafe_leak()
+    var int_pointer = alloc[Int]({length = 1}).unsafe_leak()
     int_pointer[0] = 101
     keep_alive(int_pointer)  # breakpoint

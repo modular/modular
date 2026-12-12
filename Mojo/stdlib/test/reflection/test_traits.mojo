@@ -14,19 +14,17 @@
 
 from std.builtin.variadics import TypeList
 from std.testing import assert_true, assert_false
-from std.testing import TestSuite
-from test_utils import ExplicitDelOnly
 
 
-struct NoConformances(Movable where False):
+struct NoConformances(not Movable):
     pass
 
 
 def test_all_conforms_to[Trait: type_of(AnyType)]() raises:
-    assert_true(TypeList.of[Int]().all_conforms_to[Trait]())
-    assert_true(TypeList.of[Int, String, Float64]().all_conforms_to[Trait]())
-    assert_false(TypeList.of[Int, NoConformances]().all_conforms_to[Trait]())
-    assert_false(TypeList.of[NoConformances]().all_conforms_to[Trait]())
+    assert_true(TypeList.Of[Int]().all_conforms_to[Trait]())
+    assert_true(TypeList.Of[Int, String, Float64]().all_conforms_to[Trait]())
+    assert_false(TypeList.Of[Int, NoConformances]().all_conforms_to[Trait]())
+    assert_false(TypeList.Of[NoConformances]().all_conforms_to[Trait]())
 
 
 def main() raises:

@@ -13,12 +13,11 @@
 """Implements classes and methods for coroutines.
 
 Async support in Mojo is unfinished and these types are not ready for general
-use. They are the return types the compiler synthesizes for `async def`, so they
-appear in inferred types and diagnostics, but nothing here carries a stability
-guarantee and the design is expected to change substantially. This module is
-private for that reason: `Coroutine` and `RaisingCoroutine` are not exported
-from the prelude, and code outside the standard library should not depend on
-them.
+use. They are the return types the compiler synthesizes for `__async def`, so
+they appear in inferred types and diagnostics, but nothing here carries a
+stability guarantee and the design is expected to change substantially. This
+module is private for that reason: `Coroutine` is not exported from the prelude,
+and code outside the standard library should not depend on it.
 """
 
 from std.sys import size_of
@@ -32,7 +31,7 @@ comptime AnyCoroutine = __mlir_type.`!co.routine`
 """The MLIR type representing a coroutine handle."""
 
 
-@always_inline
+@inline(.always)
 def _suspend_async(body: Some[def(AnyCoroutine) -> None]):
     __mlir_region await_body(hdl: __mlir_type.`!co.routine`):
         body(hdl)
@@ -60,19 +59,19 @@ struct _CoroutineContext(TrivialRegisterPassable):
     var _parent_hdl: AnyCoroutine
 
 
-@always_inline
+@inline(.always)
 def _coro_get_resume_fn(handle: AnyCoroutine) -> def(AnyCoroutine) thin -> None:
     """This function is a generic coroutine resume function."""
     return __mlir_op.`co.resume`[_type=def(AnyCoroutine) thin -> None](handle)
 
 
-@always_inline
+@inline(.always)
 def _coro_resume_fn(handle: AnyCoroutine):
     """This function is a generic coroutine resume function."""
     _coro_get_resume_fn(handle)(handle)
 
 
-@always_inline
+@inline(.always)
 def _coro_destroy_fn(handle: AnyCoroutine):
     __mlir_op.`co.destroy`(handle)
 
@@ -87,8 +86,9 @@ def _coro_resume_noop_callback(null: AnyCoroutine):
 # ===----------------------------------------------------------------------=== #
 
 
-struct Coroutine[type: Deinitable, origins: OriginSet](
-    Deinitable where False,
+@__transparent_wrapper
+struct Coroutine[T: Deinitable, origins: OriginSet](
+    not Deinitable,
     RegisterPassable,
 ):
     """Represents a coroutine.
@@ -99,40 +99,40 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
     left off, with the saved state restored.
 
     Parameters:
-        type: Type of value returned upon completion of the coroutine.
+        T: Type of value returned upon completion of the coroutine.
         origins: The origin of the coroutine's captures.
     """
 
     var _handle: AnyCoroutine
 
-    @always_inline
+    @inline(.always)
     def _get_ctx[
-        ctx_type: AnyType
-    ](self) -> Pointer[ctx_type, MutUntrackedOrigin]:
+        CtxType: AnyType
+    ](self) -> Pointer[CtxType, MutUntrackedOrigin]:
         """Returns the pointer to the coroutine context.
 
         Parameters:
-            ctx_type: The type of the coroutine context.
+            CtxType: The type of the coroutine context.
 
         Returns:
             The coroutine context.
         """
         comptime assert (
-            size_of[_CoroutineContext]() == size_of[ctx_type]()
+            size_of[_CoroutineContext]() == size_of[CtxType]()
         ), "context size must be 16 bytes"
         return {
-            _mlir_value = __mlir_op.`co.get_callback_ptr`[
-                _type=__mlir_type[`!kgen.pointer<`, ctx_type, `>`]
+            kgen_pointer = __mlir_op.`co.get_callback_ptr`[
+                _type=__mlir_type[`!kgen.pointer<`, CtxType, `>`]
             ](self._handle)
         }
 
-    @always_inline
-    def _set_result_slot(self, slot: MutPointer[Self.type, ...]):
+    @inline(.always)
+    def _set_result_slot(self, slot: MutPointer[Self.T, ...]):
         __mlir_op.`co.set_byref_error_result`(
             self._handle, slot._get_kgen_pointer()
         )
 
-    @always_inline
+    @inline(.always)
     def _set_noop_callback(self):
         """Set the resume function of the coroutine context to a no-op so it
         doesn't try to resume anything else after executing. This makes
@@ -143,7 +143,7 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
             _CoroutineContext
         ]()[]._resume_fn = _coro_resume_noop_callback
 
-    @always_inline
+    @inline(.always)
     @implicit
     def __init__(out self, handle: AnyCoroutine):
         """Construct a coroutine object from a handle.
@@ -153,7 +153,7 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
         """
         self._handle = handle
 
-    @always_inline
+    @inline(.always)
     def _unsafe_force_deinit(deinit self):
         """Destroy the coroutine object without running its body to completion.
 
@@ -164,13 +164,13 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
         """
         __mlir_op.`co.destroy`(self._handle)
 
-    @always_inline
+    @inline(.always)
     def _take_handle(deinit self) -> AnyCoroutine:
         """Take ownership of the raw handle."""
         return self._handle
 
-    @always_inline
-    def __await__(deinit self, out result: Self.type):
+    @inline(.always)
+    def __await__(deinit self, out result: Self.T):
         """Suspends the current coroutine until the coroutine is complete.
 
         Returns:
@@ -184,118 +184,6 @@ struct Coroutine[type: Deinitable, origins: OriginSet](
             handle,
             __mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(result)),
         )
-        __mlir_op.`lit.ownership.mark_initialized`(
-            __get_mvalue_as_litref(result)
-        )
-
-
-# ===----------------------------------------------------------------------=== #
-# RaisingCoroutine
-# ===----------------------------------------------------------------------=== #
-
-
-struct RaisingCoroutine[type: AnyType, origins: OriginSet](
-    Deinitable where False,
-    RegisterPassable,
-):
-    """Represents a coroutine that can raise.
-
-    Coroutines can pause execution saving the state of the program (including
-    values of local variables and the location of the next instruction to be
-    executed). When the coroutine is resumed, execution continues from where it
-    left off, with the saved state restored.
-
-    Parameters:
-        type: Type of value returned upon completion of the coroutine.
-        origins: The origin set of the coroutine's captures.
-    """
-
-    var _handle: AnyCoroutine
-
-    @always_inline
-    def _get_ctx[
-        ctx_type: AnyType
-    ](self) -> Pointer[ctx_type, MutUntrackedOrigin]:
-        """Returns the pointer to the coroutine context.
-
-        Parameters:
-            ctx_type: The type of the coroutine context.
-
-        Returns:
-            The coroutine context.
-        """
-        comptime assert (
-            size_of[_CoroutineContext]() == size_of[ctx_type]()
-        ), "context size must be 16 bytes"
-        return {
-            _mlir_value = __mlir_op.`co.get_callback_ptr`[
-                _type=__mlir_type[`!kgen.pointer<`, ctx_type, `>`]
-            ](self._handle)
-        }
-
-    @always_inline
-    def _set_result_slot(
-        self,
-        slot: MutPointer[Self.type, ...],
-        err: ImmPointer[Error, ...],
-    ):
-        __mlir_op.`co.set_byref_error_result`(
-            self._handle, slot._get_kgen_pointer(), err._get_kgen_pointer()
-        )
-
-    @always_inline
-    @implicit
-    def __init__(out self, handle: AnyCoroutine):
-        """Construct a coroutine object from a handle.
-
-        Args:
-            handle: The init handle.
-        """
-        self._handle = handle
-
-    @always_inline
-    def _take_handle(deinit self) -> AnyCoroutine:
-        """Take ownership of the raw handle."""
-        return self._handle
-
-    @always_inline
-    def _unsafe_force_deinit(deinit self):
-        """Destroy the coroutine object without running its body to completion.
-
-        This is unsafe: if the coroutine is mid-suspension, any linear values
-        still live inside its frame are dropped without cleanup. Only call this
-        when the coroutine has run to completion (or was never resumed and holds
-        no linear state).
-        """
-        __mlir_op.`co.destroy`(self._handle)
-
-    @always_inline
-    def __await__(var self, out result: Self.type) raises:
-        """Suspends the current coroutine until the coroutine is complete.
-
-        Returns:
-            The result value from the completed coroutine.
-
-        Raises:
-            If the coroutine execution encounters an error.
-        """
-
-        # Black magic! Internal implementation detail!
-        # Don't you dare copy this code! 😤
-        var handle = self^._take_handle()
-        var error: Error
-        if Bool(
-            # TODO: co.await should return scalar<bool>
-            __mlir_op.`co.await`[_type=__mlir_type.i1](
-                handle,
-                __mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(result)),
-                __mlir_op.`lit.ref.to_pointer`(__get_mvalue_as_litref(error)),
-            )
-        ):
-            __mlir_op.`lit.ownership.mark_initialized`(
-                __get_mvalue_as_litref(error)
-            )
-            raise error^
         __mlir_op.`lit.ownership.mark_initialized`(
             __get_mvalue_as_litref(result)
         )

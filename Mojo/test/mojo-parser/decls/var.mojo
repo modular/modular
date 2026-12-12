@@ -12,6 +12,7 @@
 # ===----------------------------------------------------------------------=== #
 
 # RUN: %parse-mojo-isolated %s -verify-diagnostics | FileCheck %s
+# RUN: %parse-mojo-isolated %s | FileCheck %s --check-prefix=CLOSURE
 
 
 struct MemExample(Movable where False):
@@ -48,7 +49,7 @@ def var_decls():
 # CHECK-LABEL: lit.fn @"test_var_let_scopes
 def test_var_let_scopes(cond: Bool):
     # CHECK: lit.var.decl "c"
-    # CHECK: hlcf.elif
+    # CHECK: hlcf.if
     var c = 10
     if cond:
         # CHECK: lit.var.decl "c"
@@ -61,7 +62,7 @@ def test_var_let_scopes(cond: Bool):
 
 # CHECK-LABEL: lit.fn @"test_var_origin_mangling
 def test_var_origin_mangling[x: Int](c: Bool):
-    # CHECK: hlcf.elif
+    # CHECK: hlcf.if
     if c:
         # CHECK: lit.var.decl "y" var : !lit.ref<!Int, mut *"y`">
         var y = x
@@ -73,14 +74,14 @@ def test_var_origin_mangling[x: Int](c: Bool):
 
 # CHECK-LABEL: lit.fn @"test_nested_var_origin_mangling
 def test_nested_var_origin_mangling[x: Int](c: Bool):
-    # CHECK: hlcf.elif
+    # CHECK: hlcf.if
     if c:
         # CHECK: lit.var.decl "y" var : !lit.ref<!Int, mut *"y`">
         var y = x
 
-    # CHECK: lit.fn *"nested()"
-    def nested() capturing:
-        # CHECK: lit.var.decl "y" var : !lit.ref<!Int, mut *"y`2x">
+    # CLOSURE: lit.fn @"nested()`"
+    def nested() {imm}:
+        # CLOSURE: lit.var.decl "y" var : !lit.ref<!Int, mut *"y`2x">
         var y = x
 
 
@@ -136,7 +137,7 @@ def walrus_control_flow(a: Int) raises:
 # CHECK-LABEL: lit.fn @"addrSpaces
 def addrSpaces[lt1: MutOrigin, lt2: ImmOrigin, as1: AddressSpace]():
     # CHECK: lit.var.decl "ref1" {{.*}}!lit.ref<!MemExample, mut {{.*}}lt1{{.*}}, #lit.struct.extract<:!SIMDLength #lit.struct.extract<:!AddressSpace as1, "_value">, "_mlir_value">>
-    var ref1: Pointer[MemExample, lt1, address_space=as1]._mlir_lit_ref
+    var ref1: Pointer[MemExample, lt1, address_space=as1]._mlir_type
 
     # CHECK: lit.alias.decl [[AS2:.*]]: !AddressSpace = {{.*}} {42}
     comptime as2: AddressSpace = AddressSpace(42)
@@ -156,7 +157,7 @@ def addrSpaces[lt1: MutOrigin, lt2: ImmOrigin, as1: AddressSpace]():
 # https://github.com/modular/modular/issues/4765
 def redundant_var_ref():
     var n = 1
-    # expected-warning @+1 {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
+    # expected-warning @+1 @times(2) {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}
     var ref a = n
     # https://github.com/modular/modular/issues/6700
     # expected-warning @+1 {{nested 'var' or 'ref' patterns are redundant, remove the outer pattern}}

@@ -10,7 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Tests for max.experimental.executor."""
+"""Tests for max.tensor._executor."""
 
 from __future__ import annotations
 
@@ -23,22 +23,23 @@ import pytest
 from max import _interpreter, engine
 from max.driver import CPU, Buffer
 from max.dtype import DType
-from max.experimental import executor as executor_module
-from max.experimental.compile_pool import ProcessCompilePool, pool
-from max.experimental.executor import (
+from max.graph import Graph, TensorType, ops
+from max.tensor import _executor as executor_module
+from max.tensor._executor import (
     CompilingExecutor,
     CompositeExecutor,
     Executor,
     InterpreterExecutor,
     JitExecutor,
     UnsupportedGraphError,
+    _compile_on_refusal_internal,
     _eager_model_cache_key,
     _executor_from_env,
     _FallbackExecutor,
     default_executor,
     set_default_executor,
 )
-from max.graph import Graph, TensorType, ops
+from max.tensor.compile_pool import ProcessCompilePool, pool
 
 _KERNEL_FAILURE = "simulated kernel failure"
 
@@ -70,6 +71,19 @@ def _add_graph() -> tuple[Graph, Buffer]:
         (x,) = graph.inputs
         one = ops.constant([1.0, 1.0], dtype=DType.float32, device=CPU())
         graph.output(ops.add(x, one))
+    return graph, _float_buffer([3.0, 4.0])
+
+
+def _cpu_bfloat16_cast_graph() -> tuple[Graph, Buffer]:
+    """Returns a float32-to-bfloat16 cast on CPU and a matching input.
+
+    The interpreter's cast family has no bfloat16 on CPU, so it refuses this
+    graph at dispatch, while the compiler serves it.
+    """
+    input_type = TensorType(DType.float32, [2], CPU())
+    with Graph("cast_bf16", input_types=[input_type]) as graph:
+        (x,) = graph.inputs
+        graph.output(ops.cast(x.tensor, DType.bfloat16))
     return graph, _float_buffer([3.0, 4.0])
 
 
@@ -183,13 +197,22 @@ class TestInterpreterExecutor:
         )
         with Graph("constant", input_types=[]) as graph:
             graph.output(ops.constant([1.0], dtype=DType.float32, device=CPU()))
-        with pytest.raises(UnsupportedGraphError, match="require compilation"):
+        with pytest.raises(
+            UnsupportedGraphError, match=r"mo\.constant requires compilation"
+        ):
             InterpreterExecutor().execute(graph, [])
+
+    def test_refuses_unsupported_variant_at_dispatch(self) -> None:
+        graph, buf = _cpu_bfloat16_cast_graph()
+        with pytest.raises(UnsupportedGraphError, match="Unsupported cast"):
+            InterpreterExecutor().execute(graph, [buf])
 
     def test_refuses_graph_over_max_ops(self) -> None:
         """max_ops caps the graph size the interpreter accepts."""
         graph, buf = _add_graph()
-        with pytest.raises(UnsupportedGraphError, match="threshold 1"):
+        with pytest.raises(
+            UnsupportedGraphError, match="more than 1 dispatchable ops"
+        ):
             InterpreterExecutor(max_ops=1).execute(graph, [buf])
 
     def test_propagates_runtime_error(
@@ -267,7 +290,7 @@ class TestJitExecutor:
             interpreter=InterpreterExecutor(max_ops=0),
             sync_on_interpreter_fallback=False,
         )
-        with pytest.raises(UnsupportedGraphError, match="require compilation"):
+        with pytest.raises(UnsupportedGraphError, match="more than 0"):
             executor.execute(graph, [buf])
         assert len(pending_pool.submissions) == 1
 
@@ -301,6 +324,29 @@ class TestJitExecutor:
         assert len(executor.cache) == 1
         assert next(iter(executor.cache.values())) is cached
         assert len(pending_pool.submissions) == 1
+
+    def test_different_graphs_get_separate_cache_entries(
+        self, pending_pool: _StubPool
+    ) -> None:
+        """Structurally different graphs are cached and compiled separately."""
+
+        def _graph(width: int) -> tuple[Graph, Buffer]:
+            input_type = TensorType(DType.float32, [width], CPU())
+            with Graph("add", input_types=[input_type]) as graph:
+                (x,) = graph.inputs
+                one = ops.constant(1.0, dtype=DType.float32, device=CPU())
+                graph.output(ops.add(x, one))
+            return graph, _float_buffer([3.0] * width)
+
+        executor = JitExecutor(interpreter=InterpreterExecutor())
+        narrow, narrow_buf = _graph(2)
+        wide, wide_buf = _graph(3)
+
+        executor.execute(narrow, [narrow_buf])
+        executor.execute(wide, [wide_buf])
+
+        assert len(executor.cache) == 2
+        assert len(pending_pool.submissions) == 2
 
     def test_failed_compile_is_cached(
         self, monkeypatch: pytest.MonkeyPatch
@@ -479,6 +525,36 @@ class TestFallbackExecutor:
         with pytest.warns(UserWarning, match="file a bug"):
             (out,) = executor.execute(graph, [buf])
         assert _values(out) == pytest.approx([4.0, 5.0])
+
+    def test_refusals_only_propagates_runtime_error(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """With refusals_only, a non-refusal failure is not compiled past."""
+        monkeypatch.setattr(_interpreter, "execute", _failing_execute)
+        executor = _FallbackExecutor(
+            interpreter=InterpreterExecutor(), refusals_only=True
+        )
+        graph, buf = _add_graph()
+        with pytest.raises(RuntimeError, match=_KERNEL_FAILURE):
+            executor.execute(graph, [buf])
+        assert not executor.cache
+
+    def test_compile_on_refusal_internal_is_refusals_only(self) -> None:
+        """The internal compile-on-refusal mode refuses non-refusal errors."""
+        executor = _compile_on_refusal_internal()
+        assert isinstance(executor, _FallbackExecutor)
+        assert executor.refusals_only
+
+    def test_refusals_only_compiles_a_dispatch_refusal(self) -> None:
+        """An unsupported variant found at dispatch is still a refusal."""
+        executor = _FallbackExecutor(
+            interpreter=InterpreterExecutor(), refusals_only=True
+        )
+        graph, buf = _cpu_bfloat16_cast_graph()
+        (out,) = executor.execute(graph, [buf])
+        assert out is not None
+        assert out.dtype == DType.bfloat16
+        assert len(executor.cache) == 1
 
 
 class TestDefaultExecutor:

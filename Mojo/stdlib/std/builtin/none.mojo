@@ -16,6 +16,7 @@ These are Mojo built-ins, so you don't need to import them.
 """
 
 
+@__transparent_wrapper
 struct NoneType(
     Defaultable,
     ImplicitlyCopyable,
@@ -44,7 +45,7 @@ struct NoneType(
         """
         self._value = value
 
-    @no_inline
+    @inline(.never)
     def write_to(self, mut writer: Some[Writer]):
         """Writes `None` to a writer.
 
@@ -53,7 +54,7 @@ struct NoneType(
         """
         writer.write_string("None")
 
-    @no_inline
+    @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
         """Writes `None` to a writer.
 

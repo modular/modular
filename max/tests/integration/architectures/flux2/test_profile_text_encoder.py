@@ -43,10 +43,9 @@ from typing import Any, NamedTuple
 
 import numpy as np
 import pytest
+from max import functional as F
 from max.driver import Accelerator, Buffer
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.tensor import Tensor
 from max.graph import DeviceRef
 from max.pipelines.architectures.mistral3.text_encoder.mistral3 import (
     Mistral3TextEncoderTransformer,
@@ -54,13 +53,14 @@ from max.pipelines.architectures.mistral3.text_encoder.mistral3 import (
 from max.pipelines.architectures.mistral3.text_encoder.model_config import (
     Mistral3TextEncoderConfig,
 )
-from max.pipelines.architectures.qwen3.text_encoder.model_config import (
+from max.pipelines.architectures.qwen3_common.text_encoder.model_config import (
     Qwen3TextEncoderConfig,
 )
-from max.pipelines.architectures.qwen3.text_encoder.qwen3 import (
+from max.pipelines.architectures.qwen3_common.text_encoder.qwen3 import (
     Qwen3TextEncoderTransformer,
 )
 from max.profiler import Tracer, set_gpu_profiling_state
+from max.tensor import Tensor
 from pytest_benchmark.fixture import BenchmarkFixture
 
 # --------------------------------------------------------------------------- #

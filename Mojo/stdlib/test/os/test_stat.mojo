@@ -11,12 +11,19 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.os import remove, stat
+from std.io import IOError
+from std.os import lstat, remove, stat
 from std.pathlib import Path
 from std.stat import S_IFMT, S_IFREG, S_ISREG
 
 from std.reflection import source_location
-from std.testing import TestSuite, assert_equal, assert_not_equal, assert_true
+from std.testing import (
+    TestSuite,
+    assert_equal,
+    assert_not_equal,
+    assert_raises,
+    assert_true,
+)
 from std.python import Python
 
 
@@ -54,6 +61,26 @@ def test_stat_regular_file_mode_is_positive() raises:
     assert_true(S_ISREG(st.st_mode))
 
     remove(file_path)
+
+
+def test_stat_missing_path_raises_io_error() raises:
+    var missing = "/this/path/does/not/exist/subq-stat-test"
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .not_found
+    ):
+        _ = stat(missing)
+    with assert_raises(contains=missing):
+        _ = stat(missing)
+
+
+def test_lstat_missing_path_raises_io_error() raises:
+    var missing = "/this/path/does/not/exist/subq-lstat-test"
+    with assert_raises(
+        check=lambda (e: IOError) -> Bool: e.kind() == .not_found
+    ):
+        _ = lstat(missing)
+    with assert_raises(contains=missing):
+        _ = lstat(missing)
 
 
 def main() raises:

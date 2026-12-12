@@ -103,17 +103,6 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
             `#pop<float_literal_isa<neg_zero `, self.value, `>> : i1`
         ]
 
-    @always_inline("builtin")
-    def _is_normal(self) -> Bool:
-        """Return whether the FloatLiteral is a normal (i.e. not special) value.
-
-        Returns:
-            True, if the value is a normal float, False otherwise.
-        """
-        return __mlir_attr[
-            `#pop<float_literal_isa<normal `, self.value, `>> : i1`
-        ]
-
     # ===------------------------------------------------------------------===#
     # Conversion Operators
     # ===------------------------------------------------------------------===#
@@ -151,7 +140,7 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         """
         return self.__int_literal__().__int__()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def __float__(self) -> Float64:
         """Converts the FloatLiteral to a concrete Float64.
 
@@ -160,7 +149,7 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         """
         return Float64(self)
 
-    @no_inline
+    @inline(.never)
     def write_to(self, mut writer: Some[Writer]):
         """Writes the FloatLiteral in string form.
 
@@ -169,7 +158,7 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         """
         Float64(self).write_to(writer)
 
-    @no_inline
+    @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
         """Writes the FloatLiteral in repr form.
 

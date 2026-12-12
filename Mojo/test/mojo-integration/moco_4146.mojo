@@ -34,7 +34,7 @@ struct Tile[
     *,
     Storage: TensorStorage = PointerStorage,
 ](ImplicitlyCopyable, TrivialRegisterPassable):
-    var _storage: Self.Storage.StorageType[Self.dtype, Self.origin, .GENERIC]
+    var _storage: Self.Storage.StorageType[Self.dtype, Self.origin, .generic]
 
 
 struct PointerStorage(TensorStorage):
@@ -62,8 +62,8 @@ struct MyKernel(Kernel):
 
 # CHECK-LABEL: kgen.generator @"moco_4146::go
 def go[K: Kernel, o: MutOrigin](alg: K, c: Tile[.float32, o]):
-    # Make sure that we fold the type `Tile[DType.float32, o]` used in the indirect call to `!kgen.pointer<none>` correctly.
-    # CHECK: kgen.call_param tail[(!kgen.pointer<K> imm_mem, !kgen.pointer<none>)
+    # Make sure that we fold the type `Tile[DType.float32, o]` used in the indirect call to `!kgen.struct<(pointer<none>)>` correctly.
+    # CHECK: kgen.call_param tail[(!kgen.pointer<K> imm_mem, !kgen.struct<(pointer<none>)>)
     alg.run(c)
 
 

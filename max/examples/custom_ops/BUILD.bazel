@@ -1,4 +1,5 @@
 load("//bazel:api.bzl", "mojo_binary", "mojo_library", "requirement")
+load("//max/kernels/src:deprecations.bzl", "IGNORED_POINTER_DEPRECATIONS")
 load(":custom_op_example.bzl", "custom_op_example_py_binary")
 
 package(default_visibility = ["//visibility:private"])
@@ -13,6 +14,11 @@ filegroup(
 custom_op_example_py_binary(
     name = "addition",
     srcs = ["addition.py"],
+)
+
+custom_op_example_py_binary(
+    name = "elementwise_addition",
+    srcs = ["elementwise_addition.py"],
 )
 
 custom_op_example_py_binary(
@@ -44,12 +50,40 @@ custom_op_example_py_binary(
     srcs = ["eager_vector_addition.py"],
     extra_deps = [
         "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
     ],
     # FIXME: MOCO-3663 — consistently times out on remote macOS workers
     target_compatible_with = select({
         "@platforms//os:macos": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
+)
+
+custom_op_example_py_binary(
+    name = "declared_addition",
+    srcs = ["declared_addition.py"],
+    extra_deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+    ],
+)
+
+custom_op_example_py_binary(
+    name = "declared_vector_addition",
+    srcs = ["declared_vector_addition.py"],
+    extra_deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+    ],
+)
+
+custom_op_example_py_binary(
+    name = "keep_positive",
+    srcs = ["keep_positive.py"],
+    extra_deps = [
+        "//max/python/max:tensor",
+        "//max/python/max/_interpreter_ops",
+    ],
 )
 
 custom_op_example_py_binary(
@@ -66,7 +100,6 @@ custom_op_example_py_binary(
 custom_op_example_py_binary(
     name = "fused_attention",
     srcs = ["fused_attention.py"],
-    tags = ["manual"],  # TODO: Disabled in CI - fix vectorization issue
     target_compatible_with = select({
         "//:amd_gpu": ["@platforms//:incompatible"],
         "//:apple_gpu": ["@platforms//:incompatible"],
@@ -104,11 +137,14 @@ mojo_binary(
 mojo_library(
     name = "kernels",
     srcs = [":kernel_sources"],
+    ignore_deprecated = IGNORED_POINTER_DEPRECATIONS,
     validate_missing_docs = False,
     deps = [
         "//max:extensibility",
         "//max:layout",
+        "//max:linalg",
         "//max:max_mojo",
+        "//max:structured_kernels",
         "@mojo//:std",
     ],
 )

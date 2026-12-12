@@ -31,15 +31,15 @@ A. A host-side struct containing a `DevicePointer` can be the host type of a
 
 B. On the device, code can reinterpret the struct's first
    `size_of[Pointer]` bytes as a `Pointer` and use it — the cast
-   pattern `DevicePointerEngine.load`/`store` use on device.
+   pattern `DevicePointerEngine.unsafe_ptr` uses on device.
 
 This stays in the OneS/TwoS pattern (distinct host and device types, manual
 conversion in `_to_device_type`) — the host struct keeps the full
 `DevicePointer` while the device struct holds only the bare pointer.
 """
 
-from asyncrt_test_utils import create_test_device_context
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext, DevicePointer
 from std.testing import TestSuite, assert_equal
@@ -63,10 +63,6 @@ struct DevicePtrAndSentinel[mut: Bool, //, origin: Origin[mut=mut]](
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode(self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "DevicePtrAndSentinel"
 
 
 # Host-side wrapper: holds a `DevicePointer` (host-only) plus a sentinel.
@@ -99,10 +95,6 @@ struct DevicePointerAndSentinel[mut: Bool, //, origin: Origin[mut=mut]](
             target,
         )
 
-    @staticmethod
-    def get_type_name() -> String:
-        return "DevicePointerAndSentinel"
-
 
 def write_sentinel_via_direct_field(arg: DevicePtrAndSentinel[MutAnyOrigin]):
     """Baseline path: access `raw_ptr` and `sentinel` as ordinary fields on
@@ -122,7 +114,7 @@ def write_sentinel_via_reinterpret(arg: DevicePtrAndSentinel[MutAnyOrigin]):
     struct as a `Pointer` and write through it, instead of using the
     named field.
 
-    This is the cast pattern `DevicePointerEngine.load`/`store` use on device
+    This is the cast pattern `DevicePointerEngine.unsafe_ptr` uses on device
     — the struct's static type wouldn't necessarily expose a `Pointer`
     field, but its first bytes ARE one.
 
@@ -141,7 +133,7 @@ def write_sentinel_via_reinterpret(arg: DevicePtrAndSentinel[MutAnyOrigin]):
 def test_kernel_receives_encoded_pointer_and_sibling() raises:
     """Precondition A: host wrapper with `DevicePointer` and a sibling field
     encodes correctly and the kernel sees both."""
-    var ctx = create_test_device_context()
+    var ctx = DeviceContext()
     comptime expected: Int32 = 0x1234
 
     var buf = ctx.enqueue_create_buffer[.float32](1)
@@ -158,7 +150,7 @@ def test_kernel_receives_encoded_pointer_and_sibling() raises:
 def test_kernel_reinterpret_first_bytes_as_unsafe_pointer() raises:
     """Precondition B: on the device side, the wrapper's first bytes can be
     reinterpreted as a `Pointer` and used to write through."""
-    var ctx = create_test_device_context()
+    var ctx = DeviceContext()
     comptime expected: Int32 = 0xC0DE
 
     var buf = ctx.enqueue_create_buffer[.float32](1)

@@ -18,7 +18,7 @@ from std.python.bindings import PythonModuleBuilder
 
 
 @export
-def PyInit_mojo_module() abi("C") -> PythonObject:
+def PyInit_mojo_module() abi(.c) -> PythonObject:
     try:
         var b = PythonModuleBuilder("mojo_module")
 
@@ -107,7 +107,7 @@ struct Person(Defaultable, ImplicitlyCopyable, Writable):
         var names = List[PythonObject]()
         for name in self_ptr[].name.split(String(py=sep)):
             names.append(PythonObject(name))
-        return Python.list(names^)
+        return Python.list(names)
 
     @staticmethod
     def _with(

@@ -19,11 +19,10 @@ from max.gpu.host import DeviceContext
 def test_memset_async(ctx: DeviceContext) raises:
     print("== test_memset_async")
 
-    @__parameter
-    @always_inline
-    def test_memset[dtype: DType](val: Scalar[dtype]) raises:
+    @inline(.always)
+    def test_memset[dtype: DType](val: Scalar[dtype]) raises {imm}:
         comptime length = 4
-        var data = alloc[Scalar[dtype]](length)
+        var data = List(length=length, fill=Scalar[dtype](0))
         var data_device = ctx.enqueue_create_buffer[dtype](length)
         ctx.enqueue_copy(data_device, data)
         # iota(data, length, 0)
@@ -32,8 +31,6 @@ def test_memset_async(ctx: DeviceContext) raises:
         ctx.synchronize()
         for i in range(length):
             print(data[i])
-
-        data.free()
 
     # CHECK: 1.0
     # CHECK: 1.0

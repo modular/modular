@@ -56,7 +56,7 @@ def initialize_runtime():
     @export("fill_squares")
     def fill_squares(
         data: Pointer[Int64, MutUntrackedOrigin], len: Int
-    ) abi("C"):
+    ) abi(.c):
         initialize_runtime()
 
         def fill(i: Int):
@@ -68,7 +68,7 @@ def initialize_runtime():
     _ensure_runtime_init()
 
 
-@always_inline
+@inline(.always)
 def parallelism_level() -> Int:
     """Gets the parallelism level of the Runtime.
 

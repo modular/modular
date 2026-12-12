@@ -41,5 +41,42 @@ def main():
     comptime x = NonEM()
     # This should.
     # expected-error@+2 {{cannot materialize comptime value of type 'NonEM' to runtime because it is not 'ImplicitlyCopyable'}}
-    # expected-note@+1 {{use 'materialize' to explicitly materialize the value}}
+    # expected-note@+1 {{use 'materialize' to materialize into a mutable stack object}}
     func(x)
+
+
+
+struct TrivialTable(Copyable):
+    def __init__(out self):
+        pass
+
+
+struct NonTrivialTable(Copyable):
+    def __init__(out self):
+        pass
+
+    def __init__(out self, *, copy: Self):
+        pass
+
+
+def take_table(t: TrivialTable):
+    pass
+
+
+def take_non_trivial(t: NonTrivialTable):
+    pass
+
+
+def trivial_table():
+    comptime table = TrivialTable()
+    # expected-error@+3 {{cannot materialize comptime value of type 'TrivialTable' to runtime because it is not 'ImplicitlyCopyable'}}
+    # expected-note@+2 {{use 'materialize' to materialize into a mutable stack object}}
+    # expected-note@+1 {{or use 'global_constant' to materialize into global constant memory}}
+    take_table(table)
+
+
+def non_trivial_table():
+    comptime table = NonTrivialTable()
+    # expected-error@+2 {{cannot materialize comptime value of type 'NonTrivialTable' to runtime because it is not 'ImplicitlyCopyable'}}
+    # expected-note@+1 {{use 'materialize' to materialize into a mutable stack object}}
+    take_non_trivial(table)

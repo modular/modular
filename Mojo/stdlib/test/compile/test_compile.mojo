@@ -27,5 +27,29 @@ def test_compile_llvm() raises:
     assert_true("fadd" in compile_info[func, emission_kind="llvm"]())
 
 
+def test_compile_bitcode() raises:
+    def identity(value: Int) -> Int:
+        return value
+
+    var info = compile_info[identity, emission_kind="llvm-bitcode"]()
+    var artifact = info.asm.as_bytes()
+    assert_true(len(artifact) > 4)
+    # Mach-O bitcode has a 20-byte wrapper before the bitstream.
+    var offset = 20 if artifact[0] == Byte(0xDE) else 0
+    assert_true(len(artifact) > offset + 4)
+    assert_equal(artifact[offset], Byte(0x42))
+    assert_equal(artifact[offset + 1], Byte(0x43))
+    assert_equal(artifact[offset + 2], Byte(0xC0))
+    assert_equal(artifact[offset + 3], Byte(0xDE))
+    assert_true(Byte(0) in artifact)
+    assert_equal(info.asm.unsafe_ptr().unsafe_offset(len(artifact))[], Byte(0))
+
+    var name_size = info.module_name.byte_length()
+    assert_true(name_size > 0)
+    assert_equal(
+        info.module_name.unsafe_ptr().unsafe_offset(name_size)[], Byte(0)
+    )
+
+
 def main() raises:
     TestSuite.discover_tests[__functions_in_module()]().run()

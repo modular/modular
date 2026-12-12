@@ -123,14 +123,14 @@ class TestMAXModelConfigSubfolder:
         with (
             patch("os.path.exists", return_value=True),
             patch(
-                "max.pipelines.lib._hf_config.load_huggingface_config",
+                "max.pipelines.lib.config.model_config.load_huggingface_config",
                 return_value=mock_auto_config,
             ) as mock_load,
             patch(
                 "max.pipelines.lib.config.model_config.validate_hf_repo_access",
             ),
         ):
-            _ = model_config.huggingface_config
+            assert model_config.huggingface_config is mock_auto_config
             mock_load.assert_called_once()
             repo_arg = mock_load.call_args.args[0]
             assert repo_arg.subfolder == "vae"
@@ -145,14 +145,14 @@ class TestMAXModelConfigSubfolder:
         with (
             patch("os.path.exists", return_value=True),
             patch(
-                "max.pipelines.lib._hf_config.load_huggingface_config",
+                "max.pipelines.lib.config.model_config.load_huggingface_config",
                 return_value=mock_auto_config,
             ) as mock_load,
             patch(
                 "max.pipelines.lib.config.model_config.validate_hf_repo_access",
             ),
         ):
-            _ = model_config.huggingface_config
+            assert model_config.huggingface_config is mock_auto_config
             mock_load.assert_called_once()
             repo_arg = mock_load.call_args.args[0]
             assert repo_arg.subfolder is None
@@ -207,6 +207,72 @@ class TestHuggingFaceRepoSubfolderWeightDiscovery:
                     "vae/diffusion_pytorch_model.safetensors",
                 ]
             )
+
+    def test_weight_files_excludes_nested_training_checkpoints(self) -> None:
+        """Test that `checkpoint-<step>/` snapshots don't join the weight set.
+
+        Training repos ship these alongside the weights they were exported
+        from; every one of them repeats the same tensor names, so globbing
+        them in loads an arbitrary training step instead of the checkpoint.
+        """
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root_weight = os.path.join(tmpdir, "model.safetensors")
+            open(root_weight, "w").close()
+
+            for step in (500, 1000, 1500):
+                step_dir = os.path.join(tmpdir, f"checkpoint-{step}")
+                os.makedirs(step_dir)
+                open(os.path.join(step_dir, "model.safetensors"), "w").close()
+
+            repo = HuggingFaceRepo(repo_id=tmpdir)
+            wf = repo.weight_files
+
+            assert wf[WeightsFormat.safetensors] == ["model.safetensors"]
+
+    def test_weight_files_keeps_shards_beside_training_checkpoints(
+        self,
+    ) -> None:
+        """Test that a genuinely sharded repo keeps all of its shards."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            shards = [
+                "model-00001-of-00002.safetensors",
+                "model-00002-of-00002.safetensors",
+            ]
+            for shard in shards:
+                open(os.path.join(tmpdir, shard), "w").close()
+
+            step_dir = os.path.join(tmpdir, "checkpoint-500")
+            os.makedirs(step_dir)
+            for shard in shards:
+                open(os.path.join(step_dir, shard), "w").close()
+
+            repo = HuggingFaceRepo(repo_id=tmpdir)
+            wf = repo.weight_files
+
+            assert sorted(wf[WeightsFormat.safetensors]) == shards
+
+    def test_weight_files_subfolder_selects_a_training_checkpoint(
+        self,
+    ) -> None:
+        """Test that an explicitly requested checkpoint is still returned."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            open(os.path.join(tmpdir, "model.safetensors"), "w").close()
+
+            step_dir = os.path.join(tmpdir, "checkpoint-1000")
+            os.makedirs(step_dir)
+            shards = [
+                "model-00001-of-00002.safetensors",
+                "model-00002-of-00002.safetensors",
+            ]
+            for shard in shards:
+                open(os.path.join(step_dir, shard), "w").close()
+
+            repo = HuggingFaceRepo(repo_id=tmpdir, subfolder="checkpoint-1000")
+            wf = repo.weight_files
+
+            assert sorted(wf[WeightsFormat.safetensors]) == [
+                f"checkpoint-1000/{shard}" for shard in shards
+            ]
 
     def test_supported_encodings_scoped_to_subfolder_local(self) -> None:
         """Test that supported_encodings reads from subfolder-scoped files."""
@@ -355,19 +421,25 @@ class TestExternalWeightRepoRevision:
         the (reset) ``huggingface_weight_repo.revision`` rather than the base
         model's ``huggingface_weight_revision``.
         """
-        config = self._external_config("deadbeef", "deadbeef")
         with (
-            patch("max.pipelines.weights.hf_utils.validate_hf_repo_access"),
+            patch.object(hf_hub_constants, "HF_HUB_OFFLINE", False),
+            patch(
+                "max.pipelines.lib.config.model_config.GenerationConfig.from_pretrained"
+            ),
             patch(
                 "max.pipelines.lib.config.model_config.download_weight_files",
                 return_value=[Path("/tmp/w.safetensors")],
             ) as mock_download,
         ):
-            config.resolved_weight_paths([Path("w.safetensors")])
-        assert (
-            mock_download.call_args.kwargs["revision"]
-            == hf_hub_constants.DEFAULT_REVISION
+            config = self._external_config("deadbeef", "deadbeef")
+            paths = config.resolved_weight_paths([Path("w.safetensors")])
+        mock_download.assert_called_once_with(
+            huggingface_model_id="org/quant-repo",
+            filenames=["w.safetensors"],
+            revision=hf_hub_constants.DEFAULT_REVISION,
+            force_download=False,
         )
+        assert paths == [Path("/tmp/w.safetensors")]
 
 
 def test_create_survives_a_frozen_subclass() -> None:

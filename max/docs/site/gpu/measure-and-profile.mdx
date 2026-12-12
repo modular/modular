@@ -1,0 +1,553 @@
+---
+title: Measure and profile a kernel
+description: Time a Mojo GPU kernel on the device, find where its time goes with Nsight Systems, Nsight Compute, or rocprofv3, and avoid a loop that keeps accumulators out of registers.
+github_url: https://github.com/modular/modular/tree/main/max/examples/gpu-profiling
+---
+
+This page shows how to measure how long a Mojo GPU kernel takes to run and find
+out why. You'll learn how to:
+
+- Time a kernel so the number is right.
+- Find the kernel in a profile of the whole program.
+- Trace its cost to lines of Mojo source.
+
+The page assumes you can write and launch a kernel, as shown in [GPU programming
+fundamentals](/gpu/fundamentals/). To profile a whole MAX model or a serving
+endpoint, see [GPU profiling with Nsight Systems](/gpu-system-profiling/).
+
+The examples on this page ran on an NVIDIA B200 and an AMD Instinct MI355X.
+Nsight Systems and Nsight Compute are NVIDIA tools, and rocprofv3 is an AMD
+tool, so the sections that use them apply only to that vendor's GPUs.
+
+This page uses
+[`register_tile_loops.mojo`](https://github.com/modular/modular/blob/main/max/examples/gpu-profiling/register_tile_loops.mojo)
+to show how to time two versions of a matrix multiplication kernel on the GPU
+and use profiling tools to find out why one runs faster. The kernel's `unrolled`
+parameter picks the version. One loops over each thread's output tile with
+`comptime for`, and the other with an ordinary run-time `for` loop.
+
+## Time a kernel on the device
+
+A kernel launch is asynchronous.
+[`enqueue_function()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#enqueue_function)
+queues the kernel and returns before the kernel runs. A timer that the host
+reads around the launch measures only the time to queue it. To time the kernel
+itself, wait for the GPU to finish before you stop the clock by calling
+[`synchronize()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#synchronize)
+on the [`DeviceContext`](/api/mojo/max/gpu/host/device_context/DeviceContext/).
+For timing a kernel over several runs, the `DeviceContext` method
+[`execution_time()`](/api/mojo/max/gpu/host/device_context/DeviceContext/#execution_time)
+does this for you. It synchronizes, calls a function that launches your kernel a
+given number of times, synchronizes again, and returns the total time in
+nanoseconds.
+
+The example wraps its launch in a closure, runs it once to warm up, and then
+times five runs:
+
+```mojo title="register_tile_loops.mojo"
+    def launch() raises {imm}:
+        ctx.enqueue_function[matmul[unrolled]](
+            TileTensor(a, mat).as_imm(),
+            TileTensor(b, mat).as_imm(),
+            TileTensor(c, mat),
+            grid_dim=(grid, grid),
+            block_dim=(BLOCK, BLOCK),
+        )
+
+    # Warm up, so the timings don't include compiling and loading the kernel.
+    launch()
+    ctx.synchronize()
+    ...
+    comptime ITERATIONS = 5
+    var device_ns = ctx.execution_time(launch, ITERATIONS) / ITERATIONS
+```
+
+The program prints both numbers for each version of the kernel. On the B200:
+
+```output
+comptime for: execution_time(): 0.934214 ms, 18389 GFLOPS | host timer around the launch: 0.006644 ms
+for:          execution_time(): 15.3664 ms, 1118 GFLOPS | host timer around the launch: 0.005286 ms
+```
+
+On the MI355X:
+
+```output
+comptime for: execution_time(): 0.83014 ms, 20695 GFLOPS | host timer around the launch: 0.00374 ms
+for:          execution_time(): 22.45267 ms, 765 GFLOPS | host timer around the launch: 0.00396 ms
+```
+
+On both GPUs, the host timer reads a few microseconds for both kernels, even
+though the slow one takes 15 to 22 milliseconds. Throughput computed from it
+would be over 100 times too high.
+
+When you time a kernel, also do the following:
+
+- Warm up first. The first launch of a kernel includes compiling and loading
+  it.
+- Run the kernel several times and average. A short kernel's time varies from
+  run to run.
+- Check the result. A kernel that computes the wrong answer can look fast. The
+  example compares every element of the output with the expected value after
+  it times each kernel.
+
+To benchmark a kernel at several sizes and report the results in a table, use
+the [`benchmark`](/api/mojo/max/benchmark/) package. Its
+[`bencher_iter_custom()`](/api/mojo/max/benchmark/bencher/bencher_iter_custom/)
+function times a launch closure with `execution_time()`.
+
+## Profile on an NVIDIA GPU
+
+On NVIDIA GPUs, Nsight Systems shows which kernels take the time, and Nsight
+Compute shows what limits one of them. Both need the program built with line
+tables, so they can map GPU code back to Mojo source lines:
+
+```bash
+mojo build --debug-level=line-tables register_tile_loops.mojo
+```
+
+### List the kernels with Nsight Systems
+
+[Nsight Systems](https://docs.nvidia.com/nsight-systems/) records a timeline of
+the whole program, including every kernel, every copy between host and device,
+and the gaps between them. Start with it to see which kernels take the time, and
+whether the GPU sits idle while the host works.
+
+1. Run the program under `nsys`:
+
+   ```bash
+   nsys profile -o register_tile_loops ./register_tile_loops
+   ```
+
+2. Print a summary of the kernels, or open `register_tile_loops.nsys-rep` in the
+   Nsight Systems application to see the timeline:
+
+   ```bash
+   nsys stats --report cuda_gpu_kern_sum register_tile_loops.nsys-rep
+   ```
+
+   ```output
+    Time (%)  Total Time (ns)  Instances    Avg (ns)      Med (ns)   ...  Name
+    --------  ---------------  ---------  ------------  ------------  ...  --------------------------------------------------------
+        94.3      107,414,994          7  15,344,999.1  15,349,588.0  ...  register_tile_loops_matmul_Bo6A6AcB6A6A_6194b3be95f52cab
+         5.7        6,538,145          7     934,020.7     931,643.0  ...  register_tile_loops_matmul_Bo6A6AcB6A6A_85e49f7142e3f998
+   ```
+
+Mojo names each kernel after its module and function, followed by a suffix that
+identifies the instance. Both versions of the `matmul()` kernel appear here, one
+for each value of its `unrolled` parameter. The slower one is the `for` version.
+To find your kernel in a large profile, search for the function name.
+
+### Find what limits the kernel with Nsight Compute
+
+[Nsight Compute](https://docs.nvidia.com/nsight-compute/) measures one kernel
+launch in detail. It shows how busy each unit of the GPU was, where the memory
+traffic went, and which source lines the warps waited on. It replays the kernel
+many times to collect its counters, so profile only the launches you need.
+It also runs one kernel at a time while it profiles, so kernels that normally
+overlap can show different occupancy and memory behavior.
+
+1. Profile the first launch of the slow `for` version. The Nsight Systems
+   summary shows seven launches of the `comptime for` version, which runs
+   first. Filter for `matmul` and skip those seven launches:
+
+   ```bash
+   ncu --set full --import-source yes -k regex:matmul \
+       --launch-skip 7 --launch-count 1 \
+       -o register_tile_loops ./register_tile_loops
+   ```
+
+   The options choose the launch and keep the source:
+
+   - `-k regex:matmul` counts only launches of kernels whose names match
+     `matmul`.
+   - `--launch-skip 7` skips the seven `comptime for` launches.
+   - `--launch-count 1` profiles the next launch.
+   - `--import-source yes` stores the Mojo source in the report, so you can
+     read the report on another machine.
+
+2. Read the report. Open `register_tile_loops.ncu-rep` in the Nsight Compute
+   application, or print it:
+
+   ```bash
+   ncu --import register_tile_loops.ncu-rep --page details
+   ```
+
+   For the slow kernel, the memory workload analysis names the problem
+   (shortened):
+
+   ```output
+   This workload accesses local memory, accounting for 33.00% of all sectors
+   requested in L1TEX. Local memory refers to a memory space that is private
+   to each thread. Although it is logically distinct, local memory resides in
+   global memory. ...
+   One common reason for the use of local memory is arrays being too large to
+   fit into registers or not being indexed using compile time constants.
+   ```
+
+   In the application, the same message is on the **Details** page, under
+   **Memory Workload Analysis**:
+
+   <figure>
+
+   ![The Nsight Compute Details page for the slow kernel, with the Memory Workload Analysis section open and its Local Memory Usage message, which reports that local memory accounts for 33% of the sectors requested in L1TEX](../images/gpu/nsight-compute-memory-workload-analysis.png#light)
+   ![The Nsight Compute Details page for the slow kernel, with the Memory Workload Analysis section open and its Local Memory Usage message, which reports that local memory accounts for 33% of the sectors requested in L1TEX](../images/gpu/nsight-compute-memory-workload-analysis-dark.png#dark)
+
+   <figcaption><b>Figure 1.</b> The Memory Workload Analysis section of the
+   Details page. The Local Memory Usage message names the problem, and the
+   table below it lists the source line that issues the local memory loads
+   and stores.</figcaption>
+
+   </figure>
+
+The counters Nsight Compute reports are totals for the whole kernel. In a
+kernel where different warps do different jobs, such as one that dedicates some
+warps to loading data and others to computing, the totals mix those jobs
+together. Profile such a kernel one part at a time, or time its stages from
+inside the kernel.
+
+### Find the source lines with Nsight Compute
+
+The report's source page shows metrics for each line of Mojo source and for the
+GPU assembly compiled from it. Print it:
+
+```bash
+ncu --import register_tile_loops.ncu-rep --page source --csv \
+    --print-source sass,cuda
+```
+
+`--print-source sass,cuda` prints both the GPU assembly (SASS) and the
+source, which Nsight Compute calls CUDA source even for Mojo. `--csv` prints
+comma-separated values that you can sort or load into a spreadsheet. For the
+slow kernel, three lines account for nearly all of the warp stall samples:
+
+| Line                                              | Warp stall samples |
+|---------------------------------------------------|--------------------|
+| `acc[i, j] += a[row0 + i, k] * b[k, col0 + j]`    | 74.9%              |
+| `for j in range(TN):`                             | 18.9%              |
+| `for i in range(TM):`                             | 4.9%               |
+
+In the application, the **Source** page shows the same samples beside each
+line of Mojo source. To see the values in the table, set **Navigate By** to
+**Warp Stall Sampling (All Samples)**. To show the GPU assembly beside the
+source, set **Right View** to **SASS**:
+
+<figure>
+
+![The Nsight Compute Source page for the slow kernel, showing the Mojo source of the matmul kernel with a warp stall sampling column; the accumulator update on line 66 is highlighted and has most of the samples, followed by the two for loops on lines 65 and 64](../images/gpu/nsight-compute-warp-stall-sampling.png#light)
+![The Nsight Compute Source page for the slow kernel, showing the Mojo source of the matmul kernel with a warp stall sampling column; the accumulator update on line 66 is highlighted and has most of the samples, followed by the two for loops on lines 65 and 64](../images/gpu/nsight-compute-warp-stall-sampling-dark.png#dark)
+
+<figcaption><b>Figure 2.</b> The Source page with the Mojo source on the
+left and the warp stall samples for each line on the right. Most samples
+fall on the accumulator update and the two loops around it.</figcaption>
+
+</figure>
+
+Those are the lines of the loop over the accumulators, which [Keep accumulator
+tiles in registers](#keep-accumulator-tiles-in-registers) explains.
+
+## Profile on an AMD GPU
+
+On AMD GPUs,
+[rocprofv3](https://rocm.docs.amd.com/projects/rocprofiler-sdk/en/latest/how-to/using-rocprofv3.html),
+the ROCm profiler, does the jobs of both Nsight tools. It lists the kernels a
+program ran, reads hardware counters, and samples which instruction each wave is
+running. The examples in this section used rocprofv3 1.1.0 from ROCm 7.2.4. As
+on an NVIDIA GPU, build the program with line tables first:
+
+```bash
+mojo build --debug-level=line-tables register_tile_loops.mojo
+```
+
+### List the kernels with rocprofv3
+
+Run the program under `rocprofv3` with a kernel trace. `--stats -S` prints a
+summary of the kernels when the program ends, and `-f csv` writes the trace
+and the summary as CSV files in the `profile` directory. Without `-f csv`,
+rocprofv3 writes a database file instead:
+
+```bash
+rocprofv3 --kernel-trace --stats -S -f csv -d profile -o run -- ./register_tile_loops
+```
+
+```output
+|                           NAME                           |     DOMAIN      |      CALLS      | DURATION (nsec) | AVERAGE (nsec)  | ...
+| register_tile_loops_matmul_Bo6A6AcB6A6A_6194b3be95f52cab | KERNEL_DISPATCH |               7 |       157280852 |       2.247e+07 | ...
+| register_tile_loops_matmul_Bo6A6AcB6A6A_85e49f7142e3f998 | KERNEL_DISPATCH |               7 |         5834135 |       8.334e+05 | ...
+| __amd_rocclr_fillBufferAligned                           | KERNEL_DISPATCH |               2 |           12800 |       6.400e+03 | ...
+```
+
+The kernels have the same names as on an NVIDIA GPU. The ROCm runtime launches
+`__amd_rocclr_fillBufferAligned` for the program's two
+[`enqueue_fill()`](/api/mojo/max/gpu/host/device_context/DeviceBuffer/#enqueue_fill)
+calls. The same table is in `profile/run_kernel_stats.csv`, and
+`profile/run_kernel_trace.csv` lists each launch.
+
+### Read hardware counters with rocprofv3
+
+`--pmc` collects the hardware counters you name for each launch, and
+`--kernel-include-regex` limits the profile to kernels whose names match. To
+list the counters your GPU has, run `rocprofv3 -L`. While it collects
+counters, rocprofv3 runs one kernel at a time. If your program runs kernels
+concurrently, their occupancy and memory counters can differ from a normal run.
+This command counts the vector ALU instructions and the vector memory reads and
+writes:
+
+```bash
+rocprofv3 --pmc SQ_INSTS_VALU SQ_INSTS_VMEM_RD SQ_INSTS_VMEM_WR \
+    --kernel-include-regex matmul -f csv -d counters -o run -- ./register_tile_loops
+```
+
+Each row of `counters/run_counter_collection.csv` holds one counter for one
+launch, beside the kernel's resources, such as `Scratch_Size` and
+`VGPR_Count`. The following table shows these values for one launch of each
+version:
+
+| Counter            | `comptime for` | `for`       |
+|--------------------|----------------|-------------|
+| `SQ_INSTS_VALU`    | 109,148,160    | 738,231,296 |
+| `SQ_INSTS_VMEM_RD` | 20,971,520     | 285,229,056 |
+| `SQ_INSTS_VMEM_WR` | 16,384         | 134,250,496 |
+| `Scratch_Size`     | 0              | 260         |
+| `VGPR_Count`       | 48             | 4           |
+
+The `for` version issues 14 times as many vector memory reads and over 8,000
+times as many writes, and it's the only one with scratch memory: every update
+to an accumulator is a load and a store.
+
+### Find the source lines with rocprofv3
+
+To trace a kernel's time to source lines, use PC sampling, which records the
+instruction a wave is running at regular intervals. PC sampling is a beta
+feature in ROCm 7.2, so it needs `--pc-sampling-beta-enabled`:
+
+```bash
+rocprofv3 --kernel-trace --pc-sampling-beta-enabled \
+    --pc-sampling-method host_trap --pc-sampling-unit time --pc-sampling-interval 1 \
+    -f csv -d pcs -o run -- ./register_tile_loops
+```
+
+Each row of `pcs/run_pc_sampling_host_trap.csv` is one sample. Its
+`Instruction` column holds the instruction, and its `Instruction_Comment`
+column the Mojo source file and line. The program needs line tables, or
+`Instruction_Comment` is empty. This script counts the samples on each line,
+for each kernel:
+
+```python title="pc_lines.py"
+import collections
+import csv
+import sys
+
+# Map each dispatch to its kernel, then count samples per source line.
+trace, samples = sys.argv[1], sys.argv[2]
+kernels = {r["Dispatch_Id"]: r["Kernel_Name"] for r in csv.DictReader(open(trace))}
+counts = collections.defaultdict(collections.Counter)
+for r in csv.DictReader(open(samples)):
+    counts[kernels[r["Dispatch_Id"]]][r["Instruction_Comment"]] += 1
+for kernel, lines in counts.items():
+    total = sum(lines.values())
+    print(f"{kernel}: {total} samples")
+    for line, n in lines.most_common(4):
+        print(f"  {100 * n / total:5.1f}%  {line}")
+```
+
+```bash
+python3 pc_lines.py pcs/run_kernel_trace.csv pcs/run_pc_sampling_host_trap.csv
+```
+
+```output
+register_tile_loops_matmul_Bo6A6AcB6A6A_85e49f7142e3f998: 2112 samples
+   90.7%  register_tile_loops.mojo:62
+    3.6%  Mojo/stdlib/std/utils/coord.mojo:897
+    3.4%  Mojo/stdlib/std/builtin/range.mojo:65
+    2.2%  register_tile_loops.mojo:58
+register_tile_loops_matmul_Bo6A6AcB6A6A_6194b3be95f52cab: 32768 samples
+   92.0%  register_tile_loops.mojo:66
+    3.4%  Mojo/stdlib/std/builtin/range.mojo:65
+    2.9%  register_tile_loops.mojo:65
+    1.1%  Mojo/stdlib/std/utils/coord.mojo:897
+```
+
+In both versions, most samples fall on the line that updates the accumulators,
+`acc[i, j] += a[row0 + i, k] * b[k, col0 + j]` (line 62 in the `comptime for`
+version, line 66 in the `for` version). The slow version also spends time on
+`for j in range(TN):` (line 65). As on the B200, those are the lines of the loop
+over the accumulators.
+
+### Read an analysis with rocprof-compute
+
+[rocprof-compute](https://rocm.docs.amd.com/projects/rocprofiler-compute/en/latest/)
+collects counters with the same profiler and reports them by hardware block,
+much as Nsight Compute does. It isn't part of a default ROCm install: install
+the `rocprofiler-compute` package from the ROCm package repository, then its
+Python dependencies with
+`pip install -r /opt/rocm/libexec/rocprofiler-compute/requirements.txt`. These
+examples used rocprof-compute 3.4.0.
+
+1. Profile the program. rocprof-compute groups its metrics into numbered blocks,
+   and `rocprof-compute profile --list-available-metrics` lists the blocks and
+   metrics for your GPU. This example needs only two of them: block 7
+   (Wavefront), whose launch stats include each kernel's registers and scratch
+   memory, and block 10 (Compute Units - Instruction Mix), which counts memory
+   instructions. `-b 7 10` collects only those blocks, which takes less time
+   than collecting all of them, and `--no-roof` skips the roofline measurements,
+   which take several minutes:
+
+   ```bash
+   rocprof-compute profile -n register_tile_loops -b 7 10 --no-roof -- ./register_tile_loops
+   ```
+
+2. List the launches it recorded, then analyze one launch of the `for` version.
+   The report is in `workloads/register_tile_loops/`, in a directory named after
+   the GPU. `--list-stats` prints the ID and kernel name of each launch, which
+   rocprof-compute calls a dispatch. The IDs count every launch, including the
+   runtime's two fill kernels: dispatches 0 and 1 are the fills, 2 to 8 are the
+   seven `comptime for` launches, and 9 to 15 are the seven `for` launches.
+   `-d 9` analyzes the first `for` launch, the same one that the Nsight Compute
+   steps profile. `-b 7.1 10.3` limits the report to two sections of the blocks
+   you collected: 7.1 (Wavefront Launch Stats), with the register and scratch
+   rows, and 10.3 (VMEM Instruction Mix), with the memory reads and writes:
+
+   ```bash
+   rocprof-compute analyze -p workloads/register_tile_loops/MI355 --list-stats
+   rocprof-compute analyze -p workloads/register_tile_loops/MI355 -d 9 -b 7.1 10.3
+   ```
+
+   ```output
+   7.1 Wavefront Launch Stats
+   │ 7.1.5       │ VGPRs               │     4.00 │ ... │ Registers      │
+   │ 7.1.9       │ Scratch Allocation  │   260.00 │ ... │ Bytes/workitem │
+   10.3 VMEM Instruction Mix
+   │ 10.3.1      │ Global/Generic Read            │ 285229056.00 │ ... │ Instr per kernel │
+   │ 10.3.2      │ Global/Generic Write           │ 134250496.00 │ ... │ Instr per kernel │
+   │ 10.3.4      │ Spill/Stack Instr              │         0.00 │ ... │ Instr per kernel │
+   ```
+
+   For a launch of the `comptime for` version, the same rows show 48 vector
+   registers, no scratch memory, 20,971,520 reads, and 16,384 writes. The
+   Spill/Stack rows show 0 for both versions, even though the `for` version
+   loads and stores its accumulators in scratch memory, so check the
+   `Scratch Allocation` row instead.
+
+3. To see the samples for each source line without a script, use block 21 (PC
+   Sampling). Profile it with the same sampling method and interval as the
+   rocprofv3 example, under a new workload name so that it doesn't replace the
+   first report, then analyze only that block:
+
+   ```bash
+   rocprof-compute profile -n register_tile_loops_pcs -b 21 \
+       --pc-sampling-method host_trap --pc-sampling-interval 1 --no-roof \
+       -- ./register_tile_loops
+   rocprof-compute analyze -p workloads/register_tile_loops_pcs/MI355 -b 21
+   ```
+
+   The table lists each source line with its kernel, one of its instructions,
+   and its sample count (shortened):
+
+   ```output
+   │ source_line                     │ Kernel_Name                                              │ instruction                │   count │
+   │ .../register_tile_loops.mojo:66 │ register_tile_loops_matmul_Bo6A6AcB6A6A_6194b3be95f52cab │ s_waitcnt vmcnt(0)         │   30199 │
+   │ .../register_tile_loops.mojo:62 │ register_tile_loops_matmul_Bo6A6AcB6A6A_85e49f7142e3f998 │ v_pk_fma_f32 v[60:61], ... │    1950 │
+   │ .../range.mojo:65               │ register_tile_loops_matmul_Bo6A6AcB6A6A_85e49f7142e3f998 │ s_addc_u32 s1, s1, 0       │    1137 │
+   │ .../register_tile_loops.mojo:65 │ register_tile_loops_matmul_Bo6A6AcB6A6A_6194b3be95f52cab │ s_cmp_eq_u64 s[10:11], 8   │     976 │
+   ```
+
+## Keep accumulator tiles in registers
+
+Each thread of the example's matmul computes an 8 x 8 tile of the output, and
+keeps its partial sums in a `local` array. The two versions of the kernel
+differ only in how they loop over that array:
+
+```mojo title="register_tile_loops.mojo"
+    for k in range(N):
+        comptime if unrolled:
+            comptime for i in range(TM):
+                comptime for j in range(TN):
+                    acc[i, j] += a[row0 + i, k] * b[k, col0 + j]
+        else:
+            for i in range(TM):
+                for j in range(TN):
+                    acc[i, j] += a[row0 + i, k] * b[k, col0 + j]
+```
+
+A GPU can't index its registers with a value computed at run time. With
+`comptime for`, the compiler unrolls the loops, every index into `acc` is a
+constant, and the array lives in registers. With `for`, the indexes are run-time
+values, so the compiler puts the array in local memory, which resides in
+device memory, and every update becomes a load and a store. On the B200, that
+made the kernel 16 times slower: 15.4 ms instead of 0.93 ms. On the MI355X,
+it was 27 times slower: 22.4 ms instead of 0.83 ms.
+
+On an AMD GPU, the kernel's assembly shows where the array went. Build with
+`--emit asm`, which writes one `.amdgcn` file per kernel, and compare the
+scratch memory that each work item needs and the vector registers that each
+version uses:
+
+```bash
+mojo build --emit asm register_tile_loops.mojo -o register_tile_loops.s
+grep -E "amdhsa_private_segment_fixed_size|amdhsa_next_free_vgpr" *.amdgcn
+```
+
+The following table shows both values for each version:
+
+| Version        | `.amdhsa_private_segment_fixed_size` | `.amdhsa_next_free_vgpr` |
+|----------------|--------------------------------------|--------------------------|
+| `comptime for` | 0                                    | 90                       |
+| `for`          | 260                                  | 8                        |
+
+The `comptime for` version uses 90 vector registers and no scratch memory. The
+`for` version needs 260 bytes of scratch memory for each work item.
+
+Use `comptime for` for loops over a per-thread array whose size is known at
+compile time, as in the [GPU memory hierarchy](/gpu/memory/) page's examples.
+
+## Profile part of a Python program
+
+When a Python program runs your kernel through MAX, for example as a
+[custom op](/develop/custom-ops/) in a graph, the profile also records graph
+compilation and the warm-up runs. To record only the runs you care about, wrap
+them in `cuda_profiler_region()` and tell the profiler to wait for it:
+
+```python
+from max.profiler.oneshot import cuda_profiler_region
+
+for _ in range(3):
+    model.execute(x, x)  # Warm-up runs, outside the profile
+
+with cuda_profiler_region():
+    for _ in range(5):
+        model.execute(x, x)
+    device.synchronize()
+```
+
+```bash
+# Nsight Systems: record only inside the region.
+nsys profile --capture-range=cudaProfilerApi --capture-range-end=stop \
+    -o profile python my_model.py
+
+# Nsight Compute: start profiling at the region.
+ncu --profile-from-start off --launch-count 3 python my_model.py
+```
+
+In a test on the B200, the Nsight Systems report recorded the five runs inside
+the region and none of the three warm-up runs.
+
+`cuda_profiler_region()` calls the CUDA driver's profiler API, so it works only
+on NVIDIA GPUs. With rocprofv3 on an AMD GPU, you can limit what it records to
+the kernels you name with `--kernel-include-regex`, as shown in [Read hardware
+counters with rocprofv3](#read-hardware-counters-with-rocprofv3).
+
+## Benchmark a kernel across shapes
+
+To compare kernel variants and tuning parameters across many problem sizes,
+use [`kbench`](https://modul.ar/kbench). It builds a kernel with each
+combination of parameters from a YAML file, runs each one, and collects the
+times in a table.
+
+## Next steps
+
+- [Debug a kernel](/gpu/debugging/): Find out why a kernel crashes or writes
+  where it shouldn't.
+- [Tensor cores and matrix engines](/gpu/tensor-cores/): Multiply tiles on the
+  GPU's matrix units.
+- [GPU profiling with Nsight Systems](/gpu-system-profiling/): Profile a MAX
+  model or a serving endpoint.

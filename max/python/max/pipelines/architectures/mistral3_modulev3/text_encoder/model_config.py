@@ -46,7 +46,12 @@ class Mistral3TextEncoderConfig(MAXModelConfigBase):
     max_seq_len: int = 32768
     rms_norm_eps: float = 1e-5
     dtype: DType = DType.bfloat16
-    device: DeviceRef = Field(default_factory=DeviceRef.GPU)
+    devices: list[DeviceRef] = Field(
+        default_factory=lambda: [DeviceRef.GPU()], min_length=1
+    )
+    """The devices the encoder runs on.  With more than one, each layer is
+    tensor parallel over them, and the first holds the token embedding and
+    the encoder's input and output."""
     hidden_state_layers: list[int] = Field(default_factory=lambda: [10, 20, 30])
     output_seq_len: int | None = None
     """When set, the forward output is left-padded with zeros to this many
@@ -58,6 +63,11 @@ class Mistral3TextEncoderConfig(MAXModelConfigBase):
     def attention_multiplier(self) -> float:
         """Compute attention scale factor."""
         return math.sqrt(1.0 / self.head_dim)
+
+    @property
+    def device(self) -> DeviceRef:
+        """Returns the device of the encoder's input and output."""
+        return self.devices[0]
 
     @classmethod
     def initialize_from_config(
@@ -71,7 +81,7 @@ class Mistral3TextEncoderConfig(MAXModelConfigBase):
         Args:
             config_dict: Configuration dictionary (may contain text_config nested).
             encoding: Encoding configuration for dtype.
-            devices: List of devices.
+            devices: The devices the encoder runs on.
 
         Returns:
             Initialized Mistral3 text encoder configuration.
@@ -105,7 +115,9 @@ class Mistral3TextEncoderConfig(MAXModelConfigBase):
         init_dict.update(
             {
                 "dtype": supported_encoding_dtype(encoding),
-                "device": DeviceRef.from_device(devices[0]),
+                "devices": [
+                    DeviceRef.from_device(device) for device in devices
+                ],
             }
         )
 

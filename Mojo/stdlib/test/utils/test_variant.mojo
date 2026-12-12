@@ -12,16 +12,17 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.ffi import _Global
-from std.memory import MaybeUninit
 from std.os import abort
 from std.traits import (
-    IsTriviallyCopyable,
-    IsTriviallyDeinitable,
-    IsTriviallyMovable,
+    is_trivially_copyable,
+    is_trivially_deinitable,
+    is_trivially_movable,
 )
 from std.sys import size_of
 
 from test_utils import (
+    CopyCounter,
+    MoveCounter,
     MoveCopyCounter,
     ObservableDel,
     ConfigureTrivial,
@@ -33,7 +34,6 @@ from test_utils import (
     check_write_to,
 )
 from std.testing import TestSuite, assert_equal, assert_false, assert_true
-from std.benchmark import keep
 
 from std.utils import Variant
 from std.utils._nicheable import UnsafeNicheable
@@ -191,6 +191,13 @@ def test_get_returns_mutable_reference() raises:
     assert_equal(v2[String], "something else")
 
 
+def test_unsafe_get_references_coexist() raises:
+    var v = Variant[Int, String](String("hello"))
+    ref a = v.unsafe_get[String]()
+    ref b = v.unsafe_get[String]()
+    assert_equal(a, b)
+
+
 def test_is_type_supported() raises:
     var _x: Variant[Float64, Int32]
     assert_equal(_x.is_type_supported[Float64](), True)
@@ -231,10 +238,9 @@ def test_variant_linear_type_deinit_with() raises:
 
 
 def test_variant_pinned_linear_type_deinit_with() raises:
-    def make() -> PinnedExplicitDelOnly:
-        return PinnedExplicitDelOnly(5)
-
-    var v = Variant[PinnedExplicitDelOnly, Int](init_with=make)
+    var v = Variant[PinnedExplicitDelOnly, Int](
+        init_with=lambda () -> PinnedExplicitDelOnly: PinnedExplicitDelOnly(5)
+    )
     var data = v[PinnedExplicitDelOnly].data
     # Destroy before potentially raising after assert
     v^.deinit_with[PinnedExplicitDelOnly](PinnedExplicitDelOnly.destroy)
@@ -265,41 +271,59 @@ def test_variant_trivial_del() raises:
     comptime yes = ConfigureTrivial[del_is_trivial=True]
     comptime no = ConfigureTrivial[del_is_trivial=False]
 
-    assert_true(IsTriviallyDeinitable[Variant[yes]])
-    assert_false(IsTriviallyDeinitable[Variant[no]])
-    assert_false(IsTriviallyDeinitable[Variant[yes, no]])
+    assert_true(is_trivially_deinitable[Variant[yes]])
+    assert_false(is_trivially_deinitable[Variant[no]])
+    assert_false(is_trivially_deinitable[Variant[yes, no]])
 
     # TODO (MOCO-3016):
     # check variant of linear type
-    # assert_false(IsTriviallyDeinitable[Variant[LinearType]])
+    # assert_false(is_trivially_deinitable[Variant[LinearType]])
 
 
 def test_variant_trivial_copyinit() raises:
     comptime yes = ConfigureTrivial[copyinit_is_trivial=True]
     comptime no = ConfigureTrivial[copyinit_is_trivial=False]
 
-    assert_true(IsTriviallyCopyable[Variant[yes]])
-    assert_false(IsTriviallyCopyable[Variant[no]])
-    assert_false(IsTriviallyCopyable[Variant[yes, no]])
+    assert_true(is_trivially_copyable[Variant[yes]])
+    assert_false(is_trivially_copyable[Variant[no]])
+    assert_false(is_trivially_copyable[Variant[yes, no]])
 
     # check variant of move-only type. `Variant[MoveOnly[Int]]` does not
     # conform to `Copyable`, so we read the trivial-flag field directly
-    # rather than calling `IsTriviallyCopyable`, which constrains its
+    # rather than calling `is_trivially_copyable`, which constrains its
     # type parameter to `Copyable`.
-    assert_false(Variant[MoveOnly[Int]].__copy_ctor_is_trivial)
+    assert_false(Variant[MoveOnly[Int]].__unsafe_is_trivially_copyable)
 
 
 def test_variant_trivial_moveinit() raises:
     comptime yes = ConfigureTrivial[moveinit_is_trivial=True]
     comptime no = ConfigureTrivial[moveinit_is_trivial=False]
 
-    assert_true(IsTriviallyMovable[Variant[yes]])
-    assert_false(IsTriviallyMovable[Variant[no]])
-    assert_false(IsTriviallyMovable[Variant[yes, no]])
+    assert_true(is_trivially_movable[Variant[yes]])
+    assert_false(is_trivially_movable[Variant[no]])
+    assert_false(is_trivially_movable[Variant[yes, no]])
 
     # check variant of non-movable type
     # # TODO(MOCO-3383): Compiler issue with folding non-struct types
-    # assert_false(IsTriviallyMovable[Variant[NonMovable]])
+    # assert_false(is_trivially_movable[Variant[NonMovable]])
+
+
+def test_variant_trivial_move_is_bitwise() raises:
+    comptime Counter = MoveCounter[Int, trivial_move=True]
+    var v1 = Variant[Counter](Counter(42))
+    var moves = v1[Counter].move_count
+    var v2 = v1^
+    assert_equal(v2[Counter].value, 42)
+    assert_equal(v2[Counter].move_count, moves)
+
+
+def test_variant_trivial_copy_is_bitwise() raises:
+    comptime Counter = CopyCounter[Int, trivial_copy=True]
+    var v1 = Variant[Counter](Counter(42))
+    var copies = v1[Counter].copy_count
+    var v2 = v1.copy()
+    assert_equal(v2[Counter].value, 42)
+    assert_equal(v2[Counter].copy_count, copies)
 
 
 def test_variant_write_to() raises:
@@ -437,7 +461,7 @@ struct _Bare(Movable):
 
 
 @fieldwise_init
-struct _Pinned(Movable where False):
+struct _Pinned(not Movable):
     """A non-`Movable` (pinned) type; still implicitly deletable by default."""
 
     var value: Int
@@ -503,19 +527,13 @@ def test_variant_admits_non_movable_type() raises:
 
 def test_variant_closure_construction() raises:
     # Populate a non-`Movable` (pinned) type in place via a closure.
-    def make_pinned() -> _Pinned:
-        return _Pinned(7)
-
-    var v = Variant[_Pinned, Int](init_with=make_pinned)
+    var v = Variant[_Pinned, Int](init_with=lambda () -> _Pinned: _Pinned(7))
     assert_true(v.isa[_Pinned]())
     assert_false(v.isa[Int]())
     assert_equal(v[_Pinned].value, 7)
 
     # The closure's return type selects the type; here a `Movable` one.
-    def make_int() -> Int:
-        return 42
-
-    var v2 = Variant[_Pinned, Int](init_with=make_int)
+    var v2 = Variant[_Pinned, Int](init_with=lambda () -> Int: 42)
     assert_true(v2.isa[Int]())
     assert_equal(v2[Int], 42)
 
