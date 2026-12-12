@@ -69,7 +69,7 @@ bt-b200 //max/tests/integration/architectures/llama3:tests_gpu
 ### Serving Infrastructure (`//max/python/max/serve`)
 
 - API server implementation
-- Request routing (OpenAI, KServe, SageMaker compatible)
+- Request routing (OpenAI, Open Responses, SageMaker compatible)
 - Scheduler for efficient batch processing
 - KV cache management for LLMs
 - Performance monitoring and telemetry

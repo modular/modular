@@ -1193,12 +1193,6 @@ TEST_RESOURCES = {
             "memory": 868,
         },
     },
-    "//max/tests/tests/serve:test_kserve_routes": {
-        "default": {
-            "cpu": 2,
-            "memory": 912,
-        },
-    },
     "//max/tests/tests/serve:test_llm": {
         "default": {
             "memory": 1193,

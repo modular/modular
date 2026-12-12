@@ -45,10 +45,7 @@ def is_ignored_file(filename: StringSpan) -> Bool:
         return True
 
     # Generated files
-    if (
-        filename == "max/python/max/serve/schemas/kserve.py"
-        or filename == "max/python/max/serve/schemas/openai.py"
-    ):
+    if filename == "max/python/max/serve/schemas/openai.py":
         return True
 
     return False

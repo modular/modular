@@ -409,8 +409,6 @@ def test_video_models_point_to_serve(
         "AutoModel runs the pipeline directly, outside max serve. Test video "
         "generation with this max serve command instead.",
         f"  max serve --model-path {MODEL_PATH}",
-        "Set MAX_SERVE_API_TYPES='[\"responses\"]' first, which turns on "
-        "the /v1/responses route.",
     ]
     assert tokenizer.requests == []
     assert pipeline.batch_sizes == []

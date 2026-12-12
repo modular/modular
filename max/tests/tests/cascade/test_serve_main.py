@@ -594,3 +594,69 @@ def test_a_legacy_pipeline_reports_its_task_modalities() -> None:
     pipeline = _legacy_pipeline()
     assert pipeline.model_name == "legacy-model"
     assert pipeline.supported_output_modalities() == {Modality.TEXT}
+
+
+class _ModalityPipeline(GenAIInterface):
+    def __init__(self, outputs: set[Modality], model_name: str = "m") -> None:
+        self._outputs = outputs
+        self.model_name = model_name
+
+    def supported_input_modalities(self) -> set[Modality]:
+        return {Modality.TEXT}
+
+    def supported_output_modalities(self) -> set[Modality]:
+        return set(self._outputs)
+
+    async def _generate_iterator(
+        self, req: GenAIRequest
+    ) -> AsyncIterable[GenAIChunk]:
+        raise NotImplementedError
+
+
+async def _built_paths(
+    pipeline: GenAIInterface,
+    settings: Settings | None = None,
+) -> set[str]:
+    app = CascadeFastAPI()
+    async with LocalRuntime() as runtime:
+        app.include_router(
+            await build_router(pipeline, runtime, settings=settings)
+        )
+    return set(app.openapi()["paths"])
+
+
+@pytest.mark.parametrize("settings", [None, Settings()])
+@pytest.mark.asyncio
+async def test_build_router_mounts_image_routes_by_default(
+    settings: Settings | None,
+) -> None:
+    paths = await _built_paths(
+        _ModalityPipeline({Modality.IMAGE}), settings=settings
+    )
+    assert "/v1/responses" in paths
+    assert "/v1/models" in paths
+    assert "/v1/health" in paths
+    assert "/v1/chat/completions" not in paths
+    assert "/v1/completions" not in paths
+
+
+@pytest.mark.asyncio
+async def test_build_router_mounts_text_routes_by_default() -> None:
+    paths = await _built_paths(
+        _ModalityPipeline({Modality.TEXT}), settings=Settings()
+    )
+    assert "/v1/chat/completions" in paths
+    assert "/v1/completions" in paths
+    assert "/v1/models" in paths
+    assert "/v1/responses" not in paths
+
+
+@pytest.mark.asyncio
+async def test_build_router_mounts_multimodal_routes_by_default() -> None:
+    paths = await _built_paths(
+        _ModalityPipeline({Modality.TEXT, Modality.IMAGE}),
+        settings=Settings(),
+    )
+    assert "/v1/chat/completions" in paths
+    assert "/v1/completions" in paths
+    assert "/v1/responses" in paths

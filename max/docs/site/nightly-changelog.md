@@ -12,6 +12,14 @@ This version is still a work in progress.
 
 ## Inference server
 
+- Removed `MAX_SERVE_API_TYPES` (`Settings.api_types`, `APIType`) and the
+  unimplemented KServe `/v2/*` stub routes. `max serve` now automatically mounts
+  every API route supported by the served model — including `/v1/responses` for
+  image, video, and audio generation models — without requiring an environment
+  variable. Deployments that still set `MAX_SERVE_API_TYPES` will continue to
+  start, and the variable is ignored; restrict exposed routes in ingress
+  configuration if needed.
+
 ### Server metrics
 
 ## `max` CLI

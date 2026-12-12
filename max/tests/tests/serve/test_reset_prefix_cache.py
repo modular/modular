@@ -31,7 +31,7 @@ from max.pipelines.lib import (
 )
 from max.pipelines.modeling.types import PipelineTask, TextGenerationRequest
 from max.serve.api_server import ServingTokenGeneratorSettings, fastapi_app
-from max.serve.config import APIType, Settings
+from max.serve.config import Settings
 from max.serve.pipelines.echo_gen import EchoTokenGenerator
 from max.serve.pipelines.reset_prefix_cache import ResetPrefixCacheBackend
 from tests.serve.conftest import async_timeout
@@ -72,7 +72,7 @@ def app(mock_pipeline_config: PipelineConfig) -> Generator[FastAPI, None, None]:
         tokenizer=MockTokenizer(),
     )
     app = fastapi_app(
-        Settings(api_types=[APIType.OPENAI], use_heartbeat=False),
+        Settings(use_heartbeat=False),
         serving_settings,
     )
     yield app

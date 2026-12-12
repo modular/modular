@@ -234,6 +234,8 @@ def _in_stream_error(status_code: int, message: str) -> str:
 
 
 router = APIRouter(prefix="/v1")
+common_router = APIRouter(prefix="/v1")
+audio_router = APIRouter(prefix="/v1")
 logger = logging.getLogger("max.serve")
 _tracer = otel_trace.get_tracer("max.serve")
 
@@ -3032,7 +3034,7 @@ def _waveform_from_output(
     return content.samples, content.sample_rate
 
 
-@router.post("/audio/speech", response_model=None)
+@audio_router.post("/audio/speech", response_model=None)
 async def openai_create_speech(request: Request) -> Response:
     """Generates audio from text, returning a WAV body.
 
@@ -3880,7 +3882,7 @@ async def openai_create_completion(
         raise HTTPException(status_code=400, detail="Value error.") from e
 
 
-@router.get("/health")
+@common_router.get("/health")
 async def health() -> Response:
     """Health check."""
     return Response(status_code=200)
@@ -3912,7 +3914,7 @@ def _resolve_max_model_len(request: Request) -> int | None:
     return max_model_len
 
 
-@router.get("/models", response_model=None)
+@common_router.get("/models", response_model=None)
 async def openai_get_models(request: Request) -> ListModelsResponse:
     """Lists the models this server serves."""
     pipeline: TokenGeneratorPipeline = request.app.state.pipeline
@@ -3943,7 +3945,7 @@ async def openai_get_models(request: Request) -> ListModelsResponse:
     return ListModelsResponse(object="list", data=model_list)
 
 
-@router.get("/models/{model_id}", response_model=None)
+@common_router.get("/models/{model_id}", response_model=None)
 async def openai_get_model(model_id: str, request: Request) -> Model:
     """Describes one served model."""
     pipeline: TokenGeneratorPipeline = request.app.state.pipeline

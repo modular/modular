@@ -18,16 +18,8 @@ paths:
         [Open Responses](https://huggingface.co/blog/open-responses)
         specification.
 
-        This endpoint is off by default. To enable it, add `responses` to the
-        `MAX_SERVE_API_TYPES` environment variable before you start the
-        server:
-
-        ```
-        export MAX_SERVE_API_TYPES='["openai","responses"]'
-        ```
-
-        Keep `openai` in the list, or the server doesn't serve the OpenAI
-        routes, such as `/v1/models` and `/v1/chat/completions`.
+        This endpoint is enabled automatically for image, video, and audio
+        generation models.
 
         This endpoint doesn't support streaming. If you set `stream` to
         `true`, the server returns a `422` error.
