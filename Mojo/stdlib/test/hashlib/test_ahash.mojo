@@ -69,7 +69,7 @@ def test_avalanche() raises:
     hashes1.append(hash_bytes[hasher1](data))
 
     for i in range(256):
-        unsafe_memset_zero(data.unsafe_ptr(), 256)
+        unsafe_memset_zero(data.ptr(), 256)
         var v = 1 << (i & 7)
         data[i >> 3] = UInt8(v)
         hashes0.append(hash_bytes[hasher0](data))
@@ -135,7 +135,7 @@ def test_seeded_diffusion() raises:
     hashes1.append(hash_seeded_bytes(data, seed1))
 
     for i in range(256):
-        unsafe_memset_zero(data.unsafe_ptr(), 256)
+        unsafe_memset_zero(data.ptr(), 256)
         var v = 1 << (i & 7)
         data[i >> 3] = UInt8(v)
         hashes0.append(hash_seeded_bytes(data, seed0))

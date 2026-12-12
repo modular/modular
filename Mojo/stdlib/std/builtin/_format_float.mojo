@@ -185,7 +185,7 @@ def _write_float[
             writer.write_string(
                 StringSpan(
                     unsafe_from_utf8=Span(
-                        unsafe_ptr=digits.unsafe_ptr().unsafe_offset(pos + 1),
+                        unsafe_ptr=digits.ptr().unsafe_offset(pos + 1),
                         length=11 - pos,
                     )
                 )
@@ -211,7 +211,7 @@ def _write_float[
             writer.write_string(
                 StringSpan(
                     unsafe_from_utf8=Span(
-                        unsafe_ptr=frac_digits.unsafe_ptr(),
+                        unsafe_ptr=frac_digits.ptr(),
                         length=frac_len,
                     )
                 )

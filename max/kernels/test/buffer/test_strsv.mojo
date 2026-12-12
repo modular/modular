@@ -24,7 +24,7 @@ def strsv[
     var L_ptr = L_ptr_in
     var n: Int = size
     var x_solved_storage = Array[Float32, simd_width * simd_width](fill={})
-    var x_solved_ptr = x_solved_storage.unsafe_ptr()
+    var x_solved_ptr = x_solved_storage.ptr()
     var x_solved = x_solved_ptr
 
     while True:
@@ -100,10 +100,10 @@ def test_strsv() raises:
     var x0_stack = Array[Float32, size](fill={})
     var x1_stack = Array[Float32, size](fill={})
 
-    var L = l_stack.unsafe_ptr()
-    var x0_ptr = x0_stack.unsafe_ptr()
+    var L = l_stack.ptr()
+    var x0_ptr = x0_stack.ptr()
     var x0 = x0_ptr
-    var x1_ptr = x1_stack.unsafe_ptr()
+    var x1_ptr = x1_stack.ptr()
     var x1 = x1_ptr
 
     fill_L[size](L)

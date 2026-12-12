@@ -243,12 +243,12 @@ def test_pointer_to_address_space_var() raises:
     var x = Array[Int, 1](uninitialized=True)
     var ptr = Pointer(to=x)
     comptime assert type_of(ptr).address_space == .shared
-    assert_equal(Int(ptr), Int(x.unsafe_ptr()))
+    assert_equal(Int(ptr), Int(x.ptr()))
 
 
 def test_unsafe_assume_init() raises:
     var storage = Array[Int, 3].uninitialized()
-    var uninit_ptr = storage.unsafe_ptr()
+    var uninit_ptr = storage.ptr()
     var ptr = uninit_ptr.unsafe_assume_init()
 
     comptime assert type_of(ptr).T == Int

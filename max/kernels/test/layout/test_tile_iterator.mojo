@@ -35,7 +35,7 @@ def test_contiguous_walk() raises:
     _fill(data)
 
     var it = TileTensorIter[.int32, _, _](
-        data.unsafe_ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
+        data.ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
     )
     assert_equal(Int(it.stride), TILE_SIZE)
 
@@ -53,7 +53,7 @@ def test_circular_wrap() raises:
     _fill(data)
 
     var it = TileTensorIter[.int32, _, _, circular=True](
-        data.unsafe_ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
+        data.ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
     )
     for step in range(2 * NUM_TILES + 1):
         assert_equal(Int(it.offset), (step % NUM_TILES) * TILE_SIZE)
@@ -66,7 +66,7 @@ def test_next_and_iadd() raises:
     _fill(data)
 
     var it = TileTensorIter[.int32, _, _, circular=True](
-        data.unsafe_ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
+        data.ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
     )
     # `next` and `next_unsafe` leave the original untouched and wrap.
     assert_equal(Int(it.next(1).offset), TILE_SIZE)
@@ -100,7 +100,7 @@ def test_explicit_stride_and_offset() raises:
         ],
         _,
     ](
-        data.unsafe_ptr(),
+        data.ptr(),
         Layout(
             Coord[ComptimeInt[2], ComptimeInt[4]](),
             Coord[ComptimeInt[12], ComptimeInt[1]](),
@@ -122,7 +122,7 @@ def test_masked_carries_valid_rows() raises:
     _fill(data)
 
     var it = TileTensorIter[.int32, _, _, masked=True](
-        data.unsafe_ptr(),
+        data.ptr(),
         row_major[TILE_ROWS, TILE_COLS](),
         bound=TOTAL,
         num_valid_rows=1,
@@ -138,7 +138,7 @@ def test_reshape_and_bitcast() raises:
     _fill(data)
 
     var it = TileTensorIter[.int32, _, _, circular=True](
-        data.unsafe_ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
+        data.ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
     )
     it._incr()
 
@@ -163,7 +163,7 @@ def test_from_tensor() raises:
     var data = Array[Int32, TOTAL](uninitialized=True)
     _fill(data)
     var tensor = TileTensor(
-        data.unsafe_ptr(), row_major[NUM_TILES * TILE_ROWS, TILE_COLS]()
+        data.ptr(), row_major[NUM_TILES * TILE_ROWS, TILE_COLS]()
     )
 
     var it = TileTensorIter[.int32, _, _, circular=True](

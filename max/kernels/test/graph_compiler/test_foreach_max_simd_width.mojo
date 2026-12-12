@@ -31,7 +31,7 @@ def widest_call[
     """Runs `_foreach` over `n` elements; returns the widest call it made,
     after checking the calls visited every element exactly once."""
     var storage = Array[Int, 1](fill=0)
-    var widest = storage.unsafe_ptr()
+    var widest = storage.ptr()
     var visits = List[Int](length=n, fill=0)
     var counts = visits.unsafe_ptr()
 
@@ -57,7 +57,7 @@ def dynamic(limit: Int) -> Scalar[DType.int]:
 
 def test_no_limit() raises:
     var storage = Array[Int, 1](fill=0)
-    var widest = storage.unsafe_ptr()
+    var widest = storage.ptr()
 
     def body[width: Int, alignment: Int = 1](idx: Coord) {var widest}:
         widest[unsafe_offset=0] = max(widest[unsafe_offset=0], width)

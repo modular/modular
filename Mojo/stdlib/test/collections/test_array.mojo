@@ -289,7 +289,7 @@ def test_array_default_init() raises:
 def test_array_int_pointer() raises:
     var arr: Array[Int, 3] = [0, 10, 20]
 
-    var ptr = arr.unsafe_ptr()
+    var ptr = arr.ptr()
     assert_equal(ptr.unsafe_offset(0)[], 0)
     assert_equal(ptr.unsafe_offset(1)[], 10)
     assert_equal(ptr.unsafe_offset(2)[], 20)
@@ -365,7 +365,7 @@ def test_array_uninitialized_in_parametric_address_space() raises:
         comptime assert (
             type_of(Pointer(to=storage)).address_space == address_space
         )
-        var ptr = storage.unsafe_ptr().unsafe_assume_init()
+        var ptr = storage.ptr().unsafe_assume_init()
         ptr[] = 7
         ptr.unsafe_offset(1)[] = 8
         return Span(storage).unsafe_assume_init()[0]
@@ -429,7 +429,7 @@ def test_unsafe_ptr() raises:
     for i in range(N):
         arr[i] = i
 
-    var ptr = arr.unsafe_ptr()
+    var ptr = arr.ptr()
     for i in range(N):
         assert_equal(arr[i], ptr.unsafe_offset(i)[])
 
@@ -437,7 +437,7 @@ def test_unsafe_ptr() raises:
 def test_ptr() raises:
     var arr: Array[Int, 3] = [1, 2, 3]
     var ptr = arr.ptr()
-    assert_equal(Int(ptr), Int(arr.unsafe_ptr()))
+    assert_equal(Int(ptr), Int(arr.ptr()))
     assert_equal(ptr[], 1)
     ptr[] = 10
     assert_equal(arr[0], 10)

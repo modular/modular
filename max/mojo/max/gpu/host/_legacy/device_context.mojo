@@ -3251,7 +3251,7 @@ struct LegacyDeviceExternalFunction[
                     shared_mem_bytes.or_else(0),
                     attributes.unsafe_ptr(),
                     len(attributes),
-                    metal_args_addrs.unsafe_ptr(),
+                    metal_args_addrs.ptr(),
                     UInt32(num_args),
                     no_arg_sizes,
                 ),

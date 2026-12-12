@@ -279,7 +279,7 @@ def test_fill_multibyte() raises:
 def test_ref() raises:
     var l: Array[Int, 3] = [1, 2, 3]
     var s = Span(l)
-    assert_true(s.as_ref() == Pointer(to=l.unsafe_ptr()[]))
+    assert_true(s.as_ref() == Pointer(to=l.ptr()[]))
 
 
 def test_reversed() raises:

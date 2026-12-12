@@ -27,7 +27,7 @@ def main():
         numFixedArgs=__mlir_attr[`2 : index`],
         _type=None,
     ](
-        out.unsafe_ptr(),
+        out.ptr(),
         Int32(6),
         Int8(-1),
         UInt8(255),

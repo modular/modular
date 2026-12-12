@@ -132,7 +132,7 @@ struct _DirHandle:
             "readdir", Optional[Pointer[_DirentLinux, MutUntrackedOrigin]]
         ](self._handle):
             ref name = ep.unsafe_take_pointee().name
-            var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
+            var name_ptr = name.ptr().unsafe_bitcast[Byte]()
             var name_str = StringSpan(
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,
@@ -159,7 +159,7 @@ struct _DirHandle:
             "readdir", Optional[Pointer[_DirentMacOS, MutUntrackedOrigin]]
         ](self._handle):
             ref name = ep.unsafe_take_pointee().name
-            var name_ptr = name.unsafe_ptr().unsafe_bitcast[Byte]()
+            var name_ptr = name.ptr().unsafe_bitcast[Byte]()
             var name_str = StringSpan(
                 unsafe_from_utf8=Span(
                     unsafe_ptr=name_ptr,

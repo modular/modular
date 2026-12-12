@@ -321,7 +321,7 @@ def _test_module_object_api(cpy: CPython) raises:
 
     var funcs = Array[PyMethodDef, 1](fill={})
     # returns 0 on success, -1 on failure
-    assert_equal(cpy.PyModule_AddFunctions(mod, funcs.unsafe_ptr()), 0)
+    assert_equal(cpy.PyModule_AddFunctions(mod, funcs.ptr()), 0)
 
     var n = cpy.PyLong_FromSsize_t(0)
     var name = "n"

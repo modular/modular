@@ -350,7 +350,7 @@ def bench_write_utf8(mut b: Bencher, input: BenchInput) raises:
         for _ in range(10**6 // input.length):
             for i in range(len(codepoints)):
                 var res = black_box(codepoints.unsafe_get(i)).unsafe_write_utf8(
-                    black_box(data).unsafe_ptr()
+                    black_box(data).ptr()
                 )
                 keep(res)
 

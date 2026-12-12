@@ -127,14 +127,14 @@ def test_variadic_snprintf() raises:
     # int snprintf(char *buf, size_t size, const char *fmt, ...);
     var buf = Array[c_char, 64](fill=0)
     var written = external_call["snprintf", c_int, num_fixed_args=3](
-        buf.unsafe_ptr(),
+        buf.ptr(),
         c_size_t(len(buf)),
         "score: %d/%d".as_c_string_span(),
         c_int(7),
         c_int(10),
     )
     assert_equal(written, c_int(11))
-    var text = CStringSpan(unsafe_from_ptr=buf.unsafe_ptr())
+    var text = CStringSpan(unsafe_from_ptr=buf.ptr())
     assert_equal(String(from_utf8=text.as_bytes()), "score: 7/10")
 
 

@@ -129,7 +129,7 @@ struct Pipe:
             Error: If the pipe could not be created or configured.
         """
         var pipe_fds = Array[c_int, 2](fill=0)
-        if pipe(pipe_fds.unsafe_ptr()) < 0:
+        if pipe(pipe_fds.ptr()) < 0:
             raise Error("Failed to create pipe")
 
         if in_close_on_exec:

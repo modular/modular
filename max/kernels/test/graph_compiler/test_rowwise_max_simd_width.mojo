@@ -52,10 +52,10 @@ def widest_load[
     after checking every row's sum. With `width_one_launch`, launches at width
     1 with no limit instead of through `_rowwise`."""
     var storage = Array[Int, 1 + ROWS](fill=0)
-    var stats = storage.unsafe_ptr()
+    var stats = storage.ptr()
     # Rows run in parallel, so the widest width is kept with an atomic max.
     var widest_storage = Array[Scalar[DType.int], 1](fill=0)
-    var widest = widest_storage.unsafe_ptr()
+    var widest = widest_storage.ptr()
 
     def body[
         params: rowwise.ContextParams

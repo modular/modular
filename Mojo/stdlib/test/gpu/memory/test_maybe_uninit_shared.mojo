@@ -92,7 +92,7 @@ def pointer_write_kernel(output: MutPointer[Int32, MutUntrackedOrigin]):
     @__address_space(.shared)
     var storage = Array[Int32, 4].uninitialized()
     # SAFETY: Thread 0 writes every element before any thread reads one.
-    var ptr = storage.unsafe_ptr().unsafe_assume_init()
+    var ptr = storage.ptr().unsafe_assume_init()
     comptime assert type_of(ptr).address_space == .shared
     if thread_idx.x == 0:
         # SAFETY: The elements are uninitialized `Int32`s, so there is nothing
@@ -113,7 +113,7 @@ def parametric_address_space_kernel[
     @__address_space(address_space)
     var storage = Array[Int32, 1].uninitialized()
     # SAFETY: Thread 0 writes the element before any thread reads it.
-    var ptr = storage.unsafe_ptr().unsafe_assume_init()
+    var ptr = storage.ptr().unsafe_assume_init()
     comptime assert type_of(ptr).address_space == address_space
     if thread_idx.x == 0:
         ptr.write(7)

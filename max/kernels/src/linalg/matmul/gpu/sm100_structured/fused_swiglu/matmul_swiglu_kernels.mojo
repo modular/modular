@@ -1670,8 +1670,8 @@ def blackwell_swiglu_warp_specialized_kernel[
     ref smem = smem_bytes.unsafe_bitcast[SmemType]()[]
     var ptr_tmem_addr: MutPointer[
         UInt32, origin_of(smem.tmem_addr), address_space=.shared
-    ] = smem.tmem_addr.unsafe_ptr()
-    var tmem_dealloc_mbar = smem.tmem_dealloc_mbar.unsafe_ptr()
+    ] = smem.tmem_addr.ptr()
+    var tmem_dealloc_mbar = smem.tmem_dealloc_mbar.ptr()
     var c_out_smem = smem_bytes.unsafe_offset(c_out_smem_offset).unsafe_bitcast[
         Scalar[c_type]
     ]()

@@ -146,7 +146,7 @@ struct Label(Movable):
 
 @export("label_id_plus_length")
 def label_id_plus_length(label: Label) abi(.c) -> c_int:
-    var length = Int(external_call["strlen", c_size_t](label.name.unsafe_ptr()))
+    var length = Int(external_call["strlen", c_size_t](label.name.ptr()))
     return label.id * 100 + c_int(length)
 
 
