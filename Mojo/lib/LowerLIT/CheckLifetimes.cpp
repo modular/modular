@@ -5945,27 +5945,32 @@ void DestructorInsertion::checkOriginAccesses(
     (void)scheduleNeededDtors(access, dtorInserter);
 }
 
-/// If the specified valueRef corresponds to a trivial value or subfield, clear
-/// the bits associated with it in 'bits'.  This is recursive, because valueRef
-/// may refer to a subfield of the overall value.
+/// Treat consumed trivial fields as live only when a whole-object destructor
+/// will run on this value or one of its enclosing values.
 static void clearTrivialFields(ValueRef valueRef, Type valueType,
-                               BitVector &bits, ValueSet &valueSet) {
-  // If all the bits are already clear, we're done.
-  if (valueRef.isAllMissing(bits))
+                               BitVector &bits, ValueSet &valueSet,
+                               bool destroyAsWhole = false) {
+  // A consumed whole-object bit (e.g. from mark_destroyed in a destructor)
+  // means cleanup is fieldwise unless an enclosing destructor will run.
+  destroyAsWhole = destroyAsWhole || !bits.test(valueRef.endBit - 1);
+  if (valueRef.isAllMissing(bits) ||
+      (!destroyAsWhole && valueRef.isAllPresent(bits)))
     return;
 
-  // If this value is trivial then clear the bits and we're done!
-  if (valueSet.isTrivial(valueType, /*isIndirect=*/false)) {
+  // A consumed trivial field does not prevent whole-object destruction.
+  // Ignore it here so a partial-destruction diagnostic points to a field
+  // that actually prevents the destructor from running.
+  if (destroyAsWhole && valueSet.isTrivial(valueType, /*isIndirect=*/false)) {
     valueRef.markBits(bits, false);
     return;
   }
 
   auto valueDRType = sugarDynCast<LIT::StructType>(valueType);
-  if (!valueDRType) // Trait values are not trivial.
+  // Without a struct layout (e.g. for a generic trait-bound value), there
+  // are no tracked fields to visit.
+  if (!valueDRType)
     return;
 
-  // Otherwise, this may be a subfield of an overall value.  Zoom in to see if
-  // valueRef is referring to a trivial subfield of the overall object.
   unsigned nextBit = 0;
   for (auto field : valueSet.getTypeDeclInfo()
                         .getStructInfoForType(valueDRType)
@@ -5979,11 +5984,8 @@ static void clearTrivialFields(ValueRef valueRef, Type valueType,
     Type fieldType = field.getReboundType(
         valueDRType, valueSet.getTypeDeclInfo().getEvaluationContext());
     unsigned numBits = valueSet.getTypeDeclInfo().getNumFieldsInType(fieldType);
-    // If this field has consumed bits, and if has trivial type, force it
-    // back to being non-consumed.  This can allow the proper correctness
-    // check to work and make the error diagnostic more accurate.
-    ValueRef subFieldBits = valueRef.getSubfield(nextBit, numBits);
-    clearTrivialFields(subFieldBits, fieldType, bits, valueSet);
+    clearTrivialFields(valueRef.getSubfield(nextBit, numBits), fieldType, bits,
+                       valueSet, destroyAsWhole);
     nextBit += numBits;
   }
 }
@@ -6169,9 +6171,7 @@ bool DestructorInsertion::scheduleNeededDtors(ValueRef use,
   // including the trivial parts that are cleared next.
   bool endsLifetime = use.isAllMissing(consumedValues);
 
-  // Trivial types don't have __del__ methods and can't be tracked, so if
-  // this is referring to one of them, make sure to clear the bits so we
-  // don't think they need to be destroyed.
+  // Prior uses of trivial fields do not prevent whole-object destruction.
   clearTrivialFields(use, valueType, consumedValues, valueSet);
 
   // If we need to destroy the whole value, we can just use an empty BitVector,

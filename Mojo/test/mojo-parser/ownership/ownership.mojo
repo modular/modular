@@ -1581,6 +1581,17 @@ def test_unknown_destroy_witness[T: Deinitable](var value: T):
     # CHECK: hlcf.return
 
 
+# CHECK-LABEL: lit.struct.decl @RegisterWrapper
+struct RegisterWrapper[T: TrivialRegisterPassable](TrivialRegisterPassable):
+    var payload: Self.T
+
+    # CHECK: lit.fn @"__deinit__
+    # CHECK-NEXT: [[PAYLOAD:%.*]] = lit.ref.struct.ger %self[payload]
+    # CHECK-NEXT: lit.call[{{.*}}@Deinitable, "__deinit__{{.*}}([[PAYLOAD]])
+    # CHECK-NOT: lit.call
+    # CHECK: hlcf.return
+
+
 # CHECK-LABEL: lit.struct.decl @TestConditionallyLinearType
 struct TestConditionallyLinearType[T: Movable](
     Deinitable where conforms_to(T, Deinitable), Movable where False

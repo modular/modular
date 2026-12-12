@@ -111,11 +111,25 @@ struct TrivialFieldGen[T: Movable & Deinitable](Movable):
 
 
 # CHECK-LABEL: lit.struct.decl @TestTrivialRegisterPassable
-# CHECK: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <{:scalar<bool> true}>
+# CHECK: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <#kgen.get_witness<:{{.*}} T, @{{.*}}::@Deinitable, "__unsafe_is_trivially_deinitable">>
 # CHECK: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <{:scalar<bool> true}>
 # CHECK: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <{:scalar<bool> true}>
 struct TestTrivialRegisterPassable[T: TrivialRegisterPassable](Copyable):
     var _value: Self.T
+
+
+struct RegisterField[trivial: Bool](TrivialRegisterPassable):
+    comptime __unsafe_is_trivially_deinitable = Self.trivial
+    var value: Int
+
+
+# CHECK-LABEL: lit.struct.decl @RegisterFieldWrapper
+struct RegisterFieldWrapper(ImplicitlyCopyable):
+    var value: RegisterField[False]
+
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_deinitable: !Bool = <{:scalar<bool> false}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_movable: !Bool = <{:scalar<bool> true}>
+    # CHECK-DAG: lit.alias.decl __unsafe_is_trivially_copyable: !Bool = <{:scalar<bool> true}>
 
 
 # MOCO-3862: overriding a base trait's defaulted `__init__` while conforming to

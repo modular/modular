@@ -45,8 +45,8 @@ struct DtorExample2(AnyType, RegisterPassable):
 
 
 # CHECK-LABEL: lit.struct.decl @DtorExample3
-# Trivial destructor RPT is obviously trivial
-# CHECK: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = {:scalar<bool> true}
+# The destructor flag follows the field's witness even under an RPTrivial bound.
+# CHECK: kgen.witness "__unsafe_is_trivially_deinitable" : !Bool = #kgen.get_witness<:{{.*}} T, @{{.*}}::@Deinitable, "__unsafe_is_trivially_deinitable">
 struct DtorExample3[T: RPTTrait](Movable where False):
     var thing: Self.T
 

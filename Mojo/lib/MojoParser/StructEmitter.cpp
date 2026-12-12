@@ -1124,13 +1124,18 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
                                                   fieldASTDecl.getLoc())))
       return nullptr;
 
-    if (ASTType(fieldOp.getType())
-            .isTrivialRegisterType(fieldASTDecl.getLoc(), shared))
-      continue; // skip MLIR types and TrivialRegisterPassable types.
+    ASTType fieldType = fieldOp.getType();
+    if (kind == SpecialFunctionKind::kDeinit) {
+      // Raw MLIR fields have no destructor witness.
+      if (!fieldType.getDecl(shared))
+        continue;
+    } else if (fieldType.isTrivialRegisterType(fieldASTDecl.getLoc(), shared)) {
+      continue;
+    }
 
     TypedAttr fieldIsTrivial =
         getScalarBool(shared.getEvaluationContext().getAndFold<GetWitnessAttr>(
-            PValue(fieldOp.getType()), traitSymbol, witnessName, boolType));
+            PValue(fieldType), traitSymbol, witnessName, boolType));
     // Relying on POC::And for folding.
     ret = ParamOperatorAttr::get(POC::And, ret, fieldIsTrivial);
   }
