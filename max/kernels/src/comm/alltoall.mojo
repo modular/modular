@@ -12,20 +12,21 @@
 # ===----------------------------------------------------------------------=== #
 """Multi-GPU all-to-all over peer-to-peer reads.
 
-Every device of a group splits its input into `group_size` equal chunks along
-a split axis, sends chunk `j` to the group's rank `j`, and concatenates the
+Every device of a group splits its input into `group_size` chunks along a
+split axis, sends chunk `j` to the group's rank `j`, and concatenates the
 chunks it receives, in source rank order, along a concat axis. It is
 `torch.distributed.all_to_all_single` generalized to any pair of axes, and
-the transpose of a sharding from one tensor axis to another.
+the transpose of a sharding from one tensor axis to another. The chunks may
+differ in size, but every input of a group splits the same way.
 
 Each device pulls its chunks straight out of its peers' inputs, the way the
 P2P allgather does, between a start and an end barrier on the shared
 `Signal` buffers. A chunk is never contiguous in general: viewed against the
-input it is `outer_s` runs of `in_inner` elements, one every
-`group_size * in_inner`, and viewed against the output it is `outer_c` runs
-of `out_inner` elements, again one every `group_size * out_inner`. Both views
-number the chunk's elements in the same row-major order, so one flat chunk
-index addresses both sides of every copy.
+input it is `outer_s` runs of `in_inner` elements, one every `in_row`, and
+viewed against the output it is `outer_c` runs of `out_inner` elements, one
+every `group_size * out_inner`. Both views number the chunk's elements in the
+same row-major order, so one flat chunk index addresses both sides of every
+copy.
 """
 
 from std.collections import Array
@@ -76,14 +77,17 @@ def _all_to_all_p2p_kernel[
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     chunk_len: Int64,
     in_inner: Int64,
+    in_offset: Int64,
+    in_row: Int64,
     out_inner: Int64,
     my_rank: Int32,
 ):
     """Pulls this rank's chunk out of every peer's input.
 
     `srcs` and `rank_sigs` are this device's group, indexed by group rank,
-    and `my_rank` is its rank in the group. `in_inner` and `out_inner` are
-    multiples of `simd_width`, so no vector straddles two runs.
+    and `my_rank` is its rank in the group. `in_inner`, `in_offset`,
+    `in_row` and `out_inner` are multiples of `simd_width`, so no vector
+    straddles two runs.
     """
     comptime alignment = align_of[SIMD[dtype, simd_width]]()
 
@@ -99,9 +103,10 @@ def _all_to_all_p2p_kernel[
     )
 
     var _in_inner = Int(in_inner)
+    var _in_offset = Int(in_offset)
+    var _in_row = Int(in_row)
     var _out_inner = Int(out_inner)
     var num_vectors = Int(chunk_len) // simd_width
-    var in_row = ngpus * _in_inner
     var out_row = ngpus * _out_inner
 
     with PDL():
@@ -113,7 +118,7 @@ def _all_to_all_p2p_kernel[
         for idx in range(global_tid, num_vectors, stride):
             var f = idx * simd_width
             var src_off = (
-                (f // _in_inner) * in_row + _my_rank * _in_inner + f % _in_inner
+                (f // _in_inner) * _in_row + _in_offset + f % _in_inner
             )
             var dst_base = (f // _out_inner) * out_row + f % _out_inner
             # Issue every peer's read before any store, for `ngpus`-way
@@ -151,18 +156,17 @@ def _launch_all_to_all[
     group_sigs: Array[MutPointer[Signal, MutAnyOrigin], group_size],
     chunk_len: Int,
     in_inner: Int,
+    in_offset: Int,
+    in_row: Int,
     out_inner: Int,
+    grid_vectors: Int,
     max_num_blocks: Int,
     ctx: DeviceContext,
     loc_rank: Int,
 ) raises:
     comptime BLOCK_SIZE = 256
     var grid_size = max(
-        1,
-        min(
-            max_num_blocks,
-            ceildiv(ceildiv(chunk_len, simd_width), BLOCK_SIZE),
-        ),
+        1, min(max_num_blocks, ceildiv(grid_vectors, BLOCK_SIZE))
     )
     comptime kernel = _all_to_all_p2p_kernel[
         dtype,
@@ -177,6 +181,8 @@ def _launch_all_to_all[
         group_sigs,
         Int64(chunk_len),
         Int64(in_inner),
+        Int64(in_offset),
+        Int64(in_row),
         Int64(out_inner),
         Int32(loc_rank),
         grid_dim=grid_size,
@@ -197,6 +203,8 @@ def all_to_all[
     output: MutPointer[Scalar[dtype], MutAnyOrigin],
     num_elements: Int,
     in_inner: Int,
+    in_offset: Int,
+    in_row: Int,
     out_inner: Int,
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     ctx: DeviceContext,
@@ -207,18 +215,25 @@ def all_to_all[
 
     Rank `r` of a group splits its input into `group_size` chunks and sends
     chunk `j` to the group's rank `j`; each rank's output is the chunks it
-    receives, from source rank `0` to `group_size - 1`. In tensor terms,
-    with the input split along axis `a` and the output concatenated along
-    axis `b`:
+    receives, from source rank `0` to `group_size - 1`. Every input of a
+    group splits the same way, so each rank receives one size of chunk. In
+    tensor terms, with the input split along axis `a`, the output
+    concatenated along axis `b`, and `inner` the product of the input's
+    dims after `a`:
 
-    - `in_inner` is the product of the input's dims from `a` on, divided by
-      `group_size`: one chunk's contiguous run in the input.
+    - `in_inner` is this rank's chunk size along `a` times `inner`: the
+      chunk's contiguous run in the input.
+    - `in_offset` is the chunks of the lower ranks along `a` times `inner`:
+      where the run starts in every input row.
+    - `in_row` is the input's size along `a` times `inner`: the input row.
     - `out_inner` is the product of the output's dims from `b` on, divided
       by `group_size`: one chunk's contiguous run in the output.
 
-    `in_inner == out_inner == num_elements / group_size` is the plain
-    `all_to_all_single` over a leading axis. The caller launches one
-    instance per device in parallel (e.g. via `_launch_device_collective`).
+    Equal chunks over a leading axis, with `in_row == num_elements`,
+    `in_inner == out_inner == num_elements / group_size` and `in_offset ==
+    r * in_inner`, are the plain `all_to_all_single`. The caller launches
+    one instance per device in parallel (e.g. via
+    `_launch_device_collective`).
 
     World view vs. group: `ngpus` is the total number of devices;
     `input_ptrs` and `rank_sigs` carry every device's, indexed by global
@@ -234,9 +249,12 @@ def all_to_all[
 
     Args:
         input_ptrs: Every device's input, indexed by global rank.
-        output: This device's output, `num_elements` elements.
-        num_elements: Elements in every input and output of this group.
-        in_inner: One chunk's contiguous run in the input, in elements.
+        output: This device's output, `group_size` of its chunks.
+        num_elements: Elements in every input of this group.
+        in_inner: This rank's chunk's contiguous run in the input, in
+            elements.
+        in_offset: Where that run starts in every input row, in elements.
+        in_row: The input row the runs repeat over, in elements.
         out_inner: One chunk's contiguous run in the output, in elements.
         rank_sigs: Every device's Signal pointer, indexed by global rank.
         ctx: Device context for this GPU.
@@ -245,7 +263,7 @@ def all_to_all[
 
     Raises:
         Error: P2P access is not available, or the chunk geometry does not
-            divide `num_elements`.
+            fit the input.
     """
     comptime assert (
         group_size >= 2
@@ -258,31 +276,32 @@ def all_to_all[
     var group_start = ualign_down(my_rank, group_size)
     var loc_rank = my_rank - group_start
 
-    if num_elements % group_size != 0:
-        raise Error(
-            String(
-                "all_to_all: ",
-                num_elements,
-                " elements do not split into ",
-                group_size,
-                " chunks",
-            )
-        )
-    var chunk_len = num_elements // group_size
     # Shapes are uniform within a group, so every rank returns here together.
-    if chunk_len == 0:
+    if num_elements == 0:
         return
     if (
-        in_inner <= 0
-        or out_inner <= 0
-        or chunk_len % in_inner != 0
-        or chunk_len % out_inner != 0
+        in_row <= 0
+        or num_elements % in_row != 0
+        or in_inner < 0
+        or in_offset < 0
+        or in_offset + in_inner > in_row
     ):
         raise Error(
             String(
-                "all_to_all: runs of ",
+                "all_to_all: a run of ",
                 in_inner,
-                " and ",
+                " elements at ",
+                in_offset,
+                " does not fit input rows of ",
+                in_row,
+            )
+        )
+    # A rank whose chunk is empty still meets its peers at the barriers.
+    var chunk_len = num_elements // in_row * in_inner
+    if chunk_len > 0 and (out_inner <= 0 or chunk_len % out_inner != 0):
+        raise Error(
+            String(
+                "all_to_all: runs of ",
                 out_inner,
                 " elements do not tile a chunk of ",
                 chunk_len,
@@ -311,10 +330,18 @@ def all_to_all[
     # aligned; graph buffers are allocated aligned.
     comptime simd_width = simd_width_of[dtype, target=ctx.target]()
     comptime vector_bytes = align_of[SIMD[dtype, simd_width]]()
-    var aligned = in_inner % simd_width == 0 and out_inner % simd_width == 0
+    var aligned = (
+        in_inner % simd_width == 0
+        and in_offset % simd_width == 0
+        and in_row % simd_width == 0
+        and out_inner % simd_width == 0
+    )
     aligned = aligned and Int(output) % vector_bytes == 0
     comptime for i in range(group_size):
         aligned = aligned and Int(group_srcs[i]) % vector_bytes == 0
+    # The barriers pair blocks by id, so every rank of the group launches the
+    # same grid, sized for an average chunk whatever this rank's path.
+    var grid_vectors = ceildiv(num_elements // group_size, simd_width)
 
     if aligned:
         _launch_all_to_all[dtype, group_size, simd_width, domain_id](
@@ -323,7 +350,10 @@ def all_to_all[
             group_sigs,
             chunk_len,
             in_inner,
+            in_offset,
+            in_row,
             out_inner,
+            grid_vectors,
             max_num_blocks,
             ctx,
             loc_rank,
@@ -335,7 +365,10 @@ def all_to_all[
             group_sigs,
             chunk_len,
             in_inner,
+            in_offset,
+            in_row,
             out_inner,
+            grid_vectors,
             max_num_blocks,
             ctx,
             loc_rank,

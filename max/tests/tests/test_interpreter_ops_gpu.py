@@ -4487,6 +4487,46 @@ class TestDistributedAllToAllHandler:
                 out.to(CPU()).view(bits).to_numpy(), expected
             )
 
+    @_NEED_2_GPUS
+    def test_all_to_all_takes_uneven_chunks_on_one_axis(self) -> None:
+        """With both axes equal, each device gets its own share of every
+        input's rows, and an empty share stays empty."""
+        gpu0, gpu1 = DeviceRef.GPU(0), DeviceRef.GPU(1)
+        input_types: list[GType[Any]] = [
+            TensorType(DType.float32, [4, 2], gpu0),
+            TensorType(DType.float32, [4, 2], gpu1),
+            GBufferType(DType.uint8, [1024], gpu0),
+            GBufferType(DType.uint8, [1024], gpu1),
+        ]
+
+        with Graph("all_to_all_uneven_test", input_types=input_types) as graph:
+            t0, t1, b0, b1 = graph.inputs
+            results = graph_ops.all_to_all(
+                [t0.tensor, t1.tensor],
+                [b0.buffer, b1.buffer],
+                split_axis=0,
+                concat_axis=0,
+                split_sizes=[4, 0],
+            )
+            graph.output(*results)
+
+        data = np.arange(16, dtype=np.float32).reshape(2, 4, 2)
+        dev0, dev1 = Accelerator(0), Accelerator(1)
+        input_bufs = [
+            Buffer.from_numpy(data[0].copy()).to(dev0),
+            Buffer.from_numpy(data[1].copy()).to(dev1),
+            Buffer(shape=[1024], dtype=DType.uint8, device=dev0),
+            Buffer(shape=[1024], dtype=DType.uint8, device=dev1),
+        ]
+
+        assert _interpreter.can_execute(graph)
+        outputs = _interpreter.execute(graph, input_bufs)
+
+        expected = (np.concatenate(data), np.zeros((0, 2), np.float32))
+        for out, want in zip(outputs, expected, strict=True):
+            assert isinstance(out, Buffer)
+            np.testing.assert_array_equal(out.to(CPU()).to_numpy(), want)
+
 
 class TestDistributedReducescatterSumHandler:
     """Tests for the DistributedReducescatterSumOp interpreter handler."""

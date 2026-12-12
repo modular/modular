@@ -69,18 +69,29 @@ def all_to_all_test[
     in_shape: List[Int],
     split_axis: Int,
     concat_axis: Int,
+    sizes: List[Int] = List[Int](),
 ) raises -> None:
     print(
         t"  all_to_all {dtype} ngpus={ngpus} group={group_size}"
         t" split={split_axis} concat={concat_axis} shape={in_shape}"
+        t" sizes={sizes}"
     )
     var n = group_size
-    var out_shape = in_shape.copy()
-    out_shape[split_axis] //= n
-    out_shape[concat_axis] *= n
+    # Every group splits the same way, into equal chunks unless `sizes` says.
+    var chunks = sizes.copy()
+    if len(chunks) == 0:
+        chunks = List[Int](length=n, fill=in_shape[split_axis] // n)
+    var starts = List[Int](length=n, fill=0)
+    for r in range(1, n):
+        starts[r] = starts[r - 1] + chunks[r - 1]
     var num_elements = _product(in_shape)
-    var in_inner = _product(in_shape, split_axis) // n
-    var out_inner = _product(out_shape, concat_axis) // n
+    var inner = _product(in_shape, split_axis + 1)
+    var out_shapes = List[List[Int]](capacity=ngpus)
+    for i in range(ngpus):
+        var out_shape = in_shape.copy()
+        out_shape[split_axis] = chunks[i % n]
+        out_shape[concat_axis] *= n
+        out_shapes.append(out_shape^)
 
     var in_bufs = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_bufs = List[DeviceBuffer[dtype]](capacity=ngpus)
@@ -91,7 +102,9 @@ def all_to_all_test[
         ref ctx = list_of_ctx[i]
         var alloc = max(num_elements, 1)
         in_bufs.append(ctx.create_buffer_sync[dtype](alloc))
-        out_bufs.append(ctx.create_buffer_sync[dtype](alloc))
+        out_bufs.append(
+            ctx.create_buffer_sync[dtype](max(_product(out_shapes[i]), 1))
+        )
         var host = ctx.enqueue_create_host_buffer[dtype](alloc)
         ctx.synchronize()
         for j in range(num_elements):
@@ -118,8 +131,10 @@ def all_to_all_test[
             in_ptrs,
             out_bufs[i].unsafe_ptr().as_unsafe_any_origin(),
             num_elements,
-            in_inner,
-            out_inner,
+            chunks[i % n] * inner,
+            starts[i % n] * inner,
+            in_shape[split_axis] * inner,
+            _product(out_shapes[i], concat_axis) // n,
             rank_sigs,
             list_of_ctx[i],
             i,
@@ -127,22 +142,23 @@ def all_to_all_test[
     for i in range(ngpus):
         list_of_ctx[i].synchronize()
 
-    var chunk_concat = out_shape[concat_axis] // n
-    var chunk_split = in_shape[split_axis] // n
     for i in range(ngpus):
         ref ctx = list_of_ctx[i]
         var group_start = ualign_down(i, group_size)
         var loc_rank = i - group_start
+        ref out_shape = out_shapes[i]
+        var out_elements = _product(out_shape)
+        var chunk_concat = out_shape[concat_axis] // n
         var host_out = ctx.enqueue_create_host_buffer[dtype](
-            max(num_elements, 1)
+            max(out_elements, 1)
         )
         ctx.enqueue_copy(host_out, out_bufs[i])
         ctx.synchronize()
-        for f in range(num_elements):
+        for f in range(out_elements):
             var coord = _coord(f, out_shape)
             var source = coord[concat_axis] // chunk_concat
             coord[concat_axis] %= chunk_concat
-            coord[split_axis] += loc_rank * chunk_split
+            coord[split_axis] += starts[loc_rank]
             var src_index = _flat(coord, in_shape)
             var expected = _value[dtype](group_start + source, src_index)
             if host_out[f] != expected:
@@ -182,6 +198,12 @@ def main() raises -> None:
     all_to_all_test[.bfloat16, ngpus=2](ctx2, [7, 16, 516], 1, 1)
     # No tokens: every rank returns without a barrier.
     all_to_all_test[.bfloat16, ngpus=2](ctx2, [0, 16, 516], 1, 1)
+    # Uneven chunks: vocab-sharded logits for every row go back to the
+    # replica that owns each row.
+    all_to_all_test[.bfloat16, ngpus=2](ctx2, [7, 512], 0, 1, [3, 4])
+    # An empty chunk still meets its peer at the barriers.
+    all_to_all_test[.bfloat16, ngpus=2](ctx2, [5, 516], 0, 1, [5, 0])
+    all_to_all_test[.float32, ngpus=2](ctx2, [6, 8], 0, 0, [4, 2])
 
     if DeviceContext.number_of_devices() >= 4:
         var ctx4 = _ctxs(4)
@@ -190,6 +212,13 @@ def main() raises -> None:
         all_to_all_test[.bfloat16, ngpus=4](ctx4, [33, 64, 515], 1, 1)
         # Two independent groups of two.
         all_to_all_test[.float32, ngpus=4, group_size=2](ctx4, [5, 8, 64], 1, 1)
+        all_to_all_test[.bfloat16, ngpus=4](ctx4, [9, 64], 0, 1, [2, 0, 6, 1])
+        # Ranks 0 and 3 copy vectors and ranks 1 and 2 copy scalars, and all
+        # four still meet at the barriers.
+        all_to_all_test[.bfloat16, ngpus=4](ctx4, [24, 3], 0, 0, [8, 5, 3, 8])
+        all_to_all_test[.float32, ngpus=4, group_size=2](
+            ctx4, [4, 8, 6], 1, 0, [5, 3]
+        )
 
     if DeviceContext.number_of_devices() >= 8:
         var ctx8 = _ctxs(8)

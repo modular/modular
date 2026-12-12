@@ -564,6 +564,36 @@ class CollectivesTests:
         with pytest.raises(ValueError, match="multiple of the group size"):
             all_to_all(t, split_axis=1, concat_axis=0)
 
+    def test_all_to_all_takes_uneven_split_sizes(self) -> None:
+        """Logits split by vocabulary go back to the replica that owns each
+        row, however unevenly the replicas split the batch."""
+        t_np = np.arange(64, dtype=np.float32).reshape(8, 8)
+        t = transfer_to(
+            Tensor(t_np), DeviceMapping(self.MESH_1D, (Sharded(1),))
+        )
+        sizes = [3, 0, 4, 1]
+        rows = all_to_all(t, split_axis=0, concat_axis=1, split_sizes=sizes)
+        assert rows.placements == (Sharded(0),)
+        starts = np.cumsum([0, *sizes])
+        for i, shard in enumerate(rows.local_shards):
+            np.testing.assert_allclose(
+                shard.to_numpy(), t_np[starts[i] : starts[i + 1]]
+            )
+        np.testing.assert_allclose(rows.to_numpy(), t_np)
+        with pytest.raises(ValueError, match="do not tile"):
+            all_to_all(t, split_axis=0, concat_axis=1, split_sizes=[3, 0, 4, 2])
+        # Over the tp axis of a 2x2 mesh, one launch serves both groups.
+        t2 = transfer_to(
+            Tensor(t_np),
+            DeviceMapping(self.MESH_2D, (Replicated(), Sharded(1))),
+        )
+        rows2 = all_to_all(
+            t2, split_axis=0, concat_axis=1, mesh_axis=1, split_sizes=[3, 5] * 2
+        )
+        for i, shard in enumerate(rows2.local_shards):
+            begin, end = (0, 3) if i % 2 == 0 else (3, 8)
+            np.testing.assert_allclose(shard.to_numpy(), t_np[begin:end])
+
     @pytest.mark.parametrize(
         "source,target", [(-1, 1), (1, -1)], ids=["S-1->S1", "S1->S-1"]
     )

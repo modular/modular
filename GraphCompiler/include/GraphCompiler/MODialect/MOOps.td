@@ -5138,11 +5138,14 @@ def MO_AllToAllOp : MO_DistributedOp<"distributed.all_to_all", [
 ]> {
   let summary = "All-to-all across N devices.";
   let description = [{
-    Each device splits its input into `group_size` equal chunks along
-    `split_axis` and sends chunk `j` to rank `j` of its group; each device's
-    output concatenates the chunks it receives, in source rank order, along
-    `concat_axis`. An output has its input's shape with `split_axis` divided
-    by `group_size` and `concat_axis` multiplied by it.
+    Each device splits its input into `group_size` chunks along `split_axis`
+    and sends chunk `j` to rank `j` of its group; each device's output
+    concatenates the chunks it receives, in source rank order, along
+    `concat_axis`. Every input of a group splits the same way: output `j`'s
+    extent along `split_axis` is the size of chunk `j`, times `group_size`
+    when `split_axis` is also `concat_axis`, and a group's chunks sum to the
+    size of `split_axis`. An output otherwise has its input's shape with
+    `concat_axis` multiplied by `group_size`.
 
     `group_size` splits the devices into contiguous independent groups (e.g.
     the TP groups of DP replicas); inputs must have the same shape within a

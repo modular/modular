@@ -28,7 +28,8 @@ from max import _validation_hooks
 from max.driver import Device
 from max.dtype import DType
 from max.graph import BufferValue, DeviceRef, TensorValue, ops
-from max.graph.dim import Dim, StaticDim
+from max.graph.dim import Dim, DimLike, StaticDim
+from max.graph.ops.all_to_all import check_split_sizes
 from max.graph.ops.allreduce_rms_norm import gamma_dtype_supported
 from max.graph.ops.slice_tensor import SliceIndex
 from max.tensor import tensor as _experimental_tensor
@@ -417,17 +418,49 @@ def reduce_scatter(
         )(t, signal_buffers, scatter_axis, t.mesh.axis_size(axes))
 
 
+def _split_by(
+    value: TensorValue, axis: int, sizes: Sequence[Dim]
+) -> list[TensorValue]:
+    """Returns ``value`` cut along ``axis`` into chunks of ``sizes``."""
+    if isinstance(value.shape[axis], StaticDim) and all(
+        isinstance(size, StaticDim) for size in sizes
+    ):
+        return list(ops.split(value, [int(size) for size in sizes], axis=axis))
+    chunks: list[TensorValue] = []
+    begin: Dim = Dim(0)
+    for size in sizes:
+        indices: list[SliceIndex] = [slice(None)] * (axis + 1)
+        indices[axis] = (
+            slice(
+                ops.shape_to_tensor([begin]),
+                ops.shape_to_tensor([begin + size]),
+                1,
+            ),
+            size,
+        )
+        chunks.append(ops.slice_tensor(value, indices))
+        begin = begin + size
+    return chunks
+
+
 def _all_to_all_group(
     shards: list[Tensor],
     signal_buffers: list[BufferValue | None],
     split_axis: int,
     concat_axis: int,
     group_size: int,
+    split_sizes: list[DimLike] | None,
 ) -> list[TensorValue]:
     values = [TensorValue(s) for s in shards]
-    for v in values:
-        extent = v.shape[split_axis]
-        if isinstance(extent, StaticDim) and extent.dim % group_size:
+    sizes = None if split_sizes is None else [Dim(s) for s in split_sizes]
+    # One launch may serve several groups, each with its own sizes.
+    for start in range(0, len(values), group_size):
+        extent = values[start].shape[split_axis]
+        if sizes is not None:
+            check_split_sizes(
+                sizes[start : start + group_size], extent, split_axis
+            )
+        elif isinstance(extent, StaticDim) and extent.dim % group_size:
             raise ValueError(
                 f"all_to_all: split_axis {split_axis} has extent {extent.dim},"
                 f" not a multiple of the group size {group_size}."
@@ -440,13 +473,19 @@ def _all_to_all_group(
             split_axis=split_axis,
             concat_axis=concat_axis,
             group_size=group_size,
+            split_sizes=split_sizes,
         )
     devices = [v.device for v in values]
     first = _on_devices(values, devices[:1] * len(values))
     # Split every shard first, then gather chunk ``dst`` of each onto device
     # ``dst``. Concatenating the shards before splitting them instead builds
     # a graph that fails to compile when the split extent is symbolic.
-    chunks = [_split(v, split_axis, len(first)) for v in first]
+    chunks = [
+        _split(v, split_axis, len(first))
+        if sizes is None
+        else _split_by(v, split_axis, sizes)
+        for v in first
+    ]
     swapped = [
         ops.concat([chunk[dst] for chunk in chunks], concat_axis)
         for dst in range(len(first))
@@ -460,6 +499,7 @@ def all_to_all(
     split_axis: int = 0,
     concat_axis: int = 0,
     mesh_axis: int | str | Sequence[int | str] = 0,
+    split_sizes: Sequence[DimLike] | None = None,
 ) -> Tensor:
     """Exchanges one chunk of a tensor between every pair of devices.
 
@@ -471,27 +511,36 @@ def all_to_all(
     in one launch and moving each element once. With both axes equal it is
     ``torch.distributed.all_to_all_single`` along that axis. With several
     mesh axes, one collective spans every device they span, in row-major
-    device order.
+    device order. The chunks are equal unless ``split_sizes`` gives their
+    sizes, as when each device gets back the rows it owns of a batch split
+    unevenly over the devices.
 
     The result claims :class:`~max.tensor.sharding.Sharded` along
     ``split_axis`` on ``mesh_axis`` only when the input is sharded along a
     different ``concat_axis`` there. Otherwise, for example for per-rank
     partial results or with both axes equal, the shards are not slices of
     one tensor and the result is :class:`~max.tensor.sharding.Unknown` on
-    ``mesh_axis``.
+    ``mesh_axis``. With ``split_sizes`` the shards along ``split_axis`` take
+    those sizes instead of balanced ones, and the result's shape records
+    each shard's size along that axis.
 
     Args:
         t: The input distributed tensor. Its shards must have the same shape
-            within each group, with ``split_axis`` a multiple of the group
-            size.
+            within each group.
         split_axis: The tensor axis each shard is split along.
         concat_axis: The tensor axis the received chunks concatenate along.
         mesh_axis: The mesh axis or axes, by index or name, the exchange
             runs over. Defaults to ``0``.
+        split_sizes: The size along ``split_axis`` of the chunk each device
+            receives, one per device of the mesh in row-major order. Within
+            a group, the sizes must sum to the shards' size along
+            ``split_axis``. Defaults to equal chunks, which needs
+            ``split_axis`` to be a multiple of the group size.
 
     Returns:
-        A tensor whose shards have ``split_axis`` divided by the group size
-        and ``concat_axis`` multiplied by it.
+        A tensor whose shards have ``split_axis`` set to the size of the
+        chunk each device receives and ``concat_axis`` multiplied by the
+        group size.
     """
     axes = _mesh_axes(t.mesh, mesh_axis)
     split, concat = split_axis % t.rank, concat_axis % t.rank
@@ -499,6 +548,7 @@ def all_to_all(
         isinstance(p := t.placements[a], Sharded) and p.axis % t.rank == concat
         for a in axes
     )
+    sizes = None if split_sizes is None else PerShard(split_sizes)
     with ensure_context():
         signal_buffers = _signal_buffers(t.mesh, axes)
         return call_on_mesh(
@@ -506,7 +556,7 @@ def all_to_all(
             t.mesh,
             _launch_axes(t.mesh, axes, signal_buffers),
             out_specs=_placed(t, axes, Sharded(split) if sliced else Unknown()),
-        )(t, signal_buffers, split, concat, t.mesh.axis_size(axes))
+        )(t, signal_buffers, split, concat, t.mesh.axis_size(axes), sizes)
 
 
 @_op

@@ -671,7 +671,12 @@ struct DistributedAllToAll:
         ](uninitialized=True)
         var num_elements = Array[Int, num_devices](uninitialized=True)
         var in_inner = Array[Int, num_devices](uninitialized=True)
+        var in_offset = Array[Int, num_devices](uninitialized=True)
+        var in_row = Array[Int, num_devices](uninitialized=True)
         var out_inner = Array[Int, num_devices](uninitialized=True)
+        # Each output's extent along the split axis sizes the chunk its
+        # device receives, and a group's chunks lie back to back there.
+        var chunk_start = 0
         comptime for i in range(num_devices):
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
             comptime assert conforms_to(type_of(outputs[i]), TileTensorable)
@@ -683,25 +688,35 @@ struct DistributedAllToAll:
             )
             var in_shape = inputs[i].shape()
             var out_shape = outputs[i].shape()
+            var extent = Int(in_shape[split_axis].value())
+            var chunk = Int(out_shape[split_axis].value())
+            comptime if split_axis == concat_axis:
+                chunk //= group_size
+            var outer = 1
+            comptime for d in range(split_axis):
+                outer *= Int(in_shape[d].value())
+            var inner = 1
+            comptime for d in range(split_axis + 1, rank):
+                inner *= Int(in_shape[d].value())
+            comptime if i % group_size == 0:
+                chunk_start = 0
             num_elements[i] = Int(in_shape.product())
-            if Int(out_shape.product()) != num_elements[i]:
-                raise Error(
-                    "all_to_all: an output does not hold its input's elements"
-                )
-            if Int(in_shape[split_axis].value()) % group_size != 0:
-                raise Error(
-                    String(
-                        "all_to_all: split axis of size ",
-                        Int(in_shape[split_axis].value()),
-                        " does not divide into ",
-                        group_size,
-                        " chunks",
+            in_inner[i] = chunk * inner
+            in_offset[i] = chunk_start * inner
+            in_row[i] = extent * inner
+            chunk_start += chunk
+            if Int(out_shape.product()) != outer * in_inner[i] * group_size:
+                raise Error("all_to_all: an output does not hold its chunks")
+            comptime if i % group_size == group_size - 1:
+                if chunk_start != extent:
+                    raise Error(
+                        String(
+                            "all_to_all: chunks summing to ",
+                            chunk_start,
+                            " do not tile a split axis of size ",
+                            extent,
+                        )
                     )
-                )
-            var inner_in = 1
-            comptime for d in range(split_axis, rank):
-                inner_in *= Int(in_shape[d].value())
-            in_inner[i] = inner_in // group_size
             var inner_out = 1
             comptime for d in range(concat_axis, rank):
                 inner_out *= Int(out_shape[d].value())
@@ -732,6 +747,8 @@ struct DistributedAllToAll:
             imm out_ptrs,
             imm num_elements,
             imm in_inner,
+            imm in_offset,
+            imm in_row,
             imm out_inner,
             imm rank_sigs,
             imm dev_ctxs_input,
@@ -741,6 +758,8 @@ struct DistributedAllToAll:
                 out_ptrs[index],
                 num_elements[index],
                 in_inner[index],
+                in_offset[index],
+                in_row[index],
                 out_inner[index],
                 rank_sigs,
                 dev_ctxs_input[index],

@@ -2032,37 +2032,54 @@ LogicalResult AllToAllOp::verify() {
     }
   }
 
-  for (int64_t devIdx = 0; devIdx < ngpus; ++devIdx) {
-    auto inputType = getInputTensor(devIdx).getType();
-    auto outputType = getOutputTensor(devIdx).getType();
-    if (outputType.getElementType() != firstInputType.getElementType())
-      return emitError("output element type must match input element type");
-    if (static_cast<int64_t>(outputType.getRank()) != rank)
-      return emitError("output rank must match input rank");
+  // Output j's extent along the split axis sizes chunk j of its group, so
+  // the chunks may differ in size; dynamic dims stay unchecked.
+  for (int64_t groupStart = 0; groupStart < ngpus; groupStart += groupSize) {
+    int64_t extent = getInputTensor(groupStart).getType().getIntDim(splitAxis);
+    int64_t chunkSum = 0;
+    bool chunksKnown = true;
+    for (int64_t devIdx = groupStart; devIdx < groupStart + groupSize;
+         ++devIdx) {
+      auto inputType = getInputTensor(devIdx).getType();
+      auto outputType = getOutputTensor(devIdx).getType();
+      if (outputType.getElementType() != firstInputType.getElementType())
+        return emitError("output element type must match input element type");
+      if (static_cast<int64_t>(outputType.getRank()) != rank)
+        return emitError("output rank must match input rank");
 
-    // The input's shape with the split axis divided by the group size and
-    // the concat axis multiplied by it; dynamic dims stay unchecked.
-    SmallVector<int64_t> expected;
-    for (int64_t i = 0; i < rank; ++i)
-      expected.push_back(inputType.getIntDim(i));
-    if (!mlir::ShapedType::isDynamic(expected[splitAxis])) {
-      if (expected[splitAxis] % groupSize != 0)
-        return emitError(llvm::formatv(
-            "split axis of size {0} does not divide into {1} chunks",
-            expected[splitAxis], groupSize));
-      expected[splitAxis] /= groupSize;
+      for (int64_t i = 0; i < rank; ++i) {
+        int64_t inputDim = inputType.getIntDim(i);
+        int64_t outputDim = outputType.getIntDim(i);
+        if (i == splitAxis) {
+          if (mlir::ShapedType::isDynamic(outputDim)) {
+            chunksKnown = false;
+            continue;
+          }
+          if (splitAxis == concatAxis) {
+            if (outputDim % groupSize != 0)
+              return emitError(llvm::formatv(
+                  "output {0} dim {1} of size {2} does not hold {3} chunks",
+                  devIdx, i, outputDim, groupSize));
+            outputDim /= groupSize;
+          }
+          chunkSum += outputDim;
+          continue;
+        }
+        if (mlir::ShapedType::isDynamic(inputDim) ||
+            mlir::ShapedType::isDynamic(outputDim))
+          continue;
+        int64_t expected = i == concatAxis ? inputDim * groupSize : inputDim;
+        if (outputDim != expected)
+          return emitError(llvm::formatv("output {0} dim {1} should be {2}",
+                                         devIdx, i, expected));
+      }
     }
-    if (!mlir::ShapedType::isDynamic(expected[concatAxis]))
-      expected[concatAxis] *= groupSize;
-    for (int64_t i = 0; i < rank; ++i) {
-      int64_t outputDim = outputType.getIntDim(i);
-      if (mlir::ShapedType::isDynamic(expected[i]) ||
-          mlir::ShapedType::isDynamic(outputDim))
-        continue;
-      if (outputDim != expected[i])
-        return emitError(llvm::formatv("output {0} dim {1} should be {2}",
-                                       devIdx, i, expected[i]));
-    }
+    if (chunksKnown && !mlir::ShapedType::isDynamic(extent) &&
+        chunkSum != extent)
+      return emitError(llvm::formatv(
+          "the chunks of the group at device {0} sum to {1}, but the split "
+          "axis has size {2}",
+          groupStart, chunkSum, extent));
   }
 
   return success();
