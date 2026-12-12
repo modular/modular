@@ -363,21 +363,33 @@ def test_most_common_clamps() raises:
 #     assert_true(c2.ge(c1))
 
 
-# def test_elements() raises:
-#     var c = Counter[String]()
-#     c["a"] = 1
-#     c["b"] = 2
-#     c["c"] = 3
+def test_elements() raises:
+    var c = Counter[String]()
+    c["a"] = 1
+    c["b"] = 2
+    c["c"] = 3
 
-#     var elements = c.elements()
+    var elements = c.elements()
 
-#     assert_equal(len(elements), 6)
-#     assert_equal(elements[0], "a")
-#     assert_equal(elements[1], "b")
-#     assert_equal(elements[2], "b")
-#     assert_equal(elements[3], "c")
-#     assert_equal(elements[4], "c")
-#     assert_equal(elements[5], "c")
+    assert_equal(len(elements), 6)
+    assert_equal(elements[0], "a")
+    assert_equal(elements[1], "b")
+    assert_equal(elements[2], "b")
+    assert_equal(elements[3], "c")
+    assert_equal(elements[4], "c")
+    assert_equal(elements[5], "c")
+
+
+def test_elements_with_negative_counts() raises:
+    var c = Counter[String]()
+    c["a"] = 3
+    c["b"] = 0
+    c["c"] = -2
+
+    var elements = c.elements()
+    assert_equal(len(elements), 3)
+    for e in elements:
+        assert_equal(e, "a")
 
 
 # def test_update() raises:
