@@ -80,6 +80,7 @@ from ..structured_kernels.tile_pipeline import (
     InputTilePipeline,
     InputProducerStage,
     InputConsumerStage,
+    MbarPtr,
 )
 from structured_kernels.tile_types import (
     TmaOpType,
@@ -194,8 +195,10 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         b_scales_engine: Engine of the B-scales `TileTensor`.
         pdl_level: Programmatic dependent launch level. Above `PDLLevel.OFF`
             the load warp waits for the predecessor grid immediately before
-            its first TMA load of A and the A-scales, and the MMA warp
-            releases dependent grids once its main loop is done (defaults to
+            its first TMA load of the activations and the A-scales (with
+            `swap_ab`, after the weight loads of its first
+            `weight_groups_ahead` groups), and the MMA warp releases
+            dependent grids once its main loop is done (defaults to
             `PDLLevel.OVERLAP_AT_BEGINNING`).
         swap_ab: The MMA's A operand is the weight (`b`) and its B operand
             the activation (`a`), so a decode-sized M sits on UMMA N and the
@@ -242,6 +245,9 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     comptime num_pipeline_stages = Self.config.num_pipeline_stages
     comptime num_group_pipeline_stages = Self.num_pipeline_stages // Self.config.k_group_size
     comptime num_clc_pipeline_stages: Int = Self.config.num_clc_pipeline_stages
+    # Swap-AB groups whose weights load before the PDL wait. A deeper
+    # prefetch delays the first activation load once the wait clears.
+    comptime weight_groups_ahead = 1
     comptime num_accum_pipeline_stages = Self.config.num_accum_pipeline_stages
     comptime num_output_stages = Self.config.num_output_stages
 
@@ -581,6 +587,90 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             iter_idx: Index of the group of `k_group_size` K tiles.
             elect_one_cta: Whether this is the elected CTA in the cluster.
         """
+        Self.load_group_tiles[weights=True, activations=True](
+            a_loader,
+            b_loader,
+            a_scales_loader,
+            tiles.payload(),
+            tiles.stage(),
+            tiles.barrier(),
+            peer_cta_coord,
+            work_tile_coord,
+            iter_idx,
+            elect_one_cta,
+        )
+
+    @staticmethod
+    @inline(.always)
+    def load_group_tiles[
+        a_tma_origin: ImmOrigin,
+        b_tma_origin: ImmOrigin,
+        a_scales_tma_origin: ImmOrigin,
+        //,
+        *,
+        weights: Bool,
+        activations: Bool,
+    ](
+        a_loader: TileLoader[
+            a_tma_origin,
+            Self.a_type,
+            Self.ATileLayout,
+            Self.ADescLayout,
+            cta_group=Self.cta_group,
+        ],
+        b_loader: TileLoader[
+            b_tma_origin,
+            Self.b_type,
+            Self.BTileLayout,
+            Self.BDescLayout,
+            cta_group=Self.cta_group,
+        ],
+        a_scales_loader: ScalesLoader[
+            a_scales_tma_origin,
+            Self.a_scales_type,
+            Self.AScalesLayout,
+            cta_group=Self.cta_group,
+        ],
+        payload: Self.TilePayload,
+        stage: UInt32,
+        barrier: MbarPtr,
+        peer_cta_coord: Tuple[Int, Int, Int],
+        work_tile_coord: Tuple[Int, Int],
+        iter_idx: Int,
+        elect_one_cta: Bool,
+    ):
+        """Load the weight tiles, the activation tiles, or both, of one stage.
+
+        The weights are the MMA's A operand with `swap_ab` and its B operand
+        otherwise; the activations are the other operand and the A-scales.
+        The call that loads the weights sets the stage's expected bytes for
+        all three, so a stage split around the PDL wait (weights first)
+        completes only when the activation loads land.
+
+        Parameters:
+            a_tma_origin: Immutable origin of the A TMA descriptor (inferred).
+            b_tma_origin: Immutable origin of the B TMA descriptor (inferred).
+            a_scales_tma_origin: Immutable origin of A-scales TMA descriptor
+                (inferred).
+            weights: Whether to load the weight tiles and set the stage's
+                expected bytes.
+            activations: Whether to load the activation tiles and A-scales.
+
+        Args:
+            a_loader: TileLoader for A matrix.
+            b_loader: TileLoader for B matrix.
+            a_scales_loader: ScalesLoader for A-scales.
+            payload: The input pipeline's tile payload.
+            stage: Index of the acquired stage.
+            barrier: The stage's full barrier.
+            peer_cta_coord: Peer CTA coordinates for multicast.
+            work_tile_coord: Current work tile M/N coordinates.
+            iter_idx: Index of the group of `k_group_size` K tiles.
+            elect_one_cta: Whether this is the elected CTA in the cluster.
+        """
+        comptime load_a = weights if Self.swap_ab else activations
+        comptime load_b = activations if Self.swap_ab else weights
+
         var peer_rank_n = peer_cta_coord[0]
         var peer_rank_m = peer_cta_coord[1]
         var peer_m_rank = peer_cta_coord[2]
@@ -595,57 +685,57 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         )
 
         if elect_one_sync():
-            if elect_one_cta:
-                tiles.expect_bytes(Self.input_expected_bytes)
-
-            var barrier = tiles.barrier()
-            var stage = tiles.stage()
+            comptime if weights:
+                if elect_one_cta:
+                    barrier[0].expect_bytes(Int32(Self.input_expected_bytes))
 
             comptime for jj in range(Self.config.k_group_size):
                 var k_tile = iter_idx * Self.config.k_group_size + jj
 
                 # Get tiles as TileTensor (native SMEM storage)
-                var a_tile, b_tile, a_scales_tile = tiles.payload().get_tile[
+                var a_tile, b_tile, a_scales_tile = payload.get_tile[
                     Self.config.k_group_size
                 ](stage, jj)
 
-                # Peer CTA slicing using TileTensor pattern (ptr + layout)
-                var a_peer_tile = type_of(a_tile)(
-                    a_tile._storage.unsafe_offset(
-                        peer_m_rank * Self.a_tma_load_size
-                    ),
-                    a_tile.layout,
-                )
-                var b_peer_tile = type_of(b_tile)(
-                    b_tile._storage.unsafe_offset(
-                        peer_rank_m * Self.b_tma_load_size
-                    ),
-                    b_tile.layout,
-                )
-
-                # Load A, B, and A-scales via TMA (TileTensor directly)
-                a_loader.load(
-                    a_peer_tile,
-                    barrier[0],
-                    k_tile * Self.BK,
-                    a_gmem_m_coord,
-                )
-                b_loader.load(
-                    b_peer_tile,
-                    barrier[0],
-                    k_tile * Self.BK,
-                    b_gmem_n_coord,
-                )
+                # Load A, B, and A-scales via TMA, each into this peer CTA's
+                # slice of the tile.
+                comptime if load_a:
+                    var a_peer_tile = type_of(a_tile)(
+                        a_tile._storage.unsafe_offset(
+                            peer_m_rank * Self.a_tma_load_size
+                        ),
+                        a_tile.layout,
+                    )
+                    a_loader.load(
+                        a_peer_tile,
+                        barrier[0],
+                        k_tile * Self.BK,
+                        a_gmem_m_coord,
+                    )
+                comptime if load_b:
+                    var b_peer_tile = type_of(b_tile)(
+                        b_tile._storage.unsafe_offset(
+                            peer_rank_m * Self.b_tma_load_size
+                        ),
+                        b_tile.layout,
+                    )
+                    b_loader.load(
+                        b_peer_tile,
+                        barrier[0],
+                        k_tile * Self.BK,
+                        b_gmem_n_coord,
+                    )
                 # A-scales follow the activation rows: tile M, or with
                 # swap_ab the tile's UMMA N.
-                a_scales_loader.load(
-                    a_scales_tile,
-                    barrier[0],
-                    work_tile_coord[1]
-                    * Self.MMA_N if Self.swap_ab else work_tile_coord[0]
-                    * Self.BM,
-                    k_tile,
-                )
+                comptime if activations:
+                    a_scales_loader.load(
+                        a_scales_tile,
+                        barrier[0],
+                        work_tile_coord[1]
+                        * Self.MMA_N if Self.swap_ab else work_tile_coord[0]
+                        * Self.BM,
+                        k_tile,
+                    )
 
     # ========== MMA Operation ==========
 
@@ -727,6 +817,12 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             Self.swap_ab
             and Self.config.k_group_size * Self.MMA_N <= Self.stage_stride_cols
         ), "K-tile groups need swap_ab and a TMEM stage per group"
+        # The weights-ahead loads step through these stages before the PDL
+        # wait; a stage reused there waits on an MMA that needs the
+        # activations loaded after the wait, so the load warp hangs.
+        comptime assert (
+            Self.weight_groups_ahead <= Self.num_group_pipeline_stages
+        ), "weight_groups_ahead must fit in one ring of group stages"
 
     # ========== Static Helper Methods ==========
 
@@ -989,18 +1085,74 @@ struct BlackwellBlockwiseFP8MatmulKernel[
 
             var producer = input_pipeline.producer()
 
-            # A and the A-scales are written by the predecessor grid (the
-            # activation quantizer); B and the B-scales are weights. Everything
-            # above this point is host-provided or CTA-local, so it overlaps
-            # the predecessor's tail. The MMA and epilogue warps only consume
-            # tiles this warp loads, so they need no wait of their own.
-            comptime if Self.pdl_level > PDLLevel.OFF:
+            # The predecessor grid writes the activations and A-scales;
+            # weights are constant by contract, so with swap_ab the first
+            # work tile loads its first groups' weights before the wait and
+            # their activations after it. The MMA and epilogue warps only
+            # consume what this warp loads, so they need no wait.
+            # Moka component (`-D AHEAD=1`):
+            # Kernels/test/gpu/Moka/kernels/matmul/blockwise_fp8_swap_csk_plan.mojo
+            comptime weights_ahead = (
+                Self.swap_ab and Self.pdl_level > PDLLevel.OFF
+            )
+            comptime if Self.pdl_level > PDLLevel.OFF and not weights_ahead:
                 wait_on_dependent_grids()
 
+            var waited = not weights_ahead
             for current in load_iter:
                 scheduler.throttle_signal(ctx.is_first_cta_in_cluster)
 
-                for i in range(_num_groups):
+                var first_group = 0
+                comptime if weights_ahead:
+                    if not waited:
+                        waited = True
+                        first_group = min(_num_groups, Self.weight_groups_ahead)
+                        var first_stage = UInt32(0)
+                        for i in range(first_group):
+                            var tiles = producer.acquire_stage()
+                            if i == 0:
+                                first_stage = tiles.stage()
+                            Self.load_group_tiles[
+                                weights=True, activations=False
+                            ](
+                                a_loader,
+                                b_loader,
+                                a_scales_loader,
+                                tiles.payload(),
+                                tiles.stage(),
+                                tiles.barrier(),
+                                ctx.peer_cta_coord,
+                                current.coord(),
+                                i,
+                                ctx.elect_one_cta,
+                            )
+                            tiles^.release()
+
+                        wait_on_dependent_grids()
+
+                        # The stages just stepped past, in order; at most one
+                        # ring's worth (`validate_config`), so none is reused.
+                        for i in range(first_group):
+                            var tiles = producer.tiles_at(
+                                (first_stage + UInt32(i))
+                                % UInt32(Self.num_group_pipeline_stages)
+                            )
+                            Self.load_group_tiles[
+                                weights=False, activations=True
+                            ](
+                                a_loader,
+                                b_loader,
+                                a_scales_loader,
+                                tiles.payload(),
+                                tiles.stage(),
+                                tiles.barrier(),
+                                ctx.peer_cta_coord,
+                                current.coord(),
+                                i,
+                                ctx.elect_one_cta,
+                            )
+
+                for i in range(first_group, _num_groups):
                     # Acquire tiles (waits for consumer to free slot)
                     var tiles = producer.acquire_stage()
                     Self.load_input_tiles(
