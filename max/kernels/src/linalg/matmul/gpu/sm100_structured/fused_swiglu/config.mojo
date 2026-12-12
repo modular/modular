@@ -518,9 +518,10 @@ def choose_swiglu_config[
         block_swizzle_size=choice.block_swizzle_size(M),
         num_accum_pipeline_stages=choice.num_accum_pipeline_stages(),
         num_clc_pipeline_stages=choice.num_clc_pipeline_stages(),
-        # Treats the kernel's PDL weight prefetch, which counts K groups, as
-        # deep.
-        k_group_size=choice.k_group_size[a_type](K, deep_weight_prefetch=True),
+        # The kernel's PDL weight prefetch stops at two groups, shallow enough
+        # to keep the wide grouping that `choose_config` drops when it
+        # prefetches.
+        k_group_size=choice.k_group_size[a_type](K, deep_weight_prefetch=False),
         use_bias=has_bias,
         register_swiglu=register_swiglu,
     )
