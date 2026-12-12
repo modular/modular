@@ -158,7 +158,7 @@ def reducescatter_test[
         )
     )
     comptime num_input_bufs = 1 if use_multimem else ngpus
-    var in_bufs = Array[InputTileType, num_input_bufs](uninitialized=True)
+    var in_bufs: Array[InputTileType, num_input_bufs]
 
     comptime if use_multimem:
         var multicast_buf = DeviceMulticastBuffer[dtype](
@@ -167,18 +167,21 @@ def reducescatter_test[
         for i in range(ngpus):
             var unicast_buf = multicast_buf.unicast_buffer_for(list_of_ctx[i])
             list_of_ctx[i].enqueue_copy(unicast_buf, host_in[i])
-        in_bufs[0] = InputTileType(
-            multicast_buf.multicast_buffer_for(list_of_ctx[0])
-            .unsafe_ptr()
-            .as_unsafe_any_origin(),
-            row_major(shape),
+        in_bufs = Array[InputTileType, num_input_bufs](
+            fill=InputTileType(
+                multicast_buf.multicast_buffer_for(list_of_ctx[0])
+                .unsafe_ptr()
+                .as_unsafe_any_origin(),
+                row_major(shape),
+            )
         )
     else:
-        for i in range(ngpus):
-            in_bufs[i] = InputTileType(
+        in_bufs = Array[InputTileType, num_input_bufs](
+            fill_with=lambda i: InputTileType(
                 in_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
                 row_major(shape),
             )
+        )
 
     comptime shape_type = DynamicCoord[.int, rank]
 
@@ -494,12 +497,9 @@ def grouped_reducescatter_test[
         )
     )
     var in_bufs = StaticTuple[InputTileType, ngpus]()
-    var out_bufs = Array[OutputTileType, ngpus](uninitialized=True)
 
     for gpu_idx in range(ngpus):
         var group_rows = rows_first if gpu_idx < group_size else rows_second
-        var local_rank = gpu_idx % group_size
-        var config = ReduceScatterConfig[dtype, group_size](group_rows, D, 0)
 
         var input_shape = shape_type()
         input_shape[0] = _coerce_dynamic[input_shape.Ts[0]](group_rows)
@@ -509,15 +509,22 @@ def grouped_reducescatter_test[
             row_major(input_shape),
         )
 
+    def make_out_buf(i: Int) {ref out_bufs_list, imm} -> OutputTileType:
+        var group_rows = rows_first if i < group_size else rows_second
+        var local_rank = i % group_size
+        var config = ReduceScatterConfig[dtype, group_size](group_rows, D, 0)
+
         var output_shape = shape_type()
         output_shape[0] = _coerce_dynamic[output_shape.Ts[0]](
             config.rank_units(local_rank)
         )
         output_shape[1] = _coerce_dynamic[output_shape.Ts[1]](D)
-        out_bufs[gpu_idx] = OutputTileType(
-            out_bufs_list[gpu_idx].unsafe_ptr().as_unsafe_any_origin(),
+        return OutputTileType(
+            out_bufs_list[i].unsafe_ptr().as_unsafe_any_origin(),
             row_major(output_shape),
         )
+
+    var out_bufs = Array[OutputTileType, ngpus](fill_with=make_out_buf)
 
     # World-view input array `reducescatter` expects (indexed by GLOBAL
     # device rank); it does its own group-local slicing internally from
@@ -527,15 +534,14 @@ def grouped_reducescatter_test[
     )
 
     comptime ResPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
-    var world_res_ptrs = Array[ResPtrType, ngpus](uninitialized=True)
-    comptime if with_residual:
-        for i in range(ngpus):
-            world_res_ptrs[i] = rebind[ResPtrType](
-                res_bufs_list[i].unsafe_ptr()
-            )
 
     comptime for gpu_idx in range(ngpus):
         comptime if with_residual:
+            var world_res_ptrs = Array[ResPtrType, ngpus](
+                fill_with=lambda i: rebind[ResPtrType](
+                    res_bufs_list[i].unsafe_ptr()
+                )
+            )
             reducescatter[
                 ngpus=ngpus,
                 group_size=group_size,
@@ -547,7 +553,7 @@ def grouped_reducescatter_test[
                 rank_sigs,
                 list_of_ctx[gpu_idx],
                 my_rank=Optional[Int](gpu_idx),
-                residuals=Optional(world_res_ptrs.copy()),
+                residuals=Optional(world_res_ptrs^),
             )
         else:
             reducescatter[

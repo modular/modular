@@ -103,7 +103,6 @@ def broadcast_test[
     comptime OutputTileType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tiles = Array[OutputTileType, ngpus](uninitialized=True)
 
     # Create signal buffers for synchronization
     var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
@@ -112,18 +111,18 @@ def broadcast_test[
         if root_self_copy and i == root:
             # Special case: root does an in-place copy
             out_dev_list.append(input_dev)
-            out_tiles[i] = OutputTileType(
-                input_dev.unsafe_ptr().as_unsafe_any_origin(),
-                row_major(length),
-            )
             continue
 
         var ctx = list_of_ctxs[i]
         var out_ptr = ctx.enqueue_create_buffer[dtype](length)
         out_dev_list.append(out_ptr)
-        out_tiles[i] = OutputTileType(
-            out_ptr.unsafe_ptr().as_unsafe_any_origin(), row_major(length)
+
+    var out_tiles = Array[OutputTileType, ngpus](
+        fill_with=lambda i {ref out_dev_list, imm}: OutputTileType(
+            out_dev_list[i].unsafe_ptr().as_unsafe_any_origin(),
+            row_major(length),
         )
+    )
 
     # Signal buffers need payload space for 2-stage broadcast
     var num_bytes = length * size_of[dtype]()

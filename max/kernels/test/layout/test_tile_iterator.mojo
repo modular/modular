@@ -25,14 +25,8 @@ comptime NUM_TILES = 3
 comptime TOTAL = TILE_SIZE * NUM_TILES
 
 
-def _fill(mut data: Array[Int32, TOTAL]):
-    for i in range(TOTAL):
-        data[i] = Int32(i)
-
-
 def test_contiguous_walk() raises:
-    var data = Array[Int32, TOTAL](uninitialized=True)
-    _fill(data)
+    var data = Array[Int32, TOTAL](fill_with=lambda i: Int32(i))
 
     var it = TileTensorIter[.int32, _, _](
         data.ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
@@ -49,8 +43,7 @@ def test_contiguous_walk() raises:
 
 
 def test_circular_wrap() raises:
-    var data = Array[Int32, TOTAL](uninitialized=True)
-    _fill(data)
+    var data = Array[Int32, TOTAL](fill_with=lambda i: Int32(i))
 
     var it = TileTensorIter[.int32, _, _, circular=True](
         data.ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
@@ -62,8 +55,7 @@ def test_circular_wrap() raises:
 
 
 def test_next_and_iadd() raises:
-    var data = Array[Int32, TOTAL](uninitialized=True)
-    _fill(data)
+    var data = Array[Int32, TOTAL](fill_with=lambda i: Int32(i))
 
     var it = TileTensorIter[.int32, _, _, circular=True](
         data.ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
@@ -88,9 +80,7 @@ def test_next_and_iadd() raises:
 def test_explicit_stride_and_offset() raises:
     # Column tiles of a row-major 2x12 matrix: tile (2, 4) with row stride 12
     # and a step of 4 elements to the right.
-    var data = Array[Int32, 24](uninitialized=True)
-    for i in range(24):
-        data[i] = Int32(i)
+    var data = Array[Int32, 24](fill_with=lambda i: Int32(i))
 
     var it = TileTensorIter[
         .int32,
@@ -118,8 +108,7 @@ def test_explicit_stride_and_offset() raises:
 
 
 def test_masked_carries_valid_rows() raises:
-    var data = Array[Int32, TOTAL](uninitialized=True)
-    _fill(data)
+    var data = Array[Int32, TOTAL](fill_with=lambda i: Int32(i))
 
     var it = TileTensorIter[.int32, _, _, masked=True](
         data.ptr(),
@@ -134,8 +123,7 @@ def test_masked_carries_valid_rows() raises:
 
 
 def test_reshape_and_bitcast() raises:
-    var data = Array[Int32, TOTAL](uninitialized=True)
-    _fill(data)
+    var data = Array[Int32, TOTAL](fill_with=lambda i: Int32(i))
 
     var it = TileTensorIter[.int32, _, _, circular=True](
         data.ptr(), row_major[TILE_ROWS, TILE_COLS](), bound=TOTAL
@@ -160,8 +148,7 @@ def test_reshape_and_bitcast() raises:
 
 
 def test_from_tensor() raises:
-    var data = Array[Int32, TOTAL](uninitialized=True)
-    _fill(data)
+    var data = Array[Int32, TOTAL](fill_with=lambda i: Int32(i))
     var tensor = TileTensor(
         data.ptr(), row_major[NUM_TILES * TILE_ROWS, TILE_COLS]()
     )

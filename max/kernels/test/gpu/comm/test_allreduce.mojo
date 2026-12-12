@@ -114,7 +114,7 @@ def allreduce_test[
     comptime InTensorType = TileTensor[
         dtype, type_of(row_major(length)), ImmAnyOrigin
     ]
-    var in_tensors = Array[InTensorType, num_buffers](uninitialized=True)
+    var in_tensors: Array[InTensorType, num_buffers]
 
     if use_multimem:
         var multicast_buf = DeviceMulticastBuffer[dtype](
@@ -124,20 +124,25 @@ def allreduce_test[
             var unicast_buf = multicast_buf.unicast_buffer_for(list_of_ctx[i])
             list_of_ctx[i].enqueue_copy(unicast_buf, host_buffers[i])
         # All GPUs use the same multicast pointer
-        in_tensors[0] = TileTensor(
-            rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
-                multicast_buf.multicast_buffer_for(list_of_ctx[0]).unsafe_ptr()
-            ),
-            row_major(length),
+        in_tensors = Array[InTensorType, num_buffers](
+            fill=TileTensor(
+                rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
+                    multicast_buf.multicast_buffer_for(
+                        list_of_ctx[0]
+                    ).unsafe_ptr()
+                ),
+                row_major(length),
+            )
         )
     else:
-        for i in range(ngpus):
-            in_tensors[i] = TileTensor(
+        in_tensors = Array[InTensorType, num_buffers](
+            fill_with=lambda i: TileTensor(
                 rebind[ImmPointer[Scalar[dtype], ImmAnyOrigin]](
                     in_dev[i].unsafe_ptr()
                 ),
                 row_major(length),
             )
+        )
 
     comptime OutTensorType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin

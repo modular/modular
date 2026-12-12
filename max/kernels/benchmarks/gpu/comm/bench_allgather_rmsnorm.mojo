@@ -207,8 +207,10 @@ def _verify_results[
         )
         # `allgather`'s world-view output array holds every device's own
         # ngpus outputs; only THIS device's slice (`[i*ngpus, (i+1)*ngpus)`)
-        # is ever read back, so the rest is left uninitialized.
-        var world_out_views = Array[FullType, ngpus * ngpus](uninitialized=True)
+        # is ever read back, so the rest hold empty views.
+        var world_out_views = Array[FullType, ngpus * ngpus](
+            fill=FullType(out_base, row_major(Coord(0, num_cols)))
+        )
         comptime for src in range(ngpus):
             world_out_views[i * ngpus + src] = FullType(
                 out_base.unsafe_offset(config.rank_unit_start(src) * num_cols),
@@ -394,14 +396,6 @@ def bench_allgather_rmsnorm[
     comptime GammaType = TileTensor[
         in_dtype, type_of(row_major(Coord(0))), ImmAnyOrigin
     ]
-    var in_shards = Array[ShardType, ngpus](
-        fill_with=lambda i: ShardType(
-            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                cb_shards[i].unsafe_ptr()
-            ),
-            row_major(Coord(config.rank_units(i), num_cols)),
-        )
-    )
     var normed_views = Array[FullType, ngpus](
         fill_with=lambda i {mut normed, imm num_rows}: FullType(
             normed[i].unsafe_ptr().as_unsafe_any_origin(),
@@ -460,38 +454,34 @@ def bench_allgather_rmsnorm[
     )
 
     @inline(.always)
-    def _rebuild_shards(
-        cache_iter: Int,
-        mut in_shards: Array[ShardType, ngpus],
-    ) {imm}:
-        comptime for _j in range(ngpus):
-            in_shards[_j] = ShardType(
+    def _rebuild_shards(cache_iter: Int) {imm} -> Array[ShardType, ngpus]:
+        return Array[ShardType, ngpus](
+            fill_with_unrolled=lambda [i](): ShardType(
                 rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
-                    cb_shards[_j].offset_ptr(cache_iter)
+                    cb_shards[i].offset_ptr(cache_iter)
                 ),
-                row_major(Coord(rank_counts[_j], num_cols)),
+                row_major(Coord(rank_counts[i], num_cols)),
             )
+        )
 
     # ===== Variant 1: all-gather only -> t_AG =====
     @inline(.always)
     @__allow_legacy_any_origin_fields
     def bench_ag_iter(
         mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
-    ) raises {mut in_shards, imm}:
+    ) raises {imm}:
         @inline(.always)
-        def call_fn(
-            ctx_inner: DeviceContext[], cache_iter: Int
-        ) raises {mut in_shards, imm}:
-            _rebuild_shards(cache_iter, in_shards)
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
+            var in_shards = _rebuild_shards(cache_iter)
             # Rebuild per-rank all-gather output views (into ag_full) for the timed AG.
             var out_base = rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](
                 ag_full[ctx_idx].unsafe_ptr()
             )
             # `allgather`'s world-view output array holds every device's own
             # ngpus outputs; only THIS device's slice is ever read back, so
-            # the rest is left uninitialized.
+            # the rest hold empty views.
             var world_out_views = Array[FullType, ngpus * ngpus](
-                uninitialized=True
+                fill=FullType(out_base, row_major(Coord(0, num_cols)))
             )
             comptime for src in range(ngpus):
                 world_out_views[ctx_idx * ngpus + src] = FullType(
@@ -546,21 +536,19 @@ def bench_allgather_rmsnorm[
     @__allow_legacy_any_origin_fields
     def bench_chained_iter(
         mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
-    ) raises {mut in_shards, imm}:
+    ) raises {imm}:
         @inline(.always)
-        def call_fn(
-            ctx_inner: DeviceContext[], cache_iter: Int
-        ) raises {mut in_shards, imm}:
-            _rebuild_shards(cache_iter, in_shards)
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
+            var in_shards = _rebuild_shards(cache_iter)
             # Rebuild per-rank all-gather output views (into ag_full) for the timed AG.
             var out_base = rebind[MutPointer[Scalar[in_dtype], MutAnyOrigin]](
                 ag_full[ctx_idx].unsafe_ptr()
             )
             # `allgather`'s world-view output array holds every device's own
             # ngpus outputs; only THIS device's slice is ever read back, so
-            # the rest is left uninitialized.
+            # the rest hold empty views.
             var world_out_views = Array[FullType, ngpus * ngpus](
-                uninitialized=True
+                fill=FullType(out_base, row_major(Coord(0, num_cols)))
             )
             comptime for src in range(ngpus):
                 world_out_views[ctx_idx * ngpus + src] = FullType(
@@ -596,12 +584,10 @@ def bench_allgather_rmsnorm[
     @__allow_legacy_any_origin_fields
     def bench_fused_iter(
         mut bench: Bencher, ctx: DeviceContext[], ctx_idx: Int
-    ) raises {mut in_shards, imm}:
+    ) raises {imm}:
         @inline(.always)
-        def call_fn(
-            ctx_inner: DeviceContext[], cache_iter: Int
-        ) raises {mut in_shards, imm}:
-            _rebuild_shards(cache_iter, in_shards)
+        def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
+            var in_shards = _rebuild_shards(cache_iter)
             allgather_rmsnorm(
                 in_shards,
                 normed_views[ctx_idx],
@@ -631,8 +617,7 @@ def bench_allgather_rmsnorm[
     ) raises {imm}:
         @inline(.always)
         def call_fn(ctx_inner: DeviceContext[], cache_iter: Int) raises {imm}:
-            var in_shards = Array[ShardType, ngpus](uninitialized=True)
-            _rebuild_shards(cache_iter, in_shards)
+            var in_shards = _rebuild_shards(cache_iter)
 
             @inline(.always)
             def two_launch() raises {imm}:
@@ -641,9 +626,9 @@ def bench_allgather_rmsnorm[
                 ](sum_full[ctx_idx].unsafe_ptr())
                 # `allgather`'s world-view output array holds every device's
                 # own ngpus outputs; only THIS device's slice is ever read
-                # back, so the rest is left uninitialized.
+                # back, so the rest hold empty views.
                 var world_out_views = Array[FullType, ngpus * ngpus](
-                    uninitialized=True
+                    fill=FullType(out_base, row_major(Coord(0, num_cols)))
                 )
                 comptime for src in range(ngpus):
                     world_out_views[ctx_idx * ngpus + src] = FullType(
