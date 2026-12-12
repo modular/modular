@@ -770,6 +770,31 @@ def test_file_read_from_write_only_file() raises:
     f^.close()
 
 
+def test_file_tell() raises:
+    """Test that tell() returns the current byte offset in the file."""
+    with open(
+        _dir_of_current_file() / "test_file_dummy_input.txt",
+        "r",
+    ) as f:
+        # At start of file.
+        assert_equal(f.tell(), 0)
+
+        # After seek, tell reflects the new position.
+        _ = f.seek(6)
+        assert_equal(f.tell(), 6)
+
+        # After read, tell advances by bytes read.
+        _ = f.read(10)
+        assert_equal(f.tell(), 16)
+
+        # tell() and seek() round-trip: save, seek, restore.
+        var saved = f.tell()
+        _ = f.seek(0)
+        assert_equal(f.tell(), 0)
+        _ = f.seek(Int(saved))
+        assert_equal(f.tell(), saved)
+
+
 def test_file_close_consumes_handle() raises:
     var temp_file = Path(gettempdir().value()) / "test_file_close_consumes"
     with open(temp_file, "w") as f:
