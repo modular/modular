@@ -206,6 +206,7 @@ def all_to_all[
     in_offset: Int,
     in_row: Int,
     out_inner: Int,
+    max_chunk_len: Int,
     rank_sigs: Array[MutPointer[Signal, MutAnyOrigin], ngpus],
     ctx: DeviceContext,
     my_rank: Int,
@@ -256,6 +257,8 @@ def all_to_all[
         in_offset: Where that run starts in every input row, in elements.
         in_row: The input row the runs repeat over, in elements.
         out_inner: One chunk's contiguous run in the output, in elements.
+        max_chunk_len: Elements of the largest chunk any rank of the group
+            receives.
         rank_sigs: Every device's Signal pointer, indexed by global rank.
         ctx: Device context for this GPU.
         my_rank: Global rank of this GPU in `[0, ngpus)`.
@@ -340,8 +343,10 @@ def all_to_all[
     comptime for i in range(group_size):
         aligned = aligned and Int(group_srcs[i]) % vector_bytes == 0
     # The barriers pair blocks by id, so every rank of the group launches the
-    # same grid, sized for an average chunk whatever this rank's path.
-    var grid_vectors = ceildiv(num_elements // group_size, simd_width)
+    # same grid, sized for the largest chunk. Equal chunks take one path on
+    # every rank, so the scalar path counts elements; uneven chunks may mix
+    # paths in a group, so every rank then counts vectors.
+    var grid_vectors = ceildiv(max_chunk_len, simd_width)
 
     if aligned:
         _launch_all_to_all[dtype, group_size, simd_width, domain_id](
@@ -359,6 +364,7 @@ def all_to_all[
             loc_rank,
         )
     else:
+        var equal = max_chunk_len * group_size == num_elements
         _launch_all_to_all[dtype, group_size, 1, domain_id](
             output,
             group_srcs,
@@ -368,7 +374,7 @@ def all_to_all[
             in_offset,
             in_row,
             out_inner,
-            grid_vectors,
+            max_chunk_len if equal else grid_vectors,
             max_num_blocks,
             ctx,
             loc_rank,

@@ -674,9 +674,11 @@ struct DistributedAllToAll:
         var in_offset = Array[Int, num_devices](uninitialized=True)
         var in_row = Array[Int, num_devices](uninitialized=True)
         var out_inner = Array[Int, num_devices](uninitialized=True)
+        var max_chunk = Array[Int, num_devices](uninitialized=True)
         # Each output's extent along the split axis sizes the chunk its
         # device receives, and a group's chunks lie back to back there.
         var chunk_start = 0
+        var group_max = 0
         comptime for i in range(num_devices):
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
             comptime assert conforms_to(type_of(outputs[i]), TileTensorable)
@@ -700,11 +702,13 @@ struct DistributedAllToAll:
                 inner *= Int(in_shape[d].value())
             comptime if i % group_size == 0:
                 chunk_start = 0
+                group_max = 0
             num_elements[i] = Int(in_shape.product())
             in_inner[i] = chunk * inner
             in_offset[i] = chunk_start * inner
             in_row[i] = extent * inner
             chunk_start += chunk
+            group_max = max(group_max, outer * in_inner[i])
             if Int(out_shape.product()) != outer * in_inner[i] * group_size:
                 raise Error("all_to_all: an output does not hold its chunks")
             comptime if i % group_size == group_size - 1:
@@ -717,6 +721,8 @@ struct DistributedAllToAll:
                             extent,
                         )
                     )
+                comptime for j in range(i + 1 - group_size, i + 1):
+                    max_chunk[j] = group_max
             var inner_out = 1
             comptime for d in range(concat_axis, rank):
                 inner_out *= Int(out_shape[d].value())
@@ -750,6 +756,7 @@ struct DistributedAllToAll:
             imm in_offset,
             imm in_row,
             imm out_inner,
+            imm max_chunk,
             imm rank_sigs,
             imm dev_ctxs_input,
         }:
@@ -761,6 +768,7 @@ struct DistributedAllToAll:
                 in_offset[index],
                 in_row[index],
                 out_inner[index],
+                max_chunk[index],
                 rank_sigs,
                 dev_ctxs_input[index],
                 index,

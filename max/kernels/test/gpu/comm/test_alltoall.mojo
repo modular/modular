@@ -86,6 +86,12 @@ def all_to_all_test[
         starts[r] = starts[r - 1] + chunks[r - 1]
     var num_elements = _product(in_shape)
     var inner = _product(in_shape, split_axis + 1)
+    var outer = 1
+    for d in range(split_axis):
+        outer *= in_shape[d]
+    var max_chunk = 0
+    for r in range(n):
+        max_chunk = max(max_chunk, outer * chunks[r] * inner)
     var out_shapes = List[List[Int]](capacity=ngpus)
     for i in range(ngpus):
         var out_shape = in_shape.copy()
@@ -135,6 +141,7 @@ def all_to_all_test[
             starts[i % n] * inner,
             in_shape[split_axis] * inner,
             _product(out_shapes[i], concat_axis) // n,
+            max_chunk,
             rank_sigs,
             list_of_ctx[i],
             i,
