@@ -138,13 +138,31 @@ def is_mojo_binary_package_path(path: Path) -> bool:
     return path.suffix == ".mojoc"
 
 
+def _mojo_source_package_cache_key(path: Path) -> str:
+    """Returns a cache key for a compiled Mojo source package.
+
+    The compiled artifact is cached in a directory shared between processes
+    and reused across runs, so the key must change whenever the package
+    sources do. Keying on the path alone would keep loading the first
+    compiled artifact after the package was edited.
+    """
+    hasher = hashlib.sha256()
+    hasher.update(str(path.absolute()).encode())
+    for source_file in sorted(path.rglob("*.mojo")):
+        hasher.update(str(source_file.relative_to(path)).encode())
+        hasher.update(source_file.read_bytes())
+    return hasher.hexdigest()
+
+
 def _build_mojo_source_package(path: Path) -> Path:
     assert is_mojo_source_package_path(path)
 
-    # Create a deterministic path in the temp directory based on the source path.
+    # Create a deterministic path in the temp directory from the source path
+    # and contents, so an edited package is recompiled instead of reusing a
+    # stale artifact.
     # Include the user ID in the path to avoid permission conflicts
     # when multiple OS users share the same temp directory (Linux).
-    path_hash = hashlib.md5(str(path.absolute()).encode()).hexdigest()
+    path_hash = _mojo_source_package_cache_key(path)
     tmp_path = (
         Path(tempfile.gettempdir())
         / f".modular_{os.getuid()}"
@@ -156,7 +174,7 @@ def _build_mojo_source_package(path: Path) -> Path:
     tmp_path.parent.mkdir(parents=True, exist_ok=True)
 
     # Compile under a private per-process directory and publish with an atomic
-    # rename. The cache path is keyed only by source path and shared between
+    # rename. The cache path is keyed by the source contents and shared between
     # processes; without the rename, a concurrent reader sees a half-written
     # .mojoc ("invalid magic bytes") — bazel tests on macOS share the user
     # temp dir and hit this constantly, while Linux sandboxes merely hide it.
