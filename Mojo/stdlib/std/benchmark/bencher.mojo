@@ -298,17 +298,6 @@ enum Format(Equatable, ImplicitlyCopyable, Writable):
             fmt.Repr(self._name()),
         )
 
-    def __eq__(self, other: Self) -> Bool:
-        """Checks if two Format objects are equal.
-
-        Args:
-            other: The `Format` to compare with.
-
-        Returns:
-            True if the two `Format` objects are equal, false otherwise.
-        """
-        return self._get_enum_discriminant() == other._get_enum_discriminant()
-
 
 @fieldwise_init
 struct BenchConfig(Copyable):
@@ -531,39 +520,23 @@ struct BenchmarkInfo(Copyable):
         self.verbose_timing = verbose_timing
 
 
-@fieldwise_init
-struct Mode(ImplicitlyCopyable):
+enum Mode(Equatable, ImplicitlyCopyable):
     """Defines a Benchmark Mode to distinguish between test runs and actual benchmarks.
     """
 
-    var value: Int
-    """Represents the mode type."""
-
-    comptime benchmark = Mode(0)
+    case benchmark
     """Mode for running actual benchmarks."""
 
-    comptime test = Mode(1)
+    case test
     """Mode for running tests."""
 
     @deprecated(use=benchmark)
-    comptime Benchmark = Self.benchmark
+    comptime Benchmark = Mode.benchmark
     """Deprecated: The former name of `benchmark`."""
 
     @deprecated(use=test)
-    comptime Test = Self.test
+    comptime Test = Mode.test
     """Deprecated: The former name of `test`."""
-
-    def __eq__(self, other: Self) -> Bool:
-        """Check if its Benchmark mode or test mode.
-
-        Args:
-            other: The mode to be compared against.
-
-        Returns:
-            If its a test mode or benchmark mode.
-        """
-
-        return self.value == other.value
 
 
 struct Bench(Writable):

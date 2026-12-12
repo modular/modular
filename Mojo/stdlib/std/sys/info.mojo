@@ -21,9 +21,7 @@ print(CompilationTarget.is_x86())
 ```
 """
 
-from std.builtin._enum import EnumLike
 from std.builtin.rebind import downcast
-from std.builtin.variadics import _MLIR
 from std.collections.string.string_span import _get_kgen_string
 from std.ffi import _external_call_const, external_call
 
@@ -1342,7 +1340,7 @@ def _is_amd_cdna() -> Bool:
     )
 
 
-struct Endian(EnumLike, Equatable, TrivialRegisterPassable, Writable):
+enum Endian(Equatable, TrivialRegisterPassable, Writable):
     """A byte order: the order in which a multi-byte value's bytes are stored.
 
     `big` stores the most significant byte first, which is also the network
@@ -1356,13 +1354,6 @@ struct Endian(EnumLike, Equatable, TrivialRegisterPassable, Writable):
     var bytes = UInt16(8080).as_bytes[endian=.big]()  # [0x1F, 0x90]
     ```
     """
-
-    var _value: Int8
-
-    @doc_hidden
-    @inline(.always)
-    def __init__(out self, *, _value: Int8):
-        self._value = _value
 
     @staticmethod
     @inline(.always)
@@ -1391,32 +1382,11 @@ struct Endian(EnumLike, Equatable, TrivialRegisterPassable, Writable):
         ]
         return .big if is_big else .little
 
-    comptime big = Self(_value=0)
+    case big
     """Most significant byte first."""
 
-    comptime little = Self(_value=1)
+    case little
     """Least significant byte first."""
-
-    # Case names are listed in `_value` order, so `_value` is the
-    # discriminant.
-    comptime _enum_case_names = ParameterList.Of[
-        "big".value, "little".value
-    ].values
-    comptime _enum_case_types: _MLIR.KGENParamListType[
-        AnyType
-    ] = TypeList.Splat[2, Tuple[]].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "Endian does not have a payload"
 
 
 @inline(.nodebug)

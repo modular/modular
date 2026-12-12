@@ -24,7 +24,6 @@ from std.utils._ansi import Text
 from std.collections import Set
 import std.format._utils as fmt
 
-from std.builtin._enum import EnumLike
 from std.reflection import get_function_name, call_location, SourceLocation
 from std.sys import argv
 
@@ -80,67 +79,31 @@ def _writeln[
     writer.write("\n")
 
 
-@fieldwise_init
-struct TestResult(EnumLike, Equatable, ImplicitlyCopyable, Writable):
+enum TestResult(Equatable, ImplicitlyCopyable, Writable):
     """A test result code."""
-
-    var _value: Int
 
     # `pass` is a keyword, so this declaration needs backticks. Uses such as
     # `TestResult.pass` and `.pass` do not.
-    comptime `pass` = Self(0)
+    case `pass`
     """The test passed."""
 
-    comptime fail = Self(1)
+    case fail
     """The test failed."""
 
-    comptime skip = Self(2)
+    case skip
     """The test was skipped."""
 
     @deprecated("Use `TestResult.pass` instead.")
-    comptime PASS = Self.pass
+    comptime PASS = TestResult.pass
     """Deprecated: The former name of `pass`."""
 
     @deprecated(use=fail)
-    comptime FAIL = Self.fail
+    comptime FAIL = TestResult.fail
     """Deprecated: The former name of `fail`."""
 
     @deprecated(use=skip)
-    comptime SKIP = Self.skip
+    comptime SKIP = TestResult.skip
     """Deprecated: The former name of `skip`."""
-
-    comptime _enum_case_names = ParameterList.Of[
-        "pass".value,
-        "fail".value,
-        "skip".value,
-    ].values
-
-    comptime _enum_case_types = TypeList.Splat[
-        ParameterList[Self._enum_case_names].length, Tuple[]
-    ].values
-
-    @inline(.always)
-    def _get_enum_discriminant(self) -> Int:
-        return Int(self._value)
-
-    @inline(.always)
-    def _unsafe_get_enum_payload[
-        id: Int
-    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
-        id
-    ]:
-        comptime assert False, "TestResult has no payload"
-
-    def __eq__(self, rhs: Self) -> Bool:
-        """Compare two test result codes for equality.
-
-        Args:
-            rhs: The other test result code to compare against.
-
-        Returns:
-            True if the result codes are equal, False otherwise.
-        """
-        return self._value == rhs._value
 
     def write_to(self, mut writer: Some[Writer]):
         """Write the result code to the writer.
