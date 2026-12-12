@@ -2260,10 +2260,187 @@ def grouped_quantize_dynamic_scaled_fp4_async[
         launch_quant_fp4_kernel[k_tiles_per_block=1]()
 
 
-comptime _FROM_SOURCES_CHUNK = 8
-"""Columns one thread of the per-token grouped quantize covers in a pass."""
-comptime _FROM_SOURCES_MAX_PASSES = 4
+comptime _FROM_SOURCES_CHUNK = NVFP4_SF_VECTOR_SIZE
+"""Columns one thread of the per-token grouped quantize covers in a pass: one
+scale group, so its maximum needs no cross-lane reduction."""
+comptime _FROM_SOURCES_MAX_PASSES = 2
 """Most passes one thread of the per-token grouped quantize takes."""
+
+
+@fieldwise_init
+struct FromSourcesSlot(TrivialRegisterPassable):
+    """Where one routing slot of a token lands: the byte offset of its output
+    row, the byte offset of its row's scale entries, and its expert's input
+    scale. A slot with no row on this device has `data == -1`."""
+
+    var data: Int64
+    var scale: Int64
+    var input_sf: Float32
+
+
+@always_inline
+def from_sources_slot(
+    pos: Int,
+    num_experts: Int,
+    num_cols: Int,
+    row_offsets: ImmPointer[UInt32, _],
+    scales_offsets: ImmPointer[UInt32, _],
+    expert_ids: ImmPointer[Int32, _],
+    sf: ImmPointer[Float32, _],
+) -> FromSourcesSlot:
+    """Resolves the sorted position `pos` of a routing slot to its output row.
+
+    Args:
+        pos: The slot's sorted position, `restore[token * top_k + k]`.
+        num_experts: Experts, the length of `scales_offsets`.
+        num_cols: Columns of an input row.
+        row_offsets: Row boundaries per expert, `[num_experts + 1]`.
+        scales_offsets: Per-expert scale tile offsets, `[num_experts]`.
+        expert_ids: Expert ID of each range, `[num_experts]`.
+        sf: Per-expert tensor-wise scale factors.
+
+    Returns:
+        The slot's destination, with `data == -1` when it is past the rows.
+    """
+    comptime SF_K_GROUP_SIZE = NVFP4_SF_VECTOR_SIZE * SF_ATOM_K
+    comptime SF_ROW_BYTES = SF_ATOM_M[1] * SF_ATOM_K
+    comptime SF_TILE_BYTES = SF_MN_GROUP_SIZE * SF_ATOM_K
+    var num_k_tiles = num_cols // SF_K_GROUP_SIZE
+    if pos >= Int(row_offsets[unsafe_offset=num_experts]):
+        return FromSourcesSlot(Int64(-1), Int64(0), Float32(0))
+    # The last expert starting at or before `pos` holds it: an empty
+    # range starts where the next one does.
+    var lo = 0
+    var hi = num_experts - 1
+    while lo < hi:
+        var mid = (lo + hi + 1) // 2
+        if Int(row_offsets[unsafe_offset=mid]) <= pos:
+            lo = mid
+        else:
+            hi = mid - 1
+    var start = Int(row_offsets[unsafe_offset=lo])
+    var local = pos - start
+    var tile = (
+        ufloordiv(start, SF_MN_GROUP_SIZE)
+        + Int(scales_offsets[unsafe_offset=lo])
+        + local // SF_MN_GROUP_SIZE
+    )
+    var row = local % SF_MN_GROUP_SIZE
+    return FromSourcesSlot(
+        Int64(pos * (num_cols // 2)),
+        Int64(
+            tile * num_k_tiles * SF_TILE_BYTES
+            + (row % SF_ATOM_M[0]) * SF_ROW_BYTES
+            + (row // SF_ATOM_M[0]) * SF_ATOM_K
+        ),
+        sf[unsafe_offset=Int(expert_ids[unsafe_offset=lo])],
+    )
+
+
+@fieldwise_init
+struct Nvfp4Group(TrivialRegisterPassable):
+    """One 16-element scale group quantized: its 8 packed bytes and its E4M3
+    scale, widened to 32 bits."""
+
+    var codes: SIMD[DType.uint8, NVFP4_SF_VECTOR_SIZE // 2]
+    var factor: UInt32
+
+
+@always_inline
+def nvfp4_group_codes[
+    scales_dtype: DType
+](
+    input_f32: SIMD[DType.float32, NVFP4_SF_VECTOR_SIZE],
+    group_max: Float32,
+    input_sf: Float32,
+    inv_input_sf: Float32,
+) -> Nvfp4Group:
+    """Quantizes one scale group as the grouped NVFP4 quantize does.
+
+    Args:
+        input_f32: The group's values.
+        group_max: The group's largest magnitude.
+        input_sf: The destination expert's input scale.
+        inv_input_sf: `recip(input_sf)`.
+
+    Returns:
+        The group's packed codes and E4M3 scale.
+    """
+    var scale_factor = input_sf * group_max * recip(Float32(6.0))
+    var fp8_scale_factor = scale_factor.cast[scales_dtype]()
+    var output_scale = Float32(0.0)
+    if group_max != 0:
+        output_scale = recip(
+            fp8_scale_factor.cast[DType.float32]() * inv_input_sf
+        )
+    var scaled = input_f32 * output_scale
+    var lo = cast_fp32_to_fp4e2m1(scaled.slice[8, offset=0]())
+    var hi = cast_fp32_to_fp4e2m1(scaled.slice[8, offset=8]())
+    return Nvfp4Group(
+        bitcast[DType.uint8, 8](SIMD[DType.uint32, 2](lo, hi)),
+        UInt32(bitcast[DType.uint8, 1](fp8_scale_factor)),
+    )
+
+
+@always_inline
+def from_sources_zero_padding[
+    scales_dtype: DType
+](
+    expert: Int,
+    num_cols: Int,
+    warp: Int,
+    num_warps: Int,
+    lane: Int,
+    row_offsets: ImmPointer[UInt32, _],
+    scales_offsets: ImmPointer[UInt32, _],
+    scales: MutPointer[Scalar[scales_dtype], _],
+):
+    """Zeroes the padding rows of expert `expert`'s last scale tile, which the
+    tensor cores read.
+
+    Lane `j` of a warp owns line `j` of a scale tile's column block, the 16
+    bytes of rows `j + 32 g`, so a warp stores whole sectors: a line past the
+    expert's rows is zeroed in one store, and a line holding some of them gets
+    only its padding rows' entries.
+
+    Args:
+        expert: The expert.
+        num_cols: Columns of an input row.
+        warp: The calling warp's index among `num_warps`.
+        num_warps: Warps the block runs this over.
+        lane: The calling lane.
+        row_offsets: Row boundaries per expert, `[num_experts + 1]`.
+        scales_offsets: Per-expert scale tile offsets, `[num_experts]`.
+        scales: The 5D scale-factor tensor.
+    """
+    comptime SF_K_GROUP_SIZE = NVFP4_SF_VECTOR_SIZE * SF_ATOM_K
+    comptime SF_ROW_BYTES = SF_ATOM_M[1] * SF_ATOM_K
+    comptime SF_TILE_BYTES = SF_MN_GROUP_SIZE * SF_ATOM_K
+    var num_k_tiles = num_cols // SF_K_GROUP_SIZE
+    var start = Int(row_offsets[unsafe_offset=expert])
+    var count = Int(row_offsets[unsafe_offset=expert + 1]) - start
+    var used = count % SF_MN_GROUP_SIZE
+    if used == 0:
+        return
+    var tile = (
+        ufloordiv(start, SF_MN_GROUP_SIZE)
+        + Int(scales_offsets[unsafe_offset=expert])
+        + count // SF_MN_GROUP_SIZE
+    )
+    for k_tile in range(warp, num_k_tiles, num_warps):
+        var line_ptr = scales.unsafe_offset(
+            (tile * num_k_tiles + k_tile) * SF_TILE_BYTES + lane * SF_ROW_BYTES
+        )
+        if lane >= used:
+            line_ptr.unsafe_store[alignment=SF_ROW_BYTES](
+                SIMD[scales_dtype, SF_ROW_BYTES](0)
+            )
+        else:
+            comptime for group in range(1, SF_ATOM_M[1]):
+                if lane + group * SF_ATOM_M[0] >= used:
+                    line_ptr.unsafe_offset(group * SF_ATOM_K).unsafe_store[
+                        alignment=SF_ATOM_K
+                    ](SIMD[scales_dtype, SF_ATOM_K](0))
 
 
 @__name("grouped_quantize_dynamic_scaled_fp4_from_sources_kernel")
@@ -2367,10 +2544,9 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
         top_k <= WARP_SIZE
     ), "a lane of the first warp resolves each slot"
     comptime num_experts = scales_offsets_layout.static_shape[0]
-    comptime CHUNK = _FROM_SOURCES_CHUNK
+    comptime GROUP = _FROM_SOURCES_CHUNK
     comptime MAX_PASSES = _FROM_SOURCES_MAX_PASSES
     comptime SF_K_GROUP_SIZE = NVFP4_SF_VECTOR_SIZE * SF_ATOM_K
-    comptime LANES_PER_K_TILE = SF_K_GROUP_SIZE // CHUNK
     comptime SF_ROW_BYTES = SF_ATOM_M[1] * SF_ATOM_K
     comptime SF_TILE_BYTES = SF_MN_GROUP_SIZE * SF_ATOM_K
 
@@ -2383,6 +2559,9 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
     @__address_space(.shared)
     var dest_sf_storage = Array[Float32, top_k](uninitialized=True)
     var dest_sf = dest_sf_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var dest_inv_storage = Array[Float32, top_k](uninitialized=True)
+    var dest_inv = dest_inv_storage.unsafe_ptr()
 
     wait_on_dependent_grids()
     # As in the per-row kernel: the consumer's own wait still orders it
@@ -2400,94 +2579,58 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
     # whole sectors: a line past the expert's rows is zeroed in one store,
     # and a line holding some of them gets only its padding rows' entries.
     if Int(block_idx.x) < num_experts:
-        var expert = Int(block_idx.x)
-        var start = Int(row_offsets[expert][0])
-        var count = Int(row_offsets[expert + 1][0]) - start
-        var used = count % SF_MN_GROUP_SIZE
-        if used == 0:
-            return
-        var tile = (
-            ufloordiv(start, SF_MN_GROUP_SIZE)
-            + Int(scales_offsets[expert][0])
-            + count // SF_MN_GROUP_SIZE
+        from_sources_zero_padding[scales_dtype](
+            Int(block_idx.x),
+            num_cols,
+            Int(warp_id()),
+            num_threads // WARP_SIZE,
+            Int(lane_id()),
+            row_offsets.unsafe_ptr(),
+            scales_offsets.unsafe_ptr(),
+            scales_tensor.unsafe_ptr(),
         )
-        var line = Int(lane_id())
-        for k_tile in range(
-            Int(warp_id()), num_k_tiles, num_threads // WARP_SIZE
-        ):
-            var line_ptr = scales_tensor.unsafe_ptr().unsafe_offset(
-                (tile * num_k_tiles + k_tile) * SF_TILE_BYTES
-                + line * SF_ROW_BYTES
-            )
-            if line >= used:
-                line_ptr.unsafe_store[alignment=SF_ROW_BYTES](
-                    SIMD[scales_dtype, SF_ROW_BYTES](0)
-                )
-            else:
-                comptime for group in range(1, SF_ATOM_M[1]):
-                    if line + group * SF_ATOM_M[0] >= used:
-                        line_ptr.unsafe_offset(group * SF_ATOM_K).unsafe_store[
-                            alignment=SF_ATOM_K
-                        ](SIMD[scales_dtype, SF_ATOM_K](0))
         return
     var token = Int(block_idx.x) - num_experts
 
     # The row's loads go out before the slots resolve, so the two
     # latencies overlap.
-    var values = SIMD[input_dtype, CHUNK * MAX_PASSES](0)
+    var values = SIMD[input_dtype, GROUP * MAX_PASSES](0)
     comptime for p in range(MAX_PASSES):
-        var col = (p * num_threads + tid) * CHUNK
+        var col = (p * num_threads + tid) * GROUP
         if col < num_cols:
-            values = values.insert[offset=p * CHUNK](
-                input_tensor.load[width=CHUNK]((token, col))
-            )
+            comptime for h in range(2):
+                values = values.insert[offset=p * GROUP + h * (GROUP // 2)](
+                    input_tensor.load[width=GROUP // 2](
+                        (token, col + h * (GROUP // 2))
+                    )
+                )
 
     if tid < top_k:
-        var pos = Int(restore[token * top_k + tid][0])
-        var data = Int64(-1)
-        var scale = Int64(0)
-        var input_sf = Float32(0)
-        if pos < Int(row_offsets[num_experts][0]):
-            # The last expert starting at or before `pos` holds it: an empty
-            # range starts where the next one does.
-            var lo = 0
-            var hi = num_experts - 1
-            while lo < hi:
-                var mid = (lo + hi + 1) // 2
-                if Int(row_offsets[mid][0]) <= pos:
-                    lo = mid
-                else:
-                    hi = mid - 1
-            var start = Int(row_offsets[lo][0])
-            var local = pos - start
-            var tile = (
-                ufloordiv(start, SF_MN_GROUP_SIZE)
-                + Int(scales_offsets[lo][0])
-                + local // SF_MN_GROUP_SIZE
-            )
-            var row = local % SF_MN_GROUP_SIZE
-            data = Int64(pos * (num_cols // 2))
-            scale = Int64(
-                tile * num_k_tiles * SF_TILE_BYTES
-                + (row % SF_ATOM_M[0]) * SF_ROW_BYTES
-                + (row // SF_ATOM_M[0]) * SF_ATOM_K
-            )
-            input_sf = sf_tensor[Int(expert_ids[lo][0])][0]
-        dest_data[tid] = data
-        dest_scale[tid] = scale
-        dest_sf[tid] = input_sf
+        var slot = from_sources_slot(
+            Int(restore[token * top_k + tid][0]),
+            num_experts,
+            num_cols,
+            row_offsets.unsafe_ptr(),
+            scales_offsets.unsafe_ptr(),
+            expert_ids.unsafe_ptr(),
+            sf_tensor.unsafe_ptr(),
+        )
+        dest_data[tid] = slot.data
+        dest_scale[tid] = slot.scale
+        dest_sf[tid] = slot.input_sf
+        dest_inv[tid] = recip(slot.input_sf)
     barrier()
 
-    # The first lane of each 64-column scale tile stores its four factors.
-    var lead = tid % LANES_PER_K_TILE == 0
+    # Four consecutive lanes hold one 64-column scale tile's four groups; the
+    # first of them stores the tile's four factors.
+    var lead = tid % SF_ATOM_K == 0
     comptime for p in range(MAX_PASSES):
-        if p * num_threads * CHUNK < num_cols:
-            var col = (p * num_threads + tid) * CHUNK
+        if p * num_threads * GROUP < num_cols:
+            var col = (p * num_threads + tid) * GROUP
             var col_is_valid = col < num_cols
-            var input_vector = values.slice[CHUNK, offset=p * CHUNK]()
-            var thread_max = abs(input_vector).reduce_max()
-            thread_max = max(shuffle_xor(thread_max, 1), thread_max)
-            var group_max = thread_max.cast[.float32]()
+            var input_vector = values.slice[GROUP, offset=p * GROUP]()
+            var group_max = abs(input_vector).reduce_max().cast[.float32]()
+            var input_f32 = input_vector.cast[.float32]()
             var data_col = col // 2
             var scale_col = (col // SF_K_GROUP_SIZE) * SF_TILE_BYTES
 
@@ -2496,7 +2639,7 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
             # shares one in the usual case.
             var quantized_sf = Float32(0)
             var quantized = False
-            var output_vector = SIMD[DType.uint8, CHUNK // 2](0)
+            var output_vector = SIMD[DType.uint8, GROUP // 2](0)
             var factors = UInt32(0)
             comptime for k in range(top_k):
                 var data = Int(dest_data[k])
@@ -2504,30 +2647,22 @@ def grouped_quantize_dynamic_scaled_fp4_from_sources_kernel[
                 # The condition reads only shared values, so every lane takes
                 # the branch, and its shuffles, together.
                 if data >= 0 and (not quantized or input_sf != quantized_sf):
-                    var group_scale = _fp4_group_scale[scales_dtype](
-                        group_max, input_sf
+                    var group = nvfp4_group_codes[scales_dtype](
+                        input_f32, group_max, input_sf, dest_inv[k]
                     )
-                    var fp8_scale_factor = group_scale[0]
-                    var output_scale = group_scale[1]
-                    output_vector = bitcast[DType.uint8, CHUNK // 2](
-                        cast_fp32_to_fp4e2m1(
-                            input_vector.cast[.float32]() * output_scale
-                        )
-                    )
-                    # Lanes 2g and 2g + 1 share group g's factor; the lead
-                    # lane gathers groups 1 to 3 from lanes 2, 4 and 6.
-                    var factor = UInt32(
-                        bitcast[DType.uint8, 1](fp8_scale_factor)
-                    )
-                    var pair = factor | (shuffle_down(factor, 2) << 8)
-                    factors = pair | (shuffle_down(pair, 4) << 16)
+                    output_vector = group.codes
+                    # Lanes 4g..4g + 3 hold one tile's groups; the lead lane
+                    # gathers them from its neighbours.
+                    var factor = group.factor
+                    var pair = factor | (shuffle_down(factor, 1) << 8)
+                    factors = pair | (shuffle_down(pair, 2) << 16)
                     quantized_sf = input_sf
                     quantized = True
                 if data >= 0 and col_is_valid:
                     output_tensor.unsafe_ptr().unsafe_offset(
                         data + data_col
-                    ).unsafe_store[alignment=CHUNK // 2](
-                        rebind[SIMD[output_dtype, CHUNK // 2]](output_vector)
+                    ).unsafe_store[alignment=GROUP // 2](
+                        rebind[SIMD[output_dtype, GROUP // 2]](output_vector)
                     )
                     if lead:
                         scales_tensor.unsafe_ptr().unsafe_offset(

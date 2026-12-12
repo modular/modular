@@ -82,6 +82,12 @@ from ..structured_kernels.row_scales import NullRowScales, RowScales
 comptime DECODE_AVG_M = 8
 comptime SMALL_PREFILL_AVG_M = 64
 
+comptime DECODE_WIDE_BN_AVG_M = 6
+"""Smallest `avg_m` above which a decode launch takes mma_bn=16. The top of the
+decode band has several tokens per expert, so an 8-wide tile walks each weight
+tile more than once; the 16-wide tile halves those walks. ML4 TP8 down (N=6144,
+K=768) at 256 tokens: 69 -> 61 us. Up to 128 tokens the two tiles tie."""
+
 # Decode depth for shapes without an `NVFP4_TUNED_STAGES` row. On B200 the
 # auto depth (10 stages) was 3-6% slower than 6 at 8-64 tokens.
 comptime DECODE_DEFAULT_STAGES = 6
@@ -220,6 +226,11 @@ comptime WIDE_TILE_MAX_PAD_FIFTHS = 5
 the wide tile: 5 means a fifth. A shape whose last M tile is emptier than
 that keeps the narrow tile."""
 
+comptime WIDE_TILE_MIN_K = 1024
+"""Smallest K, in unpacked elements, that takes the wide tile. The wide tile has
+one accumulator stage, so its epilogue cannot overlap the next tile's MMAs; a
+shorter K does not give the mainloop enough work to hide that."""
+
 
 def _large_prefill_mma_bn[N: Int, K: Int, fuse_swiglu: Bool]() -> Int:
     """Returns the widest MMA N tile the large-prefill regime may use.
@@ -232,7 +243,9 @@ def _large_prefill_mma_bn[N: Int, K: Int, fuse_swiglu: Bool]() -> Int:
     re-ablated for the wider tile, whose per-stage shared memory differs. A
     fused SwiGLU epilogue may take it too; it costs one pipeline stage more
     than the plain epilogue, because its drain pass needs the whole tile in
-    scratch (see `num_output_stages`).
+    scratch (see `num_output_stages`). A K below `WIDE_TILE_MIN_K` keeps the
+    narrow tile: Mistral Large 4's rank-local down projection (N 6144, K 768)
+    runs 13% faster on it at 16384 tokens (the matmul alone, 310 to 275 us).
 
     Whether a shape *should* take it depends on how full its M tiles are, which
     is a runtime quantity: see `_wide_tile_fills`.
@@ -245,7 +258,11 @@ def _large_prefill_mma_bn[N: Int, K: Int, fuse_swiglu: Bool]() -> Int:
     Returns:
         256 when the shape may use the wide tile, else 128.
     """
-    comptime if N % 256 == 0 and not _has_tuned_stages[N, K, -1]():
+    comptime if (
+        N % 256 == 0
+        and K >= WIDE_TILE_MIN_K
+        and not _has_tuned_stages[N, K, -1]()
+    ):
         return 256
     return 128
 
@@ -274,6 +291,27 @@ def _wide_tile_fills(avg_m: Int) -> Bool:
         return False
     var pad = (M_TILE_ROWS - avg_m % M_TILE_ROWS) % M_TILE_ROWS
     return WIDE_TILE_MAX_PAD_FIFTHS * pad <= avg_m
+
+
+def _decode_bn_for_tokens(total_m: Int, num_active_experts: Int) -> Int:
+    """Returns the MMA N tile a decode launch takes.
+
+    The dispatch calls this with the `(total_m, num_active_experts)` it
+    receives, and the tests call it with the same pair, so a test cannot pin a
+    tile the launch does not use. The caller has already found the launch to be
+    decode (`avg_m <= DECODE_AVG_M`).
+
+    Args:
+        total_m: Estimated total rows across active experts.
+        num_active_experts: Number of active experts, possibly zero.
+
+    Returns:
+        16 when the experts hold more than `DECODE_WIDE_BN_AVG_M` rows each, else
+        8.
+    """
+    if total_m > num_active_experts * DECODE_WIDE_BN_AVG_M:
+        return 16
+    return 8
 
 
 def _large_prefill_bn_for_tokens[
@@ -713,6 +751,15 @@ def grouped_matmul_nvfp4_dispatch[
             comptime for r in regimes:
                 comptime _stages = _tuned_stages[N, K, r[0]]()
                 if estimated_total_m <= num_active_experts * r[0]:
+                    comptime if r[0] == DECODE_AVG_M:
+                        if (
+                            _decode_bn_for_tokens(
+                                estimated_total_m, num_active_experts
+                            )
+                            == 16
+                        ):
+                            _regime[16, r[2], _stages, _k_group[K, r[0]]()]()
+                            return
                     _regime[r[1], r[2], _stages, _k_group[K, r[0]]()]()
                     return
             # Large prefill. The outer guard is comptime so an illegal wide
