@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import functools
 import logging
 from collections.abc import Iterable, Sequence
 
@@ -47,8 +48,8 @@ class Allreduce(Module):
         num_accelerators: Number of accelerators participating in the allreduce operation
     """
 
-    devices: list[Accelerator]
-    """List of accelerators involved in the allreduce operation."""
+    num_accelerators: int
+    """Number of accelerators participating in the allreduce operation."""
 
     def __init__(self, num_accelerators: int) -> None:
         """Initialize the Allreduce layer with a specified number of accelerators.
@@ -63,7 +64,13 @@ class Allreduce(Module):
         if num_accelerators < 1:
             raise ValueError("At least one accelerator required for Allreduce")
 
-        self.devices = [Accelerator(id=id) for id in range(num_accelerators)]
+        # Graphs that never call this layer must not need an accelerator.
+        self.num_accelerators = num_accelerators
+
+    @functools.cached_property
+    def devices(self) -> list[Accelerator]:
+        """List of accelerators involved in the allreduce operation."""
+        return [Accelerator(id=id) for id in range(self.num_accelerators)]
 
     def __call__(
         self,
