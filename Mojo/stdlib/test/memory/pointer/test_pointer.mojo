@@ -246,6 +246,27 @@ def test_pointer_to_address_space_var() raises:
     assert_equal(Int(ptr), Int(x.unsafe_ptr()))
 
 
+def test_unsafe_assume_init() raises:
+    var storage = Array[Int, 3].uninitialized()
+    var uninit_ptr = storage.unsafe_ptr()
+    var ptr = uninit_ptr.unsafe_assume_init()
+
+    comptime assert type_of(ptr).T == Int
+    assert_equal(Int(ptr), Int(uninit_ptr))
+
+    for i in range(3):
+        ptr.unsafe_offset(i).unsafe_write(i * 10)
+    assert_equal(Span(storage).unsafe_assume_init(), Span([0, 10, 20]))
+
+
+def test_unsafe_assume_init_reads_initialized_value() raises:
+    var value = MaybeUninit(String("hello"))
+    var read = Pointer(to=value).unsafe_assume_init()[].copy()
+    value^.unsafe_deinit()
+
+    assert_equal(read, "hello")
+
+
 def test_explicit_copy_of_pointer_address() raises:
     var local = 1
     var ptr = Pointer[Int](to=local)

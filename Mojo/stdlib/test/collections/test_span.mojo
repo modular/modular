@@ -17,6 +17,7 @@ from std.testing import assert_equal, assert_false, assert_raises, assert_true
 from test_utils import (
     CopyCounter,
     DelCounter,
+    DelRecorder,
     MoveCounter,
     MoveOnly,
     check_niches,
@@ -751,6 +752,61 @@ def test_unsafe_init_with_empty() raises:
     var initialized = Span(array)[:0].unsafe_init_with(lambda i: i)
 
     assert_equal(len(initialized), 0)
+
+
+def test_unsafe_init_with_raising_closure() raises:
+    var storage = Array[Int, 3].uninitialized()
+    var squares = Span(storage).unsafe_init_with(lambda (i) raises: i * i)
+
+    assert_equal(squares, Span([0, 1, 4]))
+
+
+def raise_for_any_index(i: Int) raises -> Int:
+    raise "no element at this index"
+
+
+def test_unsafe_init_with_raising_closure_empty() raises:
+    var storage = Array[Int, 2].uninitialized()
+    var initialized = Span(storage)[:0].unsafe_init_with(raise_for_any_index)
+
+    assert_equal(len(initialized), 0)
+
+
+@fieldwise_init
+struct InitError(Movable):
+    var index: Int
+
+
+def destroyed_by_init_with(fail_at: Int) raises -> List[Int]:
+    var destructor_recorder = List[Int]()
+    var ptr = Pointer(to=destructor_recorder).as_imm()
+
+    def init(i: Int) raises InitError {imm} -> DelRecorder[ptr.origin]:
+        if i == fail_at:
+            raise InitError(i)
+        return DelRecorder(i, ptr)
+
+    def forget(var element: MaybeUninit[DelRecorder[ptr.origin]]) {imm}:
+        element^.unsafe_forget()
+
+    var storage = Array[DelRecorder[ptr.origin], 4].uninitialized()
+    var raised_at = -1
+    try:
+        _ = Span(storage).unsafe_init_with(init)
+    except e:
+        raised_at = e.index
+    # The error destroyed the elements written before it, so no element
+    # holds a value.
+    storage^.deinit_with(forget)
+
+    assert_equal(raised_at, fail_at)
+    return destructor_recorder^
+
+
+def test_unsafe_init_with_raises_destroys_written_elements() raises:
+    assert_equal(destroyed_by_init_with(fail_at=0), List[Int]())
+    assert_equal(destroyed_by_init_with(fail_at=2), [0, 1])
+    assert_equal(destroyed_by_init_with(fail_at=3), [0, 1, 2])
 
 
 def test_unsafe_init_copy_from() raises:

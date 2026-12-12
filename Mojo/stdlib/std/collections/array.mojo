@@ -362,6 +362,47 @@ struct Array[T: AnyType, length: Int](
     # Life cycle methods
     # ===------------------------------------------------------------------===#
 
+    @staticmethod
+    @inline(.always)
+    def uninitialized[
+        address_space: AddressSpace, //
+    ](out[address_space] result: Array[MaybeUninit[Self.T], Self.length]):
+        """Creates an array of `length` uninitialized `MaybeUninit[T]`
+        elements.
+
+        Initialize the elements through a `Span` over the returned array or
+        through each `MaybeUninit`, then use `unsafe_assume_init()` on the
+        array, a span of it, or a pointer to it, to read them as `T`.
+
+        Parameters:
+            address_space: The address space of the array, inferred from the
+                variable that receives it.
+
+        Returns:
+            An array whose elements are all uninitialized.
+
+        Examples:
+
+        ```mojo
+        var storage = Array[Int, 4].uninitialized()
+        var squares = Span(storage).unsafe_init_with(
+            lambda (i: Int) -> Int: i * i
+        )
+        print(squares)  # [0, 1, 4, 9]
+        ```
+
+        Declare the variable in another address space to put the array there:
+
+        ```mojo
+        @__address_space(.shared)
+        var scratch = Array[Float32, 256].uninitialized()
+        ```
+        """
+        _array_construction_checks[Self.length]()
+        __mlir_op.`lit.ownership.mark_initialized`(
+            __get_mvalue_as_litref(result)
+        )
+
     @inline(.always)
     def __init__[
         address_space: AddressSpace, //
@@ -726,6 +767,52 @@ struct Array[T: AnyType, length: Int](
                     self.unsafe_ptr().unsafe_offset(idx)._get_kgen_pointer()
                 )
             )
+
+    @inline(.always)
+    @__allow_legacy_custom_self_type
+    def unsafe_assume_init[
+        U: Movable
+    ](
+        deinit self: Array[MaybeUninit[U], Self.length],
+        out result: Array[U, Self.length],
+    ):
+        """Consumes this array of `MaybeUninit[U]` and returns its elements as
+        an array of `U`.
+
+        The array moves as a whole, so for a trivially movable `U` this is a
+        single copy of its bytes.
+
+        Parameters:
+            U: The type held by this array's `MaybeUninit` elements.
+
+        Returns:
+            An array of `U` holding the elements of this array.
+
+        Safety:
+
+        - Every element must hold a live `U`. Using an element that was never
+          initialized is undefined behavior.
+
+        Examples:
+
+        ```mojo
+        var storage = Array[String, 2].uninitialized()
+        storage[0].unsafe_write("hello")
+        storage[1].unsafe_write("world")
+
+        # SAFETY: both elements were written above.
+        var words = storage^.unsafe_assume_init()
+        print(words[0], words[1])  # hello world
+        ```
+        """
+        # SAFETY: `MaybeUninit[U]` has the layout of `U`, and the caller
+        # guarantees every element holds a live `U`. `self` is `deinit`, so
+        # nothing destroys the elements again after the take.
+        result = (
+            Pointer(to=self)
+            .unsafe_bitcast[Array[U, Self.length]]()
+            .unsafe_take_pointee()
+        )
 
     # ===------------------------------------------------------------------===#
     # Operator dunders

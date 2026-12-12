@@ -23,6 +23,7 @@ from std.traits import (
 )
 from test_utils import (
     CopyCounter,
+    DelCounter,
     DelRecorder,
     ExplicitDestroy,
     MoveCounter,
@@ -341,6 +342,58 @@ def test_array_unsafe_assume_initialized_constructor_string() raises:
 
     # We assume the destructor was called correctly, but one
     # might want to add a test for that in the future.
+
+
+def test_array_uninitialized() raises:
+    var storage = Array[Int, 3].uninitialized()
+    comptime assert type_of(storage) == Array[MaybeUninit[Int], 3]
+    for i in range(len(storage)):
+        storage[i].write(i + 1)
+
+    assert_equal(Span(storage).unsafe_assume_init(), Span([1, 2, 3]))
+
+
+def test_array_uninitialized_empty() raises:
+    var storage = Array[String, 0].uninitialized()
+    assert_equal(len(storage^.unsafe_assume_init()), 0)
+
+
+def test_array_uninitialized_in_parametric_address_space() raises:
+    def first_of_written[address_space: AddressSpace]() -> Int:
+        @__address_space(address_space)
+        var storage = Array[Int, 2].uninitialized()
+        comptime assert (
+            type_of(Pointer(to=storage)).address_space == address_space
+        )
+        var ptr = storage.unsafe_ptr().unsafe_assume_init()
+        ptr[] = 7
+        ptr.unsafe_offset(1)[] = 8
+        return Span(storage).unsafe_assume_init()[0]
+
+    assert_equal(first_of_written[.generic](), 7)
+
+
+def test_array_unsafe_assume_init() raises:
+    var storage = Array[Int, 3].uninitialized()
+    for i in range(len(storage)):
+        storage[i].write(i * 10)
+
+    var initialized = storage^.unsafe_assume_init()
+    comptime assert type_of(initialized) == Array[Int, 3]
+    assert_equal(initialized, [0, 10, 20])
+
+
+def test_array_unsafe_assume_init_destroys_each_element_once() raises:
+    var del_count = 0
+    comptime Counter = DelCounter[origin_of(del_count)]
+    var storage = Array[Counter, 3].uninitialized()
+    for i in range(len(storage)):
+        storage[i].unsafe_write(Counter(Pointer(to=del_count)))
+
+    var initialized = storage^.unsafe_assume_init()
+    assert_equal(del_count, 0)
+    _ = initialized^
+    assert_equal(del_count, 3)
 
 
 def test_array_contains() raises:
