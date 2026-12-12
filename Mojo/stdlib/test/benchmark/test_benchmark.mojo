@@ -21,6 +21,7 @@ from std.benchmark.bencher import (
     BenchId,
     BenchMetric,
     Format,
+    Mode,
     ThroughputMeasure,
 )
 from std.testing import (
@@ -322,6 +323,23 @@ def test_bench_function_unified() raises:
     bench.bench_function(my_bench, BenchId("test_unified"))
     assert_true(call_count > 0)
     assert_equal(len(bench.info_vec), 1)
+
+
+def test_bench_function_test_mode() raises:
+    """Tests that test mode runs the function once and records no result."""
+    var bench = Bench(mode=.test)
+
+    var call_count = 0
+
+    @inline(.always)
+    def my_bench(
+        mut b: Bencher,
+    ) {mut call_count,}:
+        call_count += 1
+
+    bench.bench_function(my_bench, BenchId("test_mode"))
+    assert_equal(call_count, 1)
+    assert_equal(len(bench.info_vec), 0)
 
 
 def test_bench_with_input_unified() raises:

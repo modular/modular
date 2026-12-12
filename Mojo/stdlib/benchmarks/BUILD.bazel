@@ -38,7 +38,7 @@ _TARGET_COMPATIBLE_WITH = select({
     "//conditions:default": [],
 })
 
-# Smoke tests: each benchmark is run once in Mode.Test (via `-t`) to verify it
+# Smoke tests: each benchmark is run once in `Mode.test` (via `-t`) to verify it
 # still compiles and executes without crashing. These are cheap enough for
 # every presubmit — they are picked up by `//...` expansion automatically.
 [

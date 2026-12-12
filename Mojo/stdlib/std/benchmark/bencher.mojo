@@ -523,7 +523,7 @@ struct BenchmarkInfo(Copyable):
         self.verbose_timing = verbose_timing
 
 
-enum Mode(Equatable, ImplicitlyCopyable):
+enum Mode(Equatable, Hashable, ImplicitlyCopyable):
     """Defines a Benchmark Mode to distinguish between test runs and actual benchmarks.
     """
 
