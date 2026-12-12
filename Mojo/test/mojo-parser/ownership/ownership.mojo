@@ -1555,6 +1555,32 @@ def test_is_trivial(var a0: OccasionallyTrivial[0],
     # CHECK-NEXT: kgen.param.constant: none
 
 
+# CHECK-LABEL: lit.fn @"test_trivial_specialization
+def test_trivial_specialization[n: Int](
+    var value: OccasionallyTrivial[n],
+) where n == 0:
+    value.use()
+    # CHECK: lit.call {{.*}}OccasionallyTrivial::@"use{{.*}}(%value)
+    # CHECK-NOT: lit.call{{.*}}__deinit__
+    # CHECK: hlcf.return
+
+
+# CHECK-LABEL: lit.fn @"test_trivial_destroy_witness
+def test_trivial_destroy_witness[T: Deinitable](
+    var value: T,
+) where T.__unsafe_is_trivially_deinitable:
+    _ = value
+    # CHECK-NOT: lit.call{{.*}}__deinit__
+    # CHECK: hlcf.return
+
+
+# CHECK-LABEL: lit.fn @"test_unknown_destroy_witness
+def test_unknown_destroy_witness[T: Deinitable](var value: T):
+    _ = value
+    # CHECK: lit.call{{.*}}__deinit__
+    # CHECK: hlcf.return
+
+
 # CHECK-LABEL: lit.struct.decl @TestConditionallyLinearType
 struct TestConditionallyLinearType[T: Movable](
     Deinitable where conforms_to(T, Deinitable), Movable where False

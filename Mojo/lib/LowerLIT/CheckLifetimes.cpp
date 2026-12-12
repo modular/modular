@@ -616,11 +616,28 @@ static TraitType refineWithContextualWhereClauses(
   return TraitType::get(paramRef.getContext(), traitSymbols);
 }
 
+/// Prove destructor elision from the witness, without changing ownership
+/// tracking for the value.
+static bool isTrivialDestructorWitness(TypedAttr witness, FnOp fnContext) {
+  auto *ctx = witness.getContext();
+  TypedAttr proposition =
+      LIT::StructExtractAttr::get(witness, StringAttr::get(ctx, "_mlir_value"),
+                                  SIMDAttr::getScalarBool(ctx, true).getType());
+  if (auto folded = sugarDynCast<SIMDAttr>(proposition))
+    return folded.getAsBool();
+
+  auto constraints = getConstraintsFromContext(fnContext);
+  return !constraints.empty() &&
+         isPropositionImplied(proposition, buildAssumptions(constraints, ctx))
+             .isTrue();
+}
+
 /// Given the RValue type for a value that needs to be destroyed, return the
-/// destructor the invoke, or null if there is none.
+/// destructor to invoke, or null if there is none.
 SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
                                                      Location loc) const {
-
+  StringRef trivialFlagName =
+      SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind::kDeinit);
   // If all the types in the trait composition are linear, then the trait
   // itself is linear.  If any of them is Deinitable, then the
   // whole thing is.
@@ -684,6 +701,16 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
       // Okay, build the GetWitnessAttr.
       auto traitSymbol =
           TraitSymbolAttr::get(getFullyResolvedSymbolRef(impDestroyTrait));
+      for (auto alias : impDestroyTrait.getFields().getOps<AliasDeclOp>()) {
+        StringAttr witnessName = alias.getDeclName();
+        if (witnessName.strref() != trivialFlagName)
+          continue;
+        auto witness = GetWitnessAttr::get(selfParam, traitSymbol, witnessName,
+                                           alias.getType());
+        if (isTrivialDestructorWitness(witness, fnContext))
+          return SpecialMemberInfo::available({});
+        break;
+      }
       auto result = GetWitnessAttr::get(selfParam, traitSymbol,
                                         delFn.getSymNameAttr(), specSig);
       return SpecialMemberInfo::available(result);
@@ -753,10 +780,8 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
     // Fetch the destructor and trivial witness entries from the conformance op.
     TypedAttr dtorAttr;
     TypedAttr isTrivialAttr;
-    StringRef isTrivialFlagName =
-        SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind::kDeinit);
     for (WitnessOp witness : conformance.getOps<WitnessOp>()) {
-      if (witness.getName() == isTrivialFlagName) {
+      if (witness.getName() == trivialFlagName) {
         assert(!isTrivialAttr && "Multiple triviality flag witnesses found");
         isTrivialAttr = witness.getValue();
       } else {
@@ -782,17 +807,8 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
         info.decl.getParams(), actualStructType.getParamValues());
     isTrivialAttr = evaluator.getReboundAttribute(isTrivialAttr);
 
-    // The type of the trivial witness is Bool which wraps an i1.  If we can
-    // prove that it is 1, then we can ignore this destructor.
-    if (auto structAttr = sugarDynCast<LITStructAttr>(isTrivialAttr)) {
-      if (structAttr.getValues().size() == 1) {
-        if (auto boolAttr = sugarDynCast<SIMDAttr>(
-                std::get<1>(structAttr.getValues().front()))) {
-          if (boolAttr.getAsBool())
-            return SpecialMemberInfo::available({}); // trivial!
-        }
-      }
-    }
+    if (isTrivialDestructorWitness(isTrivialAttr, fnContext))
+      return SpecialMemberInfo::available({});
 
     // We will likely have a rebind to get rid of keyword argument and
     // convention differences; we don't care about this.

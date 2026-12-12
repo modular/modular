@@ -16,6 +16,18 @@
 def use(x: Some[AnyType]):
     pass
 
+
+def consume_trivially_deinitable[T: Deinitable](var value: T):
+    _ = value
+
+
+def test_trivial_destroy_still_tracks_moves[T: Deinitable & Movable](
+    var value: T,  # expected-note {{'value' declared here}}
+) where T.__unsafe_is_trivially_deinitable:
+    consume_trivially_deinitable(value^)
+    use(value)  # expected-error {{use of uninitialized value 'value'}}
+
+
 struct Empty(ImplicitlyCopyable):
     def __init__(out self):
         pass
