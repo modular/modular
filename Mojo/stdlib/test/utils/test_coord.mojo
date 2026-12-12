@@ -14,7 +14,7 @@
 
 from std.builtin.device_passable import DevicePassable
 from std.sys import size_of
-from std.testing import TestSuite, assert_equal, assert_true
+from std.testing import TestSuite, assert_equal, assert_false, assert_true
 from std.utils.coord import (
     ComptimeInt,
     Coord,
@@ -36,6 +36,35 @@ def test_nested_layouts() raises:
     assert_equal(nested[1].value(), 4)
     assert_equal(size_of[type_of(inner)](), size_of[Int]())
     assert_equal(size_of[type_of(nested)](), size_of[Int]())
+
+
+def test_eq_nested() raises:
+    # One level of nesting with runtime leaves.
+    var a = Coord(Coord(Int(1), Int(2)), Int(3))
+    var a_eq = Coord(Coord(Int(1), Int(2)), Int(3))
+    var a_ne = Coord(Coord(Int(1), Int(5)), Int(3))
+    assert_true(a == a_eq)
+    assert_false(a != a_eq)
+    assert_false(a == a_ne)
+    assert_true(a != a_ne)
+
+    # One level of nesting with static leaves.
+    var s = Coord(Coord(Idx[1], Idx[2]), Idx[3])
+    var s_eq = Coord(Coord(Idx[1], Idx[2]), Idx[3])
+    var s_ne = Coord(Coord(Idx[1], Idx[5]), Idx[3])
+    assert_true(s == s_eq)
+    assert_false(s != s_eq)
+    assert_false(s == s_ne)
+    assert_true(s != s_ne)
+
+    # Two levels of nesting, static and runtime leaves mixed.
+    var d = Coord(Coord(Coord(Idx[1], Int(2)), Idx[3]), Int(4))
+    var d_eq = Coord(Coord(Coord(Idx[1], Int(2)), Idx[3]), Int(4))
+    var d_ne = Coord(Coord(Coord(Idx[1], Int(9)), Idx[3]), Int(4))
+    assert_true(d == d_eq)
+    assert_false(d != d_eq)
+    assert_false(d == d_ne)
+    assert_true(d != d_ne)
 
 
 def test_list_literal_construction() raises:
