@@ -1708,6 +1708,36 @@ struct List[T: AnyType, /](
                 count += 1
         return count
 
+    @__allow_legacy_custom_self_type
+    def count[
+        dtype: DType, //
+    ](self: List[Scalar[dtype]], value: Scalar[dtype]) -> Int:
+        """Counts the number of occurrences of a value in the list.
+
+        Parameters:
+            dtype: The DType of the list's scalars.
+
+        Args:
+            value: The value to count.
+
+        Returns:
+            The number of occurrences of the value in the list.
+
+        Examples:
+
+        ```mojo
+        var list: List[Int32] = [1, 2, 1, 3]
+        print(list.count(1)) # 2
+        ```
+        """
+
+        def is_value[
+            w: SIMDLength
+        ](v: SIMD[dtype, w]) {imm value} -> SIMD[.bool, w]:
+            return v.eq(value)
+
+        return Span(self).count(is_value)
+
     def swap_elements(
         mut self, elt_idx_1: Int, elt_idx_2: Int
     ) where conforms_to(Self.T, Movable):
