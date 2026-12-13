@@ -13,10 +13,12 @@
 """Deterministic cluster-cooperative top-k over bf16 scores.
 
 The `ordered=False, deterministic=True` contract of
-`persistent_topk_block_split`, for rows that under-fill the GPU. It writes the
-same output as the ranked streaming select, slot for slot: the `K` largest
-`(score, column)` keys, descending score and ascending column within a score,
-then `-1` past a row's live columns. That select spends one SM on a row, and
+`persistent_topk_block_split`, for rows that under-fill the GPU. It selects the
+same `K` largest `(score, column)` keys as the ranked streaming select. By
+default it writes them as that select does, slot for slot: descending score and
+ascending column within a score, then `-1` past a row's live columns. With
+`by_column` it writes them in ascending column order, then the same `-1` tail;
+the dispatch uses that form. The ranked select spends one SM on a row, and
 its counting rank, which is what makes its output reproducible, degrades on
 the bf16 score plateaus an indexer row is made of. This kernel spreads a row
 over a cluster of `CS` CTAs and orders the selection with a comparison sort,
@@ -45,7 +47,9 @@ Per row, every rank owns a contiguous, 16 B-aligned slice of `[0, count)`:
    chunk, and writes it there.
 
 A row with at most `K` live columns selects all of them, already in column
-order, so it starts at step 4.
+order, so it starts at step 4. With `by_column`, the position `g` from step 3
+is the output slot: each thread writes its selected columns there and the row
+is done, so step 4's sort, chunk exchange and placement do not run.
 
 Steps 2 and 3 would read every score twice more. Instead, once step 1 has
 found the split bin, one pass keeps each thread's columns at or above it, in
@@ -560,6 +564,31 @@ def _dtopk_emit_one[
 
 
 @inline(.always)
+def _dtopk_store_by_column[
+    S: TopkSink, //, POISON: Int
+](
+    phi_j: UInt32,
+    col: Int,
+    t: UInt32,
+    take: UInt32,
+    mut eq_i: UInt32,
+    mut g: UInt32,
+    sink: S,
+    out_base: Int,
+):
+    """Writes one column to its slot if it is selected. In column order the
+    slot is `g`, the column's position among the row's selected columns, so
+    nothing crosses the cluster."""
+    var sel = phi_j > t
+    if phi_j == t:
+        sel = eq_i < take
+        eq_i += 1
+    if sel:
+        sink.store(out_base + Int(g), Int32(col + (1 if POISON == 1 else 0)))
+        g += 1
+
+
+@inline(.always)
 def _topk_cluster_det_impl[
     S: TopkSink,
     c_origin: MutOrigin,
@@ -567,6 +596,7 @@ def _topk_cluster_det_impl[
     CS: Int,
     COMPACT: Bool,
     POISON: Int = 0,
+    BY_COLUMN: Bool = False,
 ](
     in_scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
     sink: S,
@@ -584,6 +614,9 @@ def _topk_cluster_det_impl[
     list's shared memory, `_dtopk_list_bytes[CS]()` bytes, which a launch
     without `COMPACT` never reads. `POISON` plants one fault, for tests that
     hold their oracle to catching it: 1 writes every column one too high.
+    `BY_COLUMN` writes the selection in ascending column order: the slot of
+    a selected column is its position `g`, so the sort and the chunk
+    exchange that rank the slots by score are skipped.
     """
     comptime L = _DTOPK_KEYS // CS
     comptime T = _dtopk_sort_items[L]()
@@ -629,6 +662,17 @@ def _topk_cluster_det_impl[
 
     var a = SIMD[.uint32, T](0)
     var select_all = count <= K
+    comptime if BY_COLUMN:
+        if select_all:
+            # Slot `q` holds column `q`; each rank fills its own `L` slots,
+            # so the ranks never meet.
+            var q = rank * L + tid
+            while q < (rank + 1) * L:
+                if q < K:
+                    var c = q + (1 if POISON == 1 else 0)
+                    sink.store(out_base + q, Int32(c) if q < count else -1)
+                q += _DTOPK_BLOCK
+            return
     if select_all:
         # Every live column fits: the selection is the whole row in column
         # order, so `g` is the column and rank `r` loads its own chunk. The
@@ -848,6 +892,12 @@ def _topk_cluster_det_impl[
                     pub.unsafe_offset(tid % _DTOPK_PUB),
                     UInt32(tid // _DTOPK_PUB),
                 )[0]
+            comptime if BY_COLUMN:
+                # In column order these are the last reads of a peer's
+                # shared memory. The arrive releases them; each peer's wait
+                # before it exits keeps its shared memory alive until they
+                # land.
+                cluster_arrive()
         else:
             barrier()
             if tid < _DTOPK_PUB:
@@ -935,6 +985,56 @@ def _topk_cluster_det_impl[
 
         var eq_i = UInt32(pexcl >> 32)
         var g = g_base + UInt32(pexcl & 0xFFFFFFFF) + min(eq_i, take)
+        comptime if BY_COLUMN:
+            if list_ok:
+                for s in range(Int(nc)):
+                    var e = cands[s * _DTOPK_BLOCK + tid]
+                    _dtopk_store_by_column[POISON](
+                        _dtopk_phi16(e >> UInt32(_DTOPK_ENTRY_IDX_BITS)),
+                        my_lo
+                        + Int(e & UInt32((1 << _DTOPK_ENTRY_IDX_BITS) - 1)),
+                        t,
+                        take,
+                        eq_i,
+                        g,
+                        sink,
+                        out_base,
+                    )
+            else:
+                comptime for gi in range(CACHED):
+                    if gi < ng:
+                        var phi = cached[gi]
+                        var live = _dtopk_live(my_lo, my_hi, gi)
+                        comptime for j in range(_DTOPK_VEC):
+                            if j < live:
+                                _dtopk_store_by_column[POISON](
+                                    phi[j],
+                                    my_lo + gi * _DTOPK_VEC + j,
+                                    t,
+                                    take,
+                                    eq_i,
+                                    g,
+                                    sink,
+                                    out_base,
+                                )
+                for gi in range(CACHED, ng):
+                    var phi = _dtopk_load(row, my_lo + gi * _DTOPK_VEC)
+                    var live = _dtopk_live(my_lo, my_hi, gi)
+                    comptime for j in range(_DTOPK_VEC):
+                        if j < live:
+                            _dtopk_store_by_column[POISON](
+                                phi[j],
+                                my_lo + gi * _DTOPK_VEC + j,
+                                t,
+                                take,
+                                eq_i,
+                                g,
+                                sink,
+                                out_base,
+                            )
+            comptime if CS > 1:
+                cluster_wait()
+            return
         if list_ok:
             for s in range(Int(nc)):
                 var e = cands[s * _DTOPK_BLOCK + tid]
@@ -1002,9 +1102,9 @@ def _topk_cluster_det_impl[
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(_DTOPK_BLOCK)),
 )
 @__llvm_metadata(`nvvm.minctasm`=SIMDLength(1))
-@__name(t"topk_cluster_det_bounded_cs{CS}")
+@__name(t"topk_cluster_det_bounded_cs{CS}{'_col' if BY_COLUMN else ''}")
 def _topk_cluster_det_bounded_kernel[
-    CS: Int, RB: RowBound, COMPACT: Bool
+    CS: Int, RB: RowBound, COMPACT: Bool, BY_COLUMN: Bool = False
 ](
     in_scores: ImmPointer[BFloat16, ImmUntrackedOrigin],
     out_idxs: MutPointer[Int32, MutUntrackedOrigin],
@@ -1018,7 +1118,7 @@ def _topk_cluster_det_bounded_kernel[
         var rank = 0
         comptime if CS > 1:
             rank = Int(block_rank_in_cluster())
-        _topk_cluster_det_impl[CS, COMPACT](
+        _topk_cluster_det_impl[CS, COMPACT, BY_COLUMN=BY_COLUMN](
             in_scores,
             sink,
             Int(N),
@@ -1055,12 +1155,14 @@ def topk_cluster_det[
     row_bounds: RB,
     cluster_size: Int,
     compact: Bool = True,
+    by_column: Bool = False,
 ) raises:
     """Launches the deterministic cluster top-k, one row per `cluster_size`
     CTAs.
 
     Writes what `persistent_topk_block_split[ordered=False,
-    deterministic=True]` writes for these rows, slot for slot.
+    deterministic=True]` writes for these rows, slot for slot, or with
+    `by_column` the same set in ascending column order.
 
     Args:
         ctx: Device context.
@@ -1074,6 +1176,9 @@ def topk_cluster_det[
         cluster_size: CTAs per row: 1, 2, 4, 8 or 16.
         compact: Whether a row with few candidates after round 0 compacts
             them; the output does not depend on it.
+        by_column: Whether to write the selection in ascending column order
+            instead of the ranked select's slot order. The set is the same
+            and as reproducible; the sort and the second exchange are skipped.
 
     Raises:
         If `K` exceeds the selection width, the row stride is not a whole
@@ -1111,12 +1216,14 @@ def topk_cluster_det[
     )
 
     @inline(.always)
-    def launch[CS: Int, COMPACT: Bool]() raises {imm}:
+    def launch[CS: Int, COMPACT: Bool, BY_COLUMN: Bool]() raises {imm}:
         var cluster = OptionalReg[Dim]()
         comptime if CS > 1:
             cluster = OptionalReg[Dim](Dim(1, CS, 1))
         comptime smem = _dtopk_list_bytes[CS]() if COMPACT else 0
-        ctx.enqueue_function[_topk_cluster_det_bounded_kernel[CS, RB, COMPACT]](
+        ctx.enqueue_function[
+            _topk_cluster_det_bounded_kernel[CS, RB, COMPACT, BY_COLUMN]
+        ](
             in_scores,
             out_idxs,
             Int32(N),
@@ -1133,11 +1240,18 @@ def topk_cluster_det[
         )
 
     @inline(.always)
-    def launch_cs[CS: Int]() raises {imm}:
+    def launch_order[CS: Int, BY_COLUMN: Bool]() raises {imm}:
         if use_compact:
-            launch[CS, True]()
+            launch[CS, True, BY_COLUMN]()
         else:
-            launch[CS, False]()
+            launch[CS, False, BY_COLUMN]()
+
+    @inline(.always)
+    def launch_cs[CS: Int]() raises {imm}:
+        if by_column:
+            launch_order[CS, True]()
+        else:
+            launch_order[CS, False]()
 
     if cluster_size == 16:
         launch_cs[16]()

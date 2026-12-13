@@ -720,6 +720,35 @@ def _bitonic_merge_desc[
         i2, i3 = i3, i2
 
 
+@inline(.always)
+def _sort_columns_asc[
+    sv_origin: MutOrigin,
+    si_origin: MutOrigin,
+](
+    mut i0: Int32,
+    mut i1: Int32,
+    mut i2: Int32,
+    mut i3: Int32,
+    smem_v: MutPointer[Float32, sv_origin, address_space=.shared],
+    smem_i: MutPointer[Int32, si_origin, address_space=.shared],
+    tid: Int,
+):
+    """Sorts `_PTOPK_TOTAL` columns ascending, with the `-1` padding last.
+
+    Thread `t` owns canonical elements `4t..4t+3` in registers on entry and
+    holds them sorted on exit, like `_bitonic_sort_desc`, which this runs on
+    one constant score: its tie-break then orders by index, compared unsigned,
+    so a live column sorts before the `-1` of a padding slot.
+    """
+    var v0 = Float32(0)
+    var v1 = Float32(0)
+    var v2 = Float32(0)
+    var v3 = Float32(0)
+    _bitonic_sort_desc[tiebreak=True](
+        v0, v1, v2, v3, i0, i1, i2, i3, smem_v, smem_i, tid
+    )
+
+
 # ===----------------------------------------------------------------------=== #
 # GPU kernels
 # ===----------------------------------------------------------------------=== #
@@ -727,7 +756,7 @@ def _bitonic_merge_desc[
 
 @__name(t"persistent_topk_2048_{in_dtype}")
 def _persistent_topk_2048_kernel[
-    in_dtype: DType, tiebreak: Bool = False
+    in_dtype: DType, tiebreak: Bool = False, by_column: Bool = False
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
@@ -736,14 +765,17 @@ def _persistent_topk_2048_kernel[
 ):
     """Block-wide bitonic top-k for `N <= _PTOPK_TOTAL` (one block per row)."""
     with PDL():
-        _persistent_topk_2048_impl[tiebreak=tiebreak](
+        _persistent_topk_2048_impl[tiebreak=tiebreak, by_column=by_column](
             in_scores, PlainSink(out_idxs), N, K, Int(N)
         )
 
 
 @__name(t"persistent_topk_2048_bounded_{in_dtype}")
 def _persistent_topk_2048_bounded_kernel[
-    in_dtype: DType, RB: RowBound, tiebreak: Bool = False
+    in_dtype: DType,
+    RB: RowBound,
+    tiebreak: Bool = False,
+    by_column: Bool = False,
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
@@ -760,14 +792,18 @@ def _persistent_topk_2048_bounded_kernel[
     """
     with PDL():
         var bound, sink = row_bounds.row(block_idx.x, out_idxs)
-        _persistent_topk_2048_impl[tiebreak=tiebreak](
+        _persistent_topk_2048_impl[tiebreak=tiebreak, by_column=by_column](
             in_scores, sink, N, K, min(Int(N), max(0, bound))
         )
 
 
 @inline(.always)
 def _persistent_topk_2048_impl[
-    in_dtype: DType, S: TopkSink, //, tiebreak: Bool = False
+    in_dtype: DType,
+    S: TopkSink,
+    //,
+    tiebreak: Bool = False,
+    by_column: Bool = False,
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
@@ -775,6 +811,9 @@ def _persistent_topk_2048_impl[
     K: Int32,
     count: Int,
 ):
+    """The single-block select. With `by_column` the `K` selected columns are
+    written in ascending column order instead of the ranked order, `-1` after
+    the last live one."""
     var tid = thread_idx.x
     var token = block_idx.x
 
@@ -815,6 +854,61 @@ def _persistent_topk_2048_impl[
     _bitonic_sort_desc[tiebreak=tiebreak](
         v0, v1, v2, v3, i0, i1, i2, i3, smem_v, smem_i, tid
     )
+
+    comptime if by_column:
+        # The sort left the winners in slots `0..K`. Each takes the slot of
+        # its rank among the winners' columns, which a flag per column and a
+        # prefix sum give without a second sort; the slots past the last
+        # winner are `-1`.
+        barrier()
+        smem_i[e0] = 0
+        smem_i[e1] = 0
+        smem_i[e2] = 0
+        smem_i[e3] = 0
+        barrier()
+        if e0 < _K and i0 >= 0:
+            smem_i[Int(i0)] = 1
+        if e1 < _K and i1 >= 0:
+            smem_i[Int(i1)] = 1
+        if e2 < _K and i2 >= 0:
+            smem_i[Int(i2)] = 1
+        if e3 < _K and i3 >= 0:
+            smem_i[Int(i3)] = 1
+        barrier()
+        var f0 = smem_i[e0] != 0
+        var f1 = smem_i[e1] != 0
+        var f2 = smem_i[e2] != 0
+        var f3 = smem_i[e3] != 0
+        var local = UInt32(Int(f0) + Int(f1) + Int(f2) + Int(f3))
+        var inclusive = block.prefix_sum[block_size=_PTOPK_BLOCK](local)
+        # Every thread has read its flags before it leaves the scan's
+        # barriers, so the last one may reuse a flag cell for the total.
+        if tid == _PTOPK_BLOCK - 1:
+            smem_i[0] = Int32(inclusive)
+        barrier()
+        var total = Int(smem_i[0])
+        var base = token * _K
+        var slot = Int(inclusive - local)
+        if f0:
+            sink.store(base + slot, Int32(e0))
+            slot += 1
+        if f1:
+            sink.store(base + slot, Int32(e1))
+            slot += 1
+        if f2:
+            sink.store(base + slot, Int32(e2))
+            slot += 1
+        if f3:
+            sink.store(base + slot, Int32(e3))
+        if e0 >= total and e0 < _K:
+            sink.store(base + e0, Int32(-1))
+        if e1 >= total and e1 < _K:
+            sink.store(base + e1, Int32(-1))
+        if e2 >= total and e2 < _K:
+            sink.store(base + e2, Int32(-1))
+        if e3 >= total and e3 < _K:
+            sink.store(base + e3, Int32(-1))
+        return
 
     var base = token * _K
     if e0 < _K:
@@ -1769,6 +1863,7 @@ def _histsel_topk_kernel[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     scan_items: Int = _HSEL_SCAN_ITEMS,
+    by_column: Bool = False,
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
@@ -1791,6 +1886,7 @@ def _histsel_topk_kernel[
             sig_bits,
             phi_dtype,
             scan_items,
+            by_column,
         ](in_scores, PlainSink(out_idxs), N, K, Int(N), trace_buf)
 
 
@@ -1809,6 +1905,7 @@ def _histsel_topk_bounded_kernel[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     scan_items: Int = _HSEL_SCAN_ITEMS,
+    by_column: Bool = False,
     RB: RowBound = RowBoundsPtr,
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
@@ -1842,6 +1939,7 @@ def _histsel_topk_bounded_kernel[
             sig_bits,
             phi_dtype,
             scan_items,
+            by_column,
         ](in_scores, sink, N, K, min(Int(N), max(0, bound)), trace_buf)
 
 
@@ -1862,6 +1960,7 @@ def _histsel_topk_impl[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     scan_items: Int = _HSEL_SCAN_ITEMS,
+    by_column: Bool = False,
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
@@ -1890,6 +1989,11 @@ def _histsel_topk_impl[
     or above it -- exactly `K` when `sel_cap` is `_PTOPK_TOTAL`, and possibly a
     superset when the caller allows slack (see `_HSEL_SEL_CAP`). One pass appends
     those columns and one counting rank puts them in order and drops the slack.
+
+    `by_column` replaces the rank by a sort of the selected columns, so the row
+    is written in ascending column order, not ranked. It needs the exact-fit
+    `sel_cap`: the sort holds the `K` columns the rounds landed on, not a
+    superset to drop slack from.
 
     `prefetch` runs the row scan one group ahead. A thread consumes its group the
     instruction after it lands, so without it the scan holds one 128-bit load in
@@ -2322,6 +2426,48 @@ def _histsel_topk_impl[
                 token * HSEL_TRACE_EVENTS + 17,
                 UInt64(global_perf_counter_ns()),
             )
+
+    comptime if by_column:
+        comptime assert (
+            sel_cap == _PTOPK_TOTAL
+        ), "the column sort holds exactly `K` columns"
+        # The append's columns are the row's selection in arrival order, which
+        # the sort turns into the one order that does not depend on it.
+        # `cand` is dead here, and the sort's scratch takes its first 16 KB.
+        var sort_v = cand.unsafe_bitcast[Float32]()
+        var sort_i = cand.unsafe_offset(_PTOPK_TOTAL)
+        var c0 = Int32(-1)
+        var c1 = Int32(-1)
+        var c2 = Int32(-1)
+        var c3 = Int32(-1)
+        if tid * 4 < m_sel:
+            c0 = _key_column(sel_k[tid * 4])
+        if tid * 4 + 1 < m_sel:
+            c1 = _key_column(sel_k[tid * 4 + 1])
+        if tid * 4 + 2 < m_sel:
+            c2 = _key_column(sel_k[tid * 4 + 2])
+        if tid * 4 + 3 < m_sel:
+            c3 = _key_column(sel_k[tid * 4 + 3])
+        _sort_columns_asc(c0, c1, c2, c3, sort_v, sort_i, tid)
+        if tid * 4 < _K:
+            sink.store(token * _K + tid * 4, c0)
+        if tid * 4 + 1 < _K:
+            sink.store(token * _K + tid * 4 + 1, c1)
+        if tid * 4 + 2 < _K:
+            sink.store(token * _K + tid * 4 + 2, c2)
+        if tid * 4 + 3 < _K:
+            sink.store(token * _K + tid * 4 + 3, c3)
+        comptime if enable_trace:
+            if tid == 0:
+                trace_buf.store(
+                    token * HSEL_TRACE_EVENTS + 14,
+                    UInt64(global_perf_counter_ns()),
+                )
+                trace_buf.store(
+                    token * HSEL_TRACE_EVENTS + 15,
+                    UInt64(global_perf_counter_ns()),
+                )
+        return
 
     # The cheap contract is the append's own output read back out. `sel_cap` of
     # `_PTOPK_TOTAL` makes the rounds land on `K` exactly, so `sel_k` already
@@ -2866,6 +3012,7 @@ def _histsel_resident_kernel[
     in_dtype: DType = .float32,
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
+    by_column: Bool = False,
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
@@ -2885,6 +3032,7 @@ def _histsel_resident_kernel[
             res_vecs,
             sig_bits,
             phi_dtype,
+            by_column=by_column,
         ](
             in_scores,
             PlainSink(out_idxs),
@@ -2914,6 +3062,7 @@ def _histsel_resident_bounded_kernel[
     in_dtype: DType = .float32,
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
+    by_column: Bool = False,
     RB: RowBound = RowBoundsPtr,
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
@@ -2941,6 +3090,7 @@ def _histsel_resident_bounded_kernel[
             res_vecs,
             sig_bits,
             phi_dtype,
+            by_column=by_column,
         ](
             in_scores,
             sink,
@@ -2969,6 +3119,7 @@ def _histsel_resident_impl[
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     range_digit: Bool = False,
+    by_column: Bool = False,
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
@@ -3003,6 +3154,15 @@ def _histsel_resident_impl[
     consumer reads a slot's index rather than the slot's position: the sparse-MLA
     gather is one, since `SparseCausalLogical` decides causality by looking a
     slot's key position up instead of counting slots.
+
+    `by_column` is the unordered deterministic contract's one slot order:
+    ascending column, so a column's slot is its position among the selected
+    columns. The compaction already has both counts that give it, the columns
+    above the plateau and the plateau's, and the plateau's cut is the first
+    `K - n_above` of them in column order, so each column's slot is the
+    greater columns before it plus the plateau's kept before it. Without it
+    the greater columns come first and the plateau after, each in column
+    order. It writes through `sink`, so it needs `_ColumnOut`.
 
     `range_digit` replaces the fixed round-0 digit, the top 12 bits of the
     key, which puts a row whose scores share an exponent into a handful of bins
@@ -3145,6 +3305,10 @@ def _histsel_resident_impl[
         ) and deterministic, (
             "only the deterministic unordered compaction writes through `tags`"
         )
+    comptime if by_column:
+        comptime assert (
+            (not ordered) and deterministic and not (Tg.tagged or Tg.direct)
+        ), "the column order is the unordered deterministic compaction's"
     comptime if Tg.tagged:
         comptime for v in range(res_vecs):
             var c0 = tid * _PTOPK_ITEMS + v * res_step
@@ -3874,14 +4038,18 @@ def _histsel_resident_impl[
                     out_c = tg[v * _PTOPK_ITEMS + j]
                 var key = ph[v * _PTOPK_ITEMS + j].cast[.uint32]()
                 if (gmask[v] >> UInt32(j)) & UInt32(1) != 0:
-                    comptime if Tg.direct:
+                    comptime if by_column:
+                        sink.store(obase + gp + min(ep, need_eq), out_c)
+                    elif Tg.direct:
                         tags.put(obase + gp, out_c, key)
                     else:
                         sink.store(obase + gp, out_c)
                     gp += 1
                 elif (emask[v] >> UInt32(j)) & UInt32(1) != 0:
                     if ep < need_eq:
-                        comptime if Tg.direct:
+                        comptime if by_column:
+                            sink.store(obase + gp + ep, out_c)
+                        elif Tg.direct:
                             tags.put(obase + n_above + ep, out_c, key)
                         else:
                             sink.store(obase + n_above + ep, out_c)
@@ -4831,7 +4999,11 @@ def _assert_scores_16b_aligned[
 
 
 def persistent_topk_block[
-    in_dtype: DType, //, RB: RowBound = RowBoundsPtr, tiebreak: Bool = False
+    in_dtype: DType,
+    //,
+    RB: RowBound = RowBoundsPtr,
+    tiebreak: Bool = False,
+    by_column: Bool = False,
 ](
     ctx: DeviceContext,
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
@@ -4871,6 +5043,9 @@ def persistent_topk_block[
         tiebreak: Whether the single-block sort orders tied scores by
             ascending column, which is the ranked select's slot order
             (defaults to `False`). Without it the sort network decides.
+        by_column: Whether the `K` selected columns are written in ascending
+            column order instead of descending score (defaults to `False`).
+            Only the single-block sort takes it.
 
     Args:
         ctx: Device context.
@@ -4893,7 +5068,7 @@ def persistent_topk_block[
         if case .some(row_bounds) = row_bounds:
             ctx.enqueue_function[
                 _persistent_topk_2048_bounded_kernel[
-                    in_dtype, RB, tiebreak=tiebreak
+                    in_dtype, RB, tiebreak=tiebreak, by_column=by_column
                 ]
             ](
                 in_scores,
@@ -4907,7 +5082,9 @@ def persistent_topk_block[
             )
         else:
             ctx.enqueue_function[
-                _persistent_topk_2048_kernel[in_dtype, tiebreak=tiebreak]
+                _persistent_topk_2048_kernel[
+                    in_dtype, tiebreak=tiebreak, by_column=by_column
+                ]
             ](
                 in_scores,
                 out_idxs,
@@ -4972,6 +5149,12 @@ def topk_det_cluster_route[
     (`topk_cluster_det_cluster_size`), which also keeps the rows below the
     SM count. At one CTA a long row is slower than the ranked select.
 
+    Every row the route takes is written in ascending column order, which
+    skips the ranking the ranked select's slot order needs. That is the one
+    slot order of this contract on every route, so the rows that keep the
+    other kernels get it too. `ordered=True` never takes the route, so its
+    slots stay ranked.
+
     Parameters:
         in_dtype: Element type of the score buffer.
         ordered: The launch's `ordered` contract.
@@ -5028,7 +5211,7 @@ comptime _APPLE_TOPK_BINS: Int = 1 << _APPLE_TOPK_DIGIT_BITS
 
 @inline(.always)
 def _apple_topk_impl[
-    in_dtype: DType, S: TopkSink, //
+    in_dtype: DType, S: TopkSink, //, by_column: Bool = False
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     sink: S,
@@ -5041,7 +5224,9 @@ def _apple_topk_impl[
     Writes the ranked contract: descending `_phi`, ties by ascending column,
     `-1` past the live columns. Four 8-bit radix rounds find the K-th largest
     `_phi`; a pass then gathers the columns above it and the first columns
-    equal to it, and a bitonic sort in threadgroup memory ranks them.
+    equal to it, and a bitonic sort in threadgroup memory ranks them. With
+    `by_column` the same columns are written in ascending column order: the
+    sort key is the column itself.
     """
     comptime block = _APPLE_TOPK_BLOCK
     var tid = thread_idx.x
@@ -5115,6 +5300,8 @@ def _apple_topk_impl[
             var key = ~(
                 (UInt64(phi) << 32) | UInt64(UInt32(0xFFFFFFFF) - UInt32(c))
             )
+            comptime if by_column:
+                key = UInt64(c)
             if is_above:
                 var pos = Atomic[UInt32].fetch_add[ordering=.relaxed](
                     ctl.unsafe_offset(2), UInt32(1)
@@ -5163,12 +5350,15 @@ def _apple_topk_impl[
         var key = ~keys[s]
         var col = Int32(-1)
         if keys[s] != UInt64.max:
-            col = Int32(UInt32(0xFFFFFFFF) - UInt32(key & 0xFFFFFFFF))
+            comptime if by_column:
+                col = Int32(keys[s])
+            else:
+                col = Int32(UInt32(0xFFFFFFFF) - UInt32(key & 0xFFFFFFFF))
         sink.store(block_idx.x * K + s, col)
 
 
 def _apple_topk_kernel[
-    in_dtype: DType
+    in_dtype: DType, by_column: Bool = False
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
@@ -5176,11 +5366,13 @@ def _apple_topk_kernel[
     K: Int32,
 ):
     """`_apple_topk_impl` over the full row width `N`."""
-    _apple_topk_impl(in_scores, PlainSink(out_idxs), Int(N), Int(K), Int(N))
+    _apple_topk_impl[by_column](
+        in_scores, PlainSink(out_idxs), Int(N), Int(K), Int(N)
+    )
 
 
 def _apple_topk_bounded_kernel[
-    in_dtype: DType, RB: RowBound
+    in_dtype: DType, RB: RowBound, by_column: Bool = False
 ](
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
     out_idxs: MutPointer[Int32, MutAnyOrigin],
@@ -5190,13 +5382,13 @@ def _apple_topk_bounded_kernel[
 ):
     """`_apple_topk_impl` over the first `row_bounds(row)` columns."""
     var bound, sink = row_bounds.row(block_idx.x, out_idxs)
-    _apple_topk_impl(
+    _apple_topk_impl[by_column](
         in_scores, sink, Int(N), Int(K), min(Int(N), max(0, bound))
     )
 
 
 def _apple_topk_launch[
-    in_dtype: DType, //, RB: RowBound
+    in_dtype: DType, //, RB: RowBound, by_column: Bool = False
 ](
     ctx: DeviceContext,
     in_scores: ImmPointer[Scalar[in_dtype], ImmAnyOrigin],
@@ -5213,7 +5405,9 @@ def _apple_topk_launch[
             String(t"Apple top-k supports K <= {_PTOPK_TOTAL}, got K = {K}")
         )
     if case .some(rb) = row_bounds:
-        ctx.enqueue_function[_apple_topk_bounded_kernel[in_dtype, RB]](
+        ctx.enqueue_function[
+            _apple_topk_bounded_kernel[in_dtype, RB, by_column]
+        ](
             in_scores,
             out_idxs,
             Int32(N),
@@ -5223,7 +5417,7 @@ def _apple_topk_launch[
             block_dim=_APPLE_TOPK_BLOCK,
         )
     else:
-        ctx.enqueue_function[_apple_topk_kernel[in_dtype]](
+        ctx.enqueue_function[_apple_topk_kernel[in_dtype, by_column]](
             in_scores,
             out_idxs,
             Int32(N),
@@ -5269,9 +5463,14 @@ def _persistent_topk_block_split[
     promises. Under `ordered=False, deterministic=True`, bounded bf16 rows
     past the widest resident row, few enough that each gets a cluster of at
     least two CTAs, take `nn/attention/gpu/nvidia/topk_cluster_det.mojo`
-    instead, which writes the same output as the ranked select it replaces,
-    slot for slot. Every other contract and shape keeps the kernels this
-    docstring otherwise describes.
+    instead (`topk_det_cluster_route`). It selects the same `K` columns as the
+    ranked select it replaces, including ties, but writes them in ascending
+    column order, which is the slot order of every route under that
+    contract: the single-block sort, the register-resident select and the
+    streaming select write it too, by a second sort, by position or by a sort
+    of the selected columns, in place of their rank. Every other contract
+    keeps the kernels this docstring otherwise describes, in their own slot
+    order.
 
     On AMD gfx950, bounded rows of the same contract that under-fill the GPU and are
     wider than the resident select take the row-split select
@@ -5288,15 +5487,19 @@ def _persistent_topk_block_split[
             strong contract: descending score, ties by ascending column.
             `False` promises the `K` columns in an unspecified order, and leaves
             whether that order and set repeat from run to run to
-            `deterministic`. Only shapes that have a cheaper path take one; the
-            rest stay ordered, which satisfies the weaker promise too.
+            `deterministic`, which then fixes the order to ascending column.
+            Only shapes that have a cheaper path take one; the rest stay
+            ordered, which satisfies the weaker promise too.
         deterministic: Whether one input must always give one output: the same
             `K` columns in the same slots on every run (defaults to `False`).
-            With `True` every route writes the ordered contract's slots, so
-            the output depends on each row's live scores alone and not on
-            `N`. That matters under graph capture, where `N` is the
-            capture-time bound and picks a different route than the real
-            length picks in an eager step. `False` drops the
+            With `True` the set is the ordered contract's, and under
+            `ordered=False` every route writes it in ascending column order,
+            so the output depends on each row's live scores alone and not on
+            `N` or the batch size. That matters under graph capture, where
+            `N` is the capture-time bound and picks a different route than
+            the real length picks in an eager step. With `ordered=True` the
+            slots are the ranked order, which is as route-independent. `False`
+            drops the
             guarantee: slots are filled in the order threads arrive, and when
             more columns tie at the threshold than there are slots left, which
             of them survive is decided by the order the block's warps reach a
@@ -5346,10 +5549,13 @@ def _persistent_topk_block_split[
             histogram-select family) and on the 2048 single-block path.
     """
     _assert_scores_16b_aligned(in_scores, N, total_seq_len)
+    # The reproducible contract without a rank writes one slot order on every
+    # route: ascending column.
+    comptime by_column = (not ordered) and deterministic
     if persistent_topk_is_single_block(N):
-        persistent_topk_block[RB=RB, tiebreak=deterministic](
-            ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds
-        )
+        persistent_topk_block[
+            RB=RB, tiebreak=deterministic, by_column=by_column
+        ](ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds)
         return
 
     # Cluster-cooperative tier: rows that under-fill the GPU, where one CTA
@@ -5391,9 +5597,10 @@ def _persistent_topk_block_split[
                     ),
                 )
                 return
-        # The reproducible contract's cluster kernel writes the ranked
-        # streaming select's output slot for slot, for the rows
-        # `topk_det_cluster_route` names.
+        # The reproducible contract's cluster kernel selects the ranked
+        # streaming select's set for the rows `topk_det_cluster_route`
+        # names. Without `ordered`, only the set and its reproducibility are
+        # promised, so it writes the set in column order, which needs no sort.
         comptime if (
             (not ordered) and deterministic and in_dtype == DType.bfloat16
         ):
@@ -5417,6 +5624,7 @@ def _persistent_topk_block_split[
                         total_seq_len,
                         rb,
                         cs,
+                        by_column=True,
                     )
                     return
 
@@ -5435,11 +5643,13 @@ def _persistent_topk_block_split[
         @inline(.always)
         @__allow_legacy_any_origin_fields
         def launch_resident[res_vecs: Int]() raises {imm}:
-            comptime if not ordered and not deterministic:
+            comptime if not ordered:
                 # With no rank to feed there is no reason to hand over a superset
                 # and no reason for the per-bin digit -- both exist only to make
                 # ranking cheap. `sel_cap` of `_PTOPK_TOTAL` is what asks the
-                # rounds to land exactly on `K` instead.
+                # rounds to land exactly on `K` instead. Under `deterministic`
+                # the compaction places the columns by position, so the output
+                # is the same on every launch, in ascending column order.
                 if case .some(row_bounds) = row_bounds:
                     ctx.enqueue_function[
                         _histsel_resident_bounded_kernel[
@@ -5452,6 +5662,7 @@ def _persistent_topk_block_split[
                             in_dtype=in_dtype,
                             sig_bits=sig_bits,
                             phi_dtype=phi_dtype,
+                            by_column=by_column,
                         ]
                     ](
                         in_scores,
@@ -5475,6 +5686,7 @@ def _persistent_topk_block_split[
                         in_dtype=in_dtype,
                         sig_bits=sig_bits,
                         phi_dtype=phi_dtype,
+                        by_column=by_column,
                     ]
                 ](
                     in_scores,
@@ -5593,9 +5805,8 @@ def _persistent_topk_block_split[
             # row saves the streaming select a re-read per round, which is what
             # pays for the registers; with a rank to run as well it measured
             # slower than streaming, so the ordered contract keeps streaming here
-            # and is unchanged by this. So does the deterministic one, which
-            # writes the ordered contract's slots.
-            comptime if not ordered and not deterministic:
+            # and is unchanged by this.
+            comptime if not ordered:
                 if N <= _HSEL_RES_MAX_WIDE:
                     launch_resident[_HSEL_RES_VECS_WIDE]()
                     return
@@ -5612,18 +5823,21 @@ def _persistent_topk_block_split[
         # already sit above the two-blocks-per-SM register ceiling, so a wider
         # group buys them no parallelism and only raises pressure.
         if not hsel_fills_gpu:
-            comptime if (not ordered) and (not deterministic):
+            comptime if not ordered:
                 # AMD has no clusters to spread a row over, so the row-split
                 # select spreads it over blocks instead (see
                 # `_histsel_split_topk`). Its set is the select's below, so
-                # only the slot order of this contract changes. gfx950 only:
+                # only the slot order of this contract changes, and its slots
+                # are the merge's, not the column order, so the reproducible
+                # contract keeps the single-launch select. gfx950 only:
                 # it is the one AMD part the split was measured on. The
                 # accelerator string, as the indexer's AMD scorer reads it:
                 # host-side target predicates see the host triple. The split's
                 # kernels run the dtype's default schedule, so a caller that
                 # forces one keeps the single-launch select.
                 comptime if (
-                    default_accelerator().is_amd_gpu()
+                    (not deterministic)
+                    and default_accelerator().is_amd_gpu()
                     and "gfx950" in _accelerator_arch()
                     and sig_bits == _hsel_sig_bits[in_dtype]()
                     and phi_dtype == _hsel_phi_dtype[in_dtype]()
@@ -5665,7 +5879,8 @@ def _persistent_topk_block_split[
                             scan_items=scan_items,
                             tail_bits=_HSEL_TAIL_BITS,
                             ordered=False,
-                            deterministic=False,
+                            deterministic=deterministic,
+                            by_column=by_column,
                             in_dtype=in_dtype,
                             sig_bits=sig_bits,
                             phi_dtype=phi_dtype,
@@ -5690,7 +5905,8 @@ def _persistent_topk_block_split[
                         scan_items=scan_items,
                         tail_bits=_HSEL_TAIL_BITS,
                         ordered=False,
-                        deterministic=False,
+                        deterministic=deterministic,
+                        by_column=by_column,
                         in_dtype=in_dtype,
                         sig_bits=sig_bits,
                         phi_dtype=phi_dtype,
@@ -5766,6 +5982,7 @@ def _persistent_topk_block_split[
                     RB=RB,
                     ordered=ordered,
                     deterministic=deterministic,
+                    by_column=by_column,
                     in_dtype=in_dtype,
                     sig_bits=sig_bits,
                     phi_dtype=phi_dtype,
@@ -5788,6 +6005,7 @@ def _persistent_topk_block_split[
                 NullTrace,
                 ordered=ordered,
                 deterministic=deterministic,
+                by_column=by_column,
                 in_dtype=in_dtype,
                 sig_bits=sig_bits,
                 phi_dtype=phi_dtype,
@@ -5926,11 +6144,12 @@ def persistent_topk_block_split[
 
     Takes the arguments and promises the output of `_persistent_topk_block_split`,
     which documents the parameters. Apple GPUs run `_apple_topk_impl` for every
-    contract, which writes the ranked order, so `ordered` and `deterministic`
-    hold there by construction; every other target runs the selects above.
+    contract, which writes the ranked order, or ascending column order under
+    `ordered=False, deterministic=True`, so `ordered` and `deterministic` hold
+    there by construction; every other target runs the selects above.
     """
     comptime if ctx.target.is_apple_gpu():
-        _apple_topk_launch(
+        _apple_topk_launch[by_column=(not ordered) and deterministic](
             ctx, in_scores, out_idxs, N, K, total_seq_len, row_bounds
         )
     else:
