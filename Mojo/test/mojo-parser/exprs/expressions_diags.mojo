@@ -13,7 +13,9 @@
 
 # RUN: %parse-mojo-isolated %s -verify-diagnostics
 
-struct SomeNonTrivRegPassable(RegisterPassable): pass
+struct SomeNonTrivRegPassable(RegisterPassable):
+    def __deinit__(deinit self):
+        pass
 
 struct MemType(Movable where False):
   def __init__(out self):

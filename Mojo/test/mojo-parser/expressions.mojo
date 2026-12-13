@@ -451,6 +451,7 @@ trait Boolable:
 
 struct Boolish(Boolable, ImplicitlyCopyable, RegisterPassable):
   def __init__(out self, *, copy: Self): pass
+  def __deinit__(deinit self): pass
   def __bool__(self) -> Bool: return True
 
 struct MemBoolish(ImplicitlyCopyable):

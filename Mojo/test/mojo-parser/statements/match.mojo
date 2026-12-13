@@ -525,12 +525,13 @@ def match_color(c: Color):
 # CHECK-LABEL: lit.fn @"match_color_complex
 # One discriminant for `tc[0]`. Same Color tags are pulled together so `red`
 # is tested once; its Int residuals (0 and 4) share a nested elif.
-# CHECK:       lit.call {{.*}}@"__getitem_param__{{.*}}(%tc)
+# CHECK:       lit.ref.store %tc,
+# CHECK:       lit.call {{.*}}@"__getitem_param__
 # CHECK:       [[DISC:%.*]] = lit.call {{.*}}@"_get_enum_discriminant{{.*}}
 # CHECK:       [[TAG0:%.*]] = kgen.rebind [[DISC]]
 # CHECK:       lit.call {{.*}}@"__eq__({{.*}}([[TAG0]],
 # CHECK:       hlcf.if %{{.*}} {
-# CHECK:         lit.call {{.*}}@"__getitem_param__{{.*}}(%tc)
+# CHECK:         lit.call {{.*}}@"__getitem_param__
 # CHECK:         lit.call {{.*}}@"__eq__(
 # CHECK:         hlcf.if %{{.*}} {
 # CHECK:           lit.call {{.*}}@"case_callee{{.*}}<index> 0
@@ -551,7 +552,7 @@ def match_color(c: Color):
 # CHECK:         hlcf.if.elifcond.yield
 # CHECK:       } then {
 # CHECK:         hlcf.match {
-# CHECK:           lit.call {{.*}}@"__getitem_param__{{.*}}(%tc)
+# CHECK:           lit.call {{.*}}@"__getitem_param__
 # CHECK:           lit.call {{.*}}@"__eq__(
 # CHECK:           hlcf.if %{{.*}} {
 # CHECK:             hlcf.yield
@@ -1427,14 +1428,15 @@ def testMatchLadder(x: Bool, y: Tuple[Bool, Int]):
 
     # `(True, _)` is decided by y[0]; `(_, y_elt)` is the exclusive else.
     # The catch-all is concluding, so the nested match else is unreachable.
-    # CHECK:       lit.call {{.*}}@"__getitem_param__{{.*}}(%y)
+    # CHECK:       lit.ref.store %y,
+    # CHECK:       lit.call {{.*}}@"__getitem_param__
     # CHECK:       lit.call {{.*}}@"__eq__(::Bool,::Bool)"(
     # CHECK:       hlcf.if %{{.*}} {
     # CHECK:         lit.call {{.*}}@"case_callee{{.*}}<index> 0
     # CHECK:         hlcf.yield
     # CHECK:       } else {
     # CHECK-NOT:     hlcf.match {
-    # CHECK:         lit.call {{.*}}@"__getitem_param__{{.*}}(%y)
+    # CHECK:         lit.call {{.*}}@"__getitem_param__
     # CHECK:         [[Y_ELT:%.*]] = lit.var.decl "y_elt" ref
     # CHECK:         lit.ref.store {{.*}}, [[Y_ELT]]
     # CHECK:         lit.call {{.*}}@"case_callee{{.*}}<index> 1
@@ -1506,7 +1508,8 @@ def match_explicit_values(
         case_callee[1]()
 
     # It composes with structural patterns.
-    # CHECK:       lit.call {{.*}}@"__getitem_param__{{.*}}(%pair)
+    # CHECK:       lit.ref.store %pair,
+    # CHECK:       lit.call {{.*}}@"__getitem_param__
     # CHECK:       lit.call {{.*}}@"__eq__(::SIMD
     match pair:
     case (_, == expected):

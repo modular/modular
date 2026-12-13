@@ -887,9 +887,9 @@ comptime PyErr_Fetch = ExternalFunction[
     "PyErr_Fetch",
     # void PyErr_Fetch(PyObject **ptype, PyObject **pvalue, PyObject **ptraceback)
     def(
-        Optional[Pointer[PyObjectPtr, MutUntrackedOrigin]],
-        Optional[Pointer[PyObjectPtr, MutUntrackedOrigin]],
-        Optional[Pointer[PyObjectPtr, MutUntrackedOrigin]],
+        Optional[MutPointer[PyObjectPtr, _]],
+        Optional[MutPointer[PyObjectPtr, _]],
+        Optional[MutPointer[PyObjectPtr, _]],
     ) thin abi(.c) -> None,
 ]
 
@@ -2305,10 +2305,9 @@ struct CPython(Defaultable, Movable):
         var value = PyObjectPtr()
         var traceback = PyObjectPtr()
 
+        # A tail call would discard the stack frame CPython writes into.
         self._PyErr_Fetch(
-            Pointer(to=type).unsafe_origin_cast[MutUntrackedOrigin](),
-            Pointer(to=value).unsafe_origin_cast[MutUntrackedOrigin](),
-            Pointer(to=traceback).unsafe_origin_cast[MutUntrackedOrigin](),
+            Pointer(to=type), Pointer(to=value), Pointer(to=traceback)
         )
 
         return value

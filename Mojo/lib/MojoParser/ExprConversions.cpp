@@ -506,7 +506,7 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
       value = MRValue(argForActual);
       break;
     case ArgConvention::ImmReg:
-      value = SRValue(argForActual);
+      value = SBValue(argForActual);
       break;
     case ArgConvention::ImmMem:
     case ArgConvention::PackImmMem:

@@ -65,15 +65,18 @@ def test_owned(var x: RegPassable, var y: MemOnly):
     owned_generic(y^)
 
 
-# CHECK-LABEL: lit.fn @"test_borrowed{{.*}}(%x: !lit.ref<!RegPassable, imm *"x`"> imm_mem, %y: !lit.ref<!MemOnly, imm *"y`1"> imm_mem)
+# CHECK-LABEL: lit.fn @"test_borrowed{{.*}}(%x: !RegPassable, %y: !lit.ref<!MemOnly, imm {{.*}}> imm_mem)
 def test_borrowed(x: RegPassable, y: MemOnly):
-    # CHECK-NEXT: lit.call {{.*}}::@"borrowed_generic{{.*}}<{{.*}}>(%x)
+    # CHECK-NEXT: [[XSPILL:%.*]] = lit.var.decl
+    # CHECK-NEXT: lit.ref.store %x, [[XSPILL]]
+    # CHECK-NEXT: [[XBORROW:%.*]] = lit.ref.immut [[XSPILL]]
+    # CHECK-NEXT: lit.call {{.*}}::@"borrowed_generic{{.*}}<{{.*}}>([[XBORROW]])
     borrowed_generic(x)
 
     # CHECK-NEXT: lit.call {{.*}}::@"borrowed_generic{{.*}}<{{.*}}>(%y)
     borrowed_generic(y)
 
-    # CHECK: [[XCOPY:%.*]] = lit.var.decl
+    # CHECK: [[XCOPY:%.*]] = lit.var.decl "__call_result_tmp__"
     # CHECK: lit.call {{.*}}::@RegPassable::@"__init__{{.*}}copy"
     # CHECK: lit.call {{.*}}::@"owned_generic{{.*}}<{{.*}}>([[XCOPY]])
     owned_generic(x)

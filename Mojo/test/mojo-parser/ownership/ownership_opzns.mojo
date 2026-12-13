@@ -549,6 +549,95 @@ def enter_owned_context() -> Int:
         return value
 
 
+struct NonCopyableValue(RegisterPassable):
+    var value: Int
+
+    @implicit
+    def __init__(out self, value: Int):
+        self.value = value
+
+
+# CHECK-LABEL: lit.fn @"borrow_noncopyable_value(
+# CHECK-SAME: %value: !NonCopyableValue)
+# CHECK: lit.struct.extract %value[value]
+def borrow_noncopyable_value(value: NonCopyableValue) -> Int:
+    return value.value
+
+
+# CHECK-LABEL: lit.fn @"pass_noncopyable_value(
+# CHECK: [[VALUE:%[0-9]+]] = lit.ref.load %value
+# CHECK: lit.call {{.*}}@"borrow_noncopyable_value{{.*}}([[VALUE]])
+def pass_noncopyable_value() -> Int:
+    var value = NonCopyableValue(42)
+    return borrow_noncopyable_value(value)
+
+
+struct OwnsRegisterBorrow(RegisterPassable):
+    var value: NonCopyableValue
+
+    def __init__(out self):
+        self.value = NonCopyableValue(42)
+
+    def __deinit__(deinit self):
+        pass
+
+
+# CHECK-LABEL: lit.fn @"borrow_noncopyable_field(
+# CHECK: [[FIELD:%[0-9]+]] = lit.ref.struct.ger %owner[value]
+# CHECK: lit.call {{.*}}@"borrow_noncopyable_value
+# CHECK-NEXT: lit.ownership.use [[FIELD]]
+# CHECK: lit.call {{.*}}@OwnsRegisterBorrow::@"__deinit__
+def borrow_noncopyable_field() -> Int:
+    var owner = OwnsRegisterBorrow()
+    return borrow_noncopyable_value(owner.value)
+
+
+struct TrivialValue(TrivialRegisterPassable):
+    var value: Int
+
+    @implicit
+    def __init__(out self, value: Int):
+        self.value = value
+
+
+def choose_borrow(value: TrivialValue):
+    pass
+
+
+def choose_borrow(value: NonCopyableValue):
+    pass
+
+
+# CHECK-LABEL: lit.fn @"rank_register_borrows(
+# CHECK: lit.call {{.*}}@"choose_borrow(ownership_opzns::TrivialValue)"
+def rank_register_borrows(value: Int):
+    choose_borrow(value)
+
+
+def borrow_generic[T: AnyType](value: T):
+    pass
+
+
+# CHECK-LABEL: lit.fn @"forward_noncopyable_value(
+# CHECK-SAME: %value: !NonCopyableValue)
+# CHECK: [[SPILL:%[^ ]+]] = lit.var.decl
+# CHECK: lit.ref.store %value, [[SPILL]]
+# CHECK: [[BORROW:%[0-9]+]] = lit.ref.immut [[SPILL]]
+# CHECK-NEXT: lit.call {{.*}}@"borrow_generic{{.*}}([[BORROW]])
+def forward_noncopyable_value(value: NonCopyableValue):
+    borrow_generic(value)
+
+
+# CHECK-LABEL: lit.fn @"capture_noncopyable_value(
+# CHECK: lit.ref.store %value, [[CAPTURE_SPILL:%[^ ]+]]
+# CHECK: lit.ref.immut [[CAPTURE_SPILL]]
+def capture_noncopyable_value(value: NonCopyableValue) -> Int:
+    def get_value() {imm value} -> Int:
+        return value.value
+
+    return get_value()
+
+
 # The thunk owns the register value but the target only borrows its spill.
 # CHECK-LABEL: lit.fn @"def(var {{[^|]*}}::Resource) thin -> {{[^|]*}}|def(resource: {{[^)]*}}::Resource)
 # CHECK-SAME: ([[OWNED:%[0-9]+]][*""]: !Resource owned)

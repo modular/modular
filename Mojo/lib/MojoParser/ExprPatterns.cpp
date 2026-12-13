@@ -2171,6 +2171,36 @@ PatternEmitState::emitOr(OpBuilder &builder, const PatternCommand &cmd,
   };
 
   Location loc = shared.translateLocation(cmd.expr->getLoc());
+  auto hasBorrowBinding = [](auto &self,
+                             const PatternCommand &command) -> bool {
+    if (command.kind == PatternCommand::Bind)
+      return command.bindData.declKind != PatternDeclKind::kVar;
+    if (command.kind != PatternCommand::Or)
+      return false;
+    return llvm::any_of(command.orAlternatives, [&](PatternCommandList alt) {
+      return llvm::any_of(
+          alt, [&](const PatternCommand *child) { return self(self, *child); });
+    });
+  };
+  if (hasBorrowBinding(hasBorrowBinding, cmd)) {
+    IREmitter emitter(curDeclScope, builder, raiseContext);
+    CValue subject = getPathValue(emitter, cmd.path, cmd.expr);
+    if (!subject)
+      return failure();
+    if (subject.getIfSBValue()) {
+      // Borrowed projections from different arms can meet after the match.
+      // Share a spill that dominates every arm so none of those origins can
+      // refer to storage initialized only on another path.
+      MBValue spill = emitter.emitMBValue({subject, cmd.expr}, EC_MatchSubject);
+      if (!spill)
+        return failure();
+      // The merged binding derives its mutability from the projected refs.
+      pathValues[cmd.path] =
+          MBValue(RefImmutOp::create(*emitter.builder, loc, spill));
+    }
+    builder = *emitter.builder;
+  }
+
   auto matchOp =
       HLCF::MatchOp::create(builder, loc, TypeRange(),
                             /*caseRegionsCount=*/cmd.orAlternatives.size());

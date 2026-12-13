@@ -1762,10 +1762,13 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
             operandIdx, expectedRVType,
             getSpillConvention(calleeSignature, argIdx)));
 
-  // Prefer immutable register arguments in overload ranking: they require
-  // neither an addressable operand nor a transfer of ownership.
-  if (expectedConvention != ArgConvention::ImmReg &&
-      expectedRVType.isRegisterPassable(operand.expr->getLoc(), getShared()))
+  // Keep the ranking preference for trivially copyable register borrows.
+  // Passing a borrow in a register does not make its type trivially copyable.
+  TypeConvention passability = expectedRVType.getRegisterPassability(
+      operand.expr->getLoc(), getShared());
+  if (passability != TypeConvention::MemoryOnly &&
+      (expectedConvention != ArgConvention::ImmReg ||
+       passability != TypeConvention::RegisterPassableTrivial))
     ++numMismatchedConventions;
 
   // Penalize a copy out of the operand's address space as much as an implicit

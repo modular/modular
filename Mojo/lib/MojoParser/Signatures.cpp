@@ -2403,10 +2403,13 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
           arg.loc, "TODO: read-only non-trivial register-passable arguments "
                    "are not yet supported in async functions");
     }
-    // We can pass trivial register borrowed arguments in a register.  We cannot
-    // pass non-trivial ones because we cannot diagnose ownership and have other
-    // lifetime issues.
-    if (conv == TypeConvention::RegisterPassableTrivial)
+    // A register borrow does not copy ownership. It only needs source storage
+    // through the call if destroying the source could invalidate the value.
+    if (arg.variadicKind == VariadicKind::None &&
+        conv != TypeConvention::MemoryOnly &&
+        type.isSpecialFunctionTrivial(arg.loc, SpecialFunctionKind::kDeinit,
+                                      shared, tcSignature.paramList.declScope)
+            .isTrue())
       arg.kgenConvention = ArgConvention::ImmReg;
     break;
   }

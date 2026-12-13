@@ -1810,9 +1810,10 @@ CValue AttributeRefNode::emitStoredFieldRef(ASTExprAnd<CValue> base,
     return {};
   }
 
-  // If we got a trivial SSA value, extract the field and return as SBValue.
-  if (base.ir.isSValue() &&
-      base.ir.getRValueType().isTrivial(expr->getLoc(), emitter.shared)) {
+  // An SSA borrow can project another borrow without materializing storage.
+  if (base.ir.getIfSBValue() ||
+      (base.ir.isSValue() &&
+       base.ir.getRValueType().isTrivial(expr->getLoc(), emitter.shared))) {
     Value baseVal = base.ir.getSValueRegister();
     // StructExtract expects the value to be of struct type, so strip away any
     // sugar if present.

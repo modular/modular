@@ -120,6 +120,12 @@ public:
   /// Emit any after-call actions collected during call emission.
   void emitAfterCallActions() { afterCallActions.emit(); }
 
+  /// Keep memory-backed register borrows live through the call.
+  void emitRegisterBorrowUses() {
+    for (Value source : registerBorrowSources)
+      OwnershipUseOp::create(*emitter.builder, loc, source);
+  }
+
   /// Emit warnings about incorrect code in a direct call.
   void emitDirectCallWarnings(LIT::CallOp call,
                               const CallOperands &callOperands);
@@ -152,6 +158,8 @@ public:
   FnTypeGeneratorType calleeSig;
 
 private:
+  SmallVector<Value> registerBorrowSources;
+
   /// This struct accumulates information about IR to emit after the call, e.g.
   /// writebacks for computed mut lvalues, and origin markers.
   struct AfterCallActions {
@@ -1120,11 +1128,19 @@ Value CallEmitter::emitPreemittedArgumentAsDynamicValue(
     // Promote PValue's if needed.
     return checkMValueAddrSpace(emitter.emitMRValue(argValAndExpr, ctx));
   case ArgConvention::ImmReg:
-    // If this is already an SValue, then use it.
     if (argValAndExpr.ir.isSValue())
       return argValAndExpr.ir.getSValueRegister();
 
-    // Otherwise, materialize or load the value.
+    // Loading for a borrow does not require the type to be copyable.
+    if (argValAndExpr.ir.isMValue()) {
+      Value source = argValAndExpr.ir.getMValueReference();
+      ASTType sourceType(argValAndExpr.ir.getMValueType().getElementType());
+      if (!sourceType.isTrivial(argValAndExpr.expr->getLoc(), emitter.shared))
+        registerBorrowSources.push_back(source);
+      return RefLoadOp::create(
+          *emitter.builder, argValAndExpr.expr->getLocation(emitter), source);
+    }
+
     return emitter.emitSRValue(argValAndExpr, ctx);
 
   case ArgConvention::ImmMem:
@@ -2121,8 +2137,12 @@ CValue IREmitter::emitCallUnchecked(RValue callee,
       call.setTailKind(TailKind::Tail);
   }
 
-  if (callOp)
+  if (callOp) {
+    // Both the success and error paths must keep the source alive through
+    // the call.
+    callEmitter.emitRegisterBorrowUses();
     emitCallControlFlow(*callOp, calleeSig.getBodyFnType(), callExpr);
+  }
 
   // If there were any writebacks to handle, emit them before handling raised
   // errors.

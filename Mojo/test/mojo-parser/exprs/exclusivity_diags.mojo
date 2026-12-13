@@ -79,6 +79,9 @@ def mutate_pack[*Ts: AnyType](mut *values: *Ts):
 struct RegisterResource(RegisterPassable):
     var value: Int
 
+    def __deinit__(deinit self):
+        pass
+
 
 def take_then_borrow(var a: RegisterResource, b: RegisterResource):
     pass

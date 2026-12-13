@@ -2806,9 +2806,8 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
       continue;
     }
     if (convention == ArgConvention::ImmReg) {
-      // borrowed_in_reg is used for TrivialRegisterPassable types. Use
-      // SBValue (not SRValue) to preserve borrowed semantics, while still
-      // keeping any type refinement rebind visible in the function body.
+      // The argument has no local destructor, but reading it must still
+      // preserve the distinction between borrowing and transferring ownership.
       setDecl(SBValue(refinedArg));
       continue;
     }

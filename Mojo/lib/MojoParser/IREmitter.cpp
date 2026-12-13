@@ -744,17 +744,31 @@ MBValue IREmitter::emitMBValue(ASTExprAnd<AnyValue> value, ExprContext context,
   if (auto mbp = bValue.getIfMBPValue())
     return MBValue(mbp);
 
-  // Mojo can't turn an SBValue into an MBValue - the former only occurs in
-  // special places, and cannot be lifetime tracked back to the original RValue
-  // it was derived from.  If this assert fires, something is wrong up-stack of
-  // this code.
-  assert((!bValue.getIfSBValue() || bValue.getRValueType().isRegisterPassable(
-                                        value.expr->getLoc(), shared)) &&
-         "Cannot convert an SBValue to an MBValue");
+  // If we have an SBValue, we can drop it into memory: we know it is trivially
+  // movable because only RP values are eligible to be an S*Value.  This can
+  // come up for example with `forward(x: RP): borrow_generic(x)`.
+  // If RP is register-passable with a trivial destructor, `x` arrives in a
+  // register, but the generic callee's `T: AnyType` argument needs an address.
+  // This is only invoked when the type has a trivial destructor, so we know
+  // there is no cleanup needed.
+  if (auto sb = bValue.getIfSBValue()) {
+    ASTType type(sb.getType());
+    assert(type.isSpecialFunctionTrivial(value.expr->getLoc(),
+                                         SpecialFunctionKind::kDeinit, shared,
+                                         declScope)
+               .isTrue() &&
+           "borrowed SSA value must have a trivial destructor");
+    auto mlirLoc = value.expr->getLocation(*this);
+    auto slot =
+        emitVarDecl("anonymous*", type, mlirLoc, VarDeclKind::Synthesized);
+    if (!slot)
+      return {};
+    RefStoreOp::create(*builder, mlirLoc, sb, slot);
+    return MBValue(slot);
+  }
 
-  // PValue's and SValues need to be emitted into an owned memory temporary,
-  // which we can then decay to an MBValue.
-  assert(bValue.getIfPValue() || bValue.isSValue());
+  // Materialize a PValue in memory and borrow the resulting temporary.
+  assert(bValue.getIfPValue());
   auto mrVal = emitMRValue({bValue, value.expr}, context);
   if (!mrVal)
     return {};

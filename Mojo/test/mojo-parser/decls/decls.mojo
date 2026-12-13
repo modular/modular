@@ -271,7 +271,7 @@ struct RPStructWithInitTrivial(TrivialRegisterPassable):
 
 # CHECK-LABEL: lit.fn @"ownedConventionReg
 # CHECK-SAME: (%a: !RPStructWithInit owned,
-# CHECK-SAME:  %b: !lit.ref<!RPStructWithInit, imm *"b`"> imm_mem,
+# CHECK-SAME:  %b: !RPStructWithInit,
 # CHECK-SAME:  %triv: !RPStructWithInitTrivial)
 def ownedConventionReg(
     var a: RPStructWithInit,
@@ -284,9 +284,7 @@ def ownedConventionReg(
     # CHECK: [[AXR:%.*]] = kgen.rebind [[AX]]
     # CHECK:  = lit.ref.load [[AXR]]
     _ = a.x+1
-    # CHECK: [[BY:%.*]] = lit.ref.struct.ger %b[y]
-    # CHECK: [[BYR:%.*]] = kgen.rebind [[BY]]
-    # CHECK:  = lit.ref.load [[BYR]]
+    # CHECK: lit.struct.extract %b[y]
     _ = b.y+1
 
     # CHECK: [[AX:%.*]] = lit.ref.struct.ger [[A]][x]
@@ -830,6 +828,9 @@ struct StructExample(ImplicitlyCopyable, RegisterPassable):
         pass
 
     def __init__(out self):
+        pass
+
+    def __deinit__(deinit self):
         pass
 
     # CHECK: lit.fn @"maybe_static({{.*}}SIMD[DType.int, 1])"(%x: !Int) {{.*}}isStatic
