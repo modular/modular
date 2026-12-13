@@ -137,7 +137,7 @@ static ErrorOr<DType> getDType(std::optional<StringRef> nameOr) {
   return Error(Twine("unknown dtype: ") + name);
 }
 
-static ErrorOr<std::string> fromDType(DType dtype) {
+ErrorOr<std::string> SafeTensor::getDTypeName(DType dtype) {
   switch (dtype.getValue()) {
   default:
     return Error(Twine("cannot convert dtype: ") + dtype.getAsString());
@@ -210,7 +210,7 @@ size_t SafeTensor::TensorInfo::getSizeInBytes() const {
 
 llvm::json::Value SafeTensor::TensorInfo::toJSON() const {
   llvm::json::Object json;
-  json["dtype"] = *fromDType(dtype);
+  json["dtype"] = *SafeTensor::getDTypeName(dtype);
   json["shape"] = llvm::json::Array(shape);
   json["data_offsets"] = llvm::json::Array({offsets.first, offsets.second});
   return json;
@@ -428,6 +428,20 @@ SafeTensor::getWithoutMapping(const std::filesystem::path &path,
 
   return get(std::move(device), std::move(header), /*isFileMapping=*/false,
              /*dataRegionSize=*/fileSize - kHeaderBinarySize - headerLength);
+}
+
+ErrorOr<std::pair<const void *, size_t>> SafeTensor::getMapping() const {
+  if (!isFileMapping)
+    return Error("the tensor data does not come from a file mapping");
+  return std::pair<const void *, size_t>{parentBuffer->ptr(),
+                                         parentBuffer->byteSize()};
+}
+
+ErrorOr<size_t> SafeTensor::getDataRegionSize() const {
+  const size_t bufferSize = parentBuffer->byteSize();
+  if (bufferSize < kHeaderBinarySize + headerLength)
+    return Error("file is shorter than its header");
+  return bufferSize - kHeaderBinarySize - headerLength;
 }
 
 ErrorOr<SafeTensor::TensorInfo>

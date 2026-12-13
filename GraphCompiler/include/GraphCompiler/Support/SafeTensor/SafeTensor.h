@@ -80,6 +80,17 @@ struct MODULAR_CXX_EXPORT SafeTensor {
   /// Gets metadata for a specific tensor.
   ErrorOr<SafeTensor::TensorInfo> getTensorInfo(StringRef name) const;
 
+  /// Gets the spelling the safetensors header uses for `dtype`.
+  static ErrorOr<std::string> getDTypeName(DType dtype);
+
+  /// Gets the size of the file's raw-tensor-data region, which the header's
+  /// `data_offsets` index into.
+  ErrorOr<size_t> getDataRegionSize() const;
+
+  /// Gets the file mapping every entry's memory views, for a caller that
+  /// registers or releases its pages.
+  ErrorOr<std::pair<const void *, size_t>> getMapping() const;
+
   /// Gets a tensor from given info.
   M::Driver::DeviceBufferRef getTensorMemory(const TensorInfo &info) const;
 
