@@ -13,6 +13,7 @@ modular_cc_test(
         ],
         exclude = [
             "KernelLoggerTest.cpp",
+            "PageCachePrefetcherTest.cpp",
             "SafeTensorDeviceLoadTest.cpp",
         ],
     ),
@@ -28,6 +29,7 @@ modular_cc_test(
     deps = [
         "//GraphCompiler:GGUF",
         "//GraphCompiler:MGPPrimitives",
+        "//GraphCompiler:PageCachePrefetcher",
         "//GraphCompiler:SafeTensor",
         "//GraphCompiler:Support",
         "//Mojo:CompilerRT.static",
@@ -55,6 +57,7 @@ modular_cc_test(
     deps = [
         "//GraphCompiler:GGUF",
         "//GraphCompiler:MGPPrimitivesWithLogging",
+        "//GraphCompiler:PageCachePrefetcher",
         "//GraphCompiler:SafeTensor",
         "//GraphCompiler:Support",
         "//Mojo:CompilerRT.static",
@@ -77,9 +80,21 @@ modular_cc_test(
     tags = ["gpu"],
     deps = [
         "//GraphCompiler:DeviceDriver",
+        "//GraphCompiler:PageCachePrefetcher",
         "//GraphCompiler:SafeTensor",
         "//MLRT:Driver/DeviceContext.static",
         "//Support:Base",
         "//Support:ML",
+    ],
+)
+
+# Its own process: the prefetcher tests create the CPU device whose work queue
+# the reads ride, which the rest of the suite must not find already created.
+modular_cc_test(
+    name = "PageCachePrefetcherTests",
+    srcs = ["PageCachePrefetcherTest.cpp"],
+    deps = [
+        "//GraphCompiler:PageCachePrefetcher",
+        "//Support:Base",
     ],
 )

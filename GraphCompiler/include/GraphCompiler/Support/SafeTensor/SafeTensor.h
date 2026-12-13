@@ -18,8 +18,8 @@
 #ifndef RUNTIME_SAFETENSOR_H
 #define RUNTIME_SAFETENSOR_H
 
-#include "GraphCompiler/Support/SafeTensor/PageCachePrefetcher.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "Support/Context.h"
 #include "Support/ErrorOr.h"
 #include "Support/LLVMForwardDecls.h"
 #include "Support/ML/DType.h"
@@ -30,6 +30,10 @@
 #include <utility>
 
 namespace M {
+
+/// Reads a mapped checkpoint ahead of the copy pass that faults it in. Its
+/// definition is private to this reader.
+class PageCachePrefetcher;
 
 /// SafeTensor format reader with GPU-aware data loading.
 struct MODULAR_CXX_EXPORT SafeTensor {
@@ -56,8 +60,13 @@ struct MODULAR_CXX_EXPORT SafeTensor {
                                  M::Driver::DeviceBufferRef data);
 
   /// Loads and parses a SafeTensor file from the given path.
+  ///
+  /// `context`, when given, supplies the CPU device whose work queue reads the
+  /// file ahead of the copy pass. Without one the reader uses the process's
+  /// current context, and reads nothing when the process has none.
   static ErrorOr<SafeTensor> get(const std::filesystem::path &path,
-                                 M::Driver::DeviceContextRef device);
+                                 M::Driver::DeviceContextRef device,
+                                 M::Context *context = nullptr);
 
   /// Serialize the SafeTensor to a JSON object.
   llvm::json::Value toJSON() const;
@@ -138,8 +147,12 @@ struct SafeTensorBundle {
         files(std::move(files)) {}
 
   /// Loads and parses a SafeTensorBundle from the given paths.
+  ///
+  /// `context`, when given, supplies the CPU device whose work queue reads the
+  /// files ahead of the copy pass, as `SafeTensor::get` does.
   static ErrorOr<SafeTensorBundle> get(ArrayRef<std::filesystem::path> paths,
-                                       M::Driver::DeviceContextRef ctx);
+                                       M::Driver::DeviceContextRef ctx,
+                                       M::Context *context = nullptr);
 
   /// Gets a tensor from given info.
   ErrorOr<M::Driver::DeviceBufferRef> getTensorMemory(StringRef name) const;

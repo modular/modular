@@ -1804,15 +1804,28 @@ modular_shared_library(
 
 modular_cc_library(
     name = "SafeTensor",
-    srcs = glob(["lib/Support/SafeTensor/*.cpp"]),
-    hdrs = glob(["include/GraphCompiler/Support/SafeTensor/*.h"]),
+    srcs = ["lib/Support/SafeTensor/SafeTensor.cpp"],
+    hdrs = ["include/GraphCompiler/Support/SafeTensor/SafeTensor.h"],
     deps = [
         ":DeviceDriver",
+        ":PageCachePrefetcher",
+        "//AsyncRT:Runtime",
         "//MLRT:Driver/DeviceContext.static",
         "//Support:Base",
         "//Support:ML",
     ],
     alwayslink = True,
+)
+
+# Private to the reader: only its own sources and its test include it.
+modular_cc_library(
+    name = "PageCachePrefetcher",
+    srcs = ["lib/Support/SafeTensor/PageCachePrefetcher.cpp"],
+    hdrs = ["lib/Support/SafeTensor/PageCachePrefetcher.h"],
+    deps = [
+        "//AsyncRT:Runtime",
+        "//Support:Base",
+    ],
 )
 
 modular_cc_library(

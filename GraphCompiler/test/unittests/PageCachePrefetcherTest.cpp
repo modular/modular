@@ -11,7 +11,9 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 
-#include "GraphCompiler/Support/SafeTensor/PageCachePrefetcher.h"
+#include "GraphCompiler/lib/Support/SafeTensor/PageCachePrefetcher.h"
+#include "AsyncRT/Runtime/CPUDevice.h"
+#include "AsyncRT/Runtime/HostSystem.h"
 #include "Support/PlatformUtils.h"
 
 #include "llvm/ADT/ArrayRef.h"
@@ -35,6 +37,15 @@ using namespace M;
 static constexpr size_t kMiB = 1ULL << 20;
 
 namespace {
+
+/// The device the reads ride, created the way the engine's context creates it.
+/// It is created once and outlives every test.
+AsyncRT::CPUDeviceRef cpuDevice() {
+  static AsyncRT::CPUDeviceRef device = AsyncRT::getOrCreateCPUDevice(
+      AsyncRT::CPUDeviceSource::Test, AsyncRT::CPUDeviceOptions(),
+      /*allowUsingExistingOptions=*/true);
+  return device.copy();
+}
 
 /// A scratch file, cold in the page cache, whose lifetime is one test.
 struct ScratchFile {
@@ -88,8 +99,8 @@ void waitUntilRead(const PageCachePrefetcher &prefetcher, size_t byteSize) {
 TEST(PageCachePrefetcher, ReadsAFile) {
   ScratchFile file("prefetcher-reads-a-file.safetensors", 64 * kMiB);
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH");
-  auto prefetcher =
-      PageCachePrefetcher::create(ArrayRef<std::filesystem::path>(file.path));
+  auto prefetcher = PageCachePrefetcher::create(
+      ArrayRef<std::filesystem::path>(file.path), cpuDevice());
   ASSERT_NE(prefetcher, nullptr);
   waitUntilRead(*prefetcher, file.byteSize);
   EXPECT_EQ(prefetcher->bytesReleased(), 0);
@@ -98,12 +109,12 @@ TEST(PageCachePrefetcher, ReadsAFile) {
 
 TEST(PageCachePrefetcher, StopsAtTheWindow) {
   // One window is one request, so the file must be at least two of them.
-  const size_t window = PageCachePrefetcher::kChunkBytes;
+  const size_t window = PageCachePrefetcher::PageCachePrefetcher::kChunkBytes;
   ScratchFile file("prefetcher-stops-at-window.safetensors", 2 * window);
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH");
   ::setenv("MODULAR_SAFETENSOR_PREFETCH_WINDOW_MB", "64", 1);
-  auto prefetcher =
-      PageCachePrefetcher::create(ArrayRef<std::filesystem::path>(file.path));
+  auto prefetcher = PageCachePrefetcher::create(
+      ArrayRef<std::filesystem::path>(file.path), cpuDevice());
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH_WINDOW_MB");
   ASSERT_NE(prefetcher, nullptr);
 
@@ -117,30 +128,71 @@ TEST(PageCachePrefetcher, StopsAtTheWindow) {
   prefetcher->stop();
 }
 
-TEST(PageCachePrefetcher, StopJoinsParkedReaders) {
+TEST(PageCachePrefetcher, ZeroWindowIssuesNoReads) {
   ScratchFile file("prefetcher-consumer-gone.safetensors", 2 * kMiB);
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH");
   ::setenv("MODULAR_SAFETENSOR_PREFETCH_WINDOW_MB", "0", 1);
-  auto prefetcher =
-      PageCachePrefetcher::create(ArrayRef<std::filesystem::path>(file.path));
+  auto prefetcher = PageCachePrefetcher::create(
+      ArrayRef<std::filesystem::path>(file.path), cpuDevice());
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH_WINDOW_MB");
   ASSERT_NE(prefetcher, nullptr);
-  // A zero window parks every read, which the join has to release.
+  // A zero window admits no read, and no read is queued to wait for it.
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   EXPECT_EQ(prefetcher->bytesRead(), 0);
+  prefetcher->stop();
+}
+
+TEST(PageCachePrefetcher, StopDropsQueuedReads) {
+  ScratchFile file("prefetcher-owner-gone.safetensors",
+                   3 * PageCachePrefetcher::kChunkBytes);
+  ::unsetenv("MODULAR_SAFETENSOR_PREFETCH");
+  ::setenv("MODULAR_SAFETENSOR_PREFETCH_WINDOW_MB", "64", 1);
+  auto prefetcher = PageCachePrefetcher::create(
+      ArrayRef<std::filesystem::path>(file.path), cpuDevice());
+  ::unsetenv("MODULAR_SAFETENSOR_PREFETCH_WINDOW_MB");
+  ASSERT_NE(prefetcher, nullptr);
+  waitUntilRead(*prefetcher, PageCachePrefetcher::kChunkBytes);
+  // Only the first chunk fits the window; the rest stay queued. Stopping
+  // before the release keeps them from ever reaching the file.
+  const auto start = std::chrono::steady_clock::now();
+  prefetcher.reset();
+  EXPECT_LT(std::chrono::steady_clock::now() - start,
+            std::chrono::milliseconds(100));
+}
+
+TEST(PageCachePrefetcher, ShortReadStopsTheRest) {
+  ScratchFile file("prefetcher-short-read.safetensors",
+                   2 * PageCachePrefetcher::kChunkBytes);
+  ::unsetenv("MODULAR_SAFETENSOR_PREFETCH");
+  ::setenv("MODULAR_SAFETENSOR_PREFETCH_WINDOW_MB", "64", 1);
+  auto prefetcher = PageCachePrefetcher::create(
+      ArrayRef<std::filesystem::path>(file.path), cpuDevice());
+  ::unsetenv("MODULAR_SAFETENSOR_PREFETCH_WINDOW_MB");
+  ASSERT_NE(prefetcher, nullptr);
+  waitUntilRead(*prefetcher, PageCachePrefetcher::kChunkBytes);
+
+  // The descriptor is open, so truncating the file makes the second chunk's
+  // read come back short. A read that fails must stop the rest.
+  std::error_code resizeError;
+  std::filesystem::resize_file(
+      file.path, PageCachePrefetcher::kChunkBytes * 3 / 2, resizeError);
+  ASSERT_FALSE(resizeError);
+  prefetcher->release(PageCachePrefetcher::kChunkBytes);
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  EXPECT_EQ(prefetcher->bytesRead(), PageCachePrefetcher::kChunkBytes);
   prefetcher->stop();
 }
 
 TEST(PageCachePrefetcher, DisabledByTheEnvironment) {
   ScratchFile file("prefetcher-disabled.safetensors", kMiB);
   ::setenv("MODULAR_SAFETENSOR_PREFETCH", "0", 1);
-  EXPECT_EQ(
-      PageCachePrefetcher::create(ArrayRef<std::filesystem::path>(file.path)),
-      nullptr);
+  EXPECT_EQ(PageCachePrefetcher::create(
+                ArrayRef<std::filesystem::path>(file.path), cpuDevice()),
+            nullptr);
   ::setenv("MODULAR_SAFETENSOR_PREFETCH", "1", 1);
-  EXPECT_NE(
-      PageCachePrefetcher::create(ArrayRef<std::filesystem::path>(file.path)),
-      nullptr);
+  EXPECT_NE(PageCachePrefetcher::create(
+                ArrayRef<std::filesystem::path>(file.path), cpuDevice()),
+            nullptr);
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH");
 }
 
@@ -148,7 +200,8 @@ TEST(PageCachePrefetcher, IgnoresAMissingFile) {
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH");
   auto prefetcher = PageCachePrefetcher::create(
       ArrayRef<std::filesystem::path>(std::filesystem::temp_directory_path() /
-                                      "prefetcher-absent.safetensors"));
+                                      "prefetcher-absent.safetensors"),
+      cpuDevice());
   ASSERT_NE(prefetcher, nullptr);
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   EXPECT_EQ(prefetcher->bytesRead(), 0);
@@ -164,8 +217,8 @@ TEST(PageCachePrefetcher, SkipsAMemoryFilesystem) {
       std::filesystem::path("/dev/shm") / "prefetcher-tmpfs.safetensors";
   std::filesystem::copy_file(file.path, tmpfsPath);
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH");
-  auto prefetcher =
-      PageCachePrefetcher::create(ArrayRef<std::filesystem::path>(tmpfsPath));
+  auto prefetcher = PageCachePrefetcher::create(
+      ArrayRef<std::filesystem::path>(tmpfsPath), cpuDevice());
   ASSERT_NE(prefetcher, nullptr);
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
   EXPECT_EQ(prefetcher->bytesRead(), 0);
@@ -209,6 +262,10 @@ TEST(PageCachePrefetcher, BenchmarkRealCheckpoint) {
 
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH");
   ::unsetenv("MODULAR_SAFETENSOR_PREFETCH_WINDOW_MB");
+  // The fill below is bounded by these, so a comparison across arms needs
+  // them.
+  std::printf("readers: %zu\n",
+              cpuDevice()->getWorkQueue()->getParallelismLevel());
   for (const auto &path : paths) {
     const size_t fileSize = std::filesystem::file_size(path);
     dropFromPageCache(path);
@@ -233,8 +290,8 @@ TEST(PageCachePrefetcher, BenchmarkRealCheckpoint) {
     }
 
     dropFromPageCache(path);
-    auto prefetcher =
-        PageCachePrefetcher::create(ArrayRef<std::filesystem::path>(path));
+    auto prefetcher = PageCachePrefetcher::create(
+        ArrayRef<std::filesystem::path>(path), cpuDevice());
     ASSERT_NE(prefetcher, nullptr);
     const auto start = std::chrono::steady_clock::now();
     waitUntilRead(*prefetcher, fileSize);
@@ -281,8 +338,8 @@ TEST(PageCachePrefetcher, Benchmark) {
 #endif
 
   file.dropFromPageCache();
-  auto prefetcher =
-      PageCachePrefetcher::create(ArrayRef<std::filesystem::path>(file.path));
+  auto prefetcher = PageCachePrefetcher::create(
+      ArrayRef<std::filesystem::path>(file.path), cpuDevice());
   ASSERT_NE(prefetcher, nullptr);
   const auto start = std::chrono::steady_clock::now();
   waitUntilRead(*prefetcher, fileSize);

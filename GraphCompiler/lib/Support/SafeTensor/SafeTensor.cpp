@@ -12,7 +12,10 @@
 //===----------------------------------------------------------------------===//
 
 #include "GraphCompiler/Support/SafeTensor/SafeTensor.h"
+#include "AsyncRT/Runtime/CPUDevice.h"
+#include "GraphCompiler/lib/Support/SafeTensor/PageCachePrefetcher.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "Support/ContextGlobal.h"
 #include "Support/PlatformUtils.h"
 #include "Support/Preprocessor.h"
 #include "llvm/ADT/STLExtras.h"
@@ -309,8 +312,22 @@ ErrorOr<SafeTensor> SafeTensor::get(M::Driver::DeviceContextRef device,
                     std::move(metadata), std::move(tensorInfo), isFileMapping);
 }
 
+/// The CPU device the reader's read-ahead rides: the caller's context when it
+/// has one, else the process's, and null when the process has none. Never
+/// creates one, so a load cannot fix the process's device options.
+static AsyncRT::CPUDeviceRef prefetchDevice(M::Context *context) {
+  M::Context *current =
+      context ? context : M::getCurrentMaxContextPointerOrNull();
+  AsyncRT::CPUDevice *device =
+      current ? current->get<AsyncRT::CPUDevice>() : nullptr;
+  // The copy keeps the device alive while the prefetcher can still issue
+  // reads, whatever created it.
+  return device ? AsyncRT::CPUDeviceRef::copy(device) : AsyncRT::CPUDeviceRef();
+}
+
 ErrorOr<SafeTensor> SafeTensor::get(const std::filesystem::path &path,
-                                    M::Driver::DeviceContextRef device) {
+                                    M::Driver::DeviceContextRef device,
+                                    M::Context *context) {
   if (device->device().api() != M::Driver::Device::cpuAPI) {
     // An accelerator cannot map a file: read its header, then stream the
     // tensors straight into device memory.
@@ -333,6 +350,10 @@ ErrorOr<SafeTensor> SafeTensor::get(const std::filesystem::path &path,
   if (safeTensor.isError())
     return safeTensor.takeError();
   safeTensor->filePath = path;
+  // Start the read-ahead before the header is parsed: the copy pass that
+  // faults this mapping begins as soon as the graph is built.
+  safeTensor->pageCachePrefetcher = PageCachePrefetcher::create(
+      ArrayRef<std::filesystem::path>(path), prefetchDevice(context));
   return safeTensor;
 }
 
@@ -634,13 +655,13 @@ ErrorOrSuccess SafeTensor::loadTensorsOntoDevice() {
 
 ErrorOr<SafeTensorBundle>
 SafeTensorBundle::get(ArrayRef<std::filesystem::path> paths,
-                      M::Driver::DeviceContextRef ctx) {
+                      M::Driver::DeviceContextRef ctx, M::Context *context) {
   DenseMap<std::string, size_t> tensorNameToIndex;
   SmallVector<SafeTensor> files;
   files.reserve(paths.size());
 
   for (const auto &[i, path] : llvm::enumerate(paths)) {
-    auto safeTensorOr = SafeTensor::get(path, ctx);
+    auto safeTensorOr = SafeTensor::get(path, ctx, context);
     if (safeTensorOr.isError())
       return safeTensorOr.takeError();
     for (const auto &[name, tensorInfo] : safeTensorOr->getTensorInfo())
