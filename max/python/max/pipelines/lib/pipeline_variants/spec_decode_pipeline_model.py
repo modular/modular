@@ -243,8 +243,7 @@ class _UnifiedSpecDecodeModelMixin:
         """
         outputs = self._spec_decode_model.output_metadata
         skip = extra_output_count(self.pipeline_config)
-        # One distribution, or one per replica under
-        # draft_probs_layout="replica".
+        # One distribution, or one per data-parallel replica.
         if len(outputs) < 4 + skip:
             return None
         shape = outputs[3 + skip].shape
@@ -1864,8 +1863,7 @@ class SpecDecodePipelineModel(
         """
         outputs = self.model.output_metadata
         skip = extra_output_count(self.pipeline_config)
-        # One distribution, or one per replica under
-        # draft_probs_layout="replica".
+        # One distribution, or one per data-parallel replica.
         if len(outputs) < 4 + skip:
             return None
         shape = outputs[3 + skip].shape

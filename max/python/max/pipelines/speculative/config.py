@@ -447,32 +447,6 @@ class SpeculativeConfig(ConfigModel):
         ),
     )
 
-    draft_head_parallelism: Literal["device0", "replica"] = Field(
-        default="device0",
-        description=(
-            "Where a data-parallel block draft runs its sequential head. "
-            "'device0' (default) runs it on device 0 over the whole batch. "
-            "'replica' runs it on each replica's first device over that "
-            "replica's rows, for a shorter draft step. Has no effect "
-            "without data parallelism or on an architecture whose draft "
-            "head is not split."
-        ),
-    )
-
-    draft_probs_layout: Literal["device0", "replica"] = Field(
-        default="device0",
-        description=(
-            "Where a data-parallel block draft verifies its rows. "
-            "'device0' (default) verifies the whole batch on device 0, and "
-            "a sampled draft keeps one ``[batch, K, vocab]`` distribution "
-            "tensor there between steps. 'replica' verifies each "
-            "replica's rows on its first device, which drops the gather onto "
-            "device 0 and the verify's single-device cost, and a sampled "
-            "draft keeps each replica's distributions there, one tensor per "
-            "replica. Requires ``draft_head_parallelism='replica'``."
-        ),
-    )
-
     bitmask_side_stream: bool = Field(
         default=False,
         description=(
@@ -534,15 +508,6 @@ class SpeculativeConfig(ConfigModel):
                 " use_relaxed_acceptance_for_thinking: relaxed acceptance"
                 " takes the drafted token to be the draft's argmax, which a"
                 " sampled proposal does not guarantee"
-            )
-        if (
-            self.draft_probs_layout == "replica"
-            and self.draft_head_parallelism != "replica"
-        ):
-            raise ValueError(
-                "draft_probs_layout='replica' needs"
-                " draft_head_parallelism='replica': each replica verifies the"
-                " drafts its first device drew"
             )
         return self
 

@@ -865,7 +865,7 @@ class SampledDraftSampler(DraftSampler):
 
         Returns:
             One sampler per subset. Their distributions come back through
-            :meth:`adopt_distributions`.
+            :meth:`adopt_replica_distributions`.
         """
         return self.split_placed(
             [
@@ -895,7 +895,7 @@ class SampledDraftSampler(DraftSampler):
 
         Returns:
             One sampler per subset. Their distributions come back through
-            :meth:`adopt_distributions`.
+            :meth:`adopt_replica_distributions`.
         """
         return [
             SampledDraftSampler(
@@ -909,18 +909,8 @@ class SampledDraftSampler(DraftSampler):
             for subset, subset_rows in zip(subsets, rows, strict=True)
         ]
 
-    def adopt_distributions(self, dists: TensorValue) -> None:
-        """Takes the distributions the :meth:`split` samplers drew.
-
-        Args:
-            dists: ``[rows, n, vocab_size]``, reassembled in this sampler's
-                row order on its device.
-        """
-        assert self._all_dists is None and not self._next_dists
-        self._all_dists = dists
-
     def adopt_replica_distributions(self, dists: Sequence[TensorValue]) -> None:
-        """Takes the distributions the :meth:`split` samplers drew, unmerged.
+        """Takes the distributions the :meth:`split` samplers drew.
 
         Args:
             dists: One ``[rows, n, vocab_size]`` per replica, each on the
@@ -931,7 +921,7 @@ class SampledDraftSampler(DraftSampler):
 
     @property
     def replica_distributions(self) -> list[TensorValue] | None:
-        """The per-replica distributions, or ``None`` when merged."""
+        """The per-replica distributions, or ``None`` if it drew every row."""
         return self._replica_dists
 
 
@@ -1069,17 +1059,11 @@ class BlockDriver(
                 enable_sampled_draft_proposal=True,
                 vocab_size=vocab_size,
             )
-        # Each replica verifies its own rows on its first device, and a sampled
-        # draft's distributions stay there between steps.
-        self._replica_verify = (
-            speculative_config.draft_probs_layout == "replica"
-        )
+        # Under data parallelism each replica verifies its own rows on its
+        # first device, and a sampled draft's distributions stay there
+        # between steps.
+        self._replica_verify = self.data_parallel_degree > 1
         self._replica_probs = self._sampled and self._replica_verify
-        if self._replica_verify and self.data_parallel_degree == 1:
-            raise ValueError(
-                "draft_probs_layout='replica' needs more than one"
-                " data-parallel replica"
-            )
         if self._replica_probs:
             self._input_spec = replace(
                 self._input_spec,
@@ -1228,16 +1212,16 @@ class BlockDriver(
             draft_probs_full: ``[batch, num_speculative_tokens, vocab_size]``
                 distributions the previous iteration's draft drew its
                 proposals from. Required iff ``draft_proposal="sampled"``
-                and ``draft_probs_layout="device0"``.
+                without data parallelism.
             draft_probs_replicas: The same distributions as one
                 ``[replica rows, num_speculative_tokens, vocab_size]`` tensor
                 per replica, on that replica's leader device. Required iff
-                ``draft_probs_layout="replica"``.
+                ``draft_proposal="sampled"`` under data parallelism.
 
         Returns:
             ``(num_accepted, next_tokens, next_draft_tokens)``, plus
             ``next_draft_probs_full`` under ``draft_proposal="sampled"``, or
-            one such tensor per replica under ``draft_probs_layout="replica"``.
+            one such tensor per replica under data parallelism.
         """
         takes_tensors = isinstance(tokens, Tensor)
         signals: Sequence[BufferLike | BufferValue] | None = signal_buffers
@@ -1344,12 +1328,12 @@ class BlockDriver(
         ):
             raise ValueError(
                 "draft_probs_full is required iff the driver was built with"
-                " draft_proposal='sampled' and draft_probs_layout='device0'"
+                " draft_proposal='sampled' and one data-parallel replica"
             )
         if (draft_probs_replicas is not None) != self._replica_probs:
             raise ValueError(
                 "draft_probs_replicas is required iff the driver was built"
-                " with draft_probs_layout='replica'"
+                " with draft_proposal='sampled' under data parallelism"
             )
         draft_slot_ids, draft_block_offsets = self._draft_rows(
             draft_slot_ids, draft_block_offsets
@@ -1629,7 +1613,7 @@ class BlockDriver(
         if self._replica_probs:
             dists = sampler.replica_distributions
             assert dists is not None, (
-                "draft_probs_layout='replica' needs a proposer that keeps"
+                "a data-parallel sampled draft needs a proposer that keeps"
                 " its distributions per replica"
             )
             return (
@@ -1682,7 +1666,7 @@ class BlockDriver(
         """
         device = batch.device0
         assert (replica_logits is not None) == self._replica_verify, (
-            "draft_probs_layout='replica' needs a target that hands each"
+            "a data-parallel block draft needs a target that hands each"
             " replica its own verify logits"
         )
         # Only the sampler reads the masked copy; the magic-token count needs

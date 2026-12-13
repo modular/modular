@@ -32,6 +32,10 @@ This version is still a work in progress.
   `--cascade-remote-gpu-workers` flags. Cascade runs every worker in the
   server process.
 
+- Removed the `--draft-head-parallelism` and `--draft-probs-layout` flags.
+  Under data parallelism, a block draft such as DSpark always drafts and
+  verifies each replica's requests on that replica's first device.
+
 ## Python API
 
 ## C API

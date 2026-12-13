@@ -68,9 +68,9 @@ class MiMoV2BlockTarget:
     """The ModuleV3 MiMo-V2 target over the merged rows, returning its taps.
 
     Acceptance samples its recovered and bonus tokens from these logits, so
-    they carry the ``lm_head`` padding rows at negative infinity. With
-    ``replica_logits`` under data parallelism, each replica's rows of them
-    stay on its own device, where the driver judges its proposals.
+    they carry the ``lm_head`` padding rows at negative infinity. Under data
+    parallelism each replica's rows of them stay on its own device, where
+    the driver judges its proposals.
     """
 
     def __init__(
@@ -83,7 +83,6 @@ class MiMoV2BlockTarget:
         self.target = target
         self.vocab_size = vocab_size
         self.sampleable_vocab_size = sampleable_vocab_size
-        self.replica_logits = False
         # Only data-parallel attention declares the distributed inputs; the
         # tensor-parallel export's slots stay those Mach already binds.
         self.takes_distributed_inputs = target.dp_attention
@@ -117,7 +116,7 @@ class MiMoV2BlockTarget:
             SLIDING: as_graph_values(list(batch.passthrough_kv[SLIDING])),
         }
         replica_logits: list[Tensor] | None = None
-        if self.replica_logits and batch.data_parallel_degree > 1:
+        if batch.data_parallel_degree > 1:
             assert batch.host_merged_offsets is not None
             assert batch.data_parallel_splits is not None
             per_replica, taps = self.target.replica_verify(
@@ -143,11 +142,8 @@ class MiMoV2BlockTarget:
                 batch.merged_offsets,
                 kv_by_group,
                 ep=ep,
-                host_merged_offsets=batch.host_merged_offsets,
-                data_parallel_splits=batch.data_parallel_splits,
                 verify_lengths=batch.verify_lengths,
                 merged_live_ends=batch.merged_live_ends,
-                data_parallel_degree=batch.data_parallel_degree,
             )
             logits = self._sampleable(joined.local_shards[0])
         n_devices = batch.n_devs
@@ -218,7 +214,6 @@ def block_proposer(
     """
     assert isinstance(verify, MiMoV2BlockTarget)
     assert isinstance(draft, DFlashMiMoV2)
-    verify.replica_logits = speculative.draft_probs_layout == "replica"
     proposer = DFlashMiMoV2Proposer(
         draft,
         verify.target,
@@ -226,8 +221,6 @@ def block_proposer(
         sampleable_vocab_size=draft_config.sampleable_vocab_size,
     )
     proposer.confidence_outputs = speculative.per_row_verify
-    proposer.per_replica_head = speculative.draft_head_parallelism == "replica"
-    proposer.per_replica_probs = verify.replica_logits
     return proposer
 
 

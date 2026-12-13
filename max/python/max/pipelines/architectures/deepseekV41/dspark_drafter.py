@@ -40,13 +40,8 @@ from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.sequential import ModuleList
-from max.pipelines.speculative.draft_scores import (
-    combine_shard_scores,
-    lowest_argmax,
-    top_token_pieces,
-)
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
+from max.tensor.sharding import DeviceMesh, Sharded
 
 from .layer_resolver import LayerInfo, resolve
 from .layers.block import _on_each_device
@@ -574,127 +569,6 @@ class DSparkDrafter(Module[..., Tensor]):
             [anchor_ids.cast(DType.int32)[:, None], drafted[:, :-1]], axis=1
         )
         return head(hidden_steps, self.markov_head.embed(prev))
-
-    def draft_vocab_parallel(
-        self,
-        hidden: Tensor,
-        head_weight: Tensor,
-        anchor_ids: Tensor,
-        *,
-        with_scores: bool = False,
-    ) -> Tensor | tuple[Tensor, Tensor]:
-        """Greedy-drafts over a vocab-sharded head without joining the vocab.
-
-        :meth:`logits` joins the head's vocabulary shards on rank 0, and the
-        data-parallel caller then broadcasts the whole float32 ``[b *
-        block_size, vocab]`` logits back out so every rank can run
-        :meth:`draft` over the whole vocabulary. Here each rank keeps its
-        own vocabulary shard of every row: it adds the Markov bias over
-        that shard alone and reduces each row to one ``(max, index)`` pair,
-        and one allgather of those pairs per position hands every rank the
-        global argmax. The shards are vocabulary-ordered and the reduction
-        takes the lowest index among the tied maxima -- the greedy argmax
-        kernel's own tie-break -- so equal per-element logits and biases
-        draw the same tokens as :meth:`draft`.
-
-        With ``with_scores`` each rank reduces its shard's biased logits
-        to the three pieces in one fused launch — the row max, its
-        global index, and the excluded mass — and the same allgather
-        carries them beside the pair, so the head-free score combines
-        per rank without a second collective. The pieces of every
-        position combine once after the loop, on the argmax step's
-        own global max and ids.
-
-        Args:
-            hidden: :meth:`forward_block`'s output, the whole batch on every
-                rank.
-            head_weight: The target's LM head weight, row-sharded over the
-                vocabulary.
-            anchor_ids: ``[b]`` anchors, replicated on the mesh.
-            with_scores: Whether to return the head-free scores beside the
-                drafts.
-
-        Returns:
-            ``[b, block_size]`` int32 draft ids on the mesh's first
-            device, or beside them ``[b, block_size]`` float32 scores --
-            the joined head's ``top_token_logit`` -- when ``with_scores``.
-        """
-        k = self.block_size
-        logits = (self.norm(hidden) @ head_weight.T).local_shards
-        embeds = self.markov_head.embed.weight.local_shards
-        markov = self.markov_head.head.weight.local_shards
-        anchors = anchor_ids.local_shards
-        widths = [int(shard.shape[-1]) for shard in logits]
-        starts = [sum(widths[:rank]) for rank in range(len(widths))]
-        steps = []
-        biases = []
-        for rank, shard in enumerate(logits):
-            b = anchors[rank].shape[0]
-            steps.append(
-                F.reshape(
-                    F.rebind(shard.cast(DType.float32), [b * k, widths[rank]]),
-                    [b, k, widths[rank]],
-                )
-            )
-            biases.append(
-                markov[rank][starts[rank] : starts[rank] + widths[rank]].cast(
-                    DType.float32
-                )
-            )
-        current = [anchor.cast(DType.int32) for anchor in anchors]
-        pairs_mapping = DeviceMapping(self.mesh, (Sharded(0),))
-        drafted: list[Tensor] = []
-        gathered_pieces: list[Tensor] = []
-        step_maxima: list[Tensor] = []
-        for i in range(k):
-            pairs = []
-            for rank, step_logits in enumerate(steps):
-                step = (
-                    step_logits[:, i]
-                    + F.gather(embeds[rank], current[rank], axis=0).cast(
-                        DType.float32
-                    )
-                    @ biases[rank].T
-                )
-                if with_scores:
-                    # One fused launch reads the shard's logits once
-                    # and emits the three allgather columns.
-                    pairs.append(
-                        F.unsqueeze(top_token_pieces(step, starts[rank]), 0)
-                    )
-                    continue
-                # Vocabulary ids stay below 2**24, so they ride the float32
-                # pair exactly and one collective carries both halves.
-                index = (F.argmax(step, axis=-1) + starts[rank]).cast(
-                    DType.float32
-                )
-                columns = [F.max(step, axis=-1), index]
-                pairs.append(F.unsqueeze(F.concat(columns, axis=-1), 0))
-            gathered = F.allgather(
-                Tensor.from_shard_values(pairs, pairs_mapping), tensor_axis=0
-            )
-            picked = [
-                lowest_argmax(shard, self.config.vocab_size)
-                for shard in gathered.local_shards
-            ]
-            current = [ids for ids, _ in picked]
-            drafted.append(current[0])
-            if with_scores:
-                # Rank 0's gathered copy holds every shard's pieces --
-                # the drafts' own home.
-                gathered_pieces.append(gathered.local_shards[0])
-                step_maxima.append(F.squeeze(picked[0][1], 0))
-        drafts = F.stack(drafted, axis=1)
-        if not with_scores:
-            return drafts
-        # One combine over all positions, on the stacked pieces; the
-        # argmax step's own max and ids feed it, so the shards reduce
-        # once for the whole block.
-        return drafts, combine_shard_scores(
-            F.stack(gathered_pieces, axis=2),
-            F.stack(drafted, axis=1),
-            F.stack(step_maxima, axis=1),
-        )
 
 
 def block_ids_for(

@@ -288,18 +288,13 @@ def _dp_gather_variable_rows(
     row_offsets: Tensor,
     return_n_logits: Tensor,
     mesh: DeviceMesh,
-    *,
-    join: bool = True,
 ) -> Tensor:
-    """Each request's last ``n`` hidden rows, gathered per rank then joined.
+    """Each request's last ``n`` hidden rows, each replica's own on its rank.
 
     The data-parallel form of the framework's ``gather_variable_rows``:
     the gather runs once per rank over its own rows (rule-less functional
-    body, so no per-shard shape arithmetic reaches graph IR), and one
-    allgather reconstitutes the global batch in rank order -- which is
-    global request order by construction of the splits. Allgathering the
-    whole merged window would move every prefill row four times; only
-    each request's last ``n`` rows ride the collective.
+    body, so no per-shard shape arithmetic reaches graph IR), and each
+    replica keeps them for the head that hands it its own logits.
     """
     n_range = F.range(
         return_n_logits[0],
@@ -317,10 +312,9 @@ def _dp_gather_variable_rows(
         rows = ops.unsqueeze(offsets[1:], -1) - n
         return ops.gather(h, ops.reshape(rows, (-1,)), axis=0)
 
-    variable_h = F.functional(_body)(
-        hidden, row_offsets, n_range
-    ).rebind_mapping(hidden.mapping)
-    return F.allgather(variable_h, tensor_axis=0) if join else variable_h
+    return F.functional(_body)(hidden, row_offsets, n_range).rebind_mapping(
+        hidden.mapping
+    )
 
 
 def context_store_origins(
@@ -462,7 +456,6 @@ class DeepseekV41BlockTarget:
         self.target = target
         self.kv_params = kv_params
         self.takes_distributed_inputs = target.dp > 1
-        self.replica_logits = False
 
     def __call__(
         self, batch: SequentialBatch | BlockBatch
@@ -546,7 +539,7 @@ class DeepseekV41BlockTarget:
         # last-K+1 gather produces; a per-row verify gathers each row's prefix.
         # The anchored merge parks filler behind its last row's live end, so
         # the prefix gather reads the live ends, not the span ends.
-        if batch.verify_lengths is not None and self.replica_logits and dp > 1:
+        if batch.verify_lengths is not None and dp > 1:
             assert batch.data_parallel_splits is not None
             var_h = replica_verify_prefix(
                 hidden,
@@ -563,12 +556,10 @@ class DeepseekV41BlockTarget:
                 hidden,
                 b.row_offsets,
                 as_tensors(batch.verify_lengths),
-                as_tensors(batch.data_parallel_splits)
-                if batch.data_parallel_splits is not None
-                else None,
+                None,
                 as_tensors(batch.return_n_logits),
                 target.mesh,
-                dp,
+                1,
                 live_ends=b.live_ends,
             )
         elif dp > 1:
@@ -577,7 +568,6 @@ class DeepseekV41BlockTarget:
                 b.row_offsets,
                 as_tensors(batch.return_n_logits),
                 target.mesh,
-                join=not self.replica_logits,
             )
         else:
             var_h, _ = gather_variable_rows(
@@ -591,7 +581,7 @@ class DeepseekV41BlockTarget:
                 as_graph_values(logits.cast(DType.float32))
                 for logits in vocab_parallel_logits(var_h, target.head.weight)
             ]
-            if self.replica_logits and dp > 1
+            if dp > 1
             else None
         )
         return Verified(
@@ -714,8 +704,6 @@ class DSparkDeepseekV41Proposer:
         target: DeepseekV41,
         config: DeepseekV41Config,
         *,
-        per_replica_head: bool = False,
-        per_replica_probs: bool = False,
         scores: bool = False,
         head_scores: bool = False,
     ) -> None:
@@ -724,7 +712,7 @@ class DSparkDeepseekV41Proposer:
                 "DeepSeek-V4.1 DSpark needs dspark_noise_token_id to fill "
                 "the draft block"
             )
-        if per_replica_head and scores and head_scores:
+        if drafter.data_parallel_degree > 1 and scores and head_scores:
             raise ValueError(
                 "the per-replica draft head scores head-free only; use "
                 "--draft-score-source head_free"
@@ -732,8 +720,6 @@ class DSparkDeepseekV41Proposer:
         self.drafter = drafter
         self.target = target
         self.config = config
-        self.per_replica_head = per_replica_head
-        self.per_replica_probs = per_replica_probs
         self.mesh = drafter.mesh
         self.block_size = config.dspark_block_size
         self.mask_token_id = config.dspark_noise_token_id
@@ -741,13 +727,6 @@ class DSparkDeepseekV41Proposer:
         # so the drafter's stage weights replicate and the proposer slices
         # the block per replica instead of broadcasting it.
         self.dp = drafter.data_parallel_degree
-        # The vocab-parallel draft is the data-parallel route: each rank
-        # drafts over its own vocab shard of the trunk's lm_head and only
-        # the per-row ``(max, index)`` winners cross the mesh. The joined
-        # head (which allgathers the bf16 logits onto rank 0 and
-        # broadcasts them back as float32) stays as the greedy head's
-        # tensor-parallel route.
-        self.vocab_parallel_draft = self.dp > 1
         # The scores ride beside the drafts, from the mounted head or
         # head-free off the drafter's own biased logits; a head build runs
         # none of the head-free vocabulary work.
@@ -926,51 +905,15 @@ class DSparkDeepseekV41Proposer:
         driver unpacks and pads each beside the drafts.
         """
         block_hs = as_tensors(block_hs)
-        if self.dp > 1 and self.per_replica_head:
+        if self.dp > 1:
             return self._replica_head(batch, block_hs, accepted, sampler)
         # The committed anchors arrive on rank 0 (the accept runs there),
         # so stage them onto the mesh where the serial loop and the
-        # replicated Markov head live. Under data parallelism the block
-        # rows are sharded, so one allgather reconstitutes the global batch
-        # in rank order -- global request order by construction of the
-        # splits -- before the head runs, the trunk's own ``logits``
-        # pattern.
-        if self.dp > 1 and block_hs.is_distributed:
-            block_hs = F.allgather(block_hs, tensor_axis=0)
+        # replicated Markov head live.
         anchors = F.distributed_broadcast(
             as_tensors(accepted.next_tokens), self.mesh
         )
         greedy = type(sampler) is ArgmaxDraftSampler
-        if greedy and self.vocab_parallel_draft:
-            # Every rank already holds the whole batch's hidden rows and
-            # its own vocab shard of the head, so the greedy loop runs
-            # vocab-parallel and exchanges only each row's per-shard
-            # winner -- not the ``[b * block_size, vocab]`` float32 logits
-            # the joined head would broadcast to every rank.
-            drawn = self.drafter.draft_vocab_parallel(
-                block_hs,
-                self.target.head.weight,
-                anchors,
-                with_scores=self.head_free_scores,
-            )
-            if not self.confidence_outputs:
-                assert not isinstance(drawn, tuple)
-                return as_graph_values(_to_lead(drawn))
-            if self.head_free_scores:
-                assert isinstance(drawn, tuple)
-                drafts, scores = drawn
-            else:
-                # The head runs on the mesh like its hidden states, so the
-                # drafts re-stage the way the anchors did.
-                assert not isinstance(drawn, tuple)
-                drafts = F.distributed_broadcast(drawn, self.mesh)
-                scores = self.drafter.confidence_scores(
-                    block_hs, anchors, drafts
-                )
-            return (
-                as_graph_values(_to_lead(drafts)),
-                as_graph_values(_to_lead(scores)),
-            )
         # The joined head's logits land on rank 0 (its allgather takes
         # rank 0's copy), so they are re-staged onto the mesh too.
         logits = F.distributed_broadcast(
@@ -1077,19 +1020,14 @@ class DSparkDeepseekV41Proposer:
                 for local in samplers
                 if isinstance(local, SampledDraftSampler)
             ]
-            if self.per_replica_probs:
-                sampler.adopt_replica_distributions(
-                    [
-                        value.rebind(
-                            [draft_probs_rows_name(rank), *value.shape[1:]]
-                        )
-                        for rank, value in enumerate(distributions)
-                    ]
-                )
-            else:
-                sampler.adopt_distributions(
-                    ops.allgather(distributions, batch.signal_buffers)[0]
-                )
+            sampler.adopt_replica_distributions(
+                [
+                    value.rebind(
+                        [draft_probs_rows_name(rank), *value.shape[1:]]
+                    )
+                    for rank, value in enumerate(distributions)
+                ]
+            )
         block: list[Dim | int] = [
             accepted.next_tokens.shape[0],
             self.block_size,
@@ -1134,13 +1072,10 @@ def block_proposer(
     assert isinstance(verify, DeepseekV41BlockTarget)
     assert isinstance(draft, DSparkDrafter)
     assert isinstance(draft_config, DeepseekV41Config)
-    verify.replica_logits = speculative.draft_probs_layout == "replica"
     return DSparkDeepseekV41Proposer(
         draft,
         verify.target,
         draft_config,
-        per_replica_head=speculative.draft_head_parallelism == "replica",
-        per_replica_probs=verify.replica_logits,
         scores=speculative.per_row_verify,
         head_scores=speculative.draft_score_source == "head",
     )

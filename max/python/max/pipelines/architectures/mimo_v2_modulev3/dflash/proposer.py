@@ -75,12 +75,6 @@ class DFlashMiMoV2Proposer(TensorAdapter):
     confidence_outputs = False
     """Set by the factory under a per-row verify, so head() returns the
     drafts beside their head-free scores."""
-    per_replica_head = False
-    """Set by the factory so each data-parallel replica draws its own rows
-    on its own device."""
-    per_replica_probs = False
-    """Set by the factory so each replica's draft distributions stay on the
-    device that drew them."""
     # The drafter's own lengths place its context, as they do in an engine
     # that sizes each group's claim separately.
     ctx_at_draft_cache_length = True
@@ -186,17 +180,9 @@ class DFlashMiMoV2Proposer(TensorAdapter):
                 Tensor.from_graph_value(_drafted(TensorValue(h)))
                 for h in block_hs
             ]
-        if batch.data_parallel_degree > 1 and self.per_replica_head:
-            return self._replica_head(batch, shards, sampler)
         if batch.data_parallel_degree > 1:
-            # Each replica's drafted rows gather onto the whole batch, as
-            # the verify logits do, so the head scores every row once.
-            whole = F.allgather(
-                Tensor.from_shard_values(shards, self._batch_mapping())
-            )
-        else:
-            whole = self._replicated(shards)
-        logits = self.target.draft_logits(whole)
+            return self._replica_head(batch, shards, sampler)
+        logits = self.target.draft_logits(self._replicated(shards))
         vocab = int(logits.shape[-1])
         # A padding id could never be accepted, so it would waste a slot.
         base = mask_padded_tail(
@@ -221,9 +207,8 @@ class DFlashMiMoV2Proposer(TensorAdapter):
 
         The head split over every device hands each replica only its own
         rows' logits, so each replica draws its own drafts. The drafts, and
-        their scores when declared, gather on device 0, and so do their
-        distributions unless ``per_replica_probs`` keeps them where they
-        were drawn.
+        their scores when declared, gather on device 0; a sampled draft's
+        distributions stay where they were drawn.
         """
         drafts = self.num_speculative_tokens
         splits = batch.data_parallel_splits
@@ -299,22 +284,13 @@ class DFlashMiMoV2Proposer(TensorAdapter):
             else:
                 tokens.append(drawn)
         if isinstance(sampler, SampledDraftSampler):
-            dists = [
-                local.distributions()
-                for local in samplers
-                if isinstance(local, SampledDraftSampler)
-            ]
-            if self.per_replica_probs:
-                sampler.adopt_replica_distributions(dists)
-            else:
-                sampler.adopt_distributions(
-                    as_graph_values(
-                        F.rebind(
-                            joined([Tensor.from_graph_value(d) for d in dists]),
-                            ["batch_size", drafts, vocab],
-                        )
-                    )
-                )
+            sampler.adopt_replica_distributions(
+                [
+                    local.distributions()
+                    for local in samplers
+                    if isinstance(local, SampledDraftSampler)
+                ]
+            )
         drafted = F.rebind(joined(tokens), ["batch_size", drafts])
         if not scores:
             return drafted

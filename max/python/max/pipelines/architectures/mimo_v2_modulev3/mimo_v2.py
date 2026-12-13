@@ -409,6 +409,10 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
         logits = F.allgather(logits, tensor_axis=-1)
         return logits.cast(DType.float32)
 
+    def _replica_logits(self, rows: Tensor) -> list[Tensor]:
+        logits = vocab_parallel_logits(self.norm(rows), self.lm_head.weight)
+        return [replica.cast(DType.float32) for replica in logits]
+
     def _place(
         self, tokens: Tensor, input_row_offsets: Tensor
     ) -> tuple[Tensor, Tensor]:
@@ -650,13 +654,12 @@ class _MiMoV2SpecTarget(_MiMoV2):
         input_row_offsets: Tensor,
         kv_by_group: Mapping[str, Sequence[PagedCacheValues]],
         ep: EPBuffers | None = None,
-        host_merged_offsets: Tensor | None = None,
-        data_parallel_splits: Tensor | None = None,
         verify_lengths: Tensor | None = None,
         merged_live_ends: Tensor | None = None,
-        data_parallel_degree: int = 1,
     ) -> tuple[Tensor, list[Tensor]]:
         """Runs the target over the merged rows, at verify width.
+
+        Without data parallelism; :meth:`replica_verify` serves it.
 
         Args:
             tokens: The single-device merged tokens, ``[merged_seq_len]``.
@@ -667,57 +670,35 @@ class _MiMoV2SpecTarget(_MiMoV2):
                 keyed ``sliding_attention`` and ``full_attention``.
             ep: The exchange's buffers, when the routed experts serve
                 expert parallelism.
-            host_merged_offsets: The merged offsets on the host, under data
-                parallelism; the split helper slices its bounds in int64.
-            data_parallel_splits: Per-replica batch boundaries, under data
-                parallelism.
             verify_lengths: Each row's own draft count, when the step
                 verifies a different number of drafts per row.
             merged_live_ends: Each row's live end in the merged frame,
                 when the merge can park filler behind it.
-            data_parallel_degree: The replicas the batch splits across.
 
         Returns:
             The ``[batch * count, vocab]`` float32 logits and the residual
-            stream after each tapped layer, in layer order. The logits are
-            replicated over the whole batch; the taps are replicated over
-            tensor parallelism and sharded per replica under data
-            parallelism.
+            stream after each tapped layer, in layer order, both replicated
+            over tensor parallelism.
         """
         h, offsets, global_offsets, taps = self._verify_stream(
-            tokens,
-            input_row_offsets,
-            kv_by_group,
-            ep,
-            host_merged_offsets,
-            data_parallel_splits,
+            tokens, input_row_offsets, kv_by_group, ep, None, None
         )
         if verify_lengths is not None:
-            # The helper joins the replicas itself, so no trailing
-            # gather_replica_rows follows.
             rows, _ = gather_verify_prefix(
                 h,
                 offsets,
                 verify_lengths,
-                data_parallel_splits,
+                None,
                 return_n_logits,
                 h.mesh,
-                data_parallel_degree,
+                1,
                 live_ends=self._live_ends(
-                    merged_live_ends,
-                    global_offsets,
-                    data_parallel_splits,
-                    data_parallel_degree,
+                    merged_live_ends, global_offsets, None, 1
                 ),
             )
         else:
-            # Rebased per replica under data parallelism, where the rows
-            # then gather onto the whole batch as the forward's last rows.
             rows = self._trailing_rows(h, offsets, return_n_logits)
-            if self.dp_attention:
-                rows = gather_replica_rows(rows)
-        logits = self._logits(rows)
-        return logits, taps
+        return self._logits(rows), taps
 
     def replica_verify(
         self,
@@ -732,17 +713,30 @@ class _MiMoV2SpecTarget(_MiMoV2):
         merged_live_ends: Tensor | None,
         data_parallel_degree: int,
     ) -> tuple[list[Tensor], list[Tensor]]:
-        """Returns :meth:`verify`'s logits, each replica's on its own device.
+        """Runs the target over the merged rows under data parallelism.
 
-        Under data parallelism the head split over every device hands each
-        replica only its own rows' logits
-        (:func:`~max.nn.common_layers.lm_head.vocab_parallel_logits`), so
-        no replica's rows join the others' first.
+        Each replica verifies its own rows against its own cache, and the
+        head split over every device hands each replica only its own rows'
+        logits
+        (:func:`~max.nn.common_layers.lm_head.vocab_parallel_logits`).
+
+        Args:
+            tokens: As :meth:`verify` takes them.
+            return_n_logits: As :meth:`verify` takes them.
+            input_row_offsets: As :meth:`verify` takes them.
+            kv_by_group: As :meth:`verify` takes them.
+            ep: As :meth:`verify` takes them.
+            host_merged_offsets: The merged offsets on the host; the split
+                helper slices its bounds in int64.
+            data_parallel_splits: Per-replica batch boundaries.
+            verify_lengths: As :meth:`verify` takes them.
+            merged_live_ends: As :meth:`verify` takes them.
+            data_parallel_degree: The replicas the batch splits across.
 
         Returns:
             One ``[replica rows * count, vocab]`` float32 logits tensor per
-            replica, and the residual stream after each tapped layer, as
-            :meth:`verify` returns it.
+            replica, on its device, and the residual stream after each
+            tapped layer, sharded per replica.
         """
         h, offsets, global_offsets, taps = self._verify_stream(
             tokens,
@@ -770,8 +764,7 @@ class _MiMoV2SpecTarget(_MiMoV2):
             )
         else:
             rows = self._trailing_rows(h, offsets, return_n_logits)
-        logits = vocab_parallel_logits(self.norm(rows), self.lm_head.weight)
-        return [replica.cast(DType.float32) for replica in logits], taps
+        return self._replica_logits(rows), taps
 
     def _verify_stream(
         self,
