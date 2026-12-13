@@ -118,17 +118,13 @@ modular_py_test(
     name = "speculative_tests",
     srcs = _SPECULATIVE_TEST_SRCS,
     target_compatible_with = _SPECULATIVE_TEST_PLATFORMS,
-    deps = _SPECULATIVE_BASE_DEPS + [
-        "//max/python/max:tensor",
-        "//max/python/max/mlir",
-    ],
+    deps = _SPECULATIVE_BASE_DEPS + ["//max/python/max/mlir"],
 )
 
 modular_py_test(
     name = "speculative_layout_tests",
     srcs = _SPECULATIVE_SWEEP_SRCS,
     per_test_shard_count = {
-        "test_draft_scores_sweep.py": 2,
         "test_verify_budget_sweep.py": 4,
     },
     tags = ["postsubmit"],

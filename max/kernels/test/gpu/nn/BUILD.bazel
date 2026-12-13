@@ -880,10 +880,6 @@ _EXTRA_DEPS = {
         "//max:builtin_kernels",
         "//max/kernels/test/common/top_token_test_utils",
     ],
-    "test_top_token_pieces.mojo": [
-        "//max:builtin_kernels",
-        "//max/kernels/test/common/top_token_test_utils",
-    ],
     "test_topk_gpu.mojo": ["//max:max_mojo"],
     "test_topk_gpu_fi.mojo": ["//max:max_mojo"],
     "test_topk_greedy_tiebreak.mojo": ["//max:max_mojo"],

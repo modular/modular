@@ -25,7 +25,7 @@ from std.utils.coord import Coord, DynamicCoord
 from algorithm import rowwise
 from algorithm.reduce_op import ReduceOp
 from algorithm.rowwise_types import at_axis
-from builtin_kernels.monoids import TopTokenLogit, TopTokenPieces
+from builtin_kernels.monoids import TopTokenLogit
 
 
 # ===-----------------------------------------------------------------------===#
@@ -111,48 +111,6 @@ struct TopTokenLogitColumns(TopTokenColumns):
             .cast[.bool]()
             .select(-log(_excluded_mass[w](stats.b, stats.t)), inf[.float32]())
         )
-
-
-struct TopTokenPiecesColumns[start: Int](TopTokenColumns):
-    """Emits the three pieces a vocabulary-sharded greedy drafter
-    allgathers: `(max, global index, excluded mass)`.
-
-    The index is the lowest local index among the tied maxima plus
-    `start`.
-
-    Parameters:
-        start: The row's shard start in the joined vocabulary.
-    """
-
-    comptime Stats[W: Int] = TopTokenPieces[.float32, W]
-    comptime columns = 3
-    comptime name: StaticString = "top_token_pieces"
-
-    @staticmethod
-    @inline(.always)
-    def column[
-        c: Int, W: Int, w: Int
-    ](stats: Self.Stats[W]) -> SIMD[.float32, w]:
-        """Returns piece `c` of the rows.
-
-        Parameters:
-            c: The piece: 0 the max, 1 its global index, 2 the excluded
-                mass.
-            W: The monoid's lane count.
-            w: The number of rows emitted at once.
-
-        Args:
-            stats: The joined row statistics.
-
-        Returns:
-            Piece `c` for `w` rows.
-        """
-        comptime if c == 0:
-            return stats.m.slice[w]()
-        elif c == 1:
-            return stats.i.slice[w]().cast[.float32]() + Float32(Self.start)
-        else:
-            return _excluded_mass[w](stats.b, stats.t)
 
 
 def top_token_columns[
