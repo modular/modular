@@ -104,7 +104,7 @@ trait ScheduleOps(Equatable):
     structs. Each constant is a Self-typed value wrapping an Int tag.
     """
 
-    def __init__(out self, value: Int):
+    def __init__(out self, var value: Int):
         ...
 
     comptime BARRIER = Self(128)

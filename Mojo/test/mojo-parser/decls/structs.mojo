@@ -146,10 +146,11 @@ struct FieldwiseInitExample1[T: Movable & Deinitable](Movable where False):
 
 # CHECK-LABEL: lit.struct.decl @FieldwiseInitExample1
 # CHECK: lit.fn @"__init__(::SIMD
-# CHECK-SAME: (%x: !alias_Int1, %y: !lit.ref<:!AnyType_Deinitable_Movable T, mut *"y`"> owned_in_mem,
-# CHECK-SAME: %self: !lit.ref<{{.*}}> byref_result)
+# CHECK-SAME: (%x: !lit.ref<:meta<!Int> #alias_Int, mut *"x`"> owned_in_mem, %y: !lit.ref<:!AnyType_Deinitable_Movable T, mut *"y`"> owned_in_mem,
+# CHECK-SAME: ?, %self: !lit.ref<{{.*}}> byref_result)
 # CHECK-NEXT: [[TMP:%.*]] = lit.ref.struct.ger %self[x]
-# CHECK-NEXT: lit.ref.store %x, [[TMP]]
+# CHECK-NEXT: [[X:%.*]] = lit.load.consume %x
+# CHECK-NEXT: lit.ref.store [[X]], [[TMP]]
 # CHECK-NEXT: [[TMP:%.*]] = lit.ref.struct.ger %self[y]
 # CHECK-NEXT: lit.call{{.*}}"__init__(move:$0$)">{{.*}}(%y, [[TMP]])
 # CHECK-NEXT: %none = kgen.param.constant: none = <#kgen.none>
@@ -162,7 +163,10 @@ struct FieldwiseInitExample2(Movable where False):
 
 
 # CHECK-LABEL: lit.fn @"testFieldwiseInitExample2
-# CHECK: FieldwiseInitExample2::@"__init__{{.*}}(%0, %b)
+# CHECK: [[REBOUND:%.*]] = kgen.rebind %a
+# CHECK: [[ARG:%.*]] = lit.var.decl "anonymous*" synth
+# CHECK: lit.ref.store [[REBOUND]], [[ARG]]
+# CHECK: FieldwiseInitExample2::@"__init__{{.*}}([[ARG]], %b)
 def testFieldwiseInitExample2(a: Int):
     var b: FieldwiseInitExample2 = a
 

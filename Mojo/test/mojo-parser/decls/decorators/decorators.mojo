@@ -235,7 +235,7 @@ def register_internal(x: StaticString):
 # CHECK-LABEL: lit.struct.decl @DecoratorOrder1
 # CHECK-SAME: register_passable_trivial
 # CHECK: decorators <{{.*}}:string "custom.op"
-# CHECK: lit.fn @"__init__(::SIMD[DType.int, 1])"(%a: !alias_Int1) -> !DecoratorOrder1
+# CHECK: lit.fn @"__init__(::SIMD[DType.int, 1]$)"[mut *"a`"](%a: !lit.ref<:meta<!Int> #alias_Int, mut *"a`"> owned_in_mem) -> !DecoratorOrder1
 # CHECK: } <{{.*}}deprecationInfo = <"DecoratorOrder1">
 @register_internal("custom.op")
 @deprecated("DecoratorOrder1")
@@ -247,7 +247,7 @@ struct DecoratorOrder1(TrivialRegisterPassable):
 # CHECK-LABEL: lit.struct.decl @DecoratorOrder2
 # CHECK-SAME: register_passable_trivial
 # CHECK: decorators <{{.*}}:string "custom.op"
-# CHECK: lit.fn @"__init__(::SIMD[DType.int, 1])"(%a: !alias_Int1) -> !DecoratorOrder2
+# CHECK: lit.fn @"__init__(::SIMD[DType.int, 1]$)"[mut *"a`"](%a: !lit.ref<:meta<!Int> #alias_Int, mut *"a`"> owned_in_mem) -> !DecoratorOrder2
 # CHECK: } <{{.*}}deprecationInfo = <"DecoratorOrder2">
 @deprecated("DecoratorOrder2")
 @register_internal("custom.op")
@@ -259,7 +259,7 @@ struct DecoratorOrder2(TrivialRegisterPassable):
 # CHECK-LABEL: lit.struct.decl @DecoratorOrder3
 # CHECK-SAME: register_passable_trivial
 # CHECK: decorators <{{.*}}:string "custom.op"
-# CHECK: lit.fn @"__init__(::SIMD[DType.int, 1])"(%a: !alias_Int1) -> !DecoratorOrder3
+# CHECK: lit.fn @"__init__(::SIMD[DType.int, 1]$)"[mut *"a`"](%a: !lit.ref<:meta<!Int> #alias_Int, mut *"a`"> owned_in_mem) -> !DecoratorOrder3
 # CHECK: } <{{.*}}deprecationInfo = <"DecoratorOrder3">
 @fieldwise_init
 @deprecated("DecoratorOrder3")
@@ -271,7 +271,7 @@ struct DecoratorOrder3(TrivialRegisterPassable):
 # CHECK-LABEL: lit.struct.decl @DecoratorOrder4
 # CHECK-SAME: register_passable_trivial
 # CHECK: decorators <{{.*}}:string "custom.op"
-# CHECK: lit.fn @"__init__(::SIMD[DType.int, 1])"(%a: !alias_Int1) -> !DecoratorOrder4
+# CHECK: lit.fn @"__init__(::SIMD[DType.int, 1]$)"[mut *"a`"](%a: !lit.ref<:meta<!Int> #alias_Int, mut *"a`"> owned_in_mem) -> !DecoratorOrder4
 # CHECK: } <{{.*}}deprecationInfo = <"DecoratorOrder4">
 @fieldwise_init
 @register_internal("custom.op")
@@ -329,12 +329,13 @@ struct ValueMem(ImplicitlyCopyable):
 # CHECK-NEXT: lit.ref.store [[TMP]], %3
 
 # CHECK: lit.fn @"__init__(
-# CHECK-SAME:  %a: !alias_Int1,
+# CHECK-SAME:  %a: !lit.ref<:meta<!Int> #alias_Int, mut *"a`"> owned_in_mem,
 # CHECK-SAME:  %b: !lit.ref<!StructExample, mut *"b`"> owned_in_mem,
 # CHECK-SAME:  %self: !lit.ref<!ValueMem, mut {{.*}}> byref_result
 # CHECK-SAME: ) -> !kgen.none always_inline_no_debug attributes {isStatic, sourceName = "__init__", specialFnKind = 2 : i8, synthetic} {
 # CHECK-NEXT: %[[PA:.*]] = lit.ref.struct.ger %self[a]
-# CHECK-NEXT: lit.ref.store %a, %[[PA]]
+# CHECK-NEXT: [[TMP:%.*]] = lit.load.consume %a
+# CHECK-NEXT: lit.ref.store [[TMP]], %[[PA]]
 # CHECK-NEXT: %[[PB:.*]] = lit.ref.struct.ger %self[b]
 # CHECK-NEXT: [[TMP:%.*]] = lit.load.consume %b
 # CHECK-NEXT: lit.ref.store [[TMP]], %[[PB]]
@@ -399,15 +400,16 @@ struct ValueReg(ImplicitlyCopyable, RegisterPassable):
 
 # CHECK: lit.fn @"__init__(
 # CHECK-SAME:  (
-# CHECK-SAME:  %a: !alias_Int1,
+# CHECK-SAME:  %a: !lit.ref<:meta<!Int> #alias_Int, mut *"a`"> owned_in_mem,
 # CHECK-SAME:  %b: !lit.ref<!StructExample, mut *"b`"> owned_in_mem
 # CHECK-SAME: ) -> !ValueReg
 # CHECK-NEXT: %self = lit.var.decl "self"
-# CHECK-NEXT: %0 = lit.ref.struct.ger %self[a]
-# CHECK-NEXT: lit.ref.store %a, %0
-# CHECK-NEXT: %1 = lit.ref.struct.ger %self[b]
-# CHECK-NEXT: %2 =  lit.load.consume %b
-# CHECK-NEXT: lit.ref.store %2, %1
+# CHECK-NEXT: [[A:%.*]] = lit.ref.struct.ger %self[a]
+# CHECK-NEXT: [[AV:%.*]] = lit.load.consume %a
+# CHECK-NEXT: lit.ref.store [[AV]], [[A]]
+# CHECK-NEXT: [[B:%.*]] = lit.ref.struct.ger %self[b]
+# CHECK-NEXT: [[BV:%.*]] = lit.load.consume %b
+# CHECK-NEXT: lit.ref.store [[BV]], [[B]]
 # CHECK-NEXT: [[TMP:%.*]] = lit.load.consume %self
 # CHECK-NEXT: lit.return [[TMP]]
 
@@ -420,7 +422,11 @@ struct Foo(ImplicitlyCopyable):
     var self: Int
 
 
-# CHECK: lit.fn @"__init__{{.*}}(%a: !alias_Int1, %self: !alias_Int1, ?, %self_0[self]: !lit.ref<!Foo, mut {{.*}}> byref_result)
+# CHECK: lit.fn @"__init__{{.*}}(%a: !lit.ref<:meta<!Int> #alias_Int, mut *"a`"> owned_in_mem, %self: !lit.ref<:meta<!Int> #alias_Int, mut *"self.field`"> owned_in_mem, ?, %self_0[self]: !lit.ref<!Foo, mut *"self`"> byref_result)
+
+
+def make_foo(a: Int, b: Int) -> Foo:
+    return Foo(a=a, self=b)
 
 
 # CHECK-LABEL: lit.struct.decl @ParamVarArg
@@ -463,7 +469,7 @@ struct VarArgInit(TrivialRegisterPassable):
     def __init__(out self, *values: ValueMem):
         self.a = 42
 
-    # CHECK: lit.fn @"__init__(::SIMD[DType.int, 1])"(%a: !alias_Int1) -> !VarArgInit
+    # CHECK: lit.fn @"__init__(::SIMD[DType.int, 1]$)"[mut *"a`"](%a: !lit.ref<:meta<!Int> #alias_Int, mut *"a`"> owned_in_mem) -> !VarArgInit
 
 
 # COM: Body resolution of `Node` will recurse on itself. Make sure that the

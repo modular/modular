@@ -139,8 +139,8 @@ struct RegisterFieldByWitness[trivial: Bool](ImplicitlyCopyable, RegisterPassabl
 
 
 # CHECK-LABEL: lit.struct.decl @FieldwiseByWitness
-# CHECK: lit.fn @"__init__(trivial_syn::RegisterFieldByWitness[True],trivial_syn::RegisterFieldByWitness[False]$)"
-# CHECK-SAME: (%plain: !lit.struct<#RegisterFieldByWitness <:!Bool {:scalar<bool> true}>>,
+# CHECK: lit.fn @"__init__(trivial_syn::RegisterFieldByWitness[True]$,trivial_syn::RegisterFieldByWitness[False]$)"
+# CHECK-SAME: (%plain: !lit.ref<!lit.struct<#RegisterFieldByWitness <:!Bool {:scalar<bool> true}>>, mut *"plain`"> owned_in_mem,
 # CHECK-SAME: %owned: !lit.ref<!lit.struct<#RegisterFieldByWitness <:!Bool {:scalar<bool> false}>>, mut *"owned`"> owned_in_mem,
 @fieldwise_init
 struct FieldwiseByWitness:

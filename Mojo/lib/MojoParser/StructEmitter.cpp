@@ -544,30 +544,15 @@ FnOp StructEmitter::synthesizeFieldwiseInit() {
   SmallVector<StringAttr> argNames;
   SmallVector<PassingKind> argPassingKinds;
 
-  // Keep the argument owned unless copying its register value can replace
-  // transferring ownership without skipping any lifecycle work.
-  auto loc = structDecl.getLoc();
+  // Pass fields by ownership so copies happen at the call site and can be
+  // avoided by passing a temporary or transferring an existing value.
   for (auto fieldOp : structDeclOp.getFieldDecls()) {
     ASTType fieldType = fieldOp.getType();
-    auto isTrivial = [&](SpecialFunctionKind kind) {
-      return fieldType.isSpecialFunctionTrivial(loc, kind, shared, structDecl)
-          .isTrue();
-    };
-    if (fieldType.isRegisterPassable(loc, shared) &&
-        fieldType.isProvablyImplicitlyTriviallyCopyable(loc, shared,
-                                                        structDecl) &&
-        isTrivial(SpecialFunctionKind::kMoveCtor) &&
-        isTrivial(SpecialFunctionKind::kDeinit)) {
-      argTypes.push_back(fieldType);
-      argConventions.push_back(ArgConvention::ImmReg);
-    } else {
-      StringRef name = fieldOp.getName();
-      // A field named 'self' must not share the result slot's origin.
-      StringRef originName = name == "self" ? "self.field" : name;
-      argTypes.push_back(
-          fieldType.getRefForArgument(originName, /*isMut=*/true));
-      argConventions.push_back(ArgConvention::OwnedMem);
-    }
+    StringRef name = fieldOp.getName();
+    // A field named 'self' must not share the result slot's origin.
+    StringRef originName = name == "self" ? "self.field" : name;
+    argTypes.push_back(fieldType.getRefForArgument(originName, /*isMut=*/true));
+    argConventions.push_back(ArgConvention::OwnedMem);
     argNames.push_back(fieldOp.getNameAttr());
     argPassingKinds.push_back(PassingKind::PosOrKw);
   }
@@ -637,12 +622,8 @@ FnOp StructEmitter::synthesizeFieldwiseInit() {
     auto fieldRef = RefStructGEROp::create(builder, selfValue, fieldOp,
                                            &shared.getEvaluationContext());
     SyntheticNode node(structDecl.getLoc());
-    BlockArgument arg = body->getArgument(idx);
-    CValue value = argConventions[idx] == ArgConvention::ImmReg
-                       ? CValue(SRValue(arg))
-                       : CValue(MRValue(arg));
-    emitter.emitStoreToLValue({value, &node}, MLValue(fieldRef),
-                              EC_AttributeRefBase);
+    emitter.emitStoreToLValue({MRValue(body->getArgument(idx)), &node},
+                              MLValue(fieldRef), EC_AttributeRefBase);
   }
 
   // For a register-passable result, load the result from the temporary.

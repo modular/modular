@@ -79,13 +79,10 @@ struct ConvertibleFromInt(ImplicitlyCopyable):
 
 
 @fieldwise_init
-# expected-note @below {{candidate declared here}}
-# expected-note @below {{def __init__(out self, var a: ConvertibleFromInt, b: Int)    # note - generated function}}
-struct AmbiguousCtor(Movable where False):
+struct OverloadedCtor(Movable where False):
     var a: ConvertibleFromInt
     var b: Int
 
-    # expected-note @below {{candidate declared here}}
     def __init__(out self, b: Int, a: ConvertibleFromInt):
         pass
 
@@ -108,10 +105,12 @@ struct AmbiguousConversion(Movable where False):
         pass
 
 
-def ambiguous_ctor_call(x: Int):
-    # expected-error @below {{ambiguous call}}
-    AmbiguousCtor(x, x)
+def overloaded_ctor_call(x: Int):
+    # The handwritten initializer wins because it borrows x for b.
+    _ = OverloadedCtor(x, x)
 
+
+def ambiguous_conversion_call(x: Int):
     # expected-error @below {{ambiguous call to '__init__', each candidate requires 1 implicit conversion}}
     AmbiguousConversion(x)
 
