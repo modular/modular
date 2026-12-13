@@ -2799,9 +2799,12 @@ struct LegacyDeviceFunction[
         # Space to store the arguments to the kernel that have been converted
         # from host dtype to device dtype. Shared by both the Metal and the
         # default branch below. The extra `args_layout.align` bytes let the
-        # arguments start at an aligned address.
+        # arguments start at an aligned address. It is not zero-filled: this
+        # code is inlined into every launch site, and a fill there costs
+        # compile time for padding bytes that nothing reads.
+        # TODO: Replace this with type-safe uninitialized memory handling.
         var translated_args = Array[Byte, args_layout.size + args_layout.align](
-            fill=0
+            uninitialized=True
         )
         var start_addr = Int(translated_args.unsafe_ptr())
         var extra_align = align_up(start_addr, args_layout.align) - start_addr

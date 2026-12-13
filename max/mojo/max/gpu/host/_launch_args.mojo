@@ -268,7 +268,11 @@ def _validate_encodable_arguments[
     # calculate the offset into a contiguous memory area which will
     # be used to remap the passed arguments into the device dtypes.
     var tmp_arg_offset = 0
-    var translated_arg_offsets = Array[Int, ActualArgTypes.length](fill=0)
+    # The loop below writes every element.
+    # TODO: Replace this with type-safe uninitialized memory handling.
+    var translated_arg_offsets = Array[Int, ActualArgTypes.length](
+        uninitialized=True
+    )
     var num_translated_args = 0
 
     comptime for i in range(ActualArgTypes.length):
