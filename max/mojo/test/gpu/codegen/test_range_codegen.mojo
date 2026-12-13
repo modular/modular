@@ -61,38 +61,38 @@ comptime REVERSED_BUDGET = 8
 
 def zero_based(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in range(count):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def two_arg(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in range(thread_idx.x, count):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def grid_stride(data: Pointer[Float32, MutAnyOrigin], count: Int):
     """The spelling almost every kernel's outer loop has."""
     for i in range(thread_idx.x, count, block_dim.x):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def grid_stride_unsigned(data: Pointer[Float32, MutAnyOrigin], count: UInt):
     for i in range(UInt(thread_idx.x), count, UInt(block_dim.x)):
-        data[unsafe_offset=Int(i)] = data[unsafe_offset=Int(i)] + 1.0
+        data.unsafe_offset(Int(i))[] = data.unsafe_offset(Int(i))[] + 1.0
 
 
 def grid_stride_comptime_step(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in range(thread_idx.x, count, 128):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def grid_stride_descending(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in range(count - 1 - thread_idx.x, -1, -block_dim.x):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def grid_stride_reversed(data: Pointer[Float32, MutAnyOrigin], count: Int):
     for i in reversed(range(thread_idx.x, count, block_dim.x)):
-        data[unsafe_offset=i] = data[unsafe_offset=i] + 1.0
+        data.unsafe_offset(i)[] = data.unsafe_offset(i)[] + 1.0
 
 
 def _innermost_loop_body(asm: String) raises -> String:

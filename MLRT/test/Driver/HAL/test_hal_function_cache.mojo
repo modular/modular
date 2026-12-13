@@ -34,7 +34,7 @@ from std.testing import assert_equal, assert_not_equal
 def scale_kernel(data: Pointer[Float32, MutAnyOrigin], n: Int):
     var tid = global_idx.x
     if tid < n:
-        data[unsafe_offset=tid] = data[unsafe_offset=tid] * 2.0
+        data.unsafe_offset(tid)[] = data.unsafe_offset(tid)[] * 2.0
 
 
 def test_content_dedupes_across_buffers[

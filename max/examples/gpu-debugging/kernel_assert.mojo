@@ -33,8 +33,10 @@ def check[use_abort: Bool](data: MutPointer[Float32, MutUntrackedOrigin]):
         comptime if use_abort:
             abort("element 3 is bad")
         else:
-            debug_assert(data[unsafe_offset=i] < 0, "element 3 is not negative")
-    data[unsafe_offset=i] = Float32(i)
+            debug_assert(
+                data.unsafe_offset(i)[] < 0, "element 3 is not negative"
+            )
+    data.unsafe_offset(i)[] = Float32(i)
 
 
 def main() raises:

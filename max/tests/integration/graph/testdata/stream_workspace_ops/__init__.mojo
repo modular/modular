@@ -36,7 +36,7 @@ def _fill(
     """Tiles the input over the whole workspace."""
     var i = global_idx.x
     if i < Int(total_dev):
-        workspace[unsafe_offset=i] = input[unsafe_offset=i % Int(n_dev)]
+        workspace.unsafe_offset(i)[] = input.unsafe_offset(i % Int(n_dev))[]
 
 
 def _read(
@@ -50,8 +50,8 @@ def _read(
     var n = Int(n_dev)
     if i < n:
         var last = Int(total_dev) - n + i
-        output[unsafe_offset=i] = 0.5 * (
-            workspace[unsafe_offset=i] + workspace[unsafe_offset=last]
+        output.unsafe_offset(i)[] = 0.5 * (
+            workspace.unsafe_offset(i)[] + workspace.unsafe_offset(last)[]
         )
 
 

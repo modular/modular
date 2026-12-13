@@ -67,7 +67,7 @@ def sum_kernel[
         # Load in a vectorized fashion and reduce the loaded SIMD vector
         if idx < size:
             sum += a.unsafe_load[width=batch_size](idx).reduce_add()
-    sums[unsafe_offset=tid] = sum
+    sums.unsafe_offset(tid)[] = sum
     barrier()
 
     # Reduce until the first warp
@@ -78,12 +78,14 @@ def sum_kernel[
     comptime for power in range(1, KERNEL_LOG_TPB - log2_floor(WARP_SIZE) + 1):
         active_threads >>= 1
         if tid < active_threads:
-            sums[unsafe_offset=tid] += sums[unsafe_offset=tid + active_threads]
+            sums.unsafe_offset(tid)[] += sums.unsafe_offset(
+                tid + active_threads
+            )[]
         barrier()
 
     # Reduce the warp and accumulate via atomic addition
     if tid < WARP_SIZE:
-        var warp_sum: Int32 = sums[unsafe_offset=tid][0]
+        var warp_sum: Int32 = sums.unsafe_offset(tid)[][0]
         warp_sum = warp.sum(warp_sum)
 
         if tid == 0:

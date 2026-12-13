@@ -388,7 +388,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             The scalar value at the specified index.
         """
         comptime assert not is_gpu(), "HostBuffer is not supported on GPUs"
-        return self._host_ptr[unsafe_offset=idx]
+        return self._host_ptr.unsafe_offset(idx)[]
 
     @inline(.always)
     def __setitem__(self, idx: Int, val: Scalar[Self.dtype]):
@@ -402,7 +402,7 @@ struct LegacyHostBuffer[dtype: DType](ImplicitlyCopyable, Sized, Writable):
             val: The new value to store at the specified index.
         """
         comptime assert not is_gpu(), "HostBuffer is not supported on GPUs"
-        self._host_ptr[unsafe_offset=idx] = val
+        self._host_ptr.unsafe_offset(idx)[] = val
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -2867,9 +2867,9 @@ struct LegacyDeviceFunction[
                 var translated_arg_offset = translated_arg_offsets[i]
                 if translated_arg_offset >= 0:
                     var first_word_addr = Pointer(
-                        to=translated_args.unsafe_ptr()[
-                            unsafe_offset=translated_arg_offset + extra_align
-                        ]
+                        to=translated_args.unsafe_ptr().unsafe_offset(
+                            translated_arg_offset + extra_align
+                        )[]
                     ).unsafe_bitcast[NoneType]()
                     args[i]._to_device_type(
                         device_type_encoder, first_word_addr
