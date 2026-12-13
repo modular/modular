@@ -94,6 +94,9 @@ static void prefetchPages(const M::Driver::DeviceBuffer &buffer, size_t offset,
   X(si32, I32)                                                                 \
   X(si64, I64)                                                                 \
   X(f4e2m1fn, F4)                                                              \
+  X(f6e2m3fn, F6_E2M3)                                                         \
+  X(f6e3m2fn, F6_E3M2)                                                         \
+  X(complex_f32, C64)                                                          \
   X(f8e8m0fnu, F8_E8M0)                                                        \
   X(f8e4m3fn, F8_E4M3)                                                         \
   X(f8e5m2, F8_E5M2)                                                           \
