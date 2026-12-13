@@ -58,6 +58,8 @@ static bool isMemoryBacked(const std::filesystem::path &path) {
 }
 #endif
 
+namespace {
+
 /// One checkpoint file whose chunks are read by the work queue. The file
 /// closes when the last queued chunk that holds it returns.
 struct CheckpointFile {
@@ -74,6 +76,8 @@ struct CheckpointFile {
 
   size_t numChunks() const { return llvm::divideCeil(fileSize, chunkBytes); }
 };
+
+} // namespace
 
 /// The chunks still to issue and the state a queued read needs to complete
 /// after its owner is gone. Reads share this, so a read never touches the
