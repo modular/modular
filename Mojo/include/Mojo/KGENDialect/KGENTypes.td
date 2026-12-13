@@ -484,6 +484,9 @@ def KGEN_FuncType : KGENType<"Func", "func", [
     /// Returns true if the argument at this index is a positional vararg.
     bool isPosVarArg(size_t index);
 
+    /// Returns the index of the positional vararg, or std::nullopt if none.
+    std::optional<size_t> findPosVarArgIndex();
+
     /// For a PosVarArg/PackVarArg, return the declared ArgConvention of the
     /// elements. For example: def x(mut *args: Int) is declared 'mut'.
     ArgConvention getVariadicConvention(size_t index);

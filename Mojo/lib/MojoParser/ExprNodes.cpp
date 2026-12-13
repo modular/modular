@@ -3704,12 +3704,74 @@ AnyValue ParenNode::emitIR(ExprDest &dest, IREmitter &emitter) const {
   return emitter.emitExpr(subExpr, dest);
 }
 
+/// Infer the element context from positional variadic constructor arguments,
+/// ignoring nonvariadic overloads. If their types disagree, leave the elements
+/// to ordinary inference.
+static ASTType getListLiteralElementType(ASTType contextualType,
+                                         const ExprNode *expr,
+                                         IREmitter &emitter) {
+  // Look up all the initializers to find the one with a __list_literal__
+  // argument.
+  auto constructors =
+      OverloadSet::lookup(emitter.declScope, contextualType, "__init__", expr,
+                          CallSyntax::kTypeCall);
+  if (constructors.isErroneous())
+    return {};
+
+  ASTType elementType;
+  for (auto *candidate : constructors.fnDecls) {
+    ASTType candidateContext = constructors.getContextualType(candidate);
+    auto signature = candidate->getDeclFullSignature(candidateContext);
+    // List literals are specifically marked with a __list_literal__ argument.
+    if (!llvm::any_of(signature.getArgListAttrs().getPogs(),
+                      [](PogMetadataAttr arg) {
+                        return arg.getName() == "__list_literal__";
+                      }))
+      continue;
+    // We only infer from variadics.
+    std::optional<size_t> variadicIndex = signature.findPosVarArgIndex();
+    if (!variadicIndex)
+      continue;
+
+    size_t index = *variadicIndex;
+    ASTType listType = RefType::stripRefConvention(
+        signature.getArgument(index), signature.getArgConvention(index));
+    Type candidateType = listType.getVariadicListInfo().elementType;
+    // A concrete List[Int] still has T in its constructor signature, so
+    // substitute the destination's bindings to recover Int. For a type
+    // generator, getDeclFullSignature already uses the generator's parameter
+    // space, which must not be rebound with the struct's parameters.
+    if (!StructTypeGenerator::dynCast(candidateContext)) {
+      SmallVector<TypedAttr> bindings(candidateContext.getParamBindings());
+      if (bindings.size() > signature.getInputParamTypes().size())
+        return {};
+      // Leave the constructor's own parameters unbound.
+      bindings.resize(signature.getInputParamTypes().size());
+      candidateType =
+          ParameterEvaluator(bindings).getReboundType(candidateType);
+    }
+    // Unbound constructor parameters (e.g. when we have List[_] as a contextual
+    // type) are not valid in the caller's context.
+    if (!candidateType || EscapingReferenceFinder::check(candidateType))
+      return {};
+    // If we have multiple overloads that take __list_literal__, make sure all
+    // the inferred types agree.
+    if (elementType && !elementType.isEqualCanon(candidateType))
+      return {};
+    elementType = candidateType;
+  }
+  return elementType;
+}
+
+/// Emit the elements with an optional contextual type, deferring collection
+/// construction until the destination type is known.
 static AnyValue emitListLiteral(const ExprNode *expr,
                                 ArrayRef<ExprNode *> elements,
-                                IREmitter &emitter) {
+                                IREmitter &emitter, ASTType elementType = {}) {
   CallOperands operands(CallSyntax::kTypeCall, expr, EC_CollectionLiteral);
   for (ExprNode *expr : elements) {
-    auto value = emitter.emitExpr(expr, EC_CollectionLiteral);
+    ExprDest elementDest = ExprDest(elementType, EC_CollectionLiteral);
+    auto value = emitter.emitExpr(expr, elementDest);
     if (!value)
       return {};
     operands.add({value, expr});
@@ -3748,7 +3810,12 @@ ExprNode::ELVIITResult ListLiteralNode::emitLCVIR(ExprDest &dest,
   }
 
   // Normal RHS emission: `[a, b, c]` as a list literal initializer.
-  return emitter.emitResult(emitListLiteral(this, exprs, emitter), this, dest);
+  ASTType elementType;
+  if (!exprs.empty())
+    if (ASTType contextualType = dest.getExpectedTypeIfSpecified())
+      elementType = getListLiteralElementType(contextualType, this, emitter);
+  return emitter.emitResult(emitListLiteral(this, exprs, emitter, elementType),
+                            this, dest);
 }
 
 LogicalResult

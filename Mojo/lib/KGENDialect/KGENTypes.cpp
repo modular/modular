@@ -745,6 +745,13 @@ bool FuncType::isPosVarArg(size_t index) {
   return getArgListAttrs().isPosVarArg(index);
 }
 
+std::optional<size_t> FuncType::findPosVarArgIndex() {
+  for (size_t i = 0, e = getNumArguments(); i != e; ++i)
+    if (isPosVarArg(i))
+      return i;
+  return std::nullopt;
+}
+
 /// For a PosVarArg/PackVarArg, return the declared ArgConvention of the
 /// elements. For example: def x(mut *args: Int) is declared 'mut'.
 ArgConvention FuncType::getVariadicConvention(size_t index) {
