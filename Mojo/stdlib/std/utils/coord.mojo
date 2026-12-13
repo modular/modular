@@ -440,7 +440,7 @@ struct Coord[*Ts: CoordLike](CoordLike, DevicePassable, Sized, Writable):
             comptime U = OtherTypes[i]
 
             comptime if T.is_tuple and U.is_tuple:
-                if Coord(self[i]) != Coord(other[i]):
+                if self[i].tuple() != other[i].tuple():
                     return False
             elif T.is_value and U.is_value:
                 if Int(self[i]) != Int(other[i]):
