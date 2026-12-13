@@ -329,7 +329,7 @@ def fp8_index_kernel[
                 for col_idx in range(thread_dim_y):
                     row_sum += scratch[tid, col_idx][0]
 
-                o_ptr[unsafe_offset=i * BN + tid] = k_s_reg * row_sum
+                o_ptr.unsafe_offset(i * BN + tid)[] = k_s_reg * row_sum
 
 
 @inline(.always)

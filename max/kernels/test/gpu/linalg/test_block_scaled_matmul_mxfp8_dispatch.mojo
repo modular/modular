@@ -421,9 +421,9 @@ def test_mxfp8_dispatch[
             comptime if col_period > 0:
                 if i % N % col_period < col_start:
                     continue
-            var even = want[unsafe_offset=i]
-            want[unsafe_offset=i] = want[unsafe_offset=i + 1]
-            want[unsafe_offset=i + 1] = even
+            var even = want.unsafe_offset(i)[]
+            want.unsafe_offset(i)[] = want.unsafe_offset(i + 1)[]
+            want.unsafe_offset(i + 1)[] = even
         assert_almost_equal(
             c_host_ptr.unsafe_ptr(),
             want,

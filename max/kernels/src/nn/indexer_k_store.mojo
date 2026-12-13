@@ -84,8 +84,8 @@ def _indexer_k_store[
     with PDL():
         if row >= count:
             return
-        var slot = Int(slots[unsafe_offset=row])
-        var position = Int(positions[unsafe_offset=row])
+        var slot = Int(slots.unsafe_offset(row)[])
+        var position = Int(positions.unsafe_offset(row)[])
         if slot < 0 or (position + 1) % ratio != 0:
             return
         var lane = thread_idx.x % 16
@@ -126,20 +126,20 @@ def _indexer_k_store[
         )
         comptime if fp4:
             var packed, scale = mxfp4_quantize[lanes=4](values)
-            data.unsafe_offset(lane * 4).unsafe_bitcast[UInt32]()[
-                unsafe_offset=0
-            ] = packed[0]
+            data.unsafe_offset(lane * 4).unsafe_bitcast[UInt32]().unsafe_offset(
+                0
+            )[] = packed[0]
             if lane % 4 == 0:
-                scales[unsafe_offset=lane // 4] = bitcast[.uint8](scale)
+                scales.unsafe_offset(lane // 4)[] = bitcast[.uint8](scale)
         else:
             var quantized, scale = mxfp8_quantize[lanes=16](values)
             data.unsafe_store[width=8, alignment=4](
                 lane * 8, bitcast[.uint8, 8](quantized)
             )
             if lane == 0:
-                scales.unsafe_bitcast[Float32]()[unsafe_offset=0] = scale.cast[
-                    .float32
-                ]()
+                scales.unsafe_bitcast[Float32]().unsafe_offset(
+                    0
+                )[] = scale.cast[.float32]()
 
 
 def indexer_k_norm_rope_store[

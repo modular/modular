@@ -179,7 +179,7 @@ def make_tables(
                     p = Int(ranks[r].c_recv.unsafe_ptr()) + c_hdr
                 case _:
                     p = Int(ranks[r].c_count.unsafe_ptr())
-            t[unsafe_offset=r] = UInt64(p)
+            t.unsafe_offset(r)[] = UInt64(p)
         out.append(t)
     return out^
 
@@ -375,7 +375,7 @@ def run_step(
         var h_ro = unsafe_alloc[UInt32](N_LOCAL + 1)
         ctxs[r].enqueue_copy(h_ro, ranks[r].row_offsets)
         ctxs[r].synchronize()
-        var total = Int(h_ro[unsafe_offset=N_LOCAL])
+        var total = Int(h_ro.unsafe_offset(N_LOCAL)[])
         if total > 0:
             var h_q = unsafe_alloc[UInt8](total * HIDDEN)
             ctxs[r].enqueue_copy(
@@ -387,14 +387,15 @@ def run_step(
             ctxs[r].synchronize()
             var h_out = unsafe_alloc[BFloat16](total * HIDDEN)
             for e in range(N_LOCAL):
-                var beg = Int(h_ro[unsafe_offset=e])
-                var end = Int(h_ro[unsafe_offset=e + 1])
+                var beg = Int(h_ro.unsafe_offset(e)[])
+                var end = Int(h_ro.unsafe_offset(e + 1)[])
                 var ebias = Float32(e + 1) * 0.0625
                 for row in range(beg, end):
                     var base = row * HIDDEN
                     for c in range(HIDDEN):
-                        h_out[unsafe_offset=base + c] = BFloat16(
-                            Float32(h_q[unsafe_offset=base + c]) * 0.01 + ebias
+                        h_out.unsafe_offset(base + c)[] = BFloat16(
+                            Float32(h_q.unsafe_offset(base + c)[]) * 0.01
+                            + ebias
                         )
             ctxs[r].enqueue_copy(
                 _device_view[.bfloat16](
@@ -436,12 +437,18 @@ def verify_step(
         ctxs[r].synchronize()
 
         for i in range(N_LOCAL + 1):
-            assert_equal(h_ro_nv[unsafe_offset=i], h_ro_ref[unsafe_offset=i])
+            assert_equal(
+                h_ro_nv.unsafe_offset(i)[], h_ro_ref.unsafe_offset(i)[]
+            )
         for i in range(N_LOCAL):
-            assert_equal(h_eid_nv[unsafe_offset=i], h_eid_ref[unsafe_offset=i])
-            assert_equal(h_so_nv[unsafe_offset=i], h_so_ref[unsafe_offset=i])
+            assert_equal(
+                h_eid_nv.unsafe_offset(i)[], h_eid_ref.unsafe_offset(i)[]
+            )
+            assert_equal(
+                h_so_nv.unsafe_offset(i)[], h_so_ref.unsafe_offset(i)[]
+            )
 
-        var total = Int(h_ro_ref[unsafe_offset=N_LOCAL])
+        var total = Int(h_ro_ref.unsafe_offset(N_LOCAL)[])
         if total > 0:
             var h_tok_ref = unsafe_alloc[UInt8](total * HIDDEN)
             var h_tok_nv = unsafe_alloc[UInt8](total * HIDDEN)
@@ -474,13 +481,13 @@ def verify_step(
             ctxs[r].synchronize()
 
             for e in range(N_LOCAL):
-                var beg = Int(h_ro_ref[unsafe_offset=e])
-                var end = Int(h_ro_ref[unsafe_offset=e + 1])
+                var beg = Int(h_ro_ref.unsafe_offset(e)[])
+                var end = Int(h_ro_ref.unsafe_offset(e + 1)[])
                 var cnt = end - beg
                 if cnt == 0:
                     continue
                 var sb = beg // SF_MN_GROUP_SIZE + Int(
-                    h_so_ref[unsafe_offset=e]
+                    h_so_ref.unsafe_offset(e)[]
                 )
                 var srow_base = sb * SF_MN_GROUP_SIZE
                 var matched = List[Int](length=cnt, fill=0)
@@ -496,8 +503,8 @@ def verify_step(
                         var ok = True
                         for c in range(HIDDEN):
                             if (
-                                h_tok_ref[unsafe_offset=ref_row * HIDDEN + c]
-                                != h_tok_nv[unsafe_offset=nv_row * HIDDEN + c]
+                                h_tok_ref.unsafe_offset(ref_row * HIDDEN + c)[]
+                                != h_tok_nv.unsafe_offset(nv_row * HIDDEN + c)[]
                             ):
                                 ok = False
                                 break
@@ -507,8 +514,8 @@ def verify_step(
                                 var no = _sf_offset_host(nv_srow, a)
                                 for b in range(SF_ATOM_K):
                                     if (
-                                        h_sc_ref[unsafe_offset=ro + b]
-                                        != h_sc_nv[unsafe_offset=no + b]
+                                        h_sc_ref.unsafe_offset(ro + b)[]
+                                        != h_sc_nv.unsafe_offset(no + b)[]
                                     ):
                                         ok = False
                                         break
@@ -529,7 +536,7 @@ def verify_step(
                         var off = _sf_offset_host(srow, a)
                         for b in range(SF_ATOM_K):
                             assert_equal(
-                                h_sc_nv[unsafe_offset=off + b], UInt8(0)
+                                h_sc_nv.unsafe_offset(off + b)[], UInt8(0)
                             )
 
         if n_toks[r] > 0:
@@ -546,7 +553,9 @@ def verify_step(
             )
             ctxs[r].synchronize()
             for i in range(n_elems):
-                assert_equal(h_c_nv[unsafe_offset=i], h_c_ref[unsafe_offset=i])
+                assert_equal(
+                    h_c_nv.unsafe_offset(i)[], h_c_ref.unsafe_offset(i)[]
+                )
 
     print("PASS:", label)
 
@@ -588,12 +597,12 @@ def make_inputs(
                         break
                     e = (e + 1) % Int32(N_EXPERTS)
                 used[k] = e
-                h_k[unsafe_offset=t * TOP_K + k] = e
+                h_k.unsafe_offset(t * TOP_K + k)[] = e
                 var w = Float32(k + 1) * 0.1
-                h_w[unsafe_offset=t * TOP_K + k] = w
+                h_w.unsafe_offset(t * TOP_K + k)[] = w
                 wsum += w
             for k in range(TOP_K):
-                h_w[unsafe_offset=t * TOP_K + k] /= wsum
+                h_w.unsafe_offset(t * TOP_K + k)[] /= wsum
         var d_x = ctxs[r].enqueue_create_buffer[.bfloat16](n * HIDDEN)
         var d_k = ctxs[r].enqueue_create_buffer[.int32](n * TOP_K)
         var d_w = ctxs[r].enqueue_create_buffer[.float32](n * TOP_K)
@@ -620,7 +629,7 @@ def skew_row_profile(
         ctxs[r].enqueue_copy(h_k, topks[r])
         ctxs[r].synchronize()
         for i in range(n * TOP_K):
-            var e = Int(h_k[unsafe_offset=i])
+            var e = Int(h_k.unsafe_offset(i)[])
             if e < N_LOCAL:
                 counts[e] += 1
     var peak = 0
@@ -806,12 +815,12 @@ def run_pipeline_segment(
 
 def _print_timeline(label: String, h: ImmPointer[UInt64, _], cta: Int):
     var base = cta * TRACE_SLOTS
-    if h[unsafe_offset=base] == UInt64(0):
+    if h.unsafe_offset(base)[] == UInt64(0):
         print(label, " CTA=", cta, ": (no trace)")
         return
     var rel = List[Int](length=TRACE_SLOTS, fill=0)
     for s in range(TRACE_SLOTS):
-        rel[s] = Int(h[unsafe_offset=base + s]) - Int(h[unsafe_offset=base])
+        rel[s] = Int(h.unsafe_offset(base + s)[]) - Int(h.unsafe_offset(base)[])
     print(
         label,
         " CTA=",
@@ -914,27 +923,29 @@ def profile_dispatch_shape(
         var tlast = UInt64(0)
         var grid = 0
         for c in range(BLOCKS):
-            var v = h[unsafe_offset=c * TRACE_SLOTS]
+            var v = h.unsafe_offset(c * TRACE_SLOTS)[]
             if v != UInt64(0):
                 grid += 1
                 t0 = min(t0, v)
-                tlast = max(tlast, h[unsafe_offset=c * TRACE_SLOTS + exit_slot])
+                tlast = max(
+                    tlast, h.unsafe_offset(c * TRACE_SLOTS + exit_slot)[]
+                )
         if grid == 0:
             continue
         var wc = 0
         var wspan = -1
         for c in range(BLOCKS):
-            if h[unsafe_offset=c * TRACE_SLOTS] != UInt64(0):
+            if h.unsafe_offset(c * TRACE_SLOTS)[] != UInt64(0):
                 var span = Int(
-                    h[unsafe_offset=c * TRACE_SLOTS + exit_slot]
-                ) - Int(h[unsafe_offset=c * TRACE_SLOTS])
+                    h.unsafe_offset(c * TRACE_SLOTS + exit_slot)[]
+                ) - Int(h.unsafe_offset(c * TRACE_SLOTS)[])
                 if span > wspan:
                     wspan = span
                     wc = c
         if r == 0:
             wc0 = wc
             for i in range(trace_elems):
-                h0[unsafe_offset=i] = h[unsafe_offset=i]
+                h0.unsafe_offset(i)[] = h.unsafe_offset(i)[]
         if wspan > best_span:
             best_span = wspan
             best_skew = Int(tlast - t0)

@@ -377,13 +377,13 @@ def ihc_fused_project[
         # The C fragment: rows g and g + 8, columns 2t and 2t + 1.
         var base = (trip * _WARPS + warp_idx) * IHC_FUSED_TILE * num_out
         if 2 * t < num_mix:
-            sums[unsafe_offset=base + g * num_out + 2 * t] = acc[0]
-            sums[unsafe_offset=base + g * num_out + 2 * t + 1] = acc[1]
-            sums[unsafe_offset=base + (g + 8) * num_out + 2 * t] = acc[2]
-            sums[unsafe_offset=base + (g + 8) * num_out + 2 * t + 1] = acc[3]
+            sums.unsafe_offset(base + g * num_out + 2 * t)[] = acc[0]
+            sums.unsafe_offset(base + g * num_out + 2 * t + 1)[] = acc[1]
+            sums.unsafe_offset(base + (g + 8) * num_out + 2 * t)[] = acc[2]
+            sums.unsafe_offset(base + (g + 8) * num_out + 2 * t + 1)[] = acc[3]
         if t == 0:
-            sums[unsafe_offset=base + g * num_out + num_mix] = sq[0]
-            sums[unsafe_offset=base + (g + 8) * num_out + num_mix] = sq[1]
+            sums.unsafe_offset(base + g * num_out + num_mix)[] = sq[0]
+            sums.unsafe_offset(base + (g + 8) * num_out + num_mix)[] = sq[1]
 
 
 @always_inline
@@ -398,7 +398,7 @@ def ihc_fused_partial[
     var total = Float32(0)
     if tid < n:
         comptime for w in range(_WARPS):
-            total += sums[unsafe_offset=w * n + tid]
+            total += sums.unsafe_offset(w * n + tid)[]
     return total
 
 
@@ -461,15 +461,15 @@ def ihc_fused_gates[
         var dot = Float32(0)
         var squares = Float32(0)
         comptime for c in range(ihc_fused_slices[hidden, 1]()):
-            dot += mail[unsafe_offset=c * n + r * (num_mix + 1) + m]
-            squares += mail[unsafe_offset=c * n + r * (num_mix + 1) + num_mix]
+            dot += mail.unsafe_offset(c * n + r * (num_mix + 1) + m)[]
+            squares += mail.unsafe_offset(c * n + r * (num_mix + 1) + num_mix)[]
         var inv_rms = rsqrt(squares / Float32(hc * hidden) + rms_eps)
         var band = m // hc
         var g = sigmoid(
             dot * inv_rms * scale.unsafe_load(band) + base.unsafe_load(m)
         )
         var gate = (hc_magnitude * g if m >= hc else g) + hc_eps
-        gate_tile[unsafe_offset=r * num_mix + m] = gate
+        gate_tile.unsafe_offset(r * num_mix + m)[] = gate
         if rank == 0 and row0 + r < num_rows:
             gates.unsafe_store((row0 + r) * num_mix + m, gate)
 
@@ -504,7 +504,7 @@ def ihc_fused_collapse[
     var q = tid % 16
     var pre = SIMD[DType.float32, hc]()
     comptime for j in range(hc):
-        pre[j] = gate_tile[unsafe_offset=r * num_mix + j]
+        pre[j] = gate_tile.unsafe_offset(r * num_mix + j)[]
     var sum_sq = StaticTuple[Float32, slices](fill=0)
     comptime for s in range(slices):
         comptime for i in range(per_slice):
@@ -584,7 +584,7 @@ def ihc_fused_norm[
     var q = tid % 16
     var total = Float32(0)
     comptime for c in range(ihc_fused_slices[hidden, 1]()):
-        total += mail[unsafe_offset=c * IHC_FUSED_TILE + r]
+        total += mail.unsafe_offset(c * IHC_FUSED_TILE + r)[]
     var factor = rsqrt(total / Float32(hidden) + norm_eps)
     if row0 + r < num_rows:
         comptime for v in range(vecs):
@@ -677,8 +677,8 @@ def ihc_fused_kernel[
     var rows = Int(num_rows)
 
     if tid == 0:
-        bars[unsafe_offset=0].init(1)
-        bars[unsafe_offset=1].init(1)
+        bars.unsafe_offset(0)[].init(1)
+        bars.unsafe_offset(1)[].init(1)
         fence_mbarrier_init()
     # Every CTA's barriers are initialized before any CTA stores into a peer's.
     cluster_sync()
@@ -701,7 +701,7 @@ def ihc_fused_kernel[
     ihc_fused_push_partials[hidden, num_mix, cluster](
         sums, mail_a, bars.unsafe_offset(0), rank, tid
     )
-    bars[unsafe_offset=0].wait_acquire[Scope.CLUSTER](0)
+    bars.unsafe_offset(0)[].wait_acquire[Scope.CLUSTER](0)
     ihc_fused_gates[hidden, num_mix](
         gate_tile,
         mail_a,

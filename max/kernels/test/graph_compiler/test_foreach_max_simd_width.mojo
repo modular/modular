@@ -38,9 +38,9 @@ def widest_call[
     def body[
         width: Int, alignment: Int = 1
     ](idx: Coord) {var widest, var counts}:
-        widest[unsafe_offset=0] = max(widest[unsafe_offset=0], width)
+        widest.unsafe_offset(0)[] = max(widest.unsafe_offset(0)[], width)
         for lane in range(width):
-            counts[unsafe_offset=Int(idx[0]) + lane] += 1
+            counts.unsafe_offset(Int(idx[0]) + lane)[] += 1
 
     with DeviceContext.CPU(api="cpu") as ctx:
         _foreach[simd_width=simd_width](
@@ -60,7 +60,7 @@ def test_no_limit() raises:
     var widest = storage.ptr()
 
     def body[width: Int, alignment: Int = 1](idx: Coord) {var widest}:
-        widest[unsafe_offset=0] = max(widest[unsafe_offset=0], width)
+        widest.unsafe_offset(0)[] = max(widest.unsafe_offset(0)[], width)
 
     with DeviceContext.CPU(api="cpu") as ctx:
         _foreach[simd_width=8](Coord(Scalar[DType.int](16)), body, ctx)

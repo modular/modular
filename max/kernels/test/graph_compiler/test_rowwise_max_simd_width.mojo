@@ -91,7 +91,7 @@ def widest_load[
 
         @inline(.always)
         def write(oc: DynamicCoord[DType.int, rank]) {var acc, var stats}:
-            stats[unsafe_offset=1 + Int(oc[0])] = Int(
+            stats.unsafe_offset(1 + Int(oc[0]))[] = Int(
                 acc.slice[params.emit_tile_width]()[0]
             )
 

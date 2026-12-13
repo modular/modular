@@ -73,8 +73,8 @@ def _expand[
     var row = block_idx.x
     var lane = thread_idx.x
     with PDL():
-        var start = starts[unsafe_offset=row * Int(start_stride)]
-        var stop = stops[unsafe_offset=row * Int(stop_stride)]
+        var start = starts.unsafe_offset(row * Int(start_stride))[]
+        var stop = stops.unsafe_offset(row * Int(stop_stride))[]
         var limit = ceildiv(max(stop - start, Int32(0)), Int32(block_kv))
         var values = Array[Int32, items](fill=Int32.max)
         var count = Int32(0)
@@ -82,9 +82,9 @@ def _expand[
         comptime for item in range(items):
             var index = item * 128 + lane
             if index < size:
-                var candidate = input[
-                    unsafe_offset=row * Int(input_stride) + index // ratio
-                ] * Int32(ratio) + Int32(index % ratio)
+                var candidate = input.unsafe_offset(
+                    row * Int(input_stride) + index // ratio
+                )[] * Int32(ratio) + Int32(index % ratio)
                 if candidate >= 0 and candidate < limit:
                     values[item] = candidate
                     count += 1
@@ -110,12 +110,12 @@ def _expand[
                         )
                 else:
                     comptime for item in range(items):
-                        shared[unsafe_offset=item * 128 + lane] = values[item]
+                        shared.unsafe_offset(item * 128 + lane)[] = values[item]
                     barrier()
                     comptime for item in range(items):
-                        partners[item] = shared[
-                            unsafe_offset=(item * 128 + lane) ^ distance
-                        ]
+                        partners[item] = shared.unsafe_offset(
+                            (item * 128 + lane) ^ distance
+                        )[]
                     barrier()
                 comptime for item in range(items):
                     var index = item * 128 + lane
@@ -130,7 +130,7 @@ def _expand[
         comptime for item in range(items):
             var index = item * 128 + lane
             if index < size:
-                output[unsafe_offset=row * Int(output_stride) + index] = (
+                output.unsafe_offset(row * Int(output_stride) + index)[] = (
                     values[item] + base if index < Int(count) else pad
                 )
         if lane == 0:
@@ -139,7 +139,7 @@ def _expand[
                 Int32(1),
                 Int32(block_kv),
             )
-            ends[unsafe_offset=row * Int(end_stride)] = (count - 1) * Int32(
+            ends.unsafe_offset(row * Int(end_stride))[] = (count - 1) * Int32(
                 block_kv
             ) + fill if count > 0 else Int32(0)
 
@@ -243,20 +243,21 @@ def _remap[
     var index = block_idx.x * 128 + thread_idx.x
     with PDL():
         if index < Int(count):
-            var column = columns[unsafe_offset=row * Int(column_stride) + index]
+            var column = columns.unsafe_offset(
+                row * Int(column_stride) + index
+            )[]
             var value = Int32(-1)
             if column >= 0 and column < width:
-                var base = starts[
-                    unsafe_offset=row * Int(start_stride)
-                ] // Int32(block_kv)
-                var sparse = blocks[
-                    unsafe_offset=row * Int(block_stride)
-                    + Int(column // Int32(block_kv))
-                ]
+                var base = starts.unsafe_offset(
+                    row * Int(start_stride)
+                )[] // Int32(block_kv)
+                var sparse = blocks.unsafe_offset(
+                    row * Int(block_stride) + Int(column // Int32(block_kv))
+                )[]
                 value = (sparse - base) * Int32(block_kv) + column % Int32(
                     block_kv
                 )
-            output[unsafe_offset=row * Int(output_stride) + index] = value
+            output.unsafe_offset(row * Int(output_stride) + index)[] = value
 
 
 def indexer_remap_sparse_columns[

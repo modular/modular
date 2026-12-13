@@ -195,9 +195,9 @@ def _test_w4a8_grouped[
                 b_host[e, n, kb] = UInt8(random_ui64(0, 255))
 
     for i in range(a_scales_host.num_elements()):
-        a_scales_host._storage[unsafe_offset=i] = Scalar[MXFP8_SF_DTYPE](0.0)
+        a_scales_host._storage.unsafe_offset(i)[] = Scalar[MXFP8_SF_DTYPE](0.0)
     for i in range(b_scales_host.num_elements()):
-        b_scales_host._storage[unsafe_offset=i] = Scalar[MXFP8_SF_DTYPE](0.0)
+        b_scales_host._storage.unsafe_offset(i)[] = Scalar[MXFP8_SF_DTYPE](0.0)
 
     # Scale rows past an expert's token count are padding the kernel still
     # reads; leaving them nonzero corrupts neighbouring tiles.

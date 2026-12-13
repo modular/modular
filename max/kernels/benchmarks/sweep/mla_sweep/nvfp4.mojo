@@ -81,10 +81,10 @@ def _fill_packed_kernel(
             # 0x7F and 0xFF; any byte is a valid pair of e2m1 codes.
             if i % PACKED_ROW >= _LATENT // 2:
                 byte &= 0xFE
-            packed[unsafe_offset=i] = byte
+            packed.unsafe_offset(i)[] = byte
         if i < scales_n:
             # A small-exponent band: finite, positive and nonzero.
-            scales[unsafe_offset=i] = bitcast[DType.float8_e4m3fn, 1](
+            scales.unsafe_offset(i)[] = bitcast[DType.float8_e4m3fn, 1](
                 UInt8(0x30) | UInt8((bits >> 8) & 7)
             )
         i += _stride()
@@ -104,16 +104,13 @@ def _dequant_kernel(
     while i < Int(rows) * _ROW:
         var row, col = divmod(i, _ROW)
         if col >= _LATENT:
-            mirror[unsafe_offset=i] = bitcast[DType.float8_e4m3fn, 1](
-                packed[
-                    unsafe_offset=row * PACKED_ROW
-                    + _LATENT // 2
-                    + col
-                    - _LATENT
-                ]
+            mirror.unsafe_offset(i)[] = bitcast[DType.float8_e4m3fn, 1](
+                packed.unsafe_offset(
+                    row * PACKED_ROW + _LATENT // 2 + col - _LATENT
+                )[]
             )
         else:
-            var code = Int(packed[unsafe_offset=row * PACKED_ROW + col // 2])
+            var code = Int(packed.unsafe_offset(row * PACKED_ROW + col // 2)[])
             code = (code >> (4 * (col % 2))) & 15
             var block, in_page = divmod(row, Int(page_size))
             var scale_row = (
@@ -121,8 +118,8 @@ def _dequant_kernel(
                 * Int(page_size)
                 + in_page
             )
-            var sf = scales[unsafe_offset=scale_row * SF_PER_ROW + col // 16]
-            mirror[unsafe_offset=i] = (
+            var sf = scales.unsafe_offset(scale_row * SF_PER_ROW + col // 16)[]
+            mirror.unsafe_offset(i)[] = (
                 E2M1_TO_FLOAT32[code] * sf.cast[DType.float32]()
             ).cast[DType.float8_e4m3fn]()
         i += _stride()
@@ -138,9 +135,9 @@ def _permute_blocks_kernel(
 ):
     var i = _start()
     while i < Int(n):
-        dst[unsafe_offset=i] = UInt32(
+        dst.unsafe_offset(i)[] = UInt32(
             _scale_block(
-                Int(src[unsafe_offset=i]),
+                Int(src.unsafe_offset(i)[]),
                 Int(mult),
                 Int(offset),
                 Int(num_blocks),
@@ -160,9 +157,9 @@ def _interleave_kernel(
     var i = _start()
     while i < Int(tokens) * 2 * k:
         var g, j = divmod(i, 2 * k)
-        dst[unsafe_offset=i] = (
-            values[unsafe_offset=g * k + j] if j
-            < k else scales[unsafe_offset=g * k + j - k]
+        dst.unsafe_offset(i)[] = (
+            values.unsafe_offset(g * k + j)[] if j
+            < k else scales.unsafe_offset(g * k + j - k)[]
         )
         i += _stride()
 

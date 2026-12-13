@@ -110,12 +110,12 @@ def _add_normq_kernel(
             squares.reduce_add()
         )
         if lane_id() == 0:
-            red[unsafe_offset=t // WARP_SIZE] = part
+            red.unsafe_offset(t // WARP_SIZE)[] = part
         barrier()
         # `block.sum` folds the warp partials this way.
         var mine = Float32(0)
         if Int(lane_id()) < _WARPS:
-            mine = red[unsafe_offset=Int(lane_id())]
+            mine = red.unsafe_offset(Int(lane_id()))[]
         var ssq = warp.lane_group_sum[num_lanes=WARP_SIZE](mine)
         var inv = rsqrt(ssq / Float32(ADD_NORMQ_COLS) + epsilon)
 
@@ -138,7 +138,7 @@ def _add_normq_kernel(
                 base + col, fp8_quantize[.float8_e4m3fn](values, recip)
             )
             if t % _LANES_PER_GROUP == 0:
-                scales[unsafe_offset=group * Int(mpad) + row] = scale
+                scales.unsafe_offset(group * Int(mpad) + row)[] = scale
 
 
 def _check_rows[

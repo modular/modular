@@ -81,7 +81,7 @@ def fill_e4m3_kernel(
     var stride = grid_dim.x * block_dim.x
     while i < Int(n):
         var x = _hash(i, stream)
-        ptr[unsafe_offset=i] = (
+        ptr.unsafe_offset(i)[] = (
             UInt8((x >> 31) & 1) << 7
             | UInt8(4 + ((x >> 8) % 4)) << 3
             | UInt8((x >> 16) & 7)
@@ -96,7 +96,7 @@ def fill_scale_kernel(
     var i = global_idx.x
     var stride = grid_dim.x * block_dim.x
     while i < Int(n):
-        ptr[unsafe_offset=i] = Float32(0.5) + Float32(
+        ptr.unsafe_offset(i)[] = Float32(0.5) + Float32(
             _hash(i, stream) >> 8
         ) / Float32(1 << 24)
         i += stride
@@ -111,10 +111,10 @@ def read_kernel(
     var stride = grid_dim.x * block_dim.x
     var acc = SIMD[DType.uint32, 4](0)
     while i < Int(n):
-        acc ^= ptr[unsafe_offset=i]
+        acc ^= ptr.unsafe_offset(i)[]
         i += stride
     if acc[0] ^ acc[1] ^ acc[2] ^ acc[3] == 0x12345678:
-        sink[unsafe_offset=global_idx.x] = acc[0]
+        sink.unsafe_offset(global_idx.x)[] = acc[0]
 
 
 struct Rng(Movable):

@@ -151,11 +151,11 @@ def _load_kernel[
         return
     var t, h = divmod(idx, kv_params.num_heads)
     for d in range(k_width):
-        k_out[unsafe_offset=idx * k_width + d] = k_cache.load[width=1](
+        k_out.unsafe_offset(idx * k_width + d)[] = k_cache.load[width=1](
             batch_idx, h, t, d
         )
     for d in range(v_width):
-        v_out[unsafe_offset=idx * v_width + d] = v_cache.load[width=1](
+        v_out.unsafe_offset(idx * v_width + d)[] = v_cache.load[width=1](
             batch_idx, h, t, kv_params.v_col_base() + d
         )
 
@@ -204,7 +204,7 @@ def _tma_tile_kernel[
     )
     mbar[].wait(0)
     for i in range(thread_idx.x, BN * BK, block_dim.x):
-        dst[unsafe_offset=i] = smem[unsafe_offset=i]
+        dst.unsafe_offset(i)[] = smem.unsafe_offset(i)[]
 
 
 def _copy_tile[

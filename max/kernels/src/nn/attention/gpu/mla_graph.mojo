@@ -3114,15 +3114,15 @@ def _amd_sparse_mla_compact_indices[
     var end = min(begin + run, scan_len)
     var count = Int32(0)
     for col in range(begin, end):
-        if d_indices[unsafe_offset=base + col] >= 0:
+        if d_indices.unsafe_offset(base + col)[] >= 0:
             count += 1
     var offset = block.prefix_sum[block_size=BLOCK_SIZE, exclusive=True](count)
     var written = block.sum[block_size=BLOCK_SIZE, broadcast=True](count)
     var dst = base + Int(offset)
     for col in range(begin, end):
-        var index = d_indices[unsafe_offset=base + col]
+        var index = d_indices.unsafe_offset(base + col)[]
         if index >= 0:
-            compact_indices[unsafe_offset=dst] = index
+            compact_indices.unsafe_offset(dst)[] = index
             dst += 1
 
     for col in range(Int(written) + tid, stride, BLOCK_SIZE):

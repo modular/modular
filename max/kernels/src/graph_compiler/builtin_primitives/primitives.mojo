@@ -401,7 +401,7 @@ struct OwnedTensor[
                 writer.write(t"HostTensor({self.dtype}, {self.shape()}, ")
                 var raw = self.unsafe_ptr().unsafe_bitcast[UInt8]()
                 for i in range(self.bytecount()):
-                    writer.write(Int(raw[unsafe_offset=i]), ",")
+                    writer.write(Int(raw.unsafe_offset(i)[]), ",")
                 writer.write(")")
             case _:
                 # `data` and `shape_only` both key on the shape alone. A shape-only
@@ -457,7 +457,7 @@ struct OwnedTensor[
                     var src = self.unsafe_ptr().unsafe_bitcast[UInt8]()
                     var dst = view.unsafe_ptr().unsafe_bitcast[UInt8]()
                     for i in range(self.bytecount()):
-                        dst[unsafe_offset=i] = src[unsafe_offset=i]
+                        dst.unsafe_offset(i)[] = src.unsafe_offset(i)[]
 
                 # Storage is the pool buffer, never `self.storage` -- retaining
                 # the caller's handle would pin its memory for the graph's
@@ -730,7 +730,7 @@ def mgp_tensor_slice[
     # start is a 1-element vector holding the scalar start value for
     # dimension k.  (mogg.slice scalars are rank-0 in MO but are lowered to
     # rank-1 DynamicTensors of size 1 by TensorCreateOp::emitMojo.)
-    var start_k = Int(start.unsafe_ptr()[unsafe_offset=0]) if k < rank else 0
+    var start_k = Int(start.unsafe_ptr().unsafe_offset(0)[]) if k < rank else 0
 
     # Normalize a negative start and clamp into [0, dim_k], matching the
     # clamping in `mo.slice`'s shape function; a start past the end yields an
@@ -844,7 +844,7 @@ def mgp_buffer_to_bool[bDevice: StaticString](buffer: OwnedByteBuffer) -> Bool:
     assert is_cpu[bDevice](), "to_bool can only work on cpu buffers"
     var bufSize = buffer.size()
     assert bufSize == 1, "buffer size must be a size of 1"
-    return buffer.unsafe_ptr()[unsafe_offset=0] != 0
+    return buffer.unsafe_ptr().unsafe_offset(0)[] != 0
 
 
 @register_internal("mgp.buffer.to_index")
@@ -854,9 +854,13 @@ def mgp_buffer_to_index(
 ) raises -> Int:
     var bufSize = buffer.size()
     if bufSize == 4:
-        return Int(buffer.unsafe_ptr().unsafe_bitcast[Int32]()[unsafe_offset=0])
+        return Int(
+            buffer.unsafe_ptr().unsafe_bitcast[Int32]().unsafe_offset(0)[]
+        )
     if bufSize == 8:
-        return Int(buffer.unsafe_ptr().unsafe_bitcast[Int64]()[unsafe_offset=0])
+        return Int(
+            buffer.unsafe_ptr().unsafe_bitcast[Int64]().unsafe_offset(0)[]
+        )
 
     raise Error(
         "mgp.buffer.to_index must be called on either a 4- or 8-byte buffer"

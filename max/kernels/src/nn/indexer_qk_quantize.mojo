@@ -165,7 +165,7 @@ def _batch_of(
     var high = num_offsets - 1
     while low + 1 != high:
         var mid = (low + high) // 2
-        if row >= Int(row_offsets[unsafe_offset=mid]):
+        if row >= Int(row_offsets.unsafe_offset(mid)[]):
             low = mid
         else:
             high = mid
@@ -235,10 +235,11 @@ def _indexer_q_head[
     var v = src.unsafe_load[width=_LANE_WIDTH](col)
     comptime if ssmax:
         var log_pos = log(
-            positions[unsafe_offset=row].cast[.float32]() + Float32(1)
+            positions.unsafe_offset(row)[].cast[.float32]() + Float32(1)
         ).cast[.bfloat16]()
         var factor = (
-            log_pos * ssmax_s[unsafe_offset=head] + ssmax_b[unsafe_offset=head]
+            log_pos * ssmax_s.unsafe_offset(head)[]
+            + ssmax_b.unsafe_offset(head)[]
         )
         v = v * factor
 
@@ -250,8 +251,8 @@ def _indexer_q_head[
             rotated = col < rope_dim
         if rotated:
             var batch = _batch_of(row_offsets, num_offsets, row)
-            var pos = Int(start_pos[unsafe_offset=batch]) + (
-                row - Int(row_offsets[unsafe_offset=batch])
+            var pos = Int(start_pos.unsafe_offset(batch)[]) + (
+                row - Int(row_offsets.unsafe_offset(batch)[])
             )
             var freq = freqs_cis.unsafe_offset(
                 pos * freqs_row_stride
@@ -299,7 +300,7 @@ def _indexer_q_unit[
     # search would answer with the last one and read its bytes out of
     # bounds. Mirrors the key kernel's bound.
     if row >= num_rows or row >= Int(
-        row_offsets[unsafe_offset=num_offsets - 1]
+        row_offsets.unsafe_offset(num_offsets - 1)[]
     ):
         return
     var scale = _indexer_q_head[
@@ -326,7 +327,7 @@ def _indexer_q_unit[
         col,
     )
     if lane_id() == 0:
-        scale_out[unsafe_offset=row * num_heads + head] = scale.cast[
+        scale_out.unsafe_offset(row * num_heads + head)[] = scale.cast[
             scale_dtype
         ]()
 
@@ -635,7 +636,7 @@ def _indexer_q_weights_kernel[
     var col = lane_id() * _LANE_WIDTH
     with PDL():
         if row >= num_rows or row >= Int(
-            row_offsets[unsafe_offset=num_offsets - 1]
+            row_offsets.unsafe_offset(num_offsets - 1)[]
         ):
             return
         var scale = _indexer_q_head[
@@ -669,15 +670,15 @@ def _indexer_q_weights_kernel[
             var weight = Float32(0)
             if copy == 0:
                 weight = (
-                    head_weights[
-                        unsafe_offset=row * Int(weights_row_stride_arg) + head
-                    ].cast[.float32]()
+                    head_weights.unsafe_offset(
+                        row * Int(weights_row_stride_arg) + head
+                    )[].cast[.float32]()
                     * weight_scale
                     * scale.cast[.float32]()
                 )
-            weights_out[
-                unsafe_offset=(row * copies + copy) * num_heads + head
-            ] = weight
+            weights_out.unsafe_offset(
+                (row * copies + copy) * num_heads + head
+            )[] = weight
 
 
 def indexer_q_rope_weights_quantize[
@@ -857,7 +858,7 @@ def _indexer_k_row[
     ), "the indexer key's LayerNorm assumes a 32-lane warp"
     var col = lane_id() * _LANE_WIDTH
     if row >= num_rows or row >= Int(
-        row_offsets[unsafe_offset=num_offsets - 1]
+        row_offsets.unsafe_offset(num_offsets - 1)[]
     ):
         return
     # The key's 128 channels are contiguous from `key_col_offset` on: the
@@ -922,8 +923,8 @@ def _indexer_k_row[
     var batch = _batch_of(row_offsets, num_offsets, row)
     comptime if rope_dim > 0:
         if col < rope_dim:
-            var pos = Int(start_pos[unsafe_offset=batch]) + (
-                row - Int(row_offsets[unsafe_offset=batch])
+            var pos = Int(start_pos.unsafe_offset(batch)[]) + (
+                row - Int(row_offsets.unsafe_offset(batch)[])
             )
             var freq = freqs_cis.unsafe_offset(
                 pos * freqs_row_stride
@@ -934,7 +935,7 @@ def _indexer_k_row[
     var scale, recip = _e8m0_scale(values)
     var token = (
         row
-        - Int(row_offsets[unsafe_offset=batch])
+        - Int(row_offsets.unsafe_offset(batch)[])
         + k_cache.cache_length(batch)
     )
     k_cache.store(

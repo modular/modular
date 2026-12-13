@@ -2306,7 +2306,7 @@ def from_sources_slot(
     comptime SF_ROW_BYTES = SF_ATOM_M[1] * SF_ATOM_K
     comptime SF_TILE_BYTES = SF_MN_GROUP_SIZE * SF_ATOM_K
     var num_k_tiles = num_cols // SF_K_GROUP_SIZE
-    if pos >= Int(row_offsets[unsafe_offset=num_experts]):
+    if pos >= Int(row_offsets.unsafe_offset(num_experts)[]):
         return FromSourcesSlot(Int64(-1), Int64(0), Float32(0))
     # The last expert starting at or before `pos` holds it: an empty
     # range starts where the next one does.
@@ -2314,15 +2314,15 @@ def from_sources_slot(
     var hi = num_experts - 1
     while lo < hi:
         var mid = (lo + hi + 1) // 2
-        if Int(row_offsets[unsafe_offset=mid]) <= pos:
+        if Int(row_offsets.unsafe_offset(mid)[]) <= pos:
             lo = mid
         else:
             hi = mid - 1
-    var start = Int(row_offsets[unsafe_offset=lo])
+    var start = Int(row_offsets.unsafe_offset(lo)[])
     var local = pos - start
     var tile = (
         ufloordiv(start, SF_MN_GROUP_SIZE)
-        + Int(scales_offsets[unsafe_offset=lo])
+        + Int(scales_offsets.unsafe_offset(lo)[])
         + local // SF_MN_GROUP_SIZE
     )
     var row = local % SF_MN_GROUP_SIZE
@@ -2333,7 +2333,7 @@ def from_sources_slot(
             + (row % SF_ATOM_M[0]) * SF_ROW_BYTES
             + (row // SF_ATOM_M[0]) * SF_ATOM_K
         ),
-        sf[unsafe_offset=Int(expert_ids[unsafe_offset=lo])],
+        sf.unsafe_offset(Int(expert_ids.unsafe_offset(lo)[]))[],
     )
 
 
@@ -2417,14 +2417,14 @@ def from_sources_zero_padding[
     comptime SF_ROW_BYTES = SF_ATOM_M[1] * SF_ATOM_K
     comptime SF_TILE_BYTES = SF_MN_GROUP_SIZE * SF_ATOM_K
     var num_k_tiles = num_cols // SF_K_GROUP_SIZE
-    var start = Int(row_offsets[unsafe_offset=expert])
-    var count = Int(row_offsets[unsafe_offset=expert + 1]) - start
+    var start = Int(row_offsets.unsafe_offset(expert)[])
+    var count = Int(row_offsets.unsafe_offset(expert + 1)[]) - start
     var used = count % SF_MN_GROUP_SIZE
     if used == 0:
         return
     var tile = (
         ufloordiv(start, SF_MN_GROUP_SIZE)
-        + Int(scales_offsets[unsafe_offset=expert])
+        + Int(scales_offsets.unsafe_offset(expert)[])
         + count // SF_MN_GROUP_SIZE
     )
     for k_tile in range(warp, num_k_tiles, num_warps):

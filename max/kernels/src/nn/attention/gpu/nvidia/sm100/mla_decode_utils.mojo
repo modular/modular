@@ -866,7 +866,7 @@ def tcgen05_ld_16x32bx2[
         ](tmem_addr)
         var ptr = Pointer(to=r).unsafe_bitcast[S]()
         return Array[S, repeat](
-            fill_with_unrolled=lambda [i](): ptr[unsafe_offset=i]
+            fill_with_unrolled=lambda [i](): ptr.unsafe_offset(i)[]
         )
 
     # fmt: off
@@ -6434,7 +6434,7 @@ struct MLA_SM100_Decode_Common[
                     var lse_ptr = rebind[
                         Pointer[Scalar[Self.AccumType], origin=MutAnyOrigin]
                     ](lse_accum_split_ptr.value())
-                    lse_ptr[unsafe_offset=lse_offset] = partial_lse
+                    lse_ptr.unsafe_offset(lse_offset)[] = partial_lse
             else:
                 var head_idx = (
                     decode_head_tile[Self.config]() * Self.config.BM + row
@@ -6594,7 +6594,7 @@ struct MLA_SM100_Decode_Common[
 
         comptime for mma_round in range(num_mma_pv_rounds):
             # Wait for Correction to finish corrections for this MMA PV round
-            corr_done_bars.mbar_base[unsafe_offset=mma_round].wait(0)
+            corr_done_bars.mbar_base.unsafe_offset(mma_round)[].wait(0)
 
             # Fence to ensure all MMA writes to O TMEM are visible before we read
             tcgen05_fence_after()
@@ -6653,10 +6653,10 @@ struct MLA_SM100_Decode_Common[
         four hold a bit-identical result and their per-lane lazy-rescale
         decisions agree.
         """
-        var w0 = buf[unsafe_offset=row]
-        var w1 = buf[unsafe_offset=row + 32]
-        var w2 = buf[unsafe_offset=row + 64]
-        var w3 = buf[unsafe_offset=row + 96]
+        var w0 = buf.unsafe_offset(row)[]
+        var w1 = buf.unsafe_offset(row + 32)[]
+        var w2 = buf.unsafe_offset(row + 64)[]
+        var w3 = buf.unsafe_offset(row + 96)[]
         comptime if is_max:
             return max(max(w0, w1), max(w2, w3))
         else:
@@ -6679,7 +6679,7 @@ struct MLA_SM100_Decode_Common[
         var t = lane_id & (WARP_SIZE - 1)
         var w = lane_id >> 5
         var r = hr_row(t)
-        buf[unsafe_offset=r * 4 + ((w + 2 * (r >> 3)) & 3)] = val
+        buf.unsafe_offset(r * 4 + ((w + 2 * (r >> 3)) & 3))[] = val
 
     @staticmethod
     @inline(.always)
@@ -6773,7 +6773,7 @@ struct MLA_SM100_Decode_Common[
         var warp_in_wg = Int(warp_id[broadcast=True]() & 3)
         comptime half_band = band // 2
         comptime for mma_round in range(num_mma_pv_rounds):
-            corr_done_bars.mbar_base[unsafe_offset=mma_round].wait(0)
+            corr_done_bars.mbar_base.unsafe_offset(mma_round)[].wait(0)
             tcgen05_fence_after()
             var o_band = stack_allocation[
                 dtype=Self.AccumType, address_space=.local
@@ -6844,7 +6844,7 @@ struct MLA_SM100_Decode_Common[
         var warp_in_wg = Int(warp_id[broadcast=True]() & 3)
         var quad_base = UInt32((WARP_SIZE * warp_in_wg) << 16)
         comptime for mma_round in range(num_mma_pv_rounds):
-            corr_done_bars.mbar_base[unsafe_offset=mma_round].wait(0)
+            corr_done_bars.mbar_base.unsafe_offset(mma_round)[].wait(0)
             tcgen05_fence_after()
             var o_half = stack_allocation[
                 dtype=Self.AccumType, address_space=.local
@@ -7117,7 +7117,7 @@ struct MLA_SM100_Decode_Common[
         # second stage of the correction pipeline
         o_cons.wait()
         # Signal to Softmax that all corrections are done and O is ready (slot 1)
-        _ = corr_done_bars.mbar_base[unsafe_offset=1].arrive()
+        _ = corr_done_bars.mbar_base.unsafe_offset(1)[].arrive()
         # Release the final O barrier
         comptime if is_cg2:
             var _o_elect = elect()

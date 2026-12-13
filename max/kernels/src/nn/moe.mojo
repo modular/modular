@@ -448,7 +448,7 @@ def _moe_histogram_kernel[
         var begin = block_idx.x * _MULTI_CTA_TOKENS_PER_CTA
         var end = min(begin + _MULTI_CTA_TOKENS_PER_CTA, total_tokens)
         for i in range(begin + tid, end, block_threads):
-            var e = Int(topk_ids[unsafe_offset=i])
+            var e = Int(topk_ids.unsafe_offset(i)[])
             if e < 0 or e >= num_experts:
                 continue
             _ = Atomic[UInt32, scope=atomic_scope].fetch_add[ordering=.relaxed](
@@ -458,9 +458,9 @@ def _moe_histogram_kernel[
         comptime for r in range(experts_per_thread):
             var e = tid * experts_per_thread + r
             if e < num_experts:
-                cta_counts[
-                    unsafe_offset=block_idx.x * num_experts + e
-                ] = counts[e]
+                cta_counts.unsafe_offset(
+                    block_idx.x * num_experts + e
+                )[] = counts[e]
 
 
 @__llvm_metadata(
@@ -520,7 +520,7 @@ def _moe_scatter_kernel[
             var prior = UInt32(0)
             if e < num_experts:
                 for c in range(num_ctas):
-                    var v = cta_counts[unsafe_offset=c * num_experts + e]
+                    var v = cta_counts.unsafe_offset(c * num_experts + e)[]
                     n += v
                     if c < block_idx.x:
                         prior += v
@@ -563,15 +563,15 @@ def _moe_scatter_kernel[
             cursor[e] += start
             if block_idx.x == 0:
                 if e < num_experts:
-                    expert_ids[unsafe_offset=e] = Int32(e)
-                    expert_start_indices[unsafe_offset=e] = start
+                    expert_ids.unsafe_offset(e)[] = Int32(e)
+                    expert_start_indices.unsafe_offset(e)[] = start
                     if case .some(scales_offset) = scales_offset_p:
-                        scales_offset[unsafe_offset=e] = (
+                        scales_offset.unsafe_offset(e)[] = (
                             aligned_start // _scale_alignment
                             - start // _scale_alignment
                         )
                     if e == num_experts - 1:
-                        expert_start_indices[unsafe_offset=num_experts] = (
+                        expert_start_indices.unsafe_offset(num_experts)[] = (
                             start + n
                         )
                 aligned_start += align_up(n, _scale_alignment)
@@ -584,19 +584,19 @@ def _moe_scatter_kernel[
         var begin = block_idx.x * _MULTI_CTA_TOKENS_PER_CTA
         var end = min(begin + _MULTI_CTA_TOKENS_PER_CTA, total_tokens)
         for i in range(begin + tid, end, block_threads):
-            var e = Int(topk_ids[unsafe_offset=i])
+            var e = Int(topk_ids.unsafe_offset(i)[])
             if e < 0 or e >= num_experts:
                 # An out-of-range id lands in no expert's CSR range, so the
                 # scatter below never writes the pair's restore entry; pin it
                 # to the out-of-range sentinel instead of leaving it
                 # uninitialized.
-                restore_token_order[unsafe_offset=i] = UInt32(total_tokens)
+                restore_token_order.unsafe_offset(i)[] = UInt32(total_tokens)
                 continue
             var pos = Atomic[UInt32, scope=atomic_scope].fetch_add[
                 ordering=.relaxed
             ](cursor.unsafe_ptr().unsafe_offset(e), UInt32(1))
-            token_expert_order[unsafe_offset=Int(pos)] = UInt32(i)
-            restore_token_order[unsafe_offset=i] = pos
+            token_expert_order.unsafe_offset(Int(pos))[] = UInt32(i)
+            restore_token_order.unsafe_offset(i)[] = pos
 
 
 @inline(.always)
