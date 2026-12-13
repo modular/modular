@@ -181,10 +181,10 @@ def _verify(
     )
 
     offsets = Tensor.from_shard_values(batch.merged_offsets_per_dev, replicated)
-    # A step with images to encode merges no drafts, mixed or not:
-    # `_should_verify_drafts` (overlap_text_generation.py) verifies none while
-    # any context `needs_vision_encoding`. So the scatter indices hold in the
-    # merged sequence.
+    # The scatter indices address the merged window: on a fixed-width verify
+    # step Mach moves them past the drafts of the rows ahead, it keeps images off
+    # a per-row verify step, and the Python engine verifies no drafts on a step
+    # with images.
     vision = (
         VisionInputs(
             embeddings=Tensor.from_shard_values(

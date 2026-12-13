@@ -392,8 +392,10 @@ def _verify(
     replicated = DeviceMapping.replicated(mesh)
     verify_state = state.verify_state(batch.passthrough_kv)
     position_ids = batch.extra.get(POSITION_IDS)
-    # Images arrive only in a step that merges no drafts, so the scatter
-    # indices into the step's tokens need no remapping.
+    # The scatter indices address the merged window: on a fixed-width verify
+    # step Mach moves them past the drafts of the rows ahead, it keeps images off
+    # a per-row verify step, and the Python engine verifies no drafts on a step
+    # with images.
     vision = (
         VisionInputs(
             embeddings=Tensor.from_shard_values(

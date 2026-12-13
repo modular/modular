@@ -177,8 +177,10 @@ def _extras(
 def _vision(batch: BlockBatch, mesh: DeviceMesh) -> VisionInputs[Tensor] | None:
     """The step's image span rows, replicated over the mesh.
 
-    A step that encodes images verifies no drafts, so the scatter indices,
-    which address the prompt rows, address the merged window too.
+    The scatter indices address the merged window: on a fixed-width verify
+    step Mach moves them past the drafts of the rows ahead, it keeps images
+    off a per-row verify step, and the Python engine verifies no drafts on a
+    step that encodes images.
 
     Returns:
         ``None`` when the graph takes no image rows.

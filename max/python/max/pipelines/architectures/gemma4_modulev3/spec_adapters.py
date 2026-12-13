@@ -81,10 +81,11 @@ def _verify(
     target: Gemma4TextModel, batch: SequentialBatch[Tensor, Tensor, Tensor]
 ) -> Verified[list[Tensor], Tensor]:
     replicated = DeviceMapping.replicated(target.mesh)
-    # A step with images to encode verifies no drafts
-    # (`_should_verify_drafts` in overlap_text_generation.py), so the scatter
-    # indices hold in the merged sequence. A graph without image inputs
-    # merges none.
+    # The scatter indices address the merged window: on a fixed-width verify
+    # step Mach moves them past the drafts of the rows ahead, it keeps images off
+    # a per-row verify step, and the Python engine verifies no drafts on a step
+    # with images.
+    # A graph without image inputs merges none.
     outputs = target(
         batch.merged_tokens,
         PagedCacheValues.from_upstream(batch.kv_collections, replicated),

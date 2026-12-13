@@ -143,8 +143,10 @@ class HYV4VLBlockTarget:
             offsets,
             _batch_context_length(batch),
             positions,
-            # The engine keeps every row with images out of a verify step, so
-            # the scatter indices hold in the merged window.
+            # The scatter indices address the merged window: on a fixed-width verify
+            # step Mach moves them past the drafts of the rows ahead, it keeps images off
+            # a per-row verify step, and the Python engine verifies no drafts on a step
+            # with images.
             VisionInputs(
                 embeddings=_replicated(batch.vision_embeddings, mesh),
                 scatter_indices=_replicated(batch.vision_scatter_indices, mesh),
