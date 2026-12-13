@@ -828,12 +828,8 @@ def _pack_b_ndbuffer_impl[
 
         comptime if use_apple_accelerate_lib[c_type, a_type, b_type]():
             comptime if not transposed:
-                var perm_storage = Array[Int, 2](uninitialized=True)
-                var perm_ptr = perm_storage.unsafe_ptr()
-                perm_ptr[0] = 1
-                perm_ptr[1] = 0
-
-                transpose(output_buffer, b_input, perm_ptr)
+                var perm: Array[Int, 2] = [1, 0]
+                transpose(output_buffer, b_input, perm.ptr())
 
             else:
                 unsafe_memcpy(

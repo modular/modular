@@ -1170,7 +1170,7 @@ def transpose_strided[
         ctx: The context to execute the work on.
     """
     # Compute row-major strides for input.
-    var input_strides_arr = Array[Int, rank](uninitialized=True)
+    var input_strides_arr = Array[Int, rank](fill=0)
     input_strides_arr[rank - 1] = 1
     comptime for idx in range(rank - 1):
         comptime axis = rank - idx - 2
@@ -1179,7 +1179,7 @@ def transpose_strided[
         ](Int(input.dim[axis + 1]()))
 
     # Permute input strides.
-    var permuted_strides_arr = Array[Int, rank](uninitialized=True)
+    var permuted_strides_arr = Array[Int, rank](fill=0)
     _permute_data[rank, DType.int](
         input_strides_arr.unsafe_ptr(),
         permuted_strides_arr.unsafe_ptr(),
@@ -1187,7 +1187,7 @@ def transpose_strided[
     )
 
     # Compute row-major strides for output.
-    var output_strides_arr = Array[Int, rank](uninitialized=True)
+    var output_strides_arr = Array[Int, rank](fill=0)
     output_strides_arr[rank - 1] = 1
     comptime for idx in range(rank - 1):
         comptime axis = rank - idx - 2

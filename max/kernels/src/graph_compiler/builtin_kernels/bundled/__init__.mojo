@@ -194,12 +194,16 @@ struct BundledAllReduceSum:
         comptime InputTensorType = type_of(
             inputs[0].to_tile_tensor[dtype]().as_imm()
         )
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().as_imm()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
 
         comptime assert conforms_to(type_of(output), UnsafeFusedView)
         var out_view = unsafe_fused_view(output)
@@ -295,12 +299,14 @@ struct BundledAllReduceSum:
 
         comptime assert conforms_to(type_of(inputs[0]), TileTensorable)
         comptime InputTensorType = type_of(inputs[0].to_tile_tensor[dtype]())
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
-                inputs[i].to_tile_tensor[dtype]()
-            )
+            return rebind[InputTensorType](inputs[i].to_tile_tensor[dtype]())
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
 
         comptime assert conforms_to(type_of(output), UnsafeFusedView)
         var out_view = unsafe_fused_view(output)
@@ -545,12 +551,10 @@ struct BundledAllGather:
         # The kernel takes every device's outputs, laid out
         # `[device * num_devices + source]`, but a full-world gather writes
         # only this device's slice, so the peers' slots alias it.
-        var out_tensors = Array[
-            type_of(out_tiles[0]), num_devices * num_devices
-        ](uninitialized=True)
-        comptime for device in range(num_devices):
-            comptime for i in range(num_devices):
-                out_tensors[device * num_devices + i] = out_tiles[i]
+        comptime OutTile = type_of(out_tiles[0])
+        var out_tensors = Array[OutTile, num_devices * num_devices](
+            fill_with_unrolled=lambda [i](): out_tiles[i % num_devices]
+        )
 
         # The peer arrays are indexed by global rank. Without an explicit
         # rank, the device id stands in for it, which is right only when the
@@ -618,12 +622,16 @@ struct BundledAllGather:
         comptime InputTensorType = type_of(
             inputs[0].to_tile_tensor[dtype]().as_imm()
         )
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().as_imm()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
 
         comptime assert conforms_to(type_of(outputs[0]), TileTensorable)
         comptime OutputTile = type_of(
@@ -711,12 +719,14 @@ struct BundledAllGather:
 
         comptime assert conforms_to(type_of(inputs[0]), TileTensorable)
         comptime InputTensorType = type_of(inputs[0].to_tile_tensor[dtype]())
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
-        comptime for i in range(num_devices):
+
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
-                inputs[i].to_tile_tensor[dtype]()
-            )
+            return rebind[InputTensorType](inputs[i].to_tile_tensor[dtype]())
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
 
         comptime assert conforms_to(type_of(outputs[0]), TileTensorable)
         comptime OutputTile = type_of(
@@ -856,7 +866,6 @@ struct BundledAllReduceAddRMSNormQuantFP8:
         comptime InputTensorType = type_of(
             inputs[0].to_tile_tensor[dtype]().as_imm()
         )
-        var in_tensors = Array[InputTensorType, num_devices](uninitialized=True)
 
         # A collective addresses the signal buffers through flat pointers; a
         # non-pointer storage policy aborts here at run time.
@@ -876,11 +885,15 @@ struct BundledAllReduceAddRMSNormQuantFP8:
 
         var rank_sigs = Array[_, num_devices](fill_with_unrolled=rank_sig)
 
-        comptime for i in range(num_devices):
+        def input_tile[i: Int]() {imm inputs} -> InputTensorType:
             comptime assert conforms_to(type_of(inputs[i]), TileTensorable)
-            in_tensors[i] = rebind[InputTensorType](
+            return rebind[InputTensorType](
                 inputs[i].to_tile_tensor[dtype]().as_imm()
             )
+
+        var in_tensors = Array[InputTensorType, num_devices](
+            fill_with_unrolled=input_tile
+        )
 
         comptime assert conforms_to(type_of(residual), TileTensorable)
         comptime assert conforms_to(type_of(output), TileTensorable)

@@ -396,18 +396,20 @@ def create_tma_descriptor[
     var tma_descriptor = TMADescriptor()
     var tensor_map_ptr = Pointer(to=tma_descriptor).unsafe_bitcast[NoneType]()
 
-    # NOTE: These are initialized in the comptime loop below.
-    var global_dim_arg = Array[Int64, rank](uninitialized=True)
-    var global_strides_arg = Array[Int64, rank](uninitialized=True)
-    var box_dim_arg = Array[Int32, rank](uninitialized=True)
-    var element_stride_arg = Array[Int32, rank](fill=1)
-
-    comptime for i in range(rank):
-        global_dim_arg[i] = Int64(Int(global_shape[rank - i - 1]))
-        global_strides_arg[i] = Int64(
+    var global_dim_arg = Array[Int64, rank](
+        fill_with_unrolled=lambda [i](): Int64(Int(global_shape[rank - i - 1]))
+    )
+    var global_strides_arg = Array[Int64, rank](
+        fill_with_unrolled=lambda [i](): Int64(
             Int(global_strides[rank - i - 1]) * size_of[dtype]()
         )
-        box_dim_arg[i] = Int32(Int(shared_mem_shape[rank - i - 1]))
+    )
+    var box_dim_arg = Array[Int32, rank](
+        fill_with_unrolled=lambda [i](): Int32(
+            Int(shared_mem_shape[rank - i - 1])
+        )
+    )
+    var element_stride_arg = Array[Int32, rank](fill=1)
 
     debug_assert(
         global_strides_arg[0] == Int64(size_of[dtype]()),

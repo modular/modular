@@ -166,9 +166,8 @@ def call_with_pack_metal[
 
     var metal_args_addrs_storage = Array[
         ImmOpaquePointer[origin_of(metal_args)], 1
-    ](uninitialized=True)
+    ](fill=Pointer(to=metal_args).unsafe_bitcast[NoneType]())
     var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
-    metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](
         ctx.enqueue(
@@ -332,9 +331,8 @@ def call_with_pack_checked_metal[
 
     var metal_args_addrs_storage = Array[
         ImmOpaquePointer[origin_of(metal_args)], 1
-    ](uninitialized=True)
+    ](fill=Pointer(to=metal_args).unsafe_bitcast[NoneType]())
     var metal_args_addrs = metal_args_addrs_storage.unsafe_ptr()
-    metal_args_addrs[] = Pointer(to=metal_args).unsafe_bitcast[NoneType]()
 
     _checked_call[func](
         ctx.enqueue(

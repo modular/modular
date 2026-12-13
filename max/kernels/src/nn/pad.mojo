@@ -308,11 +308,11 @@ def _do_pad[
     paddings: Pointer[Scalar[paddings_type], _],
     pad_impl_fn: PadImplFn,
 ):
-    var input_strides_stack = Array[Int, output.rank](uninitialized=True)
+    var input_strides_stack = Array[Int, output.rank](fill=0)
     var input_strides_buf = TileTensor(
         input_strides_stack, row_major[input.rank]()
     )
-    var output_strides_stack = Array[Int, output.rank](uninitialized=True)
+    var output_strides_stack = Array[Int, output.rank](fill=0)
     var output_strides_buf = TileTensor(
         output_strides_stack, row_major[output.rank]()
     )

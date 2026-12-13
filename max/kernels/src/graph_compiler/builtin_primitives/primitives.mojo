@@ -50,7 +50,7 @@ from max.gpu.host import (
 from max.gpu.host import _DeviceContextPtr
 
 from max.gpu.host.info import is_accelerator, is_cpu, is_gpu
-from std.memory import OwnedPointer, MaybeUninit, alloc, OpaquePointer
+from std.memory import OwnedPointer, alloc, OpaquePointer
 from std.builtin.device_passable import DevicePassable
 from std.os import abort
 from layout import (
@@ -577,7 +577,7 @@ def unpack_tensor[
 def unpack_tensor_spec[
     spec_rank: Int
 ](async_ref: AnyAsyncValueRef) -> IndexList[spec_rank]:
-    var storage = Array[Int, spec_rank](uninitialized=True)
+    var storage = Array[Int, spec_rank](fill=0)
     external_call[
         "MGP_RT_GetTensorShapeFromAsync",
         NoneType,
@@ -923,26 +923,12 @@ def mgp_buffer_bulk_slice[
     Raises:
         If any slice does not fit within the pool buffer.
     """
-    var result = Array[MaybeUninit[OwnedByteBuffer], N](uninitialized=True)
 
-    # Placement-initialize each uninitialized slot to avoid running the
-    # destructor.
-    var initialized = 0
-    try:
-        for i in range(N):
-            result[i].unsafe_write(
-                mgp_buffer_slice(base, offsets[i], sizes[i], dev_context)
-            )
-            initialized += 1
-    except e:
-        # Need to destroy any previously created `OwnedByteBuffer` to not
-        # leak resources if `mpg_buffer_slice()` raises an error.
-        for i in range(initialized):
-            result[i].unsafe_ptr().unsafe_deinit_pointee()
-        result^.deinit_with(MaybeUninit[OwnedByteBuffer].unsafe_forget)
-        raise e
+    def make_slice(i: Int) raises {imm} -> OwnedByteBuffer:
+        return mgp_buffer_slice(base, offsets[i], sizes[i], dev_context)
 
-    return {unsafe_assume_initialized = result^}
+    # On a raise, the constructor destroys the slices it already created.
+    return Array[OwnedByteBuffer, N](fill_with=make_slice)
 
 
 @register_internal("mgp.buffer.plan")

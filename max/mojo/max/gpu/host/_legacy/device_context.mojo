@@ -2801,7 +2801,7 @@ struct LegacyDeviceFunction[
         # default branch below. The extra `args_layout.align` bytes let the
         # arguments start at an aligned address.
         var translated_args = Array[Byte, args_layout.size + args_layout.align](
-            uninitialized=True
+            fill=0
         )
         var start_addr = Int(translated_args.unsafe_ptr())
         var extra_align = align_up(start_addr, args_layout.align) - start_addr
