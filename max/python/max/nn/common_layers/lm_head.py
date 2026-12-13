@@ -17,63 +17,79 @@ from __future__ import annotations
 
 from max import functional as F
 from max.tensor import Tensor
-from max.tensor.sharding import Sharded
+from max.tensor.sharding import DeviceMapping, Replicated, Sharded
 
 
-def vocab_parallel_logits(rows: Tensor, weight: Tensor) -> Tensor:
+def vocab_parallel_logits(rows: Tensor, weight: Tensor) -> list[Tensor]:
     """Returns each replica's ``rows`` scored over the whole vocabulary.
 
-    Each data-parallel replica keeps its rows on its own device, and
-    ``weight`` splits the LM head's vocabulary over the same devices. Every
-    device scores every replica's rows against its slice of the vocabulary,
-    then one all-to-all gives each replica its own rows over every slice. No
-    device holds the whole head, and each receives only the logits of its
-    own rows, however unevenly the replicas split the batch.
+    Each data-parallel replica keeps its rows on its own devices, and
+    ``weight`` splits the LM head's vocabulary over every device of the
+    mesh. A replica's devices first split its rows among themselves, with no
+    communication, so one all-gather over every device joins each row once.
+    Every device then scores every row against its slice of the vocabulary,
+    and one all-to-all hands each replica's first device its own rows over
+    every slice. No device holds the whole head, and each replica receives
+    only the logits of its own rows, however unevenly the replicas split the
+    batch.
 
     Args:
-        rows: ``[rows, hidden]``, split along axis 0 by replica, with one
-            replica per device.
-        weight: The ``[vocab, hidden]`` head, split along axis 0 over the
-            same devices.
+        rows: ``[rows, hidden]``, split along axis 0 over the replicas' mesh
+            axes, which lead the mesh, and whole across each replica's
+            devices.
+        weight: The ``[vocab, hidden]`` head, split along axis 0 over every
+            device of the same mesh.
 
     Returns:
-        The ``[rows, vocab]`` logits in the head's dtype, split like
-        ``rows``.
+        One ``[replica rows, vocab]`` tensor per replica, in the head's
+        dtype, on the replica's first device.
 
     Raises:
-        ValueError: If a replica's rows span more than one device, or the
-            head is not split by vocabulary over the replicas.
+        ValueError: If ``rows`` is not split by replica over the leading
+            mesh axes, or ``weight`` is not split over every device.
     """
     mesh = rows.mesh
-    # One device holds the only replica, and a tensor on it has no mesh axis
-    # for the exchange to run over.
     if mesh.num_devices == 1:
-        return rows @ weight.T
-    axes = [
-        axis
-        for axis, placement in enumerate(rows.placements)
-        if isinstance(placement, Sharded) and placement.axis % rows.rank == 0
-    ]
-    if mesh.axis_size(axes) != mesh.num_devices:
-        raise ValueError(
-            "vocab_parallel_logits needs one replica per device, got rows "
-            f"placed {rows.mapping}"
-        )
-    if not all(
-        isinstance(placement := weight.placements[axis], Sharded)
-        and placement.axis % weight.rank == 0
-        for axis in axes
-        if mesh.mesh_shape[axis] > 1
+        return [rows @ weight.T]
+    placements = rows.placements
+    replica_axes = 0
+    while replica_axes < len(placements) and _splits_rows(rows, replica_axes):
+        replica_axes += 1
+    if replica_axes == 0 or not all(
+        isinstance(placement, Replicated)
+        for placement in placements[replica_axes:]
     ):
         raise ValueError(
-            "vocab_parallel_logits needs the head split by vocabulary over "
-            f"the rows' replicas, got the head placed {weight.mapping}"
+            "vocab_parallel_logits needs rows split by replica over the"
+            f" leading mesh axes, got rows placed {rows.mapping}"
         )
-    logits = F.allgather(rows, tensor_axis=0, mesh_axis=axes) @ weight.T
-    return F.all_to_all(
+    if not all(_splits_rows(weight, axis) for axis in range(mesh.ndim)):
+        raise ValueError(
+            "vocab_parallel_logits needs the head split over every device,"
+            f" got it placed {weight.mapping}"
+        )
+    every_axis = tuple(range(mesh.ndim))
+    every_device = DeviceMapping(mesh, (Sharded(0),) * mesh.ndim)
+    logits = (
+        F.allgather(rows.to(every_device), tensor_axis=0, mesh_axis=every_axis)
+        @ weight.T
+    )
+    per_replica = mesh.num_devices // mesh.axis_size(range(replica_axes))
+    sizes = [
+        shard.shape[0] if device % per_replica == 0 else 0
+        for device, shard in enumerate(rows.local_shards)
+    ]
+    shards = F.all_to_all(
         logits,
         split_axis=0,
         concat_axis=-1,
-        mesh_axis=axes,
-        split_sizes=[shard.shape[0] for shard in rows.local_shards],
-    )
+        mesh_axis=every_axis,
+        split_sizes=sizes,
+    ).local_shards
+    return list(shards[::per_replica])
+
+
+def _splits_rows(t: Tensor, mesh_axis: int) -> bool:
+    """Whether ``t`` splits its axis 0 over ``mesh_axis``."""
+    placement = t.placements[mesh_axis]
+    return isinstance(placement, Sharded) and placement.axis % t.rank == 0

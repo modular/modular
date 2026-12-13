@@ -1069,20 +1069,17 @@ class BlockDriver(
                 enable_sampled_draft_proposal=True,
                 vocab_size=vocab_size,
             )
-        # Each replica verifies its own rows on its own device, and a sampled
+        # Each replica verifies its own rows on its first device, and a sampled
         # draft's distributions stay there between steps.
         self._replica_verify = (
             speculative_config.draft_probs_layout == "replica"
         )
         self._replica_probs = self._sampled and self._replica_verify
-        if self._replica_verify:
-            if self.data_parallel_degree == 1 or len(self.devices) != (
-                self.data_parallel_degree
-            ):
-                raise ValueError(
-                    "draft_probs_layout='replica' needs one device per"
-                    " data-parallel replica of more than one"
-                )
+        if self._replica_verify and self.data_parallel_degree == 1:
+            raise ValueError(
+                "draft_probs_layout='replica' needs more than one"
+                " data-parallel replica"
+            )
         if self._replica_probs:
             self._input_spec = replace(
                 self._input_spec,
@@ -1814,7 +1811,7 @@ class BlockDriver(
         in_thinking_phase: TensorValue | None,
         token_bitmasks: TensorValue | None,
     ) -> tuple[TensorValue, TensorValue, TensorValue]:
-        """Judges each replica's proposals on its own device.
+        """Judges each replica's proposals on its first device.
 
         A sampled draft's distributions never leave the device that drew them,
         so the ratio test and the residual read them in place. Every draw is
@@ -1826,18 +1823,17 @@ class BlockDriver(
         splits = batch.data_parallel_splits
         assert splits is not None
         n_replicas = self.data_parallel_degree
-        assert batch.devices_per_replica == 1, (
-            "per-replica verification holds one device per replica"
-        )
+        per_replica = batch.devices_per_replica
         n = batch.num_draft_tokens
 
         def rows_of(
             per_device: list[TensorValue], name: str
         ) -> list[TensorValue]:
+            # Each replica's rows, on its first device.
             return [
                 ops.rebind(
                     ops.slice_tensor(
-                        value,
+                        per_device[replica * per_replica],
                         [
                             (
                                 slice(splits[replica], splits[replica + 1]),
@@ -1846,9 +1842,12 @@ class BlockDriver(
                             ...,
                         ],
                     ),
-                    [draft_probs_rows_name(replica), *value.shape[1:]],
+                    [
+                        draft_probs_rows_name(replica),
+                        *per_device[replica * per_replica].shape[1:],
+                    ],
                 )
-                for replica, value in enumerate(per_device)
+                for replica in range(n_replicas)
             ]
 
         def broadcast(value: TensorValue, name: str) -> list[TensorValue]:
@@ -1909,7 +1908,18 @@ class BlockDriver(
                     axis=1,
                 )
             )
-        gathered = ops.allgather(verdicts, signals)[0].rebind(
+        # A replica's other devices contribute no rows, so the gather joins
+        # each replica's verdict once.
+        joined = [
+            verdicts[device // per_replica]
+            if device % per_replica == 0
+            else ops.broadcast_to(
+                ops.constant(0, DType.int64, device=batch.devices[device]),
+                [0, n + 2],
+            )
+            for device in range(batch.n_devs)
+        ]
+        gathered = ops.allgather(joined, signals)[0].rebind(
             ["batch_size", n + 2]
         )
         assert dtypes is not None

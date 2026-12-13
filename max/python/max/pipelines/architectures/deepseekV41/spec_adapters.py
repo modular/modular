@@ -575,10 +575,8 @@ class DeepseekV41BlockTarget:
             )
         per_replica = (
             [
-                as_graph_values(logits)
+                as_graph_values(logits.cast(DType.float32))
                 for logits in vocab_parallel_logits(var_h, target.head.weight)
-                .cast(DType.float32)
-                .local_shards
             ]
             if self.replica_logits and dp > 1
             else None
@@ -1034,13 +1032,12 @@ class DSparkDeepseekV41Proposer:
             )
             for rank in range(self.dp)
         ]
-        replica_logits = (
-            vocab_parallel_logits(
+        replica_logits = [
+            logits.cast(DType.float32)
+            for logits in vocab_parallel_logits(
                 self.drafter.norm(hidden), self.target.head.weight
             )
-            .cast(DType.float32)
-            .local_shards
-        )
+        ]
         drafted = []
         scored = []
         for local, logits, local_anchor, local_sampler in zip(

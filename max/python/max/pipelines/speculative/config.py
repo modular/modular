@@ -452,7 +452,7 @@ class SpeculativeConfig(ConfigModel):
         description=(
             "Where a data-parallel block draft runs its sequential head. "
             "'device0' (default) runs it on device 0 over the whole batch. "
-            "'replica' runs it on each replica's own device over that "
+            "'replica' runs it on each replica's first device over that "
             "replica's rows, for a shorter draft step. Has no effect "
             "without data parallelism or on an architecture whose draft "
             "head is not split."
@@ -466,7 +466,7 @@ class SpeculativeConfig(ConfigModel):
             "'device0' (default) verifies the whole batch on device 0, and "
             "a sampled draft keeps one ``[batch, K, vocab]`` distribution "
             "tensor there between steps. 'replica' verifies each "
-            "replica's rows on its own device, which drops the gather onto "
+            "replica's rows on its first device, which drops the gather onto "
             "device 0 and the verify's single-device cost, and a sampled "
             "draft keeps each replica's distributions there, one tensor per "
             "replica. Requires ``draft_head_parallelism='replica'``."
@@ -542,7 +542,7 @@ class SpeculativeConfig(ConfigModel):
             raise ValueError(
                 "draft_probs_layout='replica' needs"
                 " draft_head_parallelism='replica': each replica verifies the"
-                " drafts its own device drew"
+                " drafts its first device drew"
             )
         return self
 
