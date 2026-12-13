@@ -1666,9 +1666,8 @@ def indexer_qk_ssmax_rope_quantize_store(
             ``scales_page_stride``, or ``scales_lookup_table``.
     """
     _check_indexer_ssmax_operands(positions, ssmax_s, ssmax_b)
-    freqs_cis = _indexer_q_operands(
-        q, freqs_cis, input_row_offsets, start_pos, rope_dim=rope_dim
-    )
+    # The key checks run before the query operands, which can stage a
+    # ``freqs_cis`` transfer, so a rejected call leaves the graph unchanged.
     kv_scales, scales_page_stride, scales_lookup_table = (
         _check_indexer_k_operands(
             "indexer_qk_ssmax_rope_quantize_store",
@@ -1678,6 +1677,9 @@ def indexer_qk_ssmax_rope_quantize_store(
             k_norm_bias,
             key_col_offset=key_col_offset,
         )
+    )
+    freqs_cis = _indexer_q_operands(
+        q, freqs_cis, input_row_offsets, start_pos, rope_dim=rope_dim
     )
     result = ops.inplace_custom(
         "indexer.qk.ssmax_rope_quantize_store.fp8.paged.ragged",
