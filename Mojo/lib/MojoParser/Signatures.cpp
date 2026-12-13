@@ -2368,6 +2368,9 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
     break;
   case ParsedArgument::kConventionDeinit:
     arg.kgenConvention = ArgConvention::DeinitMem;
+    if (type.getRegisterPassability(arg.loc, shared) ==
+        TypeConvention::RegisterPassable)
+      arg.kgenConvention = ArgConvention::DeinitReg;
     break;
   case ParsedArgument::kConventionRef: {
     if (arg.variadicKind != VariadicKind::None) {

@@ -260,7 +260,8 @@ def propagate_reg_error() raises:
     # CHECK-NEXT:   yield
     # CHECK-NEXT: }
     # CHECK-NEXT: lit.ownership.use [[RESULT]]
-    # CHECK-NEXT: lit.call {{.*}}@RegExample::@"__deinit__{{.*}}([[RESULT]])
+    # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[RESULT]]
+    # CHECK-NEXT: lit.call {{.*}}@RegExample::@"__deinit__{{.*}}([[ARG]])
     # CHECK-NEXT: lifetime.end [[RESULT]]
     _ = may_throw()
     # CHECK-NEXT: %none = kgen.param.constant: none

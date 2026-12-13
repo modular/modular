@@ -54,6 +54,7 @@ const char *KGEN::getUserSyntax(ArgConvention convention) {
   case ArgConvention::OwnedMem:
   case ArgConvention::PackOwnedMem:
     return "var";
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
     return "deinit";
   case ArgConvention::Mut:

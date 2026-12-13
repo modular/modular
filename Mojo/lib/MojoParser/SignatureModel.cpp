@@ -562,6 +562,7 @@ static StringRef getConventionString(ArgConvention convention) {
   case ArgConvention::Ref:
   case ArgConvention::MutRef:
     return "ref";
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
     return "deinit";
   case ArgConvention::OwnedMem:

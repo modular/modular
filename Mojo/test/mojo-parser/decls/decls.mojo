@@ -1015,8 +1015,8 @@ __async def use_inline_async() -> Int:
     # CHECK: [[ASYNC_RESULT:%.*]] = lit.async.call{{.*}}inline_async
     # CHECK: [[TMP2:%.*]] = kgen.rebind [[ASYNC_RESULT]] : !co.routine to !alias_AnyCoroutine1
     # CHECK: [[TMP:%.*]] = lit.call {{.*}}Coroutine{{.*}}__init__{{.*}}([[TMP2]]) :
-    # CHECK: lit.ref.store [[TMP]], [[CORO:%.*]] : <
-    # CHECK: lit.call {{.*}}Coroutine{{.*}}__await__{{.*}}([[CORO]], %{{.*}})
+    # CHECK-NOT: lit.ref.store [[TMP]]
+    # CHECK: lit.call {{.*}}Coroutine{{.*}}__await__{{.*}}([[TMP]], %{{.*}}) {{.*}}deinit_in_reg
     return __await inline_async()
 
 

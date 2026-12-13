@@ -1722,6 +1722,7 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
   }
   case ArgConvention::OwnedMem:
   case ArgConvention::OwnedReg:
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
   case ArgConvention::ImmMem:
   case ArgConvention::ImmReg:
@@ -1786,7 +1787,7 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
       // Heavily penalize implicit copies.
       if (expectedConvention == ArgConvention::OwnedMem ||
           expectedConvention == ArgConvention::OwnedReg ||
-          expectedConvention == ArgConvention::DeinitMem)
+          isDeinitArgument(expectedConvention))
         numMismatchedConventions += 2;
     } else {
       assert((operand.ir.getIfUValue() || operand.ir.getIfRValue()) &&
@@ -1794,7 +1795,7 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
       // Slightly penalize RValue->ref conversions.
       if (expectedConvention != ArgConvention::OwnedMem &&
           expectedConvention != ArgConvention::OwnedReg &&
-          expectedConvention != ArgConvention::DeinitMem)
+          !isDeinitArgument(expectedConvention))
         ++numMismatchedConventions;
     }
   }

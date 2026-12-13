@@ -311,6 +311,7 @@ AnyValue CallEmitter::emitOneArgVal(ASTExprAnd<AnyValue> operand, size_t argIdx,
   }
 
   switch (convention) {
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedReg:
     return emitter.emitRValue(operand, EC_CallArgValue, expectedType);
   case ArgConvention::PackImmMem:
@@ -885,9 +886,13 @@ CallEmitter::emitArgValues(const CallOperands &operands) {
   return std::make_pair(std::move(argumentValues), std::move(isDefaultMask));
 }
 
-/// Recover the source that an owned register argument consumed for this call.
+/// Return the source reference if this owned register operand comes from a
+/// consuming load, looking through rebinds. Other conventions and values that
+/// arrive in a register without a consuming load (such as constructor results
+/// or forwarded block arguments) return null. Null is not an error: keep the
+/// normal operand checks and skip the additional check of the source origin.
 static Value getOwnedRegisterSource(Value value, ArgConvention convention) {
-  if (convention == ArgConvention::OwnedReg)
+  if (isOwnedRegisterArgument(convention))
     if (auto load =
             RefImmutOp::stripRebinds(value).getDefiningOp<LoadConsumeOp>())
       return load.getRef();
@@ -998,6 +1003,8 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
       continue;
 
     argTypes.push_back(value.getType());
+    // The register type no longer carries the source storage's origin. Include
+    // it so a direct result slot cannot alias storage consumed by this call.
     if (Value source = getOwnedRegisterSource(value, convention))
       argTypes.push_back(source.getType());
   }
@@ -1096,6 +1103,7 @@ Value CallEmitter::emitPreemittedArgumentAsDynamicValue(
   switch (convention) {
   case ArgConvention::Unresolved:
     llvm_unreachable("unresolved convention in a resolved signature");
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedReg:
     if (argValAndExpr.ir.isMValue() &&
         !argValAndExpr.ir.getMValueType().isDefaultAddrSpace()) {
@@ -1688,8 +1696,9 @@ void ExclusivityChecker::checkCall(Operation &call) {
   }
 
   EffectiveCallAccesses effectiveAccesses(call, shared.cachedOriginFinder);
-  // A consuming load transfers ownership before the call, but its source
-  // still participates in call exclusivity just like an OwnedMem operand.
+  // Check a moved-from slot against the other arguments' accesses just as for
+  // an OwnedMem operand. Otherwise a sibling argument could borrow the same
+  // slot without conflicting with the ownership transfer into the register.
   for (auto [index, argument] : llvm::enumerate(LIT::getCalleeArguments(&call)))
     if (Value source = getOwnedRegisterSource(
             argument, calleeType.getArgConvention(index)))
@@ -1793,7 +1802,7 @@ void ExclusivityChecker::diagViolation(Value val, size_t argIdx,
   }
 
   auto refType = sugarDynCast<RefType>(val.getType());
-  if ((hasAddress(convention) || convention == ArgConvention::OwnedReg) &&
+  if ((hasAddress(convention) || isOwnedRegisterArgument(convention)) &&
       refType && OriginMutCastAttr::strip(refType.getOrigin()) == origin) {
     diag << "'" << ASTType::getOriginAsString(origin, &shared)
          << "' value is passed through aliasing '" << getUserSyntax(convention)

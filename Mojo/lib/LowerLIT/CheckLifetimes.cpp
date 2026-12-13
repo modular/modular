@@ -814,6 +814,33 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
     // convention differences; we don't care about this.
     dtorAttr = ParamOperatorAttr::stripRebind(dtorAttr);
 
+    // For concrete types, bypass the trait ABI adapter when the selected
+    // destructor consumes its argument in a register.
+    auto witness = FuncSymbolGenerator::dynCast(dtorAttr);
+    if (auto thunk = getFuncForSymbol(witness.getSymbol());
+        thunk && witness.isFullyBound()) {
+      auto callee = thunk->getAttrOfType<ParamDeclRefAttr>(
+          kTransparentThunkCalleeExprAttr);
+      if (callee) {
+        // The witness binds explicit parameters, not the thunk's implicit
+        // origin parameters at the end of the declaration.
+        for (auto [param, value] :
+             llvm::zip(thunk.getInputParams(), witness.getParamValues())) {
+          if (param.getName() != callee.getName())
+            continue;
+          auto targetValue = ParamOperatorAttr::stripRebind(value);
+          auto target = FuncSymbolGenerator::dynCast(targetValue);
+          if (target && target.isFullyBound() &&
+              isOwnedRegisterArgument(
+                  target.getInstantiatedType().getArgConvention(0)))
+            if (auto rebound = dyn_cast_if_present<TypedAttr>(
+                    evaluator.getReboundAttribute(targetValue)))
+              return SpecialMemberInfo::available(rebound);
+          break;
+        }
+      }
+    }
+
     // The witness will refer to any struct parameters by name, we need to
     // rewrite them to indexes.  For example:
     //    struct Simple[a: Int]: def __deinit__(deinit self):
@@ -834,12 +861,18 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
     auto newType =
         GeneratorType::get(info.decl.getSignature().getParamTypes(), fnType,
                            info.decl.getSignature().getParamListAttrs());
-    auto sym = FuncSymbolGenerator::dynCast(dtorAttr).getSymbol();
-    return SpecialMemberInfo::available(
-        FuncSymbolGenerator::getUnbound(sym, newType));
+    TypedAttr member =
+        FuncSymbolGenerator::getUnbound(witness.getSymbol(), newType);
+    if (actualStructType.getParamValues().empty())
+      return SpecialMemberInfo::available(member);
+    return SpecialMemberInfo::available(BindParamsAttr::get(
+        member.getContext(), member, actualStructType.getParamValues(),
+        getEvaluationContext()));
   };
 
-  return getSpecialMemberForType(type, this, getDestructor, loc);
+  if (auto structType = sugarDynCast<LIT::StructType>(type))
+    return getDestructor(getStructInfoForType(structType));
+  return SpecialMemberInfo::available({});
 }
 
 TypedAttr TypeDeclInfo::getMoveInitForType(Type type, Location loc) const {
@@ -4118,7 +4151,7 @@ static void attachDeinitMethodNotes(InFlightDiagnostic &diag,
       continue;
     ArrayRef<ArgConvention> convs =
         fn.getFuncTypeGenerator().getArgConventions();
-    if (convs.empty() || convs.front() != ArgConvention::DeinitMem)
+    if (convs.empty() || !isDeinitArgument(convs.front()))
       continue;
     // Overloads share a name; note only the first.
     if (!seen.insert(name.strref()).second)
@@ -4211,6 +4244,27 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
   assert(signature.getNumResults() == 1 &&
          "dtor should have one result (none type)");
   assert(signature.getNumArguments() == 1 && "dtor should have one operand");
+
+  if (isOwnedRegisterArgument(signature.getArgConvention(0))) {
+    Value argument = value;
+    if (isa<RefType>(value.getType())) {
+      auto source = getMutableRefForPossiblyImmutValue(value, builder);
+      if (!cast<RefType>(source.getType()).isDefaultAddrSpace()) {
+        emitErrorIfNotDiagnosed(
+            valueSet.getValueInfo(valueRef.valueId), builder.getLoc(),
+            "cannot destroy value in non-default address space");
+        return;
+      }
+      argument = LoadConsumeOp::create(builder, source);
+    }
+    if (argument.getType() != signature.getArgument(0))
+      argument = RebindOp::create(builder, signature.getArgument(0), argument);
+    LIT::CallOp::create(builder, signature.getResults()[0], dtor,
+                        ArrayRef<TypedAttr>{}, argument);
+    if (endsLifetime && isa<RefType>(value.getType()))
+      emitLifetimeEnd(value, builder);
+    return;
+  }
 
   // We may have a RegisterPassable value direct (e.g. because it is not in a
   // var).  If so, it needs to be stored into a temporary to invoke the
@@ -5910,6 +5964,11 @@ void DestructorInsertion::checkDef(Value value, Operation &op, bool isDeref,
     direct.markBits(consumedValues, false);
     return;
   }
+
+  // An untracked register definition cannot overwrite a live value. This
+  // includes consuming loads inserted to destroy an indirect store's old value.
+  if (!isDeref)
+    return;
 
   // For indirect references, we treat this as a use, which will insert dtor
   // calls if this was the last use of any indirectly referenced values.

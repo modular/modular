@@ -57,11 +57,9 @@ using namespace LIT;
 bool checkConventionsConvertible(ArgConvention expectedConv,
                                  ArgConvention actualConv) {
   // The owned conventions differ in representation, not ownership.
-  if (expectedConv == ArgConvention::DeinitMem ||
-      expectedConv == ArgConvention::OwnedReg)
+  if (isDeinitArgument(expectedConv) || expectedConv == ArgConvention::OwnedReg)
     expectedConv = ArgConvention::OwnedMem;
-  if (actualConv == ArgConvention::DeinitMem ||
-      actualConv == ArgConvention::OwnedReg)
+  if (isDeinitArgument(actualConv) || actualConv == ArgConvention::OwnedReg)
     actualConv = ArgConvention::OwnedMem;
 
   // Check the argument convention, reconciling allowed differences and
@@ -107,6 +105,7 @@ bool checkConventionsConvertible(ArgConvention expectedConv,
       return false;
     break;
 
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
   case ArgConvention::ByRefResult:
     llvm_unreachable("`byref_result` was already handled");
@@ -489,6 +488,7 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
     switch (convForActual) {
     case ArgConvention::Unresolved:
       llvm_unreachable("unresolved convention in a resolved signature");
+    case ArgConvention::DeinitReg:
     case ArgConvention::OwnedReg:
       value = SRValue(argForActual);
       break;

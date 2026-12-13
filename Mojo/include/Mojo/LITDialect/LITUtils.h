@@ -32,6 +32,10 @@
 #include "llvm/ADT/MapVector.h"
 #include "llvm/Support/SMLoc.h"
 
+namespace mlir {
+class ImplicitLocOpBuilder;
+}
+
 /// The universal parametric closure traits, one per `self` argument convention.
 #define UNI_CLOSURE_TRAIT_IMM_NAME "##__mojo_closure_imm__##"
 #define UNI_CLOSURE_TRAIT_MUT_NAME "##__mojo_closure_mut__##"
@@ -62,6 +66,9 @@ enum class PassingKind : uint32_t;
 enum class VariadicKind : uint32_t;
 
 namespace LIT {
+
+/// Mark locally held deinit arguments destroyed on a function exit.
+void markDeinitArgumentsDestroyed(FnOp fn, mlir::ImplicitLocOpBuilder &builder);
 class ImplicitOriginRefAttr;
 
 /// The `ArgConvention` values a closure's `self` may take, in trait order.

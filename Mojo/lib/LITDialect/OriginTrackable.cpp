@@ -554,6 +554,7 @@ OriginTrackable::OriginTrackable(Value v) {
     endInitState = EndsInit;
     break;
 
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedReg:
     isIndirect = false;
     startsUninit = false;
@@ -676,6 +677,7 @@ void OperationEffects::analyzeCallOp(Operation &op) {
     switch (conv) {
     case ArgConvention::Unresolved:
       llvm_unreachable("unresolved convention in a resolved signature");
+    case ArgConvention::DeinitReg:
     case ArgConvention::OwnedReg:
       return OperandEffect::regConsume;
     case ArgConvention::OwnedMem:

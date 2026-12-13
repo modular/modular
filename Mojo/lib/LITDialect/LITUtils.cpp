@@ -30,6 +30,7 @@
 #include "Support/Compiler/OperationUtils.h"
 #include "Support/MDialect/ParserUtils.h"
 #include "mlir/AsmParser/AsmParser.h"
+#include "mlir/IR/ImplicitLocOpBuilder.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/StringExtras.h"
@@ -40,12 +41,42 @@ using namespace M;
 using namespace KGEN;
 using namespace LIT;
 
+/// Record that a `deinit` argument's value is destroyed when the callee
+/// returns or lets an error escape, so lifetime checking does not destroy
+/// the value again.
+///
+/// For example, in `def __deinit__(deinit self)`, a `deinit_mem` `%self`
+/// already refers to the storage to mark. A `deinit_in_reg` `%self` is stored
+/// into a local slot at entry, so mark that slot instead. A forwarding thunk
+/// has no such slot: it passes ownership on to the callee.
+void LIT::markDeinitArgumentsDestroyed(FnOp fn, ImplicitLocOpBuilder &builder) {
+  for (auto [conv, arg] : llvm::zip(
+           fn.getFuncTypeGenerator().getArgConventions(), fn.getArguments())) {
+    if (conv == ArgConvention::DeinitMem) {
+      OwnershipMarkDestroyedOp::create(builder, arg);
+    } else if (conv == ArgConvention::DeinitReg) {
+      // When present, the argument spill is in the first few operations of
+      // the function prologue, so the scan usually stops almost immediately.
+      for (auto store : fn.getBody()->getOps<RefStoreOp>()) {
+        if (RefImmutOp::stripRebinds(store.getValue()) != arg)
+          continue;
+        auto slot = store.getDest().getDefiningOp<VarDeclOp>();
+        if (slot && slot.getKind() == VarDeclKind::Arg) {
+          OwnershipMarkDestroyedOp::create(builder, slot);
+          break;
+        }
+      }
+    }
+  }
+}
+
 StringRef LIT::getClosureTraitName(ArgConvention convention) {
   switch (convention) {
   case ArgConvention::ImmMem:
     return UNI_CLOSURE_TRAIT_IMM_NAME;
   case ArgConvention::Mut:
     return UNI_CLOSURE_TRAIT_MUT_NAME;
+  case ArgConvention::DeinitReg:
   case ArgConvention::DeinitMem:
     return UNI_CLOSURE_TRAIT_DEINIT_NAME;
   default:
@@ -413,6 +444,7 @@ std::optional<bool> LIT::getDefaultArgumentAccess(ArgConvention convention) {
     return true;
   // Owned and compiler-generated slots cannot have access refinements.
   case ArgConvention::OwnedReg:
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedMem:
   case ArgConvention::DeinitMem:
   case ArgConvention::ByRefResult:

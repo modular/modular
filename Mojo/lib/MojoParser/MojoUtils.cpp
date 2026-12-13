@@ -142,7 +142,7 @@ CValue LIT::getFunctionArgumentValue(Value bbArg, ArgConvention convention) {
   if (convention == ArgConvention::ByRefResult)
     return MLValue(bbArg);
   if (convention == ArgConvention::ImmReg ||
-      convention == ArgConvention::OwnedReg)
+      isOwnedRegisterArgument(convention))
     return SRValue(bbArg);
   // Everything else is passed in memory.
   return CValue::getMValueForRef(bbArg);

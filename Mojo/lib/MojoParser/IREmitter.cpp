@@ -2607,12 +2607,7 @@ void IREmitter::emitNormalReturn(ImplicitLocOpBuilder &builder, Value value,
           ParamConstantOp::create(builder, NoneAttr::get(func.getContext()));
   }
 
-  // Handle any `deinit` argument by marking it destroyed.
-  for (auto [conv, arg] : llvm::zip(signature.getArgConventions(),
-                                    func.getBody()->getArguments())) {
-    if (conv == ArgConvention::DeinitMem)
-      LIT::OwnershipMarkDestroyedOp::create(builder, arg);
-  }
+  markDeinitArgumentsDestroyed(func, builder);
 
   // Finally we emit a normal return with lit.return.
   assert(value && "Didn't specify a return value for the function");

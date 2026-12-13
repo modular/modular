@@ -2806,8 +2806,8 @@ LogicalResult DefASTDecl::resolveBody(Lexer &lexer) {
       setDecl(SBValue(refinedArg));
       continue;
     }
-    if (convention == ArgConvention::OwnedReg) {
-      // A var argument remains an addressable local after ownership moves
+    if (isOwnedRegisterArgument(convention)) {
+      // An owned argument remains an addressable local after ownership moves
       // into the callee.
       Location loc = emitter.translateLocation(argDecl.getLoc());
       auto slot = emitter.emitVarDecl(argName, refinedArg.getType(), loc,

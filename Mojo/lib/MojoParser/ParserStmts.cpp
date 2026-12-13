@@ -4252,7 +4252,7 @@ ParseResult StmtParser::parseSingleWithStmt(size_t curIndent, SMLoc smLoc,
       auto firstArgConvention = sig->getArgConventions()[0];
       bool ownedSelf = firstArgConvention == ArgConvention::OwnedReg ||
                        firstArgConvention == ArgConvention::OwnedMem ||
-                       firstArgConvention == ArgConvention::DeinitMem;
+                       isDeinitArgument(firstArgConvention);
 
       // One error that people hit is defining a context manager with both an
       // owned enter method and an exit method.  This will generate a terrible

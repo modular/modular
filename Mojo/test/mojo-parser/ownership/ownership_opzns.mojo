@@ -24,7 +24,8 @@
 # CHECK: [[SLOT:%[^ ]+]] = lit.var.decl "resource" arg
 # CHECK: lit.ref.store %resource, [[SLOT]]
 # CHECK-NOT: lit.call {{.*}}@Resource::@"__deinit__
-# CHECK: lit.call {{.*}}@Resource::@"__deinit__{{.*}}([[SLOT]])
+# CHECK: [[VALUE:%[0-9]+]] = lit.load.consume [[SLOT]]
+# CHECK-NEXT: lit.call {{.*}}@Resource::@"__deinit__{{.*}}([[VALUE]])
 # CHECK-NOT: lit.call {{.*}}@Resource::@"__deinit__
 # CHECK: hlcf.return
 # CHECK-LABEL: lit.fn @"__call__$trait({{.*}}::add_offset::__storage,
@@ -360,7 +361,8 @@ def optimizeCopyToMove():
     # CHECK-NEXT: [[R3I:%.*]] = lit.ref.immut %r3
     # CHECK-NEXT: lit.call {{.*}}noop{{.*}}([[R3I]])
     r3.noop()
-    # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}(%r3)
+    # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume %r3
+    # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[ARG]])
     # CHECK-NEXT: lifetime.end %r3
 
 
@@ -410,6 +412,25 @@ struct Resource(RegisterPassable):
     def __deinit__(deinit self):
         pass
 
+    # CHECK-LABEL: lit.fn @"release_resource(
+    # CHECK-SAME: %self: !Resource deinit_in_reg
+    # CHECK: [[SELF:%.*]] = lit.var.decl "self" arg
+    # CHECK-NOT: lit.call {{.*}}__deinit__
+    # CHECK: lit.ownership.mark_destroyed [[SELF]]
+    # CHECK: hlcf.return
+    def release_resource(deinit self):
+        self.value = 42
+
+    # CHECK-LABEL: lit.fn @"release_resource_on_error(
+    # CHECK-SAME: %self: !Resource deinit_in_reg
+    # CHECK: [[SELF:%.*]] = lit.var.decl "self" arg
+    # CHECK-NOT: lit.call {{.*}}__deinit__
+    # CHECK: lit.ownership.mark_destroyed [[SELF]]
+    # CHECK: lit.error_return
+    def release_resource_on_error(deinit self) raises:
+        self.value = 42
+        raise Error()
+
 
 # CHECK-LABEL: lit.fn @"take(
 # CHECK-SAME: %resource: !Resource owned
@@ -443,6 +464,37 @@ def pass_local() -> Int:
 # CHECK-NEXT: {{.*}}lit.call_indirect tail %callee([[VALUE]])
 def pass_indirect(callee: def(var Resource) thin -> Int) -> Int:
     return callee(Resource(0))
+
+
+# CHECK-LABEL: lit.fn @"release_temporary()
+# CHECK: [[VALUE:%[0-9]+]] = lit.call {{.*}}__init__
+# CHECK-NEXT: {{.*}}lit.call {{.*}}release_resource{{.*}}([[VALUE]])
+def release_temporary():
+    Resource(0).release_resource()
+
+
+# CHECK-LABEL: lit.fn @"drop_temporary()
+# CHECK: [[VALUE:%.*]] = lit.call {{.*}}Resource::@"__init__
+# CHECK-NEXT: lit.ownership.use [[VALUE]]
+# CHECK-NEXT: lit.call {{.*}}Resource::@"__deinit__{{.*}}([[VALUE]]) {{.*}}deinit_in_reg
+def drop_temporary():
+    _ = Resource(0)
+
+
+def resource_ref(ref value: Resource) -> ref[value] Resource:
+    return value
+
+
+# CHECK-LABEL: lit.fn @"overwrite_resource(
+# CHECK: [[DEST:%[0-9]+]] = lit.call {{.*}}@"resource_ref
+# CHECK: [[NEW:%[0-9]+]] = lit.call {{.*}}@Resource::@"__init__
+# CHECK-NEXT: [[OLD:%[0-9]+]] = lit.load.consume [[DEST]]
+# CHECK-NEXT: lit.call {{.*}}@Resource::@"__deinit__{{.*}}([[OLD]])
+# CHECK-NEXT: lit.ref.store [[NEW]], [[DEST]]
+# CHECK-NOT: lit.call {{.*}}@Resource::@"__deinit__
+# CHECK: hlcf.return
+def overwrite_resource(mut value: Resource, new_value: Int):
+    resource_ref(value) = Resource(new_value)
 
 
 def borrow_resource(resource: Resource) -> Int:
@@ -507,6 +559,7 @@ def enter_owned_context() -> Int:
 # CHECK-NEXT: lit.ref.store [[OWNED]], [[SPILL]]
 # CHECK-NEXT: [[BORROW:%[0-9]+]] = lit.ref.immut [[SPILL]]
 # CHECK-NEXT: [[RESULT:%[0-9]+]] = lit.call{{.*}} imm_mem) -> !Int>: callee]{{.*}}([[BORROW]])
-# CHECK-NEXT: lit.call {{.*}}@Resource::@"__deinit__{{.*}}([[SPILL]])
+# CHECK-NEXT: [[VALUE:%[0-9]+]] = lit.load.consume [[SPILL]]
+# CHECK-NEXT: lit.call {{.*}}@Resource::@"__deinit__{{.*}}([[VALUE]])
 # CHECK-NEXT: lit.var.lifetime.end [[SPILL]]
 # CHECK-NEXT: hlcf.return [[RESULT]]

@@ -148,6 +148,7 @@ LogicalResult SpecializeInf::matchArgument(Type actualType,
     expectedType = expectedType.getReferenceElementType();
     break;
   case ArgConvention::ImmReg:
+  case ArgConvention::DeinitReg:
   case ArgConvention::OwnedReg:
     break;
   }

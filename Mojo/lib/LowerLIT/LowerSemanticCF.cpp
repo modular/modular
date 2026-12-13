@@ -26,6 +26,7 @@
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/LITDialect/LITAttrs.h"
 #include "Mojo/LITDialect/LITOps.h"
+#include "Mojo/LITDialect/LITUtils.h"
 #include "Mojo/POPDialect/POPOps.h"
 #include "Mojo/ToolCommon/KGENPasses.h"
 #include "Support/STLExtras.h"
@@ -600,12 +601,7 @@ static void emitRaise(ImplicitLocOpBuilder &b, LIT::RaiseOp raiseOp) {
     // If we are in a raising deinit method, and this call throws out of it,
     // then we should assume that we've deconstructed self enough.  Mark self
     // as destroyed so we don't get an error.
-    for (auto [conv, arg] :
-         llvm::zip(fnOp.getFuncTypeGenerator().getBody().getArgConventions(),
-                   fnOp.getBody()->getArguments())) {
-      if (conv == ArgConvention::DeinitMem)
-        LIT::OwnershipMarkDestroyedOp::create(b, arg);
-    }
+    LIT::markDeinitArgumentsDestroyed(fnOp, b);
     LIT::ErrorReturnOp::create(
         b, ParamConstantOp::create(
                b, SIMDAttr::getScalarBool(b.getContext(), true)));

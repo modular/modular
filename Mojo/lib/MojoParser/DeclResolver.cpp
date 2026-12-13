@@ -2365,6 +2365,7 @@ StringAttr DeclResolver::getMangledName(StringAttr baseName, ASTDecl &container,
     case ArgConvention::PackOwnedMem:
       llvm_unreachable("pack arguments are mangled above");
     case ArgConvention::OwnedReg:
+    case ArgConvention::DeinitReg:
     case ArgConvention::OwnedMem:
     case ArgConvention::DeinitMem:
       mangledName += '$';
