@@ -1,0 +1,34 @@
+load("//bazel:api.bzl", "lit_tests", "mojo_test")
+
+package(default_visibility = ["//visibility:private"])
+
+_LIT_TESTS = [
+    "test_mutex_guard_compile_fail.mojo",
+]
+
+[
+    mojo_test(
+        name = src + ".test",
+        srcs = [src],
+        copts = [
+            "--debug-level",
+            "full",
+        ],
+        deps = [
+            "@mojo//:std",
+            "@mojo//:test_utils",
+        ],
+    )
+    for src in glob(
+        ["*.mojo"],
+        exclude = _LIT_TESTS,
+    )
+]
+
+lit_tests(
+    name = "lit_tests",
+    srcs = _LIT_TESTS,
+    mojo_deps = [
+        "@mojo//:std",
+    ],
+)

@@ -16,7 +16,7 @@ End-to-end correctness sweep for the native 3D implicit-GEMM conv
 path. Each shape runs both:
 
   - `dispatch_amd_4wave_conv3d` (the new path being added by this PR),
-  - `conv_miopen[conv_rank=3, ...]` (the reference, autotuned per
+  - `conv_miopen[filter_is_fcrs=False]` (the reference, autotuned per
     shape via MIOpen's Find mode).
 
 and asserts the two outputs match within the BF16 reduction-order
@@ -49,8 +49,8 @@ from nn.conv.gpu.amd.dispatch_3d import dispatch_amd_4wave_conv3d
 def _permute_qrscf_to_fcqrs_host[
     dtype: DType
 ](
-    src_ptr: UnsafePointer[mut=False, Scalar[dtype], _],
-    dst_ptr: UnsafePointer[mut=True, Scalar[dtype], _],
+    src_ptr: ImmPointer[Scalar[dtype], _],
+    dst_ptr: MutPointer[Scalar[dtype], _],
     *,
     Q: Int,
     R: Int,
@@ -79,7 +79,7 @@ def test_4wave_conv3d_vs_miopen[
     C_in: Int,
     C_out: Int,
     # Output spatial dims — caller computes (Mojo's comptime evaluator
-    # doesn't bind locally-derived `comptime D_out = ...` cleanly into
+    # doesn't bind locally-derived `comptime D_out: DType = ...` cleanly into
     # `Idx[D_out]` template positions in 5D row_major calls; passing
     # them as explicit function template params sidesteps the issue.
     D_out: Int,
@@ -114,78 +114,43 @@ def test_4wave_conv3d_vs_miopen[
     comptime K = Q * R * S * C_in
 
     print(
-        "== test_4wave_conv3d_vs_miopen:",
-        " N=",
-        N,
-        " D=",
-        D,
-        " H=",
-        H,
-        " W=",
-        W,
-        " C_in=",
-        C_in,
-        " C_out=",
-        C_out,
-        " Q=",
-        Q,
-        " R=",
-        R,
-        " S=",
-        S,
-        " stride=",
-        stride_d,
-        "x",
-        stride_h,
-        "x",
-        stride_w,
-        " pad=",
-        pad_d,
-        "x",
-        pad_h,
-        "x",
-        pad_w,
-        " D_out=",
-        D_out,
-        " H_out=",
-        H_out,
-        " W_out=",
-        W_out,
+        t"== test_4wave_conv3d_vs_miopen:  N= {N}  D= {D}  H= {H}  W= {W} "
+        t" C_in= {C_in}  C_out= {C_out}  Q= {Q}  R= {R}  S= {S}  stride="
+        t" {stride_d} x {stride_h} x {stride_w}  pad= {pad_d} x {pad_h} x"
+        t" {pad_w}  D_out= {D_out}  H_out= {H_out}  W_out= {W_out}"
     )
 
     # -------- Allocate buffers --------
-    var input_dev = ctx.enqueue_create_buffer[DType.bfloat16](
-        N * D * H * W * C_in
-    )
-    var filter_qrscf_dev = ctx.enqueue_create_buffer[DType.bfloat16](
+    var input_dev = ctx.enqueue_create_buffer[.bfloat16](N * D * H * W * C_in)
+    var filter_qrscf_dev = ctx.enqueue_create_buffer[.bfloat16](
         Q * R * S * C_in * C_out
     )
-    var filter_fcqrs_dev = ctx.enqueue_create_buffer[DType.bfloat16](
+    var filter_fcqrs_dev = ctx.enqueue_create_buffer[.bfloat16](
         C_out * C_in * Q * R * S
     )
-    var output_qrscf_dev = ctx.enqueue_create_buffer[DType.bfloat16](
+    var output_qrscf_dev = ctx.enqueue_create_buffer[.bfloat16](
         N * D_out * H_out * W_out * C_out
     )
-    var output_fcqrs_dev = ctx.enqueue_create_buffer[DType.bfloat16](
+    var output_fcqrs_dev = ctx.enqueue_create_buffer[.bfloat16](
         N * D_out * H_out * W_out * C_out
     )
-    var output_miopen_dev = ctx.enqueue_create_buffer[DType.bfloat16](
+    var output_miopen_dev = ctx.enqueue_create_buffer[.bfloat16](
         N * D_out * H_out * W_out * C_out
     )
 
     # -------- Init random input + filters --------
-    var input_host = ctx.enqueue_create_host_buffer[DType.bfloat16](
+    var input_host = ctx.enqueue_create_host_buffer[.bfloat16](
         N * D * H * W * C_in
     )
-    var filter_qrscf_host = ctx.enqueue_create_host_buffer[DType.bfloat16](
+    var filter_qrscf_host = ctx.enqueue_create_host_buffer[.bfloat16](
         Q * R * S * C_in * C_out
     )
     rand(input_host.unsafe_ptr(), N * D * H * W * C_in)
     rand(filter_qrscf_host.unsafe_ptr(), Q * R * S * C_in * C_out)
-    var filter_fcqrs_host = ctx.enqueue_create_host_buffer[DType.bfloat16](
+    var filter_fcqrs_host = ctx.enqueue_create_host_buffer[.bfloat16](
         C_out * C_in * Q * R * S
     )
-    _permute_qrscf_to_fcqrs_host[DType.bfloat16](
+    _permute_qrscf_to_fcqrs_host[.bfloat16](
         filter_qrscf_host.unsafe_ptr(),
         filter_fcqrs_host.unsafe_ptr(),
         Q=Q,
@@ -251,12 +216,12 @@ def test_4wave_conv3d_vs_miopen[
         ),
     )
 
-    var stride_idx = IndexList[3](stride_d, stride_h, stride_w)
-    var dilation_idx = IndexList[3](1, 1, 1)
-    var pad_idx = IndexList[3](pad_d, pad_h, pad_w)
+    var stride_idx = (stride_d, stride_h, stride_w)
+    var dilation_idx = (1, 1, 1)
+    var pad_idx = (pad_d, pad_h, pad_w)
 
     # -------- MIOpen reference (3D conv, QRSCF filter) --------
-    conv_miopen[conv_rank=3, filter_is_fcrs=False](
+    conv_miopen[filter_is_fcrs=False](
         input_tt,
         filter_qrscf_tt,
         output_miopen_tt,
@@ -313,13 +278,13 @@ def test_4wave_conv3d_vs_miopen[
 
     # -------- Compare both legs to MIOpen --------
     comptime output_elems = M_total * C_out
-    var output_qrscf_host_cmp = ctx.enqueue_create_host_buffer[DType.bfloat16](
+    var output_qrscf_host_cmp = ctx.enqueue_create_host_buffer[.bfloat16](
         output_elems
     )
-    var output_fcqrs_host_cmp = ctx.enqueue_create_host_buffer[DType.bfloat16](
+    var output_fcqrs_host_cmp = ctx.enqueue_create_host_buffer[.bfloat16](
         output_elems
     )
-    var output_miopen_host_cmp = ctx.enqueue_create_host_buffer[DType.bfloat16](
+    var output_miopen_host_cmp = ctx.enqueue_create_host_buffer[.bfloat16](
         output_elems
     )
     ctx.enqueue_copy(output_qrscf_host_cmp, output_qrscf_dev)
@@ -354,20 +319,12 @@ def test_4wave_conv3d_vs_miopen[
     var qrscf_pass = (max_diff_qrscf < abs_tolerance) or (rel_q < 0.01)
     var fcqrs_pass = (max_diff_fcqrs < abs_tolerance) or (rel_f < 0.01)
     print(
-        "  QRSCF: max_abs_diff=",
-        max_diff_qrscf,
-        " L1_rel=",
-        rel_q,
-        " pass=",
-        qrscf_pass,
+        t"  QRSCF: max_abs_diff= {max_diff_qrscf}  L1_rel= {rel_q}  pass="
+        t" {qrscf_pass}"
     )
     print(
-        "  FCQRS: max_abs_diff=",
-        max_diff_fcqrs,
-        " L1_rel=",
-        rel_f,
-        " pass=",
-        fcqrs_pass,
+        t"  FCQRS: max_abs_diff= {max_diff_fcqrs}  L1_rel= {rel_f}  pass="
+        t" {fcqrs_pass}"
     )
     if not qrscf_pass:
         raise Error("QRSCF leg failed correctness vs MIOpen")

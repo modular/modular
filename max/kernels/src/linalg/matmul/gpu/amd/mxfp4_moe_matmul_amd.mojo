@@ -29,7 +29,7 @@ applied to the lane's `(M=lane%16, K-group=lane/16)` slot) see the AMD
 CDNA4 ISA section 7.2.1.
 """
 
-from std.gpu import (
+from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     WARP_SIZE,
     block_idx,
@@ -38,22 +38,25 @@ from std.gpu import (
     warp_id,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from std.math import align_up, ceildiv
-from std.memory import AddressSpace
-from std.sys import simd_width_of
+from std.sys import align_of, simd_width_of
 from std.utils import StaticTuple
 
-from layout import Coord, Idx, TensorLayout, TileTensor
+from layout import (
+    Coord,
+    TensorLayout,
+    TensorEngine,
+    TileTensor,
+)
 from layout._utils import make_amd_buffer_resource
 from layout.tile_tensor import stack_allocation
-from layout.tile_layout import col_major, row_major
+from layout.layout import col_major, row_major
 
 from linalg.arch.amd.block_scaled_mma import (
     CDNA4F8F6F4MatrixFormat,
     cdna4_block_scaled_mfma,
 )
-from structured_kernels.amd_tile_io import RegTileLoader
 
 from .block_scaled_preshuffle_loaders import (
     PreshuffledBLoader,
@@ -93,7 +96,7 @@ struct InputRowMode(TrivialRegisterPassable):
     comptime TOKEN_SLOT = Self(1)  # A_row = t*topk + s (stage2 / down)
 
 
-@always_inline
+@inline(.always)
 def _xcd_wgm_swizzle(
     wgid_raw: Int, num_pid_m: Int, num_pid_n: Int
 ) -> Tuple[Int, Int]:
@@ -189,12 +192,12 @@ struct MXFP4MoERoutedMatmul[
         N_padded_scale: Int,
     ](
         c: TileTensor[mut=True, ...],
-        a_tt: TileTensor[DType.uint8, ...],
-        b_pre_tt: TileTensor[DType.uint8, ...],
-        sfa_pre_tt: TileTensor[DType.uint8, ...],
-        sfb_pre_tt: TileTensor[DType.uint8, ...],
-        sorted_token_ids: TileTensor[DType.uint32, ...],
-        expert_ids: TileTensor[DType.int32, ...],
+        a_tt: TileTensor[.uint8, ...],
+        b_pre_tt: TileTensor[.uint8, ...],
+        sfa_pre_tt: TileTensor[.uint8, ...],
+        sfb_pre_tt: TileTensor[.uint8, ...],
+        sorted_token_ids: TileTensor[.uint32, ...],
+        expert_ids: TileTensor[.int32, ...],
         num_tokens: Int32,
         size_expert_ids: Int32,
     ):
@@ -219,13 +222,13 @@ struct MXFP4MoERoutedMatmul[
         comptime if Self.enable_swizzle:
             comptime num_pid_n = ceildiv(N, Self.BN)
             var num_pid_m = _size_expert_ids
-            var wgid_raw = Int(block_idx.y) * num_pid_n + Int(block_idx.x)
+            var wgid_raw = block_idx.y * num_pid_n + block_idx.x
             var pid = _xcd_wgm_swizzle(wgid_raw, num_pid_m, num_pid_n)
             bx = pid[0]
             by_n = pid[1]
         else:
-            bx = Int(block_idx.y)
-            by_n = Int(block_idx.x)
+            bx = block_idx.y
+            by_n = block_idx.x
         var bx_m = bx * Self.sort_block_m
 
         # NOTE: flydsl-style routing producers can elide empty experts
@@ -244,7 +247,7 @@ struct MXFP4MoERoutedMatmul[
         var warp_m, warp_n = divmod(wid, Self.num_warps_n)
 
         # ---- Decode expert_id, build per-expert / per-block TileTensors ----
-        var expert_id_i32 = expert_ids[Coord(bx)]
+        var expert_id_i32 = expert_ids[bx]
 
         # TODO: confirm no production routing producer emits -1; if not,
         # drop the predicate and update the test fixtures to express
@@ -257,46 +260,30 @@ struct MXFP4MoERoutedMatmul[
         comptime sfb_per_expert_bytes = N_padded_scale * K_SCALES
         comptime sfa_per_block_bytes = Self.sort_block_m * K_SCALES
 
-        var b_pre_expert = TileTensor[
-            mut=False, dtype=DType.uint8, origin=ImmutAnyOrigin
-        ](
-            (b_pre_tt.ptr + expert_id * b_per_expert_bytes)
-            .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin]()
-            .address_space_cast[AddressSpace.GENERIC](),
-            row_major(Coord(Idx[1], Idx[b_per_expert_bytes])),
+        var b_pre_expert = b_pre_tt.tile[1, b_per_expert_bytes](
+            Coord(0, expert_id)
         )
-        var sfb_pre_expert = TileTensor[
-            mut=False, dtype=DType.uint8, origin=ImmutAnyOrigin
-        ](
-            (sfb_pre_tt.ptr + expert_id * sfb_per_expert_bytes)
-            .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin]()
-            .address_space_cast[AddressSpace.GENERIC](),
-            row_major(Coord(Idx[1], Idx[sfb_per_expert_bytes])),
+        var sfb_pre_expert = sfb_pre_tt.tile[1, sfb_per_expert_bytes](
+            Coord(0, expert_id)
         )
-        var sfa_pre_block = TileTensor[
-            mut=False, dtype=DType.uint8, origin=ImmutAnyOrigin
-        ](
-            (sfa_pre_tt.ptr + bx * sfa_per_block_bytes)
-            .as_imm()
-            .unsafe_origin_cast[ImmutAnyOrigin]()
-            .address_space_cast[AddressSpace.GENERIC](),
-            row_major(Coord(Idx[1], Idx[sfa_per_block_bytes])),
+        var sfa_pre_block = sfa_pre_tt.tile[1, sfa_per_block_bytes](
+            Coord(0, bx)
         )
 
         # ---- Loaders ----
-        var b_loader = PreshuffledBLoader[N=N, K_BYTES=K_BYTES](b_pre_expert)
+        var b_loader = PreshuffledBLoader[N=N, K_BYTES=K_BYTES](
+            b_pre_expert.reshape(b_pre_expert.layout)
+        )
         var sfa_loader = PreshuffledScaleLoader[
             MN_padded=Self.sort_block_m, K_SCALES=K_SCALES
-        ](sfa_pre_block)
+        ](sfa_pre_block.reshape(sfa_pre_block.layout))
         var sfb_loader = PreshuffledScaleLoader[
             MN_padded=N_padded_scale, K_SCALES=K_SCALES
-        ](sfb_pre_expert)
+        ](sfb_pre_expert.reshape(sfb_pre_expert.layout))
         var a_bc = make_amd_buffer_resource(a_tt)
 
         # ---- SMEM for A ----
-        var a_smem = stack_allocation[DType.uint8, AddressSpace.SHARED](
+        var a_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[Self.BM, Self.BK_BYTES]()
         )
 
@@ -307,9 +294,8 @@ struct MXFP4MoERoutedMatmul[
         comptime a_loads_per_tile = Self.BM // load_thread_rows
         comptime load_layout = row_major[load_thread_rows, load_thread_cols]()
 
-        var thread_idx_x = Int(thread_idx.x)
-        var row_thread = thread_idx_x // load_thread_cols
-        var col_thread = thread_idx_x % load_thread_cols
+        var thread_idx_x = thread_idx.x
+        var row_thread, col_thread = divmod(thread_idx_x, load_thread_cols)
 
         # Decode (t, s) per row this thread will load. Cached across K-iters.
         # TOKEN_ID:   A_row = t        (stage1; multiple slots share the same A row)
@@ -318,7 +304,7 @@ struct MXFP4MoERoutedMatmul[
         comptime for i in range(a_loads_per_tile):
             var local_row = row_thread + i * load_thread_rows
             var sorted_row_idx = bx_m + local_row
-            var fused = sorted_token_ids[Coord(sorted_row_idx)]
+            var fused = sorted_token_ids[sorted_row_idx]
             var t = Int(fused & UInt32(0xFFFFFF))
             comptime if (
                 Self.INPUT_ROW_MODE._value == InputRowMode.TOKEN_ID._value
@@ -330,11 +316,11 @@ struct MXFP4MoERoutedMatmul[
 
         # ---- Per-warp accumulator ----
         var c_acc = StaticTuple[
-            SIMD[DType.float32, Self.C_FRAG_SIZE],
+            SIMD[.float32, Self.C_FRAG_SIZE],
             Self.num_m_mmas * Self.num_n_mmas,
         ]()
         comptime for i in range(Self.num_m_mmas * Self.num_n_mmas):
-            c_acc[i] = SIMD[DType.float32, Self.C_FRAG_SIZE](0.0)
+            c_acc[i] = SIMD[.float32, Self.C_FRAG_SIZE](0.0)
 
         # ---- K-loop ----
         comptime num_k_iters = K_BYTES // Self.BK_BYTES
@@ -352,12 +338,11 @@ struct MXFP4MoERoutedMatmul[
                     + k_iter * Self.BK_BYTES
                     + col_thread * simd_width
                 )
-                var data = a_bc.load[DType.uint8, simd_width](Int32(a_byte_off))
+                var data = a_bc.load[.uint8, simd_width](Int32(a_byte_off))
                 var local_row = row_thread + i * load_thread_rows
-                var smem_byte_off = (
-                    local_row * Self.BK_BYTES + col_thread * simd_width
+                a_smem.store[alignment=align_of[DType.uint8]()](
+                    Coord(local_row, col_thread * simd_width), data
                 )
-                a_smem.raw_store[width=simd_width](smem_byte_off, data)
             barrier()
 
             # 2. Per-warp inner: scale-pack loop, ds_read A, load B + scales, MFMA.
@@ -372,7 +357,7 @@ struct MXFP4MoERoutedMatmul[
 
             comptime for sp in range(Self.num_scale_packs_per_BK):
                 var a_frags = StaticTuple[
-                    SIMD[DType.uint8, Self.FRAG_W_BYTES],
+                    SIMD[.uint8, Self.FRAG_W_BYTES],
                     Self.pack_K * Self.num_m_mmas,
                 ]()
                 comptime for ikxdl in range(Self.pack_K):
@@ -385,12 +370,13 @@ struct MXFP4MoERoutedMatmul[
                             .vectorize[1, Self.FRAG_W_BYTES]()
                             .distribute[lane_layout](lane_id())
                         )
-                        a_frags[ikxdl * Self.num_m_mmas + m] = a_frag.raw_load[
-                            width=Self.FRAG_W_BYTES
-                        ](0)
+                        a_frags[ikxdl * Self.num_m_mmas + m] = a_frag.load[
+                            width=Self.FRAG_W_BYTES,
+                            alignment=align_of[DType.uint8](),
+                        ](Coord(0, 0))
 
                 var b_frags = StaticTuple[
-                    SIMD[DType.uint8, Self.FRAG_W_BYTES],
+                    SIMD[.uint8, Self.FRAG_W_BYTES],
                     Self.pack_K * Self.num_n_mmas,
                 ]()
                 comptime for ikxdl in range(Self.pack_K):
@@ -453,7 +439,7 @@ struct MXFP4MoERoutedMatmul[
                     + i
                 )
                 var sorted_row_idx = bx_m + local_row
-                var fused = sorted_token_ids[Coord(sorted_row_idx)]
+                var fused = sorted_token_ids[sorted_row_idx]
                 var t = Int(fused & UInt32(0xFFFFFF))
                 var s = Int(fused >> UInt32(24))
                 c_dst_rows[i] = t * Self.topk + s
@@ -469,9 +455,7 @@ struct MXFP4MoERoutedMatmul[
                 var acc = c_acc[m_mma * Self.num_n_mmas + n_mma]
                 comptime for i in range(Self.C_FRAG_SIZE):
                     if row_valids[i]:
-                        c[Coord(c_dst_rows[i], c_col)] = acc[i].cast[
-                            out_dtype
-                        ]()
+                        c[c_dst_rows[i], c_col] = acc[i].cast[out_dtype]()
 
 
 # Thin host-launchable wrapper around `MXFP4MoERoutedMatmul.run`.
@@ -509,14 +493,23 @@ def _mxfp4_moe_matmul_routed_kernel[
     BK_ELEMS: Int,
     num_warps_m: Int,
     num_warps_n: Int,
+    CEngine: TensorEngine,
+    AEngine: TensorEngine,
+    BEngine: TensorEngine,
+    SFAEngine: TensorEngine,
+    SFBEngine: TensorEngine,
+    STIEngine: TensorEngine,
+    EIEngine: TensorEngine,
 ](
-    c: TileTensor[mut=True, out_dtype, CLayout, MutAnyOrigin],
-    a: TileTensor[DType.uint8, ALayout, ImmutAnyOrigin],
-    b_pre: TileTensor[DType.uint8, BLayout, ImmutAnyOrigin],
-    sfa_pre: TileTensor[DType.uint8, SFALayout, ImmutAnyOrigin],
-    sfb_pre: TileTensor[DType.uint8, SFBLayout, ImmutAnyOrigin],
-    sorted_token_ids: TileTensor[DType.uint32, STILayout, ImmutAnyOrigin],
-    expert_ids: TileTensor[DType.int32, EILayout, ImmutAnyOrigin],
+    c: TileTensor[mut=True, out_dtype, CLayout, MutAnyOrigin, Engine=CEngine],
+    a: TileTensor[.uint8, ALayout, ImmAnyOrigin, Engine=AEngine],
+    b_pre: TileTensor[.uint8, BLayout, ImmAnyOrigin, Engine=BEngine],
+    sfa_pre: TileTensor[.uint8, SFALayout, ImmAnyOrigin, Engine=SFAEngine],
+    sfb_pre: TileTensor[.uint8, SFBLayout, ImmAnyOrigin, Engine=SFBEngine],
+    sorted_token_ids: TileTensor[
+        .uint32, STILayout, ImmAnyOrigin, Engine=STIEngine
+    ],
+    expert_ids: TileTensor[.int32, EILayout, ImmAnyOrigin, Engine=EIEngine],
     num_tokens: Int32,
     size_expert_ids: Int32,
 ):
@@ -553,12 +546,12 @@ def mxfp4_moe_matmul_amd_routed[
     num_warps_n: Int = 2,
 ](
     c: TileTensor[mut=True, ...],
-    a: TileTensor[DType.uint8, ...],
-    b_pre: TileTensor[DType.uint8, ...],
-    sfa_pre: TileTensor[DType.uint8, ...],
-    sfb_pre: TileTensor[DType.uint8, ...],
-    sorted_token_ids: TileTensor[DType.uint32, ...],
-    expert_ids: TileTensor[DType.int32, ...],
+    a: TileTensor[.uint8, ...],
+    b_pre: TileTensor[.uint8, ...],
+    sfa_pre: TileTensor[.uint8, ...],
+    sfb_pre: TileTensor[.uint8, ...],
+    sorted_token_ids: TileTensor[.uint32, ...],
+    expert_ids: TileTensor[.int32, ...],
     num_tokens: Int,
     size_expert_ids: Int,
     ctx: DeviceContext,
@@ -636,6 +629,13 @@ def mxfp4_moe_matmul_amd_routed[
         BK_ELEMS,
         num_warps_m,
         num_warps_n,
+        type_of(c).Engine,
+        type_of(a).Engine,
+        type_of(b_pre).Engine,
+        type_of(sfa_pre).Engine,
+        type_of(sfb_pre).Engine,
+        type_of(sorted_token_ids).Engine,
+        type_of(expert_ids).Engine,
     ]
     ctx.enqueue_function[kernel](
         c,
@@ -647,8 +647,10 @@ def mxfp4_moe_matmul_amd_routed[
         expert_ids,
         Int32(num_tokens),
         Int32(size_expert_ids),
-        grid_dim=(ceildiv(N, Kernel.BN), size_expert_ids),
-        block_dim=Kernel.num_threads,
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(ceildiv(N, Kernel.BN), size_expert_ids),
+            block_dim=Kernel.num_threads,
+        ),
     )
 
 
@@ -657,12 +659,12 @@ def mxfp4_moe_matmul_amd_routed_dispatch[
     INPUT_ROW_MODE: InputRowMode = InputRowMode.TOKEN_ID,
 ](
     c: TileTensor[mut=True, ...],
-    a: TileTensor[DType.uint8, ...],
-    b_pre: TileTensor[DType.uint8, ...],
-    sfa_pre: TileTensor[DType.uint8, ...],
-    sfb_pre: TileTensor[DType.uint8, ...],
-    sorted_token_ids: TileTensor[DType.uint32, ...],
-    expert_ids: TileTensor[DType.int32, ...],
+    a: TileTensor[.uint8, ...],
+    b_pre: TileTensor[.uint8, ...],
+    sfa_pre: TileTensor[.uint8, ...],
+    sfb_pre: TileTensor[.uint8, ...],
+    sorted_token_ids: TileTensor[.uint32, ...],
+    expert_ids: TileTensor[.int32, ...],
     num_tokens: Int,
     size_expert_ids: Int,
     max_tokens_per_expert: Int,

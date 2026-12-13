@@ -23,6 +23,7 @@ max_length=131072
 export MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM=0
 
 extra_pipelines_args=(
+  --no-prefer-module-v3
   --ep-size 8
   --data-parallel-degree 2
   --device-graph-capture
@@ -33,5 +34,8 @@ extra_pipelines_args=(
 # llm-fuzz knobs. Empty scenarios runs the tool's full default suite.
 model_profile=minimax-m3
 scenarios=
-k2vv_mode=
 circuit_breaker=0
+
+# Skip the known MiniMax-M3 failures (the official MiniMax API fails them too).
+# shellcheck source=/dev/null
+source "$(dirname "${BASH_SOURCE[0]}")/../minimax-m3-known-failures.sh"

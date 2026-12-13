@@ -18,20 +18,20 @@
 # RUN: cat %t/test_compile_via_param/test_compile_via_param.ptx | FileCheck %s
 # RUN: rm -fr %t/test_compile_via_param/
 
-from std.gpu import thread_idx
+from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
 
 
 def test_compile_function() raises:
     print("== test_compile_function")
 
-    def kernel(x: Pointer[Int, MutAnyOrigin]):
+    def kernel[x_origin: MutOrigin](x: Pointer[Int, x_origin]):
         x[unsafe_offset=0] = thread_idx.x
 
     # CHECK: tid.x
 
     with DeviceContext() as ctx:
-        _ = ctx.compile_function[kernel]()
+        _ = ctx.compile_function[kernel[MutUntrackedOrigin]]()
 
 
 def main() raises:

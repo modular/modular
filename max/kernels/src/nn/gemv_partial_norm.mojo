@@ -38,15 +38,14 @@ expresses this.
 """
 
 from std.math import ceildiv, rsqrt
-from std.builtin.device_passable import DevicePassable
-from std.memory import AddressSpace
 from std.atomic import Atomic, Ordering, fence
+from std.sys import align_of
 from std.sys.info import _is_sm_100x_or_newer, simd_width_of, size_of
 from std.time import global_perf_counter_ns
 
 import max.gpu.primitives.block as block
-import std.gpu.primitives.warp as warp
-from std.gpu import (
+import max.gpu.primitives.warp as warp
+from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
     WARP_SIZE,
     block_idx,
@@ -55,7 +54,7 @@ from std.gpu import (
     warp_id,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, get_gpu_target
+from max.gpu.host import DeviceContext
 from max.gpu.memory import cp_async_bulk_prefetch
 from max.gpu.primitives.grid_controls import (
     PDLLevel,
@@ -68,12 +67,11 @@ from layout import (
     Coord,
     Idx,
     TensorLayout,
+    TensorEngine,
     TileTensor,
     row_major,
     stack_allocation as tt_stack_allocation,
 )
-from std.utils import IndexList
-from std.utils.index import Index
 from std.utils.numerics import get_accum_type
 from std.utils.static_tuple import StaticTuple
 
@@ -137,6 +135,11 @@ def gemv_partial_norm_kernel[
     a_layout: TensorLayout,
     b_layout: TensorLayout,
     gamma_layout: TensorLayout,
+    normed_engine: TensorEngine,
+    unnormed_engine: TensorEngine,
+    a_engine: TensorEngine,
+    b_engine: TensorEngine,
+    gamma_engine: TensorEngine,
     TraceBufT: TraceBuf,
     //,
     simd_width: Int,
@@ -145,12 +148,16 @@ def gemv_partial_norm_kernel[
     enable_trace: Bool = False,
     pdl_level: PDLLevel = PDLLevel(),
 ](
-    normed_output: TileTensor[c_type, normed_layout, MutAnyOrigin],
-    unnormed_output: TileTensor[c_type, unnormed_layout, MutAnyOrigin],
-    act: TileTensor[a_type, a_layout, ImmutAnyOrigin],
-    weight: TileTensor[b_type, b_layout, ImmutAnyOrigin],
-    gamma: TileTensor[a_type, gamma_layout, ImmutAnyOrigin],
-    finish_counter: UnsafePointer[Scalar[DType.int32], MutAnyOrigin],
+    normed_output: TileTensor[
+        c_type, normed_layout, MutAnyOrigin, Engine=normed_engine
+    ],
+    unnormed_output: TileTensor[
+        c_type, unnormed_layout, MutAnyOrigin, Engine=unnormed_engine
+    ],
+    act: TileTensor[a_type, a_layout, ImmAnyOrigin, Engine=a_engine],
+    weight: TileTensor[b_type, b_layout, ImmAnyOrigin, Engine=b_engine],
+    gamma: TileTensor[a_type, gamma_layout, ImmAnyOrigin, Engine=gamma_engine],
+    finish_counter: MutPointer[Int32, MutAnyOrigin],
     trace_buf: TraceBufT,
     eps: Float32,
     n: Int32,
@@ -177,6 +184,11 @@ def gemv_partial_norm_kernel[
         a_layout: Layout of `act`.
         b_layout: Layout of `weight`.
         gamma_layout: Layout of `gamma`.
+        normed_engine: Engine policy of `normed_output`.
+        unnormed_engine: Engine policy of `unnormed_output`.
+        a_engine: Engine policy of `act`.
+        b_engine: Engine policy of `weight`.
+        gamma_engine: Engine policy of `gamma`.
         TraceBufT: Trace-buffer implementation (`NullTrace` or
             `GmemTrace`). Pass `NullTrace` for zero-overhead untraced
             runs.
@@ -231,18 +243,18 @@ def gemv_partial_norm_kernel[
     comptime if enable_trace:
         if tid == 0:
             trace_buf.store(
-                Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 0,
+                block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 0,
                 UInt64(global_perf_counter_ns()),
             )
 
     var tile_w = tt_stack_allocation[
         dtype=b_type,
-        address_space=AddressSpace.LOCAL,
+        address_space=.local,
         alignment=simd_width * size_of[b_type](),
     ](row_major[tile_n, simd_width]())
-    var acc = tt_stack_allocation[
-        dtype=accum_type, address_space=AddressSpace.LOCAL
-    ](row_major[1, tile_n]()).fill(0)
+    var acc = tt_stack_allocation[dtype=accum_type, address_space=.local](
+        row_major[1, tile_n]()
+    ).fill(0)
 
     comptime WeightVecType = SIMD[b_type, simd_width]
     comptime NativeVecType = SIMD[a_type, simd_width]
@@ -253,7 +265,7 @@ def gemv_partial_norm_kernel[
     comptime if enable_trace:
         if tid == 0:
             trace_buf.store(
-                Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 1,
+                block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 1,
                 UInt64(global_perf_counter_ns()),
             )
 
@@ -266,7 +278,7 @@ def gemv_partial_norm_kernel[
         comptime for i in range(tile_n):
             var vec_weight_tile = weight_tile.vectorize[1, simd_width]()
             var b_vec = vec_weight_tile[i, thread_idx.x]
-            tile_w.store(Coord(i, Idx[0]), b_vec)
+            tile_w.store((i, Idx[0]), b_vec)
 
         var act_vec = act_tile.vectorize[1, simd_width]()[0, thread_idx.x]
         var act_native = act_vec
@@ -287,9 +299,9 @@ def gemv_partial_norm_kernel[
     comptime k_warp_num = num_threads // WARP_SIZE
     var wid = warp_id()
     var lid = lane_id()
-    var shmem = tt_stack_allocation[
-        dtype=accum_type, address_space=AddressSpace.SHARED
-    ](row_major[1, tile_n * k_warp_num]())
+    var shmem = tt_stack_allocation[dtype=accum_type, address_space=.shared](
+        row_major[1, tile_n * k_warp_num]()
+    )
 
     comptime for ni in range(tile_n):
         var val = warp.sum(acc[0, ni])
@@ -300,7 +312,7 @@ def gemv_partial_norm_kernel[
     comptime if enable_trace:
         if tid == 0:
             trace_buf.store(
-                Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 2,
+                block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 2,
                 UInt64(global_perf_counter_ns()),
             )
 
@@ -323,7 +335,7 @@ def gemv_partial_norm_kernel[
         # redundant prefetches (L2 coalesces but the issues are wasted).
         if block_idx.y == 0 and tid == 0:
             cp_async_bulk_prefetch(
-                gamma.ptr, Int32(_n_normed * size_of[a_type]())
+                gamma.unsafe_ptr(), Int32(_n_normed * size_of[a_type]())
             )
 
     if tid == 0:
@@ -339,7 +351,7 @@ def gemv_partial_norm_kernel[
 
             comptime if enable_trace:
                 trace_buf.store(
-                    Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 3,
+                    block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 3,
                     UInt64(global_perf_counter_ns()),
                 )
 
@@ -349,11 +361,11 @@ def gemv_partial_norm_kernel[
             # global-last arriver's fetch_add makes every peer's
             # writes visible when it reads normed_output back below.
             var prev_global = Atomic[Int32, scope=DEVICE_SCOPE].fetch_add[
-                ordering=Ordering.ACQUIRE_RELEASE
+                ordering=.acquire_release
             ](finish_counter, Int32(1))
             comptime if enable_trace:
                 trace_buf.store(
-                    Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 4,
+                    block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 4,
                     UInt64(global_perf_counter_ns()),
                 )
             is_last_block = prev_global == num_normed_blocks - Int32(1)
@@ -376,7 +388,7 @@ def gemv_partial_norm_kernel[
     # later `normed_output` load happens-after peer writes.
     if tid == 0:
         if is_last_block:
-            fence[ordering=Ordering.ACQUIRE, scope=DEVICE_SCOPE]()
+            fence[ordering=.acquire, scope=DEVICE_SCOPE]()
         shmem[0, 0] = Scalar[accum_type](1) if is_last_block else Scalar[
             accum_type
         ](0)
@@ -388,7 +400,7 @@ def gemv_partial_norm_kernel[
             comptime if enable_trace:
                 if tid == 0:
                     trace_buf.store(
-                        Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 5,
+                        block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 5,
                         UInt64(global_perf_counter_ns()),
                     )
 
@@ -402,15 +414,15 @@ def gemv_partial_norm_kernel[
             var vec_data = SIMD[accum_type, simd_width](0)
             var gamma_val = SIMD[a_type, simd_width](0)
             if idx < _n_normed:
-                vec_data = normed_output.load[simd_width](
-                    Coord(Idx[0], idx)
-                ).cast[accum_type]()
-                gamma_val = gamma.load[simd_width](Coord(idx))
+                vec_data = normed_output.load[simd_width]((Idx[0], idx)).cast[
+                    accum_type
+                ]()
+                gamma_val = gamma.load[simd_width]((idx,))
 
             comptime if enable_trace:
                 if tid == 0:
                     trace_buf.store(
-                        Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 6,
+                        block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 6,
                         UInt64(global_perf_counter_ns()),
                     )
 
@@ -420,7 +432,7 @@ def gemv_partial_norm_kernel[
             comptime if enable_trace:
                 if tid == 0:
                     trace_buf.store(
-                        Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 7,
+                        block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 7,
                         UInt64(global_perf_counter_ns()),
                     )
 
@@ -431,12 +443,12 @@ def gemv_partial_norm_kernel[
             if idx < _n_normed:
                 var gamma_accum = gamma_val.cast[accum_type]()
                 var out = (vec_data * norm_factor * gamma_accum).cast[c_type]()
-                normed_output.store[simd_width](Coord(Idx[0], idx), out)
+                normed_output.store((Idx[0], idx), out)
 
             comptime if enable_trace:
                 if tid == 0:
                     trace_buf.store(
-                        Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 8,
+                        block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 8,
                         UInt64(global_perf_counter_ns()),
                     )
 
@@ -444,7 +456,7 @@ def gemv_partial_norm_kernel[
             # between successive kernel launches provides visibility
             # for the next launch's readers.
             if tid == 0:
-                finish_counter[0] = Scalar[DType.int32](0)
+                finish_counter.unsafe_store(Int32(0))
 
     comptime if pdl_level > PDLLevel.OFF:
         launch_dependent_grids()
@@ -452,7 +464,7 @@ def gemv_partial_norm_kernel[
     comptime if enable_trace:
         if tid == 0:
             trace_buf.store(
-                Int(block_idx.y) * GEMV_TRACE_EVENTS_PER_BLOCK + 9,
+                block_idx.y * GEMV_TRACE_EVENTS_PER_BLOCK + 9,
                 UInt64(global_perf_counter_ns()),
             )
 
@@ -479,7 +491,7 @@ def _gemv_partial_norm_fused[
     weight: TileTensor[mut=False, a_type, ...],
     gamma: TileTensor[mut=False, a_type, ...],
     eps: Float32,
-    finish_counter: UnsafePointer[mut=True, Scalar[DType.int32], _],
+    finish_counter: MutPointer[Int32, _],
     trace_buf: TraceBufT,
     ctx: DeviceContext,
 ) raises:
@@ -495,12 +507,16 @@ def _gemv_partial_norm_fused[
     comptime assert act.rank == 2 and weight.rank == 2
     comptime assert normed_output.rank == 2 and unnormed_output.rank == 2
     comptime assert gamma.flat_rank == 1
+    comptime assert normed_output.element_size == 1
+    comptime assert unnormed_output.element_size == 1
+    comptime assert act.element_size == 1
+    comptime assert weight.element_size == 1
+    comptime assert gamma.element_size == 1
 
     var m = Int(act.dim[0]())
-    assert m == 1, (
-        "gemv_and_partial_norm fused path is GEMV-only (M=1); got M="
-        + String(m)
-        + ". Use matmul + rms_norm_gpu for M>1."
+    assert m == 1, String(
+        t"gemv_and_partial_norm fused path is GEMV-only (M=1); got M={m}. Use"
+        t" matmul + rms_norm_gpu for M>1."
     )
 
     var k = Int(act.dim[1]())
@@ -508,7 +524,7 @@ def _gemv_partial_norm_fused[
     var n_unnormed = Int(unnormed_output.dim[1]())
     var n = n_normed + n_unnormed
 
-    comptime simd_width = simd_width_of[a_type, target=get_gpu_target()]()
+    comptime simd_width = simd_width_of[a_type, target=ctx.target]()
     assert (
         n_normed % tile_n == 0
     ), "n_normed must be divisible by tile_n in the fused kernel"
@@ -529,12 +545,17 @@ def _gemv_partial_norm_fused[
         a_layout=type_of(act).LayoutType,
         b_layout=type_of(weight).LayoutType,
         gamma_layout=type_of(gamma).LayoutType,
+        normed_engine=type_of(normed_output).Engine,
+        unnormed_engine=type_of(unnormed_output).Engine,
+        a_engine=type_of(act).Engine,
+        b_engine=type_of(weight).Engine,
+        gamma_engine=type_of(gamma).Engine,
         TraceBufT=TraceBufT,
         simd_width=simd_width,
         tile_n=tile_n,
         num_threads=num_threads,
         enable_trace=enable_trace,
-        pdl_level=pdl_level,
+        pdl_level=PDLLevel.ON,
     ]
     ctx.enqueue_function[kernel](
         normed_output,
@@ -544,14 +565,14 @@ def _gemv_partial_norm_fused[
         gamma,
         finish_counter,
         trace_buf,
-        eps.cast[DType.float32](),
+        eps.cast[.float32](),
         Int32(n),
         Int32(k),
         Int32(n_normed),
         Int32(num_normed_blocks),
         grid_dim=(1, num_blocks),
         block_dim=num_threads,
-        attributes=pdl_launch_attributes(pdl_level),
+        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
@@ -560,14 +581,14 @@ def _gemv_partial_norm_unfused_with_scratch[
     a_type: DType,
     //,
     transpose_b: Bool,
+    eps: Float32,
     pdl_level: PDLLevel,
 ](
     normed_output: TileTensor[mut=True, c_type, ...],
     act: TileTensor[mut=False, a_type, ...],
     weight: TileTensor[mut=False, a_type, ...],
     gamma: TileTensor[mut=False, a_type, ...],
-    eps: Float32,
-    y_scratch: UnsafePointer[mut=True, Scalar[c_type], _],
+    y_scratch: MutPointer[Scalar[c_type], _],
     ctx: DeviceContext,
 ) raises:
     """Unfused 2-launch path using caller-provided y scratch.
@@ -596,39 +617,37 @@ def _gemv_partial_norm_unfused_with_scratch[
     var n_normed = Int(gamma.dim[0]())
     var n = Int(weight.dim[0]())
 
-    var y_layout = row_major(Coord(m, n))
+    var y_layout = row_major(m, n)
     var y = TileTensor[c_type, type_of(y_layout)](y_scratch, y_layout)
 
     _matmul_gpu[transpose_b=transpose_b](y, act, weight, ctx)
 
-    @always_inline
-    @__copy_capture(y)
-    @__parameter
-    def input_fn[width: Int](coords: Coord) -> SIMD[c_type, width]:
-        var idx = y.layout(coords)
-        return y.ptr.load[width=width](idx)
+    @inline(.always)
+    def input_fn[width: Int](coords: Coord) {var y} -> SIMD[c_type, width]:
+        return y.load[width=width, alignment=align_of[c_type]()](coords)
 
-    @always_inline
-    @__copy_capture(normed_output)
-    @__parameter
+    @inline(.always)
     def output_fn[
         width: SIMDLength, alignment: Int
-    ](coords: Coord, val: SIMD[c_type, width]) -> None:
-        var idx = normed_output.layout(coords)
-        normed_output.ptr.store[width=width, alignment=alignment](idx, val)
+    ](coords: Coord, val: SIMD[c_type, width]) {var normed_output} -> None:
+        normed_output.store[alignment=alignment](coords, val)
 
-    var gamma_c = rebind[TileTensor[c_type, gamma.LayoutType, gamma.origin]](
-        gamma
-    )
+    var gamma_c = rebind[
+        TileTensor[c_type, gamma.LayoutType, gamma.origin, Engine=gamma.Engine]
+    ](gamma)
     # `rms_norm_gpu` migrated to a `Coord` shape boundary (softmax PR #88203);
     # `[M, N_normed]` is built at runtime so an all-dynamic `Coord` is passed.
     rms_norm_gpu[
-        2, input_fn, output_fn, multiply_before_cast=True, pdl_level=pdl_level
+        2,
+        epsilon=eps,
+        weight_offset=Float32(0.0),
+        multiply_before_cast=True,
+        pdl_level=pdl_level,
     ](
+        input_fn,
+        output_fn,
         Coord(m, n_normed),
         gamma_c,
-        eps,
-        Scalar[c_type](0.0),
         ctx,
     )
 
@@ -643,6 +662,7 @@ def gemv_and_partial_norm[
     a_type: DType,
     //,
     *,
+    eps: Float32,
     transpose_b: Bool = True,
     fused: Bool = True,
     tile_n: Int = 4,
@@ -654,7 +674,6 @@ def gemv_and_partial_norm[
     act: TileTensor[mut=False, a_type, ...],
     weight: TileTensor[mut=False, a_type, ...],
     gamma: TileTensor[mut=False, a_type, ...],
-    eps: Float32,
     ctx: DeviceContext,
 ) raises:
     """Computes `y = act @ weight.T`, then partitions `y` into a normed
@@ -663,6 +682,7 @@ def gemv_and_partial_norm[
     Parameters:
         c_type: Output dtype.
         a_type: Activation / weight / gamma dtype.
+        eps: RMS norm epsilon.
         transpose_b: If `True`, `weight` is row-major `[N, K]` used as
             `weight.T`.
         fused: Compile-time flag. `True` (default) selects the single-
@@ -684,7 +704,6 @@ def gemv_and_partial_norm[
         act: `[M, K]` activations.
         weight: `[N, K]` weights (when `transpose_b=True`).
         gamma: `[N_normed]` RMS norm scale.
-        eps: RMS norm epsilon.
         ctx: Device context.
 
     Raises:
@@ -697,8 +716,8 @@ def gemv_and_partial_norm[
     var n = n_normed + n_unnormed
 
     comptime if fused:
-        var counter_buf = ctx.enqueue_create_buffer[DType.int32](1)
-        ctx.enqueue_memset(counter_buf, Scalar[DType.int32](0))
+        var counter_buf = ctx.enqueue_create_buffer[.int32](1)
+        ctx.enqueue_memset(counter_buf, Int32(0))
         _gemv_partial_norm_fused[
             transpose_b=transpose_b,
             pdl_level=pdl_level,
@@ -720,166 +739,14 @@ def gemv_and_partial_norm[
         var y_buf = ctx.enqueue_create_buffer[c_type](m * n)
         _gemv_partial_norm_unfused_with_scratch[
             transpose_b=transpose_b,
+            eps=eps,
             pdl_level=pdl_level,
         ](
             normed_output,
             act,
             weight,
             gamma,
-            eps,
             y_buf.unsafe_ptr(),
             ctx,
         )
         _ = y_buf^
-
-
-def gemv_and_partial_norm_unfused_with_scratch[
-    c_type: DType,
-    a_type: DType,
-    //,
-    *,
-    transpose_b: Bool = True,
-    pdl_level: PDLLevel = PDLLevel(),
-](
-    normed_output: TileTensor[mut=True, c_type, ...],
-    act: TileTensor[mut=False, a_type, ...],
-    weight: TileTensor[mut=False, a_type, ...],
-    gamma: TileTensor[mut=False, a_type, ...],
-    eps: Float32,
-    y_scratch: UnsafePointer[Scalar[c_type], MutAnyOrigin],
-    ctx: DeviceContext,
-) raises:
-    """Unfused 2-launch path with caller-provided y scratch.
-
-    Launches exactly two kernels:
-
-    1. A matmul into `y_scratch`. After the matmul,
-       `y_scratch[:, :M * N]` holds the FULL output `y = act @ weight.T`.
-    2. `rms_norm_gpu` reads `y_scratch[:, :N_normed]` and writes the
-       normalized values into `normed_output`. After this call,
-       `normed_output` holds `rms_norm(y[:, :N_normed], gamma, eps)`.
-
-    The unnormed tail lives as `y_scratch[:, N_normed:]`; the caller
-    takes a view, no slice copy.
-
-    Parameters:
-        c_type: Output dtype (of `y_scratch` and `normed_output`).
-        a_type: Activation / weight / gamma dtype. Must equal
-            `c_type`; `rms_norm_gpu` uses a single dtype for input
-            and gamma.
-        transpose_b: If `True`, `weight` is row-major `[N, K]` used
-            as `weight.T`.
-        pdl_level: Programmatic Dependent Launch level, forwarded to
-            `rms_norm_gpu` to chain with downstream kernels.
-
-    Args:
-        normed_output: `[M, N_normed]` output buffer. Holds
-            `rms_norm(y[:, :N_normed], gamma, eps)` on return.
-        act: `[M, K]` activations.
-        weight: `[N, K]` weights (when `transpose_b=True`).
-        gamma: `[N_normed]` RMS norm scale.
-        eps: RMS norm epsilon.
-        y_scratch: Caller-provided `[M, N]` device buffer (at least
-            `M * N` elements of `c_type`). Holds the full matmul
-            output `y = act @ weight.T` on return.
-        ctx: Device context.
-
-    Raises:
-        Error: If either kernel launch fails.
-    """
-    _gemv_partial_norm_unfused_with_scratch[
-        transpose_b=transpose_b, pdl_level=pdl_level
-    ](
-        normed_output,
-        act,
-        weight,
-        gamma,
-        eps,
-        y_scratch,
-        ctx,
-    )
-
-
-def gemv_and_partial_norm_with_scratch[
-    c_type: DType,
-    a_type: DType,
-    TraceBufT: TraceBuf = NullTrace,
-    //,
-    *,
-    transpose_b: Bool = True,
-    pdl_level: PDLLevel = PDLLevel(),
-    tile_n: Int = 4,
-    num_threads: Int = 256,
-    enable_trace: Bool = False,
-](
-    normed_output: TileTensor[mut=True, c_type, ...],
-    unnormed_output: TileTensor[mut=True, c_type, ...],
-    act: TileTensor[mut=False, a_type, ...],
-    weight: TileTensor[mut=False, a_type, ...],
-    gamma: TileTensor[mut=False, a_type, ...],
-    eps: Float32,
-    finish_counter: UnsafePointer[Scalar[DType.int32], MutAnyOrigin],
-    ctx: DeviceContext,
-    trace_buf: TraceBufT = NullTrace(),
-) raises:
-    """Fused path with caller-provided scratch.
-
-    `finish_counter` must be zero-initialized on first use. The kernel
-    resets it to zero before returning so the same buffer can be
-    reused across calls without an external memset.
-
-    Set `enable_trace=True` and pass a `GmemTrace(ptr)` to record per-
-    block timestamps into `ptr` (sized `num_normed_blocks *
-    GEMV_TRACE_EVENTS_PER_BLOCK` u64s). When disabled (default), the
-    trace path dead-code-eliminates, yielding byte-identical PTX to
-    the untraced kernel.
-
-    Parameters:
-        c_type: Output dtype.
-        a_type: Activation / weight / gamma dtype.
-        TraceBufT: Trace-buffer implementation. Defaults to `NullTrace`
-            for zero-overhead untraced runs.
-        transpose_b: If `True`, `weight` is row-major `[N, K]` used
-            as `weight.T`.
-        pdl_level: Programmatic Dependent Launch level.
-        tile_n: Comptime tile width in columns.
-        num_threads: Comptime threads per block.
-        enable_trace: When `True`, record per-phase timestamps into
-            `trace_buf`. When `False` (default), all record sites
-            compile away.
-
-    Args:
-        normed_output: `[M, N_normed]` output buffer. Holds
-            `rms_norm(y[:, :N_normed], gamma, eps)` on return.
-        unnormed_output: `[M, N - N_normed]` output buffer. Holds
-            `y[:, N_normed:]` on return.
-        act: `[M, K]` activations.
-        weight: `[N, K]` weights (when `transpose_b=True`).
-        gamma: `[N_normed]` RMS norm scale.
-        eps: RMS norm epsilon.
-        finish_counter: Single-`Int32` device counter. Must be
-            zero-initialized on first use; the kernel resets it to
-            zero before returning.
-        ctx: Device context.
-        trace_buf: Trace-buffer instance. Defaults to `NullTrace()`.
-
-    Raises:
-        Error: If the kernel launch fails.
-    """
-    _gemv_partial_norm_fused[
-        transpose_b=transpose_b,
-        pdl_level=pdl_level,
-        tile_n=tile_n,
-        num_threads=num_threads,
-        enable_trace=enable_trace,
-    ](
-        normed_output,
-        unnormed_output,
-        act,
-        weight,
-        gamma,
-        eps,
-        finish_counter,
-        trace_buf,
-        ctx,
-    )

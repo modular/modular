@@ -19,8 +19,8 @@ of threads needed and can improve efficiency by reusing atom data across
 multiple grid point calculations.
 """
 
-from std.math import sqrt
-from std.gpu import block_idx, thread_idx, block_dim
+from std.math import ceildiv, sqrt
+from max.gpu import block_idx, thread_idx, block_dim
 from max.gpu.host import DeviceContext
 from std.itertools import product
 
@@ -31,8 +31,8 @@ comptime COARSEN_FACTOR = 4
 
 
 def cenergy_coarsening_kernel(
-    energygrid: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-    atoms: UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin],
+    energygrid: MutPointer[Float32, MutUntrackedOrigin],
+    atoms: ImmPointer[Float32, ImmUntrackedOrigin],
     grid_x_dev: Int32,
     grid_y_dev: Int32,
     gridspacing: Float32,
@@ -104,11 +104,11 @@ def cenergy_coarsening_kernel(
 
 
 def cenergy_cpu_reference(
-    energygrid: UnsafePointer[mut=True, Float32, _],
+    energygrid: MutPointer[Float32, _],
     grid: GridDim,
     gridspacing: Float32,
     z: Float32,
-    atoms: UnsafePointer[mut=False, Float32, _],
+    atoms: ImmPointer[Float32, _],
     numatoms: Int,
 ):
     """CPU reference implementation for verification."""
@@ -142,35 +142,34 @@ def main() raises:
     var grid_size = vol_dim.x * vol_dim.y * vol_dim.z
 
     # Allocate host memory
-    var h_atoms = alloc[Float32](atoms_size)
-    var h_energygrid_cpu = alloc[Float32](grid_size)
-    var h_energygrid_gpu = alloc[Float32](grid_size)
+    var h_atoms = List(length=atoms_size, fill=Float32(0))
+    var h_energygrid_cpu = List(length=grid_size, fill=Float32(0))
+    var h_energygrid_gpu = List(length=grid_size, fill=Float32(0))
 
-    init_atoms(h_atoms, numatoms, gridspacing, vol_dim.x, vol_dim.y, vol_dim.z)
-    for i in range(grid_size):
-        h_energygrid_cpu[i] = 0.0
-        h_energygrid_gpu[i] = 0.0
+    init_atoms(
+        h_atoms.unsafe_ptr(),
+        numatoms,
+        gridspacing,
+        vol_dim.x,
+        vol_dim.y,
+        vol_dim.z,
+    )
 
     # Allocate device memory
-    var d_atoms = ctx.enqueue_create_buffer[DType.float32](atoms_size)
-    var d_energygrid = ctx.enqueue_create_buffer[DType.float32](grid_size)
+    var d_atoms = ctx.enqueue_create_buffer[.float32](atoms_size)
+    var d_energygrid = ctx.enqueue_create_buffer[.float32](grid_size)
 
     ctx.enqueue_copy(d_atoms, h_atoms)
 
     # Initialize device grid to zero
-    var h_zeros = alloc[Float32](grid_size)
-    for i in range(grid_size):
-        h_zeros[i] = 0.0
+    var h_zeros = List(length=grid_size, fill=Float32(0))
     ctx.enqueue_copy(d_energygrid, h_zeros)
-    h_zeros.free()
 
     # Grid X dimension is reduced by COARSEN_FACTOR
     comptime BLOCK_DIM_X = 16
     comptime BLOCK_DIM_Y = 16
-    var grid_dim_x = (vol_dim.x + BLOCK_DIM_X * COARSEN_FACTOR - 1) // (
-        BLOCK_DIM_X * COARSEN_FACTOR
-    )
-    var grid_dim_y = (vol_dim.y + BLOCK_DIM_Y - 1) // BLOCK_DIM_Y
+    var grid_dim_x = ceildiv(vol_dim.x, BLOCK_DIM_X * COARSEN_FACTOR)
+    var grid_dim_y = ceildiv(vol_dim.y, BLOCK_DIM_Y)
 
     ctx.enqueue_function[cenergy_coarsening_kernel](
         d_energygrid,
@@ -184,20 +183,27 @@ def main() raises:
         block_dim=(BLOCK_DIM_X, BLOCK_DIM_Y, 1),
     )
     ctx.synchronize()
+    # Keep `h_zeros` alive until its async copy completes.
+    _ = h_zeros^
 
     ctx.enqueue_copy(h_energygrid_gpu, d_energygrid)
     ctx.synchronize()
 
     # CPU verification
     cenergy_cpu_reference(
-        h_energygrid_cpu, vol_dim, gridspacing, z_coord, h_atoms, numatoms
+        h_energygrid_cpu.unsafe_ptr(),
+        vol_dim,
+        gridspacing,
+        z_coord,
+        h_atoms.unsafe_ptr(),
+        numatoms,
     )
 
-    if verify_grid(h_energygrid_cpu, h_energygrid_gpu, vol_dim.x * vol_dim.y):
+    if verify_grid(
+        h_energygrid_cpu.unsafe_ptr(),
+        h_energygrid_gpu.unsafe_ptr(),
+        vol_dim.x * vol_dim.y,
+    ):
         print("Figure 21.8 (Coarsening) Passed!")
     else:
         print("Figure 21.8 (Coarsening) Failed!")
-
-    h_atoms.free()
-    h_energygrid_cpu.free()
-    h_energygrid_gpu.free()

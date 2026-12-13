@@ -11,18 +11,17 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# DOC: max/develop/custom-ops-matmul.mdx
+# DOC: develop/custom-ops-matmul.mdx
 
 from std.math import ceildiv
 from std.math.uutils import udivmod
-from std.sys.info import has_accelerator, has_amd_gpu_accelerator, simd_width_of
+from std.sys.info import has_accelerator, simd_width_of
 
 import extensibility
 
-from max.gpu.host import DeviceContext
-from std.gpu import (
+from max.gpu.host import DeviceContext, default_accelerator
+from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
-    WARP_SIZE,
     block_dim,
     block_idx,
     thread_idx,
@@ -35,107 +34,60 @@ from max.gpu.memory import (
     async_copy_wait_all,
 )
 from layout import (
+    coord,
+    ImmTileTensor,
+    MutTileTensor,
     TensorLayout,
     TileTensor,
     col_major,
     row_major,
     stack_allocation,
 )
-from layout.layout_tensor import Layout, LayoutTensor, copy_dram_to_sram_async
-from layout.tensor_core import TensorCore
-from layout.tile_io import GenericToSharedAsyncTileCopier
+from layout.math import outer_product_acc
+from layout.tensor_core import TensorCore, get_mma_shape
+from layout.tile_io import GenericToSharedAsyncTileCopier, copy_dram_to_sram
 
-from extensibility import InputTensor, ManagedTensorSlice, OutputTensor
+from extensibility import Input, Output, Tensor, TileTensorable
 
 from std.utils import StaticTuple
+from std.utils.coord import Coord
 from std.utils.index import Index
 
 # The number of threads per block to use for the optimized kernels
 # Used only in llvm_metadata for MAX_THREADS_PER_BLOCK_METADATA
 # Not the most performant for all kernels, used sparingly on nvidia accelerators
 
-comptime OPTIMIZED_NUM_THREADS = 256 if has_amd_gpu_accelerator() else 1024
+comptime OPTIMIZED_NUM_THREADS = 256 if default_accelerator().is_amd_gpu() else 1024
 
 # The block size to use for the optimized kernels
-comptime OPTIMIZED_BLOCK_SIZE = 16 if has_amd_gpu_accelerator() else 32
+comptime OPTIMIZED_BLOCK_SIZE = 16 if default_accelerator().is_amd_gpu() else 32
 
 
 # ===-----------------------------------------------------------------------=== #
-# Outer-product accumulator for `TileTensor`
-# ===-----------------------------------------------------------------------=== #
 
-
-@always_inline
-def outer_product_acc(
-    res: TileTensor[mut=True, ...],
-    lhs: TileTensor,
-    rhs: TileTensor,
-) where (
-    type_of(res).flat_rank == 2
-    and type_of(lhs).flat_rank == 1
-    and type_of(rhs).flat_rank == 1
-    and type_of(res).shape_known
-    and type_of(lhs).shape_known
-    and type_of(rhs).shape_known
-):
-    """Updates result tensor with the outer product of two vectors.
-
-    Computes `res += outer(lhs, rhs)` where `lhs` and `rhs` are vectors and
-    `res` is a matrix. This is a `TileTensor` mirror of
-    `layout.math.outer_product_acc`, used so the block-tiled kernels do not
-    need to bridge their register tiles back to `LayoutTensor`.
-
-    Constraints:
-
-        All tensors must have statically known shapes.
-        `res` must be rank 2.
-        `lhs` and `rhs` must be rank 1.
-        `res.shape[0]` `==` `lhs.shape[0]` and `res.shape[1]` `==` `rhs.shape[0]`.
-
-    Args:
-        res: The result matrix to accumulate into, shape (M, N).
-        lhs: The left-hand side vector, shape (M,).
-        rhs: The right-hand side vector, shape (N,).
-    """
-    comptime dtype = res.dtype
-
-    comptime M = type_of(res).LayoutType.static_shape[0]
-    comptime N = type_of(res).LayoutType.static_shape[1]
-
-    comptime assert (
-        type_of(lhs).LayoutType.static_shape[0] == M
-    ), "lhs shape mismatch"
-    comptime assert (
-        type_of(rhs).LayoutType.static_shape[0] == N
-    ), "rhs shape mismatch"
-
-    comptime for i in range(M):
-        comptime for j in range(N):
-            res[i, j] += rebind[res.ElementType](lhs[i].cast[dtype]()) * rebind[
-                res.ElementType
-            ](rhs[j].cast[dtype]())
-
-
-# ===-----------------------------------------------------------------------=== #
 
 # Naive matrix multiplication (CPU)
 # ===-----------------------------------------------------------------------=== #
 
 
 def naive_matrix_multiplication_cpu(
-    output: ManagedTensorSlice,
-    a: ManagedTensorSlice[dtype=output.dtype, rank=output.rank, ...],
-    b: ManagedTensorSlice[dtype=output.dtype, rank=output.rank, ...],
+    output: TileTensor[mut=True, ...],
+    a: TileTensor[output.dtype, ...],
+    b: TileTensor[output.dtype, ...],
 ):
     """A naive matrix multiplication used as a fallback on CPU hardware."""
-    var M = a.shape()[0]
-    var N = b.shape()[1]
-    var K = b.shape()[0]
+    var M = Int(a.dim[0]())
+    var N = Int(b.dim[1]())
+    var K = Int(b.dim[0]())
 
     for row in range(M):
         for col in range(N):
+            var acc = Scalar[output.dtype](0)
             for k in range(K):
-                output[row, col] = output[row, col] + a[row, k] * b[k, col]
+                acc += a.load[width=1](Coord(row, k)) * b.load[width=1](
+                    Coord(k, col)
+                )
+            output.store[width=1](Coord(row, col), acc)
 
 
 # ===-----------------------------------------------------------------------=== #
@@ -153,9 +105,9 @@ def naive_matrix_multiplication[
     BM: Int,
     BN: Int,
 ](
-    a: TileTensor[dtype, a_layout, MutAnyOrigin],
-    b: TileTensor[dtype, b_layout, MutAnyOrigin],
-    c: TileTensor[mut=True, dtype, c_layout, MutAnyOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
 ):
     """
     GEMM kernel that performs matrix multiplication C = A * B.
@@ -176,7 +128,10 @@ def naive_matrix_multiplication[
     This kernel uses a simple for loop structure to compute the matrix
     multiplication. Each thread computes a single element of the output matrix
     C by accumulating the dot product of the corresponding row of A and column
-    of B.
+    of B. The thread mapping deliberately assigns adjacent threads to
+    different rows of the output, so global accesses stay strided: this
+    kernel is the un-optimized baseline that the coalescing kernel improves
+    on.
 
     The kernel assumes that the input matrices A and B are compatible for
     matrix multiplication, i.e., the number of columns in A equals the number
@@ -190,7 +145,9 @@ def naive_matrix_multiplication[
     var N = Int(b.dim[1]())
     var K = Int(b.dim[0]())
 
-    # Calculate the column and row indices for each thread.
+    # Calculate the column and row indices for each thread. Mapping the
+    # x axis to rows keeps this kernel un-coalesced: adjacent threads in
+    # a warp touch rows of `a` that are a full row-stride apart.
     var row = block_dim.x * block_idx.x + thread_idx.x
     var col = block_dim.y * block_idx.y + thread_idx.y
 
@@ -203,8 +160,8 @@ def naive_matrix_multiplication[
             # Multiply the elements and accumulate the result.
             dst_reg = dst_reg + a[row, k_index] * b[k_index, col]
 
-    # Write the final accumulated result to the output matrix.
-    c[row, col] = dst_reg
+        # Write only the output element owned by this in-bounds thread.
+        c[row, col] = dst_reg
 
 
 # ===-----------------------------------------------------------------------=== #
@@ -226,9 +183,9 @@ def coalescing_matrix_multiplication[
     BM: Int,
     BN: Int,
 ](
-    a: TileTensor[dtype, a_layout, MutAnyOrigin],
-    b: TileTensor[dtype, b_layout, MutAnyOrigin],
-    c: TileTensor[mut=True, dtype, c_layout, MutAnyOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
 ):
     """
     GEMM kernel that performs matrix multiplication C = A * B with
@@ -270,14 +227,14 @@ def coalescing_matrix_multiplication[
     # Initialize a register to accumulate the result for this thread.
     var dst_reg: c.ElementType = 0
 
-    # Iterate over the K dimension to compute the dot product.
+    # Iterate over the K dimension and write only the in-bounds element.
     if row < M and col < N:
         for k_index in range(K):
             # Multiply the elements and accumulate the result.
             dst_reg = dst_reg + a[row, k_index] * b[k_index, col]
 
-    # Write the final accumulated result to the output matrix.
-    c[row, col] = dst_reg
+        # Write the final accumulated result to the output matrix.
+        c[row, col] = dst_reg
 
 
 # ===-----------------------------------------------------------------------=== #
@@ -301,9 +258,9 @@ def tiled_matrix_multiplication[
     BK: Int,
     NUM_THREADS: Int,
 ](
-    a: TileTensor[dtype, a_layout, MutAnyOrigin],
-    b: TileTensor[dtype, b_layout, MutAnyOrigin],
-    c: TileTensor[mut=True, dtype, c_layout, MutAnyOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -344,12 +301,12 @@ def tiled_matrix_multiplication[
     var dst = c.tile[BM, BN](block_idx.y, block_idx.x)
 
     # Allocate shared memory for tiles of input matrices A and B
-    var a_smem = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.SHARED
-    ](row_major[BM, BK]())
-    var b_smem = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.SHARED
-    ](row_major[BK, BN]())
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
+        row_major[BM, BK]()
+    )
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
+        row_major[BK, BN]()
+    )
 
     # Initialize the register to accumulate the result
     var dst_reg: c.ElementType = 0
@@ -404,9 +361,9 @@ def tiled_register_matrix_multiplication[
     TM: Int,
     NUM_THREADS: Int,
 ](
-    a: TileTensor[dtype, a_layout, MutAnyOrigin],
-    b: TileTensor[dtype, b_layout, MutAnyOrigin],
-    c: TileTensor[mut=True, dtype, c_layout, MutAnyOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -450,17 +407,17 @@ def tiled_register_matrix_multiplication[
     var dst = c.tile[BM, BN](block_idx.y, block_idx.x).tile[TM, 1](row, col)
 
     # Allocate shared memory for tiles of A and B.
-    var a_smem = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.SHARED
-    ](row_major[BM, BK]())
-    var b_smem = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.SHARED
-    ](row_major[BK, BN]())
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
+        row_major[BM, BK]()
+    )
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
+        row_major[BK, BN]()
+    )
 
     # Allocate a register tile to store the partial results.
-    var dst_reg = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.LOCAL
-    ](row_major[TM]())
+    var dst_reg = stack_allocation[dtype=dtype, address_space=.local](
+        row_major[TM]()
+    )
     dst_reg.copy_from(dst)
 
     # Define the layout for loading tiles of A and B into shared
@@ -520,9 +477,9 @@ def block_tiled_matrix_multiplication[
     TN: Int,
     NUM_THREADS: Int,
 ](
-    a: TileTensor[dtype, a_layout, MutAnyOrigin],
-    b: TileTensor[dtype, b_layout, MutAnyOrigin],
-    c: TileTensor[mut=True, dtype, c_layout, MutAnyOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B.
@@ -567,22 +524,22 @@ def block_tiled_matrix_multiplication[
         partition_row, partition_col
     )
 
-    var a_smem = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.SHARED
-    ](row_major[BM, BK]())
-    var b_smem = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.SHARED
-    ](row_major[BK, BN]())
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
+        row_major[BM, BK]()
+    )
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
+        row_major[BK, BN]()
+    )
 
-    var dst_reg = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.LOCAL
-    ](row_major[TM, TN]())
+    var dst_reg = stack_allocation[dtype=dtype, address_space=.local](
+        row_major[TM, TN]()
+    )
     dst_reg.copy_from(dst)
 
-    var a_reg = stack_allocation[dtype=dtype, address_space=AddressSpace.LOCAL](
+    var a_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM]()
     )
-    var b_reg = stack_allocation[dtype=dtype, address_space=AddressSpace.LOCAL](
+    var b_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TN]()
     )
 
@@ -631,9 +588,9 @@ def block_tiled_vectorized_matrix_multiplication[
     TN: Int,
     NUM_THREADS: Int,
 ](
-    a: TileTensor[dtype, a_layout, MutAnyOrigin],
-    b: TileTensor[dtype, b_layout, MutAnyOrigin],
-    c: TileTensor[mut=True, dtype, c_layout, MutAnyOrigin],
+    a: ImmTileTensor[dtype, a_layout, ImmUntrackedOrigin],
+    b: ImmTileTensor[dtype, b_layout, ImmUntrackedOrigin],
+    c: MutTileTensor[dtype, c_layout, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B with
@@ -685,23 +642,23 @@ def block_tiled_vectorized_matrix_multiplication[
 
     # Allocate shared memory for tiles of A and B.
     # Use column-major layout for A to get the transpose.
-    var a_smem = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.SHARED
-    ](col_major[BM, BK]())
-    var b_smem = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.SHARED
-    ](row_major[BK, BN]())
+    var a_smem = stack_allocation[dtype=dtype, address_space=.shared](
+        col_major[BM, BK]()
+    )
+    var b_smem = stack_allocation[dtype=dtype, address_space=.shared](
+        row_major[BK, BN]()
+    )
 
     # Allocate register tiles to store the partial results and operands.
-    var dst_reg = stack_allocation[
-        dtype=dtype, address_space=AddressSpace.LOCAL
-    ](row_major[TM, TN]())
+    var dst_reg = stack_allocation[dtype=dtype, address_space=.local](
+        row_major[TM, TN]()
+    )
     dst_reg.copy_from(dst)
 
-    var a_reg = stack_allocation[dtype=dtype, address_space=AddressSpace.LOCAL](
+    var a_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TM]()
     )
-    var b_reg = stack_allocation[dtype=dtype, address_space=AddressSpace.LOCAL](
+    var b_reg = stack_allocation[dtype=dtype, address_space=.local](
         row_major[TN]()
     )
 
@@ -762,9 +719,9 @@ def block_tiled_vectorized_matrix_multiplication[
 @__llvm_metadata(MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](256))
 def tensor_core_matrix_multiplication[
     dtype: DType,
-    layout_a: Layout,
-    layout_b: Layout,
-    layout_c: Layout,
+    layout_a: TensorLayout,
+    layout_b: TensorLayout,
+    layout_c: TensorLayout,
     BM: Int,
     BN: Int,
     BK: Int,
@@ -774,9 +731,9 @@ def tensor_core_matrix_multiplication[
     MMA_N: Int,
     MMA_K: Int,
 ](
-    A: LayoutTensor[dtype, layout_a, MutAnyOrigin],
-    B: LayoutTensor[dtype, layout_b, MutAnyOrigin],
-    C: LayoutTensor[dtype, layout_c, MutAnyOrigin],
+    A: ImmTileTensor[dtype, layout_a, ImmUntrackedOrigin],
+    B: ImmTileTensor[dtype, layout_b, ImmUntrackedOrigin],
+    C: MutTileTensor[dtype, layout_c, MutUntrackedOrigin],
 ):
     """
     Tiled GEMM kernel that performs matrix multiplication C = A * B using
@@ -811,9 +768,9 @@ def tensor_core_matrix_multiplication[
     matrix multiplication, i.e., the number of columns in A equals the number
     of rows in B.
     """
-    comptime M = C.shape[0]()  # Number of rows in matrix C
-    comptime N = C.shape[1]()  # Number of columns in matrix C
-    comptime K = A.shape[1]()  # Number of columns in matrix A
+    comptime M = C.static_shape[0]  # Number of rows in matrix C
+    comptime N = C.static_shape[1]  # Number of columns in matrix C
+    comptime K = A.static_shape[1]  # Number of columns in matrix A
 
     # Calculate warp tile coordinates within the block
     var warp_y, warp_x = udivmod(warp_id(), BN // WN)
@@ -828,52 +785,44 @@ def tensor_core_matrix_multiplication[
         WM % MMA_M == 0 and WN % MMA_N == 0 and K % MMA_K == 0
     ), "Warp tile should be an integer multiple of instruction shape"
 
-    # Create tensor core operation object
-    var mma_op = TensorCore[A.dtype, C.dtype, Index(MMA_M, MMA_N, MMA_K)]()
+    # Create the tensor core operation: accumulator type first, then input
+    # type, then the instruction shape.
+    comptime MmaOp = TensorCore[C.dtype, A.dtype, coord[MMA_M, MMA_N, MMA_K]]
+    var mma_op = MmaOp()
+
+    # Accumulator values each lane holds for one MMA tile: MMA_M * MMA_N
+    # divided by the warp size.
+    comptime c_frag_size = MmaOp.c_reg_type.length
 
     # Allocate shared memory for tiles of A and B
-    var A_sram_tile = LayoutTensor[
-        A.dtype,
-        Layout.row_major(BM, BK),
-        MutAnyOrigin,
-        address_space=AddressSpace.SHARED,
-    ].stack_allocation()
-    var B_sram_tile = LayoutTensor[
-        B.dtype,
-        Layout.row_major(BK, BN),
-        MutAnyOrigin,
-        address_space=AddressSpace.SHARED,
-    ].stack_allocation()
-
-    # Allocate register tile for accumulating partial results
-    var c_reg = (
-        LayoutTensor[
-            C.dtype,
-            Layout.row_major(WM // MMA_M, (WN * 4) // MMA_N),
-            MutAnyOrigin,
-            address_space=AddressSpace.LOCAL,
-        ]
-        .stack_allocation()
-        .fill(0)
+    var A_sram_tile = stack_allocation[A.dtype, address_space=.shared](
+        row_major[BM, BK]()
     )
+    var B_sram_tile = stack_allocation[B.dtype, address_space=.shared](
+        row_major[BK, BN]()
+    )
+
+    # Allocate register storage in the tensor-core accumulator order.
+    var c_reg = stack_allocation[C.dtype, address_space=.local](
+        row_major[WM // MMA_M, (WN // MMA_N) * c_frag_size]()
+    ).fill(0)
 
     # Iterate over tiles of A and B in the K dimension
     for k_i in range(K // BK):
-        barrier()  # Synchronize before loading new tiles
-
         # Get the tiles of A and B for the current iteration
         var A_dram_tile = A.tile[BM, BK](block_idx.y, k_i)
         var B_dram_tile = B.tile[BK, BN](k_i, block_idx.x)
 
-        # Load tiles of A and B into shared memory asynchronously
-        copy_dram_to_sram_async[thread_layout=Layout.row_major(4, 8)](
-            A_sram_tile.vectorize[1, 4](), A_dram_tile.vectorize[1, 4]()
+        # Load tiles of A and B into shared memory. The bridged legacy
+        # async copy corrupts the MI355 staging path, so use the native
+        # synchronous copier.
+        copy_dram_to_sram[thread_layout=row_major[4, 8]()](
+            A_sram_tile, A_dram_tile
         )
-        copy_dram_to_sram_async[thread_layout=Layout.row_major(4, 8)](
-            B_sram_tile.vectorize[1, 4](), B_dram_tile.vectorize[1, 4]()
+        copy_dram_to_sram[thread_layout=row_major[4, 8]()](
+            B_sram_tile, B_dram_tile
         )
 
-        async_copy_wait_all()  # Wait for async copies to complete
         barrier()  # Synchronize after loading tiles
 
         # Get the warp tiles of A and B from shared memory
@@ -885,7 +834,7 @@ def tensor_core_matrix_multiplication[
             comptime for mma_m in range(WM // MMA_M):
                 comptime for mma_n in range(WN // MMA_N):
                     # Get the register tile for the current MMA operation
-                    var c_reg_m_n = c_reg.tile[1, 4](mma_m, mma_n)
+                    var c_reg_m_n = c_reg.tile[1, c_frag_size](mma_m, mma_n)
 
                     # Get the MMA tiles of A and B
                     var A_mma_tile = A_warp_tile.tile[MMA_M, MMA_K](
@@ -900,20 +849,19 @@ def tensor_core_matrix_multiplication[
                     var b_reg = mma_op.load_b(B_mma_tile)
 
                     # Perform MMA operation and accumulate the result
-                    var d_reg_m_n = mma_op.mma_op(
-                        a_reg,
-                        b_reg,
-                        c_reg_m_n,
-                    )
+                    var d_reg_m_n = mma_op.mma_op(a_reg, b_reg, c_reg_m_n)
 
                     # Store the accumulated result back to the register tile
                     c_reg_m_n.copy_from(d_reg_m_n)
+
+        # Finish reading the tiles before the next iteration overwrites them.
+        barrier()
 
     # Write the final accumulated results to the output matrix
     comptime for mma_m in range(WM // MMA_M):
         comptime for mma_n in range(WN // MMA_N):
             var C_mma_tile = C_warp_tile.tile[MMA_M, MMA_N](mma_m, mma_n)
-            var c_reg_m_n = c_reg.tile[1, 4](mma_m, mma_n)
+            var c_reg_m_n = c_reg.tile[1, c_frag_size](mma_m, mma_n)
             mma_op.store_d(C_mma_tile, c_reg_m_n)
 
 
@@ -932,22 +880,57 @@ struct MatrixMultiplication[algorithm: StaticString]:
     """
 
     @staticmethod
-    def execute[
-        # The kind of device this will be run on: "cpu" or "gpu"
-        target: StaticString,
-    ](
-        output: OutputTensor[rank=2, ...],
-        a: InputTensor[dtype=output.dtype, rank=output.rank, ...],
-        b: InputTensor[dtype=output.dtype, rank=output.rank, ...],
+    def execute(
+        output: Some[Output & Tensor],
+        a: Some[Input & Tensor],
+        b: Some[Input & Tensor],
         # the context is needed for some GPU calls
         ctx: DeviceContext,
     ) raises:
+        comptime assert conforms_to(type_of(output), TileTensorable)
+        comptime assert conforms_to(type_of(a), TileTensorable)
+        comptime assert conforms_to(type_of(b), TileTensorable)
+        comptime dtype = type_of(output).dtype
+        comptime assert type_of(output).rank == 2
+        comptime assert type_of(a).rank == 2
+        comptime assert type_of(b).rank == 2
+
+        # The kernels take plain pointer-backed views, so rebuild each
+        # argument's view from its pointer and layout.
+        Self.run(
+            TileTensor(
+                ptr=output.to_tile_tensor[dtype]().unsafe_ptr(),
+                layout=output.layout(),
+            ),
+            TileTensor(
+                ptr=a.to_tile_tensor[dtype]().unsafe_ptr(), layout=a.layout()
+            ),
+            TileTensor(
+                ptr=b.to_tile_tensor[dtype]().unsafe_ptr(), layout=b.layout()
+            ),
+            ctx,
+        )
+
+    @staticmethod
+    def run[
+        dtype: DType,
+        c_layout: TensorLayout,
+        a_layout: TensorLayout,
+        b_layout: TensorLayout,
+        //,
+    ](
+        output: TileTensor[mut=True, dtype, c_layout, _],
+        a: TileTensor[dtype, a_layout, _],
+        b: TileTensor[dtype, b_layout, _],
+        ctx: DeviceContext,
+    ) raises:
+        """Runs the selected algorithm on `TileTensor` views of the matrices."""
         # At graph compilation time, we will know what device we are compiling
         # this operation for, so we can specialize it for the target hardware.
-        comptime if target == "gpu":
-            var a_tt = a.to_tile_tensor().as_unsafe_any_origin()
-            var b_tt = b.to_tile_tensor().as_unsafe_any_origin()
-            var out_tt = output.to_tile_tensor().as_unsafe_any_origin()
+        comptime if ctx.target.is_gpu():
+            var a_tt = a.as_imm()
+            var b_tt = b.as_imm()
+            var out_tt = output
 
             var M = Int(a_tt.dim[0]())
             var N = Int(b_tt.dim[1]())
@@ -958,7 +941,7 @@ struct MatrixMultiplication[algorithm: StaticString]:
             gpu_ctx.enqueue_memset(
                 DeviceBuffer[output.dtype](
                     gpu_ctx,
-                    out_tt.ptr,
+                    out_tt.unsafe_ptr(),
                     M * N,
                     owning=False,
                 ),
@@ -995,8 +978,8 @@ struct MatrixMultiplication[algorithm: StaticString]:
                     a_tt,
                     b_tt,
                     out_tt,
-                    grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
-                    block_dim=(BN, BM),
+                    grid_dim=(ceildiv(M, BM), ceildiv(N, BN)),
+                    block_dim=(BM, BN),
                 )
             elif Self.algorithm == "coalescing":
                 comptime BM = OPTIMIZED_BLOCK_SIZE
@@ -1116,26 +1099,27 @@ struct MatrixMultiplication[algorithm: StaticString]:
                 )
             elif Self.algorithm == "tensor_core":
                 comptime if has_accelerator():
-                    var a_layout = a_tt.to_layout_tensor()
-                    var b_layout = b_tt.to_layout_tensor()
-                    var out_layout = out_tt.to_layout_tensor()
-
                     comptime BM = 64
                     comptime BN = 64
                     comptime BK = OPTIMIZED_BLOCK_SIZE
                     comptime WM = 32
-                    comptime WN = WARP_SIZE
-                    # different MMA shapes for AMD and NVIDIA, see:
-                    # https://max.modular.com/api/mojo/layout/tensor_core/TensorCore/
-                    comptime MMA_M = 16
-                    comptime MMA_N = 16 if has_amd_gpu_accelerator() else 8
-                    comptime MMA_K = 4
+                    comptime warp_size = gpu_ctx.default_device_info.warp_size
+                    comptime WN = warp_size
+                    # The instruction shape depends on the GPU vendor and the
+                    # input type: 16x8x8 on NVIDIA and 16x16x4 on AMD CDNA
+                    # for float32 inputs.
+                    comptime mma_shape = get_mma_shape[
+                        output.dtype, output.dtype
+                    ]()
+                    comptime MMA_M = mma_shape[0]
+                    comptime MMA_N = mma_shape[1]
+                    comptime MMA_K = mma_shape[2]
                     comptime NUM_WARPS = (BM // WM) * (BN // WN)
                     comptime tensor_core_matmul_kernel = tensor_core_matrix_multiplication[
                         output.dtype,
-                        a_layout.layout,
-                        b_layout.layout,
-                        out_layout.layout,
+                        type_of(a_tt).LayoutType,
+                        type_of(b_tt).LayoutType,
+                        type_of(out_tt).LayoutType,
                         BM,
                         BN,
                         BK,
@@ -1146,11 +1130,11 @@ struct MatrixMultiplication[algorithm: StaticString]:
                         MMA_K,
                     ]
                     gpu_ctx.enqueue_function[tensor_core_matmul_kernel](
-                        a_layout,
-                        b_layout,
-                        out_layout,
+                        a_tt,
+                        b_tt,
+                        out_tt,
                         grid_dim=(ceildiv(N, BN), ceildiv(M, BM)),
-                        block_dim=(NUM_WARPS * WARP_SIZE),
+                        block_dim=(NUM_WARPS * warp_size),
                     )
                 else:
                     raise Error("Tensor Cores are not available on this device")

@@ -25,62 +25,61 @@ from __future__ import annotations
 import functools
 import math
 from collections.abc import Callable, Iterable, Sequence
-from enum import Enum, auto
+from pathlib import Path
 from typing import Any
 
+from max import tree
 from max.dtype import DType
 from max.graph import (
     BufferType,
     BufferValue,
     DeviceRef,
+    Graph,
     ShardingStrategy,
     TensorType,
     TensorValue,
     TensorValueLike,
+    Type,
     Value,
     ops,
 )
+from max.graph import Module as GraphModule
 from max.graph.quantization import QuantizationEncoding
-from max.nn.comm import Signals
-from max.nn.comm.allreduce import Allreduce
-from max.nn.comm.ep import EPBatchManager
-from max.nn.data_parallelism import split_batch_replicated
-from max.nn.embedding import VocabParallelEmbedding
-from max.nn.kv_cache import KVCacheParamInterface, PagedCacheValues
-from max.nn.layer import LayerList, Module, SubgraphInput
-from max.nn.linear import MLP, ColumnParallelLinear, Linear
-from max.nn.moe import MoE, make_concatenated_gated_activation_fn
-from max.nn.moe.expert_parallel import forward_moe_sharded_layers
-from max.nn.norm import RMSNorm
-from max.nn.rotary_embedding import (
-    Llama3RopeScalingParams,
-    Llama3RotaryEmbedding,
+from max.nn._graph_ops.data_parallel import split_batch_replicated
+from max.nn.activation import GatedActivation
+from max.nn.kv_cache import (
+    KVCacheParamInterface,
+    KVCacheParams,
+    MultiKVCacheParams,
+    PagedCacheValues,
 )
-from max.nn.transformer import forward_sequential_layers
-from max.nn.transformer.distributed_transformer import (
+from max.nn.legacy.comm import Signals
+from max.nn.legacy.comm.allreduce import Allreduce
+from max.nn.legacy.comm.ep import EPBatchManager
+from max.nn.legacy.embedding import VocabParallelEmbedding
+from max.nn.legacy.layer import LayerList, Module
+from max.nn.legacy.linear import MLP, ColumnParallelLinear, Linear
+from max.nn.legacy.moe import MoE, make_concatenated_gated_activation_fn
+from max.nn.legacy.moe.expert_parallel import forward_moe_sharded_layers
+from max.nn.legacy.norm import RMSNorm
+from max.nn.legacy.rotary_embedding import Llama3RotaryEmbedding
+from max.nn.legacy.transformer import (
+    DecoderOutputs,
+    forward_sequential_layers,
+    logits_outputs,
+)
+from max.nn.legacy.transformer.distributed_transformer import (
     DistributedLogitsPostprocessMixin,
     forward_sharded_layers,
 )
+from max.nn.outputs import ReturnHiddenStates
+from max.nn.parallelism import ParallelismMode
+from max.nn.rope_scaling import Llama3RopeScalingParams
+from max.tree import Tree
 
 from .layers.attention import Step3p5Attention
 from .layers.moe_gate import Step3p5MoEGate
 from .model_config import Step3p5Config
-
-
-class ParallelismMode(Enum):
-    """Parallelism strategies supported by Step-3.5-Flash.
-
-    - ``TP_TP``: tensor-parallel attention + tensor-parallel MoE (no EP).
-      Allreduce after attention and after MoE.
-    - ``TP_EP``: tensor-parallel attention + expert-parallel MoE.
-      Allreduce after attention; EP combine handles post-MoE reduction.
-    - ``DP_EP``: data-parallel (replicated) attention + expert-parallel MoE.
-      No attention allreduce; EP combine handles post-MoE reduction.
-    """
-
-    TP_TP = auto()
-    TP_EP = auto()
-    DP_EP = auto()
 
 
 def _select_parallelism_mode(
@@ -211,6 +210,8 @@ class Step3p5TransformerBlock(Module):
         self,
         config: Step3p5Config,
         layer_idx: int,
+        cache_layer_idx: int,
+        kv_params: KVCacheParams,
         rope: Llama3RotaryEmbedding,
         create_norm: Callable[..., RMSNorm],
         linear_cls: Callable[..., Linear],
@@ -223,10 +224,7 @@ class Step3p5TransformerBlock(Module):
         self.mode = mode
         self.ep_manager = ep_manager
 
-        # Determine if this is a sliding window layer
-        is_sliding = False
-        if config.layer_types and layer_idx < len(config.layer_types):
-            is_sliding = config.layer_types[layer_idx] == "sliding_attention"
+        is_sliding = config.layer_types[layer_idx] == "sliding_attention"
         self.is_sliding = is_sliding
         self.is_moe = layer_idx in config.moe_layers
 
@@ -243,8 +241,8 @@ class Step3p5TransformerBlock(Module):
             num_attention_heads=num_heads,
             num_key_value_heads=num_kv_heads,
             hidden_size=config.hidden_size,
-            kv_params=config.kv_params,
-            layer_idx=layer_idx,
+            kv_params=kv_params,
+            layer_idx=cache_layer_idx,
             is_sliding=is_sliding,
             sliding_window=config.sliding_window,
             use_head_wise_attn_gate=config.use_head_wise_attn_gate,
@@ -353,6 +351,7 @@ class Step3p5TransformerBlock(Module):
         input_row_offsets: list[TensorValue],
         ep_inputs: list[Value[Any]] | None = None,
     ) -> list[TensorValue]:
+        """Runs the block over its sharded hidden states."""
         # Input layer norm
         norm_xs = forward_sharded_layers(self.input_layernorm_shards, xs)
 
@@ -468,11 +467,13 @@ class Step3p5MoEWithSharedExpert(Module):
                 norm_topk_prob=config.norm_expert_weight,
             ),
             dtype=config.dtype,
-            gated_activation_fn=make_concatenated_gated_activation_fn(
-                ops.silu, swiglu_limit
-            )
-            if swiglu_limit > 0
-            else None,
+            activation=GatedActivation(
+                gated_activation_fn=make_concatenated_gated_activation_fn(
+                    ops.silu, swiglu_limit
+                )
+                if swiglu_limit > 0
+                else None
+            ),
             ep_size=ep_size,
             ep_batch_manager=ep_batch_manager,
         )
@@ -489,6 +490,7 @@ class Step3p5MoEWithSharedExpert(Module):
         )
 
     def __call__(self, x: TensorValue) -> TensorValue:
+        """Routes ``x`` through the experts and adds the shared expert's output."""
         if self._ep_batch_manager is not None:
             # In EP mode, ``forward_moe_sharded_layers`` drives this layer
             # via the per-shard helpers (``gate``, ``_local_ep_compute``,
@@ -510,14 +512,17 @@ class Step3p5MoEWithSharedExpert(Module):
 
     @property
     def gate(self) -> Callable[[TensorValue], tuple[TensorValue, TensorValue]]:
+        """The router these experts share."""
         return self.moe.gate
 
     @property
     def num_experts_per_token(self) -> int:
+        """How many experts each token routes to."""
         return self.moe.num_experts_per_token
 
     @property
     def ep_batch_manager(self) -> EPBatchManager:
+        """The expert-parallel batch manager."""
         assert self._ep_batch_manager is not None, (
             "EPBatchManager must be provided to use expert-parallel forward"
         )
@@ -525,12 +530,14 @@ class Step3p5MoEWithSharedExpert(Module):
 
     @property
     def has_shared_experts(self) -> bool:
+        """Whether the block carries a shared expert."""
         # The shared expert is always present for Step-3.5; advertise that
         # to the EP forward path so it adds the shared-expert output after
         # the combine step.
         return True
 
     def shared_experts(self, x: TensorValue) -> TensorValue:
+        """Runs the shared expert over ``x``."""
         return self.share_expert(x)
 
     def _ep_dispatch_input_scales(self) -> TensorValue | None:
@@ -541,11 +548,14 @@ class Step3p5MoEWithSharedExpert(Module):
         expert_inputs: tuple[TensorValue, ...],
         x: TensorValue,
         estimated_total_m: TensorValue,
-    ) -> TensorValue:
+    ) -> TensorValue | None:
+        # Pure delegation, so it inherits the wrapped layer's contract:
+        # `None` means that layer already sent its output to the peers.
         return self.moe._local_ep_compute(expert_inputs, x, estimated_total_m)
 
     @property
     def sharding_strategy(self) -> ShardingStrategy | None:
+        """How the experts' weights are split across devices."""
         return self.moe.sharding_strategy
 
     @sharding_strategy.setter
@@ -563,6 +573,7 @@ class Step3p5MoEWithSharedExpert(Module):
     def shard(
         self, devices: Iterable[DeviceRef]
     ) -> list[Step3p5MoEWithSharedExpert]:
+        """Splits the experts and the shared expert across ``devices``."""
         devices_list = list(devices)
         moe_shards = self.moe.shard(devices_list)
         share_expert_shards = self.share_expert.shard(devices_list)
@@ -592,6 +603,9 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
     inference.
     """
 
+    layers: LayerList
+    embed_tokens: VocabParallelEmbedding
+
     def __init__(
         self,
         config: Step3p5Config,
@@ -617,7 +631,7 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
         # We store RoPE objects keyed by (theta, rotary_dim, use_scaling) and
         # a per-layer mapping.  freqs_cis access is deferred to __call__
         # (inside the Graph context) since RoPE computation emits graph ops.
-        full_head_dim = config.kv_params.head_dim
+        full_head_dim = config.head_dim
         num_layers = config.num_hidden_layers
         yarn_only = set(config.yarn_only_types)
 
@@ -636,11 +650,7 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
             )
             prf = per_layer_prf[i] if i < len(per_layer_prf) else 1.0
             rotary_dim = int(full_head_dim * prf)
-            layer_type = (
-                config.layer_types[i]
-                if config.layer_types and i < len(config.layer_types)
-                else "full_attention"
-            )
+            layer_type = config.layer_types[i]
             use_scaling = layer_type in yarn_only
             key = (theta, rotary_dim, use_scaling)
             if key not in rope_cache:
@@ -697,20 +707,32 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
 
         # Transformer layers (all share self.rope for the interleaved flag;
         # actual per-layer freqs_cis is passed at call time via _layer_freqs).
-        self.layers = LayerList(
-            [
+        assert isinstance(config.kv_params, MultiKVCacheParams)
+        kv_params_by_type: dict[str, KVCacheParams] = {}
+        for layer_type_key, kv_params_leaf in config.kv_params.children.items():
+            assert isinstance(kv_params_leaf, KVCacheParams)
+            kv_params_by_type[layer_type_key] = kv_params_leaf
+
+        layer_type_counts = {"sliding_attention": 0, "full_attention": 0}
+        layers = []
+        for i in range(config.num_hidden_layers):
+            layer_type = config.layer_types[i]
+            cache_layer_idx = layer_type_counts[layer_type]
+            layer_type_counts[layer_type] += 1
+            layers.append(
                 Step3p5TransformerBlock(
                     config=config,
                     layer_idx=i,
+                    cache_layer_idx=cache_layer_idx,
+                    kv_params=kv_params_by_type[layer_type],
                     rope=self.rope,
                     create_norm=create_norm,
                     linear_cls=linear_cls,
                     mode=self.mode,
                     ep_manager=ep_manager,
                 )
-                for i in range(config.num_hidden_layers)
-            ]
-        )
+            )
+        self.layers = LayerList(layers)
 
         self.subgraph_layer_groups: list[list[int]] = []
         if config.use_subgraphs:
@@ -754,14 +776,16 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
     def __call__(
         self,
         tokens: TensorValueLike,
-        kv_collections: list[PagedCacheValues],
+        sliding_kv_collections: list[PagedCacheValues],
+        global_kv_collections: list[PagedCacheValues],
         return_n_logits: TensorValue,
         input_row_offsets: TensorValue,
         signal_buffers: list[BufferValue],
         host_input_row_offsets: TensorValue | None = None,
         data_parallel_splits: TensorValue | None = None,
         ep_inputs: list[Value[Any]] | None = None,
-    ) -> tuple[TensorValue, ...]:
+    ) -> DecoderOutputs:
+        """Runs the language graph over tokens and the KV collections."""
         # Embeddings
         h = self.embed_tokens(tokens, signal_buffers)
 
@@ -794,9 +818,20 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
 
         def inputs_for_layer(
             idx: int, hs: list[TensorValue]
-        ) -> list[SubgraphInput]:
-            values: list[SubgraphInput] = [
-                ops.constant(idx, DType.uint32, device=DeviceRef.CPU()),
+        ) -> list[Tree[Any]]:
+            layer = self.layers[idx]
+            assert isinstance(layer, Step3p5TransformerBlock)
+            kv_collections = (
+                sliding_kv_collections
+                if layer.is_sliding
+                else global_kv_collections
+            )
+            values: list[Tree[Any]] = [
+                ops.constant(
+                    layer.self_attn.layer_idx,
+                    DType.uint32,
+                    device=DeviceRef.CPU(),
+                ),
                 hs,
                 signal_buffers,
                 kv_collections,
@@ -848,7 +883,7 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
         ],
         signal_buffers: list[BufferValue],
         devices: list[DeviceRef],
-    ) -> tuple[TensorValue, ...]:
+    ) -> DecoderOutputs:
         """Logits post-processing for DP mode.
 
         Each device holds the hidden states for its own batch shard. We
@@ -874,11 +909,14 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
             DType.float32,
         )
 
-        return (last_logits,)
+        return logits_outputs(
+            last_logits, None, None, ReturnHiddenStates.NONE, ()
+        )
 
     def input_types(
         self, kv_params: KVCacheParamInterface
     ) -> tuple[TensorType | BufferType, ...]:
+        """The graph's input types for ``kv_params``."""
         device_ref = self.devices[0]
 
         tokens_type = TensorType(
@@ -919,7 +957,7 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
         signals = Signals(devices=self.devices)
         signal_buffer_types = signals.input_types()
 
-        flattened_kv_types = kv_inputs.flatten()
+        flattened_kv_types = tree.leaves(kv_inputs)
 
         # EP communication buffers are appended at the very end so the
         # graph-builder can split off ``len(ep_manager.input_types())``
@@ -933,4 +971,81 @@ class Step3p5(DistributedLogitsPostprocessMixin, Module):
             + signal_buffer_types
             + flattened_kv_types
             + ep_input_types
+        )
+
+    def trace(
+        self,
+        *input_types: Type[Any],
+        name: str | None = None,
+        module: GraphModule | None = None,
+        custom_extensions: Iterable[Path] = (),
+        is_device_graph: bool = False,
+    ) -> Graph:
+        """Traces the graph, whose inputs are :meth:`input_types`.
+
+        Adapts the flat graph inputs to :meth:`__call__`: splits them into
+        the batch, the data-parallel splits, a signal buffer per device, the
+        sliding-window and global KV caches, and the expert-parallel buffers.
+
+        Args:
+            *input_types: The graph's input types, as :meth:`input_types`
+                returns them.
+            name: The name of the graph. Defaults to the class's qualified
+                name.
+            module: The MLIR module to add the graph to. Defaults to a new
+                module.
+            custom_extensions: Paths to custom kernel libraries the graph
+                uses.
+            is_device_graph: Whether to build a device graph.
+
+        Returns:
+            The traced :class:`~max.graph.Graph`.
+        """
+        n_devices = len(self.devices)
+        kv_params = self.config.kv_params
+
+        def forward(*inputs: Value[Any]) -> DecoderOutputs:
+            inputs_iter = iter(inputs)
+            tokens = next(inputs_iter)
+            input_row_offsets = next(inputs_iter)
+            return_n_logits = next(inputs_iter)
+            host_input_row_offsets = None
+            data_parallel_splits = None
+            if self.mode == ParallelismMode.DP_EP:
+                host_input_row_offsets = next(inputs_iter).tensor
+                data_parallel_splits = next(inputs_iter).tensor
+
+            signal_buffers = [
+                next(inputs_iter).buffer for _ in range(n_devices)
+            ]
+            kv_input_count = len(kv_params.flattened_kv_inputs())
+            kv_inputs = [next(inputs_iter) for _ in range(kv_input_count)]
+            sliding_kv, global_kv = kv_params.unflatten_basic_kv_tree(
+                iter(kv_inputs)
+            )
+            # The EP communication buffers are the tail, present for both
+            # TP_EP and DP_EP.
+            ep_inputs = (
+                list(inputs_iter) if self.ep_manager is not None else None
+            )
+
+            return self(
+                tokens.tensor,
+                sliding_kv,
+                global_kv,
+                return_n_logits.tensor,
+                input_row_offsets.tensor,
+                signal_buffers,
+                host_input_row_offsets=host_input_row_offsets,
+                data_parallel_splits=data_parallel_splits,
+                ep_inputs=ep_inputs,
+            )
+
+        return Graph(
+            type(self).__qualname__ if name is None else name,
+            forward,
+            input_types=input_types,
+            custom_extensions=list(custom_extensions),
+            module=module,
+            is_device_graph=is_device_graph,
         )

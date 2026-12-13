@@ -11,15 +11,15 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.gpu import WARP_SIZE, block_idx, thread_idx
+from max.gpu import WARP_SIZE, block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
-from std.gpu.primitives.id import (
+from max.gpu.primitives.id import (
     lane_id,
     warp_id,
 )
-from std.gpu.primitives.warp import shuffle_up
+from max.gpu.primitives.warp import shuffle_up
 
 
 # ========================== CONFIGURATION ==========================
@@ -28,7 +28,7 @@ comptime NUM_WARPS = BLOCK_DIM // WARP_SIZE
 
 
 # ========================== DEVICE FUNCTIONS ==========================
-@always_inline
+@inline(.always)
 def cond(val: UInt32) -> Bool:
     """Filter: keep only even numbers.
 
@@ -65,9 +65,7 @@ def warp_scan(val: UInt32) -> UInt32:
 
 def block_scan(
     val: UInt32,
-    warp_sums: UnsafePointer[
-        mut=True, UInt32, _, address_space=AddressSpace.SHARED
-    ],
+    warp_sums: MutPointer[UInt32, _, address_space=.shared],
 ) -> UInt32:
     """Block-level inclusive scan.
 
@@ -106,10 +104,8 @@ def block_scan(
 
 def block_exclusive_scan(
     val: UInt32,
-    warp_sums: UnsafePointer[
-        mut=True, UInt32, _, address_space=AddressSpace.SHARED
-    ],
-    temp: UnsafePointer[mut=True, UInt32, _, address_space=AddressSpace.SHARED],
+    warp_sums: MutPointer[UInt32, _, address_space=.shared],
+    temp: MutPointer[UInt32, _, address_space=.shared],
 ) -> UInt32:
     """Convert inclusive scan to exclusive scan.
 
@@ -134,9 +130,9 @@ def block_exclusive_scan(
 
 # ========================== KERNEL CODE ==========================
 def filter_kernel(
-    input: UnsafePointer[UInt32, MutAnyOrigin],
-    output: UnsafePointer[UInt32, MutAnyOrigin],
-    output_size: UnsafePointer[UInt32, MutAnyOrigin],
+    input: ImmPointer[UInt32, ImmUntrackedOrigin],
+    output: MutPointer[UInt32, MutUntrackedOrigin],
+    output_size: MutPointer[UInt32, MutUntrackedOrigin],
     N: UInt32,
 ):
     """Figure 12.8: Simple stable filter kernel using scan.
@@ -151,12 +147,12 @@ def filter_kernel(
     var warp_sums = unsafe_stack_allocation[
         NUM_WARPS,
         UInt32,
-        address_space=AddressSpace.SHARED,
+        address_space=.shared,
     ]()
     var temp = unsafe_stack_allocation[
         BLOCK_DIM,
         UInt32,
-        address_space=AddressSpace.SHARED,
+        address_space=.shared,
     ]()
 
     var i = block_idx.x * BLOCK_DIM + thread_idx.x
@@ -227,7 +223,7 @@ def main() raises:
 
         # Copy results and verify
         var errors = 0
-        with d_input.map_to_host() as h_input:
+        with d_input.map_to_host():
             with d_output.map_to_host() as h_output:
                 # Create reference on CPU
                 var expected_count = 0

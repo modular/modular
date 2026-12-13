@@ -11,15 +11,17 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.gpu import global_idx
+from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal
 
 
-def vec_func(
-    in0: UnsafePointer[Float32, ImmutAnyOrigin],
-    in1: UnsafePointer[Float32, ImmutAnyOrigin],
-    output: UnsafePointer[Float32, MutAnyOrigin],
+def vec_func[
+    in0_origin: ImmOrigin, in1_origin: ImmOrigin, out_origin: MutOrigin
+](
+    in0: ImmPointer[Float32, in0_origin],
+    in1: ImmPointer[Float32, in1_origin],
+    output: MutPointer[Float32, out_origin],
     len_dev: Int32,
     supplement_dev: Int32,
 ):
@@ -35,26 +37,32 @@ def test(ctx: DeviceContext) raises:
     comptime length = 1024
 
     # Allocate the input buffers as sub buffers of a bigger one
-    var in_host = ctx.enqueue_create_host_buffer[DType.float32](2 * length)
-    var out_host = ctx.enqueue_create_host_buffer[DType.float32](length)
+    var in_host = ctx.enqueue_create_host_buffer[.float32](2 * length)
+    var out_host = ctx.enqueue_create_host_buffer[.float32](length)
     ctx.synchronize()
 
     for i in range(length):
         in_host[i] = Float32(i)
         in_host[i + length] = 2
 
-    var in_device = ctx.enqueue_create_buffer[DType.float32](2 * length)
-    var in0_device = in_device.create_sub_buffer[DType.float32](0, length)
-    var in1_device = in_device.create_sub_buffer[DType.float32](length, length)
+    var in_device = ctx.enqueue_create_buffer[.float32](2 * length)
+    var in0_device = in_device.create_sub_buffer[.float32](0, length)
+    var in1_device = in_device.create_sub_buffer[.float32](length, length)
 
-    var out_device = ctx.enqueue_create_buffer[DType.float32](length)
+    var out_device = ctx.enqueue_create_buffer[.float32](length)
 
     ctx.enqueue_copy(in_device, in_host)
 
     var block_dim = 32
     var supplement = 5
 
-    ctx.enqueue_function[vec_func](
+    ctx.enqueue_function[
+        vec_func[
+            ImmOrigin(origin_of(in0_device)),
+            ImmOrigin(origin_of(in1_device)),
+            origin_of(out_device),
+        ]
+    ](
         in0_device,
         in1_device,
         out_device,

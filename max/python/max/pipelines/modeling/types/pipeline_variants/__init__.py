@@ -11,6 +11,14 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+"""Input and output types for each generation modality.
+
+The modalities are text, image, audio, and embeddings.
+"""
+
+from .audio_generation import (
+    AudioGenerationInputs,
+)
 from .embeddings_generation import (
     EmbeddingsContext,
     EmbeddingsGenerationContextType,
@@ -35,6 +43,7 @@ from .text_generation import (
 )
 
 __all__ = [
+    "AudioGenerationInputs",
     "BatchType",
     "CompletedBatchStats",
     "EmbeddingsContext",

@@ -17,10 +17,8 @@ Purpose
 =======
 Phase A9.1 of the MLA decode Layout G design (BM=32, BN=64) requires the
 custom raw-PTX `bulk_mma_ws` wrapper (attention_utils.mojo) to accept
-M=32 even though the Mojo stdlib `_get_f8f6f4_mma_shape`
-(mma_nvidia_sm100.mojo:345) only allows M in {64, 128}.  The custom wrapper
-in MLA decode bypasses the stdlib shape table by feeding the descriptor M
-field directly via `output_shape[0] >> 4`, so M=32 is encoded as `0x2`.
+M=32. The custom wrapper in MLA decode feeds the descriptor M field
+directly via `output_shape[0] >> 4`, so M=32 is encoded as `0x2`.
 
 This test issues exactly two `tcgen05.mma.ws.cta_group::1.kind::f8f6f4`
 instructions on B200 hardware to prove the encoding produces correct
@@ -59,13 +57,13 @@ for the design context.
 """
 
 from std.math import ceildiv
-from std.memory import UnsafePointer, alloc
-from std.random import rand, randn, seed
+from std.memory import alloc
+from std.random import randn, seed
 from std.sys import size_of
 
-from std.gpu import thread_idx, warp_id as get_warp_id
+from max.gpu import thread_idx, warp_id as get_warp_id
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceBuffer, DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.host.info import B200, _is_sm10x_gpu
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.memory import (
@@ -85,14 +83,14 @@ from max.gpu.compute.arch.tcgen05 import (
     tcgen05_release_allocation_lock,
 )
 from layout import (
+    ComptimeInt,
     Coord,
-    Idx,
-    Layout,
-    LayoutTensor,
+    RowMajorLayout,
     TileTensor,
+    coord,
     row_major,
 )
-from layout._utils import ManagedLayoutTensor
+from layout._host_device_tile_tensor import HostDeviceTileTensor
 from layout.tma_async import (
     SharedMemBarrier,
     TMATensorTile,
@@ -102,7 +100,7 @@ from linalg.arch.sm100.mma import smem_descriptor
 from linalg.matmul.gpu import matmul_kernel_naive
 from nn.attention.gpu.nvidia.sm100.attention_utils import bulk_mma_ws, elect
 from std.testing import assert_true
-from std.utils.index import Index, IndexList
+from std.utils.index import Index
 
 # ---------------------------------------------------------------------------
 # Shared compile-time constants
@@ -183,47 +181,49 @@ comptime PV_TOTAL_SMEM = PV_META_OFFSET + 32
 @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
 def qk_smoke_kernel[
-    a_tile_rank: Int,
-    a_tile_shape: IndexList[a_tile_rank],
-    a_desc_shape: IndexList[a_tile_rank],
-    b_tile_rank: Int,
-    b_tile_shape: IndexList[b_tile_rank],
-    b_desc_shape: IndexList[b_tile_rank],
+    a_tile_shape: Coord,
+    a_desc_shape: Coord,
+    b_tile_shape: Coord,
+    b_desc_shape: Coord,
 ](
-    a_tma_op: TMATensorTile[FP8_TYPE, a_tile_rank, a_tile_shape, a_desc_shape],
-    b_tma_op: TMATensorTile[FP8_TYPE, b_tile_rank, b_tile_shape, b_desc_shape],
-    c_output: LayoutTensor[
-        ACC_TYPE, Layout.row_major(QK_M, QK_N), MutAnyOrigin
+    a_tma_op: TMATensorTile[FP8_TYPE, a_tile_shape, a_desc_shape],
+    b_tma_op: TMATensorTile[FP8_TYPE, b_tile_shape, b_desc_shape],
+    c_output: TileTensor[
+        ACC_TYPE,
+        RowMajorLayout[ComptimeInt[QK_M], ComptimeInt[QK_N]],
+        MutAnyOrigin,
     ],
 ):
     """SS .ws MMA: C [32,64] = A [32,576] x B [64,576]^T (FP8 e4m3)."""
 
     # ---- Dynamic SMEM ----
     var smem_base = external_memory[
-        UInt8, address_space=AddressSpace.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
-    var a_smem_ptr = (smem_base + QK_A_OFFSET).bitcast[Scalar[FP8_TYPE]]()
-    var b_smem_ptr = (smem_base + QK_B_OFFSET).bitcast[Scalar[FP8_TYPE]]()
+    var a_smem_ptr = smem_base.unsafe_offset(QK_A_OFFSET).unsafe_bitcast[
+        Scalar[FP8_TYPE]
+    ]()
+    var b_smem_ptr = smem_base.unsafe_offset(QK_B_OFFSET).unsafe_bitcast[
+        Scalar[FP8_TYPE]
+    ]()
 
-    var a_smem_tile = LayoutTensor[
-        FP8_TYPE,
-        Layout.row_major(QK_M, QK_K),
-        address_space=AddressSpace.SHARED,
-        alignment=128,
-    ](a_smem_ptr)
-    var b_smem_tile = LayoutTensor[
-        FP8_TYPE,
-        Layout.row_major(QK_N, QK_K),
-        address_space=AddressSpace.SHARED,
-        alignment=128,
-    ](b_smem_ptr)
+    var a_smem_tile = TileTensor(a_smem_ptr, row_major[QK_M, QK_K]())
+    var b_smem_tile = TileTensor(b_smem_ptr, row_major[QK_N, QK_K]())
 
     # ---- Metadata ----
-    var metadata_ptr = (smem_base + QK_META_OFFSET).bitcast[UInt32]()
+    var metadata_ptr = smem_base.unsafe_offset(QK_META_OFFSET).unsafe_bitcast[
+        UInt32
+    ]()
     var ptr_tmem_addr = metadata_ptr
-    var a_mbar = (metadata_ptr + 2).bitcast[SharedMemBarrier]()
-    var b_mbar = (metadata_ptr + 4).bitcast[SharedMemBarrier]()
-    var mma_mbar = (metadata_ptr + 6).bitcast[SharedMemBarrier]()
+    var a_mbar = metadata_ptr.unsafe_offset(2).unsafe_bitcast[
+        SharedMemBarrier
+    ]()
+    var b_mbar = metadata_ptr.unsafe_offset(4).unsafe_bitcast[
+        SharedMemBarrier
+    ]()
+    var mma_mbar = metadata_ptr.unsafe_offset(6).unsafe_bitcast[
+        SharedMemBarrier
+    ]()
 
     var tid = thread_idx.x
     var wid = get_warp_id()
@@ -272,14 +272,13 @@ def qk_smoke_kernel[
     # ---- Instruction descriptor: M=32, N=64, transpose_b=True ----
     # NOTE: We use UMMAKind.KIND_F8F6F4. The .create method directly encodes
     # output_shape[0] (=32) into the M field via `M >> 4`. There is NO
-    # comptime check that gates M=32; the existing _get_f8f6f4_mma_shape
-    # check is bypassed by calling .create directly (matching the production
+    # comptime check that gates M=32 (matching the production
     # mla_decode_utils.mojo pattern).
     comptime mma_idesc = UMMAInsDescriptor[UMMAKind.KIND_F8F6F4].create[
         ACC_TYPE,  # d_type
         FP8_TYPE,  # a_type
         FP8_TYPE,  # b_type
-        Index[dtype=DType.uint32](QK_M, QK_N),
+        (UInt32(QK_M), UInt32(QK_N)),
         transpose_b=True,
     ]()
 
@@ -352,47 +351,49 @@ def qk_smoke_kernel[
 @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
 @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
 def pv_smoke_kernel[
-    a_tile_rank: Int,
-    a_tile_shape: IndexList[a_tile_rank],
-    a_desc_shape: IndexList[a_tile_rank],
-    b_tile_rank: Int,
-    b_tile_shape: IndexList[b_tile_rank],
-    b_desc_shape: IndexList[b_tile_rank],
+    a_tile_shape: Coord,
+    a_desc_shape: Coord,
+    b_tile_shape: Coord,
+    b_desc_shape: Coord,
 ](
-    a_tma_op: TMATensorTile[FP8_TYPE, a_tile_rank, a_tile_shape, a_desc_shape],
-    b_tma_op: TMATensorTile[FP8_TYPE, b_tile_rank, b_tile_shape, b_desc_shape],
-    c_output: LayoutTensor[
-        ACC_TYPE, Layout.row_major(PV_M, PV_N), MutAnyOrigin
+    a_tma_op: TMATensorTile[FP8_TYPE, a_tile_shape, a_desc_shape],
+    b_tma_op: TMATensorTile[FP8_TYPE, b_tile_shape, b_desc_shape],
+    c_output: TileTensor[
+        ACC_TYPE,
+        RowMajorLayout[ComptimeInt[PV_M], ComptimeInt[PV_N]],
+        MutAnyOrigin,
     ],
 ):
     """SS .ws MMA: C [32,512] = A [32,64] x B [512,64] (mn-major B, FP8)."""
 
     var smem_base = external_memory[
-        UInt8, address_space=AddressSpace.SHARED, alignment=128
+        UInt8, address_space=.shared, alignment=128
     ]()
-    var a_smem_ptr = (smem_base + PV_A_OFFSET).bitcast[Scalar[FP8_TYPE]]()
-    var b_smem_ptr = (smem_base + PV_B_OFFSET).bitcast[Scalar[FP8_TYPE]]()
+    var a_smem_ptr = smem_base.unsafe_offset(PV_A_OFFSET).unsafe_bitcast[
+        Scalar[FP8_TYPE]
+    ]()
+    var b_smem_ptr = smem_base.unsafe_offset(PV_B_OFFSET).unsafe_bitcast[
+        Scalar[FP8_TYPE]
+    ]()
 
-    var a_smem_tile = LayoutTensor[
-        FP8_TYPE,
-        Layout.row_major(PV_M, PV_K),
-        address_space=AddressSpace.SHARED,
-        alignment=128,
-    ](a_smem_ptr)
+    var a_smem_tile = TileTensor(a_smem_ptr, row_major[PV_M, PV_K]())
     # B is mn-major: [PV_N rows, PV_K cols] but the descriptor will treat
     # N as the major axis (same as PV_K from the A side via transpose_b=False).
-    var b_smem_tile = LayoutTensor[
-        FP8_TYPE,
-        Layout.row_major(PV_N, PV_K),
-        address_space=AddressSpace.SHARED,
-        alignment=128,
-    ](b_smem_ptr)
+    var b_smem_tile = TileTensor(b_smem_ptr, row_major[PV_N, PV_K]())
 
-    var metadata_ptr = (smem_base + PV_META_OFFSET).bitcast[UInt32]()
+    var metadata_ptr = smem_base.unsafe_offset(PV_META_OFFSET).unsafe_bitcast[
+        UInt32
+    ]()
     var ptr_tmem_addr = metadata_ptr
-    var a_mbar = (metadata_ptr + 2).bitcast[SharedMemBarrier]()
-    var b_mbar = (metadata_ptr + 4).bitcast[SharedMemBarrier]()
-    var mma_mbar = (metadata_ptr + 6).bitcast[SharedMemBarrier]()
+    var a_mbar = metadata_ptr.unsafe_offset(2).unsafe_bitcast[
+        SharedMemBarrier
+    ]()
+    var b_mbar = metadata_ptr.unsafe_offset(4).unsafe_bitcast[
+        SharedMemBarrier
+    ]()
+    var mma_mbar = metadata_ptr.unsafe_offset(6).unsafe_bitcast[
+        SharedMemBarrier
+    ]()
 
     var tid = thread_idx.x
     var wid = get_warp_id()
@@ -443,7 +444,7 @@ def pv_smoke_kernel[
         ACC_TYPE,
         FP8_TYPE,
         FP8_TYPE,
-        Index[dtype=DType.uint32](PV_M, PV_N),
+        (UInt32(PV_M), UInt32(PV_N)),
         transpose_b=True,
     ]()
 
@@ -508,16 +509,16 @@ def pv_smoke_kernel[
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-def fill_random_fp8[
-    dtype: DType
-](ptr: UnsafePointer[Scalar[dtype], MutAnyOrigin], n: Int):
+def fill_random_fp8[dtype: DType](t: TileTensor[mut=True, dtype, ...]):
     """Generates random FP8 values via float32 RNG -> cast.
 
     randn doesn't directly support float8_e4m3fn, so we draw float32
     values, scale them down to fit FP8's e4m3 range, and cast.
     """
-    var f32_buf = alloc[Float32](n)
-    randn[DType.float32](f32_buf, n)
+    var n = t.num_elements()
+    var data = t.as_span()
+    var f32_buf = List(length=n, fill=Float32(0))
+    randn(f32_buf)
     for i in range(n):
         # Scale to ~[-2, 2] to keep values well inside FP8 e4m3 range
         # (max representable ~448, but we want non-saturated values).
@@ -526,24 +527,22 @@ def fill_random_fp8[
             v = 2.0
         if v < -2.0:
             v = -2.0
-        ptr[i] = Scalar[dtype](v)
-    f32_buf.free()
+        data[i] = Scalar[dtype](v)
 
 
 def dequant_fp8_to_bf16[
     src_dtype: DType, dst_dtype: DType
-](
-    src: UnsafePointer[mut=False, Scalar[src_dtype], _],
-    dst: UnsafePointer[mut=True, Scalar[dst_dtype], _],
-    n: Int,
-):
-    for i in range(n):
-        dst[i] = src[i].cast[dst_dtype]()
+](src: TileTensor[src_dtype, ...], dst: MutPointer[Scalar[dst_dtype], _],):
+    var data = src.as_span()
+    for i in range(src.num_elements()):
+        dst[i] = data[i].cast[dst_dtype]()
 
 
 # ---------------------------------------------------------------------------
 # Tests
 # ---------------------------------------------------------------------------
+
+
 def test_qk_smoke(ctx: DeviceContext) raises:
     print("=" * 70)
     print(
@@ -555,49 +554,46 @@ def test_qk_smoke(ctx: DeviceContext) raises:
     seed(42)
 
     # ---- Inputs (host) ----
-    var a_inp = ManagedLayoutTensor[FP8_TYPE, Layout.row_major(QK_M, QK_K)](ctx)
-    var b_inp = ManagedLayoutTensor[FP8_TYPE, Layout.row_major(QK_N, QK_K)](ctx)
+    var a_inp = HostDeviceTileTensor[FP8_TYPE](row_major[QK_M, QK_K](), ctx)
+    var b_inp = HostDeviceTileTensor[FP8_TYPE](row_major[QK_N, QK_K](), ctx)
 
-    var a_host = a_inp.tensor[update=False]()
-    var b_host = b_inp.tensor[update=False]()
+    var a_host = a_inp.host_tensor()
+    var b_host = b_inp.host_tensor()
 
-    fill_random_fp8[FP8_TYPE](a_host.ptr, QK_M * QK_K)
-    fill_random_fp8[FP8_TYPE](b_host.ptr, QK_N * QK_K)
+    fill_random_fp8(a_host)
+    fill_random_fp8(b_host)
 
     # BF16 dequantized copies for the GPU naive reference.
     var a_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_M * QK_K)
     var b_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](QK_N * QK_K)
 
-    var a_ref_host = alloc[Scalar[REF_TYPE]](QK_M * QK_K)
-    var b_ref_host = alloc[Scalar[REF_TYPE]](QK_N * QK_K)
+    var a_ref_host = List(length=QK_M * QK_K, fill=Scalar[REF_TYPE](0))
+    var b_ref_host = List(length=QK_N * QK_K, fill=Scalar[REF_TYPE](0))
 
-    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](a_host.ptr, a_ref_host, QK_M * QK_K)
-    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](b_host.ptr, b_ref_host, QK_N * QK_K)
+    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](a_host, a_ref_host.unsafe_ptr())
+    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](b_host, b_ref_host.unsafe_ptr())
 
     ctx.enqueue_copy(a_ref_dev, a_ref_host)
     ctx.enqueue_copy(b_ref_dev, b_ref_host)
 
     # Output buffer for the FP8 MMA result.
-    var c_out_buf = ManagedLayoutTensor[ACC_TYPE, Layout.row_major(QK_M, QK_N)](
-        ctx
-    )
+    var c_out_buf = HostDeviceTileTensor[ACC_TYPE](row_major[QK_M, QK_N](), ctx)
+
+    a_inp.to_device()
+    b_inp.to_device()
 
     # ---- TMA descriptors ----
     var a_tma_op = create_tensor_tile[
-        Index(QK_M, QK_K),
-        swizzle_mode=QK_SWIZZLE,
+        coord[QK_M, QK_K], swizzle_mode=QK_SWIZZLE
     ](ctx, a_inp.device_tensor())
     var b_tma_op = create_tensor_tile[
-        Index(QK_N, QK_K),
-        swizzle_mode=QK_SWIZZLE,
+        coord[QK_N, QK_K], swizzle_mode=QK_SWIZZLE
     ](ctx, b_inp.device_tensor())
 
     # ---- Launch ----
     comptime kernel = qk_smoke_kernel[
-        type_of(a_tma_op).rank,
         type_of(a_tma_op).tile_shape,
         type_of(a_tma_op).desc_shape,
-        type_of(b_tma_op).rank,
         type_of(b_tma_op).tile_shape,
         type_of(b_tma_op).desc_shape,
     ]
@@ -608,9 +604,6 @@ def test_qk_smoke(ctx: DeviceContext) raises:
         grid_dim=(1, 1),
         block_dim=(NUM_THREADS),
         shared_mem_bytes=QK_TOTAL_SMEM,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(QK_TOTAL_SMEM)
-        ),
     )
     ctx.synchronize()
 
@@ -619,19 +612,19 @@ def test_qk_smoke(ctx: DeviceContext) raises:
 
     var c_ref_tt = TileTensor(
         c_ref_dev,
-        row_major(Coord(QK_M, QK_N)),
+        row_major(QK_M, QK_N),
     )
     var a_tt = TileTensor(
-        UnsafePointer[Scalar[REF_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[REF_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(a_ref_dev.unsafe_ptr())
         ),
-        row_major(Coord(QK_M, QK_K)),
+        row_major(QK_M, QK_K),
     )
     var b_tt = TileTensor(
-        UnsafePointer[Scalar[REF_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[REF_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(b_ref_dev.unsafe_ptr())
         ),
-        row_major(Coord(QK_N, QK_K)),
+        row_major(QK_N, QK_K),
     )
 
     comptime gemm_naive = matmul_kernel_naive[
@@ -643,6 +636,9 @@ def test_qk_smoke(ctx: DeviceContext) raises:
         type_of(b_tt).LayoutType,
         NAIVE_BLOCK_DIM,
         transpose_b=True,
+        c_engine=type_of(c_ref_tt).Engine,
+        a_engine=type_of(a_tt).Engine,
+        b_engine=type_of(b_tt).Engine,
     ]
 
     ctx.enqueue_function[gemm_naive](
@@ -660,23 +656,23 @@ def test_qk_smoke(ctx: DeviceContext) raises:
         block_dim=(NAIVE_BLOCK_DIM, NAIVE_BLOCK_DIM, 1),
     )
 
-    var c_ref_host = alloc[Float32](QK_M * QK_N)
+    var c_ref_host = List(length=QK_M * QK_N, fill=Float32(0))
     ctx.enqueue_copy(c_ref_host, c_ref_dev)
     ctx.synchronize()
 
     # ---- Compare ----
-    var c_out_host = c_out_buf.tensor()
-    var c_out_ptr = c_out_host.ptr
+    c_out_buf.to_host()
+    var c_out = c_out_buf.host_tensor()
 
     print(
         "  C_gpu[0,0]="
-        + String(c_out_ptr[0])
+        + String(c_out[0, 0])
         + "  C_ref[0,0]="
         + String(c_ref_host[0])
     )
     print(
         "  C_gpu[31,63]="
-        + String(c_out_ptr[31 * QK_N + 63])
+        + String(c_out[31, 63])
         + "  C_ref[31,63]="
         + String(c_ref_host[31 * QK_N + 63])
     )
@@ -688,7 +684,7 @@ def test_qk_smoke(ctx: DeviceContext) raises:
         for c in range(QK_N):
             var idx = r * QK_N + c
             var ref_val = c_ref_host[idx]
-            var gpu_val = c_out_ptr[idx]
+            var gpu_val = c_out[r, c]
             var abs_err = abs(gpu_val - ref_val)
             var rel_err = abs_err / max(abs(ref_val), Float32(1.0))
             if abs_err > max_abs_err:
@@ -725,9 +721,9 @@ def test_qk_smoke(ctx: DeviceContext) raises:
     )
     print("  QK SMOKE PASSED (M=32 N=64 K=576 .ws cta_group::1 kind::f8f6f4)")
 
-    a_ref_host.free()
-    b_ref_host.free()
-    c_ref_host.free()
+    # Keep these host lists alive until their async copies complete.
+    _ = a_ref_host^
+    _ = b_ref_host^
     _ = a_ref_dev
     _ = b_ref_dev
     _ = c_ref_dev
@@ -746,45 +742,42 @@ def test_pv_smoke(ctx: DeviceContext) raises:
 
     seed(43)
 
-    var a_inp = ManagedLayoutTensor[FP8_TYPE, Layout.row_major(PV_M, PV_K)](ctx)
-    var b_inp = ManagedLayoutTensor[FP8_TYPE, Layout.row_major(PV_N, PV_K)](ctx)
+    var a_inp = HostDeviceTileTensor[FP8_TYPE](row_major[PV_M, PV_K](), ctx)
+    var b_inp = HostDeviceTileTensor[FP8_TYPE](row_major[PV_N, PV_K](), ctx)
 
-    var a_host = a_inp.tensor[update=False]()
-    var b_host = b_inp.tensor[update=False]()
+    var a_host = a_inp.host_tensor()
+    var b_host = b_inp.host_tensor()
 
-    fill_random_fp8[FP8_TYPE](a_host.ptr, PV_M * PV_K)
-    fill_random_fp8[FP8_TYPE](b_host.ptr, PV_N * PV_K)
+    fill_random_fp8(a_host)
+    fill_random_fp8(b_host)
 
     var a_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](PV_M * PV_K)
     var b_ref_dev = ctx.enqueue_create_buffer[REF_TYPE](PV_N * PV_K)
 
-    var a_ref_host = alloc[Scalar[REF_TYPE]](PV_M * PV_K)
-    var b_ref_host = alloc[Scalar[REF_TYPE]](PV_N * PV_K)
+    var a_ref_host = List(length=PV_M * PV_K, fill=Scalar[REF_TYPE](0))
+    var b_ref_host = List(length=PV_N * PV_K, fill=Scalar[REF_TYPE](0))
 
-    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](a_host.ptr, a_ref_host, PV_M * PV_K)
-    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](b_host.ptr, b_ref_host, PV_N * PV_K)
+    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](a_host, a_ref_host.unsafe_ptr())
+    dequant_fp8_to_bf16[FP8_TYPE, REF_TYPE](b_host, b_ref_host.unsafe_ptr())
 
     ctx.enqueue_copy(a_ref_dev, a_ref_host)
     ctx.enqueue_copy(b_ref_dev, b_ref_host)
 
-    var c_out_buf = ManagedLayoutTensor[ACC_TYPE, Layout.row_major(PV_M, PV_N)](
-        ctx
-    )
+    var c_out_buf = HostDeviceTileTensor[ACC_TYPE](row_major[PV_M, PV_N](), ctx)
+
+    a_inp.to_device()
+    b_inp.to_device()
 
     var a_tma_op = create_tensor_tile[
-        Index(PV_M, PV_K),
-        swizzle_mode=PV_SWIZZLE,
+        coord[PV_M, PV_K], swizzle_mode=PV_SWIZZLE
     ](ctx, a_inp.device_tensor())
     var b_tma_op = create_tensor_tile[
-        Index(PV_N, PV_K),
-        swizzle_mode=PV_SWIZZLE,
+        coord[PV_N, PV_K], swizzle_mode=PV_SWIZZLE
     ](ctx, b_inp.device_tensor())
 
     comptime kernel = pv_smoke_kernel[
-        type_of(a_tma_op).rank,
         type_of(a_tma_op).tile_shape,
         type_of(a_tma_op).desc_shape,
-        type_of(b_tma_op).rank,
         type_of(b_tma_op).tile_shape,
         type_of(b_tma_op).desc_shape,
     ]
@@ -795,9 +788,6 @@ def test_pv_smoke(ctx: DeviceContext) raises:
         grid_dim=(1, 1),
         block_dim=(NUM_THREADS),
         shared_mem_bytes=PV_TOTAL_SMEM,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(PV_TOTAL_SMEM)
-        ),
     )
     ctx.synchronize()
 
@@ -811,19 +801,19 @@ def test_pv_smoke(ctx: DeviceContext) raises:
 
     var c_ref_tt = TileTensor(
         c_ref_dev,
-        row_major(Coord(PV_M, PV_N)),
+        row_major(PV_M, PV_N),
     )
     var a_tt = TileTensor(
-        UnsafePointer[Scalar[REF_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[REF_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(a_ref_dev.unsafe_ptr())
         ),
-        row_major(Coord(PV_M, PV_K)),
+        row_major(PV_M, PV_K),
     )
     var b_tt = TileTensor(
-        UnsafePointer[Scalar[REF_TYPE], ImmutAnyOrigin](
+        ImmPointer[Scalar[REF_TYPE], ImmAnyOrigin](
             unsafe_from_address=Int(b_ref_dev.unsafe_ptr())
         ),
-        row_major(Coord(PV_N, PV_K)),
+        row_major(PV_N, PV_K),
     )
 
     comptime gemm_naive = matmul_kernel_naive[
@@ -835,6 +825,9 @@ def test_pv_smoke(ctx: DeviceContext) raises:
         type_of(b_tt).LayoutType,
         NAIVE_BLOCK_DIM,
         transpose_b=True,
+        c_engine=type_of(c_ref_tt).Engine,
+        a_engine=type_of(a_tt).Engine,
+        b_engine=type_of(b_tt).Engine,
     ]
 
     ctx.enqueue_function[gemm_naive](
@@ -852,16 +845,16 @@ def test_pv_smoke(ctx: DeviceContext) raises:
         block_dim=(NAIVE_BLOCK_DIM, NAIVE_BLOCK_DIM, 1),
     )
 
-    var c_ref_host = alloc[Float32](PV_M * PV_N)
+    var c_ref_host = List(length=PV_M * PV_N, fill=Float32(0))
     ctx.enqueue_copy(c_ref_host, c_ref_dev)
     ctx.synchronize()
 
-    var c_out_host = c_out_buf.tensor()
-    var c_out_ptr = c_out_host.ptr
+    c_out_buf.to_host()
+    var c_out = c_out_buf.host_tensor()
 
     print(
         "  C_gpu[0,0]="
-        + String(c_out_ptr[0])
+        + String(c_out[0, 0])
         + "  C_ref[0,0]="
         + String(c_ref_host[0])
     )
@@ -869,7 +862,7 @@ def test_pv_smoke(ctx: DeviceContext) raises:
         "  C_gpu[31,"
         + String(PV_N - 1)
         + "]="
-        + String(c_out_ptr[31 * PV_N + (PV_N - 1)])
+        + String(c_out[31, PV_N - 1])
         + "  C_ref[31,"
         + String(PV_N - 1)
         + "]="
@@ -883,7 +876,7 @@ def test_pv_smoke(ctx: DeviceContext) raises:
         for c in range(PV_N):
             var idx = r * PV_N + c
             var ref_val = c_ref_host[idx]
-            var gpu_val = c_out_ptr[idx]
+            var gpu_val = c_out[r, c]
             var abs_err = abs(gpu_val - ref_val)
             var rel_err = abs_err / max(abs(ref_val), Float32(1.0))
             if abs_err > max_abs_err:
@@ -924,9 +917,8 @@ def test_pv_smoke(ctx: DeviceContext) raises:
         + " K=64 .ws cta_group::1 kind::f8f6f4)"
     )
 
-    a_ref_host.free()
-    b_ref_host.free()
-    c_ref_host.free()
+    _ = a_ref_host^
+    _ = b_ref_host^
     _ = a_ref_dev
     _ = b_ref_dev
     _ = c_ref_dev

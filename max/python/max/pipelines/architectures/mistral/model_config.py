@@ -15,20 +15,21 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from typing import ClassVar
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from typing import Any, ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.nn.kv_cache import KVCacheParams, MHAKVCacheParams
-from max.nn.transformer import ReturnLogits
+from max.nn.outputs import ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
-    ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
+    ModelOutputConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.modeling.config_enums import (
@@ -41,7 +42,6 @@ from typing_extensions import Self, override
 
 @dataclass(kw_only=True)
 class MistralConfig(
-    ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
     ArchConfigWithKVCache,
 ):
@@ -74,6 +74,7 @@ class MistralConfig(
     quantization_encoding: SupportedEncoding | None = None
 
     def get_max_seq_len(self) -> int:
+        """The maximum sequence length the config allows."""
         return self.max_seq_len
 
     @override
@@ -82,6 +83,8 @@ class MistralConfig(
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes a MistralConfig instance from pipeline configuration.
 
@@ -90,6 +93,9 @@ class MistralConfig(
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The MAX Engine model configuration; defaults to
+                ``pipeline_config.model``.
+            max_seq_len: The sequence length the cache was sized for.
 
         Returns:
             An initialized MistralConfig instance.
@@ -102,12 +108,28 @@ class MistralConfig(
                 "but config could not be loaded. "
                 "Please ensure the model repository contains a valid config.json file."
             )
-        return cls.initialize_from_config(pipeline_config, huggingface_config)
+        return cls.initialize_from_config(
+            pipeline_config, huggingface_config, max_seq_len=max_seq_len
+        )
 
     @classmethod
     def initialize_from_config(
-        cls, pipeline_config: PipelineConfig, huggingface_config: AutoConfig
+        cls,
+        pipeline_config: PipelineConfig,
+        huggingface_config: AutoConfig,
+        *,
+        max_seq_len: int,
     ) -> Self:
+        """Builds the config from the pipeline and HF configs.
+
+        Raises:
+            ValueError: If the pipeline echoes the prompt, which Mistral
+                doesn't implement.
+        """
+        if pipeline_config.model.enable_echo:
+            raise ValueError(
+                "Mistral model does not currently implement enable echo."
+            )
         kv_cache_config = pipeline_config.model.kv_cache
         quantization_encoding = _select_quantization_encoding(
             pipeline_config.model, cls.DEFAULT_ENCODING
@@ -140,9 +162,7 @@ class MistralConfig(
             head_dim=huggingface_config.head_dim,
             vocab_size=huggingface_config.vocab_size,
             rope_theta=get_rope_theta(huggingface_config),
-            max_seq_len=cls.calculate_max_seq_len(
-                pipeline_config, huggingface_config
-            ),
+            max_seq_len=max_seq_len,
             rms_norm_eps=huggingface_config.rms_norm_eps,
             feed_forward_length=huggingface_config.intermediate_size,
             dtype=dtype,
@@ -151,3 +171,17 @@ class MistralConfig(
             devices=device_refs,
             quantization_encoding=quantization_encoding,
         )
+
+    def finalize(
+        self,
+        huggingface_config: AutoConfig,
+        state_dict: Mapping[str, Any],
+        outputs: ModelOutputConfig,
+    ) -> Self:
+        """Returns a copy of the config that returns the logits asked for.
+
+        Mistral returns no hidden states, so ``outputs`` sets only the
+        logits.
+        """
+        del huggingface_config, state_dict
+        return replace(self, return_logits=outputs.return_logits)

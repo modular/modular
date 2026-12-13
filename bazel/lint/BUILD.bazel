@@ -61,7 +61,7 @@ modular_py_binary(
     tags = ["no-pydeps"],  # TODO: Fix and re-enable
     deps = [
         ":lint_helpers",
-        "//KGEN/tools/mblack",
+        "//Mojo/tools/mblack",
     ],
 )
 
@@ -87,7 +87,10 @@ linter(
 modular_py_binary(
     name = "action-versions-pinned",
     srcs = ["action-versions-pinned.py"],
-    deps = [requirement("pyyaml")],
+    deps = [
+        ":lint_helpers",
+        requirement("pyyaml"),
+    ],
 )
 
 mojo_binary(

@@ -50,14 +50,14 @@ from max.benchmark import (
     bencher_iter_custom,
 )
 from comm.sync import enable_p2p
-from std.gpu import (
+from max.gpu import (
     global_idx,
     grid_dim,
     MAX_THREADS_PER_BLOCK_METADATA,
 )
 from max.gpu.host import DeviceContext, get_gpu_target
 from internal_utils import arg_parse, human_readable_size
-from std.memory import dealloc
+from std.memory import alloc, dealloc
 from std.utils import StaticTuple
 
 comptime BLOCK_SIZE = 256
@@ -65,19 +65,20 @@ comptime store_width = get_defined_int["store_width", 0]()
 # direction: 0 = unidir push, 1 = unidir pull, 2 = bidir push, 3 = bidir pull
 comptime direction = get_defined_int["direction", 0]()
 comptime _target_address_space = (
-    AddressSpace.GLOBAL if is_amd_gpu() else AddressSpace.GENERIC
+    AddressSpace.global if is_amd_gpu() else AddressSpace.generic
 )
 
 
 def _mode_name[direction: Int]() -> String:
-    comptime if direction == 0:
-        return "unidir-push"
-    elif direction == 1:
-        return "unidir-pull"
-    elif direction == 2:
-        return "bidir-push"
-    else:
-        return "bidir-pull"
+    comptime match direction:
+        case 0:
+            return "unidir-push"
+        case 1:
+            return "unidir-pull"
+        case 2:
+            return "bidir-push"
+        case _:
+            return "bidir-pull"
 
 
 @__llvm_metadata(
@@ -87,8 +88,8 @@ def p2p_copy_kernel[
     dtype: DType,
     width: Int,
 ](
-    dst: UnsafePointer[Scalar[dtype], MutAnyOrigin],
-    src: UnsafePointer[Scalar[dtype], ImmutAnyOrigin],
+    dst: MutPointer[Scalar[dtype], MutAnyOrigin],
+    src: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     num_elements: Int32,
 ):
     var global_tid = global_idx.x
@@ -99,10 +100,10 @@ def p2p_copy_kernel[
 
     for idx in range(global_tid, num_vectors, stride):
         var elem_idx = idx * width
-        var data = src.address_space_cast[_target_address_space]().load[
-            width=width, alignment=vec_align
-        ](elem_idx)
-        dst.address_space_cast[_target_address_space]().store[
+        var data = src.unsafe_address_space_cast[
+            _target_address_space
+        ]().unsafe_load[width=width, alignment=vec_align](elem_idx)
+        dst.unsafe_address_space_cast[_target_address_space]().unsafe_store[
             width=width, alignment=vec_align
         ](elem_idx, data)
 
@@ -146,7 +147,7 @@ def bench_p2p[
 
     # bench_multicontext requires >= 2 contexts, so always pass both.
     # For unidir only GPU 0 does work; GPU 1 is idle (see bench_iter).
-    var ctxs = List[DeviceContext]()
+    var ctxs = List[DeviceContext[]]()
     ctxs.append(DeviceContext(device_id=0))
     ctxs.append(DeviceContext(device_id=1))
 
@@ -161,14 +162,13 @@ def bench_p2p[
         human_readable_size(num_bytes),
     )
 
-    @__parameter
-    @always_inline
+    @inline(.always)
     def bench_iter(
-        mut bencher: Bencher, ctx: DeviceContext, ctx_idx: Int
-    ) raises:
-        @always_inline
+        mut bencher: Bencher, ctx: DeviceContext[], ctx_idx: Int
+    ) raises {mut buf0_write, mut buf1_write, imm}:
+        @inline(.always)
         def call_fn(
-            ctx_inner: DeviceContext, cache_iter: Int
+            ctx_inner: DeviceContext[], cache_iter: Int
         ) raises {mut buf0_write, mut buf1_write, imm}:
             # In unidir mode only GPU 0 does work; GPU 1 is idle.
             comptime if not is_bidir:
@@ -178,8 +178,8 @@ def bench_p2p[
             # Determine src/dst based on direction and which GPU we are.
             # Push: each GPU reads local, writes remote.
             # Pull: each GPU reads remote, writes local.
-            var dst: UnsafePointer[Scalar[dtype], MutAnyOrigin]
-            var src: UnsafePointer[Scalar[dtype], ImmutAnyOrigin]
+            var dst: MutPointer[Scalar[dtype], MutAnyOrigin]
+            var src: ImmPointer[Scalar[dtype], ImmAnyOrigin]
 
             comptime if is_bidir:
                 comptime if is_push:
@@ -214,8 +214,9 @@ def bench_p2p[
 
         bencher_iter_custom(bencher, call_fn, ctx)
 
-    bench_multicontext[bench_iter](
+    bench_multicontext(
         b,
+        bench_iter,
         ctxs,
         BenchId(name),
         [ThroughputMeasure(BenchMetric.bytes, num_bytes)],
@@ -269,10 +270,10 @@ def bench_p2p[
 
         # Verify: copy back to host and check
         var host0_alloc = alloc[Scalar[dtype]](
-            {count = num_elements}
+            {length = num_elements}
         ).into_managed()
         var host1_alloc = alloc[Scalar[dtype]](
-            {count = num_elements}
+            {length = num_elements}
         ).into_managed()
         ctx0.enqueue_copy(host0_alloc.unsafe_span(), buf0_write)
         ctx1.enqueue_copy(host1_alloc.unsafe_span(), buf1_write)
@@ -301,7 +302,7 @@ def bench_p2p[
             )
             ctx0.synchronize()
             var host_alloc = alloc[Scalar[dtype]](
-                {count = num_elements}
+                {length = num_elements}
             ).into_managed()
             ctx1.enqueue_copy(host_alloc.unsafe_span(), buf1_write)
             ctx1.synchronize()
@@ -320,7 +321,7 @@ def bench_p2p[
             )
             ctx0.synchronize()
             var host_alloc = alloc[Scalar[dtype]](
-                {count = num_elements}
+                {length = num_elements}
             ).into_managed()
             ctx0.enqueue_copy(host_alloc.unsafe_span(), buf0_write)
             ctx0.synchronize()
@@ -358,7 +359,7 @@ def _verify[
 
 def main() raises:
     var num_bytes = arg_parse("num_bytes", 64 * 1024 * 1024)
-    comptime dtype = get_defined_dtype["dtype", DType.bfloat16]()
+    comptime dtype = get_defined_dtype["dtype", .bfloat16]()
     comptime simd_width = (
         simd_width_of[dtype, target=get_gpu_target()]() if store_width
         == 0 else store_width

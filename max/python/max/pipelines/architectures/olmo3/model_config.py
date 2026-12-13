@@ -10,19 +10,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+"""OLMo3 configuration."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from typing import ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
-from max.nn import ReturnLogits, YarnScalingParams
-from max.nn.kv_cache import KVCacheParams
+from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
+from max.nn.outputs import ReturnLogits
+from max.nn.rope_scaling import YarnScalingParams
+from max.pipelines.architectures.gpt_oss.hybrid_kv_params_util import (
+    hybrid_swa_full_kv_params,
+)
 from max.pipelines.kv_cache import cache_dtype_for_encoding
-from max.pipelines.lib import MAXModelConfig, PipelineConfig
+from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
     _interleaved_rope_weights,
     _select_quantization_encoding,
@@ -31,6 +37,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
+    ModelOutputConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.modeling.config_enums import (
@@ -147,10 +154,45 @@ class Olmo3Config(
     return_logits: ReturnLogits
     """Whether to return the last token, all logits, or a variable number of logits."""
 
-    kv_params: KVCacheParams
-    """KV cache parameters."""
+    kv_params: KVCacheParamInterface
+    """KV cache parameters (sliding-window and full-attention groups)."""
 
     quantization_encoding: SupportedEncoding | None = None
+
+    @classmethod
+    def construct_kv_params(
+        cls,
+        huggingface_config: AutoConfig,
+        pipeline_config: PipelineConfig,
+        devices: list[DeviceRef],
+        kv_cache_config: KVCacheConfig,
+        cache_dtype: DType,
+        *,
+        allow_kv_head_replication: bool = False,
+    ) -> MultiKVCacheParams:
+        """Constructor for hybrid sliding + full KV tree."""
+        layer_types = getattr(
+            huggingface_config,
+            "layer_types",
+            [
+                "sliding_attention",
+                "sliding_attention",
+                "sliding_attention",
+                "full_attention",
+            ]
+            * (huggingface_config.num_hidden_layers // 4),
+        )
+        return hybrid_swa_full_kv_params(
+            layer_types=layer_types,
+            sliding_window=huggingface_config.sliding_window,
+            pipeline_config=pipeline_config,
+            devices=devices,
+            kv_cache_config=kv_cache_config,
+            cache_dtype=cache_dtype,
+            n_kv_heads=huggingface_config.num_key_value_heads,
+            head_dim=cls.get_head_dim(huggingface_config),
+            allow_kv_head_replication=allow_kv_head_replication,
+        )
 
     @override
     @classmethod
@@ -158,6 +200,8 @@ class Olmo3Config(
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes a Olmo3Config instance from pipeline configuration.
 
@@ -168,6 +212,9 @@ class Olmo3Config(
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The MAX Engine model configuration; defaults to
+                ``pipeline_config.model``.
+            max_seq_len: The sequence length the cache was sized for.
 
         Returns:
             An initialized Olmo3Config instance.
@@ -272,9 +319,7 @@ class Olmo3Config(
             num_key_value_heads=huggingface_config.num_key_value_heads,
             head_dim=Olmo3Config.get_head_dim(huggingface_config),
             hidden_activation=hidden_activation,
-            max_position_embeddings=cls.calculate_max_seq_len(
-                pipeline_config, huggingface_config, model_config
-            ),
+            max_position_embeddings=max_seq_len,
             rms_norm_eps=huggingface_config.rms_norm_eps,
             rope_theta=get_rope_theta(huggingface_config),
             attention_bias=huggingface_config.attention_bias,
@@ -303,23 +348,28 @@ class Olmo3Config(
     def finalize(
         self,
         huggingface_config: AutoConfig,
-        state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
-    ) -> None:
-        """Define parameters that can't be determined just from the pipeline config.
+        state_dict: Mapping[str, WeightData],
+        outputs: ModelOutputConfig,
+    ) -> Self:
+        """Returns the config completed with checkpoint and output requirements.
 
         Args:
-            huggingface_config: The HuggingFace model configuration object.
-            state_dict: The model's state dictionary containing weights.
-            return_logits: Whether to return the last token, all tokens or a variable number of logits.
+            huggingface_config: The checkpoint's model configuration.
+            state_dict: The adapted checkpoint weights.
+            outputs: The outputs the pipeline requires.
+
+        Returns:
+            A copy of this config with the checkpoint-dependent fields set.
         """
         tie_word_embeddings = (
             getattr(huggingface_config, "tie_word_embeddings", False)
             or "language_model.lm_head.weight" not in state_dict
         )
-
-        self.tie_word_embeddings = tie_word_embeddings
-        self.return_logits = return_logits
+        return replace(
+            self,
+            tie_word_embeddings=tie_word_embeddings,
+            return_logits=outputs.return_logits,
+        )
 
     @staticmethod
     def get_num_layers(huggingface_config: AutoConfig) -> int:

@@ -27,6 +27,8 @@ is a template of the information that should accompany every submitted issue.
 - **Summary.** A descriptive summary of the issue.
 - **Description.** A detailed account of the bug, including what was expected
   and what occurred.
+- **How it was found.** Whether you hit this in normal use or with a fuzzer
+  or other automated tool, and what you were working on at the time.
 - **Environment details.**
   - MAX or Mojo version (run `max --version` or `mojo --version`)
   - Operating system version
@@ -52,12 +54,12 @@ code you're interested in.
 We accept contributions to the following sections, each of which has its own
 contribution guidelines:
 
-- [Mojo standard library](mojo/CONTRIBUTING.md)
+- [Mojo](Mojo/CONTRIBUTING.md)
 - [MAX API and models](/max/CONTRIBUTING.md)
 - [MAX accelerator library](/max/kernels/CONTRIBUTING.md)
 - [Code examples](/max/examples#contributing) and
-  [mojo/examples#contributing](mojo/examples#contributing)
-- [Mojo documentation](mojo/docs#contributing)
+  [Mojo/examples#contributing](Mojo/examples#contributing)
+- [Mojo documentation](Mojo/docs#contributing)
 
 #### Please open an issue before opening a pull request
 
@@ -66,13 +68,24 @@ the review it deserves. The best way to make both of those things happen is
 to talk with us *before* you start writing code.
 
 For anything beyond a small, obvious fix, please open a GitHub issue (or, for
-larger changes, a [proposal](mojo/CONTRIBUTING.md#proposals)) that describes
-the problem you're solving and the approach you have in mind. A maintainer
-will respond to let you know whether the change aligns with where we're
-headed, suggest alternatives, or flag anything you should know before
-investing the time. Once a maintainer has signaled that the change is a good
-fit — typically by adding the `accepted` label or by leaving a comment
-giving the go-ahead — you're clear to start work.
+larger standard library changes, a [standard library
+proposal](Mojo/docs/contributing/stdlib/proposal-process.md))
+that describes the problem you're solving and the approach you have in mind. A
+maintainer will respond to let you know whether the change aligns with where
+we're headed, suggest alternatives, or flag anything you should know before
+investing the time. Once a maintainer has signaled that the change is a good fit
+— typically by adding the `accepted` label or by leaving a comment giving the
+go-ahead — you're clear to start work.
+
+If you come across an already accepted issue that you wish to work on, there is
+no need to ask permission from the team before you begin working on it
+given it is not actively assigned to anyone.
+
+If you need clarification on the approach, or otherwise need a maintainer's
+attention, tag the GitHub team that owns the code rather than an individual.
+You can find the owning team for any path in
+[`.github/CODEOWNERS`](.github/CODEOWNERS), for example `@modular/stdlib` for
+the Mojo standard library, or `@modular/mojo-compiler` for the Mojo compiler.
 
 What counts as a "small, obvious fix" where you can skip straight to a PR:
 
@@ -100,7 +113,7 @@ If you're experienced with GitHub, here's the basic process:
 2. Create a branch from `main`.
 
    If you're contributing to the Mojo standard library, see the
-   [Mojo standard library developer guide](mojo/stdlib/docs/development.md).
+   [Mojo standard library developer guide](Mojo/docs/contributing/stdlib/stdlib-development.md).
 
 3. Create a PR into the `main` branch of this repo.
 
@@ -139,7 +152,8 @@ Before submitting, make sure your changes are correct and complete:
 
 - **Run the relevant tests.** If you changed code, run the tests for the
   affected area. For the Mojo standard library, see the
-  [development guide](mojo/stdlib/docs/development.md) for instructions.
+  [development guide](Mojo/docs/contributing/stdlib/stdlib-development.md)
+  for instructions.
 - **Check for regressions.** Run a broader test pass if your change touches
   shared infrastructure or has wide impact.
 - **Assess quality.** Review your diff as a maintainer would. Is the logic
@@ -195,7 +209,7 @@ pull request:
 
    Now start your work on the repo! If you're contributing to the Mojo
    standard library, see the [Mojo standard library developer
-   guide](mojo/stdlib/docs/development.md).
+   guide](Mojo/docs/contributing/stdlib/stdlib-development.md).
 
    Although not necessary right now, you should periodically make sure you have
    the latest code, especially right before you create the pull request:
@@ -341,8 +355,8 @@ We look forward to working together with you in making Mojo better for everyone!
 To ensure quicker reviews:
 
 - **Ensure your PR is small and focused.** See the
-  [pull request size section](mojo/CONTRIBUTING.md#about-pull-request-sizes) for
-  more info.
+  [pull request size guidance](Mojo/docs/contributing/issue-pr-etiquette.md#keep-pull-requests-small)
+  for more info.
 - Write a good commit message/PR description outlining the motivation and
   describing the changes. Use the
   [pull request template](.github/PULL_REQUEST_TEMPLATE.md) as a guide.
@@ -361,7 +375,7 @@ Here are a few implementation details that help us keep things running smoothly:
 
     ```plaintext
     ORIGINAL_AUTHOR=username 12345678+username@users.noreply.github.com
-    PUBLIC_PR_LINK=modularml/mojo#2439
+    PUBLIC_PR_LINK=modular/modular#2439
     ```
 
 - This repo is synced nightly with Modular's internal repo around 2 am ET

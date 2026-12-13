@@ -21,7 +21,7 @@ Focus is on small sizes typical of row_offsets distribution.
 
 from std.collections import Array
 from std.math import ceildiv
-from std.sys import size_of, simd_width_of
+from std.sys import size_of
 from std.sys.defines import get_defined_bool, get_defined_dtype, get_defined_int
 
 from std.benchmark import (
@@ -37,16 +37,15 @@ from max.benchmark import (
 )
 from comm.sync import enable_p2p
 from comm.scatter import scatter
-from layout import Idx, TileTensor, row_major
-from comm import MAX_GPUS, Signal
+from layout import TileTensor, row_major
+from comm import Signal
 from max.gpu.host import DeviceBuffer, DeviceContext
 from internal_utils import arg_parse, CacheBustingBuffer
 
 from std.testing import assert_true
 
 
-@always_inline
-@__parameter
+@inline(.always)
 def _chunk_value[dtype: DType](dp_idx: Int, j: Int) -> Scalar[dtype]:
     """Generate position-based value that includes the DP replica index.
 
@@ -84,7 +83,7 @@ def bench_scatter[
     dp_size: Int,
     *,
     cache_busting: Bool,
-](mut b: Bench, list_of_ctx: List[DeviceContext], num_elems: Int) raises:
+](mut b: Bench, list_of_ctx: List[DeviceContext[]], num_elems: Int) raises:
     comptime assert ngpus in (2, 4, 8), "ngpus must be 2, 4, or 8"
     comptime assert ngpus >= dp_size, "ngpus must be >= dp_size"
     comptime tp_size = ceildiv(ngpus, dp_size)
@@ -137,36 +136,27 @@ def bench_scatter[
         list_of_ctx[gpu_idx].enqueue_memset(out_bufs_list[gpu_idx], 0)
 
     # Create signal buffers for synchronization.
-    var signal_buffers = List[DeviceBuffer[DType.uint8]](capacity=ngpus)
-    var rank_sigs = Array[UnsafePointer[Signal, MutAnyOrigin], MAX_GPUS](
-        uninitialized=True
-    )
+    var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
     for gpu_idx in range(ngpus):
         signal_buffers.append(
-            list_of_ctx[gpu_idx].create_buffer_sync[DType.uint8](
-                size_of[Signal]()
-            )
+            list_of_ctx[gpu_idx].create_buffer_sync[.uint8](size_of[Signal]())
         )
-        list_of_ctx[gpu_idx].enqueue_memset[DType.uint8](
-            signal_buffers[gpu_idx], 0
-        )
-        rank_sigs[gpu_idx] = (
-            signal_buffers[gpu_idx]
-            .unsafe_ptr()
-            .bitcast[Signal]()
-            .as_unsafe_any_origin()
-        )
+        list_of_ctx[gpu_idx].enqueue_memset[.uint8](signal_buffers[gpu_idx], 0)
+
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
+    )
 
     # Build TileTensor arrays for the scatter API.
     comptime InputTileType = TileTensor[
-        dtype, type_of(row_major(num_elems)), ImmutAnyOrigin
+        dtype, type_of(row_major(num_elems)), ImmAnyOrigin
     ]
-    var tt_in_bufs = Array[InputTileType, dp_size](uninitialized=True)
-    for dp_idx in range(dp_size):
-        tt_in_bufs[dp_idx] = TileTensor(
+    var tt_in_bufs = Array[InputTileType, dp_size](
+        fill_with=lambda dp_idx: TileTensor(
             cb_inputs[dp_idx].device_buffer(), row_major(num_elems)
-        ).as_immut()
+        ).as_imm()
+    )
 
     comptime OutputTileType = TileTensor[
         dtype, type_of(row_major(num_elems)), MutAnyOrigin
@@ -178,21 +168,21 @@ def bench_scatter[
         )
         list_of_ctx[gpu_idx].synchronize()
 
-    @__parameter
-    @always_inline
+    @inline(.always)
+    @__allow_legacy_any_origin_fields
     def bench_iter(
-        mut bencher: Bencher, ctx: DeviceContext, ctx_idx: Int
-    ) raises:
-        @always_inline
+        mut bencher: Bencher, ctx: DeviceContext[], ctx_idx: Int
+    ) raises {mut tt_in_bufs, imm}:
+        @inline(.always)
         def call_fn(
-            ctx_inner: DeviceContext, cache_iter: Int
+            ctx_inner: DeviceContext[], cache_iter: Int
         ) raises {mut tt_in_bufs, imm}:
             # Update input pointers to the cache-busted offset.
             comptime for dp_idx in range(dp_size):
                 tt_in_bufs[dp_idx] = TileTensor(
                     cb_inputs[dp_idx].offset_ptr(cache_iter),
                     row_major(num_elems),
-                ).as_immut()
+                ).as_imm()
 
             scatter[ngpus=ngpus, dp_size=dp_size](
                 tt_in_bufs,
@@ -203,8 +193,9 @@ def bench_scatter[
 
         bencher_iter_custom(bencher, call_fn, ctx)
 
-    bench_multicontext[bench_iter](
+    bench_multicontext(
         b,
+        bench_iter,
         list_of_ctx,
         BenchId(name),
         [ThroughputMeasure(BenchMetric.bytes, num_bytes)],
@@ -216,17 +207,8 @@ def bench_scatter[
     # For scatter, busbw = algbw (data leaves root once per replica).
     var busbw = gbps
     print(
-        "|",
-        name,
-        "| slowest mean time",
-        max_time,
-        "ms |",
-        "algbw:",
-        gbps,
-        "GB/s |",
-        "busbw:",
-        busbw,
-        "GB/s |",
+        t"| {name} | slowest mean time {max_time} ms | algbw: {gbps} GB/s |"
+        t" busbw: {busbw} GB/s |"
     )
 
     # Copy results back and verify the benchmarked outputs directly.
@@ -240,12 +222,8 @@ def bench_scatter[
             var expected = _chunk_value[dtype](dp_idx, j)
             if verify_host[j] != expected:
                 print(
-                    "Verification failed at GPU",
-                    gpu_idx,
-                    "(replica",
-                    dp_idx,
-                    ") index",
-                    j,
+                    t"Verification failed at GPU {gpu_idx} (replica {dp_idx} )"
+                    t" index {j}"
                 )
                 print("Value:", verify_host[j])
                 print("Expected:", expected)
@@ -261,7 +239,7 @@ def bench_scatter[
 def main() raises:
     var num_elems = arg_parse("num_elems", 16)
 
-    comptime dtype = get_defined_dtype["dtype", DType.uint32]()
+    comptime dtype = get_defined_dtype["dtype", .uint32]()
     comptime num_gpus = get_defined_int["num_gpus", 2]()
     comptime dp_size = get_defined_int["dp_size", 2]()
     comptime cache_busting = get_defined_bool["cache_busting", True]()
@@ -279,7 +257,7 @@ def main() raises:
     )
 
     # Create GPU contexts.
-    var ctx = List[DeviceContext]()
+    var ctx = List[DeviceContext[]]()
     for i in range(num_gpus):
         ctx.append(DeviceContext(device_id=i))
 

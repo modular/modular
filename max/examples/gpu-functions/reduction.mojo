@@ -25,10 +25,10 @@ from std.benchmark import (
     ThroughputMeasure,
 )
 from std.bit import log2_floor
-from std.gpu import block_dim, block_idx, thread_idx
+from max.gpu import block_dim, block_idx, thread_idx
 from max.gpu.sync import barrier
-from std.gpu.primitives import warp
-from std.gpu.globals import WARP_SIZE
+from max.gpu.primitives import warp
+from max.gpu.globals import WARP_SIZE
 from max.gpu.host import DeviceContext, DeviceBuffer
 from std.memory import unsafe_stack_allocation
 from std.testing import assert_equal
@@ -45,13 +45,16 @@ comptime dtype = DType.int32
 
 def sum_kernel[
     size: Int, batch_size: Int
-](output: Pointer[Int32, MutAnyOrigin], a: Pointer[Int32, MutAnyOrigin],):
+](
+    output: MutPointer[Int32, MutUntrackedOrigin],
+    a: ImmPointer[Int32, ImmUntrackedOrigin],
+):
     """Efficient reduction of the vector a."""
     comptime KERNEL_TPB: Int = 512
     var sums = unsafe_stack_allocation[
         KERNEL_TPB,
         Scalar[dtype],
-        address_space=AddressSpace.SHARED,
+        address_space=.shared,
     ]()
 
     var global_tid = block_idx.x * block_dim.x + thread_idx.x
@@ -88,28 +91,27 @@ def sum_kernel[
 
 
 struct SumKernelBenchmarkParams:
-    @__allow_legacy_any_origin_fields
-    var out_ptr: Pointer[Int32, MutAnyOrigin]
-
-    @__allow_legacy_any_origin_fields
-    var a_ptr: Pointer[Int32, MutAnyOrigin]
+    var out_ptr: MutPointer[Int32, MutUntrackedOrigin]
+    var a_ptr: ImmPointer[Int32, ImmUntrackedOrigin]
 
     def __init__(
         out self,
-        out_ptr: Pointer[mut=True, Int32, _],
-        a_ptr: Pointer[mut=True, Int32, _],
+        out_ptr: MutPointer[Int32, _],
+        a_ptr: ImmPointer[Int32, _],
     ):
-        self.out_ptr = out_ptr.as_unsafe_any_origin()
-        self.a_ptr = a_ptr.as_unsafe_any_origin()
+        # SAFETY: The caller keeps both buffers alive while it uses these
+        # parameters, as `main()` does with `_ = out^` and `_ = a^`.
+        self.out_ptr = out_ptr.unsafe_origin_cast[MutUntrackedOrigin]()
+        self.a_ptr = a_ptr.unsafe_origin_cast[ImmUntrackedOrigin]()
 
 
 # Benchmark function for sum_kernel
-@always_inline
+@inline(.always)
 def sum_kernel_benchmark(
     mut b: Bencher, input_data: SumKernelBenchmarkParams
 ) raises:
-    @always_inline
-    def kernel_launch_sum(ctx: DeviceContext) raises {imm}:
+    @inline(.always)
+    def kernel_launch_sum(ctx: DeviceContext[]) raises {imm}:
         comptime kernel = sum_kernel[SIZE, BATCH_SIZE]
         var out_ptr = input_data.out_ptr
         var a_ptr = input_data.a_ptr
@@ -175,5 +177,10 @@ def main() raises:
             SumKernelBenchmarkParams(out_ptr, a_ptr),
             [ThroughputMeasure(BenchMetric.bytes, SIZE * size_of[dtype]())],
         )
+        # The benchmark reaches `out` and `a` only through untracked pointers.
+        # Using the buffers here keeps them alive until it finishes.
+        _ = out^
+        _ = a^
+
         # Pretty print in table format
         print(bench)

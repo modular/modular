@@ -23,13 +23,15 @@ from std.sys import argv
 
 from max.gpu.host import DeviceBuffer, DeviceContext
 from layout import TileTensor, Idx
-from layout.tile_layout import row_major
+from layout.layout import row_major
 from std.memory import Pointer
 from shmem import *
 from shmem.ep_comm import (
+    EP_NO_INPUT_SCALES,
     BlockwiseFP8TokenFormat,
     EP_DATA_READY_FLAG,
     EPLocalSyncCounters,
+    NullExpertLoad,
     dispatch_wait_kernel,
     dispatch_async_kernel,
 )
@@ -50,7 +52,7 @@ def is_pressure_test() -> Bool:
     return False
 
 
-@always_inline
+@inline(.always)
 def welford_update(
     mut mean: Float64, mut m2: Float64, count: Int, new_value: Float64
 ):
@@ -66,7 +68,7 @@ def legalize_topk_ids[
     n_experts: Int, top_k: Int
 ](topk_ids: Pointer[mut=True, Int32, _], n_tokens: Int):
     for tok_id in range(n_tokens):
-        var topk_ids_for_token = topk_ids + tok_id * top_k
+        var topk_ids_for_token = topk_ids.unsafe_offset(tok_id * top_k)
 
         # The top-k ids for a token should be unique. If not, we will assign a
         # random id to the duplicate id.
@@ -79,7 +81,12 @@ def legalize_topk_ids[
 
         var duplicate_idx = is_duplicate()
         while duplicate_idx != -1:
-            randint(topk_ids_for_token + duplicate_idx, 1, 0, n_experts - 1)
+            randint(
+                topk_ids_for_token.unsafe_offset(duplicate_idx),
+                1,
+                0,
+                n_experts - 1,
+            )
             duplicate_idx = is_duplicate()
 
 
@@ -91,7 +98,7 @@ def test_dispatch[
     n_experts: Int,
     n_ranks: Int,
     n_tokens_per_rank: Int,
-](ctx: DeviceContext, my_rank: Int) raises:
+](ctx: DeviceContext[], my_rank: Int) raises:
     comptime input_type = DType.bfloat16
     comptime group_size = 128
     comptime n_local_experts = n_experts // n_ranks
@@ -115,43 +122,33 @@ def test_dispatch[
 
     if my_rank == 0:
         print(
-            "Running ep_dispatch test: fp8_dtype:",
-            fp8_dtype,
-            "scales_dtype:",
-            scales_dtype,
-            "hidden_size:",
-            hidden_size,
-            "top_k:",
-            top_k,
-            "n_experts:",
-            n_experts,
-            "n_ranks:",
-            n_ranks,
-            "n_tokens_per_rank:",
-            n_tokens_per_rank,
+            t"Running ep_dispatch test: fp8_dtype: {fp8_dtype} scales_dtype:"
+            t" {scales_dtype} hidden_size: {hidden_size} top_k:"
+            t" {top_k} n_experts: {n_experts} n_ranks:"
+            t" {n_ranks} n_tokens_per_rank: {n_tokens_per_rank}"
         )
 
-    var send_buf = shmem_malloc[DType.uint8](n_tokens_per_rank * msg_bytes)
-    var recv_buf = shmem_malloc[DType.uint8](
+    var send_buf = shmem_malloc[.uint8](n_tokens_per_rank * msg_bytes)
+    var recv_buf = shmem_malloc[.uint8](
         n_local_experts * n_ranks * n_tokens_per_rank * msg_bytes
     )
-    var recv_count = shmem_malloc[DType.uint64](n_local_experts * n_ranks)
+    var recv_count = shmem_malloc[.uint64](n_local_experts * n_ranks)
     var recv_count_buf = DeviceBuffer(
         ctx, recv_count, n_local_experts * n_ranks, owning=False
     )
-    var atomic_counter = ctx.enqueue_create_buffer[DType.int32](
+    var atomic_counter = ctx.enqueue_create_buffer[.int32](
         EPLocalSyncCounters[n_experts].total_size()
     )
 
-    ctx.enqueue_memset(recv_count_buf, UInt64.MAX_FINITE)
+    ctx.enqueue_memset(recv_count_buf, UInt64.max_finite)
     ctx.enqueue_memset(atomic_counter, Int32(0))
 
-    var host_topk_ids = alloc[Int32](n_tokens_per_rank * top_k)
-    var host_input_tokens = alloc[Scalar[input_type]](
-        n_tokens_per_rank * hidden_size
+    var host_topk_ids = List(length=n_tokens_per_rank * top_k, fill=Int32(0))
+    var host_input_tokens = List(
+        length=n_tokens_per_rank * hidden_size, fill=Scalar[input_type](0)
     )
 
-    var device_topk_buf = ctx.enqueue_create_buffer[DType.int32](
+    var device_topk_buf = ctx.enqueue_create_buffer[.int32](
         n_tokens_per_rank * top_k
     )
     var device_input_buf = ctx.enqueue_create_buffer[input_type](
@@ -163,38 +160,38 @@ def test_dispatch[
     var device_output_scales_buf = ctx.enqueue_create_buffer[scales_dtype](
         max_recv_tokens * hidden_size // group_size
     )
-    var device_row_offsets_buf = ctx.enqueue_create_buffer[DType.uint32](
+    var device_row_offsets_buf = ctx.enqueue_create_buffer[.uint32](
         n_local_experts + 1
     )
-    var device_expert_ids_buf = ctx.enqueue_create_buffer[DType.int32](
+    var device_expert_ids_buf = ctx.enqueue_create_buffer[.int32](
         n_local_experts
     )
-    var device_src_token_info_buf = ctx.enqueue_create_buffer[DType.int32](
+    var device_src_token_info_buf = ctx.enqueue_create_buffer[.int32](
         max_recv_tokens * 2
     )
 
-    var topk_ids_tensor = TileTensor[origin=ImmutAnyOrigin](
+    var topk_ids_tensor = TileTensor(
         device_topk_buf, row_major(n_tokens_per_rank, Idx[top_k])
-    )
-    var input_tokens_tensor = TileTensor[origin=ImmutAnyOrigin](
+    ).as_imm()
+    var input_tokens_tensor = TileTensor(
         device_input_buf,
         row_major(n_tokens_per_rank, Idx[hidden_size]),
-    )
-    var output_tensor = TileTensor[origin=MutAnyOrigin](
+    ).as_imm()
+    var output_tensor = TileTensor(
         device_output_buf,
         row_major(Idx[max_recv_tokens], Idx[hidden_size]),
     )
-    var output_scales_tensor = TileTensor[origin=MutAnyOrigin](
+    var output_scales_tensor = TileTensor(
         device_output_scales_buf,
         row_major(Idx[hidden_size // group_size], Idx[max_recv_tokens]),
     )
-    var row_offsets_tensor = TileTensor[origin=MutAnyOrigin](
+    var row_offsets_tensor = TileTensor(
         device_row_offsets_buf, row_major[n_local_experts + 1]()
     )
-    var expert_ids_tensor = TileTensor[origin=MutAnyOrigin](
+    var expert_ids_tensor = TileTensor(
         device_expert_ids_buf, row_major[n_local_experts]()
     )
-    var src_token_info_tensor = TileTensor[origin=MutAnyOrigin](
+    var src_token_info_tensor = TileTensor(
         device_src_token_info_buf,
         row_major(Idx[max_recv_tokens], Idx[2]),
     )
@@ -214,6 +211,7 @@ def test_dispatch[
         n_tokens_per_rank,
         1,  # p2p world size
         token_fmt_type,
+        InputScalesFnType=type_of(EP_NO_INPUT_SCALES),
     ]
 
     var func = ctx.compile_function[dispatch_async]()
@@ -241,17 +239,20 @@ def test_dispatch[
     var e2e_stat_m: Float64 = 0
     var e2e_stat_m2: Float64 = 0
 
-    @always_inline
-    @__parameter
-    def run_dispatch_async(ctx: DeviceContext) raises:
+    @inline(.always)
+    def run_dispatch_async(
+        ctx: DeviceContext[],
+    ) raises {var atomic_counter, imm}:
         # the recv_buf ptrs and recv_count ptrs need to be passed in a InlinedArray
-        var recv_buf_ptrs: Array[Pointer[UInt8, MutAnyOrigin], 1] = [recv_buf]
-        var recv_count_ptrs: Array[Pointer[UInt64, MutAnyOrigin], 1] = [
+        var recv_buf_ptrs: Array[Pointer[UInt8, MutUntrackedOrigin], 1] = [
+            recv_buf
+        ]
+        var recv_count_ptrs: Array[Pointer[UInt64, MutUntrackedOrigin], 1] = [
             recv_count
         ]
 
-        ctx.enqueue_function(
-            func,
+        func._call_with_pack_checked(
+            ctx,
             input_tokens_tensor,
             topk_ids_tensor,
             send_buf,
@@ -259,13 +260,15 @@ def test_dispatch[
             recv_count_ptrs,
             EPLocalSyncCounters[n_experts](atomic_counter),
             Int32(my_rank),
+            host_args=(EP_NO_INPUT_SCALES,),
             grid_dim=hw_info.sm_count,
             block_dim=hw_info.max_thread_block_size,
         )
 
-    @always_inline
-    @__parameter
-    def run_dispatch_async_wait(ctx: DeviceContext) raises:
+    @inline(.always)
+    def run_dispatch_async_wait(
+        ctx: DeviceContext[],
+    ) raises {var atomic_counter, imm}:
         ctx.enqueue_function(
             func_wait,
             format_handler,
@@ -276,35 +279,36 @@ def test_dispatch[
             recv_count,
             EPLocalSyncCounters[n_experts](atomic_counter),
             Int32(my_rank),
+            NullExpertLoad(),
             grid_dim=hw_info.sm_count,
             block_dim=hw_info.max_thread_block_size,
         )
 
-    @always_inline
-    @__parameter
-    def run_e2e(ctx: DeviceContext) raises:
+    @inline(.always)
+    def run_e2e(ctx: DeviceContext[]) raises {imm}:
         run_dispatch_async(ctx)
         run_dispatch_async_wait(ctx)
 
-    @always_inline
-    @__parameter
-    def clean_up(ctx: DeviceContext) raises:
+    @inline(.always)
+    def clean_up(ctx: DeviceContext[]) raises {imm}:
         ctx.enqueue_memset(atomic_counter, Int32(0))
 
     for i in range(num_iters):
         # Initialize the topk ids and input tokens using fixed seed,
         # so that we can reproduce the results later on other ranks.
         seed(Int(my_rank) + i * n_ranks)
-        randint(host_topk_ids, n_tokens_per_rank * top_k, 0, n_experts - 1)
+        randint(host_topk_ids, 0, n_experts - 1)
 
         # The topk ids for a token is the expert id it needs to be sent to.
         # Since a token won't be sent to the same expert multiple times, we
         # need to legalize the topk ids to make sure they are unique for
         # each token.
-        legalize_topk_ids[n_experts, top_k](host_topk_ids, n_tokens_per_rank)
+        legalize_topk_ids[n_experts, top_k](
+            host_topk_ids.unsafe_ptr(), n_tokens_per_rank
+        )
 
         seed(Int(my_rank) + i * n_ranks)
-        randn(host_input_tokens, n_tokens_per_rank * hidden_size)
+        randn(host_input_tokens)
 
         ctx.enqueue_copy(device_topk_buf, host_topk_ids)
         ctx.enqueue_copy(device_input_buf, host_input_tokens)
@@ -319,7 +323,7 @@ def test_dispatch[
         var new_value: Float64
 
         # First, bench kernel overhead
-        new_value = Float64(ctx.execution_time[run_dispatch_async](1)) * 1e-3
+        new_value = Float64(ctx.execution_time(run_dispatch_async, 1)) * 1e-3
         welford_update(
             dispatch_async_stat_m, dispatch_async_stat_m2, i + 1, new_value
         )
@@ -328,7 +332,7 @@ def test_dispatch[
         std.time.sleep(1e-2)
 
         new_value = (
-            Float64(ctx.execution_time[run_dispatch_async_wait](1)) * 1e-3
+            Float64(ctx.execution_time(run_dispatch_async_wait, 1)) * 1e-3
         )
         welford_update(
             dispatch_wait_stat_m, dispatch_wait_stat_m2, i + 1, new_value
@@ -337,35 +341,41 @@ def test_dispatch[
 
         # run one more time to measure bandwidth
         shmem_barrier_all_on_stream(ctx.stream())
-        new_value = Float64(ctx.execution_time[run_e2e](1)) * 1e-3
+        new_value = Float64(ctx.execution_time(run_e2e, 1)) * 1e-3
         welford_update(e2e_stat_m, e2e_stat_m2, i + 1, new_value)
         # this time we do the clean up after we verify the results
 
         if not is_benchmark():
-            var host_output = alloc[Scalar[fp8_dtype]](
-                max_recv_tokens * hidden_size
+            var host_output = List(
+                length=max_recv_tokens * hidden_size, fill=Scalar[fp8_dtype](0)
             )
-            var host_output_scales = alloc[Scalar[scales_dtype]](
-                max_recv_tokens * hidden_size // group_size
+            var host_output_scales = List(
+                length=max_recv_tokens * hidden_size // group_size,
+                fill=Scalar[scales_dtype](0),
             )
             ctx.enqueue_copy(host_output, device_output_buf)
             ctx.enqueue_copy(host_output_scales, device_output_scales_buf)
 
-            var host_row_offsets = alloc[UInt32](n_local_experts + 1)
+            var host_row_offsets = List(
+                length=n_local_experts + 1, fill=UInt32(0)
+            )
             ctx.enqueue_copy(host_row_offsets, device_row_offsets_buf)
 
-            var host_expert_ids = alloc[Int32](n_tokens_per_rank)
+            var host_expert_ids = List(length=n_tokens_per_rank, fill=Int32(0))
             ctx.enqueue_copy(host_expert_ids, device_expert_ids_buf)
 
-            var host_src_token_info = alloc[Int32](max_recv_tokens * 2)
+            var host_src_token_info = List(
+                length=max_recv_tokens * 2, fill=Int32(0)
+            )
             ctx.enqueue_copy(host_src_token_info, device_src_token_info_buf)
 
-            var host_atomic_counter = alloc[Int32](
-                EPLocalSyncCounters[n_experts].total_size()
+            var host_atomic_counter = List(
+                length=EPLocalSyncCounters[n_experts].total_size(),
+                fill=Int32(0),
             )
             ctx.enqueue_copy(host_atomic_counter, atomic_counter)
             var host_dispatch_wait_counter = EPLocalSyncCounters[n_experts](
-                host_atomic_counter
+                host_atomic_counter.unsafe_ptr()
             ).get_dispatch_wait_ptr()
 
             ctx.synchronize()
@@ -373,30 +383,26 @@ def test_dispatch[
             # Check the results
 
             # First, reproduce the input tokens and topk ids
-            var all_ranks_input_tokens = alloc[Scalar[input_type]](
-                n_tokens_per_rank * n_ranks * hidden_size
+            var all_ranks_input_tokens = List(
+                length=n_tokens_per_rank * n_ranks * hidden_size,
+                fill=Scalar[input_type](0),
             )
-            var all_ranks_topk_ids = alloc[Int32](
-                n_tokens_per_rank * n_ranks * top_k
+            var all_ranks_topk_ids = List(
+                length=n_tokens_per_rank * n_ranks * top_k, fill=Int32(0)
             )
 
             for rank in range(n_ranks):
+                var tokens_start = rank * n_tokens_per_rank * hidden_size
+                var tokens_end = tokens_start + n_tokens_per_rank * hidden_size
+                var topk_start = rank * n_tokens_per_rank * top_k
+                var topk_end = topk_start + n_tokens_per_rank * top_k
                 seed(Int(rank) + i * n_ranks)
-                randn(
-                    all_ranks_input_tokens
-                    + rank * n_tokens_per_rank * hidden_size,
-                    n_tokens_per_rank * hidden_size,
-                )
+                randn(all_ranks_input_tokens[tokens_start:tokens_end])
                 seed(Int(rank) + i * n_ranks)
-                randint(
-                    all_ranks_topk_ids + rank * n_tokens_per_rank * top_k,
-                    n_tokens_per_rank * top_k,
-                    0,
-                    n_experts - 1,
-                )
+                var topk = all_ranks_topk_ids[topk_start:topk_end]
+                randint(topk, 0, n_experts - 1)
                 legalize_topk_ids[n_experts, top_k](
-                    all_ranks_topk_ids + rank * n_tokens_per_rank * top_k,
-                    n_tokens_per_rank,
+                    topk.unsafe_ptr(), n_tokens_per_rank
                 )
 
             # Check if we have received the correct number of tokens
@@ -442,7 +448,7 @@ def test_dispatch[
                         ]
 
                         var remote_rank_top_k_ids = (
-                            all_ranks_topk_ids
+                            all_ranks_topk_ids.unsafe_ptr()
                             + remote_rank * n_tokens_per_rank * top_k
                         )
 
@@ -454,7 +460,7 @@ def test_dispatch[
                         )
 
                         var remote_rank_input_tokens = (
-                            all_ranks_input_tokens
+                            all_ranks_input_tokens.unsafe_ptr()
                             + remote_rank * n_tokens_per_rank * hidden_size
                         )
                         for i in range(hidden_size):
@@ -481,6 +487,8 @@ def test_dispatch[
                             )
 
             assert_equal(received_tokens, expected_tokens)
+            # host_dispatch_wait_counter holds an untracked pointer into it.
+            _ = host_atomic_counter^
         clean_up(ctx)
 
     _printf[
@@ -505,7 +513,7 @@ def main() raises:
     comptime test_gpu_counts = (2, 4, 8)
 
     comptime for gpu_idx in range(len(test_gpu_counts)):
-        comptime num_gpus = rebind[Int](test_gpu_counts[gpu_idx])
+        comptime num_gpus = test_gpu_counts[gpu_idx]
         if DeviceContext.number_of_devices() != num_gpus:
             continue
 

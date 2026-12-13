@@ -23,7 +23,9 @@ from max.nn.kv_cache import KVCacheParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
-from max.pipelines.lib.interfaces.arch_config import ArchConfigWithKVCache
+from max.pipelines.lib.interfaces.arch_config import (
+    ArchConfigWithKVCache,
+)
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.lib.utils import upper_bounded_default
 from max.pipelines.modeling.config_enums import (
@@ -101,6 +103,18 @@ class DeepseekV2Config(ArchConfigWithKVCache):
     def get_max_seq_len(self) -> int:
         return self.max_position_embeddings
 
+    @classmethod
+    def calculate_max_seq_len(
+        cls,
+        huggingface_config: AutoConfig,
+        model_config: MAXModelConfig,
+    ) -> int:
+        """The longest sequence the KV cache can hold."""
+        return upper_bounded_default(
+            upper_bound=huggingface_config.max_position_embeddings,
+            default=model_config.max_length,
+        )
+
     def __post_init__(self) -> None:
         if self.hidden_act != "silu":
             raise ValueError(
@@ -135,6 +149,7 @@ class DeepseekV2Config(ArchConfigWithKVCache):
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
     ) -> KVCacheParams:
+        """Builds the KV cache parameters from the cache config."""
         return kv_cache_config.to_params(
             dtype=cache_dtype,
             # n_kv_heads should always be 1 because we only cache a single latent vector
@@ -151,6 +166,7 @@ class DeepseekV2Config(ArchConfigWithKVCache):
 
     @staticmethod
     def get_num_layers(huggingface_config: AutoConfig) -> int:
+        """The number of hidden layers in the checkpoint."""
         return huggingface_config.num_hidden_layers
 
     @override
@@ -159,6 +175,8 @@ class DeepseekV2Config(ArchConfigWithKVCache):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         model_config = model_config or pipeline_config.model
         huggingface_config = model_config.huggingface_config
@@ -185,18 +203,6 @@ class DeepseekV2Config(ArchConfigWithKVCache):
             devices=devices,
             kv_cache_config=kv_cache_config,
             cache_dtype=cache_dtype,
-        )
-
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
-
-        max_seq_len = upper_bounded_default(
-            upper_bound=huggingface_config.max_position_embeddings,
-            default=model_config.max_length,
         )
 
         return cls(
@@ -241,6 +247,6 @@ class DeepseekV2Config(ArchConfigWithKVCache):
             dtype=supported_encoding_dtype(quantization_encoding),
             kv_params=kv_params,
             devices=devices,
-            graph_mode=graph_mode,
+            graph_mode="auto",
             quantization_encoding=quantization_encoding,
         )

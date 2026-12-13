@@ -587,37 +587,6 @@ bool IndexArrayElementsAttr::classof(Attribute attr) {
 // Attribute Conversion
 //===----------------------------------------------------------------------===//
 
-/// Convert a `DenseElementsAttr` to an `ArrayElementsAttr`. Pass through any
-/// other kind of attribute. This should be the only place where the splatness
-/// and bitpacked-ness of the attribute are handled.
-Attribute M::convertDenseElements(Attribute attr) {
-  auto denseElements = dyn_cast<DenseElementsAttr>(attr);
-  if (!denseElements || !denseElements.getElementType().isIntOrFloat())
-    return attr;
-  if (denseElements.getType().getElementTypeBitWidth() % 8 == 0) {
-    ArrayRef<char> charData = denseElements.getRawData();
-    ArrayRef<uint8_t> data(reinterpret_cast<const uint8_t *>(charData.data()),
-                           charData.size());
-    // If the data is byte-aligned and is not splat, just pass it along.
-    if (!denseElements.isSplat())
-      return ArrayElementsAttr::get(data, denseElements.getType());
-
-    // Replicate the splat.
-    std::vector<uint8_t> replicated(data.size() * denseElements.size(), 0);
-    for (unsigned i = 0, e = denseElements.size(); i < e; ++i)
-      memcpy(replicated.data() + i * data.size(), data.data(), data.size());
-    return ArrayElementsAttr::get(replicated, denseElements.getType());
-  }
-
-  // Unpack the data.
-  if (llvm::isa<FloatType>(denseElements.getElementType())) {
-    auto values = llvm::to_vector(denseElements.getValues<APFloat>());
-    return FloatArrayElementsAttr::get(denseElements.getType(), values);
-  }
-  auto values = llvm::to_vector(denseElements.getValues<APInt>());
-  return IntArrayElementsAttr::get(denseElements.getType(), values);
-}
-
 ElementsAttr M::getInlineAttrForTensorDataCopy(ShapedType type,
                                                ArrayRef<char> data) {
   return ArrayElementsAttr::get(
@@ -643,12 +612,6 @@ SmallVector<int64_t> M::getIntBlob(IntArrayElementsAttr intElemsAttr) {
   return llvm::map_to_vector(
       intElemsAttr.getValues(),
       [](const llvm::APInt &dim) { return dim.getSExtValue(); });
-}
-
-SmallVector<float> M::getFloatBlob(FloatArrayElementsAttr floatElemsAttr) {
-  return llvm::map_to_vector(
-      floatElemsAttr.getValues(),
-      [](const llvm::APFloat &dim) { return dim.convertToFloat(); });
 }
 
 //===----------------------------------------------------------------------===//
@@ -911,14 +874,11 @@ ErrorOrSuccess DataLayout::parse() {
     case 'v':
     case 'f':
     case 'a': {
-      if (specifier == 'a') {
-        // Skip aggregate specifier.
-        break;
-      }
-
       // Bit size.
       unsigned size = 0;
       if (!tok.empty()) {
+        if (specifier == 'a')
+          return Error("incorrect aggregate alignment specification");
         auto sizeOr = getInt(tok);
         if (sizeOr.isError())
           return sizeOr.takeError();
@@ -941,6 +901,9 @@ ErrorOrSuccess DataLayout::parse() {
           return abiAlignOr.takeError();
         abiAlign = std::move(*abiAlignOr);
       }
+      // For aggregates, a value of zero means a one-byte alignment
+      if (specifier == 'a' && !abiAlign)
+        abiAlign = 1;
       if (!abiAlign)
         return Error("ABI alignment specification cannot be zero");
 
@@ -960,6 +923,9 @@ ErrorOrSuccess DataLayout::parse() {
         break;
       case 'v':
         setABIAlignment(vecAbiAlign, size, abiAlign);
+        break;
+      case 'a':
+        structAbiAlign = abiAlign;
         break;
       default:
         llvm_unreachable("unknown specifier");
@@ -1038,41 +1004,33 @@ int32_t DataLayout::getIntegerABIAlign(int32_t bitwidth) const {
   return it->second;
 }
 
-int32_t DataLayout::getFloatABIAlign(int32_t bitwidth) const {
-  assert(bitwidth != 0 && "Zero bit float");
-
-  // Binary search for a corresponding entry by float bitwidth.
+/// Return the alignment of the entry for `bitwidth`. If there is no entry,
+/// return the power of 2 equal to or greater than the size rounded up to the
+/// nearest byte.
+static int32_t
+getExactOrNaturalAlign(ArrayRef<std::pair<int32_t, int32_t>> entries,
+                       int32_t bitwidth) {
+  // Binary search for a corresponding entry by bitwidth.
   auto it = llvm::partition_point(
-      fpAbiAlign, [&](const std::pair<int32_t, int32_t> &entry) {
+      entries, [&](const std::pair<int32_t, int32_t> &entry) {
         return entry.first < bitwidth;
       });
-
-  // If we found an entry, use it.
-  if (it != fpAbiAlign.end() && it->first == bitwidth)
+  if (it != entries.end() && it->first == bitwidth)
     return it->second;
-
-  // Otherwise, the default alignment is the power of 2 equal to or greater than
-  // the size rounded up to the nearest byte.
   return llvm::PowerOf2Ceil(llvm::divideCeil(bitwidth, CHAR_BIT));
 }
 
-int32_t DataLayout::getVectorABIAlign(int32_t numElts,
-                                      int32_t eltBitWidth) const {
-  int32_t size = numElts * eltBitWidth;
-  // Binary search for a corresponding entry by vector bitwidth.
-  auto it = llvm::partition_point(
-      vecAbiAlign, [&](const std::pair<int32_t, int32_t> &entry) {
-        return entry.first < size;
-      });
-
-  // If we found an entry for the alignment of a vector of this size, use it.
-  if (it != vecAbiAlign.end() && it->first == size)
-    return it->second;
-
-  // Otherwise, the default alignment is the power of 2 equal to or greater than
-  // the size rounded up to the nearest byte.
-  return llvm::PowerOf2Ceil(llvm::divideCeil(size, CHAR_BIT));
+int32_t DataLayout::getFloatABIAlign(int32_t bitwidth) const {
+  assert(bitwidth != 0 && "Zero bit float");
+  return getExactOrNaturalAlign(fpAbiAlign, bitwidth);
 }
+
+int32_t DataLayout::getVectorABIAlign(int32_t bitwidth) const {
+  assert(bitwidth != 0 && "Zero bit vector");
+  return getExactOrNaturalAlign(vecAbiAlign, bitwidth);
+}
+
+int32_t DataLayout::getStructABIAlign() const { return structAbiAlign; }
 
 //===----------------------------------------------------------------------===//
 // TargetInfoAttr
@@ -1192,8 +1150,8 @@ M::getTargetInfoFor(MLIRContext *ctx, StringRef targetTriple, StringRef arch,
   // The plugin name is only set on targets built from Mojo; targets built here
   // get the default.
   return TargetInfoAttr::get(ctx, llvm::Triple(targetTriple), arch, "default",
-                             resolvedFeatures, std::move(*dl),
-                             machine->getRelocationModel(),
+                             /*opaque_plugin=*/{}, resolvedFeatures,
+                             std::move(*dl), machine->getRelocationModel(),
                              simdWidthFromFeatures(StringRef(resolvedFeatures)),
                              pointerBitWidth, tuneCpu, acceleratorArch, abi);
 }
@@ -1246,6 +1204,11 @@ bool M::isKnownTargetFeature(StringRef feature, StringRef targetTriple) {
 
   if (check(targetTriple))
     return true;
+  // No LLVM backend is registered for this triple, so there is no table to
+  // validate against. The host union below covers other architectures and
+  // would reject this target's own feature names.
+  if (!anyTableAvailable)
+    return true;
   for (StringLiteral triple : kUnionTriples) {
     if (check(triple))
       return true;
@@ -1271,7 +1234,8 @@ TargetInfoAttr M::fromRuntimeTargetInfo(MLIRContext *ctx,
                                         const TargetInfo &runtimeTargetInfo) {
   return TargetInfoAttr::get(
       ctx, runtimeTargetInfo.triple, runtimeTargetInfo.arch,
-      /*stdlib_plugin=*/"default", encodeFeatures(runtimeTargetInfo),
+      /*stdlib_plugin=*/"default", /*opaque_plugin=*/{},
+      encodeFeatures(runtimeTargetInfo),
       /*data_layout=*/{}, /*relocation_model=*/llvm::Reloc::Static,
       /*simd_bit_width=*/0, /*index_width=*/std::nullopt,
       /*tune_cpu=*/{}, /*accelerator_arch=*/{}, runtimeTargetInfo.abi);
@@ -1322,8 +1286,17 @@ struct FieldParser<llvm::Reloc::Model> {
 
 namespace llvm {
 /// Provide the ability to hash triples for attribute uniquing.
+///
+/// Hash exactly the components compared by `Triple::operator==` so that equal
+/// triples hash equal, without materializing the normalized triple string on
+/// every attribute hash.
 static hash_code hash_value(const llvm::Triple &triple) {
-  return hash_value(triple.normalize());
+  return hash_combine(static_cast<unsigned>(triple.getArch()),
+                      triple.getSubArch(),
+                      static_cast<unsigned>(triple.getVendor()),
+                      static_cast<unsigned>(triple.getOS()),
+                      static_cast<unsigned>(triple.getEnvironment()),
+                      static_cast<unsigned>(triple.getObjectFormat()));
 }
 
 /// Allow the attribute printer to print a target triple.
@@ -1367,6 +1340,10 @@ DeviceRefAttr M::getHostDevice(MLIRContext *ctx) {
 
 DeviceRefAttr M::getHostDevice(Operation *op) {
   return getHostDevice(op->getContext());
+}
+
+bool M::isHostPlaced(DeviceRefAttr device) {
+  return device.getLabel() == kCPULabel;
 }
 
 //===----------------------------------------------------------------------===//
@@ -1549,6 +1526,33 @@ InOutSignatureAttr::append(ArrayRef<InOutSemantics> newArgs) {
 
   newSemantics.append(newArgs.begin(), newArgs.end());
   return InOutSignatureAttr::get(getContext(), newSemantics);
+}
+
+//===----------------------------------------------------------------------===//
+// BitVectorAttr
+//===----------------------------------------------------------------------===//
+
+FailureOr<llvm::SmallBitVector> M::parseBitVector(AsmParser &parser) {
+  auto loc = parser.getCurrentLocation();
+  std::string digits;
+  if (parser.parseString(&digits))
+    return failure();
+
+  llvm::SmallBitVector bits(digits.size());
+  for (auto [i, digit] : llvm::enumerate(digits)) {
+    if (digit != '0' && digit != '1')
+      return parser.emitError(loc, "expected only '0' and '1' in bits");
+    if (digit == '1')
+      bits.set(i);
+  }
+  return bits;
+}
+
+void M::printBitVector(AsmPrinter &printer, const llvm::SmallBitVector &bits) {
+  printer << '"';
+  for (size_t i : llvm::seq(bits.size()))
+    printer << (bits.test(i) ? '1' : '0');
+  printer << '"';
 }
 
 //===----------------------------------------------------------------------===//

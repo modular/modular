@@ -16,8 +16,8 @@ import json
 
 import pytest
 from max.pipelines.request.provider_options import (
+    AudioProviderOptions,
     ImageProviderOptions,
-    MaxProviderOptions,
     ProviderOptions,
     VideoProviderOptions,
 )
@@ -27,29 +27,8 @@ from pydantic import ValidationError
 def test_import_provider_options() -> None:
     """Test that all provider option types can be imported."""
     # If we get here, all imports succeeded
-    assert MaxProviderOptions is not None
     assert ImageProviderOptions is not None
     assert ProviderOptions is not None
-
-
-def test_max_provider_options_minimal() -> None:
-    """Test creating MaxProviderOptions with no fields."""
-    opts = MaxProviderOptions()
-    assert opts.target_endpoint is None
-
-
-def test_max_provider_options_with_target_endpoint() -> None:
-    """Test creating MaxProviderOptions with target_endpoint."""
-    opts = MaxProviderOptions(target_endpoint="instance-123")
-    assert opts.target_endpoint == "instance-123"
-
-
-def test_max_provider_options_frozen() -> None:
-    """Test that MaxProviderOptions is frozen (immutable)."""
-    opts = MaxProviderOptions(target_endpoint="instance-123")
-
-    with pytest.raises(ValidationError):
-        opts.target_endpoint = "instance-456"  # type: ignore[misc]
 
 
 def test_image_provider_options_minimal() -> None:
@@ -66,6 +45,12 @@ def test_image_provider_options_with_param() -> None:
     assert opts.width == 1024
     assert opts.height == 768
     assert opts.num_images == 2
+
+
+def test_image_provider_options_caps_num_images() -> None:
+    assert ImageProviderOptions(num_images=4).num_images == 4
+    with pytest.raises(ValidationError, match="less than or equal to 4"):
+        ImageProviderOptions(num_images=5)
 
 
 def test_image_provider_options_frozen() -> None:
@@ -120,18 +105,6 @@ def test_image_provider_options_flow_shift_inherited() -> None:
 def test_provider_options_empty() -> None:
     """Test creating ProviderOptions with no fields."""
     opts = ProviderOptions()
-    assert opts.max is None
-    assert opts.image is None
-    assert opts.video is None
-
-
-def test_provider_options_with_max_only() -> None:
-    """Test creating ProviderOptions with only MAX options."""
-    opts = ProviderOptions(
-        max=MaxProviderOptions(target_endpoint="instance-123")
-    )
-    assert opts.max is not None
-    assert opts.max.target_endpoint == "instance-123"
     assert opts.image is None
     assert opts.video is None
 
@@ -139,106 +112,52 @@ def test_provider_options_with_max_only() -> None:
 def test_provider_options_with_image_only() -> None:
     """Test creating ProviderOptions with only image modality options."""
     opts = ProviderOptions(image=ImageProviderOptions(width=512, height=512))
-    assert opts.max is None
     assert opts.image is not None
     assert opts.image.width == 512
     assert opts.image.height == 512
     assert opts.video is None
 
 
-def test_provider_options_with_all_fields() -> None:
-    """Test creating ProviderOptions with both MAX and modality options."""
-    opts = ProviderOptions(
-        max=MaxProviderOptions(target_endpoint="instance-123"),
-        image=ImageProviderOptions(width=512, height=512),
-    )
-    assert opts.max is not None
-    assert opts.max.target_endpoint == "instance-123"
-    assert opts.image is not None
-    assert opts.image.width == 512
-    assert opts.image.height == 512
-
-
 def test_provider_options_frozen() -> None:
     """Test that ProviderOptions is frozen (immutable)."""
-    opts = ProviderOptions(
-        max=MaxProviderOptions(target_endpoint="instance-123")
-    )
+    opts = ProviderOptions(image=ImageProviderOptions(width=512, height=512))
 
     with pytest.raises(ValidationError):
-        opts.max = MaxProviderOptions(target_endpoint="instance-456")  # type: ignore[misc]
+        opts.image = ImageProviderOptions(width=1024, height=1024)  # type: ignore[misc]
 
 
 def test_provider_options_json_serialization() -> None:
     """Test that ProviderOptions can be serialized to JSON."""
-    opts = ProviderOptions(
-        max=MaxProviderOptions(target_endpoint="instance-123"),
-        image=ImageProviderOptions(width=1024, height=768),
-    )
+    opts = ProviderOptions(image=ImageProviderOptions(width=1024, height=768))
 
-    json_str = opts.model_dump_json()
-    json_data = json.loads(json_str)
+    json_data = json.loads(opts.model_dump_json())
 
-    assert json_data["max"]["target_endpoint"] == "instance-123"
     assert json_data["image"]["width"] == 1024
     assert json_data["image"]["height"] == 768
 
 
 def test_provider_options_json_deserialization() -> None:
     """Test that ProviderOptions can be deserialized from JSON."""
-    json_data = {
-        "max": {"target_endpoint": "instance-123"},
-        "image": {"width": 512, "height": 512},
-    }
+    opts = ProviderOptions.model_validate(
+        {"image": {"width": 512, "height": 512}}
+    )
 
-    opts = ProviderOptions.model_validate(json_data)
-
-    assert opts.max is not None
-    assert opts.max.target_endpoint == "instance-123"
-    assert opts.image is not None
-    assert opts.image.width == 512
-    assert opts.image.height == 512
-
-
-def test_provider_options_json_deserialization_partial() -> None:
-    """Test deserializing ProviderOptions with only some fields."""
-    # Only MAX options
-    max_json_data = {"max": {"target_endpoint": "instance-123"}}
-    opts = ProviderOptions.model_validate(max_json_data)
-    assert opts.max is not None
-    assert opts.max.target_endpoint == "instance-123"
-    assert opts.image is None
-    assert opts.video is None
-
-    # Only image options
-    image_json_data = {"image": {"width": 512, "height": 512}}
-    opts = ProviderOptions.model_validate(image_json_data)
-    assert opts.max is None
     assert opts.image is not None
     assert opts.image.width == 512
     assert opts.image.height == 512
     assert opts.video is None
+
+
+def test_provider_options_rejects_unknown_sections() -> None:
+    """A section ProviderOptions does not define is rejected."""
+    with pytest.raises(ValidationError):
+        ProviderOptions.model_validate({"max": {"target_endpoint": "x"}})
 
 
 def test_provider_options_nested_validation() -> None:
     """Test that nested validation works correctly."""
-    # Valid nested structure with explicit type
-    opts = ProviderOptions(
-        max=MaxProviderOptions(target_endpoint="instance-123")
-    )
-    assert opts.max is not None
-    assert opts.max.target_endpoint == "instance-123"
-
-    # Valid nested structure from dict (Pydantic auto-converts)
-    opts = ProviderOptions.model_validate(
-        {"max": {"target_endpoint": "instance-456"}}
-    )
-    assert opts.max is not None
-    assert opts.max.target_endpoint == "instance-456"
-
-    # Invalid nested structure should fail at creation
     with pytest.raises(ValidationError):
-        ProviderOptions.model_validate({"max": {"invalid_field": "value"}})
+        ProviderOptions.model_validate({"image": {"invalid_field": "value"}})
 
 
 class TestImageDimensionValidation:
@@ -304,3 +223,33 @@ class TestImageDimensionValidation:
         opts = ImageProviderOptions(width=4096, height=4096)
         assert opts.width == 4096
         assert opts.height == 4096
+
+
+class TestAudioFormatValidation:
+    """Tests for the container AudioProviderOptions accepts.
+
+    Only WAV can be encoded, and generating the audio comes before writing
+    it, so an unsupported container has to be caught here rather than after a
+    render has already been paid for.
+    """
+
+    def test_default_is_wav(self) -> None:
+        assert AudioProviderOptions().audio_format == "wav"
+
+    def test_wav_is_accepted(self) -> None:
+        assert AudioProviderOptions(audio_format="wav").audio_format == "wav"
+
+    def test_case_and_padding_are_normalized(self) -> None:
+        opts = AudioProviderOptions(audio_format=" WAV ")
+        assert opts.audio_format == "wav"
+
+    @pytest.mark.parametrize("audio_format", ["mp3", "flac", "opus", ""])
+    def test_an_unsupported_container_is_rejected(
+        self, audio_format: str
+    ) -> None:
+        with pytest.raises(ValidationError, match="is not supported"):
+            AudioProviderOptions(audio_format=audio_format)
+
+    def test_the_error_names_what_is_supported(self) -> None:
+        with pytest.raises(ValidationError, match="'wav'"):
+            AudioProviderOptions(audio_format="mp3")

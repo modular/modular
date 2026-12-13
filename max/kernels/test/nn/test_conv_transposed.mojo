@@ -41,7 +41,7 @@ comptime simd_size: Int = simd_width_of[DType.float32]()
 comptime dtype = DType.float32
 
 
-@always_inline
+@inline(.always)
 def extend_shape_5d[
     rank: Int
 ](in_shape: IndexList[rank], first: Int, last: Int) -> IndexList[5]:
@@ -49,20 +49,23 @@ def extend_shape_5d[
     out_shape[0] = first
     out_shape[4] = last
 
-    comptime if rank == 1:
-        out_shape[3] = in_shape[0]
-    elif rank == 2:
-        out_shape[2] = in_shape[0]
-        out_shape[3] = in_shape[1]
-    elif rank == 3:
-        out_shape[1] = in_shape[0]
-        out_shape[2] = in_shape[1]
-        out_shape[3] = in_shape[2]
+    comptime match rank:
+        case 1:
+            out_shape[3] = in_shape[0]
+        case 2:
+            out_shape[2] = in_shape[0]
+            out_shape[3] = in_shape[1]
+        case 3:
+            out_shape[1] = in_shape[0]
+            out_shape[2] = in_shape[1]
+            out_shape[3] = in_shape[2]
+        case _:
+            pass
 
     return out_shape
 
 
-@always_inline
+@inline(.always)
 def extend_shape_3d[rank: Int](in_shape: IndexList[rank]) -> IndexList[3]:
     var out_shape = IndexList[3](1)
 
@@ -72,7 +75,7 @@ def extend_shape_3d[rank: Int](in_shape: IndexList[rank]) -> IndexList[3]:
     return out_shape
 
 
-@always_inline
+@inline(.always)
 def append_shape_5d[
     rank: Int
 ](in_shape: IndexList[rank], last2nd: Int, last: Int) -> IndexList[5]:
@@ -80,15 +83,18 @@ def append_shape_5d[
     out_shape[3] = last2nd
     out_shape[4] = last
 
-    comptime if rank == 1:
-        out_shape[2] = in_shape[0]
-    elif rank == 2:
-        out_shape[1] = in_shape[0]
-        out_shape[2] = in_shape[1]
-    elif rank == 3:
-        out_shape[0] = in_shape[0]
-        out_shape[1] = in_shape[1]
-        out_shape[2] = in_shape[2]
+    comptime match rank:
+        case 1:
+            out_shape[2] = in_shape[0]
+        case 2:
+            out_shape[1] = in_shape[0]
+            out_shape[2] = in_shape[1]
+        case 3:
+            out_shape[0] = in_shape[0]
+            out_shape[1] = in_shape[1]
+            out_shape[2] = in_shape[2]
+        case _:
+            pass
 
     return out_shape
 
@@ -110,7 +116,7 @@ def test_conv_transposed[
 
     var output_dims = IndexList[rank](1)
 
-    comptime for i in range(rank):
+    for i in range(rank):
         output_dims[i] = (
             (input_dims[i] - 1) * stride[i]
             - pad[2 * i]
@@ -123,15 +129,18 @@ def test_conv_transposed[
     var pad_h = IndexList[2](0)
     var pad_w = IndexList[2](0)
 
-    comptime if rank == 1:
-        pad_w = Index(pad[0], pad[1])
-    elif rank == 2:
-        pad_h = Index(pad[0], pad[1])
-        pad_w = Index(pad[2], pad[3])
-    elif rank == 3:
-        pad_d = Index(pad[0], pad[1])
-        pad_h = Index(pad[2], pad[3])
-        pad_w = Index(pad[4], pad[5])
+    comptime match rank:
+        case 1:
+            pad_w = Index(pad[0], pad[1])
+        case 2:
+            pad_h = Index(pad[0], pad[1])
+            pad_w = Index(pad[2], pad[3])
+        case 3:
+            pad_d = Index(pad[0], pad[1])
+            pad_h = Index(pad[2], pad[3])
+            pad_w = Index(pad[4], pad[5])
+        case _:
+            pass
 
     var conv_shape = ConvShape[rank](
         n=N,
@@ -171,16 +180,16 @@ def test_conv_transposed[
     # var rounded_F = ceildiv(F, micro_kernel_f_size) * micro_kernel_f_size
 
     # Input buffer.
-    var input_shape = extend_shape(input_dims, N, C)
-    var input = TileTensor(input_ptr, row_major(Coord(input_shape)))
+    var input_shape = extend_shape(Coord(input_dims), N, C)
+    var input = TileTensor(input_ptr, row_major(input_shape))
     var input_ref = TileTensor(
         input_ptr,
         row_major(Coord(extend_shape_5d(input_dims, N, C))),
     )
 
     # Filter buffer.
-    var filter_shape = append_shape(filter_dims, F, C_per_group)
-    var filter = TileTensor(filter_ptr, row_major(Coord(filter_shape)))
+    var filter_shape = append_shape(Coord(filter_dims), F, C_per_group)
+    var filter = TileTensor(filter_ptr, row_major(filter_shape))
     var filter_ref = TileTensor(
         filter_ptr,
         row_major(Coord(append_shape_5d(filter_dims, F, C_per_group))),
@@ -188,24 +197,24 @@ def test_conv_transposed[
 
     var packed_filter_shape = pack_filter_shape(filter, num_groups)
     var packed_filter_ptr = List(
-        length=packed_filter_shape.flattened_length(), fill=Scalar[dtype](0)
+        length=Int(packed_filter_shape.product()), fill=Scalar[dtype](0)
     )
     var packed_filter = TileTensor(
         packed_filter_ptr,
-        row_major(Coord(rebind[IndexList[rank + 3]](packed_filter_shape))),
+        row_major(packed_filter_shape),
     )
 
-    var output_shape = extend_shape(output_dims, N, F)
-    var output = TileTensor(output_ptr, row_major(Coord(output_shape)))
+    var output_shape = extend_shape(Coord(output_dims), N, F)
+    var output = TileTensor(output_ptr, row_major(output_shape))
     var output_ref = TileTensor(
         output_ref_ptr,
         row_major(Coord(extend_shape_5d(output_dims, N, F))),
     )
 
-    # Bias for epilogue. Kept as raw alloc because it's captured by
-    # `@__copy_capture` closures, which require ImplicitlyCopyable.
-    var bias_ptr = alloc[Scalar[dtype]](F)
-    rand(bias_ptr, F)
+    # Bias for epilogue.
+    var bias = List(length=F, fill=Scalar[dtype](0))
+    rand(bias)
+    var bias_ptr = bias.unsafe_ptr()
 
     pack_filter(filter, packed_filter, num_groups)
 
@@ -214,31 +223,31 @@ def test_conv_transposed[
         output_ref,
         input_ref,
         filter_ref,
-        extend_shape_3d[rank](stride),
-        extend_shape_3d[rank](dilation),
-        pad_d,
-        pad_h,
-        pad_w,
+        Coord(extend_shape_3d[rank](stride)),
+        Coord(extend_shape_3d[rank](dilation)),
+        Coord(pad_d),
+        Coord(pad_h),
+        Coord(pad_w),
     )
 
     # Add bias and activatiion separately.
     var output_image_size = output_dims.flattened_length()
     for n in range(N):
         for i in range(output_image_size):
-            var output_ref_ptr = output_ref._storage + F * (
-                i + output_image_size * n
+            var output_ref_ptr = output_ref._storage.unsafe_offset(
+                F * (i + output_image_size * n)
             )
 
-            @always_inline
+            @inline(.always)
             def body0[
                 width: Int
             ](offset: Int) {var output_ref_ptr, var bias_ptr}:
-                output_ref_ptr.store(
+                output_ref_ptr.unsafe_store(
                     offset,
                     10.0
                     * (
-                        output_ref_ptr.load[width=width](offset)
-                        + bias_ptr.load[width=width](offset)
+                        output_ref_ptr.unsafe_load[width=width](offset)
+                        + bias_ptr.unsafe_load[width=width](offset)
                     ),
                 )
 
@@ -246,25 +255,25 @@ def test_conv_transposed[
 
     # Test.
     comptime conv_attr = ConvInfoStatic[rank]()
+    # FIXME: The epilogue captures output while the convolution also takes it
+    # mutably; each row is read only after convolution writes it.
+    var output_untracked = output.unsafe_origin_cast[MutUntrackedOrigin]()
 
     # Test epilogue
-    @always_inline
-    @__copy_capture(output, bias_ptr)
-    @__parameter
-    def epilogue[_rank: Int](coords: IndexList[_rank], f_size: Int):
-        @always_inline
+    @inline(.always)
+    def epilogue(
+        coords: Coord, f_size: Int
+    ) {var output_untracked, var bias_ptr}:
+        @inline(.always)
         def body1[width: Int](idx: Int) {var}:
-            var curr_coords = rebind[IndexList[rank + 2]](coords)
-            curr_coords[rank + 1] += idx
+            var f = Int(coords[rank + 1]) + idx
+            var curr_coords = coords
+            curr_coords.replace_dynamic[rank + 1](f)
 
-            var output_idx = output.layout(Coord(curr_coords))
+            var vec = output_untracked.load[width=width](curr_coords)
 
-            var vec = output.raw_load[width=width](output_idx)
-
-            output.raw_store(
-                output_idx,
-                10.0
-                * (vec + bias_ptr.load[width=width](curr_coords[rank + 1])),
+            output_untracked.store(
+                curr_coords, 10.0 * (vec + bias_ptr.unsafe_load[width=width](f))
             )
 
         vectorize[simd_size](f_size, body1)
@@ -272,25 +281,29 @@ def test_conv_transposed[
     ConvTransposedPacked[
         input.origin,
         packed_filter.origin,
-        output.origin,
+        output_untracked.origin,
         dtype,
         dtype,
         dtype,
         conv_attr,
-        epilogue,
+        True,
+        type_of(epilogue),
     ].run(
-        output,
+        output_untracked,
         input,
         packed_filter,
         rebind[ConvShape[rank]](conv_shape),
+        epilogue,
     )
 
     # Check results, return on the first failed comparison.
+    var output_ref_flat = output_ref.reshape(row_major(output_size))
+    var output_flat = output.reshape(row_major(output_size))
     for i in range(output_size):
         if not all(
             isclose(
-                output_ref.raw_load[width=1](i),
-                output.raw_load[width=1](i),
+                output_ref_flat[i],
+                output_flat[i],
                 atol=1e-4,  # absolute error tolerance
                 rtol=1e-4,  # relative error tolerance
             )
@@ -299,14 +312,12 @@ def test_conv_transposed[
             print("filter shape: ", filter_shape)
             print("num groups", num_groups)
             print("flat output index:", i)
-            print("Golden value: ", output_ref.raw_load[width=1](i))
-            print("Actual value: ", output.raw_load[width=1](i))
-            bias_ptr.free()
+            print("Golden value: ", output_ref_flat[i])
+            print("Actual value: ", output_flat[i])
             return
 
     # CHECK: Succeed
     print("Succeed")
-    bias_ptr.free()
     _ = output_ref_ptr^
     _ = output_ptr^
     _ = packed_filter_ptr^
@@ -333,9 +344,9 @@ def test_conv_transpose_shape_basic() raises:
     var pads = TileTensor(pads_ptr, row_major(Coord(Index(4))))
     var output_pads = TileTensor(output_pads_ptr, row_major(Coord(Index(2))))
 
-    var shape = conv_transpose_shape[
-        DType.float32, DType.int32, DType.int32, DType.int32, DType.int32
-    ](input, kernel, strides, dilations, pads, output_pads)
+    var shape = conv_transpose_shape[.float32, .int32, .int32, .int32, .int32](
+        input, kernel, strides, dilations, pads, output_pads
+    )
 
     assert_equal(shape[0], 1)
     assert_equal(shape[1], 5)
@@ -350,7 +361,7 @@ def test_conv_transpose_shape_basic() raises:
 
 
 def test_2d_stride_3_2_pad_1_1_2_2() raises:
-    test_conv_transposed[DType.float32, 2](
+    test_conv_transposed[.float32, 2](
         1,  # N
         Index(3, 3),
         1,  # C
@@ -364,7 +375,7 @@ def test_2d_stride_3_2_pad_1_1_2_2() raises:
 
 
 def test_2d_basic_no_pad() raises:
-    test_conv_transposed[DType.float32, 2](
+    test_conv_transposed[.float32, 2](
         1,  # N
         Index(3, 3),
         1,  # C
@@ -378,7 +389,7 @@ def test_2d_basic_no_pad() raises:
 
 
 def test_2d_dilation_2_2() raises:
-    test_conv_transposed[DType.float32, 2](
+    test_conv_transposed[.float32, 2](
         1,  # N
         Index(3, 3),
         1,  # C
@@ -392,7 +403,7 @@ def test_2d_dilation_2_2() raises:
 
 
 def test_2d_stride_3_2_kernel_2_2() raises:
-    test_conv_transposed[DType.float32, 2](
+    test_conv_transposed[.float32, 2](
         1,  # N
         Index(3, 3),
         1,  # C
@@ -406,7 +417,7 @@ def test_2d_stride_3_2_kernel_2_2() raises:
 
 
 def test_3d_stride_1_3_2() raises:
-    test_conv_transposed[DType.float32, 3](
+    test_conv_transposed[.float32, 3](
         1,  # N
         Index(2, 3, 3),
         1,  # C
@@ -420,7 +431,7 @@ def test_3d_stride_1_3_2() raises:
 
 
 def test_3d_stride_2_1_2_dilation_1_1_2() raises:
-    test_conv_transposed[DType.float32, 3](
+    test_conv_transposed[.float32, 3](
         1,  # N
         Index(3, 4, 7),
         1,  # C
@@ -434,7 +445,7 @@ def test_3d_stride_2_1_2_dilation_1_1_2() raises:
 
 
 def test_3d_with_padding() raises:
-    test_conv_transposed[DType.float32, 3](
+    test_conv_transposed[.float32, 3](
         1,  # N
         Index(4, 3, 3),
         1,  # C
@@ -448,7 +459,7 @@ def test_3d_with_padding() raises:
 
 
 def test_3d_complex_padding_dilation() raises:
-    test_conv_transposed[DType.float32, 3](
+    test_conv_transposed[.float32, 3](
         1,  # N
         Index(4, 5, 7),
         1,  # C
@@ -462,7 +473,7 @@ def test_3d_complex_padding_dilation() raises:
 
 
 def test_3d_multi_channel() raises:
-    test_conv_transposed[DType.float32, 3](
+    test_conv_transposed[.float32, 3](
         1,  # N
         Index(5, 5, 5),
         4,  # C
@@ -497,7 +508,7 @@ def main() raises:
     # Large shapes commented out to save CI cost.
 
     # # StarGan shape
-    # test_conv_transposed[DType.float32, 2](
+    # test_conv_transposed[.float32, 2](
     #     16,  # N
     #     Index(32, 32),
     #     256,  # C
@@ -509,7 +520,7 @@ def main() raises:
     #     1,  # num_groups
     # )
 
-    # test_conv_transposed[DType.float32, 2](
+    # test_conv_transposed[.float32, 2](
     #     16,  # N
     #     Index(64, 64),
     #     128,  # C
@@ -522,7 +533,7 @@ def main() raises:
     # )
 
     # # 3d Unet shapes
-    # test_conv_transposed[DType.float32, 3](
+    # test_conv_transposed[.float32, 3](
     #     1,  # N
     #     Index(4, 4, 4),
     #     320,  # C
@@ -530,11 +541,11 @@ def main() raises:
     #     320,  # F
     #     Index(2, 2, 2),  # stride
     #     Index(1, 1, 1),  # dilation
-    #     IndexList[6](0),  # pad
+    #     (0,),  # pad
     #     1,  # num_groups
     # )
 
-    # test_conv_transposed[DType.float32, 3](
+    # test_conv_transposed[.float32, 3](
     #     1,  # N
     #     Index(8, 8, 8),
     #     320,  # C
@@ -542,11 +553,11 @@ def main() raises:
     #     256,  # F
     #     Index(2, 2, 2),  # stride
     #     Index(1, 1, 1),  # dilation
-    #     IndexList[6](0),  # pad
+    #     (0,),  # pad
     #     1,  # num_groups
     # )
 
-    # test_conv_transposed[DType.float32, 3](
+    # test_conv_transposed[.float32, 3](
     #     1,  # N
     #     Index(16, 16, 16),
     #     256,  # C
@@ -554,11 +565,11 @@ def main() raises:
     #     128,  # F
     #     Index(2, 2, 2),  # stride
     #     Index(1, 1, 1),  # dilation
-    #     IndexList[6](0),  # pad
+    #     (0,),  # pad
     #     1,  # num_groups
     # )
 
-    # test_conv_transposed[DType.float32, 3](
+    # test_conv_transposed[.float32, 3](
     #     1,  # N
     #     Index(32, 32, 32),
     #     128,  # C
@@ -566,11 +577,11 @@ def main() raises:
     #     64,  # F
     #     Index(2, 2, 2),  # stride
     #     Index(1, 1, 1),  # dilation
-    #     IndexList[6](0),  # pad
+    #     (0,),  # pad
     #     1,  # num_groups
     # )
 
-    # test_conv_transposed[DType.float32, 3](
+    # test_conv_transposed[.float32, 3](
     #     1,  # N
     #     Index(64, 64, 64),
     #     64,  # C
@@ -578,6 +589,6 @@ def main() raises:
     #     32,  # F
     #     Index(2, 2, 2),  # stride
     #     Index(1, 1, 1),  # dilation
-    #     IndexList[6](0),  # pad
+    #     (0,),  # pad
     #     1,  # num_groups
     # )

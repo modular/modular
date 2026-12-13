@@ -15,14 +15,13 @@
 import threading
 import time
 from typing import Any
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import numpy as np
 from max.pipelines.context import TextContext, TokenBuffer
 from max.pipelines.kv_cache.kv_connector import (
     BlockCount,
     CompletedTransfer,
-    TransferDirection,
 )
 from max.pipelines.lib.pipeline_variants.structured_output_backend import (
     GrammarBackend,
@@ -40,16 +39,14 @@ SCHEMA = '{"type": "object"}'
 
 def create_mock_kv_cache() -> Mock:
     cache = Mock()
-    cache.max_seq_len = 2048
-    cache.page_size = 16
-    cache.get_total_num_pages = Mock(return_value=128)
-    cache.get_free_blocks_pct = Mock(return_value=0.5)
-    cache.alloc = Mock(return_value=CompletedTransfer(TransferDirection.LOAD))
+    cache.chunk_alignment_tokens = 0
+    cache.alloc = Mock(return_value=CompletedTransfer())
     cache.claim = Mock()
     cache.release = Mock()
     cache.contains = Mock(return_value=False)
     cache.pending_transfers_exist = Mock(return_value=False)
     cache.block_count = Mock(return_value=BlockCount(free=100, total=100))
+    cache.pressure_pct = Mock(return_value=0.0)
     return cache
 
 
@@ -65,17 +62,11 @@ class _StubMatcher:
     def is_stopped(self) -> bool:
         return False
 
-    def get_error(self) -> str | None:
-        return None
-
-    def get_grammar_warnings(self) -> Any:
-        return None
-
     def deep_copy(self) -> "_StubMatcher":
         return self
 
 
-class _ControlledBackend(GrammarBackend[Any]):
+class _ControlledBackend(GrammarBackend):
     """Backend stub whose build can block on ``release_build`` or fail."""
 
     name = "stub"
@@ -97,9 +88,6 @@ class _ControlledBackend(GrammarBackend[Any]):
         if self.fail_build:
             raise ValueError("stub backend refuses this grammar")
         return _StubMatcher()
-
-    def validate_grammar(self, grammar: Any) -> None:
-        pass
 
     def allocate_token_bitmask(
         self, batch_size: int, vocab_size: int
@@ -123,10 +111,15 @@ def make_helper(
     )
 
 
-def make_gated_pipeline(helper: StructuredOutputHelper) -> Mock:
+def make_gated_pipeline(
+    helper: StructuredOutputHelper, needs_bitmask_constraints: bool = True
+) -> Mock:
     pipeline = Mock()
     pipeline.release = Mock()
     pipeline._structured_output = helper
+    pipeline.pipeline_config = Mock(
+        needs_bitmask_constraints=needs_bitmask_constraints
+    )
     return pipeline
 
 
@@ -193,6 +186,23 @@ def test_gated_request_held_then_promoted_with_matcher() -> None:
     assert ctx.request_id not in bc._grammar_pending
 
 
+def test_grammar_build_records_duration_metric() -> None:
+    backend = _ControlledBackend()
+    bc = make_batch_constructor(make_gated_pipeline(make_helper(backend)))
+    assert bc._grammar_gate is not None
+
+    with patch(
+        "max.serve.scheduler.batch_constructor.grammar_gate.METRICS"
+    ) as mock_metrics:
+        ctx = make_context(json_schema=SCHEMA)
+        bc.enqueue_new_request(ctx)
+        wait_until_ready(bc._grammar_gate, ctx)
+
+    assert mock_metrics.structured_output_grammar_build_time.called
+    (ms,) = mock_metrics.structured_output_grammar_build_time.call_args.args
+    assert ms >= 0
+
+
 def test_unconstrained_request_is_never_gated() -> None:
     backend = _ControlledBackend()
     backend.release_build.clear()  # would deadlock if a build were submitted
@@ -243,9 +253,14 @@ def test_failed_build_fails_request_without_admitting() -> None:
     bc = make_batch_constructor(pipeline)
     assert bc._grammar_gate is not None
 
-    ctx = make_context(json_schema=SCHEMA)
-    bc.enqueue_new_request(ctx)
-    wait_until_ready(bc._grammar_gate, ctx)
+    with patch(
+        "max.serve.scheduler.batch_constructor.grammar_gate.METRICS"
+    ) as mock_metrics:
+        ctx = make_context(json_schema=SCHEMA)
+        bc.enqueue_new_request(ctx)
+        wait_until_ready(bc._grammar_gate, ctx)
+
+    assert mock_metrics.structured_output_grammar_build_time.called
 
     inputs = bc.construct_batch()
     assert len(inputs.batches[0]) == 0
@@ -302,6 +317,25 @@ def test_tool_grammar_request_is_gated() -> None:
     assert len(inputs.batches[0]) == 1
     assert isinstance(ctx.matcher, _StubMatcher)
     assert backend.compile_json_schema_calls == 0
+
+
+def test_prefill_only_worker_never_compiles_forwarded_grammar() -> None:
+    """A DI prefill worker admits a decode-forwarded tool grammar ungated."""
+    backend = _ControlledBackend()
+    backend.release_build.clear()  # would deadlock if a build were submitted
+    bc = make_batch_constructor(
+        make_gated_pipeline(
+            make_helper(backend), needs_bitmask_constraints=False
+        )
+    )
+    assert bc._grammar_gate is None
+
+    ctx = make_context(grammar="root ::= object")
+    bc.enqueue_new_request(ctx)
+
+    assert ctx.request_id in bc.replicas[0].ce_reqs
+    assert ctx.matcher is None
+    assert backend.create_matcher_calls == 0
 
 
 def test_build_matcher_dispatch() -> None:

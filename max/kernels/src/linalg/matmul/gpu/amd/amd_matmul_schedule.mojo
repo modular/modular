@@ -38,6 +38,7 @@ Key differences from ping-pong matmul:
   - schedule_group_barrier hints instead of schedule_barrier fences
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody
@@ -75,7 +76,7 @@ from .amd_target import (
 
 
 @fieldwise_init
-struct DefaultMatmulOps(ScheduleOps):
+struct DefaultMatmulOps(EnumLike, ScheduleOps):
     """Op tags for the default single-buffer matmul kernel.
 
     Kernel-specific data ops in the 0-127 range; framework infrastructure ops
@@ -88,6 +89,52 @@ struct DefaultMatmulOps(ScheduleOps):
     comptime STORE_SMEM = Self(1)
     comptime LOAD_FRAG = Self(2)
     comptime COMPUTE = Self(3)
+
+    # Op tags are open-ended Ints (`OpDesc.tag` interchange), so the enum is
+    # not exhaustive. An unknown tag maps past the case indices.
+    comptime _enum_is_exhaustive = False
+
+    comptime _enum_case_names = ParameterList.Of[
+        "LOAD_DRAM".value,
+        "STORE_SMEM".value,
+        "LOAD_FRAG".value,
+        "COMPUTE".value,
+        "BARRIER".value,
+        "SCHEDULE_BARRIER".value,
+        "SCHED_GROUP_BARRIER".value,
+    ].values
+
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
+    ].values
+
+    @inline(.always)
+    def _get_enum_discriminant(self) -> Int:
+        match self.value:
+            case Self.LOAD_DRAM.value:
+                return 0
+            case Self.STORE_SMEM.value:
+                return 1
+            case Self.LOAD_FRAG.value:
+                return 2
+            case Self.COMPUTE.value:
+                return 3
+            case Self.BARRIER.value:
+                return 4
+            case Self.SCHEDULE_BARRIER.value:
+                return 5
+            case Self.SCHED_GROUP_BARRIER.value:
+                return 6
+            case _:
+                return self.value + ParameterList[Self._enum_case_names].length
+
+    @inline(.always)
+    def _unsafe_get_enum_payload[
+        id: Int
+    ](ref self) -> ref[self] TypeList[Trait=AnyType, Self._enum_case_types]()[
+        id
+    ]:
+        comptime assert False, "DefaultMatmulOps has no payload"
 
 
 # Convenience aliases (Int values) for use in op factories and external imports.

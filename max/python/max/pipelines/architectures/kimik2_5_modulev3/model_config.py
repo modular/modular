@@ -14,36 +14,127 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import ClassVar
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from types import MappingProxyType
+from typing import Any, ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.nn.kv_cache import (
-    KVCacheParamInterface,
-)
+from max.nn.common_layers.quant_ops import routed_weight_dtype
+from max.nn.ep_config import EPConfig, calculate_ep_max_tokens_per_rank
+from max.nn.kv_cache import KVCacheParamInterface
 from max.pipelines.kv_cache import cache_dtype_for_encoding
-from max.pipelines.lib import MAXModelConfig, PipelineConfig
+from max.pipelines.lib import (
+    GraphRole,
+    KVCacheConfig,
+    MAXModelConfig,
+    PipelineConfig,
+)
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
+from max.pipelines.lib.data_parallel import check_data_parallel_experts
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    ArchConfigWithVisionCache,
     ArchVLConfigWithTextSubconfig,
+    ModelOutputConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
-from max.pipelines.lib.utils import upper_bounded_default
+from max.pipelines.lib.registration_runtime import (
+    ExpertParallelDeploymentConfig,
+    ModuleRuntime,
+)
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
     supported_encoding_dtype,
 )
+from max.pipelines.weights.quant import parse_quant_config
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
 from ..deepseekV3_modulev3.model_config import DeepseekV3Config
+from .kimi_nvfp4_policy import infer_kimi_nvfp4_weight_flags
 
 
-@dataclass(kw_only=True)
-class KimiK2_5TextConfig(DeepseekV3Config):
+class _KimiK2_5VisionCacheConfig:
+    """Vision-cache facts shared by both registered Kimi K2.5 arch configs."""
+
+    @classmethod
+    def get_vision_cache_row_spec(
+        cls,
+        huggingface_config: AutoConfig,
+    ) -> tuple[int, DType] | None:
+        """One embedding row per merged vision token: text hidden, bfloat16."""
+        text_config = getattr(huggingface_config, "text_config", None)
+        if text_config is None:
+            raise ValueError(
+                "KimiK2.5 requires a text_config in the HuggingFace config"
+            )
+        hidden = getattr(text_config, "hidden_size", 0)
+        if hidden <= 0:
+            raise ValueError(
+                "KimiK2.5 text_config.hidden_size must be positive"
+            )
+        return (hidden, DType.bfloat16)
+
+    @classmethod
+    def estimate_vision_cache_entry_bytes(
+        cls,
+        huggingface_config: AutoConfig,
+    ) -> int:
+        """Estimates per-entry bytes for the Kimi K2.5 vision encoder cache.
+
+        Max tokens per image = pos_emb_height * pos_emb_width / merge_sq,
+        multiplied by the text hidden size and 2 bytes (bfloat16).
+
+        Args:
+            huggingface_config: HuggingFace model configuration.
+
+        Returns:
+            Estimated bytes per vision cache entry.
+
+        Raises:
+            ValueError: If required vision or text config fields are absent or
+                invalid.
+        """
+        vision_config = getattr(huggingface_config, "vision_config", None)
+        if vision_config is None:
+            raise ValueError(
+                "KimiK2.5 requires a vision_config in the HuggingFace config"
+            )
+        text_config = getattr(huggingface_config, "text_config", None)
+        if text_config is None:
+            raise ValueError(
+                "KimiK2.5 requires a text_config in the HuggingFace config"
+            )
+        hidden = getattr(text_config, "hidden_size", 0)
+        if hidden <= 0:
+            raise ValueError(
+                "KimiK2.5 text_config.hidden_size must be positive"
+            )
+        merge_kernel_size = getattr(vision_config, "merge_kernel_size", [2, 2])
+        merge_sq = 1
+        for k in (
+            merge_kernel_size
+            if isinstance(merge_kernel_size, (list, tuple))
+            else [merge_kernel_size]
+        ):
+            merge_sq *= k
+        pos_h = getattr(vision_config, "init_pos_emb_height", 0)
+        pos_w = getattr(vision_config, "init_pos_emb_width", 0)
+        if pos_h <= 0 or pos_w <= 0:
+            raise ValueError(
+                "KimiK2.5 vision_config must provide "
+                "init_pos_emb_height and init_pos_emb_width"
+            )
+        max_tokens = (pos_h * pos_w) // merge_sq
+        return max_tokens * hidden * 2
+
+
+class KimiK2_5TextConfig(
+    _KimiK2_5VisionCacheConfig, DeepseekV3Config, ArchConfigWithVisionCache
+):
     """DeepseekV3 (ModuleV3) text config for the Kimi K2.5 language tower.
 
     Reads the language parameters from ``huggingface_config.text_config`` while
@@ -56,16 +147,21 @@ class KimiK2_5TextConfig(DeepseekV3Config):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes a DeepseekV3Config instance from pipeline configuration.
 
         This method creates a config instance with all fields that can be determined
         from the pipeline configuration, without needing the state_dict.
-        Fields that depend on the state_dict (like norm_dtype, quant_config, etc.)
+        Fields that depend on the state_dict (like norm_dtype, quant_config and so on)
         should be set via the `finalize()` method.
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The MAX model configuration, or none to read it
+                from ``pipeline_config.model``.
+            max_seq_len: The maximum sequence length the config allows.
 
         Returns:
             An initialized DeepseekV3Config instance.
@@ -102,17 +198,7 @@ class KimiK2_5TextConfig(DeepseekV3Config):
             cache_dtype=cache_dtype,
         )
 
-        max_seq_len = upper_bounded_default(
-            upper_bound=config.max_position_embeddings,
-            default=model_config.max_length,
-        )
-
-        if pipeline_config.runtime.pipeline_role == "prefill_only":
-            graph_mode = "prefill"
-        elif pipeline_config.runtime.pipeline_role == "decode_only":
-            graph_mode = "decode"
-        else:
-            graph_mode = "auto"
+        graph_mode = "auto"
 
         return cls(
             dtype=dtype,
@@ -159,14 +245,14 @@ class KimiK2_5TextConfig(DeepseekV3Config):
     @classmethod
     def calculate_max_seq_len(
         cls,
-        pipeline_config: PipelineConfig,
         huggingface_config: AutoConfig,
-        model_config: MAXModelConfig | None = None,
+        model_config: MAXModelConfig,
     ) -> int:
+        """The checkpoint's ``max_position_embeddings``."""
         # DeepseekV3Config does not inherit ArchConfigWithStoredKVParams, so the
         # VLM mixin cannot delegate max_seq_len to this class directly.
         return ArchConfigWithStoredKVParams.calculate_max_seq_len(
-            pipeline_config, huggingface_config, model_config
+            huggingface_config, model_config
         )
 
 
@@ -253,7 +339,8 @@ class VisionConfig:
             huggingface_config: Full HuggingFace model config, used to derive
                 ``text_hidden_size`` from ``text_config.hidden_size`` when
                 ``hf_vision_config`` does not carry the attribute directly
-                (e.g. moonshotai/Kimi-VL-A3B-Instruct vs nvidia/Kimi-K2.5-NVFP4).
+                (such as moonshotai/Kimi-VL-A3B-Instruct vs nvidia/Kimi-K2.5-NVFP4).
+            max_seq_len: The maximum sequence length the config allows.
 
         Note: dtype fields will be set to defaults and should be updated
         via finalize() once state_dict is available.
@@ -316,8 +403,22 @@ class VisionConfig:
 
 
 @dataclass(kw_only=True)
-class KimiK2_5Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
+class KimiK2_5Config(
+    _KimiK2_5VisionCacheConfig,
+    ArchVLConfigWithTextSubconfig,
+    ArchConfigWithKVCache,
+    ArchConfigWithVisionCache,
+    ExpertParallelDeploymentConfig,
+):
     """Configuration for Kimi-K2.5 models."""
+
+    takes_batch_context_lengths: ClassVar[bool] = True
+    weight_prefixes: ClassVar[Mapping[str, str]] = MappingProxyType(
+        {
+            GraphRole.DECODER: "language_model.",
+            GraphRole.VISION: "vision_encoder.",
+        }
+    )
 
     DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
     SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {
@@ -370,8 +471,172 @@ class KimiK2_5Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
         """Returns the KV cache parameters from the embedded LLM config."""
         return self.llm_config.get_kv_params()
 
+    @classmethod
+    def construct_kv_params(
+        cls,
+        huggingface_config: AutoConfig,
+        pipeline_config: PipelineConfig,
+        devices: list[DeviceRef],
+        kv_cache_config: KVCacheConfig,
+        cache_dtype: DType,
+        *,
+        allow_kv_head_replication: bool = False,
+    ) -> KVCacheParamInterface:
+        """Returns the text tower's MLA cache layout."""
+        del allow_kv_head_replication
+        return KimiK2_5TextConfig.construct_kv_params(
+            huggingface_config=huggingface_config.text_config,
+            pipeline_config=pipeline_config,
+            devices=devices,
+            kv_cache_config=kv_cache_config,
+            cache_dtype=cache_dtype,
+        )
+
+    def finalize(
+        self,
+        huggingface_config: AutoConfig,
+        state_dict: Mapping[str, Any],
+        outputs: ModelOutputConfig,
+    ) -> Self:
+        """Returns the config completed with the checkpoint's quantization.
+
+        FP8 and NVFP4 checkpoints carry a quant config. An NVFP4 Kimi
+        checkpoint may leave its shared experts and first dense MLPs in
+        bf16 (such as nvidia/Kimi-K2.6-NVFP4), which this detects so the
+        quantized MoE loads them at the right dtype. The decoder returns
+        only the last token's logits, whatever ``outputs`` asks for.
+
+        Args:
+            huggingface_config: The checkpoint's multimodal configuration.
+            state_dict: The adapted checkpoint weights.
+            outputs: The outputs the pipeline requires.
+        """
+        del outputs
+        llm = self.llm_config
+        quant_config = None
+        dense_mlp_layers_without_quant = llm.dense_mlp_layers_without_quant
+        if self.dtype in (
+            DType.float8_e4m3fn,
+            DType.uint8,
+            DType.float4_e2m1fn,
+        ):
+            quant_config = parse_quant_config(
+                huggingface_config.text_config, state_dict, self.dtype
+            )
+            shared_experts_weight_dtype, dense_mlp_layers_without_quant = (
+                infer_kimi_nvfp4_weight_flags(
+                    state_dict,
+                    first_k_dense_replace=llm.first_k_dense_replace,
+                    quant_config=quant_config,
+                )
+            )
+            if (
+                quant_config is not None
+                and shared_experts_weight_dtype is not None
+            ):
+                quant_config = replace(
+                    quant_config,
+                    shared_experts_weight_dtype=shared_experts_weight_dtype,
+                )
+        correction_bias_dtype = llm.correction_bias_dtype
+        if llm.topk_method == "noaux_tc":
+            for key, value in state_dict.items():
+                if key.endswith("e_score_correction_bias"):
+                    correction_bias_dtype = value.dtype
+                    break
+        return replace(
+            self,
+            llm_config=replace(
+                llm,
+                quant_config=quant_config,
+                dense_mlp_layers_without_quant=dense_mlp_layers_without_quant,
+                # Kimi K2.5 keeps the whole attention block, o_proj included,
+                # in bf16: the checkpoint's modelopt ``ignore`` list covers
+                # all of ``self_attn``, unlike DeepSeek-V3 NVFP4.
+                mla_o_proj_quantized=False,
+                correction_bias_dtype=correction_bias_dtype,
+            ),
+        )
+
+    def expert_parallel_config(self, runtime: ModuleRuntime) -> EPConfig:
+        """Sizes the expert-parallel buffers for ``runtime``.
+
+        Tokens dispatch in the checkpoint's FP8 or NVFP4 format when it is
+        quantized, else in bf16.
+        """
+        llm = self.llm_config
+        quant_config = llm.quant_config
+        quantized_dispatch = quant_config is not None and (
+            self.dtype.is_float8() or quant_config.is_nvfp4
+        )
+        fused_shared_expert = llm.n_shared_experts == 1
+        if quant_config is not None:
+            fused_shared_expert = (
+                fused_shared_expert
+                and quant_config.shared_experts_use_quant(
+                    routed_weight_dtype(quant_config)
+                )
+            )
+        n_devices = len(runtime.mesh.devices)
+        return EPConfig(
+            dispatch_dtype=(
+                self.dtype if quantized_dispatch else DType.bfloat16
+            ),
+            dispatch_quant_config=(
+                quant_config if quantized_dispatch else None
+            ),
+            combine_dtype=DType.bfloat16,
+            hidden_size=llm.hidden_size,
+            top_k=llm.num_experts_per_tok,
+            n_experts=llm.n_routed_experts,
+            max_tokens_per_rank=calculate_ep_max_tokens_per_rank(
+                max_batch_input_tokens=runtime.max_batch_input_tokens,
+                ep_size=runtime.ep_size,
+                data_parallel_degree=runtime.data_parallel_degree,
+                use_allreduce=runtime.ep_use_allreduce,
+            ),
+            n_gpus_per_node=n_devices,
+            n_nodes=runtime.ep_size // n_devices,
+            fused_shared_expert=fused_shared_expert,
+            use_allreduce=runtime.ep_use_allreduce,
+        )
+
+    def apply_runtime(self, runtime: ModuleRuntime) -> Self:
+        """Returns the config placed on the deployment's mesh.
+
+        The MLA prefill buffers are sized from the batch's planned KV
+        context, and expert parallelism takes the started config.
+
+        Raises:
+            NotImplementedError: If data parallelism runs over fewer
+                replicas than devices, or with the allreduce expert
+                exchange.
+        """
+        n_devices = len(runtime.mesh.devices)
+        if 1 < runtime.data_parallel_degree != n_devices:
+            raise NotImplementedError(
+                f"data_parallel_degree={runtime.data_parallel_degree} must "
+                f"equal the device count ({n_devices}); dp x tp meshes are "
+                "not supported yet."
+            )
+        check_data_parallel_experts(runtime.data_parallel_degree, runtime.ep)
+        llm = self.llm_config
+        return replace(
+            self,
+            llm_config=replace(
+                llm,
+                mesh=runtime.mesh,
+                ep_config=runtime.ep,
+                max_batch_context_length=(
+                    runtime.max_batch_total_tokens
+                    or llm.max_batch_context_length
+                ),
+            ),
+        )
+
     @staticmethod
     def get_num_layers(huggingface_config: AutoConfig) -> int:
+        """How many layers the text tower has."""
         # Delegate to KimiK2_5TextConfig for language model parameters.
         llm_config = getattr(
             huggingface_config, "text_config", huggingface_config
@@ -384,11 +649,16 @@ class KimiK2_5Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes a Qwen3VLConfig instance from pipeline configuration.
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The MAX model configuration, or none to read it
+                from ``pipeline_config.model``.
+            max_seq_len: The maximum sequence length the config allows.
 
         Returns:
             A Qwen3VLConfig instance with fields initialized from config.
@@ -401,7 +671,9 @@ class KimiK2_5Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
                 "but config could not be loaded. "
                 "Please ensure the model repository contains a valid config.json file."
             )
-        return cls.initialize_from_config(pipeline_config, huggingface_config)
+        return cls.initialize_from_config(
+            pipeline_config, huggingface_config, max_seq_len=max_seq_len
+        )
 
     @classmethod
     def initialize_from_config(
@@ -409,6 +681,8 @@ class KimiK2_5Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
         pipeline_config: PipelineConfig,
         huggingface_config: AutoConfig,
         llm_config: KimiK2_5TextConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes a KimiK2_5Config from pipeline and HuggingFace configs.
 
@@ -420,6 +694,9 @@ class KimiK2_5Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
             huggingface_config: HuggingFace model configuration.
+            llm_config: The text config to read the language model settings
+                from, or none to build one.
+            max_seq_len: The maximum sequence length the config allows.
             llm_config: Pre-initialized DeepseekV3 configuration.
 
         Returns:
@@ -473,7 +750,9 @@ class KimiK2_5Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
             )
 
         if llm_config is None:
-            llm_config = KimiK2_5TextConfig.initialize(pipeline_config)
+            llm_config = KimiK2_5TextConfig.initialize(
+                pipeline_config, max_seq_len=max_seq_len
+            )
 
         return cls(
             dtype=dtype,

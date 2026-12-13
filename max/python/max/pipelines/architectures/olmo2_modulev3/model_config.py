@@ -15,14 +15,15 @@
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
-from typing import ClassVar, Literal
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from typing import ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
-from max.nn.kv_cache import KVCacheParams
-from max.nn.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.kv_cache import KVCacheParamInterface
+from max.nn.outputs import ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import (
@@ -33,6 +34,7 @@ from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithPermissiveMaxSeqLen,
     ArchConfigWithStoredKVParams,
+    ModelOutputConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.modeling.config_enums import (
@@ -121,7 +123,7 @@ class Olmo2Config(
     return_logits: ReturnLogits
     """Whether to return the last token, all logits, or a variable number of logits."""
 
-    kv_params: KVCacheParams
+    kv_params: KVCacheParamInterface
     """KV cache parameters."""
 
     @classmethod
@@ -132,7 +134,9 @@ class Olmo2Config(
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
-    ) -> KVCacheParams:
+        *,
+        allow_kv_head_replication: bool = False,
+    ) -> KVCacheParamInterface:
         """Olmo2 does not support data parallelism; use default grouped KV (no EAGLE)."""
         if pipeline_config.model.data_parallel_degree > 1:
             raise ValueError(
@@ -144,14 +148,17 @@ class Olmo2Config(
             devices,
             kv_cache_config,
             cache_dtype,
+            allow_kv_head_replication=allow_kv_head_replication,
         )
 
     @staticmethod
     def get_num_layers(huggingface_config: AutoConfig) -> int:
+        """The checkpoint's hidden layer count."""
         return huggingface_config.num_hidden_layers
 
     @staticmethod
     def calculate_attention_multiplier(huggingface_config: AutoConfig) -> float:
+        """The attention scale, from the checkpoint or the head width."""
         return getattr(
             huggingface_config,
             "attention_multiplier",
@@ -166,6 +173,8 @@ class Olmo2Config(
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         model_config = model_config or pipeline_config.model
         huggingface_config = model_config.huggingface_config
@@ -201,9 +210,7 @@ class Olmo2Config(
             num_attention_heads=huggingface_config.num_attention_heads,
             num_key_value_heads=huggingface_config.num_key_value_heads,
             head_dim=Olmo2Config.get_head_dim(huggingface_config),
-            max_position_embeddings=cls.calculate_max_seq_len(
-                pipeline_config, huggingface_config, model_config
-            ),
+            max_position_embeddings=max_seq_len,
             rms_norm_eps=huggingface_config.rms_norm_eps,
             rope_theta=get_rope_theta(huggingface_config),
             attention_bias=getattr(huggingface_config, "attention_bias", False),
@@ -230,17 +237,25 @@ class Olmo2Config(
     def finalize(
         self,
         huggingface_config: AutoConfig,
-        state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
-        norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
-        attention_bias: bool = False,
-    ) -> None:
-        """Define parameters that can't be determined just from the pipeline config."""
+        state_dict: Mapping[str, WeightData],
+        outputs: ModelOutputConfig,
+    ) -> Self:
+        """Returns the config completed with checkpoint and output requirements.
+
+        Args:
+            huggingface_config: The checkpoint's model configuration.
+            state_dict: The adapted checkpoint weights.
+            outputs: The outputs the pipeline requires.
+
+        Returns:
+            A copy of this config with the checkpoint-dependent fields set.
+        """
         tie_word_embeddings = (
             getattr(huggingface_config, "tie_word_embeddings", False)
             or "language_model.lm_head.weight" not in state_dict
         )
-
-        self.tie_word_embeddings = tie_word_embeddings
-        self.return_logits = return_logits
+        return replace(
+            self,
+            tie_word_embeddings=tie_word_embeddings,
+            return_logits=outputs.return_logits,
+        )

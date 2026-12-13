@@ -13,7 +13,7 @@
 """Shared SM100 attention primitives used by both MHA and MLA kernels.
 
 This module contains generic SM100 (Blackwell) GPU primitives including:
-- TMEM access helpers (TMemTile, STMatrixLayout)
+- TMEM access helpers (TMemTile)
 - Pipeline synchronization (StagedPipeline, RolePipeline, etc.)
 - FTZ arithmetic (add_ftz, sub_ftz, mul_ftz, etc.)
 - Barrier helpers (FA4MiscMBars)
@@ -21,16 +21,18 @@ This module contains generic SM100 (Blackwell) GPU primitives including:
 - Masking utilities (apply_mask, apply_oob_mask)
 """
 
+from std.builtin.dtype import _unsigned_integral_type_of
 from std.math import ceildiv, exp2, align_up, iota
 from std.math.constants import log2e
-from std.sys import size_of, _RegisterPackType, get_defined_bool
+from std.sys import align_of, get_defined_int, size_of, _RegisterPackType
 from std.sys._assembly import inlined_assembly
 from std.sys.intrinsics import llvm_intrinsic
+from std.time import sleep
 from std.bit import prev_power_of_two, pop_count
-from std.gpu import block_idx
-from std.gpu.globals import WARP_SIZE
-from std.gpu.primitives.id import cluster_dim
-from std.gpu.primitives.warp import broadcast
+from max.gpu import block_idx
+from max.gpu.globals import WARP_SIZE
+from max.gpu.primitives.id import cluster_dim
+from max.gpu.primitives.warp import broadcast
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.compute.arch.mma_nvidia_sm100 import (
     UMMAInsDescriptor,
@@ -39,20 +41,23 @@ from max.gpu.compute.arch.mma_nvidia_sm100 import (
 )
 from max.gpu.compute.arch.tcgen05 import tcgen05_ld, tcgen05_st
 from layout import (
-    IntTuple,
-    Layout,
-    LayoutTensor,
+    Coord,
+    Idx,
+    TensorEngine,
+    TensorLayout,
     TileTensor,
+    coord,
     row_major,
 )
 from layout.tensor_core_async import (
-    tile_layout_k_major,
-    tile_layout_mn_major,
+    tile_layout_k_major_typed,
+    tile_layout_mn_major_typed,
 )
-from layout.tile_layout import (
+from layout.layout import (
     Layout as InternalLayout,
     row_major as tt_row_major,
 )
+from layout.swizzle import make_swizzle
 from layout.tma_async import PipelineState, SharedMemBarrier
 from std.memory import bitcast
 from nn.attention.gpu.nvidia.sm100.attention import FA4Config
@@ -63,13 +68,11 @@ from nn.attention.gpu.nvidia.sm100.attention import FA4Config
 from nn.attention.gpu.nvidia.common import elect
 from nn.attention.mha_mask import MHAMask, MASK_VALUE, MaskStrategy
 from nn.attention.mha_operand import (
-    MHAOperand,
     PagedRowIndices,
     kv_sub_tile_rows,
     kv_num_sub_tiles,
     kv_tma_fold_chunks,
 )
-from std.utils.index import Index, IndexList
 from std.utils.static_tuple import StaticTuple
 from linalg.arch.sm100.mma import smem_descriptor
 
@@ -85,6 +88,7 @@ comptime FP32_EXP_BIAS = 127
 comptime LocalTensor[
     dtype: DType,
     layout: InternalLayout,
+    Engine: TensorEngine,
 ] = TileTensor[
     dtype,
     InternalLayout[
@@ -92,31 +96,10 @@ comptime LocalTensor[
         stride_types=layout.stride_types,
     ],
     MutUntrackedOrigin,
-    address_space=AddressSpace.LOCAL,
+    Engine=Engine,
+    address_space=.local,
 ]
-comptime SharedMemTensor[dtype: DType, layout: InternalLayout] = TileTensor[
-    dtype,
-    InternalLayout[
-        shape_types=layout.shape_types,
-        stride_types=layout.stride_types,
-    ],
-    MutUntrackedOrigin,
-    address_space=AddressSpace.SHARED,
-]
-
-# Legacy LayoutTensor aliases for TMA/MMA API boundaries
-comptime LocalLT[
-    dtype: DType, layout: Layout, element_layout: Layout = Layout(1, 1)
-] = LayoutTensor[
-    dtype,
-    layout,
-    MutAnyOrigin,
-    address_space=AddressSpace.LOCAL,
-    element_layout=element_layout,
-]
-comptime SharedMemPointer[type: AnyType] = UnsafePointer[
-    type, MutAnyOrigin, address_space=AddressSpace.SHARED
-]
+comptime SharedMemPointer = Pointer[_, MutAnyOrigin, address_space=.shared]
 comptime MBarType = SharedMemPointer[SharedMemBarrier]
 
 
@@ -149,24 +132,22 @@ def cumulative_power_of_two(N: Int, i: Int) -> Int:
 
 # Final call is with `pow_two == 0` (which isn't a power of 2)
 # to enable use of this function with pipelining.
-@always_inline("nodebug")
+@inline(.nodebug)
 def break_into_powers_of_two[
-    origins: OriginSet,
-    //,
-    func: def[pow_two: Int, offset: Int]() capturing[origins] -> None,
     N: Int,
     *,
     max_value: Int = 128,
-]():
+](func: Some[def[pow_two: Int, offset: Int]() -> None]):
     """Calls `func` for each power-of-two-sized chunk of `N`, plus a final `pow_two=0` call for pipeline cleanup.
 
     Parameters:
-        origins: Origin set captured by the callback (inferred).
-        func: Callback invoked once per power-of-two chunk with the chunk
-            size and starting offset, plus a final `pow_two=0` cleanup call.
         N: Total size to decompose into power-of-two chunks.
         max_value: Upper bound on the largest power-of-two chunk size
             (defaults to 128).
+
+    Args:
+        func: Callback invoked once per power-of-two chunk with the chunk
+            size and starting offset, plus a final `pow_two=0` cleanup call.
     """
     comptime power_of_two = prev_power_of_two(min(max_value, N))
 
@@ -186,138 +167,7 @@ def break_into_powers_of_two[
     func[0, N]()
 
 
-struct STMatrixLayout[
-    BM: Int,
-    BN: Int,
-    *,
-    num_threads: Int,
-    accum_dtype_size: Int,
-](TrivialRegisterPassable):
-    """
-    Layout for using `st_matrix` for writing the final accumulator to smem.
-
-    Parameters:
-        BM: Number of rows in the `BM` x `BN` output tile written via
-            `st_matrix`.
-        BN: Number of columns in the `BM` x `BN` output tile written via
-            `st_matrix`.
-        num_threads: Number of threads participating in the `st_matrix`
-            store, used to derive the warp-group count.
-        accum_dtype_size: Size in bytes of the accumulator element dtype,
-            used to compute the per-store bit width.
-    """
-
-    # We have a BM x BN tile
-    #
-    # The st_matrix layout wants to map it to threads in 16x8 blocks
-    # shape  (2,8), (2,4)
-    # stride (0,4), (0,1)
-    # Layout = ((2,8),(2,4)):((0,4),(0,1))
-    # Where `0` stride indicates that the same thread is repeated across these.
-    # We also need a layout for this local memory, which we define here.
-
-    # look at figure 108 https://docs.nvidia.com/cuda/parallel-thread-execution/#mma-stmatrix-fragments
-
-    # That first `2` is
-    comptime num_row_blocks_per_mma = 2
-    # The second `2` is
-    comptime frag_simdwidth: Int = 2
-
-    comptime thread_cols = 4
-    # When using tcgen05 ld/st we must repeat across all columns:
-    comptime repeat = Self.BN // (Self.thread_cols * Self.frag_simdwidth)
-
-    comptime num_warpgroups = ceildiv(Self.num_threads, 128)
-    # 2 = 32 // 16, i.e. we need to load 2 sets of 16
-    comptime num_m_tiles_total = ceildiv(2 * Self.BM, 128)
-    comptime num_m_tiles = Self.num_m_tiles_total // Self.num_warpgroups
-
-    comptime frag_size = Self.BN * Self.num_row_blocks_per_mma // Self.thread_cols
-
-    comptime elements_per_repeat = Self.frag_simdwidth * Self.num_row_blocks_per_mma
-
-    comptime vec_local_layout: Layout = Layout(
-        IntTuple(
-            IntTuple(Self.num_row_blocks_per_mma, Self.num_m_tiles),
-            IntTuple(Self.repeat),
-        ),
-        IntTuple(
-            IntTuple(
-                Self.frag_simdwidth, Self.frag_size
-            ),  # distance between vertical m tiles and local fragments
-            IntTuple(
-                Self.num_row_blocks_per_mma * Self.frag_simdwidth
-            ),  # distance between bn repeats
-        ),
-    )
-    comptime element_layout: Layout = Layout.row_major(1, Self.frag_simdwidth)
-    comptime TensorType[dtype: DType] = LocalLT[
-        dtype, Self.vec_local_layout, Self.element_layout
-    ]
-    comptime row_of_frags_layout: Layout = Layout.row_major(
-        Self.num_m_tiles, Self.frag_size
-    )
-
-    comptime bits_per_byte = 8
-    comptime bits = Self.bits_per_byte * Self.frag_simdwidth * Self.thread_cols * Self.accum_dtype_size
-
-    @always_inline
-    def __init__(out self):
-        pass
-
-
-struct STMatrixOffsets[
-    BM: Int,
-    BN: Int,
-    *,
-    num_threads: Int,
-    accum_dtype_size: Int,
-    curr_repeat: Int,
-    cumulative_repeat: Int,
-    m_mma: Int,
-](TrivialRegisterPassable):
-    """Precomputed TMEM and local-fragment offsets for one `st_matrix` repeat column.
-
-    Parameters:
-        BM: Number of rows in the `BM` x `BN` output tile (forwarded to
-            `STMatrixLayout`).
-        BN: Number of columns in the `BM` x `BN` output tile (forwarded to
-            `STMatrixLayout`).
-        num_threads: Number of threads participating in the `st_matrix` store
-            (forwarded to `STMatrixLayout`).
-        accum_dtype_size: Size in bytes of the accumulator element dtype
-            (forwarded to `STMatrixLayout`).
-        curr_repeat: Number of repeat columns in this power-of-two chunk of
-            the `st_matrix` store.
-        cumulative_repeat: Number of repeat columns already stored before
-            this chunk, used as the TMEM column and local-fragment base
-            offset.
-        m_mma: M-tile index of the `st_matrix` store within the `BM`-row
-            tile, selecting the 16-row TMEM quadrant.
-    """
-
-    comptime STLayout = STMatrixLayout[
-        Self.BM,
-        Self.BN,
-        num_threads=Self.num_threads,
-        accum_dtype_size=Self.accum_dtype_size,
-    ]
-
-    comptime tmem_col_offset = Self.cumulative_repeat * Self.STLayout.frag_simdwidth * Self.STLayout.thread_cols
-    comptime tmem_row_offset = 16 * Self.m_mma
-    comptime tmem_offset = (Self.tmem_row_offset << 16) + Self.tmem_col_offset
-    comptime b32_per_repeat = Self.STLayout.elements_per_repeat * Self.accum_dtype_size // 4
-    comptime local_frag_size_b32 = Self.curr_repeat * Self.b32_per_repeat
-    comptime ptr_offset = Self.b32_per_repeat * (
-        Self.STLayout.repeat * Self.m_mma + Self.cumulative_repeat
-    )
-
-    @always_inline
-    def __init__(out self):
-        pass
-
-
-@always_inline
+@inline(.always)
 def o_store_tma_blocks_per_op[
     output_type: DType,
     output_swizzle_mode: TensorMapSwizzle,
@@ -357,10 +207,145 @@ def o_store_tma_blocks_per_op[
     return ceildiv(n_blocks, depth_splits)
 
 
-@always_inline
+@inline(.always)
+def opaque_u32(x: UInt32) -> UInt32:
+    """Returns `x` through a copy LLVM can neither hoist nor merge.
+
+    Epilogue addresses derive only from the thread's row, so LLVM hoists them
+    to the kernel entry (merging them across call sites) and they stay live
+    through the main loop, where ptxas spills them. Deriving them from this
+    copy pins the arithmetic at its use; the 2Q d128 kernel spilled 28 B
+    without it.
+    """
+    return inlined_assembly[
+        "mov.u32 $0, $1;",
+        UInt32,
+        constraints="=r,r",
+        has_side_effect=True,
+    ](x)
+
+
+@inline(.always)
+def opaque_i64(x: Int64) -> Int64:
+    """Returns `x` through a side-effecting move, so it is computed before
+    the next barrier and held in registers across it."""
+    return inlined_assembly[
+        "mov.b64 $0, $1;", Int64, constraints="=l,l", has_side_effect=True
+    ](x)
+
+
+@inline(.always)
+def opaque_nonneg_i32(x: Int32) -> Int32:
+    """Returns a non-negative `x` re-derived as `max(x, 0)` in opaque PTX.
+
+    A value computed before a warp-role split and used by several roles is
+    one live range across every role, so ptxas can give it a stack slot that
+    a role's loop reloads. A plain `mov` does not help: ptxas coalesces the
+    copy with its source. `max` is an identity only for `x >= 0`, which
+    ptxas cannot prove, so the result starts a new live range in the
+    calling role's registers.
+    """
+    return inlined_assembly[
+        "max.s32 $0, $1, 0;",
+        Int32,
+        constraints="=r,r",
+        has_side_effect=True,
+    ](x)
+
+
+@inline(.always)
+def opaque_split_bound(x: Int) -> Int:
+    """Returns a non-negative split bound re-derived in opaque PTX.
+
+    The same live-range break as `opaque_nonneg_i32`, for the key counts and
+    slot offsets a split-K decode computes before the warp-role split and
+    every role reads: a sparse slot count or a slot offset fits the 32 bits
+    the identity needs.
+    """
+    return Int(opaque_nonneg_i32(Int32(x)))
+
+
+@inline(.always)
+def o_smem_chunk_offset[
+    dtype: DType,
+    swizzle_mode: TensorMapSwizzle,
+    rows: Int,
+](row: Int, chunk: Int) -> Int:
+    """Element offset of 16 B chunk `chunk` of output row `row` in the O
+    staging tile a per-block `swizzle_mode` O-TMA store reads.
+
+    The tile is block-major `[block, rows, K]`, `K = swizzle_mode.bytes() //
+    size_of[dtype]`, with `swizzle_mode`'s XOR applied within each block, so
+    the 8 rows of one store phase land on 8 distinct 16 B bank groups for every
+    mode. `chunk` counts 16 B units along the row (8 bf16 or 4 f32 columns).
+    SWIZZLE_NONE reduces to one chunk per block, `chunk * rows * K + row * K`.
+    """
+    comptime cw = 16 // size_of[dtype]()
+    comptime K = swizzle_mode.bytes() // size_of[dtype]()
+    comptime cpb = K // cw
+    var blk, c = divmod(chunk, cpb)
+    var r = Int(opaque_u32(UInt32(row)))
+    return blk * rows * K + make_swizzle[dtype, swizzle_mode]()(r * K + c * cw)
+
+
+def _o_split_band[esz: Int](ov: Int, P: Int, block_bytes: Int) -> Int:
+    """Widest partition band (columns) of the 1Q split-K reduce-scatter when
+    its unit is one `block_bytes`-wide O-store block."""
+    var K = block_bytes // esz
+    return ceildiv(ceildiv(ov, K), P) * K
+
+
+def fa4_o_store_swizzle[
+    output_type: DType, config: FA4Config
+]() -> TensorMapSwizzle:
+    """Swizzle of the FA4 O-TMA store, i.e. its block width.
+
+    SWIZZLE_128B (64 bf16 columns per box row) unless split-K reduce-scatters
+    O across the cluster: every partition TMA-stores only its own depth band,
+    so a block must not straddle two partitions' bands. There the widest block
+    is chosen that leaves the widest band no wider than the 16 B-block split
+    would, which keeps the reduce-scatter's critical path unchanged (d128:
+    P=2 -> 128B, P=4 -> 64B, P=6 or 16 -> NONE).
+    """
+    comptime esz = size_of[output_type]()
+    comptime P = config.splitk_partitions
+    comptime ov = config.ov_depth
+    comptime if P <= 1:
+        return TensorMapSwizzle.SWIZZLE_128B
+    elif config.use_ws:
+        # WS split-K: partition `p` owns the contiguous warp bands
+        # `[p*bpp, (p+1)*bpp)` of `ov // m_pack` columns each.
+        comptime cols = ceildiv(config.m_pack, P) * (ov // config.m_pack)
+        comptime if cols % (128 // esz) == 0:
+            return TensorMapSwizzle.SWIZZLE_128B
+        elif cols % (64 // esz) == 0:
+            return TensorMapSwizzle.SWIZZLE_64B
+        elif cols % (32 // esz) == 0:
+            return TensorMapSwizzle.SWIZZLE_32B
+        else:
+            return TensorMapSwizzle.SWIZZLE_NONE
+    else:
+        comptime floor_band = _o_split_band[esz](ov, P, 16)
+        comptime if ov % (128 // esz) == 0 and _o_split_band[esz](
+            ov, P, 128
+        ) <= floor_band:
+            return TensorMapSwizzle.SWIZZLE_128B
+        elif ov % (64 // esz) == 0 and _o_split_band[esz](
+            ov, P, 64
+        ) <= floor_band:
+            return TensorMapSwizzle.SWIZZLE_64B
+        elif ov % (32 // esz) == 0 and _o_split_band[esz](
+            ov, P, 32
+        ) <= floor_band:
+            return TensorMapSwizzle.SWIZZLE_32B
+        else:
+            return TensorMapSwizzle.SWIZZLE_NONE
+
+
+@inline(.always)
 def pack_row[
     n: Int, //, output_type: DType, w: Int, start: Int = 0
-](o_vals: Array[Scalar[DType.float32], n]) -> SIMD[DType.uint32, 4]:
+](o_vals: Array[Float32, n]) -> SIMD[.uint32, 4]:
     """Cast the `w` f32 O lanes `o_vals[start : start + w]` to `output_type` and
     pack them into one 16 B SWIZZLE_NONE store register (exactly four u32).
 
@@ -399,16 +384,16 @@ def pack_row[
         " must equal 4 * (4 // size_of[output_type]()) -- 8 for bf16/f16, 16"
         " for fp8."
     )
-    var packed = SIMD[DType.uint32, 4]()
+    var packed = SIMD[.uint32, 4]()
     comptime for c in range(4):
-        var chunk = SIMD[DType.float32, per_u32]()
+        var chunk = SIMD[.float32, per_u32]()
         comptime for k in range(per_u32):
             chunk[k] = o_vals[start + per_u32 * c + k]
-        packed[c] = bitcast[DType.uint32, 1](chunk.cast[output_type]())
+        packed[c] = bitcast[.uint32, 1](chunk.cast[output_type]())
     return packed
 
 
-@always_inline
+@inline(.always)
 def blasst_vote_unanimous(
     blasst_vote: SharedMemPointer[UInt8], wg: UInt32, phase: UInt32
 ) -> Bool:
@@ -429,13 +414,15 @@ def blasst_vote_unanimous(
     # (`kernel.mojo` zero-inits the region; `blasst_observe` writes 0/1), so
     # "all four nonzero" == "the word is 0x01010101".
     var base = (wg * UInt32(2) + phase) * UInt32(4)
-    return (blasst_vote + base).bitcast[UInt32]()[0] == UInt32(0x01010101)
+    return blasst_vote.unsafe_offset(base).unsafe_bitcast[UInt32]()[
+        0
+    ] == UInt32(0x01010101)
 
 
-@always_inline
+@inline(.always)
 def scale_pack_o_row[
     n: Int, //, output_type: DType, w: Int, start: Int = 0
-](o_vals: Array[Scalar[DType.float32], n], inv_row_sum: Float32) -> SIMD[
+](o_vals: Array[Float32, n], inv_row_sum: Float32) -> SIMD[
     DType.uint32, w // 2
 ]:
     """Scale the `w` f32 O lanes `o_vals[start : start + w]` by `inv_row_sum`,
@@ -465,27 +452,25 @@ def scale_pack_o_row[
             each lane to normalize the output.
     """
     comptime assert size_of[output_type]() == 2
-    var packed = SIMD[DType.uint32, w // 2]()
+    var packed = SIMD[.uint32, w // 2]()
     comptime for c in range(w // 2):
         var pair = (
-            SIMD[DType.float32, 2](
-                o_vals[start + 2 * c], o_vals[start + 2 * c + 1]
-            )
+            SIMD[.float32, 2](o_vals[start + 2 * c], o_vals[start + 2 * c + 1])
             * inv_row_sum
         ).cast[output_type]()
-        packed[c] = bitcast[DType.uint32, 1](pair)
+        packed[c] = bitcast[.uint32, 1](pair)
     return packed
 
 
-@always_inline
+@inline(.always)
 def combine_pack_o_row[
     n: Int, //, output_type: DType
 ](
-    own: Array[Scalar[DType.float32], n],
-    peer: Array[Scalar[DType.float32], n],
+    own: Array[Float32, n],
+    peer: Array[Float32, n],
     scale_own: Float32,
     scale_peer: Float32,
-) -> SIMD[DType.uint32, n // 2]:
+) -> SIMD[.uint32, n // 2]:
     """LSE-combine `own * scale_own + peer * scale_peer` over `n` f32 O lanes,
     cast to the 2-byte `output_type`, and pack into `n // 2` u32 lanes.
 
@@ -495,27 +480,25 @@ def combine_pack_o_row[
     `fa4_lse_combine_write`.
     """
     comptime assert size_of[output_type]() == 2
-    var packed = SIMD[DType.uint32, n // 2]()
+    var packed = SIMD[.uint32, n // 2]()
     comptime for c in range(n // 2):
-        var own_c = SIMD[DType.float32, 2](own[2 * c], own[2 * c + 1])
-        var peer_c = SIMD[DType.float32, 2](peer[2 * c], peer[2 * c + 1])
+        var own_c = SIMD[.float32, 2](own[2 * c], own[2 * c + 1])
+        var peer_c = SIMD[.float32, 2](peer[2 * c], peer[2 * c + 1])
         var comb = peer_c.fma(
-            SIMD[DType.float32, 2](scale_peer), own_c * scale_own
+            SIMD[.float32, 2](scale_peer), own_c * scale_own
         ).cast[output_type]()
-        packed[c] = bitcast[DType.uint32, 1](comb)
+        packed[c] = bitcast[.uint32, 1](comb)
     return packed
 
 
-@always_inline
+@inline(.always)
 def st_shared_v4_b32[
     dtype: DType,
     //,
 ](
-    dst: UnsafePointer[
-        mut=True, Scalar[dtype], _, address_space=AddressSpace.SHARED
-    ],
+    dst: MutPointer[Scalar[dtype], _, address_space=.shared],
     elem_off: Int,
-    packed: SIMD[DType.uint32, 4],
+    packed: SIMD[.uint32, 4],
 ):
     """Explicit 16 B `st.shared.v4.b32` (one `STS.128`) to `dst[elem_off]`.
 
@@ -544,7 +527,7 @@ def st_shared_v4_b32[
         packed: Four `u32` words forming one 16 B SWIZZLE_NONE block to
             store.
     """
-    var dst_ptr = dst + elem_off
+    var dst_ptr = dst.unsafe_offset(elem_off)
     _ = inlined_assembly[
         "st.shared.v4.b32 [$0], {$1, $2, $3, $4};",
         NoneType,
@@ -553,14 +536,75 @@ def st_shared_v4_b32[
     ](dst_ptr, packed[0], packed[1], packed[2], packed[3])
 
 
-@always_inline
+@inline(.always)
+def store_p_quadrant[
+    cols: Int,  # quadrant width; must equal BN // 4
+    p_type: DType,
+    //,
+    *,
+    BN: Int,
+    # Physical row count of the P SMEM tile. The layout is chunk-outer with
+    # chunk stride `p_tile_rows * sw_K`, so this MUST match the tile the P@V
+    # A-descriptor is built over (`BM` for the shared-key datapath).
+    p_tile_rows: Int,
+](
+    p_smem: MutPointer[Scalar[p_type], _, address_space=AddressSpace.shared],
+    p: Array[Scalar[DType.float32], cols],
+    row: UInt32,
+    warp_in_wg: UInt32,
+):
+    """Row-local P quadrant writer (Layout-G register map -> SWIZZLE_NONE SMEM).
+
+    Lane identity = row (< 32); warp `w` holds columns [w*BN/4, (w+1)*BN/4).
+    Casts the fp32 quadrant to `p_type` and stores it in the k-major layout the
+    SS P@V A-descriptor reads: element (r, k) sits in block `k // sw_K` at block
+    base `(k // sw_K) * p_tile_rows * sw_K`, at within-block offset `r * sw_K`.
+    16 B stores; the caller owns the `fence_async_view_proxy` + barrier before
+    the MMA reads P.
+
+    Parameters:
+        cols: Quadrant width in elements; must equal `BN // 4` (inferred).
+        p_type: Element dtype of the P SMEM tile (inferred).
+        BN: Key-block width of the full P tile.
+        p_tile_rows: Physical row count of the P SMEM tile.
+
+    Args:
+        p_smem: Base of this warpgroup's P tile in shared memory.
+        p: This thread's fp32 P quadrant register array (one row, `cols`
+            wide).
+        row: This thread's row within the tile (lane identity, < p_tile_rows).
+        warp_in_wg: This warp's index within the warpgroup (0..3).
+    """
+    # The SWIZZLE_NONE box is 16 B; spelled as `16 // size_of` for the same
+    # reason `fa4_scale_write_output` spells its `o_sw_K` that way.
+    comptime sw_K = 16 // size_of[p_type]()  # bf16 -> 8, fp8 -> 16
+    comptime group_elems = 16 // size_of[p_type]()  # one st.shared.v4.b32
+    comptime num_groups = cols // group_elems
+    comptime assert cols * 4 == BN, "quadrant width must be BN // 4"
+    comptime assert cols % group_elems == 0, "quadrant not 16B-store aligned"
+    comptime assert p_tile_rows % 8 == 0, "8-row core matrices"
+
+    var block_base = (Int(warp_in_wg) * cols) // sw_K
+    var within = Int(row) * sw_K
+
+    comptime for g in range(num_groups):
+        # `sw_K == group_elems`, so group `g` IS block `block_base + g`.
+        var off = (block_base + g) * (p_tile_rows * sw_K) + within
+        st_shared_v4_b32(
+            p_smem,
+            off,
+            pack_row[p_type, w=group_elems, start=g * group_elems](p),
+        )
+
+
+@inline(.always)
 def _tmem_offset(dtype_size: Int, *, MMA_N: Int, m_mma: Int, n_mma: Int) -> Int:
     var row = 16 * m_mma
     var col = (MMA_N * n_mma * dtype_size) // 4
     return (row << 16) + col
 
 
-@always_inline
+@inline(.always)
 def _tmem_offset[dtype: DType, *, MMA_N: Int, m_mma: Int, n_mma: Int]() -> Int:
     comptime linear = _tmem_offset(
         size_of[dtype](), MMA_N=MMA_N, m_mma=m_mma, n_mma=n_mma
@@ -588,15 +632,16 @@ struct TMemTile[
 
     var tmem_addr: UInt32
 
-    @always_inline
+    @inline(.always)
     def __init__(out self, tmem_addr: UInt32):
         self.tmem_addr = tmem_addr
 
-    @always_inline
+    @inline(.always)
     def __getitem__(self, i: UInt32) -> Self:
-        return {self.tmem_addr + i * UInt32(Self.BN)}
+        # TMEM columns are 32-bit words; `BN` counts elements.
+        return {self.tmem_addr + i * UInt32(Self.BN * Self.dtype_size // 4)}
 
-    @always_inline
+    @inline(.always)
     def offset[m_mma: Int, n_mma: Int](self) -> UInt32:
         comptime if m_mma == 0 and n_mma == 0:
             return self.tmem_addr
@@ -607,204 +652,24 @@ struct TMemTile[
 
             return self.tmem_addr + UInt32(linear)
 
-    @staticmethod
-    @always_inline
-    def allocate_register_tile[
-        *, num_threads: Int
-    ](
-        out res: STMatrixLayout[
-            Self.BM,
-            Self.BN,
-            num_threads=num_threads,
-            accum_dtype_size=Self.dtype_size,
-        ].TensorType[Self.dtype],
-    ):
-        res = type_of(res).stack_allocation()
-
-    @always_inline
-    def store_async[
-        *, num_threads: Int
-    ](
-        self,
-        src: STMatrixLayout[
-            Self.BM,
-            Self.BN,
-            num_threads=num_threads,
-            accum_dtype_size=Self.dtype_size,
-        ].TensorType[Self.dtype],
-    ):
-        comptime assert Self.dtype_size <= 4
-        var ptr = src.ptr.bitcast[UInt32]()
-        comptime st_mat_layout = STMatrixLayout[
-            Self.BM,
-            Self.BN,
-            num_threads=num_threads,
-            accum_dtype_size=Self.dtype_size,
-        ]
-        comptime assert st_mat_layout.bits == 128 or st_mat_layout.bits == 256
-
-        @__parameter
-        @always_inline
-        def store_fn[pow_two: Int, offset: Int]():
-            # pow_two is current repeat, offset total so far
-            comptime if pow_two > 0:
-                comptime for m_mma in range(st_mat_layout.num_m_tiles):
-                    comptime offsets = STMatrixOffsets[
-                        Self.BM,
-                        Self.BN,
-                        num_threads=num_threads,
-                        accum_dtype_size=Self.dtype_size,
-                        curr_repeat=pow_two,
-                        cumulative_repeat=offset,
-                        m_mma=m_mma,
-                    ]()
-                    var tmem = self.tmem_addr + UInt32(offsets.tmem_offset)
-                    var frag = Array[
-                        Scalar[DType.uint32], offsets.local_frag_size_b32
-                    ](uninitialized=True)
-
-                    comptime for _i in range(offsets.local_frag_size_b32):
-                        frag[_i] = ptr.load(offsets.ptr_offset + _i)
-                    # 16 x 256b results in repeated 8x4 matrix of <1,2> vector pattern
-                    tcgen05_st[
-                        datapaths=16,  # first dimension of the shape
-                        bits=st_mat_layout.bits,  # second dimension of the shape
-                        repeat=pow_two,
-                        pack=False,
-                    ](tmem, frag)
-
-        comptime max_value = 64 if st_mat_layout.bits == 128 else 32
-        break_into_powers_of_two[
-            func=store_fn, N=st_mat_layout.repeat, max_value=max_value
-        ]()
-
-    @always_inline
-    def load_async_with_st_matrix_layout[
-        *, num_threads: Int
-    ](
-        self,
-        out dst: STMatrixLayout[
-            Self.BM,
-            Self.BN,
-            num_threads=num_threads,
-            accum_dtype_size=Self.dtype_size,
-        ].TensorType[Self.dtype],
-    ):
-        comptime assert (
-            Self.dtype_size <= 4
-        ), "Loading for st matrix requires elements to be <= 4 bytes."
-        comptime st_mat_layout = STMatrixLayout[
-            Self.BM,
-            Self.BN,
-            num_threads=num_threads,
-            accum_dtype_size=Self.dtype_size,
-        ]()
-        comptime assert (st_mat_layout.num_m_tiles == 1) or (
-            st_mat_layout.num_m_tiles == 2
-        ), (
-            "Only 1 or 2 m tiles are supported, but"
-            " st_mat_layout.num_m_tiles == "
-            + String(st_mat_layout.num_m_tiles)
-        )
-
-        dst = type_of(dst).stack_allocation()
-        self.load_st_matrix_chunk[
-            num_threads=num_threads,
-            start_repeat=0,
-            num_repeats=st_mat_layout.repeat,
-        ](dst)
-
-    @always_inline
-    def load_st_matrix_chunk[
-        *, num_threads: Int, start_repeat: Int, num_repeats: Int
-    ](
-        self,
-        dst: STMatrixLayout[
-            Self.BM,
-            Self.BN,
-            num_threads=num_threads,
-            accum_dtype_size=Self.dtype_size,
-        ].TensorType[Self.dtype],
-    ):
-        """Load a range of repeat columns from tmem into a pre-allocated
-        tensor.
-
-        Parameters:
-            num_threads: Number of threads in the warp group.
-            start_repeat: First repeat index to load (0-based).
-            num_repeats: Number of repeats to load.
-
-        Args:
-            dst: Pre-allocated register tensor.
-        """
-        comptime st_mat_layout = STMatrixLayout[
-            Self.BM,
-            Self.BN,
-            num_threads=num_threads,
-            accum_dtype_size=Self.dtype_size,
-        ]()
-        comptime load_dtype = DType.uint32
-        var ptr = rebind[
-            UnsafePointer[
-                Scalar[load_dtype],
-                MutAnyOrigin,
-                address_space=AddressSpace.LOCAL,
-            ]
-        ](dst.ptr)
-
-        @__parameter
-        @always_inline
-        def load_fn[pow_two: Int, local_offset: Int]():
-            comptime assert pow_two + local_offset <= num_repeats
-            comptime if pow_two > 0:
-                comptime for m_mma in range(st_mat_layout.num_m_tiles):
-                    comptime offsets = STMatrixOffsets[
-                        Self.BM,
-                        Self.BN,
-                        num_threads=num_threads,
-                        accum_dtype_size=Self.dtype_size,
-                        curr_repeat=pow_two,
-                        cumulative_repeat=start_repeat + local_offset,
-                        m_mma=m_mma,
-                    ]()
-                    var tmem = self.tmem_addr + UInt32(offsets.tmem_offset)
-                    var frag = tcgen05_ld[
-                        datapaths=16,
-                        bits=st_mat_layout.bits,
-                        repeat=pow_two,
-                        dtype=load_dtype,
-                        pack=False,
-                        width=offsets.local_frag_size_b32,
-                    ](tmem)
-
-                    comptime for _i in range(offsets.local_frag_size_b32):
-                        ptr.store(offsets.ptr_offset + _i, frag[_i])
-
-        comptime max_value = 64 if st_mat_layout.bits == 128 else 32
-        break_into_powers_of_two[
-            func=load_fn, N=num_repeats, max_value=max_value
-        ]()
-
-    @always_inline
+    @inline(.always)
     def load_async(
         self,
         out dst: Array[Scalar[Self.dtype], Self.BN],
     ):
         dst = Array[Scalar[Self.dtype], Self.BN](uninitialized=True)
-        # The uint32 bitcast path below assumes dtype_size == 4.
-        # Sub-32-bit types (bf16, f16) pack multiple elements per uint32
-        # and would need unpacking logic not yet implemented.
-        comptime assert (
-            Self.dtype_size == 4
-        ), "load_async only supports 32-bit dtypes"
-        comptime repeat = Self.dtype_size * Self.BN // 4
-        comptime dtype = Self.dtype if Self.dtype_size == 4 else DType.uint32
+        comptime assert 4 % Self.dtype_size == 0
+        # Each 32-bit TMEM word holds `per_word` elements, lowest element in
+        # the low bits -- the order `store_async` packs them in.
+        comptime per_word = 4 // Self.dtype_size
+        comptime assert Self.BN % per_word == 0
+        comptime repeat = Self.BN // per_word
 
-        @__parameter
-        @always_inline
-        def load_fn[pow_two: Int, offset: Int]():
+        # `pow_two` and `offset` count words, not elements.
+        @inline(.always)
+        def load_fn[pow_two: Int, offset: Int]() {var, mut dst}:
             comptime if pow_two > 0:
-                comptime if dtype == Self.dtype:
+                comptime if per_word == 1:
                     var frag0 = tcgen05_ld[
                         datapaths=32,  # first dimension of the shape
                         bits=32,  # second dimension of the shape
@@ -827,26 +692,27 @@ struct TMemTile[
                     ](self.tmem_addr + UInt32(offset))
 
                     comptime for _i in range(pow_two):
-                        dst[offset + _i] = bitcast[Self.dtype](frag1[_i])
+                        var elems = bitcast[Self.dtype, per_word](frag1[_i])
+                        comptime for _j in range(per_word):
+                            dst[(offset + _i) * per_word + _j] = elems[_j]
 
-        break_into_powers_of_two[func=load_fn, N=repeat, max_value=128]()
+        break_into_powers_of_two[N=repeat, max_value=128](load_fn)
 
-    @always_inline
+    @inline(.always)
     def store_async[
         src_type: DType
-    ](self, src: LocalTensor[src_type, row_major[Self.BN]()]):
-        @__parameter
-        @always_inline
-        def store_fn[pow_two: Int, offset: Int]():
+    ](self, src: LocalTensor[src_type, row_major[Self.BN](), _]):
+        @inline(.always)
+        def store_fn[pow_two: Int, offset: Int]() {var}:
             comptime if pow_two > 0:
                 comptime frag_width = pow_two * Self.dtype_size // 4
-                var frag = Array[Scalar[DType.uint32], frag_width](
-                    uninitialized=True
-                )
+                var frag = Array[UInt32, frag_width](uninitialized=True)
 
                 comptime if src_type == Self.dtype:
                     comptime for _i in range(frag_width):
-                        frag[_i] = src.ptr.bitcast[UInt32]().load(offset + _i)
+                        frag[_i] = src.bitcast[.uint32]().load[width=1](
+                            (Idx[offset + _i],)
+                        )
                 elif pow_two > 1:
                     comptime size_ratio = size_of[src_type]() // Self.dtype_size
                     comptime cast_width = min(
@@ -859,9 +725,10 @@ struct TMemTile[
 
                     comptime if u32_per_cast >= 1:
                         comptime for _i in range(num_casts):
-                            var src_vec = src.raw_load[width=cast_width](
-                                offset + _i * cast_width
-                            )
+                            var src_vec = src.load[
+                                width=cast_width,
+                                alignment=align_of[src_type](),
+                            ]((Idx[offset + _i * cast_width],))
                             var dst_vec = src_vec.cast[Self.dtype]()
                             var packed_chunk = bitcast[
                                 DType.uint32, u32_per_cast
@@ -869,15 +736,17 @@ struct TMemTile[
                             comptime for _j in range(u32_per_cast):
                                 frag[_i * u32_per_cast + _j] = packed_chunk[_j]
                     else:
-                        var packed = bitcast[DType.uint32, frag_width](
-                            src.raw_load[width=pow_two](offset).cast[
-                                Self.dtype
-                            ]()
+                        var packed = bitcast[.uint32, frag_width](
+                            src.load[
+                                width=pow_two, alignment=align_of[src_type]()
+                            ]((Idx[offset],)).cast[Self.dtype]()
                         )
                         comptime for _i in range(frag_width):
                             frag[_i] = packed[_i]
                 else:
-                    frag[0] = bitcast[DType.uint32](src[0].cast[Self.dtype]())
+                    frag[0] = bitcast[.uint32](
+                        src.load[width=1]((Idx[0],)).cast[Self.dtype]()
+                    )
 
                 tcgen05_st[
                     datapaths=32,  # first dimension of the shape
@@ -886,26 +755,23 @@ struct TMemTile[
                     pack=False,
                 ](self.tmem_addr + UInt32(offset * Self.dtype_size // 4), frag)
 
-        break_into_powers_of_two[func=store_fn, N=Self.BN, max_value=128]()
+        break_into_powers_of_two[N=Self.BN, max_value=128](store_fn)
 
-    @always_inline
+    @inline(.always)
     def store_async[
         src_type: DType,
         src_len: Int,
         src_offset: Int = 0,
     ](self, src: Array[Scalar[src_type], src_len]):
-        @__parameter
-        @always_inline
-        def store_fn[pow_two: Int, offset: Int]():
+        @inline(.always)
+        def store_fn[pow_two: Int, offset: Int]() {var, imm src}:
             comptime if pow_two > 0:
                 comptime frag_width = pow_two * Self.dtype_size // 4
-                var frag = Array[Scalar[DType.uint32], frag_width](
-                    uninitialized=True
-                )
+                var frag = Array[UInt32, frag_width](uninitialized=True)
 
-                comptime if src_type == Self.dtype:
+                comptime if src_type == Self.dtype and Self.dtype_size == 4:
                     comptime for _i in range(frag_width):
-                        frag[_i] = bitcast[DType.uint32](
+                        frag[_i] = bitcast[.uint32](
                             src[src_offset + offset + _i]
                         )
                 else:
@@ -940,7 +806,7 @@ struct TMemTile[
                                     src_offset + offset + _i * sub_elements + _j
                                 )
                                 x[_j] = src[idx].cast[Self.dtype]()
-                        frag[_i] = bitcast[DType.uint32, 1](x)
+                        frag[_i] = bitcast[.uint32, 1](x)
                 tcgen05_st[
                     datapaths=32,
                     bits=32,
@@ -948,7 +814,7 @@ struct TMemTile[
                     pack=False,
                 ](self.tmem_addr + UInt32(offset * Self.dtype_size // 4), frag)
 
-        break_into_powers_of_two[func=store_fn, N=Self.BN, max_value=128]()
+        break_into_powers_of_two[N=Self.BN, max_value=128](store_fn)
 
 
 struct SM100TensorAccumulator[
@@ -971,12 +837,17 @@ struct SM100TensorAccumulator[
     # (`mma_warp.mojo`) sets this False so its `num_stages==2` P sub-stage
     # split stays an EVEN 2-then-2 of each reduction chunk's own `BK`, instead
     # of the 3-then-1 split calibrated for Layout-G's (non-reduction-split)
-    # P write cadence -- see docs/plans/sm100-fa4-layout-e-mma64.md.
+    # P write cadence.
     allow_3_then_1_split: Bool = True,
 ](TrivialRegisterPassable):
     """Performs the `C = A @ B` tensor contraction on SM100 using `tcgen05.mma` instructions.
 
     The A operand is either an SMEM tile (`a_tmem=False`, the "SS" contraction) or a TMEM tile (`a_tmem=True`, the "TS" contraction); B is always an SMEM descriptor. When `cta_group == 1 and MMA_M <= 64`, the warp-specialized `.ws` datapath is used.
+
+    Every `mma*` helper below takes a `c_scale`, lowered as
+    `setp.ne.b32 %ps, c_scale, 0` feeding UMMA's `enable-input-d`: ZERO
+    OVERWRITES the accumulator (`D = A@B`) -- pass 0 on the first block -- and
+    NONZERO ACCUMULATES (`D = A@B + D`).
 
     Parameters:
         operand_type: Element dtype of the A and B input operands.
@@ -1032,7 +903,7 @@ struct SM100TensorAccumulator[
     # producer must write it accordingly -- and consumers must read the
     # accumulator with the packed layout: all `m_pack` warps issue
     # tcgen05_ld/st against the SAME TMEM column address (no per-warp
-    # column offsets) -- see sm100/CLAUDE.md.
+    # column offsets), because the HW subpartition does the lane folding.
     comptime use_ws = Self.cta_group == 1 and Self.MMA_M <= 64
     comptime tcgen05_mma_type = "tcgen05.mma.ws.cta_group::1."
     comptime operand_t = Self.operand_type
@@ -1068,7 +939,7 @@ struct SM100TensorAccumulator[
     # For k_major A the outer-K stride is BMN * swizzle_width; halving BMN
     # halves that stride so K offsets stay in the per-CTA buffer.
     # For k_major B (transpose_b) the cross-swizzle-chunk K stride is
-    # BMN * swizzle_width too (tile_layout_k_major's (0, k) offset
+    # BMN * swizzle_width too (the k-major tile layout's (0, k) offset
     # scales with BMN), so per-CTA BMN is REQUIRED in both quadrants:
     # a full-MMA_N layout doubles every chunk-crossing K offset at
     # cta_group=2, reading wrong SMEM (and past the tile) from the
@@ -1078,31 +949,35 @@ struct SM100TensorAccumulator[
     # b_layout with the full MMA_N (no cta_group division); preserved
     # as-is.
     comptime a_bmn: Int = align_up(Self.MMA_M // Self.cta_group, 8)
-    comptime a_layout = tile_layout_k_major[
+    comptime a_layout = tile_layout_k_major_typed[
         Self.operand_t, Self.a_bmn, Self.padded_BK, Self.swizzle_a
-    ]()
+    ]
     comptime b_bmn: Int = Self.MMA_N if (
         Self.a_tmem and not Self.transpose_b
     ) else (Self.MMA_N // Self.cta_group)
-    comptime b_layout = tile_layout_k_major[
+    # `transpose_b` selects the major order, and the two orders are different
+    # layout types, so both are built and the callers below pick one per
+    # `comptime if` branch (a layout value cannot be selected by a ternary).
+    comptime b_layout_k = tile_layout_k_major_typed[
         Self.operand_t,
         Self.b_bmn,
         Self.padded_BK,
         Self.swizzle_b,
         page_dense=Self.b_page_dense,
-    ]() if Self.transpose_b else tile_layout_mn_major[
+    ]
+    comptime b_layout_mn = tile_layout_mn_major_typed[
         Self.operand_t,
         Self.b_bmn,
         Self.padded_BK,
         Self.swizzle_b,
         page_dense=Self.b_page_dense,
-    ]()
+    ]
 
     comptime idesc = UMMAInsDescriptor[Self.mma_kind].create[
         Self.accum_t,
         Self.operand_t,
         Self.operand_t,
-        Index[dtype=DType.uint32](Self.MMA_M, Self.MMA_N),
+        (UInt32(Self.MMA_M), UInt32(Self.MMA_N)),
         transpose_b=Self.transpose_b,
     ]()
 
@@ -1116,8 +991,173 @@ struct SM100TensorAccumulator[
     comptime BType = MMASmemDescriptorPair
     comptime CType = TMemTile[Self.accum_t, Self.MMA_M, Self.MMA_N]
 
+    # The non-warp-specialized MMAs take the operand tile layouts as
+    # type+value pairs, and `transpose_b` selects between two different layout
+    # TYPES, so the pair has to be picked per branch. `_issue_ts`/`_issue_ss`
+    # are that branch: one place that spells the typed-layout call, instead of
+    # one per (stage count, partial, A source) site below.
+
     @staticmethod
-    @always_inline("nodebug")
+    @inline(.nodebug)
+    def _issue_ts[
+        num_k_mmas: Int,
+        *,
+        partial: Bool,
+        k_start: Int = 0,
+    ](
+        a: UInt32,
+        b: Self.BType,
+        c: UInt32,
+        c_scale: UInt32,
+        elect: Int32,
+        valid_k_mmas: UInt32 = 0,
+    ):
+        """Issues a TS (A in TMEM, B in SMEM) non-ws contraction.
+
+        Parameters:
+            num_k_mmas: Number of `mma_k`-sized K-dimension blocks to
+                contract over in this stage.
+            partial: Whether the blocks carry a validity guard (a
+                partially-loaded last KV tile).
+            k_start: Absolute K-block index of the first block.
+
+        Args:
+            a: Un-offset TMEM base address of the A operand.
+            b: Un-offset SMEM descriptor pair for the B operand.
+            c: TMEM base address of the output accumulator `C`.
+            c_scale: Accumulator overwrite/accumulate selector.
+            elect: `elect()` result of the issuing thread.
+            valid_k_mmas: Count of loaded `mma_k`-sized blocks (partial
+                only).
+        """
+        comptime if Self.transpose_b:
+            comptime if partial:
+                bulk_mma_partial[
+                    type_of(Self.b_layout_k),
+                    Self.b_layout_k,
+                    mma_k=Self.MMA_K,
+                    num_k_mmas=num_k_mmas,
+                    operand_size=Self.operand_size,
+                    k_start=k_start,
+                    cta_group=Self.cta_group,
+                ](Self.idesc, a, b, c, c_scale, elect, valid_k_mmas)
+            else:
+                bulk_mma[
+                    type_of(Self.b_layout_k),
+                    Self.b_layout_k,
+                    mma_k=Self.MMA_K,
+                    num_k_mmas=num_k_mmas,
+                    operand_size=Self.operand_size,
+                    cta_group=Self.cta_group,
+                ](Self.idesc, a, b, c, c_scale, elect)
+        else:
+            comptime if partial:
+                bulk_mma_partial[
+                    type_of(Self.b_layout_mn),
+                    Self.b_layout_mn,
+                    mma_k=Self.MMA_K,
+                    num_k_mmas=num_k_mmas,
+                    operand_size=Self.operand_size,
+                    k_start=k_start,
+                    cta_group=Self.cta_group,
+                ](Self.idesc, a, b, c, c_scale, elect, valid_k_mmas)
+            else:
+                bulk_mma[
+                    type_of(Self.b_layout_mn),
+                    Self.b_layout_mn,
+                    mma_k=Self.MMA_K,
+                    num_k_mmas=num_k_mmas,
+                    operand_size=Self.operand_size,
+                    cta_group=Self.cta_group,
+                ](Self.idesc, a, b, c, c_scale, elect)
+
+    @staticmethod
+    @inline(.nodebug)
+    def _issue_ss[
+        num_k_mmas: Int,
+        *,
+        partial: Bool,
+        k_start: Int = 0,
+    ](
+        a: Self.BType,
+        b: Self.BType,
+        c: UInt32,
+        c_scale: UInt32,
+        elect: Int32,
+        valid_k_mmas: UInt32 = 0,
+    ):
+        """Issues an SS (both operands in SMEM) non-ws contraction.
+
+        The A operand tile is always k-major here (the SS quadrants pass
+        `a_is_k_major=True` to `bulk_mma_ws`).
+
+        Parameters:
+            num_k_mmas: Number of `mma_k`-sized K-dimension blocks to
+                contract over in this stage.
+            partial: Whether the blocks carry a validity guard (a
+                partially-loaded last KV tile).
+            k_start: Absolute K-block index of the first block.
+
+        Args:
+            a: Un-offset SMEM descriptor pair for the A operand.
+            b: Un-offset SMEM descriptor pair for the B operand.
+            c: TMEM base address of the output accumulator `C`.
+            c_scale: Accumulator overwrite/accumulate selector.
+            elect: `elect()` result of the issuing thread.
+            valid_k_mmas: Count of loaded `mma_k`-sized blocks (partial
+                only).
+        """
+        comptime if Self.transpose_b:
+            comptime if partial:
+                bulk_mma_ss_partial[
+                    type_of(Self.a_layout),
+                    Self.a_layout,
+                    type_of(Self.b_layout_k),
+                    Self.b_layout_k,
+                    num_k_mmas=num_k_mmas,
+                    mma_k=Self.MMA_K,
+                    operand_size=Self.operand_size,
+                    k_start=k_start,
+                    cta_group=Self.cta_group,
+                ](Self.idesc, a, b, c, c_scale, elect, valid_k_mmas)
+            else:
+                bulk_mma[
+                    type_of(Self.a_layout),
+                    Self.a_layout,
+                    type_of(Self.b_layout_k),
+                    Self.b_layout_k,
+                    num_k_mmas=num_k_mmas,
+                    mma_k=Self.MMA_K,
+                    operand_size=Self.operand_size,
+                    cta_group=Self.cta_group,
+                ](Self.idesc, a, b, c, c_scale, elect)
+        else:
+            comptime if partial:
+                bulk_mma_ss_partial[
+                    type_of(Self.a_layout),
+                    Self.a_layout,
+                    type_of(Self.b_layout_mn),
+                    Self.b_layout_mn,
+                    num_k_mmas=num_k_mmas,
+                    mma_k=Self.MMA_K,
+                    operand_size=Self.operand_size,
+                    k_start=k_start,
+                    cta_group=Self.cta_group,
+                ](Self.idesc, a, b, c, c_scale, elect, valid_k_mmas)
+            else:
+                bulk_mma[
+                    type_of(Self.a_layout),
+                    Self.a_layout,
+                    type_of(Self.b_layout_mn),
+                    Self.b_layout_mn,
+                    num_k_mmas=num_k_mmas,
+                    mma_k=Self.MMA_K,
+                    operand_size=Self.operand_size,
+                    cta_group=Self.cta_group,
+                ](Self.idesc, a, b, c, c_scale, elect)
+
+    @staticmethod
+    @inline(.nodebug)
     def mma[
         *, stage_idx: Int = 0
     ](
@@ -1136,7 +1176,6 @@ struct SM100TensorAccumulator[
         comptime if Self.num_stages == 1:
             # Original single-stage behavior
             comptime if Self.a_tmem:
-                var a_ = rebind[UInt32](a)
                 comptime if Self.use_ws:
                     bulk_mma_ws_ts[
                         Self.mma_kind,
@@ -1150,17 +1189,12 @@ struct SM100TensorAccumulator[
                         tcgen05_mma_type=Self.tcgen05_mma_type,
                         mma_k=Self.MMA_K,
                         b_page_dense=Self.b_page_dense,
-                    ](Self.idesc, a_, b, c, c_scale, elect)
+                    ](Self.idesc, a, b, c, c_scale, elect)
                 else:
-                    bulk_mma[
-                        Self.b_layout,
-                        mma_k=Self.MMA_K,
-                        num_k_mmas=Self.num_k_mmas,
-                        operand_size=Self.operand_size,
-                        cta_group=Self.cta_group,
-                    ](Self.idesc, a_, b, c, c_scale, elect)
+                    Self._issue_ts[Self.num_k_mmas, partial=False](
+                        a, b, c, c_scale, elect
+                    )
             else:
-                var a_ = rebind[MMASmemDescriptorPair](a)
                 comptime if Self.use_ws:
                     bulk_mma_ws[
                         Self.mma_kind,
@@ -1179,16 +1213,11 @@ struct SM100TensorAccumulator[
                         tcgen05_mma_type=Self.tcgen05_mma_type,
                         mma_k=Self.MMA_K,
                         b_page_dense=Self.b_page_dense,
-                    ](Self.idesc, a_, b, c, c_scale, elect)
+                    ](Self.idesc, a, b, c, c_scale, elect)
                 else:
-                    bulk_mma[
-                        Self.a_layout,
-                        Self.b_layout,
-                        num_k_mmas=Self.num_k_mmas,
-                        mma_k=Self.MMA_K,
-                        operand_size=Self.operand_size,
-                        cta_group=Self.cta_group,
-                    ](Self.idesc, a_, b, c, c_scale, elect)
+                    Self._issue_ss[Self.num_k_mmas, partial=False](
+                        a, b, c, c_scale, elect
+                    )
         else:
             comptime start = 3 * stage_idx if Self.use_3_then_1_split else stage_idx
             comptime end = stage_idx + 3 if Self.use_3_then_1_split else stage_idx + 1
@@ -1198,10 +1227,12 @@ struct SM100TensorAccumulator[
             )
             comptime k_offset = k_batch_start * Self.MMA_K
             # Offset both A and B operands by k_offset.
-            # B (smem) offset: move by k_offset rows of the descriptor.
-            comptime b_byte_offset = (
-                Self.b_layout(IntTuple(0, k_offset)) * Self.operand_size
-            )
+            # B (smem) offset: move by k_offset rows of the descriptor, in the
+            # major order `transpose_b` selects.
+            comptime b_offset = Int(
+                Self.b_layout_k(coord[0, k_offset])
+            ) if Self.transpose_b else Int(Self.b_layout_mn(coord[0, k_offset]))
+            comptime b_byte_offset = b_offset * Self.operand_size
             var scale: UInt32
 
             comptime if stage_idx == 0:
@@ -1212,7 +1243,7 @@ struct SM100TensorAccumulator[
                 # A (tmem) offset: P is MMA_M x BK, so the column offset is
                 # k_offset * dtype_size / 4 (in tmem units).
                 comptime a_tmem_offset = (k_offset * Self.operand_size) // 4
-                var a_ = rebind[UInt32](a) + UInt32(a_tmem_offset)
+                var a_ = a + UInt32(a_tmem_offset)
                 comptime if Self.use_ws:
                     bulk_mma_ws_ts[
                         Self.mma_kind,
@@ -1235,28 +1266,15 @@ struct SM100TensorAccumulator[
                         elect,
                     )
                 else:
-                    bulk_mma[
-                        Self.b_layout,
-                        mma_k=Self.MMA_K,
-                        num_k_mmas=k_batch_end - k_batch_start,
-                        operand_size=Self.operand_size,
-                        cta_group=Self.cta_group,
-                    ](
-                        Self.idesc,
-                        a_,
-                        b + UInt32(b_byte_offset),
-                        c,
-                        scale,
-                        elect,
+                    Self._issue_ts[k_batch_end - k_batch_start, partial=False](
+                        a_, b + UInt32(b_byte_offset), c, scale, elect
                     )
             else:
                 # A (smem) offset: move by k_offset rows of the descriptor.
                 comptime a_byte_offset = (
-                    Self.a_layout(IntTuple(0, k_offset)) * Self.operand_size
+                    Int(Self.a_layout(coord[0, k_offset])) * Self.operand_size
                 )
-                var a_ = rebind[MMASmemDescriptorPair](a) + UInt32(
-                    a_byte_offset
-                )
+                var a_ = a + UInt32(a_byte_offset)
                 comptime if Self.use_ws:
                     bulk_mma_ws[
                         Self.mma_kind,
@@ -1284,24 +1302,12 @@ struct SM100TensorAccumulator[
                         elect,
                     )
                 else:
-                    bulk_mma[
-                        Self.a_layout,
-                        Self.b_layout,
-                        num_k_mmas=k_batch_end - k_batch_start,
-                        mma_k=Self.MMA_K,
-                        operand_size=Self.operand_size,
-                        cta_group=Self.cta_group,
-                    ](
-                        Self.idesc,
-                        a_,
-                        b + UInt32(b_byte_offset),
-                        c,
-                        scale,
-                        elect,
+                    Self._issue_ss[k_batch_end - k_batch_start, partial=False](
+                        a_, b + UInt32(b_byte_offset), c, scale, elect
                     )
 
     @staticmethod
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def mma_maybe_partial_k[
         *, stage_idx: Int = 0
     ](
@@ -1354,7 +1360,6 @@ struct SM100TensorAccumulator[
         ), "ws path requires MMA_M in (32, 64)"
 
         comptime if Self.a_tmem:
-            var a_ = rebind[UInt32](a)
             comptime if Self.use_ws:
                 bulk_mma_ws_ts_partial[
                     Self.mma_kind,
@@ -1371,7 +1376,7 @@ struct SM100TensorAccumulator[
                     b_page_dense=Self.b_page_dense,
                 ](
                     Self.idesc,
-                    a_,
+                    a,
                     b,
                     c,
                     c_scale,
@@ -1379,24 +1384,10 @@ struct SM100TensorAccumulator[
                     valid_k_mmas,
                 )
             else:
-                bulk_mma_partial[
-                    Self.b_layout,
-                    mma_k=Self.MMA_K,
-                    num_k_mmas=ks_end - ks_start,
-                    operand_size=Self.operand_size,
-                    k_start=ks_start,
-                    cta_group=Self.cta_group,
-                ](
-                    Self.idesc,
-                    a_,
-                    b,
-                    c,
-                    c_scale,
-                    elect,
-                    valid_k_mmas,
-                )
+                Self._issue_ts[
+                    ks_end - ks_start, partial=True, k_start=ks_start
+                ](a, b, c, c_scale, elect, valid_k_mmas)
         else:
-            var a_ = rebind[MMASmemDescriptorPair](a)
             comptime if Self.use_ws:
                 bulk_mma_ws_partial[
                     Self.mma_kind,
@@ -1418,7 +1409,7 @@ struct SM100TensorAccumulator[
                     b_page_dense=Self.b_page_dense,
                 ](
                     Self.idesc,
-                    a_,
+                    a,
                     b,
                     c,
                     c_scale,
@@ -1426,31 +1417,22 @@ struct SM100TensorAccumulator[
                     valid_k_mmas,
                 )
             else:
-                bulk_mma_ss_partial[
-                    Self.a_layout,
-                    Self.b_layout,
-                    num_k_mmas=ks_end - ks_start,
-                    mma_k=Self.MMA_K,
-                    operand_size=Self.operand_size,
-                    k_start=ks_start,
-                    cta_group=Self.cta_group,
-                ](
-                    Self.idesc,
-                    a_,
-                    b,
-                    c,
-                    c_scale,
-                    elect,
-                    valid_k_mmas,
-                )
+                Self._issue_ss[
+                    ks_end - ks_start, partial=True, k_start=ks_start
+                ](a, b, c, c_scale, elect, valid_k_mmas)
 
 
 def _build_mma[
-    *, a_tmem: Bool, ws: Bool, partial: Bool
+    layout_a_t: TensorLayout,
+    layout_b_t: TensorLayout,
+    *,
+    a_tmem: Bool,
+    ws: Bool,
+    partial: Bool,
 ](
     kind: String,
-    layout_a: Layout,
-    layout_b: Layout,
+    layout_a: layout_a_t,
+    layout_b: layout_b_t,
     *,
     operand_size: Int,
     mma_k: Int,
@@ -1511,7 +1493,7 @@ def _build_mma[
 
     # Instruction mnemonic (no predicate prefix; that is applied per-block below).
     var instr = tcgen05_mma_type + kind if ws else (
-        "tcgen05.mma.cta_group::" + String(cta_group) + "." + kind
+        String(t"tcgen05.mma.cta_group::{cta_group}.") + kind
     )
     # Non-ws zero-column mask operand; absent for ws.
     var mask = (
@@ -1541,7 +1523,7 @@ def _build_mma[
             mma += "setp.ne.b32 %ps, $3, 0;\n"
         else:
             var b_offset = (
-                layout_b(IntTuple(0, mma_k * jj)) * operand_size
+                Int(layout_b(Coord(0, mma_k * jj))) * operand_size
             ) >> 4
             if a_tmem:
                 var a_offset = a_stride * jj
@@ -1552,7 +1534,7 @@ def _build_mma[
             elif partial:
                 # SS-partial interleaving: A descriptor, then B descriptor.
                 var a_offset = (
-                    layout_a(IntTuple(0, mma_k * jj)) * operand_size
+                    Int(layout_a(Coord(0, mma_k * jj))) * operand_size
                 ) >> 4
                 mma += String("add.s32 %ra, $7, ", a_offset, ";\n")
                 mma += "mov.b64 %rda, {%ra, $8};\n"
@@ -1561,7 +1543,7 @@ def _build_mma[
             else:
                 # SS-full interleaving: both `add`s first, then both `mov`s.
                 var a_offset = (
-                    layout_a(IntTuple(0, mma_k * jj)) * operand_size
+                    Int(layout_a(Coord(0, mma_k * jj))) * operand_size
                 ) >> 4
                 mma += String("add.s32 %ra, $7, ", a_offset, ";\n")
                 mma += String("add.s32 %rb, $4, ", b_offset, ";\n")
@@ -1594,16 +1576,19 @@ def _build_mma[
     return mma + "}"
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def bulk_mma[
     kind: UMMAKind,
     //,
-    layout_a: Layout,
-    layout_b: Layout,
+    layout_a_t: TensorLayout,
+    layout_a: layout_a_t,
+    layout_b_t: TensorLayout,
+    layout_b: layout_b_t,
     *,
     num_k_mmas: Int,
     mma_k: Int,
     operand_size: Int,
+    k_start: Int = 0,
     cta_group: Int = 1,
 ](
     idesc: UMMAInsDescriptor[kind],
@@ -1617,14 +1602,18 @@ def bulk_mma[
 
     Parameters:
         kind: `UMMAKind` selecting the `tcgen05.mma` instruction variant.
+        layout_a_t: Type of the A operand tile's SMEM layout.
         layout_a: SMEM layout of the A operand tile, used to compute
             per-K-block A descriptor offsets.
+        layout_b_t: Type of the B operand tile's SMEM layout.
         layout_b: SMEM layout of the B operand tile, used to compute
             per-K-block B descriptor offsets.
         num_k_mmas: Number of `mma_k`-sized K-dimension blocks to
             contract over.
         mma_k: K-dimension tile size per MMA block, in elements.
         operand_size: Size in bytes of the A and B operand elements.
+        k_start: Absolute K-block index of the first block in this tile
+            (defaults to 0).
         cta_group: Number of cooperating CTAs, 1 or 2 (defaults to 1).
 
     Args:
@@ -1633,20 +1622,23 @@ def bulk_mma[
         a: SMEM descriptor pair for the A operand.
         b: SMEM descriptor pair for the B operand.
         c_tmem: TMEM base address of the output accumulator `C`.
-        c_scale: Accumulator init/accumulate scale; nonzero on the first
-            block to initialize the accumulator, zero to accumulate.
+        c_scale: Accumulator overwrite/accumulate selector; 0 overwrites. See
+            the struct docstring.
         elect: `elect()` result selecting the single thread that issues
             the MMA.
     """
     # Full-tile SS (both operands SMEM descriptors), non-ws contraction.
     comptime assert cta_group in (1, 2)
-    comptime mma_string = _build_mma[a_tmem=False, ws=False, partial=False](
+    comptime mma_string = _build_mma[
+        layout_a_t, layout_b_t, a_tmem=False, ws=False, partial=False
+    ](
         String(kind),
         layout_a,
         layout_b,
         operand_size=operand_size,
         mma_k=mma_k,
         num_k_mmas=num_k_mmas,
+        k_start=k_start,
         cta_group=cta_group,
     )
 
@@ -1655,11 +1647,12 @@ def bulk_mma[
     )
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def bulk_mma[
     kind: UMMAKind,
     //,
-    layout_b: Layout,
+    layout_b_t: TensorLayout,
+    layout_b: layout_b_t,
     *,
     mma_k: Int,
     num_k_mmas: Int,
@@ -1677,6 +1670,7 @@ def bulk_mma[
 
     Parameters:
         kind: `UMMAKind` selecting the `tcgen05.mma` instruction variant.
+        layout_b_t: Type of the B operand tile's SMEM layout.
         layout_b: SMEM layout of the B operand tile, used to compute
             per-K-block B descriptor offsets.
         mma_k: K-dimension tile size per MMA block, in elements.
@@ -1691,8 +1685,8 @@ def bulk_mma[
         a: TMEM base address of the A operand.
         b: SMEM descriptor pair for the B operand.
         c_tmem: TMEM base address of the output accumulator `C`.
-        c_scale: Accumulator init/accumulate scale; nonzero on the first
-            block to initialize the accumulator, zero to accumulate.
+        c_scale: Accumulator overwrite/accumulate selector; 0 overwrites. See
+            the struct docstring.
         elect: `elect()` result selecting the single thread that issues
             the MMA.
     """
@@ -1700,7 +1694,9 @@ def bulk_mma[
     # `_build_mma` ignores `layout_a` for TS, so `layout_b` fills that slot.
     comptime assert num_k_mmas >= 1 and num_k_mmas <= 16
     comptime assert cta_group in (1, 2)
-    comptime mma_string = _build_mma[a_tmem=True, ws=False, partial=False](
+    comptime mma_string = _build_mma[
+        layout_b_t, layout_b_t, a_tmem=True, ws=False, partial=False
+    ](
         String(kind),
         layout_b,
         layout_b,
@@ -1715,11 +1711,12 @@ def bulk_mma[
     )
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def bulk_mma_partial[
     kind: UMMAKind,
     //,
-    layout_b: Layout,
+    layout_b_t: TensorLayout,
+    layout_b: layout_b_t,
     *,
     mma_k: Int,
     num_k_mmas: Int,
@@ -1741,6 +1738,7 @@ def bulk_mma_partial[
 
     Parameters:
         kind: `UMMAKind` selecting the `tcgen05.mma` instruction variant.
+        layout_b_t: Type of the B operand tile's SMEM layout.
         layout_b: SMEM layout of the B operand tile, used to compute
             per-K-block B descriptor offsets.
         mma_k: K-dimension tile size per MMA block, in elements.
@@ -1757,8 +1755,8 @@ def bulk_mma_partial[
         a: Un-offset (stage-0) TMEM base address of the A operand.
         b: Un-offset (stage-0) SMEM descriptor pair for the B operand.
         c_tmem: TMEM base address of the output accumulator `C`.
-        c_scale: Accumulator init/accumulate scale; nonzero on the first
-            block to initialize the accumulator, zero to accumulate.
+        c_scale: Accumulator overwrite/accumulate selector; 0 overwrites. See
+            the struct docstring.
         elect: `elect()` result selecting the single thread that issues
             the MMA.
         valid_k_mmas: Count of loaded `mma_k`-sized blocks; blocks whose
@@ -1775,7 +1773,9 @@ def bulk_mma_partial[
     # (stage-0) bases; the builder applies absolute per-block offsets.
     comptime assert num_k_mmas >= 1 and num_k_mmas <= 16
     comptime assert cta_group in (1, 2)
-    comptime mma_string = _build_mma[a_tmem=True, ws=False, partial=True](
+    comptime mma_string = _build_mma[
+        layout_b_t, layout_b_t, a_tmem=True, ws=False, partial=True
+    ](
         String(kind),
         layout_b,
         layout_b,
@@ -1791,12 +1791,14 @@ def bulk_mma_partial[
     )
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def bulk_mma_ss_partial[
     kind: UMMAKind,
     //,
-    layout_a: Layout,
-    layout_b: Layout,
+    layout_a_t: TensorLayout,
+    layout_a: layout_a_t,
+    layout_b_t: TensorLayout,
+    layout_b: layout_b_t,
     *,
     num_k_mmas: Int,
     mma_k: Int,
@@ -1818,8 +1820,10 @@ def bulk_mma_ss_partial[
 
     Parameters:
         kind: `UMMAKind` selecting the `tcgen05.mma` instruction variant.
+        layout_a_t: Type of the A operand tile's SMEM layout.
         layout_a: SMEM layout of the A operand tile, used to compute
             per-K-block A descriptor offsets.
+        layout_b_t: Type of the B operand tile's SMEM layout.
         layout_b: SMEM layout of the B operand tile, used to compute
             per-K-block B descriptor offsets.
         num_k_mmas: Number of `mma_k`-sized K-dimension blocks to
@@ -1836,8 +1840,8 @@ def bulk_mma_ss_partial[
         a: Un-offset (stage-0) SMEM descriptor pair for the A operand.
         b: Un-offset (stage-0) SMEM descriptor pair for the B operand.
         c_tmem: TMEM base address of the output accumulator `C`.
-        c_scale: Accumulator init/accumulate scale; nonzero on the first
-            block to initialize the accumulator, zero to accumulate.
+        c_scale: Accumulator overwrite/accumulate selector; 0 overwrites. See
+            the struct docstring.
         elect: `elect()` result selecting the single thread that issues
             the MMA.
         valid_k_mmas: Count of loaded `mma_k`-sized blocks; blocks whose
@@ -1851,7 +1855,9 @@ def bulk_mma_ss_partial[
     # (stage-0) bases; the builder applies absolute per-block offsets.
     comptime assert num_k_mmas >= 1
     comptime assert cta_group in (1, 2)
-    comptime mma_string = _build_mma[a_tmem=False, ws=False, partial=True](
+    comptime mma_string = _build_mma[
+        layout_a_t, layout_b_t, a_tmem=False, ws=False, partial=True
+    ](
         String(kind),
         layout_a,
         layout_b,
@@ -1881,7 +1887,236 @@ def bulk_mma_ss_partial[
 # ------------------------------------------------------------------------------
 
 
-@always_inline
+def _ws_ss_mma_string[
+    a_dtype: DType,
+    a_BMN: Int,
+    a_BK: Int,
+    a_swizzle: TensorMapSwizzle,
+    a_is_k_major: Bool,
+    b_dtype: DType,
+    b_BMN: Int,
+    b_BK: Int,
+    b_swizzle: TensorMapSwizzle,
+    b_is_k_major: Bool,
+    b_page_dense: Bool,
+    *,
+    partial: Bool,
+    mma_k: Int,
+    num_k_mmas: Int,
+    operand_size: Int,
+    k_start: Int = 0,
+    tcgen05_mma_type: String,
+](kind: String) -> String:
+    """Builds the warp-specialized SS `tcgen05.mma` PTX from tile geometry.
+
+    The `.ws` builders take the operand tiles as geometry rather than as
+    layouts, but the major order is a comptime flag and the K-major and
+    MN-major tile layouts are different types, so neither layout can be
+    selected by a ternary. Each quadrant therefore names its own `_build_mma`
+    instantiation here instead of at every caller.
+
+    Parameters:
+        a_dtype: Element dtype of the A operand.
+        a_BMN: M (or N) dimension of the A operand tile in elements.
+        a_BK: K dimension of the A operand tile in elements.
+        a_swizzle: SMEM swizzle mode for the A tile.
+        a_is_k_major: Whether A is stored k-major (`True`) or mn-major
+            (`False`).
+        b_dtype: Element dtype of the B operand.
+        b_BMN: M (or N) dimension of the B operand tile in elements.
+        b_BK: K dimension of the B operand tile in elements.
+        b_swizzle: SMEM swizzle mode for the B tile.
+        b_is_k_major: Whether B is stored k-major (`True`) or mn-major
+            (`False`).
+        b_page_dense: Whether B uses the row-major page-fold layout.
+        partial: Whether each block carries a warp-uniform validity guard.
+        mma_k: K-dimension tile size per MMA block, in elements.
+        num_k_mmas: Number of `mma_k`-sized K-dimension blocks to
+            contract over.
+        operand_size: Size in bytes of the A and B operand elements.
+        k_start: Absolute K-block index of the first block in this tile
+            (defaults to 0).
+        tcgen05_mma_type: `tcgen05.mma.ws` instruction string prefix.
+
+    Args:
+        kind: `tcgen05.mma` instruction variant name.
+
+    Returns:
+        The inline-assembly string for the contraction.
+    """
+    comptime layout_ak = tile_layout_k_major_typed[
+        a_dtype, a_BMN, a_BK, a_swizzle
+    ]
+    comptime layout_am = tile_layout_mn_major_typed[
+        a_dtype, a_BMN, a_BK, a_swizzle
+    ]
+    comptime layout_bk = tile_layout_k_major_typed[
+        b_dtype, b_BMN, b_BK, b_swizzle, page_dense=b_page_dense
+    ]
+    comptime layout_bm = tile_layout_mn_major_typed[
+        b_dtype, b_BMN, b_BK, b_swizzle, page_dense=b_page_dense
+    ]
+    comptime if a_is_k_major:
+        comptime if b_is_k_major:
+            return _build_mma[
+                type_of(layout_ak),
+                type_of(layout_bk),
+                a_tmem=False,
+                ws=True,
+                partial=partial,
+            ](
+                kind,
+                layout_ak,
+                layout_bk,
+                operand_size=operand_size,
+                mma_k=mma_k,
+                num_k_mmas=num_k_mmas,
+                k_start=k_start,
+                tcgen05_mma_type=tcgen05_mma_type,
+            )
+        else:
+            return _build_mma[
+                type_of(layout_ak),
+                type_of(layout_bm),
+                a_tmem=False,
+                ws=True,
+                partial=partial,
+            ](
+                kind,
+                layout_ak,
+                layout_bm,
+                operand_size=operand_size,
+                mma_k=mma_k,
+                num_k_mmas=num_k_mmas,
+                k_start=k_start,
+                tcgen05_mma_type=tcgen05_mma_type,
+            )
+    else:
+        comptime if b_is_k_major:
+            return _build_mma[
+                type_of(layout_am),
+                type_of(layout_bk),
+                a_tmem=False,
+                ws=True,
+                partial=partial,
+            ](
+                kind,
+                layout_am,
+                layout_bk,
+                operand_size=operand_size,
+                mma_k=mma_k,
+                num_k_mmas=num_k_mmas,
+                k_start=k_start,
+                tcgen05_mma_type=tcgen05_mma_type,
+            )
+        else:
+            return _build_mma[
+                type_of(layout_am),
+                type_of(layout_bm),
+                a_tmem=False,
+                ws=True,
+                partial=partial,
+            ](
+                kind,
+                layout_am,
+                layout_bm,
+                operand_size=operand_size,
+                mma_k=mma_k,
+                num_k_mmas=num_k_mmas,
+                k_start=k_start,
+                tcgen05_mma_type=tcgen05_mma_type,
+            )
+
+
+def _ws_ts_mma_string[
+    b_dtype: DType,
+    b_BMN: Int,
+    b_BK: Int,
+    b_swizzle: TensorMapSwizzle,
+    b_is_k_major: Bool,
+    b_page_dense: Bool,
+    *,
+    partial: Bool,
+    mma_k: Int,
+    num_k_mmas: Int,
+    operand_size: Int,
+    k_start: Int = 0,
+    tcgen05_mma_type: String,
+](kind: String) -> String:
+    """Builds the warp-specialized TS `tcgen05.mma` PTX from tile geometry.
+
+    TS counterpart of `_ws_ss_mma_string`: A is a TMEM address, so only the B
+    operand's layout is consulted (`_build_mma` takes it in both layout
+    slots).
+
+    Parameters:
+        b_dtype: Element dtype of the B operand.
+        b_BMN: M (or N) dimension of the B operand tile in elements.
+        b_BK: K dimension of the B operand tile in elements.
+        b_swizzle: SMEM swizzle mode for the B tile.
+        b_is_k_major: Whether B is stored k-major (`True`) or mn-major
+            (`False`).
+        b_page_dense: Whether B uses the row-major page-fold layout.
+        partial: Whether each block carries a warp-uniform validity guard.
+        mma_k: K-dimension tile size per MMA block, in elements.
+        num_k_mmas: Number of `mma_k`-sized K-dimension blocks to
+            contract over.
+        operand_size: Size in bytes of the A and B operand elements.
+        k_start: Absolute K-block index of the first block in this tile
+            (defaults to 0).
+        tcgen05_mma_type: `tcgen05.mma.ws` instruction string prefix.
+
+    Args:
+        kind: `tcgen05.mma` instruction variant name.
+
+    Returns:
+        The inline-assembly string for the contraction.
+    """
+    # The k-major branch ignores `b_page_dense` (the historical form of these
+    # builders: a k-major TS B tile is never page-dense); preserved as-is.
+    comptime if b_is_k_major:
+        comptime layout_b = tile_layout_k_major_typed[
+            b_dtype, b_BMN, b_BK, b_swizzle
+        ]
+        return _build_mma[
+            type_of(layout_b),
+            type_of(layout_b),
+            a_tmem=True,
+            ws=True,
+            partial=partial,
+        ](
+            kind,
+            layout_b,
+            layout_b,
+            operand_size=operand_size,
+            mma_k=mma_k,
+            num_k_mmas=num_k_mmas,
+            k_start=k_start,
+            tcgen05_mma_type=tcgen05_mma_type,
+        )
+    else:
+        comptime layout_b = tile_layout_mn_major_typed[
+            b_dtype, b_BMN, b_BK, b_swizzle, page_dense=b_page_dense
+        ]
+        return _build_mma[
+            type_of(layout_b),
+            type_of(layout_b),
+            a_tmem=True,
+            ws=True,
+            partial=partial,
+        ](
+            kind,
+            layout_b,
+            layout_b,
+            operand_size=operand_size,
+            mma_k=mma_k,
+            num_k_mmas=num_k_mmas,
+            k_start=k_start,
+            tcgen05_mma_type=tcgen05_mma_type,
+        )
+
+
+@inline(.always)
 def bulk_mma_ws[
     kind: UMMAKind,
     a_dtype: DType,
@@ -1950,39 +2185,38 @@ def bulk_mma_ws[
         a: SMEM descriptor pair for the A operand.
         b: SMEM descriptor pair for the B operand.
         c_tmem: TMEM base address of the output accumulator `C`.
-        c_scale: Accumulator init/accumulate scale; nonzero on the first
-            block to initialize the accumulator, zero to accumulate.
+        c_scale: Accumulator overwrite/accumulate selector; 0 overwrites. See
+            the struct docstring.
         elect: `elect()` result selecting the single thread that issues
             the MMA.
     """
     # Full-tile SS, warp-specialized. The tile layouts are computed from the
-    # dtype/tile params (`_build_mma` takes `Layout` directly). `b_page_dense`
-    # selects the row-major page-fold layout for the B operand (K / Q@K' is
-    # k-major; the advance crosses a depth chunk by `_CM_NUM_ROWS*gran` instead
-    # of `BN*gran`, derived from this layout). `k_start` issues a slice of the
-    # contraction (absolute k-mmas `k_start ..< k_start + num_k_mmas`) against
-    # the un-offset full-tile descriptors; slices with `k_start > 0` always
-    # accumulate (`c_scale` only applies to the absolute first k-mma).
-    comptime layout_a = tile_layout_k_major[
-        a_dtype, a_BMN, a_BK, a_swizzle
-    ]() if a_is_k_major else tile_layout_mn_major[
-        a_dtype, a_BMN, a_BK, a_swizzle
-    ]()
-    comptime layout_b = tile_layout_k_major[
-        b_dtype, b_BMN, b_BK, b_swizzle, page_dense=b_page_dense
-    ]() if b_is_k_major else tile_layout_mn_major[
-        b_dtype, b_BMN, b_BK, b_swizzle, page_dense=b_page_dense
-    ]()
-    comptime mma_string = _build_mma[a_tmem=False, ws=True, partial=False](
-        String(kind),
-        layout_a,
-        layout_b,
-        operand_size=operand_size,
+    # dtype/tile params. `b_page_dense` selects the row-major page-fold layout
+    # for the B operand (K / Q@K' is k-major; the advance crosses a depth chunk
+    # by `_CM_NUM_ROWS*gran` instead of `BN*gran`, derived from this layout).
+    # `k_start` issues a slice of the contraction (absolute k-mmas
+    # `k_start ..< k_start + num_k_mmas`) against the un-offset full-tile
+    # descriptors; slices with `k_start > 0` always accumulate (`c_scale` only
+    # applies to the absolute first k-mma).
+    comptime mma_string = _ws_ss_mma_string[
+        a_dtype,
+        a_BMN,
+        a_BK,
+        a_swizzle,
+        a_is_k_major,
+        b_dtype,
+        b_BMN,
+        b_BK,
+        b_swizzle,
+        b_is_k_major,
+        b_page_dense,
+        partial=False,
         mma_k=mma_k,
         num_k_mmas=num_k_mmas,
+        operand_size=operand_size,
         k_start=k_start,
         tcgen05_mma_type=tcgen05_mma_type,
-    )
+    ](String(kind))
 
     inlined_assembly[mma_string, NoneType, constraints="r,r,r,r,r,r,r,r,r"](
         broadcast(c_tmem), 0, idesc, c_scale, b.lo, b.hi, elect, a.lo, a.hi
@@ -1992,7 +2226,7 @@ def bulk_mma_ws[
 # ---- TS (TMEM-SMEM) .ws MMA building blocks ----
 
 
-@always_inline
+@inline(.always)
 def bulk_mma_ws_ts[
     kind: UMMAKind,
     b_dtype: DType,
@@ -2044,30 +2278,29 @@ def bulk_mma_ws_ts[
         a: TMEM base address of the A operand.
         b: SMEM descriptor pair for the B operand.
         c_tmem: TMEM base address of the output accumulator `C`.
-        c_scale: Accumulator init/accumulate scale; nonzero on the
-            first block to initialize the accumulator, zero to
-            accumulate.
+        c_scale: Accumulator overwrite/accumulate selector; 0 overwrites. See
+            the struct docstring.
         elect: `elect()` result selecting the single thread that issues
             the MMA.
     """
     # Full-tile TS, warp-specialized. `a` is a single TMEM base ($7); `_build_mma`
     # computes each k-tile's column offset in-PTX (`add.s32 %ra, $7, k*stride`),
-    # so the old per-tile operand ladder is gone.
-    comptime assert num_k_mmas >= 1 and num_k_mmas <= 16
-    comptime layout_b = tile_layout_k_major[
-        b_dtype, b_BMN, b_BK, b_swizzle
-    ]() if b_is_k_major else tile_layout_mn_major[
-        b_dtype, b_BMN, b_BK, b_swizzle, page_dense=b_page_dense
-    ]()
-    comptime mma_string = _build_mma[a_tmem=True, ws=True, partial=False](
-        String(kind),
-        layout_b,
-        layout_b,
-        operand_size=operand_size,
+    # so the old per-tile operand ladder is gone, and with it any cap on
+    # num_k_mmas (the 576-wide FP8 Q-from-TMEM QK needs 18).
+    comptime assert num_k_mmas >= 1
+    comptime mma_string = _ws_ts_mma_string[
+        b_dtype,
+        b_BMN,
+        b_BK,
+        b_swizzle,
+        b_is_k_major,
+        b_page_dense,
+        partial=False,
         mma_k=mma_k,
         num_k_mmas=num_k_mmas,
+        operand_size=operand_size,
         tcgen05_mma_type=tcgen05_mma_type,
-    )
+    ](String(kind))
 
     inlined_assembly[mma_string, NoneType, constraints="r,r,r,r,r,r,r,r"](
         broadcast(c_tmem), 0, idesc, c_scale, b.lo, b.hi, elect, a
@@ -2077,7 +2310,7 @@ def bulk_mma_ws_ts[
 # ---- partial-K (.ws) MMA building blocks ----
 
 
-@always_inline
+@inline(.always)
 def bulk_mma_ws_partial[
     kind: UMMAKind,
     a_dtype: DType,
@@ -2149,8 +2382,8 @@ def bulk_mma_ws_partial[
         a: Un-offset (stage-0) SMEM descriptor pair for the A operand.
         b: Un-offset (stage-0) SMEM descriptor pair for the B operand.
         c_tmem: TMEM base address of the output accumulator `C`.
-        c_scale: Accumulator init/accumulate scale; nonzero on the first
-            block to initialize the accumulator, zero to accumulate.
+        c_scale: Accumulator overwrite/accumulate selector; 0 overwrites. See
+            the struct docstring.
         elect: `elect()` result selecting the single thread that issues
             the MMA.
         valid_k_mmas: Count of loaded `mma_k`-sized blocks; blocks whose
@@ -2162,26 +2395,25 @@ def bulk_mma_ws_partial[
     # warp-uniform validity guard derived from `valid_k_mmas` kept entirely
     # SEPARATE from `elect` (no BSYNC.RECONVERGENT). `a`/`b` are the un-offset
     # (stage-0) bases; the builder applies absolute per-block offsets.
-    comptime layout_a = tile_layout_k_major[
-        a_dtype, a_BMN, a_BK, a_swizzle
-    ]() if a_is_k_major else tile_layout_mn_major[
-        a_dtype, a_BMN, a_BK, a_swizzle
-    ]()
-    comptime layout_b = tile_layout_k_major[
-        b_dtype, b_BMN, b_BK, b_swizzle, page_dense=b_page_dense
-    ]() if b_is_k_major else tile_layout_mn_major[
-        b_dtype, b_BMN, b_BK, b_swizzle, page_dense=b_page_dense
-    ]()
-    comptime mma_string = _build_mma[a_tmem=False, ws=True, partial=True](
-        String(kind),
-        layout_a,
-        layout_b,
-        operand_size=operand_size,
+    comptime mma_string = _ws_ss_mma_string[
+        a_dtype,
+        a_BMN,
+        a_BK,
+        a_swizzle,
+        a_is_k_major,
+        b_dtype,
+        b_BMN,
+        b_BK,
+        b_swizzle,
+        b_is_k_major,
+        b_page_dense,
+        partial=True,
         mma_k=mma_k,
         num_k_mmas=num_k_mmas,
+        operand_size=operand_size,
         k_start=k_start,
         tcgen05_mma_type=tcgen05_mma_type,
-    )
+    ](String(kind))
 
     inlined_assembly[mma_string, NoneType, constraints="r,r,r,r,r,r,r,r,r,r"](
         broadcast(c_tmem),
@@ -2197,7 +2429,7 @@ def bulk_mma_ws_partial[
     )
 
 
-@always_inline
+@inline(.always)
 def bulk_mma_ws_ts_partial[
     kind: UMMAKind,
     b_dtype: DType,
@@ -2255,9 +2487,8 @@ def bulk_mma_ws_ts_partial[
         a: Un-offset (stage-0) TMEM base address of the A operand.
         b: Un-offset (stage-0) SMEM descriptor pair for the B operand.
         c_tmem: TMEM base address of the output accumulator `C`.
-        c_scale: Accumulator init/accumulate scale; nonzero on the
-            first block to initialize the accumulator, zero to
-            accumulate.
+        c_scale: Accumulator overwrite/accumulate selector; 0 overwrites. See
+            the struct docstring.
         elect: `elect()` result selecting the single thread that issues
             the MMA.
         valid_k_mmas: Count of loaded `mma_k`-sized blocks; blocks
@@ -2271,37 +2502,62 @@ def bulk_mma_ws_ts_partial[
     # $7) and gates each block via a `%pv` guard kept SEPARATE from `elect` (no
     # BSYNC.RECONVERGENT).
     comptime assert num_k_mmas >= 1 and num_k_mmas <= 16
-    comptime layout_b = tile_layout_k_major[
-        b_dtype, b_BMN, b_BK, b_swizzle
-    ]() if b_is_k_major else tile_layout_mn_major[
-        b_dtype, b_BMN, b_BK, b_swizzle, page_dense=b_page_dense
-    ]()
-    comptime mma_string = _build_mma[a_tmem=True, ws=True, partial=True](
-        String(kind),
-        layout_b,
-        layout_b,
-        operand_size=operand_size,
+    comptime mma_string = _ws_ts_mma_string[
+        b_dtype,
+        b_BMN,
+        b_BK,
+        b_swizzle,
+        b_is_k_major,
+        b_page_dense,
+        partial=True,
         mma_k=mma_k,
         num_k_mmas=num_k_mmas,
+        operand_size=operand_size,
         k_start=k_start,
         tcgen05_mma_type=tcgen05_mma_type,
-    )
+    ](String(kind))
 
     inlined_assembly[mma_string, NoneType, constraints="r,r,r,r,r,r,r,r,r"](
         broadcast(c_tmem), 0, idesc, c_scale, b.lo, b.hi, elect, a, valid_k_mmas
     )
 
 
-@always_inline
+@inline(.always)
 def llvm_opaque_tid() -> UInt32:
-    """Returns the opaque thread ID via the `llvm.nvvm.read.ptx.sreg.tid.x` intrinsic.
+    """Returns `tid.x` via a read LLVM may not CSE with any other `tid.x` read.
+
+    The point is the NON-merging, not the value: a single hoisted `tid.x` read
+    leaves everything derived from it live across the `setmaxnreg` boundary,
+    where only the reported register count is available, and ptxas then spills
+    it. Keeping the read inside the warp-role branch keeps the derived
+    addresses on the consumer's side of the boundary.
+
+    Must be INLINE ASM, not `llvm_intrinsic[..., has_side_effect=True]`:
+    NVVM's `llvm.nvvm.read.ptx.sreg.tid.x` carries IntrNoMem/IntrSpeculatable
+    from its own definition, so a call-site side-effect marking does not stop
+    the merge. Measured 2026-09-15 on the trimmed fp8-d128-prefill vehicle: the
+    intrinsic form emitted exactly ONE `%tid.x` per kernel on every 2Q and 1Q
+    arm (so the marking was inert and the helper bought nothing), while this
+    form emits one per role branch -- 3 on the 2Q kernels, with a fresh
+    `S2R SR_TID.X` immediately after each `USETMAXREG.TRY_ALLOC`. Spill across
+    the vehicle's 69 kernels went 456 B -> 408 B, 12 kernels improved and none
+    regressed, with no register-count change: the 2Q bf16/fp8 bodies reached
+    0 B (0 B stack frame) from 4 B, and 1Q went 56->52 / 20->16 / 4->0.
+
+    VERIFY IN SASS, NOT SOURCE (this helper has silently regressed once): count
+    `%tid.x` in the emitted PTX -- more than one read means the marking
+    survived, exactly one means it was merged -- and check that an
+    `S2R ... SR_TID.X` appears on BOTH sides of `USETMAXREG.TRY_ALLOC`.
     """
-    return llvm_intrinsic[
-        "llvm.nvvm.read.ptx.sreg.tid.x", UInt32, has_side_effect=True
+    return inlined_assembly[
+        "mov.u32 $0, %tid.x;",
+        UInt32,
+        constraints="=r",
+        has_side_effect=True,
     ]()
 
 
-@always_inline
+@inline(.always)
 def intrin_ftz[intrin: String](a: Float32, b: Float32) -> Float32:
     """Wraps a flush-to-zero (FTZ) binary float32 PTX intrinsic."""
     return inlined_assembly[
@@ -2312,7 +2568,7 @@ def intrin_ftz[intrin: String](a: Float32, b: Float32) -> Float32:
     ](a, b)
 
 
-@always_inline
+@inline(.always)
 def intrin[intrin: String](a: Float32, b: Float32, c: Float32) -> Float32:
     """Wraps a ternary float32 PTX intrinsic (e.g. `max.f32`)."""
     return inlined_assembly[
@@ -2323,22 +2579,20 @@ def intrin[intrin: String](a: Float32, b: Float32, c: Float32) -> Float32:
     ](a, b, c)
 
 
-@always_inline
+@inline(.always)
 def intrin_ftz_x2[
     intrin: String
-](a: SIMD[DType.float32, 2], b: SIMD[DType.float32, 2]) -> SIMD[
-    DType.float32, 2
-]:
+](a: SIMD[.float32, 2], b: SIMD[.float32, 2]) -> SIMD[.float32, 2]:
     """Wraps a flush-to-zero (FTZ) binary `f32x2` PTX intrinsic."""
     return inlined_assembly[
         String(intrin, ".ftz.f32x2 $0, $1, $2;"),
-        SIMD[DType.float32, 2],
+        SIMD[.float32, 2],
         constraints="=l,l,l",
         has_side_effect=False,
     ](a, b)
 
 
-@always_inline
+@inline(.always)
 def add_ftz(a: Float32, b: Float32) -> Float32:
     """Returns the flush-to-zero sum of two float32 values.
 
@@ -2349,7 +2603,7 @@ def add_ftz(a: Float32, b: Float32) -> Float32:
     return intrin_ftz["add"](a, b)
 
 
-@always_inline
+@inline(.always)
 def sub_ftz(a: Float32, b: Float32) -> Float32:
     """Returns the flush-to-zero difference of two float32 values.
 
@@ -2360,28 +2614,26 @@ def sub_ftz(a: Float32, b: Float32) -> Float32:
     return intrin_ftz["sub"](a, b)
 
 
-@always_inline
+@inline(.always)
 def mul_ftz(a: Float32, b: Float32) -> Float32:
     """Returns the flush-to-zero product of two float32 values."""
     return intrin_ftz["mul"](a, b)
 
 
-@always_inline
+@inline(.always)
 def max_ftz(a: Float32, b: Float32) -> Float32:
     """Returns the flush-to-zero maximum of two float32 values."""
     return intrin_ftz["max"](a, b)
 
 
-@always_inline
+@inline(.always)
 def max_ftz(a: Float32, b: Float32, c: Float32) -> Float32:
     """Returns the flush-to-zero maximum of three float32 values."""
     return intrin["max.ftz"](a, b, c)
 
 
-@always_inline
-def add_ftz(
-    a: SIMD[DType.float32, 2], b: SIMD[DType.float32, 2]
-) -> SIMD[DType.float32, 2]:
+@inline(.always)
+def add_ftz(a: SIMD[.float32, 2], b: SIMD[.float32, 2]) -> SIMD[.float32, 2]:
     """Returns the flush-to-zero sum of two `f32x2` vectors.
 
     Args:
@@ -2391,10 +2643,8 @@ def add_ftz(
     return intrin_ftz_x2["add"](a, b)
 
 
-@always_inline
-def sub_ftz(
-    a: SIMD[DType.float32, 2], b: SIMD[DType.float32, 2]
-) -> SIMD[DType.float32, 2]:
+@inline(.always)
+def sub_ftz(a: SIMD[.float32, 2], b: SIMD[.float32, 2]) -> SIMD[.float32, 2]:
     """Returns the flush-to-zero difference of two `f32x2` vectors.
 
     Args:
@@ -2404,18 +2654,14 @@ def sub_ftz(
     return intrin_ftz_x2["sub"](a, b)
 
 
-@always_inline
-def mul_ftz(
-    a: SIMD[DType.float32, 2], b: SIMD[DType.float32, 2]
-) -> SIMD[DType.float32, 2]:
+@inline(.always)
+def mul_ftz(a: SIMD[.float32, 2], b: SIMD[.float32, 2]) -> SIMD[.float32, 2]:
     """Returns the flush-to-zero product of two `f32x2` vectors."""
     return intrin_ftz_x2["mul"](a, b)
 
 
-@always_inline
-def add_ftz_rm(
-    a: SIMD[DType.float32, 2], b: SIMD[DType.float32, 2]
-) -> SIMD[DType.float32, 2]:
+@inline(.always)
+def add_ftz_rm(a: SIMD[.float32, 2], b: SIMD[.float32, 2]) -> SIMD[.float32, 2]:
     """Returns the round-to-nearest-even flush-to-zero sum of two `f32x2` vectors.
 
     Args:
@@ -2425,22 +2671,51 @@ def add_ftz_rm(
     return intrin_ftz_x2["add.rm"](a, b)
 
 
-@always_inline
+@inline(.always)
+def relu_cvt_bf16x2(hi: Float32, lo: Float32) -> SIMD[.bfloat16, 2]:
+    """Returns `{relu(lo), relu(hi)}` as a packed `bf16x2`, in one instruction.
+
+    `cvt.rn.relu.bf16x2.f32` fuses the clamp-at-zero into the narrowing convert
+    and lowers to a single `F2FP.RELU.BF16.F32.PACK_AB` on SM100, so a relu that
+    costs one `FMNMX` per lane in f32 (PTX has no `max.f32x2` at any ISA
+    version) becomes free. Pairs with a `bf16x2` `.fma()` to fold two columns in
+    two instructions instead of three.
+
+    Inline asm rather than `max(...).cast[bfloat16]()` because LLVM emits the
+    plain `cvt.rn.bf16x2.f32` and leaves the two `max` instructions standing.
+
+    Args:
+        hi: Value converted into the HIGH half of the result -- lane 1. PTX
+            names the packed halves high-first, the reverse of the SIMD index
+            order, so swapping these silently misaligns every lane downstream.
+        lo: Value converted into the LOW half of the result -- lane 0.
+    """
+    return bitcast[DType.bfloat16, 2](
+        inlined_assembly[
+            "cvt.rn.relu.bf16x2.f32 $0, $1, $2;",
+            UInt32,
+            constraints="=r,f,f",
+            has_side_effect=False,
+        ](hi, lo)
+    )
+
+
+@inline(.always)
 def fma_ftz(a: Float32, b: Float32, c: Float32) -> Float32:
     return intrin["fma.rn.ftz"](a, b, c)
 
 
-@always_inline
+@inline(.always)
 def fma_ftz(
-    a: SIMD[DType.float32, 2],
-    b: SIMD[DType.float32, 2],
-    c: SIMD[DType.float32, 2],
-) -> SIMD[DType.float32, 2]:
+    a: SIMD[.float32, 2],
+    b: SIMD[.float32, 2],
+    c: SIMD[.float32, 2],
+) -> SIMD[.float32, 2]:
     """Returns the flush-to-zero fused multiply-add `a * b + c` for `f32x2` vectors.
     """
     return inlined_assembly[
         "fma.rn.ftz.f32x2 $0, $1, $2, $3;",
-        SIMD[DType.float32, 2],
+        SIMD[.float32, 2],
         constraints="=l,l,l,l",
         has_side_effect=False,
     ](a, b, c)
@@ -2459,7 +2734,7 @@ def _ptx_f32_literal[value: Float32]() -> String:
     Returns:
         The PTX literal, e.g. `0fC61C4000` for -10000.0.
     """
-    comptime bits = bitcast[DType.uint32](value)
+    comptime bits = bitcast[.uint32](value)
     var lit = String("0f")
 
     comptime for i in range(8):
@@ -2493,7 +2768,7 @@ def _mask_select8_asm[byte_idx: Int]() -> String:
     # most 7 predicates are live; ptxas folds the 7 `setp` into `R2P ...,0x7f`.
     var asm = String("{\n.reg .pred %p<7>;\n.reg .b32 %t<7>;\n")
 
-    comptime for j in range(7):
+    for j in range(7):
         asm += String(
             "and.b32 %t",
             j,
@@ -2506,7 +2781,7 @@ def _mask_select8_asm[byte_idx: Int]() -> String:
             ", 0;\n",
         )
 
-    comptime for j in range(7):
+    for j in range(7):
         asm += String("selp.f32 $", j, ", ", mv, ", $", 8 + j, ", %p", j, ";\n")
 
     # Bit 7 (the 8th lane): reuse %p0/%t0, free after the selps above, so this
@@ -2523,7 +2798,7 @@ def _mask_select8_asm[byte_idx: Int]() -> String:
     return asm
 
 
-@always_inline
+@inline(.always)
 def mask_select8[
     byte_idx: Int
 ](
@@ -2590,16 +2865,16 @@ def mask_select8[
     ](s0, s1, s2, s3, s4, s5, s6, s7, mask_bits)
 
 
-@always_inline
+@inline(.always)
 def exp2_emulation[
     use_exp2_emulation: Bool = True
-](x: SIMD[DType.float32, 2]) -> SIMD[DType.float32, 2]:
+](x: SIMD[.float32, 2]) -> SIMD[.float32, 2]:
     """Computes `2^x` for an `f32x2` vector via a degree-3 polynomial approximation.
 
     When `use_exp2_emulation` is False, falls back to the standard `exp2` intrinsic.
     """
     comptime if use_exp2_emulation:
-        comptime fp32_round_int = SIMD[DType.float32, 2]((1 << 23) + (1 << 22))
+        comptime fp32_round_int = SIMD[.float32, 2]((1 << 23) + (1 << 22))
         var clamped = max(x, -FP32_EXP_BIAS)
         # We want to round down here, so that the fractional part is in [0, 1)
         var rounded = add_ftz_rm(clamped, fp32_round_int)
@@ -2625,21 +2900,17 @@ def exp2_emulation[
         )
         # The integer floor of x & y are now in the last 8 bits of xy_rounded
         # We want the next 2 ops to round to nearest even. The rounding mode is important.
-        return bitcast[DType.float32](
-            bitcast[DType.int32](frac_ex2)
-            + (bitcast[DType.int32](rounded) << 23)
+        return bitcast[.float32](
+            bitcast[.int32](frac_ex2) + (bitcast[.int32](rounded) << 23)
         )
     else:
         return exp2(x)
 
 
-@always_inline
+@inline(.always)
 def elect_mma_arrive[
     cta_group: Int = 1
-](
-    mbar_ptr: UnsafePointer[address_space=AddressSpace.SHARED, ...],
-    elect: Int32,
-):
+](mbar_ptr: ImmPointer[address_space=.shared, ...], elect: Int32,):
     """Arrive at the mbar pointer for the MMA instruction.
 
     Parameters:
@@ -2670,9 +2941,9 @@ def elect_mma_arrive[
     ](Int32(Int(mbar_ptr)), elect)
 
 
-@always_inline
+@inline(.always)
 def expect_bytes_pred(
-    mbar_ptr: UnsafePointer[address_space=AddressSpace.SHARED, ...],
+    mbar_ptr: Pointer[address_space=.shared, ...],
     bytes: Int32,
     pred: Int32,
 ):
@@ -2711,13 +2982,13 @@ def expect_bytes_pred(
     ](Int32(Int(mbar_ptr)), bytes, pred)
 
 
-@always_inline
+@inline(.always)
 def store_global_pred[
     dtype: DType,
     address_space: AddressSpace,
     //,
 ](
-    ptr: UnsafePointer[mut=True, Scalar[dtype], _, address_space=address_space],
+    ptr: MutPointer[Scalar[dtype], _, address_space=address_space],
     value: Scalar[dtype],
     pred: Int32,
 ):
@@ -2744,7 +3015,7 @@ def store_global_pred[
     not read back what they store here without an explicit fence.
 
     Parameters:
-        dtype: Element dtype of the store; must be 4 or 8 bytes (inferred).
+        dtype: Element dtype of the store; must be 2, 4 or 8 bytes (inferred).
         address_space: Address space of `ptr` (inferred).
 
     Args:
@@ -2755,21 +3026,19 @@ def store_global_pred[
         pred: Runtime predicate; the store is skipped when this is 0.
     """
     comptime assert (
-        address_space == AddressSpace.GENERIC
-        or address_space == AddressSpace.GLOBAL
+        address_space == .generic or address_space == .global
     ), "store_global_pred emits `st.global`; the pointer must address gmem"
     comptime size = size_of[dtype]()
-    comptime assert size in (4, 8), (
-        "store_global_pred handles 4- and 8-byte scalars; got a "
-        + String(size)
-        + "-byte dtype"
+    comptime assert size in (2, 4, 8), String(
+        t"store_global_pred handles 2-, 4- and 8-byte scalars; got a "
+        t"{size}-byte dtype"
     )
-    comptime bits = "b32" if size == 4 else "b64"
+    comptime bits = String(t"b{8 * size}")
     # Bitcast to the same-width unsigned integer so one `.bXX`/register-class
     # pair covers float and integer dtypes alike; `st.global.bXX` is
     # bit-preserving.
-    comptime word_type = DType.uint32 if size == 4 else DType.uint64
-    comptime word_constraint = "r" if size == 4 else "l"
+    comptime word_type = _unsigned_integral_type_of[dtype]()
+    comptime word_constraint = "h" if size == 2 else ("r" if size == 4 else "l")
 
     inlined_assembly[
         """{
@@ -2784,10 +3053,10 @@ def store_global_pred[
     ](ptr, bitcast[word_type](value), pred)
 
 
-@always_inline
+@inline(.always)
 def maximum[
     BN: Int, //, *, width: Int = 4
-](x: Array[Scalar[DType.float32], BN], out res: StaticTuple[Float32, width],):
+](x: Array[Float32, BN], out res: StaticTuple[Float32, width],):
     """Reduces `BN` float32 scores into `width` lane-maxima using FTZ max."""
     comptime assert 3 * width <= BN
     res = {}
@@ -2827,11 +3096,11 @@ def maximum[
         res[end_iters] = max_ftz(res[end_iters], x[BN - 1])
 
 
-@always_inline
+@inline(.always)
 def maximum[
     BN: Int, //, *, width: Int = 4
 ](
-    x: Array[Scalar[DType.float32], BN],
+    x: Array[Float32, BN],
     init: StaticTuple[Float32, width],
     out res: StaticTuple[Float32, width],
 ):
@@ -2861,19 +3130,19 @@ def maximum[
         res[end_iters] = max_ftz(res[end_iters], x[BN - 1])
 
 
-@always_inline
+@inline(.always)
 def maximum(x: StaticTuple[Float32, 4]) -> Float32:
     """Returns the maximum of four float32 values packed in a `StaticTuple`."""
     return max_ftz(max_ftz(x[0], x[1], x[2]), x[3])
 
 
-@always_inline
+@inline(.always)
 def maximum(x: StaticTuple[Float32, 4], init: Float32) -> Float32:
     """Returns the FTZ maximum of a `StaticTuple[4]` and an initial value."""
     return max_ftz(max_ftz(x[0], x[1], x[2]), x[3], init)
 
 
-@always_inline
+@inline(.always)
 def maximum(x: StaticTuple[Float32, 8]) -> Float32:
     """Returns the maximum of eight float32 values packed in a `StaticTuple`."""
     var a = max_ftz(x[0], x[1], x[2])
@@ -2882,7 +3151,7 @@ def maximum(x: StaticTuple[Float32, 8]) -> Float32:
     return max_ftz(a, b, c)
 
 
-@always_inline
+@inline(.always)
 def maximum(x: StaticTuple[Float32, 8], init: Float32) -> Float32:
     """Returns the FTZ maximum of a `StaticTuple[8]` and an initial value."""
     var a = max_ftz(init, x[0], x[1])
@@ -2891,10 +3160,10 @@ def maximum(x: StaticTuple[Float32, 8], init: Float32) -> Float32:
     return max_ftz(a, b, c)
 
 
-@always_inline
+@inline(.always)
 def sum[
     dtype: DType, BN: Int, //, *, width: Int = 8
-](x: LocalTensor[dtype, row_major[BN]()]) -> SIMD[dtype, 2]:
+](x: LocalTensor[dtype, row_major[BN](), _]) -> SIMD[dtype, 2]:
     """Reduces a `BN`-element local tensor into a width-2 SIMD vector via vectorized accumulation.
 
     Parameters:
@@ -2916,6 +3185,27 @@ def sum[
 
     return acc.reduce_add[size_out=2]()
     # return rebind[SIMD[dtype,width]](acc)
+
+
+# Test-only forced schedules for the ring-liveness tests. A nonzero value makes
+# that side of every `StagedPipeline` ring sleep this many nanoseconds before
+# it acquires a slot (producer) or waits for a tile (consumer), so the other
+# side runs as far ahead as the ring lets it: a slow consumer keeps the
+# producer blocked on a full ring, a slow producer keeps the consumer waiting
+# on an empty one. A ring with too few slots for its schedule then hangs
+# instead of completing. Zero, the default, compiles to nothing.
+comptime FA4_RING_SLEEP_PRODUCER_NS = get_defined_int[
+    "FA4_RING_SLEEP_PRODUCER_NS", 0
+]()
+comptime FA4_RING_SLEEP_CONSUMER_NS = get_defined_int[
+    "FA4_RING_SLEEP_CONSUMER_NS", 0
+]()
+
+
+@inline(.always)
+def _ring_sleep(ns: Int):
+    if ns > 0:
+        sleep(Float64(ns) * 1e-9)
 
 
 struct StagedPipeline[num_kv_stages: Int, num_qk_stages: Int = 1](
@@ -2945,26 +3235,30 @@ struct StagedPipeline[num_kv_stages: Int, num_qk_stages: Int = 1](
     var mbar: MBarType
     var state: PipelineState[Self.num_kv_stages]
 
-    @always_inline
+    @inline(.always)
     def __init__(out self, mbar: MBarType):
         self.mbar = mbar
         self.state = {}
 
-    @always_inline
+    @inline(.always)
     def producer_mbar[qk_stage: Int = 0](self) -> MBarType:
         var idx: UInt32 = self.state.index()
-        return self.mbar + UInt32(Self.num_qk_stages) * idx + qk_stage
+        return self.mbar.unsafe_offset(
+            UInt32(Self.num_qk_stages) * idx
+        ).unsafe_offset(qk_stage)
 
-    @always_inline
+    @inline(.always)
     def consumer_mbar[qk_stage: Int = 0](self, idx: UInt32) -> MBarType:
         comptime const_offset = qk_stage + Self.num_stages
-        return self.mbar + UInt32(Self.num_qk_stages) * idx + const_offset
+        return self.mbar.unsafe_offset(
+            UInt32(Self.num_qk_stages) * idx
+        ).unsafe_offset(const_offset)
 
-    @always_inline
+    @inline(.always)
     def consumer_mbar[qk_stage: Int = 0](self) -> MBarType:
         return self.consumer_mbar[qk_stage](self.state.index())
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def producer_acquire[qk_stage: Int = Self.num_qk_stages - 1](self):
         """Wait until consumer has released the buffer for this stage.
 
@@ -2972,9 +3266,10 @@ struct StagedPipeline[num_kv_stages: Int, num_qk_stages: Int = 1](
             qk_stage: K-loading sub-stage to acquire (defaults to the last
                 sub-stage).
         """
+        _ring_sleep(FA4_RING_SLEEP_PRODUCER_NS)
         self.consumer_mbar[qk_stage]()[].wait(self.state.phase())
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def consumer_wait[qk_stage: Int = Self.num_qk_stages - 1](self):
         """Wait for producer to complete this stage.
 
@@ -2982,9 +3277,10 @@ struct StagedPipeline[num_kv_stages: Int, num_qk_stages: Int = 1](
             qk_stage: K-loading sub-stage to wait on (defaults to the last
                 sub-stage).
         """
+        _ring_sleep(FA4_RING_SLEEP_CONSUMER_NS)
         self.producer_mbar[qk_stage]()[].wait(self.state.phase())
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def consumer_release[
         qk_stage: Int = Self.num_qk_stages - 1
     ](mut self, e: Int32):
@@ -3003,7 +3299,7 @@ struct StagedPipeline[num_kv_stages: Int, num_qk_stages: Int = 1](
         comptime if qk_stage == Self.num_qk_stages - 1:
             self.state.step()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def consumer_release_at(self, idx: UInt32, e: Int32):
         """Release a specific stage without stepping the pipeline state.
 
@@ -3017,11 +3313,13 @@ struct StagedPipeline[num_kv_stages: Int, num_qk_stages: Int = 1](
         """
         comptime qk_stage = Self.num_qk_stages - 1
         comptime const_offset = qk_stage + Self.num_stages
-        var mbar = self.mbar + UInt32(Self.num_qk_stages) * idx + const_offset
+        var mbar = self.mbar.unsafe_offset(
+            UInt32(Self.num_qk_stages) * idx
+        ).unsafe_offset(const_offset)
         elect_mma_arrive(mbar, e)
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def num_mbars() -> UInt32:
         return UInt32(2 * Self.num_qk_stages * Self.num_kv_stages)
 
@@ -3048,7 +3346,7 @@ struct TMADestination[dtype: DType, smem_elems: Int](TrivialRegisterPassable):
         Self.dtype,
         type_of(tt_row_major[Self.smem_elems]()),
         MutAnyOrigin,
-        address_space=AddressSpace.SHARED,
+        address_space=.shared,
     ]
 
     @__allow_legacy_any_origin_fields
@@ -3057,7 +3355,7 @@ struct TMADestination[dtype: DType, smem_elems: Int](TrivialRegisterPassable):
     @__allow_legacy_any_origin_fields
     var smem: Self.SmemType
 
-    @always_inline
+    @inline(.always)
     def __init__(
         out self,
         mbar: MBarType,
@@ -3084,22 +3382,22 @@ struct TMAProducerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
             mn-major layout with `qk_stage=0`); defaults to `True`.
     """
 
-    # Compute layout first using comptime, then use it in type.
     # For pair-CTA: K uses k_rows_per_cta (BN/2), V uses v_cols_per_cta (ov/2).
-    comptime tile_layout: Layout = tile_layout_k_major[
+    comptime k_tile_elements: Int = tile_layout_k_major_typed[
         Self.dtype,
         Self.config.k_rows_per_cta(),
         Self.config.BK0,
         Self.config.swizzle_mode,
-    ]() if Self.is_k else tile_layout_mn_major[
+    ].static_product
+    comptime v_tile_elements: Int = tile_layout_mn_major_typed[
         Self.dtype,
         Self.config.v_cols_per_cta(),
         Self.config.BK1,
         Self.config.swizzle_mode,
-    ]()
+    ].static_product
+    comptime elements: Int = Self.k_tile_elements if Self.is_k else Self.v_tile_elements
 
-    comptime PairType = TMADestination[Self.dtype, Self.tile_layout.size()]
-    comptime elements: Int = Self.tile_layout.size()
+    comptime PairType = TMADestination[Self.dtype, Self.elements]
     comptime elements_full: Int = Self.elements * Self.config.num_qk_stages if Self.is_k else Self.elements
     comptime tile_bytes: Int = Self.elements * size_of[Self.dtype]()
     # Backward-compatible aliases
@@ -3116,7 +3414,7 @@ struct TMAProducerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
     @__allow_legacy_any_origin_fields
     var smem: Self.SMemType
 
-    @always_inline
+    @inline(.always)
     def __init__(out self, mbar: MBarType, smem: Self.SMemType):
         comptime if Self.is_k:
             comptime assert (
@@ -3126,7 +3424,7 @@ struct TMAProducerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         self.smem = smem
         self.pipeline.state._phase = 1
 
-    @always_inline
+    @inline(.always)
     def __init__(
         out self,
         pipeline: StagedPipeline[
@@ -3142,7 +3440,7 @@ struct TMAProducerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         self.smem = smem
         self.pipeline.state._phase = 1
 
-    @always_inline
+    @inline(.always)
     def get_smem[*, qk_stage: Int = 0](self) -> Self.SMemType:
         """Get smem pointer for current stage.
 
@@ -3156,14 +3454,16 @@ struct TMAProducerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
             var dyn_offset: UInt32 = (
                 UInt32(Self.elements_full) * self.pipeline.state.index()
             )
-            return self.smem + stage_offset + dyn_offset
+            return self.smem.unsafe_offset(stage_offset).unsafe_offset(
+                dyn_offset
+            )
         else:
             var dyn_offset: UInt32 = (
                 UInt32(Self.elements) * self.pipeline.state.index()
             )
-            return self.smem + dyn_offset
+            return self.smem.unsafe_offset(dyn_offset)
 
-    @always_inline
+    @inline(.always)
     def get_tile[*, qk_stage: Int = 0](self) -> Self.PairType:
         """Get TMA destination for this stage.
 
@@ -3178,7 +3478,7 @@ struct TMAProducerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         )
         return {p_mbar, smem}
 
-    @always_inline
+    @inline(.always)
     def get_tile[*, qk_stage: Int = 0](self, e: Int32) -> Self.PairType:
         """Get TMA destination with optional expect_bytes.
 
@@ -3199,7 +3499,7 @@ struct TMAProducerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         )
         return {p_mbar, smem}
 
-    @always_inline
+    @inline(.always)
     def acquire[*, qk_stage: Int = 0](self):
         """Wait for consumer to release the buffer.
 
@@ -3208,7 +3508,7 @@ struct TMAProducerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         """
         self.pipeline.producer_acquire[qk_stage]()
 
-    @always_inline
+    @inline(.always)
     def commit_step(mut self):
         """Step the pipeline. Commit is handled by tma_op.async_copy."""
         self.pipeline.state.step()
@@ -3216,31 +3516,23 @@ struct TMAProducerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
     # Backward-compatible K methods (for KProducerPipeline)
     comptime KPairType = Self.PairType  # Alias for backward compatibility
 
-    @always_inline
-    def get_k_smem[*, qk_stage: Int](self) -> Self.SMemType:
-        return self.get_smem[qk_stage=qk_stage]()
-
-    @always_inline
+    @inline(.always)
     def get_k[*, qk_stage: Int](self) -> Self.PairType:
         return self.get_tile[qk_stage=qk_stage]()
 
-    @always_inline
+    @inline(.always)
     def get_k[*, qk_stage: Int](self, e: Int32) -> Self.PairType:
         return self.get_tile[qk_stage=qk_stage](e)
 
-    @always_inline
+    @inline(.always)
     def acquire_k[*, qk_stage: Int](self):
         self.acquire[qk_stage=qk_stage]()
 
-    @always_inline
-    def get_v_smem(self) -> Self.SMemType:
-        return self.get_smem[qk_stage=0]()
-
-    @always_inline
+    @inline(.always)
     def get_v(self, e: Int32) -> Self.PairType:
         return self.get_tile[qk_stage=0](e)
 
-    @always_inline
+    @inline(.always)
     def acquire_v(self):
         self.acquire[qk_stage=0]()
 
@@ -3293,9 +3585,6 @@ struct TMAConsumerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
     ) if Self.is_k else (
         Self.config.BN * Self.config.v_cols_per_cta() * size_of[Self.dtype]()
     )
-    comptime staged_k_bytes = Self.config.k_rows_per_cta() * Self.config.BK0 * size_of[
-        Self.dtype
-    ]()
 
     # K uses full staging, V uses qk_stages=1
     comptime num_qk_stages_effective: Int = Self.config.num_qk_stages if Self.is_k else 1
@@ -3316,7 +3605,7 @@ struct TMAConsumerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
     ]
     var smem_desc: MMASmemDescriptorPair
 
-    @always_inline
+    @inline(.always)
     def __init__(
         out self,
         pipeline: StagedPipeline[
@@ -3333,7 +3622,7 @@ struct TMAConsumerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
             page_dense=Self.page_dense,
         ](smem)
 
-    @always_inline
+    @inline(.always)
     def __init__(
         out self,
         mbar: MBarType,
@@ -3341,7 +3630,7 @@ struct TMAConsumerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
     ):
         return Self(type_of(self.pipeline)(mbar), smem)
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def get(self) -> MMASmemDescriptorPair:
         """Get smem descriptor for current stage."""
         var dyn_offset: UInt32 = (
@@ -3349,7 +3638,7 @@ struct TMAConsumerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         )
         return self.smem_desc + dyn_offset
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def wait[*, qk_stage: Int = 0](self):
         """Wait for tile from producer.
 
@@ -3358,7 +3647,7 @@ struct TMAConsumerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         """
         self.pipeline.consumer_wait[qk_stage]()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def release[*, qk_stage: Int = 0](mut self, e: Int32):
         """Release buffer after consuming.
 
@@ -3372,11 +3661,11 @@ struct TMAConsumerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         self.pipeline.consumer_release[qk_stage](e)
 
     # Backward-compatible K methods (for KConsumerPipeline)
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def get_k(self) -> MMASmemDescriptorPair:
         return self.get()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def wait_k[*, qk_stage: Int = Self.config.num_qk_stages - 1](mut self):
         """Wait on K stage from the producer.
 
@@ -3386,7 +3675,7 @@ struct TMAConsumerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         """
         self.wait[qk_stage=qk_stage]()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def release_k[
         *, qk_stage: Int = Self.config.num_qk_stages - 1
     ](mut self, e: Int32):
@@ -3403,16 +3692,16 @@ struct TMAConsumerPipeline[dtype: DType, config: FA4Config, is_k: Bool = True](
         self.release[qk_stage=qk_stage](e)
 
     # Backward-compatible V methods (for VConsumerPipeline)
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def get_v(self) -> MMASmemDescriptorPair:
         return self.get()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def wait_v(self):
         """Wait for V tile."""
         self.wait[qk_stage=0]()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def release_v(mut self, e: Int32):
         """Release V buffer after consuming.
 
@@ -3481,7 +3770,7 @@ struct RolePipeline[
     var consumer_mbar_base: MBarType
     var state: PipelineState[Self.num_stages]
 
-    @always_inline
+    @inline(.always)
     def __init__(
         out self, producer_mbar_base: MBarType, consumer_mbar_base: MBarType
     ):
@@ -3493,7 +3782,7 @@ struct RolePipeline[
             # Producer starts with phase=1 so initial waits fall through
             self.state._phase = 1
 
-    @always_inline
+    @inline(.always)
     def producer_mbar[sub_stage_idx: Int = 0](self) -> MBarType:
         """Get producer mbar for current stage and optional sub-stage.
 
@@ -3503,13 +3792,11 @@ struct RolePipeline[
         comptime assert (
             sub_stage_idx < Self.producer_sub_stages
         ), "sub_stage_idx out of range"
-        return (
-            self.producer_mbar_base
-            + self.state.index() * UInt32(Self.producer_sub_stages)
-            + sub_stage_idx
-        )
+        return self.producer_mbar_base.unsafe_offset(
+            self.state.index() * UInt32(Self.producer_sub_stages)
+        ).unsafe_offset(sub_stage_idx)
 
-    @always_inline
+    @inline(.always)
     def consumer_mbar[sub_stage_idx: Int = 0](self) -> MBarType:
         """Get consumer mbar for current stage and optional sub-stage.
 
@@ -3519,14 +3806,12 @@ struct RolePipeline[
         comptime assert (
             sub_stage_idx < Self.consumer_sub_stages
         ), "sub_stage_idx out of range"
-        return (
-            self.consumer_mbar_base
-            + self.state.index() * UInt32(Self.consumer_sub_stages)
-            + sub_stage_idx
-        )
+        return self.consumer_mbar_base.unsafe_offset(
+            self.state.index() * UInt32(Self.consumer_sub_stages)
+        ).unsafe_offset(sub_stage_idx)
 
     # Producer methods
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def acquire[sub_stage_idx: Int = 0](self):
         """Wait until consumer has released the buffer. Producer-only.
 
@@ -3536,19 +3821,19 @@ struct RolePipeline[
         """
         self.consumer_mbar[sub_stage_idx]()[].wait(self.state.phase())
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def commit(mut self):
         """Commit production and step. Producer-only."""
         _ = self.producer_mbar()[].arrive()
         self.state.step()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def commit_mma(self):
         """Commit via MMA arrive using elected thread. Producer-only."""
         var mbar = self.producer_mbar()
         elect_mma_arrive[cta_group=Self.cta_group](mbar, elect())
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def commit_mma(self, elect: Int32):
         """Commit via MMA arrive with explicit elect value. Producer-only.
 
@@ -3559,12 +3844,12 @@ struct RolePipeline[
         elect_mma_arrive[cta_group=Self.cta_group](mbar, elect)
 
     # Consumer methods
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def wait(self):
         """Wait for producer to complete. Consumer-only."""
         self.producer_mbar()[].wait(self.state.phase())
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def release[sub_stage_idx: Int = 0](mut self):
         """Release buffer at sub-stage and step. Consumer-only.
 
@@ -3575,7 +3860,7 @@ struct RolePipeline[
         _ = self.consumer_mbar[sub_stage_idx]()[].arrive()
         self.state.step()
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def release_no_step[sub_stage_idx: Int = 0](self):
         """Release buffer without stepping. For multi-sub-stage release.
 
@@ -3586,7 +3871,7 @@ struct RolePipeline[
         _ = self.consumer_mbar[sub_stage_idx]()[].arrive()
 
     # Shared method
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def step(mut self):
         self.state.step()
 
@@ -3611,12 +3896,12 @@ struct MBarPipeline[number_of_stages: Int](TrivialRegisterPassable):
     var mbar: MBarType
     var state: PipelineState[Self.num_stages]
 
-    @always_inline
+    @inline(.always)
     def __init__(out self, mbar: MBarType):
         self.mbar = mbar
         self.state = {}
 
-    @always_inline
+    @inline(.always)
     def init[*, num_producer: UInt32 = 1, num_consumer: UInt32 = 1](self):
         comptime for i in range(Self.number_of_stages):
             self.mbar[i].init(Int32(Int(num_producer)))
@@ -3625,18 +3910,18 @@ struct MBarPipeline[number_of_stages: Int](TrivialRegisterPassable):
             self.mbar[i + Self.number_of_stages].init(Int32(Int(num_consumer)))
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def num_mbars() -> UInt32:
         return UInt32(2 * Self.number_of_stages)
 
 
-@always_inline
+@inline(.always)
 def apply_oob_mask[
     *,
     mask_strategy: MaskStrategy,
     apply_log2e_after_mask: Bool,
 ](
-    s_arg: SIMD[DType.float32, 2],
+    s_arg: SIMD[.float32, 2],
     *,
     prompt_idx: UInt32,
     q_head_idx: UInt32,
@@ -3645,7 +3930,7 @@ def apply_oob_mask[
     num_keys: Int32,
     score_row: Int32,
     score_col: Int32,
-) -> SIMD[DType.float32, 2]:
+) -> SIMD[.float32, 2]:
     """Applies the out-of-bounds key mask to a pair of attention scores.
 
     Scores for columns at or beyond `num_keys` are replaced with `MASK_VALUE`; optionally scales by `log2e` before masking.
@@ -3670,14 +3955,14 @@ def apply_oob_mask[
         score_col: Starting column index of the score pair; columns from
             this index onward are compared to `num_keys`.
     """
-    var s: SIMD[DType.float32, 2] = s_arg
+    var s: SIMD[.float32, 2] = s_arg
 
     comptime if apply_log2e_after_mask:
         s = mul_ftz(s, log2e)
 
     comptime if MaskStrategy.OUT_OF_BOUNDS in mask_strategy:
         s = (
-            iota[DType.int32, 2](score_col)
+            iota[.int32, 2](score_col)
             .lt(num_keys)
             .select(s, MASK_VALUE)
             # .select(s, min_or_neg_inf[DType.float32]())
@@ -3686,7 +3971,7 @@ def apply_oob_mask[
     return s
 
 
-@always_inline
+@inline(.always)
 def apply_mask[
     BN: Int,
     MaskType: MHAMask,
@@ -3695,7 +3980,7 @@ def apply_mask[
     mask_strategy: MaskStrategy,
     skip_scale: Bool = False,
 ](
-    mut srow: Array[Scalar[DType.float32], BN],
+    mut srow: Array[Float32, BN],
     mask: MaskType,
     scale_log2e: Float32,
     *,
@@ -3708,7 +3993,7 @@ def apply_mask[
 ):
     """Applies bitmask, computed, and out-of-bounds masking strategies to a row of `BN` attention scores.
 
-    Scales by `scale_log2e` (unless `skip_scale`), then applies the mask strategy: the bitmask path uses `mask_select8` per 32-column batch, the computed path calls `mask.mask`, and both paths apply the out-of-bounds clip via `apply_oob_mask`.
+    Scales by `scale_log2e` (unless `skip_scale`), then applies the mask strategy: the bitmask path uses `mask_select8` per 32-column batch, the computed path calls `mask.visibility_mask` (after `mask.add_row_bias` on the whole row for a mask with `has_row_bias`), and both paths apply the out-of-bounds clip via `apply_oob_mask`.
 
     Parameters:
         BN: Number of scores in the row; must be a multiple of 32 for
@@ -3736,7 +4021,7 @@ def apply_mask[
         score_row: Row index of the score in the query dimension.
     """
     comptime simd_size = 2
-    comptime F32x2 = SIMD[DType.float32, simd_size]
+    comptime F32x2 = SIMD[.float32, simd_size]
 
     comptime if MaskStrategy.BITMASK in mask_strategy or (
         MaskStrategy.OUT_OF_BOUNDS in mask_strategy
@@ -3818,23 +4103,40 @@ def apply_mask[
 
     else:
         comptime block_size = BN // simd_size
+        # A mask with a row-wise bias takes the whole scaled row at once;
+        # each pair then only needs the visibility select.
+        comptime row_bias = (
+            MaskType.has_row_bias and MaskStrategy.COMPUTED in mask_strategy
+        )
+        comptime if row_bias:
+            comptime if not skip_scale:
+                comptime for n in range(block_size):
+                    comptime frag_col = simd_size * n
+                    var scaled = mul_ftz(
+                        F32x2(srow[frag_col], srow[frag_col + 1]), scale_log2e
+                    )
+                    srow[frag_col] = scaled[0]
+                    srow[frag_col + 1] = scaled[1]
+            mask.add_row_bias(
+                srow,
+                prompt_idx,
+                q_head_idx,
+                UInt32(score_row),
+                kv_tile_start_row,
+            )
 
         comptime for n in range(block_size):
             # score_col = mask_frag_col + j * 8
             comptime frag_col = simd_size * n
-            var s: F32x2
-
-            comptime if skip_scale:
-                s = F32x2(srow[frag_col], srow[frag_col + 1])
-            else:
-                s = mul_ftz(
-                    F32x2(srow[frag_col], srow[frag_col + 1]), scale_log2e
-                )
+            var s = F32x2(srow[frag_col], srow[frag_col + 1])
+            comptime if not (skip_scale or row_bias):
+                s = mul_ftz(s, scale_log2e)
             var score_col: Int32 = kv_tile_start_row + Int32(frag_col)
 
+            # `visibility_mask` is `mask` for every mask without a row bias.
             comptime if MaskStrategy.COMPUTED in mask_strategy:
-                s = mask.mask(
-                    IndexList[4, element_type=DType.uint32](
+                s = mask.visibility_mask(
+                    (
                         Int(prompt_idx),
                         Int(q_head_idx),
                         Int(score_row),
@@ -3860,7 +4162,7 @@ def apply_mask[
             srow[frag_col + 1] = result[1]
 
 
-@always_inline
+@inline(.always)
 def clusters_per_wave[cluster_size: Int, sm_count: Int]() -> Int:
     """Number of size-`cluster_size` thread-block clusters that fit on the target
     Blackwell datacenter GPU in ONE wave, honoring GPC co-residency.
@@ -3883,19 +4185,20 @@ def clusters_per_wave[cluster_size: Int, sm_count: Int]() -> Int:
     the `else` branch is a comptime error on any other chip.
     """
     comptime C = cluster_size
-    comptime if sm_count == 148:
-        # B200: irregular 11-GPC layout -- three 20s, four 18s, one 10, three 2s.
-        return 3 * (20 // C) + 4 * (18 // C) + (10 // C) + 3 * (2 // C)
-    elif sm_count == 160:
-        # B300 / Blackwell Ultra: uniform 8 GPCs x 20 SMs.
-        return 8 * (20 // C)
-    else:
-        comptime assert (
-            False
-        ), "clusters_per_wave: only B200 (148) / B300 (160) modeled"
+    comptime match sm_count:
+        case 148:
+            # B200: irregular 11-GPC layout -- three 20s, four 18s, one 10, three 2s.
+            return 3 * (20 // C) + 4 * (18 // C) + (10 // C) + 3 * (2 // C)
+        case 160:
+            # B300 / Blackwell Ultra: uniform 8 GPCs x 20 SMs.
+            return 8 * (20 // C)
+        case _:
+            comptime assert (
+                False
+            ), "clusters_per_wave: only B200 (148) / B300 (160) modeled"
 
 
-@always_inline
+@inline(.always)
 def splitk_p_ladder[sm_count: Int]() -> List[Int]:
     """The rung ladder of split-K partition counts `P`, shared by the producer
     and the consumer of a workspace split-K launch.
@@ -3919,7 +4222,7 @@ def splitk_p_ladder[sm_count: Int]() -> List[Int]:
     return [2, 4, 6, 8, 10, 12, 16, 18, 20, 24, 32, 48, 64, 96, sm_count]
 
 
-@always_inline
+@inline(.always)
 def splitk_num_partitions[
     config: FA4Config
 ](ws_num_partitions: UInt32) -> UInt32:
@@ -3955,7 +4258,7 @@ def splitk_num_partitions[
         return ws_num_partitions
 
 
-@always_inline
+@inline(.always)
 def splitk_partition_idx(splitk_partitions: UInt32) -> UInt32:
     """This CTA's split-K partition index `[0, splitk_partitions)`.
 
@@ -3976,7 +4279,7 @@ def splitk_partition_idx(splitk_partitions: UInt32) -> UInt32:
     return UInt32(block_idx.x) % splitk_partitions
 
 
-@always_inline
+@inline(.always)
 def splitk_window(
     T: UInt32, num_partitions: UInt32, partition_idx: UInt32
 ) -> Tuple[UInt32, UInt32]:
@@ -4017,13 +4320,17 @@ def splitk_window(
     return (cb, ce)
 
 
-@always_inline
+@inline(.always)
 def peel_mask[
     num_sets: Int,
+    LoadFnType: def[mask_strategy: MaskStrategy](UInt32) -> Float32,
     //,
     mask_strategies: StaticTuple[MaskStrategy, num_sets],
-    load_fn: def[mask_strategy: MaskStrategy](UInt32) capturing -> Float32,
-](mut mask_iters: StaticTuple[UInt32, num_sets], kv_row: UInt32,) -> Float32:
+](
+    load_fn: LoadFnType,
+    mut mask_iters: StaticTuple[UInt32, num_sets],
+    kv_row: UInt32,
+) -> Float32:
     """Determine which mask strategy applies to the peeled first iteration.
 
     Walks through mask sets to find the first with remaining iterations,
@@ -4033,39 +4340,41 @@ def peel_mask[
 
     Parameters:
         num_sets: Number of mask sets to walk through (inferred).
+        LoadFnType: Type of `load_fn` (inferred).
         mask_strategies: `MaskStrategy` per set, in evaluation order;
             the first set with remaining iterations supplies the
             strategy.
+
+    Args:
         load_fn: Callback invoked as
             `load_fn[strategy](kv_row)` to load the mask value for the
             selected strategy.
-
-    Args:
         mask_iters: Remaining iteration count per set; the selected
             set's count is decremented in place.
         kv_row: KV row index forwarded to `load_fn`.
     """
     comptime assert num_sets in (1, 2, 3)
-    comptime if num_sets == 1:
-        mask_iters[0] -= 1
-        return load_fn[mask_strategies[0]](kv_row)
-    elif num_sets == 2:
-        if mask_iters[0] > 0:
+    comptime match num_sets:
+        case 1:
             mask_iters[0] -= 1
             return load_fn[mask_strategies[0]](kv_row)
-        else:
-            mask_iters[1] -= 1
-            return load_fn[mask_strategies[1]](kv_row)
-    else:
-        if mask_iters[0] > 0:
-            mask_iters[0] -= 1
-            return load_fn[mask_strategies[0]](kv_row)
-        elif mask_iters[1] > 0:
-            mask_iters[1] -= 1
-            return load_fn[mask_strategies[1]](kv_row)
-        else:
-            mask_iters[2] -= 1
-            return load_fn[mask_strategies[2]](kv_row)
+        case 2:
+            if mask_iters[0] > 0:
+                mask_iters[0] -= 1
+                return load_fn[mask_strategies[0]](kv_row)
+            else:
+                mask_iters[1] -= 1
+                return load_fn[mask_strategies[1]](kv_row)
+        case _:
+            if mask_iters[0] > 0:
+                mask_iters[0] -= 1
+                return load_fn[mask_strategies[0]](kv_row)
+            elif mask_iters[1] > 0:
+                mask_iters[1] -= 1
+                return load_fn[mask_strategies[1]](kv_row)
+            else:
+                mask_iters[2] -= 1
+                return load_fn[mask_strategies[2]](kv_row)
 
 
 struct FA4MiscMBars[
@@ -4120,10 +4429,10 @@ struct FA4MiscMBars[
             When False (default), the non-WS full-depth-tile count applies and
             the layout is byte-identical.
         crossp: Whether cross-stage P applies to the config this type was
-            built from, i.e. `FA4Config.crossp_on()`. Threaded in rather than
-            read from the `FA4_TMEM_CROSS_P` define, because that define
-            defaults ON and this type cannot see the config fields that scope
-            it to the MHA 2Q shape. False (default) keeps the mbar layout
+            built from, i.e. `FA4Config.crossp_on()`. Threaded in rather
+            than read off the config's `cross_p` parameter, because this
+            type cannot see the config fields that scope it to the MHA 2Q
+            shape. False (default) keeps the mbar layout
             byte-identical to cross-P-off.
 
     Memory layout (count=128 first, then count=1):
@@ -4186,9 +4495,9 @@ struct FA4MiscMBars[
     # 2Q + non-WS only -- mutually exclusive with Publish (num_q==1 only), so
     # appending after it never collides.
     # `crossp` is `FA4Config.crossp_on()`, threaded in by whoever built this
-    # type, so this count and `FA4Config.smem_used` always agree. Do NOT read
-    # the `FA4_TMEM_CROSS_P` define here: it defaults ON, and this struct
-    # cannot see the config fields that scope it to the MHA 2Q shape.
+    # type, so this count and `FA4Config.smem_used` always agree. Do NOT
+    # read the config's `cross_p` parameter here: it defaults ON, and this
+    # struct cannot see the config fields that scope it to the MHA 2Q shape.
     comptime CrossP_enabled: Bool = (
         Self.crossp and Self.num_q == 2 and not Self.use_ws
     )
@@ -4202,7 +4511,7 @@ struct FA4MiscMBars[
     comptime size = Self.CrossP_offset + Self.CrossP_count
     comptime number_warpgroup_count = Self.S0_producer_offset
 
-    @always_inline
+    @inline(.always)
     def __init__(out self, mbar_base: MBarType):
         self.mbar_base = mbar_base
 
@@ -4250,7 +4559,7 @@ struct FA4MiscMBars[
                 return 128
         return 1
 
-    @always_inline
+    @inline(.always)
     def init(self, *, lane_idx: Int32):
         comptime if Self.size < WARP_SIZE:
             if lane_idx < Int32(Self.size):
@@ -4278,23 +4587,23 @@ struct FA4MiscMBars[
     comptime SPipelineProducer = RolePipeline[1, True, 1, Self.num_pv_stages]
     comptime SPipelineConsumer = RolePipeline[1, False, 1, Self.num_pv_stages]
 
-    @always_inline
+    @inline(.always)
     def producer_s0(self) -> Self.SPipelineProducer:
         """Get S producer for warp group 0."""
         return {
-            self.mbar_base + Self.S0_producer_offset,
-            self.mbar_base + Self.S0_consumer_offset,
+            self.mbar_base.unsafe_offset(Self.S0_producer_offset),
+            self.mbar_base.unsafe_offset(Self.S0_consumer_offset),
         }
 
-    @always_inline
+    @inline(.always)
     def producer_s1(self) -> Self.SPipelineProducer:
         """Get S producer for warp group 1."""
         return {
-            self.mbar_base + Self.S1_producer_offset,
-            self.mbar_base + Self.S1_consumer_offset,
+            self.mbar_base.unsafe_offset(Self.S1_producer_offset),
+            self.mbar_base.unsafe_offset(Self.S1_consumer_offset),
         }
 
-    @always_inline
+    @inline(.always)
     def consumer_s(self, wg_idx: UInt32) -> Self.SPipelineConsumer:
         """Get S consumer for given warp group.
 
@@ -4303,62 +4612,71 @@ struct FA4MiscMBars[
                 pipeline.
         """
         return {
-            self.mbar_base + Self.S0_producer_offset + wg_idx,
-            self.mbar_base + UInt32(Self.num_pv_stages) * wg_idx,
+            self.mbar_base.unsafe_offset(Self.S0_producer_offset).unsafe_offset(
+                wg_idx
+            ),
+            self.mbar_base.unsafe_offset(UInt32(Self.num_pv_stages) * wg_idx),
         }
 
-    @always_inline
+    @inline(.always)
     def consumer_c0(self) -> ConsumerPipeline[1]:
         return {
-            self.mbar_base + Self.C0_offset,
-            self.mbar_base + Self.C0_offset + 1,
+            self.mbar_base.unsafe_offset(Self.C0_offset),
+            self.mbar_base.unsafe_offset(Self.C0_offset).unsafe_offset(1),
         }
 
-    @always_inline
+    @inline(.always)
     def consumer_c1(self) -> ConsumerPipeline[1]:
         return {
-            self.mbar_base + Self.C1_offset,
-            self.mbar_base + Self.C1_offset + 1,
+            self.mbar_base.unsafe_offset(Self.C1_offset),
+            self.mbar_base.unsafe_offset(Self.C1_offset).unsafe_offset(1),
         }
 
-    @always_inline
+    @inline(.always)
     def producer_c(self, wg_idx: UInt32) -> ProducerPipeline[1]:
         var base = UInt32(Self.C0_offset) + 2 * wg_idx
-        return {self.mbar_base + base, self.mbar_base + base + 1}
+        return {
+            self.mbar_base.unsafe_offset(base),
+            self.mbar_base.unsafe_offset(base).unsafe_offset(1),
+        }
 
-    @always_inline
+    @inline(.always)
     def pipeline_order_wait(self, wg_idx: UInt32) -> MBarType:
-        return self.mbar_base + Self.order_offset + wg_idx
+        return self.mbar_base.unsafe_offset(Self.order_offset).unsafe_offset(
+            wg_idx
+        )
 
-    @always_inline
+    @inline(.always)
     def pipeline_order_arrive(self, wg_idx: UInt32) -> MBarType:
-        return self.mbar_base + (Self.order_offset + 1) - wg_idx
+        return self.mbar_base.unsafe_offset(
+            Self.order_offset + 1
+        ).unsafe_offset(-wg_idx)
 
-    @always_inline
+    @inline(.always)
     def q1_wait_mbar(self) -> MBarType:
         comptime assert Self.num_q == 2, (
             "q1_wait_mbar() requires num_q == 2; the Q1Sync slot is"
             " collapsed when num_q == 1."
         )
-        return self.mbar_base + Self.Q1SyncIdx
+        return self.mbar_base.unsafe_offset(Self.Q1SyncIdx)
 
     # K/V/O barrier accessors
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def get_k_mbars(self) -> MBarType:
         """Returns base pointer for K pipeline barriers."""
-        return self.mbar_base + Self.K_offset
+        return self.mbar_base.unsafe_offset(Self.K_offset)
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def get_v_mbars(self) -> MBarType:
         """Returns base pointer for V pipeline barriers.
         In shared mode, returns the same as get_k_mbars (shared pipeline).
         """
         comptime if Self.use_shared_kv:
-            return self.mbar_base + Self.K_offset
+            return self.mbar_base.unsafe_offset(Self.K_offset)
         else:
-            return self.mbar_base + Self.V_offset
+            return self.mbar_base.unsafe_offset(Self.V_offset)
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def combined_p_o_consumer(self, wg_idx: UInt32) -> MBarType:
         """Combined P+O consumer barrier for given warp group.
 
@@ -4369,7 +4687,7 @@ struct FA4MiscMBars[
             wg_idx: Warp group index (0 or 1) selecting the consumer
                 barrier slot.
         """
-        return self.mbar_base + UInt32(Self.num_pv_stages) * wg_idx
+        return self.mbar_base.unsafe_offset(UInt32(Self.num_pv_stages) * wg_idx)
 
     # ---- Cross-stage P handshake accessors (CrossP_enabled, 2Q, non-WS) ----
     comptime CrossPProducer = RolePipeline[1, True, 1, 1]
@@ -4384,40 +4702,40 @@ struct FA4MiscMBars[
     # sfree{wg}: softmax commits "S{wg} scores consumed" (producer-only, 1
     # mbar, consumer_mbar aliased/unused -- natural throttle); MMA QK{wg}
     # acquires it (consumer .wait/.step) before overwriting S{wg}.
-    @always_inline
+    @inline(.always)
     def sfree_producer(self, wg: UInt32) -> Self.CrossPProducer:
-        var m = self.mbar_base + UInt32(Self.CrossP_offset) + wg
+        var m = self.mbar_base.unsafe_offset(
+            UInt32(Self.CrossP_offset)
+        ).unsafe_offset(wg)
         return {m, m}
 
-    @always_inline
+    @inline(.always)
     def sfree_consumer(self, wg: UInt32) -> Self.CrossPConsumer:
-        var m = self.mbar_base + UInt32(Self.CrossP_offset) + wg
+        var m = self.mbar_base.unsafe_offset(
+            UInt32(Self.CrossP_offset)
+        ).unsafe_offset(wg)
         return {m, m}
 
     # inplace{k}: k=0 -> s0_p1 (softmax0 produces "S0 window free", softmax1
     # consumes before storing P1 into S0's window); k=1 -> s1_p0 (mirror).
     # DEPTH-4 one-sided: 4 full mbars at base; both producer and consumer
     # cycle them via state.index() (producer_mbar_base == consumer_mbar_base).
-    @always_inline
+    @inline(.always)
     def inplace_producer(self, k: UInt32) -> Self.InplaceProducer:
-        var base = (
-            self.mbar_base
-            + UInt32(Self.CrossP_offset + 2)
-            + k * UInt32(Self.InplaceDepth)
-        )
+        var base = self.mbar_base.unsafe_offset(
+            UInt32(Self.CrossP_offset + 2)
+        ).unsafe_offset(k * UInt32(Self.InplaceDepth))
         return {base, base}
 
-    @always_inline
+    @inline(.always)
     def inplace_consumer(self, k: UInt32) -> Self.InplaceConsumer:
-        var base = (
-            self.mbar_base
-            + UInt32(Self.CrossP_offset + 2)
-            + k * UInt32(Self.InplaceDepth)
-        )
+        var base = self.mbar_base.unsafe_offset(
+            UInt32(Self.CrossP_offset + 2)
+        ).unsafe_offset(k * UInt32(Self.InplaceDepth))
         return {base, base}
 
     # O pipeline convenience methods
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def consumer_o(self) -> RolePipeline[2, False, 1, Self.num_pv_stages]:
         """Get O consumer pipeline.
 
@@ -4426,11 +4744,11 @@ struct FA4MiscMBars[
         stride num_pv_stages).
         """
         return {
-            self.mbar_base + Self.O_producer_offset,
+            self.mbar_base.unsafe_offset(Self.O_producer_offset),
             self.mbar_base,
         }
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def consumer_o0(self) -> RolePipeline[1, False, 1, Self.num_pv_stages]:
         """Single-O (1Q wide-V) O consumer: a ONE-stage pipeline on WG0's
         O-producer barrier only.
@@ -4445,27 +4763,29 @@ struct FA4MiscMBars[
         in `producer_o0`.
         """
         return {
-            self.mbar_base + Self.O_producer_offset,
+            self.mbar_base.unsafe_offset(Self.O_producer_offset),
             self.combined_p_o_consumer(0),
         }
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def producer_o0(self) -> ProducerPipeline[1]:
         """Get O producer for warp group 0."""
         return {
-            self.mbar_base + Self.O_producer_offset,
+            self.mbar_base.unsafe_offset(Self.O_producer_offset),
             self.combined_p_o_consumer(0),
         }
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def producer_o1(self) -> ProducerPipeline[1]:
         """Get O producer for warp group 1."""
         return {
-            self.mbar_base + Self.O_producer_offset + 1,
+            self.mbar_base.unsafe_offset(Self.O_producer_offset).unsafe_offset(
+                1
+            ),
             self.combined_p_o_consumer(1),
         }
 
-    @always_inline("nodebug")
+    @inline(.nodebug)
     def publish_mbar(self) -> MBarType:
         """Split-K cross-CTA O-combine publish barrier (count=`BM * P`).
 
@@ -4475,9 +4795,9 @@ struct FA4MiscMBars[
         the publish sites need no CTA-local `named_barrier` to collect rows. Only
         present for 1Q split-K (`Publish_count > 0`).
         """
-        return self.mbar_base + Self.Publish_offset
+        return self.mbar_base.unsafe_offset(Self.Publish_offset)
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def num_mbars() -> UInt32:
         return UInt32(Self.size)

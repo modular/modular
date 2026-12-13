@@ -1,0 +1,38 @@
+load("//bazel:api.bzl", "modular_cc_binary")
+
+package(default_visibility = ["//Mojo:consumers"])
+
+modular_cc_binary(
+    name = "kgen-reduce",
+    srcs = glob([
+        "*.cpp",
+        "*.h",
+    ]),
+    data = [
+        "//Mojo:CompilerRT",
+    ],
+    dynamic_deps = [
+        "@llvm-project//llvm:LLVM",
+        "//MLRT:Driver/Compilation",
+        "//AsyncRT:RuntimeGlobals",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+    ],
+    deps = [
+        "//AsyncRT:RuntimeGlobals.static",
+        "//Init",
+        "//Mojo:Compiler",
+        "//Mojo:ExecutionEngine",
+        "//Mojo:HLCFDialect",
+        "//Mojo:KGENDialect",
+        "//Mojo:MojoParser",
+        "//Mojo:ObjectCompiler",
+        "//Mojo:Pipeline",
+        "//Mojo:ToolCommon",
+        "//Mojo:TransformUtils",
+        "//Support:Base",
+        "//Support:Context",
+        "//Support:Globals.static",
+        "@llvm-project//mlir:MlirOptLib",
+    ],
+)

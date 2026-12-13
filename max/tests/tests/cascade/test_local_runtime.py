@@ -37,11 +37,13 @@ await is done automatically by the consuming worker method's
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+import logging
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 
 import pytest
 from max.experimental.cascade import LocalRuntime, Result, Worker, worker_method
+from max.experimental.cascade.core import InvalidRequestError
 from max.experimental.cascade.core.pipeline_method import _pipeline_method_scope
 
 # ---------------------------------------------------------------------------
@@ -83,6 +85,24 @@ class Counter(Worker):
             yield start + i
 
 
+class EndlessCounter(Worker):
+    """Worker that counts forever and records when its stream is closed."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.closed = False
+
+    @worker_method()
+    async def count(self) -> AsyncIterator[int]:
+        i = 0
+        try:
+            while True:
+                yield i
+                i += 1
+        finally:
+            self.closed = True
+
+
 class StatefulWorker(Worker):
     """Worker with setup/teardown lifecycle demonstrating open()."""
 
@@ -110,6 +130,10 @@ class FailingWorker(Worker):
     @worker_method()
     async def fail(self, message: str) -> str:
         raise ValueError(message)
+
+    @worker_method()
+    async def refuse(self, message: str) -> str:
+        raise InvalidRequestError(message)
 
     @worker_method()
     async def succeed(self) -> str:
@@ -199,6 +223,19 @@ async def test_streaming_with_arguments() -> None:
 
         items = [item async for item in await counter.count_from(10, 3)]
         assert items == [10, 11, 12]
+
+
+@pytest.mark.asyncio
+async def test_a_consumer_that_stops_closes_the_stream() -> None:
+    """Closing a stream stops the worker method before the scope ends."""
+    counter = EndlessCounter()
+    async with LocalRuntime() as rt, _pipeline_method_scope():
+        proxy = await rt.deploy(counter)
+        stream = aiter(await proxy.count())
+        assert [await anext(stream) for _ in range(3)] == [0, 1, 2]
+        assert isinstance(stream, AsyncGenerator)
+        await stream.aclose()
+        assert counter.closed
 
 
 @pytest.mark.asyncio
@@ -300,6 +337,19 @@ async def test_error_propagation() -> None:
         with pytest.raises(ValueError, match="something went wrong"):
             fail_handle = await worker.fail("something went wrong")
             await fail_handle
+
+
+@pytest.mark.asyncio
+async def test_a_refusal_propagates_without_an_error_log(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A refused request is the caller's mistake, not a worker failure."""
+    async with LocalRuntime() as rt, _pipeline_method_scope():
+        worker = await rt.deploy(FailingWorker())
+        with caplog.at_level(logging.ERROR):
+            with pytest.raises(InvalidRequestError, match="bad request"):
+                await (await worker.refuse("bad request"))
+    assert not caplog.records
 
 
 @pytest.mark.asyncio

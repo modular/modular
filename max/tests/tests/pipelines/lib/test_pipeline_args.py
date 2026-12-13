@@ -24,16 +24,21 @@ from __future__ import annotations
 from enum import Enum
 from pathlib import Path
 from types import UnionType
-from typing import Annotated, Any, Literal, Union, get_args, get_origin
+from typing import (
+    Any,
+    Literal,
+    Union,
+    get_args,
+    get_origin,
+)
 
 import click
-import cyclopts
+import click.testing
 import pytest
 import yaml
-from cyclopts import Parameter
 from max._entrypoints.cli.config import pipeline_config_options
-from max.config import ConfigFileModel
-from max.pipelines.lib import PipelineArgs, PipelineConfig
+from max.config import ConfigModel
+from max.pipelines.lib import PipelineArgs, PipelineConfig, ProfilingConfig
 from max.pipelines.lib.config.model_config import MAXModelConfig
 from max.pipelines.lib.model_manifest import ModelManifest
 from max.pipelines.lib.pipeline_args import (
@@ -41,6 +46,7 @@ from max.pipelines.lib.pipeline_args import (
     _SHARED_CONFIG_FIELDS,
 )
 from max.pipelines.lib.pipeline_runtime_config import PipelineRuntimeConfig
+from max.pipelines.sampling import ToolCallPolicy
 from max.pipelines.speculative.config import SpeculativeConfig
 from pydantic import ValidationError
 
@@ -66,7 +72,10 @@ def test_every_cli_flag_routes_to_a_known_destination() -> None:
 
     destinations = set(PipelineArgs.model_fields)
     for _path, config_class in _FLAT_KWARG_SUBTREES:
-        destinations |= set(config_class.model_fields)
+        destinations |= {
+            field.alias or name
+            for name, field in config_class.model_fields.items()
+        }
     destinations |= {f"draft_{field}" for field in MAXModelConfig.model_fields}
 
     unroutable = flags - destinations - _CLI_ONLY_FLAGS
@@ -78,27 +87,46 @@ def test_every_cli_flag_routes_to_a_known_destination() -> None:
     )
 
 
-def test_from_args_threads_fold_sampler_and_pending_futures() -> None:
+def test_kernel_trace_limits_have_no_cli_flag() -> None:
+    """They are set only from a config file's ``profiling`` section."""
+
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs) -> None: ...
+
+    limits = {f for f in ProfilingConfig.model_fields if "kernel_trace" in f}
+    assert len(limits) == 4
+    assert not limits & {param.name for param in cli.params}
+
+
+def test_from_args_threads_runtime_flags() -> None:
     args = PipelineArgs(
-        runtime=PipelineRuntimeConfig(
-            fold_sampler_into_graph=True, max_pending_futures=2
-        )
+        runtime=PipelineRuntimeConfig(execute_empty_batches=True)
     )
     config = PipelineConfig.from_args(args)
-    assert config.runtime.fold_sampler_into_graph is True
-    assert config.runtime.max_pending_futures == 2
+    assert config.runtime.execute_empty_batches is True
 
 
 def test_runtime_flags_survive_flat_kwargs_path() -> None:
     # Non-default values for the fields this test guards, spelled the way
     # the CLI passes them (flat).
     config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(execute_empty_batches=True)
+    )
+    assert config.runtime.execute_empty_batches is True
+
+
+def test_context_parallel_flags_survive_flat_kwargs_path() -> None:
+    config = PipelineConfig.from_args(
         PipelineArgs.from_flat_kwargs(
-            fold_sampler_into_graph=True, max_pending_futures=2
+            decode_context_parallel_degree=4,
+            decode_context_parallel_interleave=128,
+            prefill_context_parallel=True,
         )
     )
-    assert config.runtime.fold_sampler_into_graph is True
-    assert config.runtime.max_pending_futures == 2
+    assert config.model.decode_context_parallel_degree == 4
+    assert config.model.decode_context_parallel_interleave == 128
+    assert config.model.prefill_context_parallel is True
 
 
 def test_sampling_flags_survive_flat_kwargs_path() -> None:
@@ -109,6 +137,16 @@ def test_sampling_flags_survive_flat_kwargs_path() -> None:
         PipelineArgs.from_flat_kwargs(enable_structured_output=True)
     )
     assert config.sampling.enable_structured_output is True
+
+
+def test_tokenizer_impl_reaches_the_pipeline_config() -> None:
+    # Standard serving reads it off the config the tokenizer is built from;
+    # dropping it would silently serve the HuggingFace tokenizer.
+    config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(tokenizer_impl="pkg.module:Encoder")
+    )
+    assert config.tokenizer_impl == "pkg.module:Encoder"
+    assert PipelineConfig.from_args(PipelineArgs()).tokenizer_impl is None
 
 
 def test_empty_models_kwarg_is_not_a_manifest_override() -> None:
@@ -130,6 +168,10 @@ _MATRIX_SKIP = {
     "kv_connector_config": "dict-valued: a merge policy, not precedence",
     "denoising_cache": "a subtree, driven via its own dotted path",
     "enable_lora": "enables its subtree; presence is the signal",
+    "first_block_caching": (
+        "mutually exclusive with taylorseer, the sibling the matrix would "
+        "pair it with"
+    ),
     "speculative_method": "enables its subtree; presence is the signal",
 }
 
@@ -165,8 +207,8 @@ _ENABLERS: dict[str, dict[str, Any]] = {
 }
 
 
-def _cases() -> list[tuple[str, type[ConfigFileModel], str, Any, Any]]:
-    cases: list[tuple[str, type[ConfigFileModel], str, Any, Any]] = []
+def _cases() -> list[tuple[str, type[ConfigModel], str, Any, Any]]:
+    cases: list[tuple[str, type[ConfigModel], str, Any, Any]] = []
     for path, config_class in _FLAT_KWARG_SUBTREES:
         for field, info in config_class.model_fields.items():
             if field in _SHARED_CONFIG_FIELDS or field in _MATRIX_SKIP:
@@ -213,7 +255,7 @@ def test_precedence_matrix_covers_every_subtree() -> None:
 def test_config_file_value_survives_and_cli_overrides_it(
     tmp_path: Path,
     path: str,
-    config_class: type[ConfigFileModel],
+    config_class: type[ConfigModel],
     field: str,
     from_file: Any,
     from_cli: Any,
@@ -255,6 +297,74 @@ def test_config_file_value_survives_and_cli_overrides_it(
         ), "a CLI flag reset a sibling field set in the config file"
 
 
+_FROM_ARGS_REBUILT = ("profiling", "runtime", "sampling")
+
+# Fields ``from_args`` checks against the resolved architecture, which a config
+# with no model doesn't have.
+_FROM_ARGS_SKIP = {"eager"}
+
+_FROM_ARGS_CASES = [
+    (path, config_class, field, value)
+    for path, config_class, field, value, _ in _CASES
+    if path in _FROM_ARGS_REBUILT and field not in _FROM_ARGS_SKIP
+]
+
+
+@pytest.mark.parametrize(
+    ("path", "config_class", "field", "value"),
+    _FROM_ARGS_CASES,
+    ids=[f"{path}.{field}" for path, _c, field, _v in _FROM_ARGS_CASES],
+)
+def test_from_args_preserves_every_explicitly_set_field(
+    path: str, config_class: type[ConfigModel], field: str, value: Any
+) -> None:
+    """Every explicitly-set field must survive ``PipelineConfig.from_args``.
+
+    Regression guard for the kadabra-v5 incident (ENABLE-2881): ``from_args``
+    rebuilt ``SamplingConfig`` from a hand-picked field list that omitted the
+    tool-call policy field, so production served with it reset to its default
+    and ``tool_choice="required"`` was grammar-forced. Sweeping ``model_fields``
+    covers future fields the day they are added.
+    """
+    config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(**{field: value})
+    )
+    expected = getattr(config_class(**{field: value}), field)
+    assert getattr(getattr(config, path), field) == expected, (
+        f"{path}.{field} was set via CLI flat kwargs but reset by "
+        "PipelineConfig.from_args — the worker would serve with the default"
+    )
+
+
+def test_tool_call_policy_reaches_worker_config() -> None:
+    """The exact field production lost; kept explicit so the incident's
+    reproducer survives even if the matrix's value derivation changes."""
+    config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(
+            tool_call_policy=ToolCallPolicy.FORCE_UNCONSTRAINED
+        )
+    )
+    assert (
+        config.sampling.tool_call_policy is ToolCallPolicy.FORCE_UNCONSTRAINED
+    )
+
+
+def test_response_format_policy_reaches_worker_config() -> None:
+    config = PipelineConfig.from_args(
+        PipelineArgs.from_flat_kwargs(
+            response_format_policy=ToolCallPolicy.FORCE_STRICT_FALSE
+        )
+    )
+    assert (
+        config.sampling.response_format_policy
+        is ToolCallPolicy.FORCE_STRICT_FALSE
+    )
+    assert (
+        PipelineConfig.from_args(PipelineArgs()).sampling.response_format_policy
+        is None
+    )
+
+
 def test_pipeline_args_surface_is_frozen() -> None:
     """Top-level fields are fixed at construction; assignment raises."""
     args = PipelineArgs(max_length=128)
@@ -285,32 +395,239 @@ def test_private_attrs_stay_assignable() -> None:
     assert args._weights_repo_id == "org/weights-repo"
 
 
-def test_cyclopts_flat_binding_constructs_a_new_instance() -> None:
-    """The cascade CLI binds PipelineArgs with ``Parameter(name="*")`` and a
-    default instance; cyclopts must build a fresh instance from parsed flags
-    (the constructor path) rather than mutating the default in place.
+@pytest.mark.parametrize(
+    ("flag", "field"),
+    [
+        ("--use-dummy-weights", "header_only_weights"),
+        ("--draft-use-dummy-weights", "draft_header_only_weights"),
+    ],
+)
+def test_use_dummy_weights_flag_routes_to_header_only_weights(
+    flag: str, field: str
+) -> None:
+    """The user-facing flag names the effect; the field names the mechanism."""
+    seen: dict[str, Any] = {}
+
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs) -> None:
+        seen.update(kwargs)
+
+    result = click.testing.CliRunner().invoke(cli, [flag])
+    assert result.exit_code == 0, result.output
+    assert seen[field] is True
+    assert "header_only_weights" not in {
+        opt.lstrip("-").replace("-", "_")
+        for param in cli.params
+        for opt in param.opts
+    }
+
+
+def test_local_fixtures_skip_huggingface_manifest_probe() -> None:
+    """Cascade's in-process fixtures have no Hugging Face repo to probe.
+
+    ``dummy_textgen``, ``dummy_imgen``, and ``echo:<repo>`` are selected by
+    their model path alone, so building their arguments must not reach the
+    network. Every other model path is still probed.
     """
-    app = cyclopts.App(name="probe", help_formatter="plain")
-    default_args = PipelineArgs()
-    received: list[PipelineArgs] = []
+    for model_path in (
+        "dummy_textgen",
+        "dummy_imgen",
+        "echo:org/some-model",
+    ):
+        args = PipelineArgs.from_flat_kwargs(model_path=model_path)
+        assert args.model_path == model_path
 
-    @app.default
+
+def test_real_models_still_probe_the_manifest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Multi-component detection still has to run for real models on both
+    serve paths.
+    """
+    calls: list[str] = []
+
+    class _Probed(Exception):
+        pass
+
+    # Stop at the probe: the repository does not exist, and the test only
+    # needs to see that the probe ran.
     def probe(
-        pipeline_args: Annotated[
-            PipelineArgs, Parameter(name="*")
-        ] = default_args,
-    ) -> None:
-        received.append(pipeline_args)
+        model_path: str, revision: str | None = None, **kwargs: object
+    ) -> ModelManifest:
+        calls.append(model_path)
+        raise _Probed
 
-    try:
-        app(["--model-path", "org/some-model", "--max-length", "1234"])
-    except SystemExit as e:  # cyclopts may exit(0) after a command
-        if e.code:
-            raise
+    monkeypatch.setattr(ModelManifest, "from_model_path", probe)
+    with pytest.raises(_Probed):
+        PipelineArgs.from_flat_kwargs(model_path="org/real-model")
+    assert calls == ["org/real-model"]
 
-    (args,) = received
-    assert args is not default_args
-    assert args.model_path == "org/some-model"
-    assert args.max_length == 1234
-    assert default_args.model_path == ""
-    assert default_args.max_length is None
+
+def test_speculative_recipe_rejects_internal_width_key(tmp_path: Path) -> None:
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text(
+        "speculative:\n  speculative_method: mtp\n  verify_widths: '3,5'\n"
+    )
+    with pytest.raises(ValidationError, match="verify_widths"):
+        PipelineArgs.from_flat_kwargs(config_file=str(recipe))
+
+
+@pytest.mark.parametrize("width", ["3,5", "nonsense"])
+def test_explicit_click_width_is_validated_without_speculation(
+    width: str,
+) -> None:
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs) -> None:
+        args = PipelineArgs.from_flat_kwargs(**kwargs)
+        assert args.speculative is None
+
+    result = click.testing.CliRunner().invoke(
+        cli, ["--num-speculative-tokens", width]
+    )
+    if width == "nonsense":
+        assert result.exit_code == 2, result.output
+        assert "--num-speculative-tokens" in result.output
+        assert "as a verify width" in result.output
+    else:
+        assert result.exit_code == 0, result.output
+
+
+def _click_flat_kwargs(argv: list[str]) -> dict[str, Any]:
+    """Parses ``argv`` the way ``max serve`` binds its config flags."""
+    seen: dict[str, Any] = {}
+
+    @click.command()
+    @pipeline_config_options
+    def cli(**kwargs: Any) -> None:
+        seen.update(kwargs)
+
+    result = click.testing.CliRunner().invoke(cli, argv)
+    assert result.exit_code == 0, result.output
+    return seen
+
+
+@pytest.mark.parametrize("width", ["5", "3,5"])
+def test_click_speculative_width_flag(width: str) -> None:
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs(
+            [
+                "--model-path",
+                "echo:org/some-model",
+                "--speculative-method",
+                "mtp",
+                "--num-speculative-tokens",
+                width,
+            ]
+        )
+    )
+    assert args.speculative is not None
+    assert args.speculative.num_speculative_tokens == 5
+    assert args.speculative.adaptive_verify_widths == (
+        (3, 5) if width == "3,5" else None
+    )
+
+
+@pytest.mark.parametrize(
+    ("spec_flags", "k", "floor"),
+    [
+        ([], 5, 1),
+        (["--num-speculative-tokens", "3,7"], 7, 1),
+        (["--adaptive-speculative-min-batch-size", "2"], 5, 2),
+    ],
+)
+def test_click_speculative_flags_merge_with_the_recipe(
+    tmp_path: Path, spec_flags: list[str], k: int, floor: int
+) -> None:
+    recipe = {
+        "model": {"model_path": "org/config-model", "max_length": 2048},
+        "runtime": {"max_batch_size": 8},
+        "speculative": {
+            "speculative_method": "mtp",
+            "num_speculative_tokens": [5, 3, 3],
+        },
+    }
+    config_path = tmp_path / "recipe.yaml"
+    config_path.write_text(yaml.dump(recipe))
+
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs(
+            [f"--config-file={config_path}", "--max-batch-size", "4"]
+            + spec_flags
+        )
+    )
+    assert args.model_path == "org/config-model"
+    assert args.max_length == 2048
+    assert args.runtime.max_batch_size == 4
+    assert args.speculative is not None
+    assert args.speculative.num_speculative_tokens == k
+    assert args.speculative.adaptive_verify_widths == (3, k)
+    assert args.speculative.adaptive_speculative_min_batch_size == floor
+
+
+def test_click_validates_speculative_floor_after_recipe_merge(
+    tmp_path: Path,
+) -> None:
+    overrides = _click_flat_kwargs(
+        [
+            "--num-speculative-tokens",
+            "5",
+            "--adaptive-speculative-min-batch-size",
+            "2",
+        ]
+    )
+    assert PipelineArgs.from_flat_kwargs(**overrides).speculative is None
+
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text("speculative:\n  speculative_method: mtp\n")
+    with pytest.raises(ValidationError, match="requires a width list"):
+        PipelineArgs.from_flat_kwargs(
+            **{**overrides, "config_file": str(recipe)}
+        )
+
+
+def test_click_repeated_bucket_flags() -> None:
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs(
+            [
+                "--enable-shape-bucketing",
+                "--prefill-seq-len-buckets",
+                "100",
+                "--prefill-seq-len-buckets",
+                "8192",
+                "--decode-batch-buckets",
+                "1",
+                "--decode-batch-buckets",
+                "4",
+                "--decode-batch-buckets",
+                "64",
+            ]
+        )
+    )
+    runtime = PipelineConfig.from_args(args).runtime
+    assert runtime.enable_shape_bucketing is True
+    assert runtime.prefill_seq_len_buckets == [100, 8192]
+    assert runtime.decode_batch_buckets == [1, 4, 64]
+
+
+def test_click_unsupplied_list_flags_keep_config_file_values(
+    tmp_path: Path,
+) -> None:
+    recipe = tmp_path / "recipe.yaml"
+    recipe.write_text(
+        yaml.safe_dump(
+            {
+                "runtime": {
+                    "enable_shape_bucketing": True,
+                    "prefill_seq_len_buckets": [8192],
+                    "decode_batch_buckets": [1, 4, 64, 128],
+                }
+            }
+        )
+    )
+    args = PipelineArgs.from_flat_kwargs(
+        **_click_flat_kwargs([f"--config-file={recipe}"])
+    )
+    assert args.runtime.prefill_seq_len_buckets == [8192]
+    assert args.runtime.decode_batch_buckets == [1, 4, 64, 128]

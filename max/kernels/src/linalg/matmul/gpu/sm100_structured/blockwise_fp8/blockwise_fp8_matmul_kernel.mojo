@@ -30,7 +30,10 @@ Key differences from standard/block-scaled kernels:
 
 from std.sys import size_of
 
-from std.gpu import WARP_SIZE
+from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
+
+from max.gpu import WARP_SIZE
 from max.gpu.primitives.cluster import (
     cluster_sync,
     elect_one_sync,
@@ -40,11 +43,22 @@ from max.gpu.memory import (
     fence_mbarrier_init,
 )
 from max.gpu.compute.arch.mma_nvidia_sm100 import *
+from max.gpu.primitives.grid_controls import (
+    PDLLevel,
+    launch_dependent_grids,
+    wait_on_dependent_grids,
+)
 from max.gpu.sync import named_barrier
 from max.gpu.compute.arch.tcgen05 import *
-from layout import Layout, TensorLayout, TileTensor
+from layout import (
+    Coord,
+    DefaultEngine,
+    TensorLayout,
+    TensorEngine,
+    TileTensor,
+)
+from layout.layout import row_major as tt_row_major
 
-from std.utils.index import Index, IndexList
 from std.utils.static_tuple import StaticTuple
 
 from linalg.arch.sm100 import MmaOpSM100_SS
@@ -66,6 +80,7 @@ from ..structured_kernels.tile_pipeline import (
     InputTilePipeline,
     InputProducerStage,
     InputConsumerStage,
+    MbarPtr,
 )
 from structured_kernels.tile_types import (
     TmaOpType,
@@ -92,10 +107,44 @@ from ..structured_kernels.tile_pipeline import OutputTilePipeline
 # Blockwise FP8 specific components
 from .blockwise_fp8_accumulator import (
     BlockwiseFP8Accumulator,
+    BlockwiseFP8BScales,
+    BlockwiseFP8SwapAccumulator,
     get_accumulator_dims,
     is_lower_fragment_required,
 )
 from .blockwise_fp8_output_writer import BlockwiseFP8TileWriter
+
+
+# =============================================================================
+# SwapOutput - the swap-AB tile's output argument
+# =============================================================================
+
+
+struct SwapOutput[c_type: DType](DevicePassable, TrivialRegisterPassable):
+    """Base pointer of row-major C for the swap-AB epilogue's direct stores.
+
+    Parameters:
+        c_type: Element type of C.
+    """
+
+    comptime device_type: AnyType = Self
+
+    var ptr: MutPointer[Scalar[Self.c_type], MutUntrackedOrigin]
+
+    @inline(.always)
+    def __init__(
+        out self, ptr: MutPointer[Scalar[Self.c_type], MutUntrackedOrigin]
+    ):
+        self.ptr = ptr
+
+    def _to_device_type(
+        self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
+    ):
+        encoder.encode_fields[Self](self, target)
+
+    @staticmethod
+    def get_type_name() -> String:
+        return String(t"SwapOutput[{Self.c_type}]")
 
 
 # =============================================================================
@@ -116,9 +165,12 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     transpose_b: Bool,
     config: MatmulConfig[a_type, b_type, c_type, transpose_b],
     # Cluster shape (for LLVM metadata)
-    cluster_shape: StaticTuple[Int32, 3] = StaticTuple[Int32, 3](1),
+    cluster_shape: Coord[Int, Int, Int] = Coord[Int, Int, Int](1, 1, 1),
     # B-scale N-direction block size (independent of BK_kernel).
     n_scale_granularity: Int = 128,
+    b_scales_engine: TensorEngine = DefaultEngine[element_width=1],
+    pdl_level: PDLLevel = PDLLevel(),
+    swap_ab: Bool = False,
 ]:
     """Blockwise FP8 matmul kernel with register-based accumulation.
 
@@ -140,6 +192,17 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             (defaults to `(1, 1, 1)`).
         n_scale_granularity: B-scales N-direction block size in elements
             (defaults to 128).
+        b_scales_engine: Engine of the B-scales `TileTensor`.
+        pdl_level: Programmatic dependent launch level. Above `PDLLevel.OFF`
+            the load warp waits for the predecessor grid immediately before
+            its first TMA load of the activations and the A-scales (with
+            `swap_ab`, after the weight loads of its first
+            `weight_groups_ahead` groups), and the MMA warp releases
+            dependent grids once its main loop is done (defaults to
+            `PDLLevel.OVERLAP_AT_BEGINNING`).
+        swap_ab: The MMA's A operand is the weight (`b`) and its B operand
+            the activation (`a`), so a decode-sized M sits on UMMA N and the
+            tile computes C^T; the epilogue stores it transposed.
     """
 
     # ========== Derived Constants (from config) ==========
@@ -182,6 +245,9 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     comptime num_pipeline_stages = Self.config.num_pipeline_stages
     comptime num_group_pipeline_stages = Self.num_pipeline_stages // Self.config.k_group_size
     comptime num_clc_pipeline_stages: Int = Self.config.num_clc_pipeline_stages
+    # Swap-AB groups whose weights load before the PDL wait. A deeper
+    # prefetch delays the first activation load once the wait clears.
+    comptime weight_groups_ahead = 1
     comptime num_accum_pipeline_stages = Self.config.num_accum_pipeline_stages
     comptime num_output_stages = Self.config.num_output_stages
 
@@ -221,10 +287,14 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     comptime a_expected_bytes = Self.BM * Self.BK * size_of[Self.a_type]()
     comptime b_expected_bytes = Self.BN * Self.BK * size_of[Self.b_type]()
     comptime a_scales_expected_bytes = Self.BM * size_of[Self.a_scales_type]()
-    comptime input_expected_bytes = Self.cta_group * (
-        Self.a_expected_bytes
-        + Self.b_expected_bytes
-        + Self.a_scales_expected_bytes
+    comptime input_expected_bytes = (
+        Self.cta_group
+        * Self.config.k_group_size
+        * (
+            Self.a_expected_bytes
+            + Self.b_expected_bytes
+            + Self.a_scales_expected_bytes
+        )
     )
 
     # ========== TMA Layouts (computed from config, new Layout types) ==========
@@ -278,7 +348,10 @@ struct BlackwellBlockwiseFP8MatmulKernel[
 
     # B-scales TileTensor type
     comptime BScalesTile = TileTensor[
-        Self.b_scales_type, Self.b_scales_layout, ImmutAnyOrigin
+        Self.b_scales_type,
+        Self.b_scales_layout,
+        ImmAnyOrigin,
+        Engine=Self.b_scales_engine,
     ]
 
     # ========== Shared Memory Type ==========
@@ -298,7 +371,11 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         Self.a_type,
         Self.b_type,
         Self.config.block_tile_shape,
-        Self.config.mma_shape,
+        (
+            Self.config.mma_shape[0],
+            Self.config.mma_shape[1],
+            Self.config.mma_shape[2],
+        ),
         accum_type=Self.accum_type,
         cta_group=Self.cta_group,
         cluster_shape=Self.config.cluster_shape,
@@ -318,11 +395,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     # ========== Tile Scheduler Type ==========
     comptime Scheduler = StructuredTileScheduler[
         num_stages=Self.num_clc_pipeline_stages,
-        cluster_shape=Index[dtype=DType.uint32](
-            Self.config.cluster_shape[0],
-            Self.config.cluster_shape[1],
-            Self.config.cluster_shape[2],
-        ),
+        cluster_shape=Self.config.cluster_shape,
         block_swizzle_size=Self.config.block_swizzle_size,
         rasterize_order=Self.config.raster_order,
     ]
@@ -333,13 +406,9 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         Self.a_type,
         Self.b_type,
         Self.a_scales_type,
-        IndexList[2](
-            Self.SmemType.Core.BM, Self.SmemType.Core.BK
-        ),  # A tile shape
-        IndexList[2](
-            Self.SmemType.Core.BN, Self.SmemType.Core.BK
-        ),  # B tile shape
-        IndexList[2](1, Self.SmemType.Core.BM),  # A-scales shape
+        (Self.SmemType.Core.BM, Self.SmemType.Core.BK),  # A tile shape
+        (Self.SmemType.Core.BN, Self.SmemType.Core.BK),  # B tile shape
+        (1, Self.SmemType.Core.BM),  # A-scales shape
         Self.SmemType.Core.num_pipeline_stages,
     ]
     comptime InputTilePipeline = InputTilePipeline[
@@ -360,9 +429,12 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     comptime TmemDealloc = TmemDeallocBarrier[Self.opc.cta_group]
 
     # Layout-parameterized TMEM tensor for typed accumulator access
-    comptime tmem_accum_layout = Layout.row_major(Self.MMA_M, Self.MMA_N)
+    comptime tmem_accum_layout = tt_row_major[Self.MMA_M, Self.MMA_N]()
     comptime AccumTensor = TmemTensor[
-        Self.accum_type, Self.tmem_accum_layout, cta_group=Self.cta_group
+        Self.accum_type,
+        type_of(Self.tmem_accum_layout),
+        Self.tmem_accum_layout,
+        cta_group=Self.cta_group,
     ]
 
     # ========== Output Pipeline Type ==========
@@ -402,9 +474,21 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     comptime accum_dims = get_accumulator_dims[
         c_smem_dim1=Self.OutputN,
         block_tile_shape=Self.config.block_tile_shape,
-        mma_shape=Self.config.mma_shape,
+        mma_shape=(
+            Self.config.mma_shape[0],
+            Self.config.mma_shape[1],
+            Self.config.mma_shape[2],
+        ),
         cta_group=Self.cta_group,
     ]()
+
+    comptime SwapAccumulator = BlockwiseFP8SwapAccumulator[
+        Self.accum_type, Self.MMA_M, Self.MMA_N, Self.CLUSTER_SIZE
+    ]
+    # With swap_ab a tile's B scale is the weight rows' (BM of them).
+    comptime SwapBScales = BlockwiseFP8BScales[
+        Self.accum_type, Self.BM, Self.n_scale_granularity
+    ]
 
     comptime Accumulator = BlockwiseFP8Accumulator[
         Self.accum_type,
@@ -412,7 +496,11 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         Self.accum_dims[1],
         Self.is_lower_required,
         Self.config.block_tile_shape,
-        Self.config.mma_shape,
+        (
+            Self.config.mma_shape[0],
+            Self.config.mma_shape[1],
+            Self.config.mma_shape[2],
+        ),
         Self.CLUSTER_SIZE,
         Self.n_scale_granularity,
     ]
@@ -426,7 +514,11 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         Self.accum_dims[0],
         Self.accum_dims[1],
         block_tile_shape=Self.config.block_tile_shape,
-        mma_shape=Self.config.mma_shape,
+        mma_shape=(
+            Self.config.mma_shape[0],
+            Self.config.mma_shape[1],
+            Self.config.mma_shape[2],
+        ),
         is_lower_frag_required=Self.is_lower_required,
         cta_group=Self.cta_group,
         num_output_stages=Self.num_output_stages,
@@ -437,7 +529,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     # ========== Load Input Tiles ==========
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def load_input_tiles[
         a_tma_origin: ImmOrigin,
         b_tma_origin: ImmOrigin,
@@ -492,9 +584,93 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             tiles: InputProducerStage context with encapsulated tile access.
             peer_cta_coord: Peer CTA coordinates for multicast.
             work_tile_coord: Current work tile M/N coordinates.
-            iter_idx: K iteration index.
+            iter_idx: Index of the group of `k_group_size` K tiles.
             elect_one_cta: Whether this is the elected CTA in the cluster.
         """
+        Self.load_group_tiles[weights=True, activations=True](
+            a_loader,
+            b_loader,
+            a_scales_loader,
+            tiles.payload(),
+            tiles.stage(),
+            tiles.barrier(),
+            peer_cta_coord,
+            work_tile_coord,
+            iter_idx,
+            elect_one_cta,
+        )
+
+    @staticmethod
+    @inline(.always)
+    def load_group_tiles[
+        a_tma_origin: ImmOrigin,
+        b_tma_origin: ImmOrigin,
+        a_scales_tma_origin: ImmOrigin,
+        //,
+        *,
+        weights: Bool,
+        activations: Bool,
+    ](
+        a_loader: TileLoader[
+            a_tma_origin,
+            Self.a_type,
+            Self.ATileLayout,
+            Self.ADescLayout,
+            cta_group=Self.cta_group,
+        ],
+        b_loader: TileLoader[
+            b_tma_origin,
+            Self.b_type,
+            Self.BTileLayout,
+            Self.BDescLayout,
+            cta_group=Self.cta_group,
+        ],
+        a_scales_loader: ScalesLoader[
+            a_scales_tma_origin,
+            Self.a_scales_type,
+            Self.AScalesLayout,
+            cta_group=Self.cta_group,
+        ],
+        payload: Self.TilePayload,
+        stage: UInt32,
+        barrier: MbarPtr,
+        peer_cta_coord: Tuple[Int, Int, Int],
+        work_tile_coord: Tuple[Int, Int],
+        iter_idx: Int,
+        elect_one_cta: Bool,
+    ):
+        """Load the weight tiles, the activation tiles, or both, of one stage.
+
+        The weights are the MMA's A operand with `swap_ab` and its B operand
+        otherwise; the activations are the other operand and the A-scales.
+        The call that loads the weights sets the stage's expected bytes for
+        all three, so a stage split around the PDL wait (weights first)
+        completes only when the activation loads land.
+
+        Parameters:
+            a_tma_origin: Immutable origin of the A TMA descriptor (inferred).
+            b_tma_origin: Immutable origin of the B TMA descriptor (inferred).
+            a_scales_tma_origin: Immutable origin of A-scales TMA descriptor
+                (inferred).
+            weights: Whether to load the weight tiles and set the stage's
+                expected bytes.
+            activations: Whether to load the activation tiles and A-scales.
+
+        Args:
+            a_loader: TileLoader for A matrix.
+            b_loader: TileLoader for B matrix.
+            a_scales_loader: ScalesLoader for A-scales.
+            payload: The input pipeline's tile payload.
+            stage: Index of the acquired stage.
+            barrier: The stage's full barrier.
+            peer_cta_coord: Peer CTA coordinates for multicast.
+            work_tile_coord: Current work tile M/N coordinates.
+            iter_idx: Index of the group of `k_group_size` K tiles.
+            elect_one_cta: Whether this is the elected CTA in the cluster.
+        """
+        comptime load_a = weights if Self.swap_ab else activations
+        comptime load_b = activations if Self.swap_ab else weights
+
         var peer_rank_n = peer_cta_coord[0]
         var peer_rank_m = peer_cta_coord[1]
         var peer_m_rank = peer_cta_coord[2]
@@ -509,51 +685,62 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         )
 
         if elect_one_sync():
-            if elect_one_cta:
-                tiles.expect_bytes(Self.input_expected_bytes)
+            comptime if weights:
+                if elect_one_cta:
+                    barrier[0].expect_bytes(Int32(Self.input_expected_bytes))
 
-            var barrier = tiles.barrier()
-            var stage = tiles.stage()
+            comptime for jj in range(Self.config.k_group_size):
+                var k_tile = iter_idx * Self.config.k_group_size + jj
 
-            # Get tiles as TileTensor (native SMEM storage)
-            var a_tile, b_tile, a_scales_tile = tiles.payload().get_tile[
-                Self.config.k_group_size
-            ](stage, 0)
+                # Get tiles as TileTensor (native SMEM storage)
+                var a_tile, b_tile, a_scales_tile = payload.get_tile[
+                    Self.config.k_group_size
+                ](stage, jj)
 
-            # Peer CTA slicing using TileTensor pattern (ptr + layout)
-            var a_peer_tile = type_of(a_tile)(
-                a_tile._storage + peer_m_rank * Self.a_tma_load_size,
-                a_tile.layout,
-            )
-            var b_peer_tile = type_of(b_tile)(
-                b_tile._storage + peer_rank_m * Self.b_tma_load_size,
-                b_tile.layout,
-            )
-
-            # Load A, B, and A-scales via TMA (TileTensor directly)
-            a_loader.load(
-                a_peer_tile,
-                barrier[0],
-                iter_idx * Self.BK,
-                a_gmem_m_coord,
-            )
-            b_loader.load(
-                b_peer_tile,
-                barrier[0],
-                iter_idx * Self.BK,
-                b_gmem_n_coord,
-            )
-            a_scales_loader.load(
-                a_scales_tile,
-                barrier[0],
-                work_tile_coord[0] * Self.BM,
-                iter_idx,
-            )
+                # Load A, B, and A-scales via TMA, each into this peer CTA's
+                # slice of the tile.
+                comptime if load_a:
+                    var a_peer_tile = type_of(a_tile)(
+                        a_tile._storage.unsafe_offset(
+                            peer_m_rank * Self.a_tma_load_size
+                        ),
+                        a_tile.layout,
+                    )
+                    a_loader.load(
+                        a_peer_tile,
+                        barrier[0],
+                        k_tile * Self.BK,
+                        a_gmem_m_coord,
+                    )
+                comptime if load_b:
+                    var b_peer_tile = type_of(b_tile)(
+                        b_tile._storage.unsafe_offset(
+                            peer_rank_m * Self.b_tma_load_size
+                        ),
+                        b_tile.layout,
+                    )
+                    b_loader.load(
+                        b_peer_tile,
+                        barrier[0],
+                        k_tile * Self.BK,
+                        b_gmem_n_coord,
+                    )
+                # A-scales follow the activation rows: tile M, or with
+                # swap_ab the tile's UMMA N.
+                comptime if activations:
+                    a_scales_loader.load(
+                        a_scales_tile,
+                        barrier[0],
+                        work_tile_coord[1]
+                        * Self.MMA_N if Self.swap_ab else work_tile_coord[0]
+                        * Self.BM,
+                        k_tile,
+                    )
 
     # ========== MMA Operation ==========
 
     @staticmethod
-    @always_inline
+    @inline(.always)
     def mma[
         tiles_origin: MutOrigin,
         //,
@@ -590,11 +777,12 @@ struct BlackwellBlockwiseFP8MatmulKernel[
                 ](tiles.stage(), jj)
 
                 # Blockwise FP8: always init_c=True since epilogue accumulates
-                # in registers, not TMEM.
+                # in registers, not TMEM. Each K tile of a group writes its
+                # own partial, MMA_N columns apart.
                 mma_op.mma(
                     a_tile,
                     b_tile,
-                    UInt32(accum_tensor.offset()),
+                    UInt32(accum_tensor.offset() + jj * Self.MMA_N),
                     init_c=True,
                 )
 
@@ -614,16 +802,39 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             2,
         ), "Only support cta_group == 1 or 2"
         comptime assert Self.BK in (64, 128), "Only support BK in (64, 128)"
+        comptime assert not Self.swap_ab or (
+            Self.cta_group == 1
+            and Self.CLUSTER_SIZE == 1
+            and Self.MMA_M in (64, 128)
+            and Self.MMA_N % 8 == 0
+            and Self.MMA_N <= 64
+            and Self.n_scale_granularity % Self.BM == 0
+        ), (
+            "swap_ab needs a 1-SM {64, 128} x {8, 16, ..., 64} tile inside one"
+            " B-scale block"
+        )
+        comptime assert Self.config.k_group_size == 1 or (
+            Self.swap_ab
+            and Self.config.k_group_size * Self.MMA_N <= Self.stage_stride_cols
+        ), "K-tile groups need swap_ab and a TMEM stage per group"
+        # The weights-ahead loads step through these stages before the PDL
+        # wait; a stage reused there waits on an MMA that needs the
+        # activations loaded after the wait, so the load warp hangs.
+        comptime assert (
+            Self.weight_groups_ahead <= Self.num_group_pipeline_stages
+        ), "weight_groups_ahead must fit in one ring of group stages"
 
     # ========== Static Helper Methods ==========
 
     @staticmethod
-    @always_inline
-    def init_barriers(
+    @inline(.always)
+    def init_barriers[
+        COut: AnyType
+    ](
         ctx: Self.Context,
         a_tma_op: Self.ATmaOp,
         b_tma_op: Self.BTmaOp,
-        c_tma_op: Self.CTmaOp,
+        c_out: COut,
         a_scales_tma_op: Self.AScalesTmaOp,
         input_barriers: Self.SmemType.Pipelines.InputBarriers,
         accum_barriers: Self.SmemType.Pipelines.AccumBarriers,
@@ -634,11 +845,15 @@ struct BlackwellBlockwiseFP8MatmulKernel[
     ):
         """Initialize barriers and prefetch TMA descriptors.
 
+        Parameters:
+            COut: The C descriptor op, or with `swap_ab` the C base pointer.
+
         Args:
             ctx: Kernel context with warp and CTA role and multicast masks.
             a_tma_op: TMA descriptor op for A matrix tiles.
             b_tma_op: TMA descriptor op for B matrix tiles.
-            c_tma_op: TMA descriptor op for C output tiles.
+            c_out: TMA descriptor op for C output tiles, or with `swap_ab`
+                the base pointer of C.
             a_scales_tma_op: TMA descriptor op for A-scales tiles.
             input_barriers: Input pipeline barriers for producer and consumer.
             accum_barriers: Accumulator barriers for MMA to epilogue sync.
@@ -650,7 +865,8 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         if ctx.elect_one_warp and ctx.elect_one_thread:
             a_tma_op.prefetch_descriptor()
             b_tma_op.prefetch_descriptor()
-            c_tma_op.prefetch_descriptor()
+            comptime if not Self.swap_ab:
+                rebind[Self.CTmaOp](c_out).prefetch_descriptor()
             a_scales_tma_op.prefetch_descriptor()
 
             # Epilogue warps also consume A-scales from input pipeline.
@@ -691,11 +907,17 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         fence_mbarrier_init()
         cluster_sync()
 
-    # ========== Kernel Entry Point ==========
+    # ========== Kernel Entry Points ==========
 
     @staticmethod
-    @always_inline
-    @__llvm_metadata(`nvvm.cluster_dim`=Self.cluster_shape)
+    @inline(.always)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
     @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
     @__llvm_arg_metadata(c_tma_op, `nvvm.grid_constant`)
@@ -713,15 +935,82 @@ struct BlackwellBlockwiseFP8MatmulKernel[
         problem_shape: StaticTuple[Int32, 3],
     ):
         """Kernel entry point for blockwise FP8 matmul."""
+        comptime assert not Self.swap_ab, "swap_ab launches run_swap"
+        Self._run(
+            a_tma_op,
+            b_tma_op,
+            c_tma_op,
+            a_scales_tma_op,
+            cluster_dim,
+            num_iters,
+            b_scales,
+            problem_shape,
+        )
+
+    # The swap-AB tile has the same config as a plain 64/128 x N tile; its
+    # epilogue stores through C's base pointer, so there is no C descriptor.
+    @staticmethod
+    @inline(.always)
+    @__llvm_metadata(
+        `nvvm.cluster_dim`=StaticTuple[Int32, 3](
+            Int32(Self.cluster_shape[0]),
+            Int32(Self.cluster_shape[1]),
+            Int32(Self.cluster_shape[2]),
+        )
+    )
+    @__llvm_arg_metadata(a_tma_op, `nvvm.grid_constant`)
+    @__llvm_arg_metadata(b_tma_op, `nvvm.grid_constant`)
+    @__llvm_arg_metadata(a_scales_tma_op, `nvvm.grid_constant`)
+    @__name(StaticString(Self.config.get_kernel_name() + "_swapab"))
+    def run_swap(
+        a_tma_op: Self.ATmaOp,
+        b_tma_op: Self.BTmaOp,
+        c_out: SwapOutput[Self.c_type],
+        a_scales_tma_op: Self.AScalesTmaOp,
+        cluster_dim: StaticTuple[Int32, 3],
+        num_iters: Int32,
+        b_scales: Self.BScalesTile,
+        problem_shape: StaticTuple[Int32, 3],
+    ):
+        """Kernel entry point for the swap-AB blockwise FP8 matmul."""
+        comptime assert Self.swap_ab, "run_swap needs swap_ab"
+        Self._run(
+            a_tma_op,
+            b_tma_op,
+            c_out,
+            a_scales_tma_op,
+            cluster_dim,
+            num_iters,
+            b_scales,
+            problem_shape,
+        )
+
+    @staticmethod
+    @inline(.always)
+    def _run[
+        COut: AnyType
+    ](
+        a_tma_op: Self.ATmaOp,
+        b_tma_op: Self.BTmaOp,
+        c_out: COut,
+        a_scales_tma_op: Self.AScalesTmaOp,
+        cluster_dim: StaticTuple[Int32, 3],
+        num_iters: Int32,
+        b_scales: Self.BScalesTile,
+        problem_shape: StaticTuple[Int32, 3],
+    ):
         var _num_iters = Int(num_iters)
+        # Pipeline steps: one per group of k_group_size K tiles. The dispatch
+        # only groups K tiles when the group size divides num_iters.
+        var _num_groups = _num_iters // Self.config.k_group_size
         Self.validate_config()
 
         # ===== Shared Memory Setup =====
         ref smem = external_memory[
-            Scalar[DType.uint8],
-            address_space=AddressSpace.SHARED,
+            UInt8,
+            address_space=.shared,
             alignment=128,
-        ]().bitcast[Self.SmemType]()[]
+        ]().unsafe_bitcast[Self.SmemType]()[]
 
         var a_tiles = smem.a_tiles()
         var b_tiles = smem.b_tiles()
@@ -749,7 +1038,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             ctx,
             a_tma_op,
             b_tma_op,
-            c_tma_op,
+            c_out,
             a_scales_tma_op,
             input_barriers,
             accum_barriers,
@@ -795,10 +1084,75 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             ](Pointer(to=a_scales_tma_op))
 
             var producer = input_pipeline.producer()
+
+            # The predecessor grid writes the activations and A-scales;
+            # weights are constant by contract, so with swap_ab the first
+            # work tile loads its first groups' weights before the wait and
+            # their activations after it. The MMA and epilogue warps only
+            # consume what this warp loads, so they need no wait.
+            # Moka component (`-D AHEAD=1`):
+            # Kernels/test/gpu/Moka/kernels/matmul/blockwise_fp8_swap_csk_plan.mojo
+            comptime weights_ahead = (
+                Self.swap_ab and Self.pdl_level > PDLLevel.OFF
+            )
+            comptime if Self.pdl_level > PDLLevel.OFF and not weights_ahead:
+                wait_on_dependent_grids()
+
+            var waited = not weights_ahead
             for current in load_iter:
                 scheduler.throttle_signal(ctx.is_first_cta_in_cluster)
 
-                for i in range(_num_iters):
+                var first_group = 0
+                comptime if weights_ahead:
+                    if not waited:
+                        waited = True
+                        first_group = min(_num_groups, Self.weight_groups_ahead)
+                        var first_stage = UInt32(0)
+                        for i in range(first_group):
+                            var tiles = producer.acquire_stage()
+                            if i == 0:
+                                first_stage = tiles.stage()
+                            Self.load_group_tiles[
+                                weights=True, activations=False
+                            ](
+                                a_loader,
+                                b_loader,
+                                a_scales_loader,
+                                tiles.payload(),
+                                tiles.stage(),
+                                tiles.barrier(),
+                                ctx.peer_cta_coord,
+                                current.coord(),
+                                i,
+                                ctx.elect_one_cta,
+                            )
+                            tiles^.release()
+
+                        wait_on_dependent_grids()
+
+                        # The stages just stepped past, in order; at most one
+                        # ring's worth (`validate_config`), so none is reused.
+                        for i in range(first_group):
+                            var tiles = producer.tiles_at(
+                                (first_stage + UInt32(i))
+                                % UInt32(Self.num_group_pipeline_stages)
+                            )
+                            Self.load_group_tiles[
+                                weights=False, activations=True
+                            ](
+                                a_loader,
+                                b_loader,
+                                a_scales_loader,
+                                tiles.payload(),
+                                tiles.stage(),
+                                tiles.barrier(),
+                                ctx.peer_cta_coord,
+                                current.coord(),
+                                i,
+                                ctx.elect_one_cta,
+                            )
+
+                for i in range(first_group, _num_groups):
                     # Acquire tiles (waits for consumer to free slot)
                     var tiles = producer.acquire_stage()
                     Self.load_input_tiles(
@@ -843,7 +1197,7 @@ struct BlackwellBlockwiseFP8MatmulKernel[
 
             for _ in mma_iter:
                 if ctx.elect_one_cta:
-                    for _ in range(_num_iters):
+                    for _ in range(_num_groups):
                         # Acquire MMA stage (waits for epilogue)
                         var mma_stage = mma_handle.acquire_k_stage_linear()
                         var accum = Self.AccumTensor(mma_stage.tmem_offset())
@@ -855,6 +1209,11 @@ struct BlackwellBlockwiseFP8MatmulKernel[
                         # Release resources (compiler enforces these calls)
                         input_tiles^.release()
                         mma_stage^.release()
+
+            # Every MMA has been issued; a dependent grid's own wait still
+            # blocks until this grid completes and its stores are visible.
+            comptime if Self.pdl_level > PDLLevel.OFF:
+                launch_dependent_grids()
 
             # Wait for epilogue and deallocate TMEM
             mma_handle^.release()
@@ -875,29 +1234,58 @@ struct BlackwellBlockwiseFP8MatmulKernel[
             var epi_iter = scheduler.work_iterator()
 
             for current in epi_iter:
-                var accum = Self.Accumulator()
+                comptime if Self.swap_ab:
+                    # Tile coord: (weight-row tile, activation-row tile).
+                    var acc = Self.SwapAccumulator()
+                    var w_sc = Self.SwapBScales(
+                        b_scales, current.coord()[0], _num_iters
+                    )
+                    for g in range(_num_groups):
+                        var w_g = SIMD[
+                            Self.accum_type, Self.config.k_group_size
+                        ]()
+                        comptime for j in range(Self.config.k_group_size):
+                            var k_iter = g * Self.config.k_group_size + j
+                            w_sc.advance(b_scales, k_iter)
+                            w_g[j] = w_sc.get(k_iter)
+                        with epi_handle.per_k_stage(
+                            input_pipeline
+                        ) as epi_stage:
+                            acc.promote[Self.config.k_group_size](
+                                w_g, a_scales_tiles, epi_stage
+                            )
+                    acc.store(
+                        rebind[SwapOutput[Self.c_type]](c_out).ptr,
+                        problem_shape,
+                        current.coord()[0] * Self.BM,
+                        current.coord()[1] * Self.MMA_N,
+                    )
+                else:
+                    var accum = Self.Accumulator()
 
-                # Per-K stages still use context manager for bundled sync
-                # (combines MMA→Epilogue and A-scales pipelines)
-                for k_iter in range(_num_iters):
-                    with epi_handle.per_k_stage(input_pipeline) as epi_stage:
-                        accum.promote(
-                            b_scales,
-                            a_scales_tiles,
-                            epi_stage,
-                            work_tile_coord=current.coord(),
-                            k_iter=k_iter,
-                            problem_shape=problem_shape,
-                        )
+                    # Per-K stages still use context manager for bundled sync
+                    # (combines MMA→Epilogue and A-scales pipelines)
+                    for k_iter in range(_num_iters):
+                        with epi_handle.per_k_stage(
+                            input_pipeline
+                        ) as epi_stage:
+                            accum.promote(
+                                b_scales,
+                                a_scales_tiles,
+                                epi_stage,
+                                work_tile_coord=current.coord(),
+                                k_iter=k_iter,
+                                problem_shape=problem_shape,
+                            )
 
-                named_barrier[Int32(Self.num_output_warps * WARP_SIZE)]()
+                    named_barrier[Int32(Self.num_output_warps * WARP_SIZE)]()
 
-                Self.TileWriterType.write(
-                    accum,
-                    c_tiles,
-                    c_tma_op,
-                    c_coord=current.coord(),
-                )
+                    Self.TileWriterType.write(
+                        accum,
+                        c_tiles,
+                        rebind[Self.CTmaOp](c_out),
+                        c_coord=current.coord(),
+                    )
 
             # Signal epilogue completion
             epi_handle^.release()

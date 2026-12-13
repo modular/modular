@@ -55,14 +55,17 @@ Usage:
 """
 
 from std.math import exp, recip
-from std.sys import size_of
 
 import linalg.matmul.vendor.blas as vendor_blas
 from max.gpu.host import DeviceContext
-from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from internal_utils import assert_almost_equal
 from std.random import rand
-from layout import TileTensor, Coord, CoordLike, row_major, Idx
+from layout import (
+    TileTensor,
+    CoordLike,
+    row_major,
+    Idx,
+)
 
 from linalg.matmul.gpu.sm100_structured.fused_swiglu.config import (
     FusedSwiGLUMatmulConfig,
@@ -72,13 +75,12 @@ from linalg.matmul.gpu.sm100_structured.fused_swiglu.dispatch import (
     matmul_swiglu_dispatch_sm100,
 )
 
-from std.utils.index import Index, IndexList
-from std.utils.static_tuple import StaticTuple
+from std.utils.index import Index
 
 
 def swiglu_reference(
-    full_ptr: UnsafePointer[Scalar[DType.float32], _],
-    ref_ptr: UnsafePointer[Scalar[DType.bfloat16], MutAnyOrigin],
+    full_ptr: ImmPointer[Float32, _],
+    ref_ptr: MutPointer[BFloat16, _],
     M: Int,
     N: Int,
 ):
@@ -92,9 +94,9 @@ def swiglu_reference(
         for h in range(H):
             var gate = full_ptr[m * N + 2 * h]
             var up = full_ptr[m * N + 2 * h + 1]
-            var sigmoid = recip(Scalar[DType.float32](1.0) + exp(-gate))
+            var sigmoid = recip(Float32(1.0) + exp(-gate))
             var result = gate * sigmoid * up
-            ref_ptr.store(m * H + h, result.cast[DType.bfloat16]())
+            ref_ptr.unsafe_store(m * H + h, result.cast[.bfloat16]())
 
 
 def test_swiglu[
@@ -102,45 +104,29 @@ def test_swiglu[
     NType: CoordLike,
     KType: CoordLike,
     //,
-    config: FusedSwiGLUMatmulConfig[
-        DType.bfloat16, DType.bfloat16, DType.bfloat16, True
-    ],
+    config: FusedSwiGLUMatmulConfig[.bfloat16, .bfloat16, .bfloat16, True],
 ](ctx: DeviceContext, m: MType, n: NType, k: KType) raises:
     comptime dtype = DType.bfloat16
 
-    var M = Int(m.value())
-    var N = Int(n.value())
-    var K = Int(k.value())
+    var M = Int(m)
+    var N = Int(n)
+    var K = Int(k)
     var H = N // 2
 
     print(
-        "  dtypes=(bf16,bf16,bf16) shape=(",
-        M,
-        ",",
-        N,
-        ",",
-        K,
-        ") mma=(",
-        config.mma_shape[0],
-        ",",
-        config.mma_shape[1],
-        ") cluster=(",
-        config.cluster_shape[0],
-        ",",
-        config.cluster_shape[1],
-        ") swizzle=",
-        config.block_swizzle_size,
-        " swap_ab=" + ("True" if config.AB_swapped else "False"),
-        " path=" + ("gmem" if config.register_swiglu else "smem_tma"),
+        (
+            t"  dtypes=(bf16,bf16,bf16) shape=({M},{N},{K})"
+            t" mma=({config.mma_shape[0]},{config.mma_shape[1]})"
+            t" cluster=({config.cluster_shape[0]},{config.cluster_shape[1]})"
+            t" swizzle={config.block_swizzle_size}{' swap_ab=' + ('True' if config.AB_swapped else 'False')}{' path=' + ('gmem' if config.register_swiglu else 'smem_tma')}"
+        ),
         sep="",
     )
 
-    var a_shape = row_major(Coord(m, Idx[KType.static_value]))
-    var b_shape = row_major(
-        Coord(Idx[NType.static_value], Idx[KType.static_value])
-    )
-    var full_shape = row_major(Coord(m, Idx[NType.static_value]))
-    var c_shape = row_major(Coord(m, Idx[NType.static_value // 2]))
+    var a_shape = row_major(m, Idx[KType.static_value])
+    var b_shape = row_major(Idx[NType.static_value], Idx[KType.static_value])
+    var full_shape = row_major(m, Idx[NType.static_value])
+    var c_shape = row_major(m, Idx[NType.static_value // 2])
 
     var a_size = M * K
     var b_size = N * K
@@ -151,7 +137,7 @@ def test_swiglu[
     var a_host = TileTensor(a_host_buf, a_shape)
     var b_host_buf = ctx.enqueue_create_host_buffer[dtype](b_size)
     var b_host = TileTensor(b_host_buf, b_shape)
-    var full_host_buf = ctx.enqueue_create_host_buffer[DType.float32](full_size)
+    var full_host_buf = ctx.enqueue_create_host_buffer[.float32](full_size)
     var full_host = TileTensor(full_host_buf, full_shape)
     var c_host_buf = ctx.enqueue_create_host_buffer[dtype](c_size)
     var c_host = TileTensor(c_host_buf, c_shape)
@@ -162,21 +148,21 @@ def test_swiglu[
     var a_tensor = TileTensor(a_device, a_shape)
     var b_device = ctx.enqueue_create_buffer[dtype](b_size)
     var b_tensor = TileTensor(b_device, b_shape)
-    var full_device = ctx.enqueue_create_buffer[DType.float32](full_size)
+    var full_device = ctx.enqueue_create_buffer[.float32](full_size)
     var full_tensor = TileTensor(full_device, full_shape)
     var c_device = ctx.enqueue_create_buffer[dtype](c_size)
 
-    rand(a_host._storage, a_host.num_elements())
-    rand(b_host._storage, b_host.num_elements())
+    rand(a_host.as_span())
+    rand(b_host.as_span())
 
     ctx.enqueue_copy(a_device, a_host_buf)
     ctx.enqueue_copy(b_device, b_host_buf)
 
     vendor_blas.matmul(
         ctx,
-        full_tensor.to_layout_tensor(),
-        a_tensor.to_layout_tensor(),
-        b_tensor.to_layout_tensor(),
+        full_tensor,
+        a_tensor,
+        b_tensor,
         c_row_major=True,
         transpose_b=True,
     )
@@ -184,9 +170,7 @@ def test_swiglu[
     ctx.enqueue_copy(full_host_buf, full_device)
     ctx.synchronize()
 
-    swiglu_reference(
-        full_host._storage, c_ref._storage.as_unsafe_any_origin(), M, N
-    )
+    swiglu_reference(full_host._storage, c_ref._storage, M, N)
 
     var c_tensor = TileTensor(c_device, c_shape)
     matmul_swiglu_dispatch_sm100[config](c_tensor, a_tensor, b_tensor, ctx)
@@ -226,12 +210,12 @@ def main() raises:
         # is fixed at (2, 1, 1) — the smallest cta_group=2 cluster.
         comptime for bn in range(8, 128, 8):
             # ---- MMA_M=256 (BM=128): both paths run for every BN ----
-            comptime mma_shape_256 = Index(256, 2 * bn, MMA_K)
+            comptime mma_shape_256 = (256, 2 * bn, MMA_K)
 
             comptime config_256_smem = swiglu_matmul_config[
                 dtype, dtype, dtype, True
             ](
-                cluster_shape=Index(2, 1, 1),
+                cluster_shape=(Int(2), Int(1), Int(1)),
                 mma_shape=mma_shape_256,
                 block_swizzle_size=0,
                 cta_group=2,
@@ -244,7 +228,7 @@ def main() raises:
             comptime config_256_gmem = FusedSwiGLUMatmulConfig[
                 dtype, dtype, dtype, True
             ](
-                cluster_shape=Index(2, 1, 1),
+                cluster_shape=(Int(2), Int(1), Int(1)),
                 mma_shape=mma_shape_256,
                 block_swizzle_size=0,
                 cta_group=2,
@@ -260,7 +244,7 @@ def main() raises:
             comptime config_256_swap_smem = swiglu_matmul_config[
                 dtype, dtype, dtype, True
             ](
-                cluster_shape=Index(2, 1, 1),
+                cluster_shape=(Int(2), Int(1), Int(1)),
                 mma_shape=mma_shape_256,
                 block_swizzle_size=0,
                 cta_group=2,
@@ -273,7 +257,7 @@ def main() raises:
             comptime config_256_swap_gmem = FusedSwiGLUMatmulConfig[
                 dtype, dtype, dtype, True
             ](
-                cluster_shape=Index(2, 1, 1),
+                cluster_shape=(Int(2), Int(1), Int(1)),
                 mma_shape=mma_shape_256,
                 block_swizzle_size=0,
                 cta_group=2,
@@ -285,14 +269,14 @@ def main() raises:
             )
 
             # ---- MMA_M=128 (BM=64, Layout B) ----
-            comptime mma_shape_128 = Index(128, 2 * bn, MMA_K)
+            comptime mma_shape_128 = (128, 2 * bn, MMA_K)
 
             # SMEM-TMA only when BN % 16 == 0 (i.e., MMA_N % 32 == 0).
             comptime if bn % 16 == 0:
                 comptime config_128_smem = swiglu_matmul_config[
                     dtype, dtype, dtype, True
                 ](
-                    cluster_shape=Index(2, 1, 1),
+                    cluster_shape=(Int(2), Int(1), Int(1)),
                     mma_shape=mma_shape_128,
                     block_swizzle_size=0,
                     cta_group=2,
@@ -306,7 +290,7 @@ def main() raises:
             comptime config_128_gmem = FusedSwiGLUMatmulConfig[
                 dtype, dtype, dtype, True
             ](
-                cluster_shape=Index(2, 1, 1),
+                cluster_shape=(Int(2), Int(1), Int(1)),
                 mma_shape=mma_shape_128,
                 block_swizzle_size=0,
                 cta_group=2,
@@ -323,7 +307,7 @@ def main() raises:
             comptime config_128_swap_smem = swiglu_matmul_config[
                 dtype, dtype, dtype, True
             ](
-                cluster_shape=Index(2, 1, 1),
+                cluster_shape=(Int(2), Int(1), Int(1)),
                 mma_shape=mma_shape_128,
                 block_swizzle_size=0,
                 cta_group=2,
@@ -336,7 +320,7 @@ def main() raises:
             comptime config_128_swap_gmem = FusedSwiGLUMatmulConfig[
                 dtype, dtype, dtype, True
             ](
-                cluster_shape=Index(2, 1, 1),
+                cluster_shape=(Int(2), Int(1), Int(1)),
                 mma_shape=mma_shape_128,
                 block_swizzle_size=0,
                 cta_group=2,
@@ -358,8 +342,8 @@ def main() raises:
         comptime config_256_128 = swiglu_matmul_config[
             dtype, dtype, dtype, True
         ](
-            cluster_shape=Index(4, 4, 1),
-            mma_shape=Index(256, 128, MMA_K),
+            cluster_shape=(Int(4), Int(4), Int(1)),
+            mma_shape=(Int(256), Int(128), Int(MMA_K)),
             block_swizzle_size=4,
             cta_group=2,
             AB_swapped=False,
@@ -381,8 +365,8 @@ def main() raises:
         comptime config_256_128_swap = swiglu_matmul_config[
             dtype, dtype, dtype, True
         ](
-            cluster_shape=Index(2, 1, 1),
-            mma_shape=Index(256, 128, MMA_K),
+            cluster_shape=(Int(2), Int(1), Int(1)),
+            mma_shape=(Int(256), Int(128), Int(MMA_K)),
             block_swizzle_size=4,
             cta_group=2,
             AB_swapped=True,
@@ -401,8 +385,8 @@ def main() raises:
         comptime config_256_64 = swiglu_matmul_config[
             dtype, dtype, dtype, True
         ](
-            cluster_shape=Index(4, 4, 1),
-            mma_shape=Index(256, 64, MMA_K),
+            cluster_shape=(Int(4), Int(4), Int(1)),
+            mma_shape=(Int(256), Int(64), Int(MMA_K)),
             block_swizzle_size=4,
             cta_group=2,
             AB_swapped=False,
@@ -417,8 +401,8 @@ def main() raises:
         comptime config_128_128 = swiglu_matmul_config[
             dtype, dtype, dtype, True
         ](
-            cluster_shape=Index(4, 4, 1),
-            mma_shape=Index(128, 128, MMA_K),
+            cluster_shape=(Int(4), Int(4), Int(1)),
+            mma_shape=(Int(128), Int(128), Int(MMA_K)),
             block_swizzle_size=4,
             cta_group=2,
             AB_swapped=False,
@@ -435,8 +419,8 @@ def main() raises:
         comptime config_128_128_swap = swiglu_matmul_config[
             dtype, dtype, dtype, True
         ](
-            cluster_shape=Index(2, 1, 1),
-            mma_shape=Index(128, 128, MMA_K),
+            cluster_shape=(Int(2), Int(1), Int(1)),
+            mma_shape=(Int(128), Int(128), Int(MMA_K)),
             block_swizzle_size=4,
             cta_group=2,
             AB_swapped=True,
@@ -455,8 +439,8 @@ def main() raises:
         comptime config_128_64 = swiglu_matmul_config[
             dtype, dtype, dtype, True
         ](
-            cluster_shape=Index(4, 4, 1),
-            mma_shape=Index(128, 64, MMA_K),
+            cluster_shape=(Int(4), Int(4), Int(1)),
+            mma_shape=(Int(128), Int(64), Int(MMA_K)),
             block_swizzle_size=4,
             cta_group=2,
             AB_swapped=False,
@@ -470,8 +454,8 @@ def main() raises:
         comptime config_128_128_c82 = swiglu_matmul_config[
             dtype, dtype, dtype, True
         ](
-            cluster_shape=Index(8, 2, 1),
-            mma_shape=Index(128, 128, MMA_K),
+            cluster_shape=(Int(8), Int(2), Int(1)),
+            mma_shape=(Int(128), Int(128), Int(MMA_K)),
             block_swizzle_size=2,
             cta_group=2,
             AB_swapped=False,
@@ -483,8 +467,8 @@ def main() raises:
         comptime config_128_128_kg2 = swiglu_matmul_config[
             dtype, dtype, dtype, True
         ](
-            cluster_shape=Index(4, 4, 1),
-            mma_shape=Index(128, 128, MMA_K),
+            cluster_shape=(Int(4), Int(4), Int(1)),
+            mma_shape=(Int(128), Int(128), Int(MMA_K)),
             block_swizzle_size=0,
             cta_group=2,
             AB_swapped=False,

@@ -53,6 +53,7 @@ from std.sys.defines import get_defined_int
 
 from max.gpu.host import DeviceContext
 from std.utils.numerics import isfinite
+from algorithm.bisect import bisect_left
 from layout import TileTensor, row_major
 from nn.sampling import topk_topp_masked_probs
 
@@ -66,7 +67,11 @@ from _fuzz import (
     value_dist_name,
 )
 
-comptime in_type = DType.float32
+# The rejection sampler's target-side mask runs at float32 under
+# `draft_proposal: argmax` and bfloat16 under `sampled`. The dtype
+# specializes the kernel, so it is a build-time axis.
+comptime in_bf16 = get_defined_int["ttmp_bf16", 0]() == 1
+comptime in_type = DType.bfloat16 if in_bf16 else DType.float32
 comptime fuzz_seed = get_defined_int["fuzz_seed", 12345]()
 comptime budget = get_defined_int["budget", 16]()
 
@@ -155,14 +160,10 @@ def _above(
     `sorted_e` is descending and `prefix[i]` holds the mass of its first
     `i + 1` entries, so both come from one binary search.
     """
-    var lo = 0
-    var hi = len(sorted_e)
-    while lo < hi:
-        var mid = (lo + hi) // 2
-        if sorted_e[mid] > threshold:
-            lo = mid + 1
-        else:
-            hi = mid
+    var lo = bisect_left(
+        len(sorted_e),
+        lambda i {sorted_e, threshold}: (sorted_e[i] > threshold),
+    )
     return Tuple[Int, Float64](lo, prefix[lo - 1] if lo > 0 else 0.0)
 
 
@@ -205,7 +206,7 @@ def _check_row(
         prefix.append(acc)
 
     # The kernel's own selection: kept = nonzero output.
-    var min_kept = Float64.MAX_FINITE
+    var min_kept = Float64.max_finite
     var max_zeroed = Float64(-1)
     var kept_mass = Float64(0)
     var n_kept = 0
@@ -224,12 +225,8 @@ def _check_row(
     # threshold at all.
     if max_zeroed > min_kept * (1.0 + VALUE_SLACK):
         print(
-            "FUZZ_CONTRACT_FAIL row=",
-            row,
-            "max_zeroed=",
-            max_zeroed,
-            "min_kept=",
-            min_kept,
+            t"FUZZ_CONTRACT_FAIL row= {row} max_zeroed= {max_zeroed} min_kept="
+            t" {min_kept}"
         )
         raise Error("zeroed token outweighs a kept token")
 
@@ -237,22 +234,14 @@ def _check_row(
     var kept_above = _above(sorted_e, prefix, min_kept * (1.0 + VALUE_SLACK))
     if kept_above[0] >= k_eff:
         print(
-            "FUZZ_CONTRACT_FAIL row=",
-            row,
-            "count_above_kept=",
-            kept_above[0],
-            "k_eff=",
-            k_eff,
+            t"FUZZ_CONTRACT_FAIL row= {row} count_above_kept="
+            t" {kept_above[0]} k_eff= {k_eff}"
         )
         raise Error("kept token violates the top-k constraint")
     if kept_above[1] > p_eff * (1.0 + MASS_SLACK):
         print(
-            "FUZZ_CONTRACT_FAIL row=",
-            row,
-            "mass_above_kept=",
-            kept_above[1],
-            "p_eff=",
-            p_eff,
+            t"FUZZ_CONTRACT_FAIL row= {row} mass_above_kept="
+            t" {kept_above[1]} p_eff= {p_eff}"
         )
         raise Error("kept token violates the top-p constraint")
 
@@ -267,18 +256,9 @@ def _check_row(
         var mass_ok = zeroed_above[1] > p_eff * (1.0 - MASS_SLACK)
         if not count_ok and not mass_ok:
             print(
-                "FUZZ_CONTRACT_FAIL row=",
-                row,
-                "max_zeroed=",
-                max_zeroed,
-                "count_above=",
-                zeroed_above[0],
-                "mass_above=",
-                zeroed_above[1],
-                "k_eff=",
-                k_eff,
-                "p_eff=",
-                p_eff,
+                t"FUZZ_CONTRACT_FAIL row= {row} max_zeroed="
+                t" {max_zeroed} count_above= {zeroed_above[0]} mass_above="
+                t" {zeroed_above[1]} k_eff= {k_eff} p_eff= {p_eff}"
             )
             raise Error("zeroed token satisfies the accept predicate")
 
@@ -309,23 +289,23 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec, check: Bool) raises:
 
     var top_p = Float32(spec.top_p_milli) / 1000.0
     var temp = Float32(spec.temp_milli) / 1000.0
-    var top_p_host = ctx.enqueue_create_host_buffer[DType.float32](rows)
-    var top_k_host = ctx.enqueue_create_host_buffer[DType.int64](rows)
-    var temp_host = ctx.enqueue_create_host_buffer[DType.float32](rows)
+    var top_p_host = ctx.enqueue_create_host_buffer[.float32](rows)
+    var top_k_host = ctx.enqueue_create_host_buffer[.int64](rows)
+    var temp_host = ctx.enqueue_create_host_buffer[.float32](rows)
     for r in range(rows):
         top_p_host[r] = top_p
         top_k_host[r] = Int64(spec.k)
         temp_host[r] = temp
-    var top_p_dev = ctx.enqueue_create_buffer[DType.float32](rows)
-    var top_k_dev = ctx.enqueue_create_buffer[DType.int64](rows)
-    var temp_dev = ctx.enqueue_create_buffer[DType.float32](rows)
+    var top_p_dev = ctx.enqueue_create_buffer[.float32](rows)
+    var top_k_dev = ctx.enqueue_create_buffer[.int64](rows)
+    var temp_dev = ctx.enqueue_create_buffer[.float32](rows)
     ctx.enqueue_copy(top_p_dev, top_p_host)
     ctx.enqueue_copy(top_k_dev, top_k_host)
     ctx.enqueue_copy(temp_dev, temp_host)
 
     # FRESH output every case, so an unwritten element is visible to the
     # poison / initcheck / memcheck oracles.
-    var probs_dev = ctx.enqueue_create_buffer[DType.float32](in_len)
+    var probs_dev = ctx.enqueue_create_buffer[.float32](in_len)
 
     topk_topp_masked_probs(
         ctx,
@@ -335,16 +315,16 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec, check: Bool) raises:
         top_p_val=top_p,
         top_k_arr=TileTensor(top_k_dev, row_major(rows))
         .as_unsafe_any_origin()
-        .as_immut(),
+        .as_imm(),
         top_p_arr=TileTensor(top_p_dev, row_major(rows))
         .as_unsafe_any_origin()
-        .as_immut(),
+        .as_imm(),
         temperature=TileTensor(temp_dev, row_major(rows))
         .as_unsafe_any_origin()
-        .as_immut(),
+        .as_imm(),
     )
 
-    var probs_host = ctx.enqueue_create_host_buffer[DType.float32](in_len)
+    var probs_host = ctx.enqueue_create_host_buffer[.float32](in_len)
     ctx.enqueue_copy(probs_host, probs_dev)
     ctx.synchronize()
 
@@ -390,20 +370,9 @@ def main() raises:
         var specs = gen_specs(the_budget)
         for i in range(len(specs)):
             print(
-                "FUZZ_SPEC idx=",
-                i,
-                "rows=",
-                specs[i].rows,
-                "d=",
-                specs[i].d,
-                "k=",
-                specs[i].k,
-                "top_p_milli=",
-                specs[i].top_p_milli,
-                "temp_milli=",
-                specs[i].temp_milli,
-                "dist=",
-                specs[i].dist,
+                t"FUZZ_SPEC idx= {i} rows= {specs[i].rows} d= {specs[i].d} k="
+                t" {specs[i].k} top_p_milli= {specs[i].top_p_milli} temp_milli="
+                t" {specs[i].temp_milli} dist= {specs[i].dist}"
             )
         return
 
@@ -422,11 +391,8 @@ def main() raises:
         return
 
     print(
-        "=== fuzz_topk_topp_masked_probs seed=",
-        the_seed,
-        "budget=",
-        the_budget,
-        "===",
+        t"=== fuzz_topk_topp_masked_probs seed= {the_seed} budget="
+        t" {the_budget} ==="
     )
     var specs = gen_specs(the_budget)
     with DeviceContext() as ctx:

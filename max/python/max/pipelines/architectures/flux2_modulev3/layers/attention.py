@@ -10,26 +10,57 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""FLUX.2 ModuleV3 attention and feed-forward layers.
+"""FLUX.2 attention and feed-forward layers.
 
 Mojo kernels (``rope_ragged_with_position_ids``, ``flash_attention_gpu``) are
-reused from ``max.nn.kernels`` via :class:`~max.graph.TensorValue` unwrap;
-they take graph values directly and the experimental ``Tensor`` exposes
-``__tensorvalue__`` and :meth:`Tensor.from_graph_value` as the unwrap /
-rewrap pair.
+called through the ``F.functional`` wrappers in ``max.nn.kernels``, which
+accept and return experimental ``Tensor`` objects directly.
 """
 
 from __future__ import annotations
 
+from max import functional as F
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn import Module
-from max.experimental.nn.linear import Linear
-from max.experimental.nn.norm import RMSNorm
-from max.experimental.nn.sequential import ModuleList
-from max.experimental.tensor import Tensor
-from max.nn.attention.mask_config import MHAMaskVariant
-from max.nn.kernels import flash_attention_gpu, rope_ragged_with_position_ids
+from max.nn import Module
+from max.nn.attention_mask import MHAMaskVariant
+from max.nn.common_layers.quant_linear import QuantizedLinear
+from max.nn.kernels import (
+    flash_attention_gpu,
+    rope_ragged_with_position_ids,
+)
+from max.nn.linear import Linear
+from max.nn.norm import RMSNorm, rms_norm
+from max.nn.quant_config import QuantConfig
+from max.nn.sequential import ModuleList
+from max.tensor import Tensor
+
+from ..model_config import Flux2BlockQuant
+
+
+class _QKNorm(RMSNorm):
+    """QK RMSNorm matching the legacy ``RMSNorm``'s multiply order.
+
+    The legacy ``RMSNorm`` the ModuleV2 transformer uses defaults to
+    ``multiply_before_cast=True``: the normalized input is multiplied by
+    the weight in the reduction dtype (float32) before the cast back to
+    the activation dtype.  The experimental ``RMSNorm`` defaults to the
+    Llama-style cast-first order, which rounds differently and diverges
+    from the V2 reference on every attention's Q/K norm.  FLUX.2's V2
+    numerics are the accuracy bar for this port, so the QK norms pin the
+    legacy order here rather than changing the shared layer.
+    """
+
+    def forward(self, x: Tensor) -> Tensor:
+        """Returns ``x`` normalized, scaled in float32 before the cast."""
+        # The legacy layer casts the weight to the activation dtype before
+        # the op (legacy/norm/rms_norm.py:88); mirror it so the weight's
+        # parameter dtype never changes the result.
+        return rms_norm(
+            x,
+            self.weight.cast(x.dtype),
+            self.eps,
+            multiply_before_cast=True,
+        )
 
 
 def _apply_flux2_qk_rope(
@@ -40,9 +71,7 @@ def _apply_flux2_qk_rope(
 ) -> tuple[Tensor, Tensor]:
     """Apply FLUX.2 rotary embeddings to ``query`` and ``key``.
 
-    Reuses the legacy ``rope_ragged_with_position_ids`` Mojo kernel.  The
-    experimental tensors are unwrapped to :class:`TensorValue` for the
-    kernel call and rewrapped on the way out.
+    Reuses the legacy ``rope_ragged_with_position_ids`` Mojo kernel.
 
     Args:
         query: Query tensor of shape ``[B, S, H, D]``.
@@ -74,38 +103,25 @@ def _apply_flux2_qk_rope(
     position_ids = F.range(
         0, seq_len, 1, dtype=DType.uint32, device=query.device
     )
-    # broadcast_to instead of tile: tile has no GPU kernel and forces a
-    # CPU round-trip. broadcast_to expands [1, seq_len] -> [batch_size,
-    # seq_len] entirely on GPU.
+    # Keep this a broadcast: downstream kernels consume the expanded
+    # [batch_size, seq_len] view without materializing batch_size copies.
     position_ids = F.broadcast_to(
         position_ids.unsqueeze(0), [batch_size, seq_len]
     )
     position_ids = position_ids.reshape([batch_size * seq_len])
 
-    query_tv = query_ragged.__tensorvalue__()
-    key_tv = key_ragged.__tensorvalue__()
-    freqs_cis_tv = freqs_cis.__tensorvalue__()
-    position_ids_tv = position_ids.__tensorvalue__()
-
-    query_out_tv = rope_ragged_with_position_ids(
-        query_tv,
-        freqs_cis_tv,
-        position_ids_tv,
+    query_out = rope_ragged_with_position_ids(
+        query_ragged,
+        freqs_cis,
+        position_ids,
         interleaved=True,
-    )
-    key_out_tv = rope_ragged_with_position_ids(
-        key_tv,
-        freqs_cis_tv,
-        position_ids_tv,
+    ).reshape([batch_size, seq_len, num_heads, head_dim])
+    key_out = rope_ragged_with_position_ids(
+        key_ragged,
+        freqs_cis,
+        position_ids,
         interleaved=True,
-    )
-
-    query_out = Tensor.from_graph_value(query_out_tv).reshape(
-        [batch_size, seq_len, num_heads, head_dim]
-    )
-    key_out = Tensor.from_graph_value(key_out_tv).reshape(
-        [batch_size, seq_len, num_heads, head_dim]
-    )
+    ).reshape([batch_size, seq_len, num_heads, head_dim])
     return query_out, key_out
 
 
@@ -116,22 +132,37 @@ def _flash_attention(
     *,
     scale: float,
 ) -> Tensor:
-    """Run ``flash_attention_gpu`` with a NULL mask.
-
-    Bridges the experimental ``Tensor`` API to the legacy Mojo kernel
-    via :class:`TensorValue` unwrap / rewrap.
-    """
-    query_tv = query.__tensorvalue__()
-    key_tv = key.__tensorvalue__()
-    value_tv = value.__tensorvalue__()
-    out_tv = flash_attention_gpu(
-        query_tv,
-        key_tv,
-        value_tv,
+    """Run ``flash_attention_gpu`` with a NULL mask."""
+    return flash_attention_gpu(
+        query,
+        key,
+        value,
         mask_variant=MHAMaskVariant.NULL_MASK,
         scale=scale,
     )
-    return Tensor.from_graph_value(out_tv)
+
+
+def _linear(
+    in_dim: int,
+    out_dim: int,
+    *,
+    bias: bool,
+    quant_config: QuantConfig | None,
+) -> Linear | QuantizedLinear:
+    """Build a plain or quantized Linear per the NVFP4 plan.
+
+    ``QuantizedLinear``'s ``NVFP4Tensor`` weight flattens transparently
+    (``_TransparentKey`` in ``quant_linear.py``), so its checkpoint
+    names are exactly ``<prefix>.{weight,weight_scale,weight_scale_2,
+    input_scale}`` -- matching the converted BFL keys one-for-one.
+    ``quant_ops.matmul`` inside ``QuantizedLinear.forward`` dispatches
+    to the SM100 block-scaled FP4 matmul and returns bf16.
+    """
+    if quant_config is None:
+        return Linear(in_dim, out_dim, bias=bias)
+    return QuantizedLinear(
+        in_dim=in_dim, out_dim=out_dim, bias=bias, quant_config=quant_config
+    )
 
 
 class Flux2SwiGLU(Module[[Tensor], Tensor]):
@@ -151,8 +182,9 @@ class Flux2FeedForward(Module[[Tensor], Tensor]):
 
     Matches the legacy
     :class:`max.pipelines.architectures.flux2.layers.flux2_attention.Flux2FeedForward`
-    single-device path.  Sharding/quantization wiring is out of scope
-    for the single-GPU + BF16 first port.
+    single-device path, including the per-Linear NVFP4 quantization plan:
+    when ``quant_config`` is set both Linears are
+    :class:`~max.nn.common_layers.quant_linear.QuantizedLinear`.
     """
 
     def __init__(
@@ -162,6 +194,8 @@ class Flux2FeedForward(Module[[Tensor], Tensor]):
         mult: float = 3.0,
         inner_dim: int | None = None,
         bias: bool = False,
+        *,
+        quant_config: QuantConfig | None = None,
     ) -> None:
         if inner_dim is None:
             inner_dim = int(dim * mult)
@@ -173,9 +207,13 @@ class Flux2FeedForward(Module[[Tensor], Tensor]):
 
         # ``inner_dim * 2`` because the SwiGLU activation chunks the
         # output in half along the channel axis.
-        self.linear_in = Linear(dim, inner_dim * 2, bias=bias)
+        self.linear_in = _linear(
+            dim, inner_dim * 2, bias=bias, quant_config=quant_config
+        )
         self.act_fn = Flux2SwiGLU()
-        self.linear_out = Linear(inner_dim, dim_out, bias=bias)
+        self.linear_out = _linear(
+            inner_dim, dim_out, bias=bias, quant_config=quant_config
+        )
 
     def forward(self, x: Tensor) -> Tensor:
         """Apply ``linear_in -> SwiGLU -> linear_out``."""
@@ -232,7 +270,7 @@ class Flux2Modulation(
         )
 
 
-class Flux2Attention(Module[..., object]):
+class Flux2Attention(Module[..., Tensor | tuple[Tensor, Tensor]]):
     """Dual-stream joint image+text attention with optional encoder projections.
 
     Mirrors the legacy
@@ -257,6 +295,7 @@ class Flux2Attention(Module[..., object]):
         out_bias: bool = True,
         eps: float = 1e-5,
         out_dim: int | None = None,
+        quant: Flux2BlockQuant = Flux2BlockQuant(),  # noqa: B008
     ) -> None:
         self.head_dim = dim_head
         self.inner_dim = out_dim if out_dim is not None else dim_head * heads
@@ -264,39 +303,66 @@ class Flux2Attention(Module[..., object]):
         self.added_kv_proj_dim = added_kv_proj_dim
         out_dim = out_dim if out_dim is not None else query_dim
 
-        self.to_q = Linear(query_dim, self.inner_dim, bias=bias)
-        self.to_k = Linear(query_dim, self.inner_dim, bias=bias)
-        self.to_v = Linear(query_dim, self.inner_dim, bias=bias)
-        self.norm_q = RMSNorm(dim_head, eps=eps)
-        self.norm_k = RMSNorm(dim_head, eps=eps)
+        self.to_q = _linear(
+            query_dim, self.inner_dim, bias=bias, quant_config=quant.attn_qkv
+        )
+        self.to_k = _linear(
+            query_dim, self.inner_dim, bias=bias, quant_config=quant.attn_qkv
+        )
+        self.to_v = _linear(
+            query_dim, self.inner_dim, bias=bias, quant_config=quant.attn_qkv
+        )
+        self.norm_q = _QKNorm(dim_head, eps=eps)
+        self.norm_k = _QKNorm(dim_head, eps=eps)
         # Legacy stores the single output projection inside a
         # ``LayerList`` so checkpoints carry ``to_out.0.weight``.  Match
         # that layout via a single-element ``ModuleList`` here.
-        self.to_out = ModuleList[Linear](
-            [Linear(self.inner_dim, out_dim, bias=out_bias)]
+        self.to_out = ModuleList[Linear | QuantizedLinear](
+            [
+                _linear(
+                    self.inner_dim,
+                    out_dim,
+                    bias=out_bias,
+                    quant_config=quant.attn_out,
+                )
+            ]
         )
 
         self.norm_added_q: RMSNorm | None
         self.norm_added_k: RMSNorm | None
-        self.add_q_proj: Linear | None
-        self.add_k_proj: Linear | None
-        self.add_v_proj: Linear | None
-        self.to_add_out: Linear | None
+        self.add_q_proj: Linear | QuantizedLinear | None
+        self.add_k_proj: Linear | QuantizedLinear | None
+        self.add_v_proj: Linear | QuantizedLinear | None
+        self.to_add_out: Linear | QuantizedLinear | None
 
         if added_kv_proj_dim is not None:
-            self.norm_added_q = RMSNorm(dim_head, eps=eps)
-            self.norm_added_k = RMSNorm(dim_head, eps=eps)
+            self.norm_added_q = _QKNorm(dim_head, eps=eps)
+            self.norm_added_k = _QKNorm(dim_head, eps=eps)
             proj_bias = False if added_proj_bias is None else added_proj_bias
-            self.add_q_proj = Linear(
-                added_kv_proj_dim, self.inner_dim, bias=proj_bias
+            self.add_q_proj = _linear(
+                added_kv_proj_dim,
+                self.inner_dim,
+                bias=proj_bias,
+                quant_config=quant.added_attn_qkv,
             )
-            self.add_k_proj = Linear(
-                added_kv_proj_dim, self.inner_dim, bias=proj_bias
+            self.add_k_proj = _linear(
+                added_kv_proj_dim,
+                self.inner_dim,
+                bias=proj_bias,
+                quant_config=quant.added_attn_qkv,
             )
-            self.add_v_proj = Linear(
-                added_kv_proj_dim, self.inner_dim, bias=proj_bias
+            self.add_v_proj = _linear(
+                added_kv_proj_dim,
+                self.inner_dim,
+                bias=proj_bias,
+                quant_config=quant.added_attn_qkv,
             )
-            self.to_add_out = Linear(self.inner_dim, query_dim, bias=out_bias)
+            self.to_add_out = _linear(
+                self.inner_dim,
+                query_dim,
+                bias=out_bias,
+                quant_config=quant.added_attn_out,
+            )
         else:
             self.norm_added_q = None
             self.norm_added_k = None
@@ -310,7 +376,7 @@ class Flux2Attention(Module[..., object]):
         hidden_states: Tensor,
         encoder_hidden_states: Tensor | None = None,
         image_rotary_emb: tuple[Tensor, Tensor] | None = None,
-    ) -> object:
+    ) -> Tensor | tuple[Tensor, Tensor]:
         """Apply joint image+text attention.
 
         Args:
@@ -420,6 +486,7 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
         out_dim: int | None = None,
         mlp_ratio: float = 4.0,
         mlp_mult_factor: int = 2,
+        quant_config: QuantConfig | None = None,
     ) -> None:
         if mlp_mult_factor != 2:
             raise ValueError(
@@ -436,12 +503,17 @@ class Flux2ParallelSelfAttention(Module[..., Tensor]):
         self.mlp_mult_factor = mlp_mult_factor
 
         fused_dim = self.inner_dim * 3 + self.mlp_hidden_dim * mlp_mult_factor
-        self.to_qkv_mlp_proj = Linear(query_dim, fused_dim, bias=bias)
+        self.to_qkv_mlp_proj = _linear(
+            query_dim, fused_dim, bias=bias, quant_config=quant_config
+        )
         self.mlp_act_fn = Flux2SwiGLU()
-        self.norm_q = RMSNorm(dim_head, eps=eps)
-        self.norm_k = RMSNorm(dim_head, eps=eps)
-        self.to_out = Linear(
-            self.inner_dim + self.mlp_hidden_dim, out_dim, bias=out_bias
+        self.norm_q = _QKNorm(dim_head, eps=eps)
+        self.norm_k = _QKNorm(dim_head, eps=eps)
+        self.to_out = _linear(
+            self.inner_dim + self.mlp_hidden_dim,
+            out_dim,
+            bias=out_bias,
+            quant_config=quant_config,
         )
 
     def forward(

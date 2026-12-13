@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.gpu import block_idx, thread_idx
+from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
@@ -24,8 +24,8 @@ comptime SEG_SIZE = 256
 
 # ========================== KERNEL CODE ==========================
 def scan_kernel(
-    input: UnsafePointer[Float32, ImmutAnyOrigin],
-    output: UnsafePointer[Float32, MutAnyOrigin],
+    input: ImmPointer[Float32, ImmUntrackedOrigin],
+    output: MutPointer[Float32, MutUntrackedOrigin],
     N: UInt32,
 ):
     """Kogge-Stone scan with double-buffering using shared memory.
@@ -38,20 +38,20 @@ def scan_kernel(
     # Allocate shared memory for two buffers
     var bufferA = unsafe_stack_allocation[
         SEG_SIZE,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
     var bufferB = unsafe_stack_allocation[
         SEG_SIZE,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
 
     var tx = thread_idx.x
     var idx = block_idx.x * SEG_SIZE + tx
 
     # Read input into first buffer
-    bufferA[tx] = Scalar[DType.float32](input[idx])
+    bufferA[tx] = input[idx]
 
     # Ping-pong between buffers
     var in_buffer = bufferA
@@ -62,9 +62,9 @@ def scan_kernel(
         barrier()
         var addend = Float32(0.0)
         if tx >= stride:
-            addend = Float32(in_buffer[tx - stride])
+            addend = in_buffer[tx - stride]
         # Add it to output buffer position
-        out_buffer[tx] = Scalar[DType.float32](addend + Float32(in_buffer[tx]))
+        out_buffer[tx] = addend + in_buffer[tx]
 
         # Swap buffers
         var tmp = in_buffer
@@ -72,13 +72,13 @@ def scan_kernel(
         out_buffer = tmp
         stride *= 2
 
-    output[idx] = Float32(in_buffer[tx])
+    output[idx] = in_buffer[tx]
 
 
 # ========================== TEST CODE ==========================
 def cpu_scan(
-    input: UnsafePointer[mut=False, Float32, _],
-    output: UnsafePointer[mut=True, Float32, _],
+    input: ImmPointer[Float32, _],
+    output: MutPointer[Float32, _],
     N: UInt32,
 ):
     """CPU reference scan implementation.
@@ -99,13 +99,9 @@ def main() raises:
     comptime dtype = DType.float32
 
     # Allocate host memory
-    var h_input = alloc[Float32](N)
-    var h_output = alloc[Float32](N)
-    var h_ref = alloc[Float32](N)
-
-    # Initialize input
-    for i in range(N):
-        h_input[i] = 1.0
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
+    var h_ref = List(length=N, fill=Float32(0))
 
     print(
         (
@@ -138,7 +134,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_scan(h_input, h_ref, N)
+    cpu_scan(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var errors = 0
@@ -154,11 +150,6 @@ def main() raises:
                     h_output[i],
                 )
             errors += 1
-
-    # Cleanup
-    h_input.free()
-    h_output.free()
-    h_ref.free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

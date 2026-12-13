@@ -17,7 +17,7 @@
 
 from std.random import random_float64
 from std.math import ceildiv
-from std.gpu import block_idx, thread_idx
+from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
@@ -27,9 +27,9 @@ from std.memory import unsafe_stack_allocation
 
 
 def convolution_cached_tiled_2D_const_mem_kernel(
-    N: UnsafePointer[Float32, ImmutAnyOrigin],
-    F: UnsafePointer[Float32, ImmutAnyOrigin],
-    P: UnsafePointer[Float32, MutAnyOrigin],
+    N: ImmPointer[Float32, ImmUntrackedOrigin],
+    F: ImmPointer[Float32, ImmUntrackedOrigin],
+    P: MutPointer[Float32, MutUntrackedOrigin],
     width_dev: Int32,
     height_dev: Int32,
 ):
@@ -56,7 +56,7 @@ def convolution_cached_tiled_2D_const_mem_kernel(
     var N_s = unsafe_stack_allocation[
         TILE_DIM * TILE_DIM,
         Float32,
-        address_space=AddressSpace.SHARED,
+        address_space=.shared,
     ]()
 
     # Load input tile into shared memory
@@ -87,8 +87,9 @@ def convolution_cached_tiled_2D_const_mem_kernel(
                     and sCol < TILE_DIM
                 ):
                     # Data is in shared memory - use it (fast!)
-                    Pvalue += F[fRow * FILTER_WIDTH + fCol] * Float32(
-                        N_s[sRow * TILE_DIM + sCol]
+                    Pvalue += (
+                        F[fRow * FILTER_WIDTH + fCol]
+                        * N_s[sRow * TILE_DIM + sCol]
                     )
                 else:
                     # Data is NOT in shared memory - fetch from global memory
@@ -108,9 +109,9 @@ def convolution_cached_tiled_2D_const_mem_kernel(
 
 
 def convolution_cached_tiled_2d_const_mem(
-    h_in: UnsafePointer[mut=False, Float32, _],
-    h_filter: UnsafePointer[mut=False, Float32, _],
-    h_out: UnsafePointer[mut=True, Float32, _],
+    h_in: ImmPointer[Float32, _],
+    h_filter: ImmPointer[Float32, _],
+    h_out: MutPointer[Float32, _],
     width: Int,
     height: Int,
     ctx: DeviceContext,
@@ -166,11 +167,11 @@ def convolution_cached_tiled_2d_const_mem(
 
 
 def cpu_2d_conv(
-    inarr: UnsafePointer[mut=False, Float32, _],
-    outarr: UnsafePointer[mut=True, Float32, _],
+    inarr: ImmPointer[Float32, _],
+    outarr: MutPointer[Float32, _],
     width: Int,
     height: Int,
-    h_filter: UnsafePointer[mut=False, Float32, _],
+    h_filter: ImmPointer[Float32, _],
     filter_width: Int,
     r: Int,
 ):
@@ -208,23 +209,38 @@ def main() raises:
     var filter_elements = filter_width * filter_width
 
     # Allocate host memory
-    var h_in = alloc[Float32](in_elements)
-    var h_filter = alloc[Float32](filter_elements)
-    var h_out = alloc[Float32](in_elements)
-    var h_ref = alloc[Float32](in_elements)
+    var h_in = List(length=in_elements, fill=Float32(0))
+    var h_filter = List(length=filter_elements, fill=Float32(0))
+    var h_out = List(length=in_elements, fill=Float32(0))
+    var h_ref = List(length=in_elements, fill=Float32(0))
 
     # Initialize input and filter with random values
     for i in range(in_elements):
-        h_in[i] = random_float64().cast[DType.float32]()
+        h_in[i] = random_float64().cast[.float32]()
     for i in range(filter_elements):
-        h_filter[i] = random_float64().cast[DType.float32]()
+        h_filter[i] = random_float64().cast[.float32]()
 
     # Run GPU convolution
     with DeviceContext() as ctx:
-        convolution_cached_tiled_2d_const_mem(h_in, h_filter, h_out, w, h, ctx)
+        convolution_cached_tiled_2d_const_mem(
+            h_in.unsafe_ptr(),
+            h_filter.unsafe_ptr(),
+            h_out.unsafe_ptr(),
+            w,
+            h,
+            ctx,
+        )
 
     # Run CPU reference
-    cpu_2d_conv(h_in, h_ref, w, h, h_filter, filter_width, FILTER_RADIUS)
+    cpu_2d_conv(
+        h_in.unsafe_ptr(),
+        h_ref.unsafe_ptr(),
+        w,
+        h,
+        h_filter.unsafe_ptr(),
+        filter_width,
+        FILTER_RADIUS,
+    )
 
     # Verify results
     var errors = 0
@@ -252,9 +268,3 @@ def main() raises:
         print("FAILED: Total errors:", errors)
     else:
         print("SUCCESS: All values match!")
-
-    # Cleanup
-    h_in.free()
-    h_filter.free()
-    h_out.free()
-    h_ref.free()

@@ -16,13 +16,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
-from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams
-from max.nn.transformer import ReturnHiddenStates, ReturnLogits
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import KVCacheConfig, MAXModelConfig, PipelineConfig
 from max.pipelines.lib.interfaces.arch_config import (
@@ -32,12 +30,14 @@ from max.pipelines.modeling.config_enums import SupportedEncoding
 from transformers import AutoConfig
 from typing_extensions import Self, override
 
+from ..llama3.decoder import Llama3DecoderConfig
 from ..llama3.model_config import Llama3Config
 
 
 @dataclass(kw_only=True)
-class Olmo2Config(Llama3Config):
+class Olmo2Config(Llama3DecoderConfig):
     """Implementation of MAXModelConfig for Olmo2 models.
+
     Olmo2 models use a different approach for head_dim calculation compared to Llama3.
     Llama3 calculates head_dim as hidden_size // num_attention_heads,
     Olmo2 models have an explicit head_dim field in their configuration.
@@ -57,26 +57,34 @@ class Olmo2Config(Llama3Config):
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
+        *,
+        allow_kv_head_replication: bool = False,
     ) -> KVCacheParams:
         """Olmo2 does not support data parallelism; delegate to grouped-attention default."""
         if pipeline_config.model.data_parallel_degree > 1:
             raise ValueError(
                 "Data parallelism is not supported for Olmo2 models"
             )
-        return ArchConfigWithStoredKVParams.construct_kv_params(
+        kv_params = ArchConfigWithStoredKVParams.construct_kv_params(
             huggingface_config,
             pipeline_config,
             devices,
             kv_cache_config,
             cache_dtype,
+            allow_kv_head_replication=allow_kv_head_replication,
         )
+        assert isinstance(kv_params, KVCacheParams)
+        return kv_params
 
     @staticmethod
     def calculate_attention_multiplier(huggingface_config: AutoConfig) -> float:
         """The attention multiplier for Olmo2 models.
+
         Uses the explicit head_dim from the config instead of calculating it.
+
         Args:
             huggingface_config: The HuggingFace configuration object.
+
         Returns:
             The attention multiplier value.
         """
@@ -94,6 +102,8 @@ class Olmo2Config(Llama3Config):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         model_config = model_config or pipeline_config.model
         huggingface_config = model_config.huggingface_config
@@ -103,7 +113,9 @@ class Olmo2Config(Llama3Config):
                 "but config could not be loaded. "
                 "Please ensure the model repository contains a valid config.json file."
             )
-        return cls.initialize_from_config(pipeline_config, huggingface_config)
+        return cls.initialize_from_config(
+            pipeline_config, huggingface_config, max_seq_len=max_seq_len
+        )
 
     @classmethod
     def initialize_from_config(
@@ -111,6 +123,8 @@ class Olmo2Config(Llama3Config):
         pipeline_config: PipelineConfig,
         huggingface_config: AutoConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes an Olmo2Config instance from pipeline and HuggingFace configuration.
 
@@ -126,13 +140,17 @@ class Olmo2Config(Llama3Config):
             pipeline_config: The MAX Engine pipeline configuration.
             huggingface_config: The HuggingFace model configuration object.
             model_config: The MAX Engine model configuration.
+            max_seq_len: The maximum sequence length to size the KV cache for.
 
         Returns:
             An initialized Olmo2Config instance.
         """
         # Get the base config from Llama3Config
         base_config = Llama3Config.initialize_from_config(
-            pipeline_config, huggingface_config, model_config
+            pipeline_config,
+            huggingface_config,
+            model_config,
+            max_seq_len=max_seq_len,
         )
 
         kv_cache_config = pipeline_config.model.kv_cache
@@ -187,35 +205,4 @@ class Olmo2Config(Llama3Config):
             logits_scaling=base_config.logits_scaling,
             data_parallel_degree=base_config.data_parallel_degree,
             quantization_encoding=base_config.quantization_encoding,
-        )
-
-    def finalize(
-        self,
-        huggingface_config: AutoConfig,
-        state_dict: dict[str, WeightData],
-        return_logits: ReturnLogits,
-        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
-        norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
-        attention_bias: bool = False,
-    ) -> None:
-        """Define parameters that can't be determined just from the pipeline config.
-
-        Delegates to the parent Llama3Config.finalize() method.
-
-        Args:
-            huggingface_config: The HuggingFace model configuration object.
-            state_dict: The model's state dictionary containing weights.
-            return_logits: Whether to return the last token, all tokens or a
-                variable number of logits.
-            return_hidden_states: Whether to return hidden states.
-            norm_method: The normalization method to use.
-            attention_bias: Whether to include bias in attention projections.
-        """
-        super().finalize(
-            huggingface_config=huggingface_config,
-            state_dict=state_dict,
-            return_logits=return_logits,
-            return_hidden_states=return_hidden_states,
-            norm_method=norm_method,
-            attention_bias=attention_bias,
         )

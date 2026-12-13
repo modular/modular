@@ -17,7 +17,6 @@ for NVIDIA SM100 GPUs, including the generic (non-blockscale), blockwise-scale,
 and sparse (with optional FP8 KV cache) variants.
 """
 
-from std.memory import UnsafePointer
 
 from kv_cache.types import KVCacheT
 from nn.attention.mha_operand import MHAOperand
@@ -29,10 +28,9 @@ from .mla_prefill_generic import mla_sm100_prefill_generic
 from .mla_prefill_blockscale import mla_sm100_prefill_blockscale
 from .mla_prefill_sparse_utils import MLASparseConfig
 from .mla_prefill_sparse import mla_prefill_sparse
-from .mla_prefill_sparse_kv_fp8 import mla_prefill_sparse_fp8
 
 
-@always_inline
+@inline(.always)
 def mla_sm100_prefill[
     output_type: DType,
     q_type: DType,
@@ -51,15 +49,13 @@ def mla_sm100_prefill[
     # -1 => V width == nope width (DeepSeek); resolved in `MLAConfig.__init__`.
     v_depth: Int = -1,
 ](
-    output: TileTensor[output_type, address_space=AddressSpace.GENERIC, ...],
-    q: TileTensor[q_type, address_space=AddressSpace.GENERIC, ...],
+    output: TileTensor[output_type, address_space=.generic, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     k: KVType,
     v: VType,
     k_rope: KRopeType,
     mask_functor: MaskType,
-    valid_length: TileTensor[
-        DType.uint32, address_space=AddressSpace.GENERIC, ...
-    ],
+    valid_length: TileTensor[.uint32, address_space=.generic, ...],
     max_prompt_len: MaxPromptLenType,
     scale: Float32,
     batch_size: Int,
@@ -106,7 +102,7 @@ def mla_sm100_prefill[
         ctx: GPU device context.
     """
     comptime assert (
-        output_type == DType.bfloat16
+        output_type == .bfloat16
     ), "Only support bfloat16 output for SM100 MLA prefill"
     comptime assert (
         KVType.dtype == VType.dtype
@@ -162,7 +158,7 @@ def mla_sm100_prefill[
         )
 
 
-@always_inline
+@inline(.always)
 def mla_sm100_prefill_sparse[
     output_type: DType,
     q_type: DType,
@@ -173,14 +169,12 @@ def mla_sm100_prefill_sparse[
     v_depth: Int,
     indices_stride: Int,
 ](
-    output: TileTensor[output_type, address_space=AddressSpace.GENERIC, ...],
-    q: TileTensor[q_type, address_space=AddressSpace.GENERIC, ...],
+    output: TileTensor[output_type, address_space=.generic, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     kv_cache: cache_t,
-    indices: TileTensor[DType.uint32, address_space=AddressSpace.GENERIC, ...],
-    topk_lengths: TileTensor[
-        DType.uint32, address_space=AddressSpace.GENERIC, ...
-    ],
-    attn_sink_ptr: Optional[UnsafePointer[Float32, ImmutAnyOrigin]],
+    indices: TileTensor[.uint32, address_space=.generic, ...],
+    topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     scale: Float32,
     ctx: DeviceContext,
 ) raises:
@@ -257,16 +251,8 @@ def mla_sm100_prefill_sparse[
     )
 
 
-# SM100 host launch wrapper. Deliberately NOT `@always_inline`: this wrapper's
-# transitively-inlined FP8 host launch path (the INT64-packed gather4 K+V TMA
-# descriptor construction, `mla_prefill_sparse_fp8` below) is a large store
-# chain. If it inlines into the model's giant fused host `region_0`, LLVM's SLP
-# vectorizer goes quadratic (`BoUpSLP::calculateDependencies` O(n^2) alias
-# queries) and the GLM-5.2 FP8-cache model compile blows up (~66 min vs ~15 for
-# bf16-cache). `@no_inline` keeps the store chain in its own small function
-# where SLP is cheap. Host-side only — the device kernel body is unchanged.
-@no_inline
-def mla_sm100_prefill_sparse_fp8[
+@inline(.always)
+def mla_sm100_prefill_sparse_window[
     output_type: DType,
     q_type: DType,
     cache_t: KVCacheT,
@@ -274,78 +260,72 @@ def mla_sm100_prefill_sparse_fp8[
     num_q_heads: Int,
     qk_depth: Int,
     v_depth: Int,
-    indices_stride: Int,
-    scale_block_size: Int,
+    window: Int,
 ](
-    output: TileTensor[output_type, address_space=AddressSpace.GENERIC, ...],
-    q: TileTensor[q_type, address_space=AddressSpace.GENERIC, ...],
+    output: TileTensor[output_type, address_space=.generic, ...],
+    q: TileTensor[q_type, address_space=.generic, ...],
     kv_cache: cache_t,
-    indices: TileTensor[DType.uint32, address_space=AddressSpace.GENERIC, ...],
-    topk_lengths: TileTensor[
-        DType.uint32, address_space=AddressSpace.GENERIC, ...
-    ],
-    attn_sink_ptr: Optional[UnsafePointer[Float32, ImmutAnyOrigin]],
-    scales_ptr: UnsafePointer[Float32, ImmutAnyOrigin],
+    indices: TileTensor[.uint32, address_space=.generic, ...],
+    topk_lengths: TileTensor[.uint32, address_space=.generic, ...],
+    attn_sink_ptr: Optional[ImmPointer[Float32, ImmAnyOrigin]],
     scale: Float32,
+    input_row_offsets: Optional[ImmPointer[UInt32, ImmAnyOrigin]],
+    num_seqs: Int,
     ctx: DeviceContext,
 ) raises:
-    """FP8 KV-cache variant of ``mla_sm100_prefill_sparse``.
+    """Sparse MLA prefill of a sliding-window layer (BF16, SM100).
 
-    Thin wrapper around ``mla_prefill_sparse_fp8`` that builds the
-    ``MLASparseConfig`` from the passed dimensions.  The FP8 KV cache
-    uses ``DType.float8_e4m3fn`` storage with one Float32 scale per
-    physical KV token supplied via ``scales_ptr``.
+    Like `mla_sm100_prefill_sparse`, for a layer whose index row of token `t`
+    is its causal window: the cache positions `max(t - window + 1, 0) .. t`
+    in order, valid entries first and `-1` after them, as the decode kernels
+    read it (`SparseRowLayout`). Consecutive tokens' windows share all but a
+    few keys, so a CTA pair packs `128 / num_q_heads` consecutive tokens of
+    one sequence into one 128-row MMA tile and gathers their
+    `window + tokens - 1` distinct keys once, instead of padding each token's
+    `num_q_heads` rows to a 64-row tile. Row `r` of the tile masks the keys
+    outside its own token's window. At 16 heads this is 8 tokens a pair.
 
     Parameters:
-        output_type: Output element type (BF16).
+        output_type: Output element type (the width of `q_type`).
         q_type: Query element type (BF16).
-        cache_t: FP8 KV cache type (``DType.float8_e4m3fn``).
-        num_q_heads: Number of query heads (128 for DSv3.2).
-        qk_depth: Per-head Q/K depth (576 for DSv3.2).
-        v_depth: Per-head V depth (512 for DSv3.2).
-        indices_stride: Per-query indices buffer stride (= top-k count).
-        scale_block_size: Quantization block size along the depth axis.
-            ``0`` selects no-scale mode: FP8 latents are read at unit scale
-            (no dequant, ``scales_ptr`` unused / may be null), mirroring the
-            sparse-decode read of today's scale-less MLA latent cache — the
-            current DSv3.2 production path. ``>= qk_depth`` selects tensorwise
-            scaling (one scale per KV token). A smaller positive value (e.g.
-            32) selects cache-native blockwise scaling: MLA stores one
-            ``ceildiv(qk_depth, scale_block_size)``-wide scale vector per token
-            over the full latent, K consumes all of it and V the first
-            ``ceildiv(v_depth, scale_block_size)`` blocks, so a single
-            ``scales_ptr`` (stride ``ceildiv(qk_depth, sbs)``) serves both.
+        cache_t: Paged MLA KV cache type.
+        num_q_heads: Heads per rank. Only 16 is covered by the tests.
+        qk_depth: Per-head Q/K depth (576).
+        v_depth: Per-head V depth (512).
+        window: Keys a token reads, a multiple of 128 (512 for Hy4).
 
     Args:
-        output: Output tile tensor ``[total_q_tokens, num_q_heads, v_depth]``.
-        q: Query tile tensor ``[total_q_tokens, num_q_heads, qk_depth]``.
-        kv_cache: Paged MLA FP8 KV cache for the current layer.
-        indices: Per-query gather4 indices (uint32).
-        topk_lengths: Per-query effective top-k count.
-        attn_sink_ptr: Optional attention sink (pass ``None`` to skip).
-        scales_ptr: FP8 dequantization scales in ``get_tma_row`` space, laid
-            out ``[total_phys_rows, ceildiv(qk_depth, scale_block_size)]``
-            (i.e. ``k.scales_raw_ptr()`` for the paged cache).
+        output: `[total_q_tokens, num_q_heads, v_depth]`.
+        q: `[total_q_tokens, num_q_heads, qk_depth]`.
+        kv_cache: Paged MLA KV cache for the current layer.
+        indices: `[total_q_tokens, window]` physical rows, as in
+            `mla_sm100_prefill_sparse`. Row `t` must be the window described
+            above: the kernel reads one row per slice of tokens and the own
+            key of each row after it, and takes a token's position from the
+            cache length, so a row with any other layout gives wrong output.
+        topk_lengths: Ignored. The kernel derives each row's valid count from
+            its position.
+        attn_sink_ptr: Optional per-head attention sink, `num_q_heads` floats.
         scale: Softmax scale.
+        input_row_offsets: Query row offsets of the batch, `num_seqs + 1`
+            entries. A slice of tokens never crosses a sequence.
+        num_seqs: Sequences in the batch.
         ctx: GPU device context.
     """
-    comptime cta_group = 2 if num_q_heads == 128 else 1
-    comptime b_topk = 128 if num_q_heads == 128 else 64
-    comptime config = MLASparseConfig[
-        q_type, b_topk_=b_topk, cta_group_=cta_group
-    ](
+    comptime assert num_q_heads == 16, "only the 16-head window layer is tested"
+    comptime config = MLASparseConfig[q_type, b_topk_=128, cta_group_=2](
         num_q_heads=num_q_heads,
         num_kv_heads=1,
         qk_depth=qk_depth,
         v_depth=v_depth,
-        indices_stride=indices_stride,
+        indices_stride=window,
         group=num_q_heads,
+        pack=128 // num_q_heads,
     )
-    mla_prefill_sparse_fp8[
+    mla_prefill_sparse[
         config=config,
         group=num_q_heads,
         q_depth=qk_depth,
-        scale_block_size=scale_block_size,
     ](
         output,
         q,
@@ -353,8 +333,9 @@ def mla_sm100_prefill_sparse_fp8[
         indices,
         topk_lengths,
         attn_sink_ptr,
-        scales_ptr,
         scale,
-        Int32(indices_stride),
+        Int32(window),
         ctx,
+        input_row_offsets,
+        num_seqs,
     )

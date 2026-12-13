@@ -15,14 +15,22 @@
 
 from __future__ import annotations
 
-from max.driver import Device
+from dataclasses import dataclass
+
+from max import functional as F
+from max.driver import CPU, Device
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn.common_layers.rotary_embedding import RotaryEmbedding
-from max.experimental.tensor import Tensor
-from max.pipelines.architectures.gemma4.layers.rotary_embedding import (
-    ProportionalScalingParams,
-)
+from max.nn.common_layers.rotary_embedding import RotaryEmbedding
+from max.tensor import Tensor
+
+
+@dataclass
+class ProportionalScalingParams:
+    """Scaling parameters for proportional RoPE frequency scaling."""
+
+    partial_rotary_factor: float
+    """If less than 1.0, inverse frequencies will be returned for the first
+    fraction of the head_dim. Defaults to 1.0."""
 
 
 class ProportionalRotaryEmbedding(RotaryEmbedding):
@@ -62,13 +70,13 @@ class ProportionalRotaryEmbedding(RotaryEmbedding):
         nope_angles = n // 2 - rope_angles
 
         iota = F.arange(
-            0, 2 * rope_angles, step=2, dtype=DType.float64, device=self.device
+            0, 2 * rope_angles, step=2, dtype=DType.float64, device=CPU()
         )
-        inv_freqs = F.cast(1.0 / (self.theta ** (iota / n)), DType.float32)
+        inv_freqs = (1.0 / (self.theta ** (iota / n))).cast(DType.float32)
 
         if nope_angles > 0:
             zeros = Tensor.zeros(
-                [nope_angles], dtype=DType.float32, device=self.device
+                [nope_angles], dtype=DType.float32, device=CPU()
             )
             inv_freqs = F.concat([inv_freqs, zeros], axis=0)
         return inv_freqs

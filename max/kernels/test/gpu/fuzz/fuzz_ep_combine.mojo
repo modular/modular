@@ -41,7 +41,7 @@
 # that carried the bug) and the wild write lands in this device's own combine
 # receive buffer where the redzone/memcheck oracle guards it.
 
-from std.gpu import global_idx
+from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.math import ceildiv
 from std.random import randint, randn, seed
@@ -49,12 +49,14 @@ from std.sys import size_of
 from std.sys.defines import get_defined_int
 
 from layout import Idx, TileTensor
-from layout.tile_layout import row_major
+from layout.layout import row_major
 from shmem.ep_comm import (
+    EP_NO_INPUT_SCALES,
     BF16TokenFormat,
     EPLocalSyncCounters,
     combine_async_kernel,
     dispatch_async_kernel,
+    NullExpertLoad,
     dispatch_wait_kernel,
 )
 
@@ -105,8 +107,10 @@ def si_dist_name(d: Int) -> String:
     return "valid"
 
 
-def corrupt_src_info_kernel(
-    src_info: UnsafePointer[Int32, MutAnyOrigin],
+def corrupt_src_info_kernel[
+    src_info_origin: MutOrigin
+](
+    src_info: MutPointer[Int32, src_info_origin],
     n_rows_dev: Int32,
     bad_src_idx: Int32,
     bad_topk_idx: Int32,
@@ -118,7 +122,7 @@ def corrupt_src_info_kernel(
     """
     # `Int` is not device-passable; widen the fixed-width arg.
     var n_rows = Int(n_rows_dev)
-    var gid = Int(global_idx.x)
+    var gid = global_idx.x
     if gid < n_rows:
         src_info[gid * 2] = bad_src_idx
         src_info[gid * 2 + 1] = bad_topk_idx
@@ -155,7 +159,7 @@ def bad_indices(dist: Int) raises -> Tuple[Int32, Int32]:
     if dist == SI_SENTINEL:
         return (Int32(-1), Int32(-1))
     if dist == SI_INTMAX:
-        return (Int32.MAX, Int32(0))
+        return (Int32.max, Int32(0))
     # SI_VALID: caller skips corruption.
     return (Int32(0), Int32(0))
 
@@ -174,32 +178,32 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     comptime hw_info = type_of(ctx).default_device_info
 
     # ----- buffers (single device, single slot) -----
-    var dispatch_send = ctx.enqueue_create_buffer[DType.uint8](
+    var dispatch_send = ctx.enqueue_create_buffer[.uint8](
         n_tokens_per_rank * msg_bytes
     )
-    var dispatch_recv = ctx.enqueue_create_buffer[DType.uint8](
+    var dispatch_recv = ctx.enqueue_create_buffer[.uint8](
         max_recv_num_tokens * msg_bytes
     )
-    var dispatch_recv_count = ctx.enqueue_create_buffer[DType.uint64](n_experts)
-    ctx.enqueue_memset(dispatch_recv_count, UInt64.MAX_FINITE)
+    var dispatch_recv_count = ctx.enqueue_create_buffer[.uint64](n_experts)
+    ctx.enqueue_memset(dispatch_recv_count, UInt64.max_finite)
 
-    var combine_send = ctx.enqueue_create_buffer[DType.uint8](
+    var combine_send = ctx.enqueue_create_buffer[.uint8](
         max_recv_num_tokens * combine_msg_bytes
     )
     # The OOB target: a garbage src_idx makes the combine write land outside
     # this buffer (redzone / memcheck guards it).
-    var combine_recv = ctx.enqueue_create_buffer[DType.uint8](
+    var combine_recv = ctx.enqueue_create_buffer[.uint8](
         n_tokens_per_rank * top_k * combine_msg_bytes
     )
-    var combine_recv_count = ctx.enqueue_create_buffer[DType.uint64](n_experts)
-    ctx.enqueue_memset(combine_recv_count, UInt64.MAX_FINITE)
+    var combine_recv_count = ctx.enqueue_create_buffer[.uint64](n_experts)
+    ctx.enqueue_memset(combine_recv_count, UInt64.max_finite)
 
-    var atomic_counters = ctx.enqueue_create_buffer[DType.int32](
+    var atomic_counters = ctx.enqueue_create_buffer[.int32](
         EPLocalSyncCounters[n_experts].total_size()
     )
     ctx.enqueue_memset(atomic_counters, Int32(0))
 
-    var topk_ids_dev = ctx.enqueue_create_buffer[DType.int32](
+    var topk_ids_dev = ctx.enqueue_create_buffer[.int32](
         n_tokens_per_rank * top_k
     )
     var input_tokens_dev = ctx.enqueue_create_buffer[input_type](
@@ -208,23 +212,25 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     var dispatch_out_dev = ctx.enqueue_create_buffer[input_type](
         max_recv_num_tokens * hidden_size
     )
-    var row_offsets_dev = ctx.enqueue_create_buffer[DType.uint32](
+    var row_offsets_dev = ctx.enqueue_create_buffer[.uint32](
         n_local_experts + 1
     )
-    var expert_ids_dev = ctx.enqueue_create_buffer[DType.int32](n_local_experts)
-    var src_info_dev = ctx.enqueue_create_buffer[DType.int32](
+    var expert_ids_dev = ctx.enqueue_create_buffer[.int32](n_local_experts)
+    var src_info_dev = ctx.enqueue_create_buffer[.int32](
         max_recv_num_tokens * 2
     )
 
     # ----- legitimate inputs: random unique top-k expert ids + token values
-    var host_topk = alloc[Int32](n_tokens_per_rank * top_k)
-    var host_tokens = alloc[Scalar[input_type]](n_tokens_per_rank * hidden_size)
+    var host_topk = List(length=n_tokens_per_rank * top_k, fill=Int32(0))
+    var host_tokens = List(
+        length=n_tokens_per_rank * hidden_size, fill=Scalar[input_type](0)
+    )
     seed(0)
-    randint(host_topk, n_tokens_per_rank * top_k, 0, n_experts - 1)
+    randint(host_topk, 0, n_experts - 1)
     # Make each token's top-k expert ids unique (a token isn't sent to one
     # expert twice).
     for tok in range(n_tokens_per_rank):
-        var base = host_topk + tok * top_k
+        var base = host_topk.unsafe_ptr().unsafe_offset(tok * top_k)
 
         def dup() {imm} -> Int:
             for i in range(top_k):
@@ -235,9 +241,9 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
 
         var d = dup()
         while d != -1:
-            randint(base + d, 1, 0, n_experts - 1)
+            randint(base.unsafe_offset(d), 1, 0, n_experts - 1)
             d = dup()
-    randn(host_tokens, n_tokens_per_rank * hidden_size)
+    randn(host_tokens)
     ctx.enqueue_copy(topk_ids_dev, host_topk)
     ctx.enqueue_copy(input_tokens_dev, host_tokens)
 
@@ -249,45 +255,49 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     var expert_ids_layout = row_major[n_local_experts]()
     var src_info_layout = row_major((Idx[max_recv_num_tokens], Idx[2]))
 
-    var topk_ids_t = TileTensor[
-        mut=False, DType.int32, type_of(topk_ids_layout)
-    ](ptr=topk_ids_dev.unsafe_ptr(), layout=topk_ids_layout)
+    var topk_ids_t = TileTensor[mut=False, .int32, type_of(topk_ids_layout)](
+        ptr=topk_ids_dev.unsafe_ptr(), layout=topk_ids_layout
+    )
     var input_tokens_t = TileTensor[
         mut=False, input_type, type_of(input_tokens_layout)
     ](ptr=input_tokens_dev.unsafe_ptr(), layout=input_tokens_layout)
     var out_t = TileTensor[input_type, type_of(out_layout)](
         ptr=dispatch_out_dev.unsafe_ptr(), layout=out_layout
     )
-    var row_offsets_t = TileTensor[DType.uint32, type_of(row_offsets_layout)](
+    var row_offsets_t = TileTensor[.uint32, type_of(row_offsets_layout)](
         ptr=row_offsets_dev.unsafe_ptr(), layout=row_offsets_layout
     )
-    var expert_ids_t = TileTensor[DType.int32, type_of(expert_ids_layout)](
+    var expert_ids_t = TileTensor[.int32, type_of(expert_ids_layout)](
         ptr=expert_ids_dev.unsafe_ptr(), layout=expert_ids_layout
     )
-    var src_info_t = TileTensor[DType.int32, type_of(src_info_layout)](
+    var src_info_t = TileTensor[.int32, type_of(src_info_layout)](
         ptr=src_info_dev.unsafe_ptr(), layout=src_info_layout
     )
 
     var format_handler = token_fmt_type(out_t)
 
-    var recv_bufs = Array[UnsafePointer[UInt8, MutAnyOrigin], n_ranks](
-        uninitialized=True
-    )
-    recv_bufs[0] = dispatch_recv.unsafe_ptr().as_unsafe_any_origin()
-    var recv_count_bufs = Array[UnsafePointer[UInt64, MutAnyOrigin], n_ranks](
-        uninitialized=True
-    )
-    recv_count_bufs[0] = dispatch_recv_count.unsafe_ptr().as_unsafe_any_origin()
-    var combine_recv_bufs = Array[UnsafePointer[UInt8, MutAnyOrigin], n_ranks](
-        uninitialized=True
-    )
-    combine_recv_bufs[0] = combine_recv.unsafe_ptr().as_unsafe_any_origin()
-    var combine_recv_count_bufs = Array[
-        UnsafePointer[UInt64, MutAnyOrigin], n_ranks
-    ](uninitialized=True)
-    combine_recv_count_bufs[
-        0
-    ] = combine_recv_count.unsafe_ptr().as_unsafe_any_origin()
+    var recv_bufs: Array[MutPointer[UInt8, MutUntrackedOrigin], n_ranks] = [
+        dispatch_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+    ]
+    var recv_count_bufs: Array[
+        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+    ] = [
+        dispatch_recv_count.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ](),
+    ]
+    var combine_recv_bufs: Array[
+        MutPointer[UInt8, MutUntrackedOrigin], n_ranks
+    ] = [
+        combine_recv.unsafe_ptr().unsafe_origin_cast[MutUntrackedOrigin](),
+    ]
+    var combine_recv_count_bufs: Array[
+        MutPointer[UInt64, MutUntrackedOrigin], n_ranks
+    ] = [
+        combine_recv_count.unsafe_ptr().unsafe_origin_cast[
+            MutUntrackedOrigin
+        ](),
+    ]
 
     var counters = EPLocalSyncCounters[n_experts](atomic_counters.unsafe_ptr())
 
@@ -304,6 +314,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         n_ranks,  # p2p world size
         token_fmt_type,
         use_shmem=False,
+        InputScalesFnType=type_of(EP_NO_INPUT_SCALES),
     ]
     comptime dispatch_wait = dispatch_wait_kernel[
         hw_info.max_thread_block_size,
@@ -340,11 +351,12 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         recv_count_bufs,
         counters,
         Int32(0),
+        host_args=(EP_NO_INPUT_SCALES,),
         grid_dim=hw_info.sm_count,
         block_dim=hw_info.max_thread_block_size,
     )
     ctx.enqueue_function[dispatch_wait](
-        token_fmt_type(out_t),
+        format_handler,
         row_offsets_t,
         expert_ids_t,
         src_info_t,
@@ -352,6 +364,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
         dispatch_recv_count.unsafe_ptr(),
         counters,
         Int32(0),
+        NullExpertLoad(),
         grid_dim=hw_info.sm_count,
         block_dim=hw_info.max_thread_block_size,
     )
@@ -360,7 +373,7 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     # ----- stamp the fuzzed src_info distribution (the stale-row condition) ---
     if spec.dist != SI_VALID:
         var pair = bad_indices(spec.dist)
-        ctx.enqueue_function[corrupt_src_info_kernel](
+        ctx.enqueue_function[corrupt_src_info_kernel[origin_of(src_info_dev)]](
             src_info_dev.unsafe_ptr(),
             Int32(max_recv_num_tokens),
             pair[0],
@@ -372,8 +385,8 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     # ----- the kernel under test: combine send_tokens_back uses src_info as a
     # ----- write offset. A garbage offset is the SERVOPT-1458 wild write.
     ctx.enqueue_function[combine_async](
-        out_t.as_immut(),
-        src_info_t.as_immut(),
+        out_t.as_imm(),
+        src_info_t.as_imm(),
         combine_send.unsafe_ptr(),
         combine_recv_bufs,
         combine_recv_count_bufs,
@@ -384,8 +397,9 @@ def run_one_case(ctx: DeviceContext, spec: CaseSpec) raises:
     )
     ctx.synchronize()
 
-    host_topk.free()
-    host_tokens.free()
+    # These lists' last use is an async copy; keep them alive past the sync.
+    _ = host_topk^
+    _ = host_tokens^
     _ = dispatch_send
     _ = dispatch_recv
     _ = dispatch_recv_count
@@ -416,26 +430,16 @@ def main() raises:
 
     if mode == "single":
         var dist = flag_int(args, "--dist", SI_ROW_OOB)
-        print("FUZZ_SINGLE dist=", dist, "(", si_dist_name(dist), ")")
+        print(t"FUZZ_SINGLE dist= {dist} ( {si_dist_name(dist)} )")
         with DeviceContext() as ctx:
             run_one_case(ctx, CaseSpec(dist))
         print("FUZZ_RESULT verdict=PASS")
         return
 
     print(
-        "=== fuzz_ep_combine seed=",
-        the_seed,
-        "budget=",
-        the_budget,
-        "hidden_size=",
-        hidden_size,
-        "top_k=",
-        top_k,
-        "n_experts=",
-        n_experts,
-        "n_tokens_per_rank=",
-        n_tokens_per_rank,
-        "===",
+        t"=== fuzz_ep_combine seed= {the_seed} budget="
+        t" {the_budget} hidden_size= {hidden_size} top_k= {top_k} n_experts="
+        t" {n_experts} n_tokens_per_rank= {n_tokens_per_rank} ==="
     )
     var specs = gen_specs(the_budget)
     with DeviceContext() as ctx:

@@ -34,15 +34,14 @@ the same way; `_run_block_dim_invariance` turns that argument into evidence.
 """
 
 from std.collections import Set
-from std.gpu import WARP_SIZE, block_idx
+from max.gpu import block_idx
 from max.gpu.host import DeviceBuffer, DeviceContext
 from std.math import min
 from std.random import rand
 from std.testing import assert_equal, assert_true
-from std.utils.index import Index
 from std.utils.numerics import min_or_neg_inf, nan
 
-from layout import TensorLayout, TileTensor, row_major
+from layout import Coord, TensorEngine, TensorLayout, TileTensor, row_major
 
 from nn.attention.gpu.sparse_indexer_common import block_select_topk
 
@@ -57,9 +56,11 @@ comptime MODE_ALL_NAN = 4  # all NaN -> no selectable winner
 def _select_test_kernel[
     ScoresLT: TensorLayout,
     OutLT: TensorLayout,
+    ScoresEngine: TensorEngine,
+    OutEngine: TensorEngine,
 ](
-    scores: TileTensor[DType.float32, ScoresLT, MutAnyOrigin],
-    out_idxs: TileTensor[DType.int32, OutLT, MutAnyOrigin],
+    scores: TileTensor[.float32, ScoresLT, MutAnyOrigin, Engine=ScoresEngine],
+    out_idxs: TileTensor[.int32, OutLT, MutAnyOrigin, Engine=OutEngine],
     num_blocks_dev: Int32,
     k_dev: Int32,
 ):
@@ -67,21 +68,13 @@ def _select_test_kernel[
     var k = Int(k_dev)
     comptime assert scores.flat_rank == 2 and out_idxs.flat_rank == 2
     var row = block_idx.x
-    var s_lt = scores.to_layout_tensor()
-    var o_lt = out_idxs.to_layout_tensor()
-    var scores_row = rebind[UnsafePointer[Scalar[DType.float32], MutAnyOrigin]](
-        s_lt.ptr_at_offset(Index(row, 0))
-    )
-    var out_row = rebind[UnsafePointer[Scalar[DType.int32], MutAnyOrigin]](
-        o_lt.ptr_at_offset(Index(row, 0))
-    )
-    block_select_topk[DType.float32, DType.int32](
-        scores_row, num_blocks, k, out_row
-    )
+    var scores_row = scores.ptr_at_offset(Coord(row, 0))
+    var out_row = out_idxs.ptr_at_offset(Coord(row, 0))
+    block_select_topk[.float32, DType.int32](scores_row, num_blocks, k, out_row)
 
 
 def _host_topk_set(
-    scores: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+    scores: MutPointer[Float32, MutAnyOrigin],
     num_blocks: Int,
     k: Int,
 ) -> Set[Int]:
@@ -104,7 +97,7 @@ def _host_topk_set(
 
 
 def _fill_row(
-    row_ptr: UnsafePointer[mut=True, Scalar[DType.float32], _],
+    row_ptr: MutPointer[Float32, _],
     num_blocks: Int,
     k: Int,
     mode: Int,
@@ -121,10 +114,10 @@ def _fill_row(
             row_ptr[j] = Float32(1000.0 + Float32(k - 1 - j))
     elif mode == MODE_ALL_DEAD:
         for j in range(num_blocks):
-            row_ptr[j] = min_or_neg_inf[DType.float32]()
+            row_ptr[j] = min_or_neg_inf[.float32]()
     elif mode == MODE_ALL_NAN:
         for j in range(num_blocks):
-            row_ptr[j] = nan[DType.float32]()
+            row_ptr[j] = nan[.float32]()
 
 
 def _run_case(
@@ -136,29 +129,24 @@ def _run_case(
     ctx: DeviceContext,
 ) raises:
     print(
-        "  case: num_rows=",
-        num_rows,
-        " num_blocks=",
-        num_blocks,
-        " k=",
-        k,
-        " force_idx=",
-        force_idx,
-        " mode=",
-        mode,
+        t"  case: num_rows= {num_rows}  num_blocks= {num_blocks}  k= {k} "
+        t" force_idx= {force_idx}  mode= {mode}"
     )
     var n_scores = num_rows * num_blocks
     var n_out = num_rows * k
 
-    var scores_host = ctx.enqueue_create_host_buffer[DType.float32](n_scores)
-    var out_host = ctx.enqueue_create_host_buffer[DType.int32](n_out)
+    var scores_host = ctx.enqueue_create_host_buffer[.float32](n_scores)
+    var out_host = ctx.enqueue_create_host_buffer[.int32](n_out)
 
     if mode == MODE_RANDOM:
         rand(scores_host.as_span())
     else:
         for r in range(num_rows):
             _fill_row(
-                scores_host.unsafe_ptr() + r * num_blocks, num_blocks, k, mode
+                scores_host.unsafe_ptr().unsafe_offset(r * num_blocks),
+                num_blocks,
+                k,
+                mode,
             )
     # Force a known block to a large value in every row; it must be selected.
     if force_idx >= 0:
@@ -170,24 +158,27 @@ def _run_case(
     # write to scores[-1] for row 0 (the pre-guard OOB) would land on this
     # canary, so the readback below detects it.
     var canary = Float32(13371337.0)
-    var scores_dev = ctx.enqueue_create_buffer[DType.float32](n_scores + 1)
-    var stage = ctx.enqueue_create_host_buffer[DType.float32](n_scores + 1)
+    var scores_dev = ctx.enqueue_create_buffer[.float32](n_scores + 1)
+    var stage = ctx.enqueue_create_host_buffer[.float32](n_scores + 1)
     stage[0] = canary
     for j in range(n_scores):
         stage[1 + j] = scores_host[j]
     ctx.enqueue_copy(dst_buf=scores_dev, src_buf=stage)
 
-    var out_dev = ctx.enqueue_create_buffer[DType.int32](n_out)
+    var out_dev = ctx.enqueue_create_buffer[.int32](n_out)
     out_dev.enqueue_fill(Int32(-2))  # poison: must be overwritten
 
-    var data_buf = DeviceBuffer[DType.float32](
-        ctx, scores_dev.unsafe_ptr() + 1, n_scores, owning=False
+    var data_buf = DeviceBuffer[.float32](
+        ctx, scores_dev.unsafe_ptr().unsafe_offset(1), n_scores, owning=False
     )
     var scores_t = TileTensor(data_buf, row_major((num_rows, num_blocks)))
     var out_t = TileTensor(out_dev, row_major((num_rows, k)))
 
     comptime kernel = _select_test_kernel[
-        type_of(scores_t).LayoutType, type_of(out_t).LayoutType
+        type_of(scores_t).LayoutType,
+        type_of(out_t).LayoutType,
+        type_of(scores_t).Engine,
+        type_of(out_t).Engine,
     ]
     ctx.enqueue_function[kernel](
         scores_t,
@@ -201,12 +192,12 @@ def _run_case(
 
     # Read back the buffer (with its leading canary) and confirm the guard
     # element was not overwritten -- i.e. no `scores[-1]` write occurred.
-    var full_host = ctx.enqueue_create_host_buffer[DType.float32](n_scores + 1)
+    var full_host = ctx.enqueue_create_host_buffer[.float32](n_scores + 1)
     ctx.enqueue_copy(dst_buf=full_host, src_buf=scores_dev)
     ctx.synchronize()
     assert_equal(full_host[0], canary, "OOB write to scores[-1] before row 0")
 
-    var host_ptr = rebind[UnsafePointer[Scalar[DType.float32], MutAnyOrigin]](
+    var host_ptr = rebind[MutPointer[Float32, MutAnyOrigin]](
         scores_host.unsafe_ptr()
     )
     var no_winner = mode == MODE_ALL_DEAD or mode == MODE_ALL_NAN
@@ -266,7 +257,9 @@ def _run_case(
 
         if mode == MODE_RANDOM:
             # Tie-free: exact set must match the independent host reference.
-            var expected = _host_topk_set(host_ptr + base, num_blocks, k)
+            var expected = _host_topk_set(
+                host_ptr.unsafe_offset(base), num_blocks, k
+            )
             for e in expected:
                 assert_true(e in got, "kernel missed an expected top-k index")
         elif mode == MODE_BOUNDARY_TIE:
@@ -281,7 +274,7 @@ def _launch_select(
     num_rows: Int,
     num_blocks: Int,
     k: Int,
-    scores_host: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+    scores_host: MutPointer[Float32, MutAnyOrigin],
     block_dim: Int,
     ctx: DeviceContext,
 ) raises -> List[Int32]:
@@ -294,19 +287,22 @@ def _launch_select(
     var n_scores = num_rows * num_blocks
     var n_out = num_rows * k
 
-    var stage = ctx.enqueue_create_host_buffer[DType.float32](n_scores)
+    var stage = ctx.enqueue_create_host_buffer[.float32](n_scores)
     for j in range(n_scores):
         stage[j] = scores_host[j]
-    var scores_dev = ctx.enqueue_create_buffer[DType.float32](n_scores)
+    var scores_dev = ctx.enqueue_create_buffer[.float32](n_scores)
     ctx.enqueue_copy(dst_buf=scores_dev, src_buf=stage)
 
-    var out_dev = ctx.enqueue_create_buffer[DType.int32](n_out)
+    var out_dev = ctx.enqueue_create_buffer[.int32](n_out)
     out_dev.enqueue_fill(Int32(-2))  # poison: must be overwritten
 
     var scores_t = TileTensor(scores_dev, row_major((num_rows, num_blocks)))
     var out_t = TileTensor(out_dev, row_major((num_rows, k)))
     comptime kernel = _select_test_kernel[
-        type_of(scores_t).LayoutType, type_of(out_t).LayoutType
+        type_of(scores_t).LayoutType,
+        type_of(out_t).LayoutType,
+        type_of(scores_t).Engine,
+        type_of(out_t).Engine,
     ]
     ctx.enqueue_function[kernel](
         scores_t,
@@ -317,7 +313,7 @@ def _launch_select(
         block_dim=block_dim,
     )
 
-    var out_host = ctx.enqueue_create_host_buffer[DType.int32](n_out)
+    var out_host = ctx.enqueue_create_host_buffer[.int32](n_out)
     ctx.enqueue_copy(dst_buf=out_host, src_buf=out_dev)
     ctx.synchronize()
     var out = List[Int32](capacity=n_out)
@@ -337,9 +333,9 @@ def _run_block_dim_invariance(
 ) raises:
     """Every legal CTA width must emit a bit-identical `out_idxs`.
 
-    The ladder is derived from `WARP_SIZE` rather than hard-coded, because the
+    The ladder is derived from `warp_size` rather than hard-coded, because the
     contract is "a positive multiple of the warp size, at most 1024" and a
-    wave-64 arch has no legal 32-wide block. `3 * WARP_SIZE` is deliberate: the
+    wave-64 arch has no legal 32-wide block. `3 * warp_size` is deliberate: the
     contract admits non-power-of-two widths, and the prefill launcher's
     `align_up(..., WARP_SIZE)` sizing rule can land on one.
 
@@ -348,33 +344,31 @@ def _run_block_dim_invariance(
     would actually catch a width-dependent tiebreak.
     """
     print(
-        "  block_dim invariance: num_rows=",
-        num_rows,
-        " num_blocks=",
-        num_blocks,
-        " k=",
-        k,
-        " mode=",
-        mode,
+        t"  block_dim invariance: num_rows= {num_rows}  num_blocks="
+        t" {num_blocks}  k= {k}  mode= {mode}"
     )
     var n_scores = num_rows * num_blocks
-    var scores_host = ctx.enqueue_create_host_buffer[DType.float32](n_scores)
+    var scores_host = ctx.enqueue_create_host_buffer[.float32](n_scores)
     if mode == MODE_RANDOM:
         rand(scores_host.as_span())
     else:
         for r in range(num_rows):
             _fill_row(
-                scores_host.unsafe_ptr() + r * num_blocks, num_blocks, k, mode
+                scores_host.unsafe_ptr().unsafe_offset(r * num_blocks),
+                num_blocks,
+                k,
+                mode,
             )
     ctx.synchronize()
-    var host_ptr = rebind[UnsafePointer[Scalar[DType.float32], MutAnyOrigin]](
+    var host_ptr = rebind[MutPointer[Float32, MutAnyOrigin]](
         scores_host.unsafe_ptr()
     )
 
+    comptime warp_size = ctx.default_device_info.warp_size
     var bdims = List[Int]()
     for mult in [1, 2, 3, 4, 8, 16, 32]:
-        if mult * WARP_SIZE <= 1024:
-            bdims.append(mult * WARP_SIZE)
+        if mult * warp_size <= 1024:
+            bdims.append(mult * warp_size)
 
     var reference = _launch_select(
         num_rows, num_blocks, k, host_ptr, bdims[0], ctx

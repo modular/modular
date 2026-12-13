@@ -22,6 +22,7 @@ Concrete context classes
    TextContext
    TextAndVisionContext
    PixelContext
+   AudioContext
 
 Generation status
 -----------------
@@ -65,6 +66,7 @@ Type variables
    TextGenerationContextType
    VLMContextType
    PixelGenerationContextType
+   AudioGenerationContextType
 
 Sampling
 --------
@@ -110,6 +112,29 @@ Token management
    :template: autosummary/attribute.rst
 
    TokenSlice
+
+Video
+-----
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/class.rst
+
+   SampledVideo
+   VideoSource
+   VideoStreamInfo
+
+.. autosummary::
+   :nosignatures:
+   :toctree: generated
+   :template: autosummary/function.rst
+
+   decode_video_frames
+   open_video_container
+   plan_frame_indices
+   probe_video
+   validate_video
 
 Grammar and structured output
 ------------------------------
@@ -172,6 +197,8 @@ Exceptions
    :template: autosummary/class.rst
 
    InputError
+   MediaBudgetExceeded
+   MediaDecodeError
    PromptTooLongError
 
 Validation functions

@@ -1,0 +1,34 @@
+load("//bazel:api.bzl", "modular_cc_binary")
+
+package(default_visibility = ["//Mojo:consumers"])
+
+modular_cc_binary(
+    name = "compilation-server",
+    srcs = glob([
+        "*.cpp",
+        "*.h",
+    ]),
+    dynamic_deps = [
+        "@llvm-project//llvm:LLVM",
+        "//MLRT:Driver/Compilation",
+        "//AsyncRT:RuntimeGlobals",
+        "//Support:Globals",
+        "//bazel/internal:MLIR",
+    ],
+    deps = [
+        "//AsyncRT:Runtime",
+        "//AsyncRT:RuntimeGlobals.static",
+        "//Init",
+        "//Mojo:MojoTooling",
+        "//Mojo:ObjectCompiler",
+        "//Mojo:Pipeline",
+        "//Mojo:Support",
+        "//Mojo:ToolCommon",
+        "//Mojo/tools/common/lsp-protocol",
+        "//Support:Base",
+        "//Support:Context",
+        "//Support:Globals.static",
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:MlirLspServerLib",
+    ],
+)

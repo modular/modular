@@ -34,14 +34,19 @@ owns the numerics, this one owns the wiring.
 """
 
 from std.memory import bitcast
-from std.sys import has_amd_gpu_accelerator, simd_width_of, size_of
+from std.sys import simd_width_of, size_of
 from std.testing import assert_equal, assert_true
 from std.utils.index import Index
 
-from max.gpu.host import DeviceBuffer, DeviceContext, get_gpu_target
+from max.gpu.host import (
+    DeviceBuffer,
+    DeviceContext,
+    get_gpu_target,
+    default_accelerator,
+)
 from layout import Coord, TileTensor, row_major
 
-from comm import MAX_GPUS, Signal, group_end, group_start
+from comm import Signal, group_end, group_start
 from comm.allgather_rmsnorm import (
     _dispatch_ag_norm_quant,
     allgather_rmsnorm,
@@ -72,7 +77,7 @@ def _gathered_value[dtype: DType](row: Int, col: Int) -> Scalar[dtype]:
 
 def _run_case[
     in_dtype: DType, ngpus: Int, num_cols: Int, route_two_launch: Bool = False
-](num_rows: Int, list_of_ctx: List[DeviceContext]) raises:
+](num_rows: Int, list_of_ctx: List[DeviceContext[]]) raises:
     """Byte-compare the fused epilogue against gather+norm followed by quantize.
 
     Arm B always enters through `_dispatch_ag_norm_quant`; `route_two_launch`
@@ -97,20 +102,18 @@ def _run_case[
     var normed_fused = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var sum_ref = List[DeviceBuffer[in_dtype]](capacity=ngpus)
     var sum_fused = List[DeviceBuffer[in_dtype]](capacity=ngpus)
-    var quant_ref = List[DeviceBuffer[DType.float8_e4m3fn]](capacity=ngpus)
-    var quant_fused = List[DeviceBuffer[DType.float8_e4m3fn]](capacity=ngpus)
-    var scales_ref = List[DeviceBuffer[DType.float8_e8m0fnu]](capacity=ngpus)
-    var scales_fused = List[DeviceBuffer[DType.float8_e8m0fnu]](capacity=ngpus)
-    var signal_buffers = List[DeviceBuffer[DType.uint8]](capacity=ngpus)
-    var rank_sigs = Array[UnsafePointer[Signal, MutAnyOrigin], MAX_GPUS](
-        uninitialized=True
-    )
+    var quant_ref = List[DeviceBuffer[.float8_e4m3fn]](capacity=ngpus)
+    var quant_fused = List[DeviceBuffer[.float8_e4m3fn]](capacity=ngpus)
+    var scales_ref = List[DeviceBuffer[.float8_e8m0fnu]](capacity=ngpus)
+    var scales_fused = List[DeviceBuffer[.float8_e8m0fnu]](capacity=ngpus)
+    var signal_buffers = List[DeviceBuffer[.uint8]](capacity=ngpus)
 
-    var gamma_host = List(length=num_cols, fill=Scalar[in_dtype](0))
-    for c in range(num_cols):
-        gamma_host[c] = (Float64(c + num_cols) / Float64(num_cols)).cast[
+    var gamma_host = List[Scalar[in_dtype]](
+        length=num_cols,
+        fill_with=lambda c: (Float64(c + num_cols) / Float64(num_cols)).cast[
             in_dtype
-        ]()
+        ](),
+    )
 
     for i in range(ngpus):
         var shard_rows = config.rank_units(i)
@@ -144,31 +147,29 @@ def _run_case[
         sum_ref.append(list_of_ctx[i].enqueue_create_buffer[in_dtype](full_n))
         sum_fused.append(list_of_ctx[i].enqueue_create_buffer[in_dtype](full_n))
         quant_ref.append(
-            list_of_ctx[i].enqueue_create_buffer[DType.float8_e4m3fn](full_n)
+            list_of_ctx[i].enqueue_create_buffer[.float8_e4m3fn](full_n)
         )
         quant_fused.append(
-            list_of_ctx[i].enqueue_create_buffer[DType.float8_e4m3fn](full_n)
+            list_of_ctx[i].enqueue_create_buffer[.float8_e4m3fn](full_n)
         )
         scales_ref.append(
-            list_of_ctx[i].enqueue_create_buffer[DType.float8_e8m0fnu](
+            list_of_ctx[i].enqueue_create_buffer[.float8_e8m0fnu](
                 num_rows * scale_cols
             )
         )
         scales_fused.append(
-            list_of_ctx[i].enqueue_create_buffer[DType.float8_e8m0fnu](
+            list_of_ctx[i].enqueue_create_buffer[.float8_e8m0fnu](
                 num_rows * scale_cols
             )
         )
 
         signal_buffers.append(
-            list_of_ctx[i].create_buffer_sync[DType.uint8](size_of[Signal]())
+            list_of_ctx[i].create_buffer_sync[.uint8](size_of[Signal]())
         )
-        rank_sigs[i] = (
-            signal_buffers[i]
-            .unsafe_ptr()
-            .bitcast[Signal]()
-            .as_unsafe_any_origin()
-        )
+
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
+    )
 
     for i in range(ngpus):
         init_signal_buffer(signal_buffers[i], list_of_ctx[i])
@@ -176,9 +177,7 @@ def _run_case[
         list_of_ctx[i].synchronize()
 
     comptime ShardType = TileTensor[
-        in_dtype,
-        type_of(row_major(Coord(Index(0, num_cols)))),
-        ImmutAnyOrigin,
+        in_dtype, type_of(row_major(Coord(Index(0, num_cols)))), ImmAnyOrigin
     ]
     comptime FullType = TileTensor[
         mut=True,
@@ -188,28 +187,28 @@ def _run_case[
     ]
     comptime QuantType = TileTensor[
         mut=True,
-        DType.float8_e4m3fn,
+        .float8_e4m3fn,
         type_of(row_major(Coord(Index(0, num_cols)))),
         MutAnyOrigin,
     ]
     comptime ScaleType = TileTensor[
         mut=True,
-        DType.float8_e8m0fnu,
+        .float8_e8m0fnu,
         type_of(row_major(Coord(Index(0, scale_cols)))),
         MutAnyOrigin,
     ]
     comptime GammaType = TileTensor[
-        in_dtype, type_of(row_major(Coord(Index(0)))), ImmutAnyOrigin
+        in_dtype, type_of(row_major(Coord(Index(0)))), ImmAnyOrigin
     ]
 
-    var in_shards = Array[ShardType, ngpus](uninitialized=True)
-    comptime for i in range(ngpus):
-        in_shards[i] = ShardType(
-            rebind[UnsafePointer[Scalar[in_dtype], ImmutAnyOrigin]](
+    var in_shards = Array[ShardType, ngpus](
+        fill_with=lambda i: ShardType(
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 shard_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(config.rank_units(i), num_cols))),
         )
+    )
 
     # --- Arm A: the shipping two-kernel chain. ---
     group_start()
@@ -225,7 +224,7 @@ def _run_case[
                 row_major(Coord(Index(num_rows, num_cols))),
             ),
             GammaType(
-                rebind[UnsafePointer[Scalar[in_dtype], ImmutAnyOrigin]](
+                rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                     gamma_dev[i].unsafe_ptr()
                 ),
                 row_major(Coord(Index(num_cols))),
@@ -287,36 +286,36 @@ def _run_case[
             row_major(Coord(Index(num_rows, num_cols))),
         )
         var gamma_view = GammaType(
-            rebind[UnsafePointer[Scalar[in_dtype], ImmutAnyOrigin]](
+            rebind[ImmPointer[Scalar[in_dtype], ImmAnyOrigin]](
                 gamma_dev[i].unsafe_ptr()
             ),
             row_major(Coord(Index(num_cols))),
         )
         var ctx_i = list_of_ctx[i]
 
-        # `@__copy_capture` is mandatory: without it these locals reach the
-        # device as host-stack pointers and the stores land out of bounds.
-        @__copy_capture(quant_view, scale_view)
-        @__parameter
-        @always_inline
+        # The `{var}` copies are mandatory: captured by reference, these
+        # locals reach the device as host-stack pointers and the stores land
+        # out of bounds.
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
         def mx_epilogue[
             width: Int
-        ](row: Int, col: Int, val: SIMD[in_dtype, width]):
+        ](row: Int, col: Int, val: SIMD[in_dtype, width]) {
+            var quant_view, var scale_view
+        }:
             comptime if route_two_launch:
                 # Poison: `threshold = 0` forces the two-launch branch, so the
                 # fused kernel must never reach this epilogue. Storing a byte
                 # the quantizer cannot emit is what makes the route visible to
                 # a compare that is otherwise blind to it.
                 if col < num_cols:
-                    quant_view.store[width=width](
-                        Coord(row, col),
-                        bitcast[DType.float8_e4m3fn](
-                            SIMD[DType.uint8, width](0x7F)
-                        ),
+                    quant_view.store(
+                        (row, col),
+                        bitcast[.float8_e4m3fn](SIMD[.uint8, width](0x7F)),
                     )
             else:
-                var quantized: SIMD[DType.float8_e4m3fn, width]
-                var e8m0: Scalar[DType.float8_e8m0fnu]
+                var quantized: SIMD[.float8_e4m3fn, width]
+                var e8m0: Float8_e8m0fnu
                 # The block max is a cross-lane reduction: lanes past
                 # `num_cols` must participate (carrying 0) but must not store.
                 quantized, e8m0 = quantize_mxfp8_lane_group[
@@ -325,17 +324,17 @@ def _run_case[
                     SF_VECTOR_SIZE=MXFP8_SF_VECTOR_SIZE,
                 ](val)
                 if col < num_cols:
-                    quant_view.store[width=width](Coord(row, col), quantized)
+                    quant_view.store((row, col), quantized)
                     if col % MXFP8_SF_VECTOR_SIZE == 0:
                         scale_view.store(
-                            Coord(row, col // MXFP8_SF_VECTOR_SIZE), e8m0
+                            (row, col // MXFP8_SF_VECTOR_SIZE), e8m0
                         )
 
         # This branch owes the SAME outputs as the fused one; dropping the
         # `quantize_mx_amd` leaves them stale and arm A catches it (verified).
-        @__parameter
-        @always_inline
-        def two_launch_with_quant() raises:
+        @inline(.always)
+        @__allow_legacy_any_origin_fields
+        def two_launch_with_quant() raises {imm}:
             comptime if not route_two_launch:
                 # Poison: `threshold = full_bytes` forces the fused branch, so
                 # being called at all means the routing inverted -- which the
@@ -357,10 +356,7 @@ def _run_case[
                 )
                 quantize_mx_amd(ctx_i, quant_view, scale_view, normed_view)
 
-        _dispatch_ag_norm_quant[
-            two_launch_with_quant=two_launch_with_quant,
-            quant_epilogue=mx_epilogue,
-        ](
+        _dispatch_ag_norm_quant(
             in_shards,
             normed_view,
             sum_view,
@@ -369,6 +365,8 @@ def _run_case[
             weight_offset,
             rank_sigs,
             ctx_i,
+            mx_epilogue,
+            two_launch_with_quant,
             threshold=threshold,
         )
     group_end()
@@ -383,10 +381,10 @@ def _run_case[
     var distinct_scales = List[UInt8]()
 
     for i in range(ngpus):
-        var qa = list_of_ctx[i].enqueue_create_host_buffer[DType.float8_e4m3fn](
+        var qa = list_of_ctx[i].enqueue_create_host_buffer[.float8_e4m3fn](
             full_n
         )
-        var qb = list_of_ctx[i].enqueue_create_host_buffer[DType.float8_e4m3fn](
+        var qb = list_of_ctx[i].enqueue_create_host_buffer[.float8_e4m3fn](
             full_n
         )
         var sa = list_of_ctx[i].enqueue_create_host_buffer[
@@ -406,8 +404,8 @@ def _run_case[
         list_of_ctx[i].synchronize()
 
         for e in range(full_n):
-            var a = bitcast[DType.uint8](qa[e])
-            var b = bitcast[DType.uint8](qb[e])
+            var a = bitcast[.uint8](qa[e])
+            var b = bitcast[.uint8](qb[e])
             if a != b:
                 total_quant_mismatch += 1
             if b != UInt8(0):
@@ -415,26 +413,18 @@ def _run_case[
             if na[e] != nb[e]:
                 total_normed_mismatch += 1
         for e in range(num_rows * scale_cols):
-            var a = bitcast[DType.uint8](sa[e])
-            var b = bitcast[DType.uint8](sb[e])
+            var a = bitcast[.uint8](sa[e])
+            var b = bitcast[.uint8](sb[e])
             if a != b:
                 total_scale_mismatch += 1
             if i == 0 and b not in distinct_scales:
                 distinct_scales.append(b)
 
     print(
-        "  M=",
-        num_rows,
-        " quant_mismatch=",
-        total_quant_mismatch,
-        " scale_mismatch=",
-        total_scale_mismatch,
-        " normed_mismatch=",
-        total_normed_mismatch,
-        " nonzero=",
-        nonzero_quant,
-        " distinct_scales=",
-        len(distinct_scales),
+        t"  M= {num_rows}  quant_mismatch= {total_quant_mismatch} "
+        t" scale_mismatch= {total_scale_mismatch}  normed_mismatch="
+        t" {total_normed_mismatch}  nonzero= {nonzero_quant}  distinct_scales="
+        t" {len(distinct_scales)}"
     )
 
     assert_equal(
@@ -470,11 +460,11 @@ def main() raises:
     if num_devices < 2:
         print("SKIPPED: needs at least 2 GPUs, found", num_devices)
         return
-    if not has_amd_gpu_accelerator():
+    if not default_accelerator().is_amd_gpu():
         print("SKIPPED: the MXFP8 quantize path is CDNA4-only")
         return
 
-    var list_of_ctx = List[DeviceContext]()
+    var list_of_ctx = List[DeviceContext[]]()
     for i in range(num_devices):
         list_of_ctx.append(DeviceContext(device_id=i))
     assert_true(enable_p2p(), "failed to enable P2P access between GPUs")

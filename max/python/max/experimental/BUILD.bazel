@@ -1,40 +1,12 @@
-load("//bazel:api.bzl", "modular_py_library", "requirement")
+load("//bazel:api.bzl", "modular_py_library")
 
 package(default_visibility = ["//max:consumers"])
 
+# Import shim: importing a removed V2 name raises ModuleNotFoundError naming
+# its V3 replacement, through the package attribute path and through the
+# per-name stub modules. The torch and cascade integrations are separate
+# packages.
 modular_py_library(
     name = "experimental",
-    srcs = [
-        "__init__.py",
-        "_passes.py",
-        "_tensor_repr.py",
-        "compile_pool.py",
-        "executor.py",
-        "random.py",
-        "realization_context.py",
-        "support.py",
-        "tensor.py",
-        "tree_utils.py",
-    ] + glob([
-        "functional/**/*.py",
-        "sharding/**/*.py",
-    ]),
-    # engine is used via engine.api.InferenceSession in realization_context.py
-    # interpreter is used via lazy import in realization_context.py
-    ignore_extra_deps = [
-        "//max/python/max/engine",
-        "//max/python/max:interpreter",
-    ],
-    deps = [
-        "//max/python/max:_core",
-        "//max/python/max:_mlir_context",
-        "//max/python/max:interpreter",
-        "//max/python/max/driver",
-        "//max/python/max/dtype",
-        "//max/python/max/engine",
-        "//max/python/max/graph",
-        "//max/python/max/mlir",
-        requirement("numpy"),
-        requirement("rich"),
-    ],
+    srcs = glob(["*.py"]),
 )

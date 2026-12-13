@@ -12,39 +12,44 @@
 # ===----------------------------------------------------------------------=== #
 
 
+import copy
+from contextlib import nullcontext
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock, call, patch
 
 import numpy as np
 import pytest
-from llguidance import LLMatcher
 from max.pipelines.context import (
-    EOSTracker,
-    GenerationStatus,
+    ImageMetadata,
     StructuredOutputRegionDelimiters,
+    TextAndVisionContext,
     TextContext,
     TokenBuffer,
 )
 from max.pipelines.context.context import FUTURE_TOKEN
-from max.pipelines.kv_cache.paged_kv_cache.block_manager import (
+from max.pipelines.kv_cache.paged_kv_cache._common import (
     _compute_seq_len,
 )
 from max.pipelines.lib import (
     OverlapTextGenerationPipeline,
     TextGenerationPipeline,
 )
+from max.pipelines.lib import graph_capture as capture_module
+from max.pipelines.lib.graph_capture import ServeGraphCaptureRunner
 from max.pipelines.lib.pipeline_variants.overlap_text_generation import (
     _MAX_GRAPH_CAPTURE_BATCH_SIZE,
     _OOB_IDX,
     MAGIC_DRAFT_TOKEN_ID,
     AsyncBatch,
     _host_mirror_realized_drafts,
+    _should_verify_drafts,
+    in_flight_draft_placeholders,
 )
 from max.pipelines.lib.pipeline_variants.utils import (
     StructuredOutputHelper,
     _count_token_subsequence,
-    update_context_and_prepare_responses,
+    update_spec_decode_context_and_prepare_responses,
 )
 from max.pipelines.lib.registry import get_pipeline_for_task
 from max.pipelines.modeling.types import (
@@ -52,7 +57,12 @@ from max.pipelines.modeling.types import (
     RequestID,
     TextGenerationInputs,
 )
+from max.pipelines.speculative.spec_width_policy import SpecWidthPolicy
 from max.support.math import ceildiv
+from max.tensor.validation import EagerUsageValidator
+
+# Marks a request as constrained; the tests never compile it.
+_SCHEMA = '{"type": "object"}'
 
 
 @pytest.mark.parametrize(
@@ -81,6 +91,14 @@ class _FakeMatcher:
 
     def is_stopped(self) -> bool:
         return self._s
+
+
+def _running_matcher(consumed: int) -> MagicMock:
+    """Returns a mock matcher that has not stopped and consumes ``consumed`` tokens."""
+    matcher = MagicMock()
+    matcher.try_consume_tokens = MagicMock(return_value=consumed)
+    matcher.is_stopped.return_value = False
+    return matcher
 
 
 def _fake_ctx(matcher: object, generated: list[int]) -> MagicMock:
@@ -132,6 +150,7 @@ def test_throws_if_enable_log_probs() -> None:
     pipeline = OverlapTextGenerationPipeline.__new__(
         OverlapTextGenerationPipeline
     )
+    pipeline._request_validator = EagerUsageValidator(enabled=False)
     request_id = RequestID()
     ctx = TextContext(
         request_id=request_id,
@@ -165,12 +184,15 @@ def test_forward_launched_before_sampling_processor_build() -> None:
     pipeline._spec_decode_state = None
     pipeline._prev_batch = None
     pipeline._disable_overlap = False
-    pipeline._max_pending_futures = 1
     pipeline._kv_manager = MagicMock()
+    pipeline._pipeline_model = MagicMock()
+    pipeline._request_validator = EagerUsageValidator(enabled=False)
 
     call_order: list[str] = []
 
     mock_model_outputs = MagicMock(name="model_outputs")
+    # A model that returns no tokens of its own takes the sampling path.
+    mock_model_outputs.next_tokens = None
     mock_sampling_processor = MagicMock(name="sampling_processor")
     mock_curr_batch = MagicMock(name="curr_batch")
 
@@ -215,6 +237,9 @@ def test_forward_launched_before_sampling_processor_build() -> None:
     pipeline._create_sampling_processor.assert_called_once_with(
         inputs.flat_batch
     )
+    pipeline._pipeline_model.finalize_kv_cache_writes.assert_called_once_with(
+        inputs.flat_batch
+    )
     # Reorder must not clear the deferred (overlapped) current batch.
     assert pipeline._prev_batch is mock_curr_batch
 
@@ -251,7 +276,8 @@ def test_warmup_graph_capture_batch_size(
     pipeline._kv_manager.effective_max_seq_length = 100 * 128
     pipeline._spec_decode_state = None
     pipeline._kv_manager.num_caches = 1
-    pipeline._fold_sampler_into_graph = False
+    pipeline._graph_capture_runner = None
+    assert not pipeline.graph_capture_ready
 
     with patch(
         "max.pipelines.lib.pipeline_variants.overlap_text_generation"
@@ -261,6 +287,10 @@ def test_warmup_graph_capture_batch_size(
         mock_runner_instance.warmup_pre_ready = MagicMock()
 
         pipeline.warmup_graph_capture()
+
+        assert pipeline.graph_capture_ready
+        mock_model.begin_captured_submission.assert_not_called()
+        mock_model.on_captured_submission_success.assert_not_called()
 
         call_kwargs = MockRunner.call_args.kwargs
         assert call_kwargs["model"] is mock_model.model
@@ -275,6 +305,42 @@ def test_warmup_graph_capture_batch_size(
             pipeline._max_graph_capture_batch_size
             == expected_capture_batch_size
         )
+
+
+def test_warmup_graph_capture_passes_the_table_up_to_the_capture_cap() -> None:
+    """Batch sizes past the capture cap run eager, so their rows are dropped."""
+    pipeline = OverlapTextGenerationPipeline.__new__(
+        OverlapTextGenerationPipeline
+    )
+    mock_model = MagicMock()
+    mock_model.model = MagicMock()
+    mock_model.max_seq_len = 2048
+    pipeline._pipeline_model = mock_model
+    pipeline._pipeline_config = MagicMock()
+    pipeline._max_batch_size = 3
+    pipeline._kv_manager = MagicMock()
+    mock_kv_params = MagicMock()
+    mock_kv_params.page_size = 128
+    mock_kv_params.num_draft_tokens = 3
+    mock_kv_params.num_draft_tokens_per_step = 1
+    pipeline._kv_manager.params = mock_kv_params
+    pipeline._kv_manager.effective_max_seq_length = 100 * 128
+    pipeline._kv_manager.num_caches = 1
+    pipeline._spec_decode_state = MagicMock()
+    pipeline._spec_decode_state.num_speculative_tokens = 3
+    pipeline._spec_width_policy = SpecWidthPolicy(
+        num_speculative_tokens=3, by_batch_size=[0, 3, 1, 1]
+    )
+
+    module = "max.pipelines.lib.pipeline_variants.overlap_text_generation"
+    with (
+        patch(f"{module}._MAX_GRAPH_CAPTURE_BATCH_SIZE", 2),
+        patch(f"{module}.ServeGraphCaptureRunner") as MockRunner,
+    ):
+        pipeline.warmup_graph_capture()
+
+    call_kwargs = MockRunner.call_args.kwargs
+    assert call_kwargs["widths_by_batch_size"] == [[3], [3], [1]]
 
 
 def _make_effective_cache_length_pipeline(
@@ -363,7 +429,6 @@ def test_effective_max_cache_length_covers_compute_seq_len(
     tokens.skip_processing(max_seq_len)
     boundary_ctx = SimpleNamespace(
         tokens=tokens,
-        pending_future_count=1,
         spec_decoding_state=SimpleNamespace(
             maybe_accepted_draft_tokens=[0] * num_draft_tokens
         ),
@@ -390,41 +455,102 @@ def test_effective_max_cache_length_capped_to_pool_capacity() -> None:
     assert pipeline._effective_max_cache_length == 128
 
 
-def _make_pipeline_config_mock(
-    *, enable_overlap: bool, pipeline_role: str
-) -> MagicMock:
+def test_overlap_enabled_gets_overlap_pipeline() -> None:
+    """Text generation uses the overlap pipeline when overlap is enabled."""
     config = MagicMock()
-    config.runtime.enable_overlap_scheduler = enable_overlap
-    config.runtime.pipeline_role = pipeline_role
+    config.runtime.enable_overlap_scheduler = True
     config.speculative = None
-    return config
-
-
-def test_prefill_only_gets_overlap_pipeline() -> None:
-    """Prefill-only DI workers use the overlap pipeline when overlap is enabled."""
-    config = _make_pipeline_config_mock(
-        enable_overlap=True, pipeline_role="prefill_only"
-    )
     result = get_pipeline_for_task(PipelineTask.TEXT_GENERATION, config)
     assert result is OverlapTextGenerationPipeline[TextContext]
 
 
-def test_decode_only_gets_overlap_pipeline() -> None:
-    """Decode-only workers use the overlap pipeline when overlap is enabled."""
-    config = _make_pipeline_config_mock(
-        enable_overlap=True, pipeline_role="decode_only"
+def _prefill_ctx(json_schema: str | None = None) -> TextContext:
+    return TextContext(
+        request_id=RequestID(),
+        max_length=1000,
+        tokens=TokenBuffer(np.array([1, 2, 3])),
+        json_schema=json_schema,
     )
-    result = get_pipeline_for_task(PipelineTask.TEXT_GENERATION, config)
-    assert result is OverlapTextGenerationPipeline[TextContext]
 
 
-def test_prefill_and_decode_gets_overlap_pipeline() -> None:
-    """Non-DI workers continue to use the overlap pipeline as before."""
-    config = _make_pipeline_config_mock(
-        enable_overlap=True, pipeline_role="prefill_and_decode"
+def _decode_ctx() -> TextContext:
+    ctx = _prefill_ctx()
+    ctx.update(7)
+    assert ctx.tokens.generated_length == 1
+    return ctx
+
+
+def _inputs(*contexts: TextContext) -> TextGenerationInputs[TextContext]:
+    """One replica's batch, so ``batch_type`` is derived the way it is in
+    production rather than restated by the test."""
+    return TextGenerationInputs(batches=[list(contexts)])
+
+
+def _vision_prefill_ctx() -> TextAndVisionContext:
+    tokens = np.array([51, 52, 53, 54, 98, 98, 98, 98, 59, 60], dtype=np.int64)
+    ctx = TextAndVisionContext(
+        request_id=RequestID(),
+        max_length=1000,
+        tokens=TokenBuffer(tokens),
+        images=[
+            ImageMetadata(
+                start_idx=4,
+                end_idx=8,
+                pixel_values=np.zeros((4, 3), dtype=np.float32),
+            )
+        ],
+        vision_token_ids=[98],
     )
-    result = get_pipeline_for_task(PipelineTask.TEXT_GENERATION, config)
-    assert result is OverlapTextGenerationPipeline[TextContext]
+    assert ctx.needs_vision_encoding
+    return ctx
+
+
+class TestShouldVerifyDrafts:
+    """Batch-level draft-verification gate for the spec-decode path."""
+
+    def test_pure_decode_batch_always_verifies(self) -> None:
+        batch = _inputs(_decode_ctx(), _decode_ctx())
+        assert _should_verify_drafts(batch, allow_mixed_batches=False)
+        assert _should_verify_drafts(batch, allow_mixed_batches=True)
+
+    def test_pure_prefill_batch_never_verifies(self) -> None:
+        batch = _inputs(_prefill_ctx(), _prefill_ctx())
+        assert not _should_verify_drafts(batch, allow_mixed_batches=False)
+        assert not _should_verify_drafts(batch, allow_mixed_batches=True)
+
+    def test_mixed_batch_verifies_only_when_allowed(self) -> None:
+        batch = _inputs(_prefill_ctx(), _decode_ctx())
+        assert not _should_verify_drafts(batch, allow_mixed_batches=False)
+        assert _should_verify_drafts(batch, allow_mixed_batches=True)
+
+    def test_mixed_batch_with_constrained_row_falls_back(self) -> None:
+        # Grammar-constrained rows force the all-or-nothing path even when
+        # mixed batches are allowed; the async bitmask machinery has no
+        # mixed-verify fill ownership.
+        constrained = _prefill_ctx(json_schema='{"type": "object"}')
+        batch = _inputs(constrained, _decode_ctx())
+        assert not _should_verify_drafts(batch, allow_mixed_batches=True)
+        # The same batch without the constraint verifies.
+        assert _should_verify_drafts(
+            _inputs(_prefill_ctx(), _decode_ctx()), allow_mixed_batches=True
+        )
+
+    def test_mixed_batch_with_vision_row_falls_back(self) -> None:
+        # Vision scatter indices are computed against the unmerged token
+        # layout (compute_windowed_merge_indices); a K>0 merge shifts row
+        # starts by +i*K, so a batch with an unencoded-image row keeps the
+        # all-or-nothing path.
+        batch = _inputs(_vision_prefill_ctx(), _decode_ctx())
+        assert not _should_verify_drafts(batch, allow_mixed_batches=True)
+        # A pure decode batch is unaffected by the vision history of its
+        # requests once every image is encoded.
+        assert _should_verify_drafts(
+            _inputs(_decode_ctx(), _decode_ctx()), allow_mixed_batches=True
+        )
+
+    def test_empty_batch_matches_all_decode_convention(self) -> None:
+        # An empty batch leaves batch_type at its TG default; keep parity.
+        assert _should_verify_drafts(_inputs(), allow_mixed_batches=False)
 
 
 def test_async_batch_sync_with_single_step_tokens() -> None:
@@ -488,112 +614,6 @@ def test_async_batch_sync_with_single_step_tokens() -> None:
         assert call_args[1]["overwrite_future"] is True
 
 
-def test_update_context_depth2_fifo_realize_and_eos_lag() -> None:
-    """Depth-2 sync path: FIFO realize with a live second placeholder.
-
-    Simulates schedule-ahead with two forwards in flight: both placeholders
-    are appended before the first sync. Each
-    ``update_context_and_prepare_responses`` call (the overlap sync path)
-    realizes only the OLDEST placeholder; the response it builds must exclude
-    the still-unrealized newer one. When the older step realizes EOS, the
-    context must be done at exactly that token even though the speculative
-    step ran past it; the extra token surfaces one sync later and is dropped
-    at the scheduler layer (released-request filtering), matching the depth-1
-    extra-token-after-EOS reconciliation.
-    """
-    ctx = TextContext(
-        request_id=RequestID("req-depth2"),
-        max_length=1000,
-        tokens=TokenBuffer(np.array([1, 2, 3], dtype=np.int64)),
-        eos_tracker=EOSTracker(eos_token_ids={42}),
-    )
-
-    # Two forwards enqueued back-to-back before any sync.
-    ctx.update_with_future_token(max_pending_futures=2)
-    ctx.update_with_future_token(max_pending_futures=2)
-    assert ctx.pending_future_count == 2
-
-    # Sync 1: step n's token realizes; step n+1's placeholder stays pending
-    # and must not leak into the response.
-    outputs = update_context_and_prepare_responses(
-        np.array([[10]], dtype=np.int32), [ctx], overwrite_future=True
-    )
-    assert outputs[ctx.request_id].tokens == [10]
-    assert ctx.pending_future_count == 1
-    assert ctx.tokens.all.tolist() == [1, 2, 3, 10, FUTURE_TOKEN]
-
-    # The scheduler enqueues forward n+2 before sync 2 (steady state depth 2).
-    ctx.update_with_future_token(max_pending_futures=2)
-    assert ctx.pending_future_count == 2
-
-    # Sync 2 realizes EOS on the older step: the context is done at that
-    # token, evaluated on the realized prefix only.
-    outputs = update_context_and_prepare_responses(
-        np.array([[42]], dtype=np.int32), [ctx], overwrite_future=True
-    )
-    assert outputs[ctx.request_id].tokens == [42]
-    assert outputs[ctx.request_id].final_status == (
-        GenerationStatus.END_OF_SEQUENCE
-    )
-    assert outputs[ctx.request_id].is_done
-    assert ctx.pending_future_count == 1
-
-    # Sync 3: the speculative step's token still realizes (its forward ran).
-    # The pipeline surfaces it, and the serving scheduler drops it because
-    # the request was released on sync 2 (text_generation_scheduler filters
-    # responses for requests no longer in the batch constructor).
-    outputs = update_context_and_prepare_responses(
-        np.array([[7]], dtype=np.int32), [ctx], overwrite_future=True
-    )
-    assert ctx.pending_future_count == 0
-    assert ctx.status == GenerationStatus.END_OF_SEQUENCE
-
-
-def test_depth2_max_length_status_lags_until_final_realize() -> None:
-    """MAXIMUM_LENGTH must not be reported while wanted tokens are in flight.
-
-    At depth 2, appending the placeholder for the FINAL in-bounds position
-    sets ``ctx.status = MAXIMUM_LENGTH`` while the previous position's token
-    is still unrealized. If a response reported that status immediately, the
-    serving scheduler would release the request and the final in-flight
-    token would be dropped (token loss at the max-length boundary). The
-    reported status must stay ACTIVE until the realized prefix actually
-    reaches ``max_length``.
-    """
-    # Prompt of 4, max_length 6 -> exactly 2 generated tokens are wanted.
-    ctx = TextContext(
-        request_id=RequestID("req-depth2-maxlen"),
-        max_length=6,
-        tokens=TokenBuffer(np.array([1, 2, 3, 4], dtype=np.int64)),
-    )
-
-    # Two forwards enqueued back-to-back (schedule-ahead): the second
-    # placeholder append reaches max_length and sets the sticky status.
-    ctx.update_with_future_token(max_pending_futures=2)
-    ctx.update_with_future_token(max_pending_futures=2)
-    assert ctx.status == GenerationStatus.MAXIMUM_LENGTH
-
-    # Sync 1 realizes the FIRST wanted token. The realized prefix (5) is
-    # still below max_length (6), so the response must NOT be done — the
-    # final token is still in flight.
-    outputs = update_context_and_prepare_responses(
-        np.array([[10]], dtype=np.int32), [ctx], overwrite_future=True
-    )
-    assert outputs[ctx.request_id].tokens == [10]
-    assert outputs[ctx.request_id].final_status == GenerationStatus.ACTIVE
-    assert not outputs[ctx.request_id].is_done
-
-    # Sync 2 realizes the final wanted token: now the response is done.
-    outputs = update_context_and_prepare_responses(
-        np.array([[11]], dtype=np.int32), [ctx], overwrite_future=True
-    )
-    assert outputs[ctx.request_id].tokens == [11]
-    assert outputs[ctx.request_id].final_status == (
-        GenerationStatus.MAXIMUM_LENGTH
-    )
-    assert outputs[ctx.request_id].is_done
-
-
 class TestUpdateWithFutureTokenStructuredOutput:
     """Tests for update_with_future_token behavior with structured output."""
 
@@ -610,8 +630,7 @@ class TestUpdateWithFutureTokenStructuredOutput:
             tokens=TokenBuffer(np.array([42, 67, 21])),
         )
         # Set up a mock matcher
-        mock_matcher = MagicMock()
-        mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+        mock_matcher = _running_matcher(consumed=1)
         ctx._matcher = mock_matcher
 
         initial_length = len(ctx.tokens.all)
@@ -669,8 +688,7 @@ class TestSyncAndProcessOutputsStructuredOutput:
                 tokens=TokenBuffer(np.array([42, 67, 21])),
             )
             ctx.grammar_enforced = True
-            mock_matcher = MagicMock()
-            mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+            mock_matcher = _running_matcher(consumed=1)
             ctx._matcher = mock_matcher
             # A real committed token bumps generated_length > 0 -- the only
             # state in which the FSM should advance.
@@ -746,8 +764,7 @@ class TestSyncAndProcessOutputsStructuredOutput:
             tokens=TokenBuffer(np.array([42, 67, 21, 11, 9])),
         )
         ctx.grammar_enforced = True
-        mock_matcher = MagicMock()
-        mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+        mock_matcher = _running_matcher(consumed=1)
         ctx._matcher = mock_matcher
 
         # Simulate the previous batch having been an intermediate chunked
@@ -793,8 +810,7 @@ class TestSyncAndProcessOutputsStructuredOutput:
             max_length=1000,
             tokens=TokenBuffer(np.array([42, 67, 21])),
         )
-        mock_matcher = MagicMock()
-        mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+        mock_matcher = _running_matcher(consumed=1)
         ctx._matcher = mock_matcher
 
         # Previous batch inputs
@@ -858,8 +874,7 @@ class TestSyncAndProcessOutputsStructuredOutput:
             tokens=TokenBuffer(np.array([42, 67, 21])),
         )
         ctx.tokens._actively_chunked = True  # Simulate chunked prefill
-        mock_matcher = MagicMock()
-        mock_matcher.try_consume_tokens = MagicMock(return_value=1)
+        mock_matcher = _running_matcher(consumed=1)
         ctx._matcher = mock_matcher
 
         mock_inputs = MagicMock()
@@ -909,17 +924,17 @@ class TestAdvanceFsmAndComputeBitmasks:
         # Mark as a continuing (non-initial-prompt) context so Part 2 writes
         # its row; is_initial_prompt=True causes Part 2 to skip the row.
         ctx._is_initial_prompt = False
-        mock_matcher = MagicMock(spec=LLMatcher)
         ret = 1 if always_accept else 0
-        mock_matcher.try_consume_tokens = MagicMock(return_value=ret)
+        mock_matcher = _running_matcher(consumed=ret)
         # Part 2 speculates on a deep copy of the matcher (never the real one),
         # so the rollback-across-rule-boundary desync cannot occur. Mirror the
         # accept behavior on the copy; tests reach it via
         # ``mock_matcher.deep_copy.return_value``.
-        mock_matcher.deep_copy.return_value = MagicMock(spec=LLMatcher)
+        mock_matcher.deep_copy.return_value = MagicMock()
         mock_matcher.deep_copy.return_value.try_consume_tokens = MagicMock(
             return_value=ret
         )
+        mock_matcher.deep_copy.return_value.is_stopped.return_value = False
         ctx._matcher = mock_matcher
         return ctx, mock_matcher
 
@@ -938,7 +953,9 @@ class TestAdvanceFsmAndComputeBitmasks:
 
         bitmask_out = np.zeros((1, 3, 2), dtype=np.int32)
 
-        with patch("llguidance.numpy.fill_next_token_bitmask") as mock_fill:
+        with patch(
+            "max.pipelines.lib.pipeline_variants.utils.StructuredOutputHelper._fill_slot_unless_matcher_dead"
+        ) as mock_fill:
             helper.advance_fsm_and_compute_bitmasks(
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 2), dtype=np.int64),
@@ -957,7 +974,9 @@ class TestAdvanceFsmAndComputeBitmasks:
         ctx, mock_matcher = self._make_context_with_matcher()
         bitmask_out = np.full((1, 3, 2), -1, dtype=np.int32)
 
-        with patch("llguidance.numpy.fill_next_token_bitmask"):
+        with patch(
+            "max.pipelines.lib.pipeline_variants.utils.StructuredOutputHelper._fill_slot_unless_matcher_dead"
+        ):
             helper.advance_fsm_and_compute_bitmasks(
                 context_batch=[ctx],
                 accepted_draft_tokens=np.array([[7, 8]], dtype=np.int64),
@@ -979,7 +998,9 @@ class TestAdvanceFsmAndComputeBitmasks:
         ctx, mock_matcher = self._make_context_with_matcher()
         bitmask_out = np.full((1, 2, 2), -1, dtype=np.int32)
 
-        with patch("llguidance.numpy.fill_next_token_bitmask"):
+        with patch(
+            "max.pipelines.lib.pipeline_variants.utils.StructuredOutputHelper._fill_slot_unless_matcher_dead"
+        ):
             helper.advance_fsm_and_compute_bitmasks(
                 context_batch=[ctx],
                 accepted_draft_tokens=np.array([[7, 8]], dtype=np.int64),
@@ -1001,7 +1022,9 @@ class TestAdvanceFsmAndComputeBitmasks:
         ctx, _ = self._make_context_with_matcher()
         bitmask_out = np.full((1, 3, 2), -1, dtype=np.int32)
 
-        with patch("llguidance.numpy.fill_next_token_bitmask") as mock_fill:
+        with patch(
+            "max.pipelines.lib.pipeline_variants.utils.StructuredOutputHelper._fill_slot_unless_matcher_dead"
+        ) as mock_fill:
             helper.advance_fsm_and_compute_bitmasks(
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
@@ -1011,11 +1034,11 @@ class TestAdvanceFsmAndComputeBitmasks:
                 bitmask_out=bitmask_out,
             )
 
-        # fill_next_token_bitmask called at least once (position 0)
+        # _fill_slot_unless_matcher_dead called at least once (position 0)
         assert mock_fill.call_count >= 1
-        # First call is for position 0
-        first_kwargs = mock_fill.call_args_list[0][1]
-        assert first_kwargs["index"] == 0
+        # First call is for position 0: positional args are (ctx, matcher, bitmask, index)
+        first_args = mock_fill.call_args_list[0][0]
+        assert first_args[3] == 0
 
     def test_part2_speculatively_advances_on_deep_copy_not_real_matcher(
         self,
@@ -1023,16 +1046,18 @@ class TestAdvanceFsmAndComputeBitmasks:
         """Part 2 walks next draft tokens on a deep copy; the real matcher is
         never advanced or rolled back.
 
-        ``LLMatcher.rollback`` is not a perfect inverse across a grammar
-        rule/repetition boundary, so the speculative walk must not mutate the
-        real matcher. ``try_consume_tokens`` and ``rollback`` run on a deep copy.
+        Rollback is not a perfect inverse across a grammar rule/repetition
+        boundary, so the speculative walk must not mutate the real matcher.
+        ``try_consume_tokens`` and ``rollback`` run on a deep copy.
         """
         helper = self._make_helper()
         ctx, mock_matcher = self._make_context_with_matcher(always_accept=True)
         scratch = mock_matcher.deep_copy.return_value
         bitmask_out = np.full((1, 3, 2), -1, dtype=np.int32)
 
-        with patch("llguidance.numpy.fill_next_token_bitmask"):
+        with patch(
+            "max.pipelines.lib.pipeline_variants.utils.StructuredOutputHelper._fill_slot_unless_matcher_dead"
+        ):
             helper.advance_fsm_and_compute_bitmasks(
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
@@ -1067,7 +1092,9 @@ class TestAdvanceFsmAndComputeBitmasks:
         scratch.try_consume_tokens.side_effect = [0]
         bitmask_out = np.full((1, 3, 2), -1, dtype=np.int32)
 
-        with patch("llguidance.numpy.fill_next_token_bitmask"):
+        with patch(
+            "max.pipelines.lib.pipeline_variants.utils.StructuredOutputHelper._fill_slot_unless_matcher_dead"
+        ):
             helper.advance_fsm_and_compute_bitmasks(
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
@@ -1099,7 +1126,9 @@ class TestAdvanceFsmAndComputeBitmasks:
         # iteration, so a row still holding 9 afterwards was never reached.
         bitmask_out = np.full((2, 3, 2), 9, dtype=np.int32)
 
-        with patch("llguidance.numpy.fill_next_token_bitmask"):
+        with patch(
+            "max.pipelines.lib.pipeline_variants.utils.StructuredOutputHelper._fill_slot_unless_matcher_dead"
+        ):
             helper.advance_fsm_and_compute_bitmasks(
                 context_batch=[ctx_prod],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
@@ -1122,7 +1151,9 @@ class TestAdvanceFsmAndComputeBitmasks:
 
         bitmask_out = np.full((1, 3, 2), 9, dtype=np.int32)
 
-        with patch("llguidance.numpy.fill_next_token_bitmask"):
+        with patch(
+            "max.pipelines.lib.pipeline_variants.utils.StructuredOutputHelper._fill_slot_unless_matcher_dead"
+        ):
             helper.advance_fsm_and_compute_bitmasks(
                 context_batch=[ctx],
                 accepted_draft_tokens=np.zeros((1, 0), dtype=np.int64),
@@ -1176,7 +1207,9 @@ class TestAdvanceFsmAndComputeBitmasks:
                 )
             )
 
-        with patch("llguidance.numpy.fill_next_token_bitmask"):
+        with patch(
+            "max.pipelines.lib.pipeline_variants.utils.StructuredOutputHelper._fill_slot_unless_matcher_dead"
+        ):
             with patch.object(
                 helper, "_speculatively_fill_bitmask_window", side_effect=_spy
             ):
@@ -1235,15 +1268,17 @@ class TestBuildBitmaskCallback:
 
         callback()
 
-        mock_so.advance_fsm_and_compute_bitmasks.assert_called_once_with(
-            context_batch=[ctx],
-            accepted_draft_tokens=draft_np,
-            num_accepted=num_acc_np,
-            bonus_tokens=bonus_np,
-            next_draft_tokens=next_draft_np,
-            bitmask_out=bitmask_np,
-            output_context_batch=[ctx],
-        )
+        mock_so.advance_fsm_and_compute_bitmasks.assert_called_once()
+        kwargs = mock_so.advance_fsm_and_compute_bitmasks.call_args.kwargs
+        assert kwargs["context_batch"] == [ctx]
+        assert kwargs["output_context_batch"] == [ctx]
+        assert kwargs["accepted_draft_tokens"] is draft_np
+        assert kwargs["num_accepted"] is num_acc_np
+        assert kwargs["bonus_tokens"] is bonus_np
+        assert kwargs["next_draft_tokens"] is next_draft_np
+        assert kwargs["bitmask_out"] is bitmask_np
+        # The builder captures the snapshots itself, one per producing row.
+        assert len(kwargs["committed_span_snapshots"]) == 1
 
     def test_callback_logs_error_on_exception(self) -> None:
         """Callback catches exceptions and logs them instead of propagating."""
@@ -1378,6 +1413,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         result = pipeline._enqueue_prev_bitmask_callback(
             curr_context_batch=[],
+            curr_verify_width=0,
         )
 
         assert result is False
@@ -1390,6 +1426,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         result = pipeline._enqueue_prev_bitmask_callback(
             curr_context_batch=[],
+            curr_verify_width=0,
         )
 
         assert result is False
@@ -1404,6 +1441,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         result = pipeline._enqueue_prev_bitmask_callback(
             curr_context_batch=[],
+            curr_verify_width=0,
         )
 
         assert result is False
@@ -1415,7 +1453,7 @@ class TestEnqueuePrevBitmaskCallback:
         for name in (
             "persistent_bonus_tokens_pinned",
             "persistent_num_accepted_pinned",
-            "persistent_accepted_draft_tokens_pinned",
+            "accepted_token_pinned",
             "persistent_next_draft_tokens_pinned",
         ):
             setattr(mock_spec_state, name, MagicMock())
@@ -1424,6 +1462,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         result = pipeline._enqueue_prev_bitmask_callback(
             curr_context_batch=[],
+            curr_verify_width=0,
         )
 
         assert result is False
@@ -1435,7 +1474,7 @@ class TestEnqueuePrevBitmaskCallback:
         for name in (
             "persistent_bonus_tokens_pinned",
             "persistent_num_accepted_pinned",
-            "persistent_accepted_draft_tokens_pinned",
+            "accepted_token_pinned",
             "persistent_next_draft_tokens_pinned",
         ):
             setattr(mock_spec_state, name, MagicMock())
@@ -1446,6 +1485,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         result = pipeline._enqueue_prev_bitmask_callback(
             curr_context_batch=[],
+            curr_verify_width=0,
         )
 
         assert result is False
@@ -1457,7 +1497,7 @@ class TestEnqueuePrevBitmaskCallback:
         for name in (
             "persistent_bonus_tokens_pinned",
             "persistent_num_accepted_pinned",
-            "persistent_accepted_draft_tokens_pinned",
+            "accepted_token_pinned",
             "persistent_next_draft_tokens_pinned",
         ):
             setattr(mock_spec_state, name, MagicMock())
@@ -1468,6 +1508,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         result = pipeline._enqueue_prev_bitmask_callback(
             curr_context_batch=[],
+            curr_verify_width=0,
         )
 
         assert result is False
@@ -1485,7 +1526,7 @@ class TestEnqueuePrevBitmaskCallback:
         for name in (
             "persistent_bonus_tokens_pinned",
             "persistent_num_accepted_pinned",
-            "persistent_accepted_draft_tokens_pinned",
+            "accepted_token_pinned",
             "persistent_next_draft_tokens_pinned",
         ):
             setattr(mock_spec_state, name, MagicMock())
@@ -1504,6 +1545,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         result = pipeline._enqueue_prev_bitmask_callback(
             curr_context_batch=[curr_ctx],
+            curr_verify_width=0,
         )
 
         assert result is False
@@ -1537,9 +1579,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         mock_spec_state.persistent_bonus_tokens_pinned = bonus_tokens_pinned
         mock_spec_state.persistent_num_accepted_pinned = num_accepted_pinned
-        mock_spec_state.persistent_accepted_draft_tokens_pinned = (
-            accepted_draft_tokens_pinned
-        )
+        mock_spec_state.accepted_token_pinned = accepted_draft_tokens_pinned
         mock_spec_state.persistent_next_draft_tokens_pinned = (
             next_draft_tokens_pinned
         )
@@ -1562,6 +1602,7 @@ class TestEnqueuePrevBitmaskCallback:
             request_id=rid,
             max_length=100,
             tokens=TokenBuffer(np.array([1])),
+            json_schema=_SCHEMA,
         )
         # curr_ctx reuses the same request_id so it is a member of the
         # producing batch -- the steady aggregated decode path.
@@ -1586,6 +1627,7 @@ class TestEnqueuePrevBitmaskCallback:
         ):
             result = pipeline._enqueue_prev_bitmask_callback(
                 curr_context_batch=[curr_ctx],
+                curr_verify_width=num_draft,
             )
 
         assert result is True
@@ -1629,9 +1671,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         mock_spec_state.persistent_bonus_tokens_pinned = bonus_tokens_pinned
         mock_spec_state.persistent_num_accepted_pinned = num_accepted_pinned
-        mock_spec_state.persistent_accepted_draft_tokens_pinned = (
-            accepted_draft_tokens_pinned
-        )
+        mock_spec_state.accepted_token_pinned = accepted_draft_tokens_pinned
         mock_spec_state.persistent_next_draft_tokens_pinned = (
             next_draft_tokens_pinned
         )
@@ -1661,6 +1701,7 @@ class TestEnqueuePrevBitmaskCallback:
                 request_id=rid,
                 max_length=100,
                 tokens=TokenBuffer(np.array([1])),
+                json_schema=_SCHEMA,
             )
             for rid in prev_rids
         ]
@@ -1688,6 +1729,7 @@ class TestEnqueuePrevBitmaskCallback:
         ):
             result = pipeline._enqueue_prev_bitmask_callback(
                 curr_context_batch=[curr_ctx],
+                curr_verify_width=num_draft,
             )
 
         assert result is True
@@ -1731,9 +1773,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         mock_spec_state.persistent_bonus_tokens_pinned = bonus_tokens_pinned
         mock_spec_state.persistent_num_accepted_pinned = num_accepted_pinned
-        mock_spec_state.persistent_accepted_draft_tokens_pinned = (
-            accepted_draft_tokens_pinned
-        )
+        mock_spec_state.accepted_token_pinned = accepted_draft_tokens_pinned
         mock_spec_state.persistent_next_draft_tokens_pinned = (
             next_draft_tokens_pinned
         )
@@ -1818,6 +1858,7 @@ class TestEnqueuePrevBitmaskCallback:
 
         result = pipeline._enqueue_prev_bitmask_callback(
             curr_context_batch=[producer, transferred],
+            curr_verify_width=2,
         )
 
         assert result is False
@@ -1840,6 +1881,7 @@ class TestEnqueuePrevBitmaskCallback:
             request_id=rid_a,
             max_length=100,
             tokens=TokenBuffer(np.array([1])),
+            json_schema=_SCHEMA,
         )
         ctx_b = TextContext(
             request_id=rid_b,
@@ -1861,6 +1903,7 @@ class TestEnqueuePrevBitmaskCallback:
         ):
             result = pipeline._enqueue_prev_bitmask_callback(
                 curr_context_batch=[ctx_a, ctx_b],
+                curr_verify_width=2,
             )
 
         assert result is True
@@ -1873,6 +1916,7 @@ class TestEnqueuePrevBitmaskCallback:
             request_id=RequestID("producer"),
             max_length=100,
             tokens=TokenBuffer(np.array([1])),
+            json_schema=_SCHEMA,
         )
         producer.update(new_token=10)
         padding = TextContext(
@@ -1894,11 +1938,81 @@ class TestEnqueuePrevBitmaskCallback:
         ):
             result = pipeline._enqueue_prev_bitmask_callback(
                 curr_context_batch=[producer, padding],
+                curr_verify_width=2,
             )
 
         assert result is True
         assert mock_spec_state.has_precomputed_bitmask is True
         mock_overlap_state.enqueue_async_callback.assert_called_once()
+
+    def test_skips_callback_when_no_row_is_constrained(self) -> None:
+        """Steady decode with no grammar in either batch: no callback (its
+        host node would stall the stream), so the successor primes an
+        all-valid bitmask instead."""
+        ctx_a = TextContext(
+            request_id=RequestID("a"),
+            max_length=100,
+            tokens=TokenBuffer(np.array([1])),
+        )
+        ctx_a.update(new_token=10)
+        pipeline, mock_spec_state, mock_overlap_state = (
+            self._make_pipeline_with_spec_state([ctx_a])
+        )
+        mock_spec_state.bitmask_callback_enqueued = True
+
+        result = pipeline._enqueue_prev_bitmask_callback(
+            curr_context_batch=[ctx_a], curr_verify_width=2
+        )
+
+        assert result is False
+        mock_overlap_state.enqueue_async_callback.assert_not_called()
+        assert mock_spec_state.has_precomputed_bitmask is False
+        prev = pipeline._prev_batch
+        assert prev is not None and prev.spec_decode is not None
+        assert prev.spec_decode.fsm_advanced_by_callback is False
+        # The previous step's callback is remembered for the prime's signal.
+        assert mock_spec_state.prev_step_enqueued_bitmask_callback is True
+        assert mock_spec_state.bitmask_callback_enqueued is False
+
+    def test_records_enqueued_callback_for_next_step(self) -> None:
+        """An enqueued callback is recorded, and shifts to the previous-step
+        flag on the next call."""
+        ctx_a = TextContext(
+            request_id=RequestID("a"),
+            max_length=100,
+            tokens=TokenBuffer(np.array([1])),
+            json_schema=_SCHEMA,
+        )
+        ctx_a.update(new_token=10)
+        pipeline, mock_spec_state, _ = self._make_pipeline_with_spec_state(
+            [ctx_a]
+        )
+        mock_spec_state.bitmask_callback_enqueued = False
+
+        with patch.object(
+            pipeline, "_build_bitmask_callback", return_value=lambda: None
+        ):
+            assert pipeline._enqueue_prev_bitmask_callback(
+                curr_context_batch=[ctx_a], curr_verify_width=2
+            )
+        assert mock_spec_state.bitmask_callback_enqueued is True
+        assert mock_spec_state.prev_step_enqueued_bitmask_callback is False
+
+        # The constrained request finished; the next batch is unconstrained.
+        ctx_b = TextContext(
+            request_id=RequestID("b"),
+            max_length=100,
+            tokens=TokenBuffer(np.array([1])),
+        )
+        ctx_b.update(new_token=11)
+        pipeline._prev_batch = self._make_prev_batch(
+            [ctx_b], num_draft_to_verify=2, next_draft_k=2
+        )
+        assert not pipeline._enqueue_prev_bitmask_callback(
+            curr_context_batch=[ctx_b], curr_verify_width=2
+        )
+        assert mock_spec_state.bitmask_callback_enqueued is False
+        assert mock_spec_state.prev_step_enqueued_bitmask_callback is True
 
 
 class TestInitializeBitmaskWithGrammar:
@@ -1910,7 +2024,7 @@ class TestInitializeBitmaskWithGrammar:
     """
 
     def _create_overlap_pipeline_with_structured_output(
-        self, enabled: bool = True
+        self, enabled: bool = True, needs_bitmask_constraints: bool = True
     ) -> OverlapTextGenerationPipeline[TextContext]:
         """Create a mock OverlapTextGenerationPipeline with structured output."""
         pipeline = OverlapTextGenerationPipeline.__new__(
@@ -1923,10 +2037,15 @@ class TestInitializeBitmaskWithGrammar:
             (1, 1000), dtype=np.int32
         )
         pipeline._structured_output = mock_structured_output
+        mock_pipeline_config = MagicMock()
+        mock_pipeline_config.needs_bitmask_constraints = (
+            needs_bitmask_constraints
+        )
+        pipeline._pipeline_config = mock_pipeline_config
         return pipeline
 
     def _create_text_pipeline_with_structured_output(
-        self, enabled: bool = True
+        self, enabled: bool = True, needs_bitmask_constraints: bool = True
     ) -> TextGenerationPipeline[TextContext]:
         """Create a mock TextGenerationPipeline with structured output."""
         pipeline = TextGenerationPipeline.__new__(TextGenerationPipeline)
@@ -1937,7 +2056,40 @@ class TestInitializeBitmaskWithGrammar:
             (1, 1000), dtype=np.int32
         )
         pipeline._structured_output = mock_structured_output
+        mock_pipeline_config = MagicMock()
+        mock_pipeline_config.needs_bitmask_constraints = (
+            needs_bitmask_constraints
+        )
+        pipeline._pipeline_config = mock_pipeline_config
         return pipeline
+
+    def test_returns_none_when_worker_compiled_no_bitmask_sampler(
+        self,
+    ) -> None:
+        """A prefill-only DI worker allocates no bitmask (MXSERV-562).
+
+        ``needs_bitmask_constraints`` is False there, yet its contexts still
+        carry the ``json_schema`` the decode worker admitted. Allocating a
+        bitmask would bind a graph input that was never compiled, and would
+        push the request into ``update_context``, which rejects a schema the
+        worker cannot honor.
+        """
+        ctx = TextContext(
+            request_id=RequestID("prefill_only_schema"),
+            max_length=1000,
+            tokens=TokenBuffer(np.array([42, 67, 21])),
+            json_schema='{"type": "object"}',
+        )
+
+        overlap = self._create_overlap_pipeline_with_structured_output(
+            needs_bitmask_constraints=False
+        )
+        plain = self._create_text_pipeline_with_structured_output(
+            needs_bitmask_constraints=False
+        )
+
+        assert overlap.initialize_bitmask([ctx]) is None
+        assert plain.initialize_bitmask([ctx]) is None
 
     def test_allocates_bitmask_when_grammar_only_overlap_pipeline(self) -> None:
         """initialize_bitmask should allocate when grammar is set but json_schema is None.
@@ -1952,7 +2104,7 @@ class TestInitializeBitmaskWithGrammar:
             request_id=RequestID("grammar_only"),
             max_length=1000,
             tokens=TokenBuffer(np.array([42, 67, 21])),
-            grammar="<some llguidance grammar>",
+            grammar="<some grammar>",
         )
         assert ctx.json_schema is None
         assert ctx.grammar is not None
@@ -1970,7 +2122,7 @@ class TestInitializeBitmaskWithGrammar:
             request_id=RequestID("grammar_only"),
             max_length=1000,
             tokens=TokenBuffer(np.array([42, 67, 21])),
-            grammar="<some llguidance grammar>",
+            grammar="<some grammar>",
         )
 
         result = pipeline.initialize_bitmask([ctx])
@@ -2442,6 +2594,76 @@ class TestAssignBitmaskInputs:
             "The synchronous fill must feed the realized host drafts."
         )
 
+    def _unconstrained_ctx(self) -> TextContext:
+        ctx = TextContext(
+            request_id=RequestID("free"),
+            max_length=100,
+            tokens=TokenBuffer(np.array([1])),
+        )
+        ctx.update(new_token=5)
+        return ctx
+
+    def test_unconstrained_cold_start_primes_all_valid(self) -> None:
+        """No constrained row and no callback ran: prime an all-valid bitmask
+        (no per-row compute) and signal the flag."""
+        pipeline, structured_output, spec_state, overlap_state, _ = (
+            self._make_pipeline(
+                callback_request_ids=[], has_precomputed_bitmask=False
+            )
+        )
+        spec_state.prev_step_enqueued_bitmask_callback = False
+
+        pipeline._assign_bitmask_inputs(
+            model_inputs=MagicMock(),
+            context_batch=[self._unconstrained_ctx()],
+            draft_tokens_np=np.zeros((1, self._K), dtype=np.int64),
+            num_draft_tokens_to_verify=self._K,
+        )
+
+        structured_output.compute_speculative_bitmasks.assert_not_called()
+        overlap_state.prime.assert_not_called()
+        overlap_state.prime_all_valid.assert_called_once_with(
+            1, self._NUM_POS, signal=True
+        )
+
+    def test_unconstrained_prime_leaves_flag_to_inflight_callback(
+        self,
+    ) -> None:
+        """The previous step enqueued a callback and its outputs are not
+        synced yet: that callback signals the flag, so the prime must not
+        (an early signal would let the previous graph read rows the callback
+        has not written)."""
+        pipeline, _, spec_state, overlap_state, _ = self._make_pipeline(
+            callback_request_ids=[], has_precomputed_bitmask=False
+        )
+        spec_state.prev_step_enqueued_bitmask_callback = True
+        prev_batch = MagicMock()
+        prev_batch._is_processed = False
+        pipeline._prev_batch = prev_batch
+
+        pipeline._assign_bitmask_inputs(
+            model_inputs=MagicMock(),
+            context_batch=[self._unconstrained_ctx()],
+            draft_tokens_np=np.zeros((1, self._K), dtype=np.int64),
+            num_draft_tokens_to_verify=self._K,
+        )
+        overlap_state.prime_all_valid.assert_called_once_with(
+            1, self._NUM_POS, signal=False
+        )
+
+        # Once the previous batch is synced its callback has retired.
+        overlap_state.prime_all_valid.reset_mock()
+        prev_batch._is_processed = True
+        pipeline._assign_bitmask_inputs(
+            model_inputs=MagicMock(),
+            context_batch=[self._unconstrained_ctx()],
+            draft_tokens_np=np.zeros((1, self._K), dtype=np.int64),
+            num_draft_tokens_to_verify=self._K,
+        )
+        overlap_state.prime_all_valid.assert_called_once_with(
+            1, self._NUM_POS, signal=True
+        )
+
 
 class TestHostMirrorRealizedDrafts:
     """Tests for ``_host_mirror_realized_drafts``.
@@ -2557,3 +2779,250 @@ class TestHostMirrorRealizedDrafts:
         assert np.array_equal(
             out, np.array([[80, 81, 82], [4, 5, 6], [70, 71, 72]])
         )
+
+
+def _captured_dispatch_fixture(
+    monkeypatch: pytest.MonkeyPatch, *, host: bool = False, pinned: bool = False
+) -> SimpleNamespace:
+    pipeline = object.__new__(OverlapTextGenerationPipeline)
+    pipeline._request_validator = EagerUsageValidator(enabled=False)
+    pipeline._spec_decode_state = None
+    pipeline._prev_batch = None
+    pipeline._disable_overlap = False
+    pipeline._synthesis_aligner = None
+    pipeline._encoder_cache = None
+    pipeline._realize_future_token_processor = None
+    pipeline._max_graph_capture_batch_size = 1
+    pipeline._pipeline_config = MagicMock(debug_verify_replay=True)
+    pipeline._structured_output = StructuredOutputHelper(enabled=False)
+    pipeline._kv_manager = MagicMock()
+    pipeline._kv_manager.params.num_draft_tokens = 0
+    monkeypatch.setattr(
+        pipeline,
+        "_create_sampling_processor",
+        MagicMock(return_value=(MagicMock(), None)),
+    )
+    monkeypatch.setattr(
+        pipeline, "_sample_logits", MagicMock(return_value=None)
+    )
+    ctx = TextContext(max_length=100, tokens=TokenBuffer(np.array([1, 2])))
+    ctx.update(new_token=3)
+    batch = TextGenerationInputs(batches=[[ctx]])
+    live, captured = MagicMock(), MagicMock()
+    live.device = captured.device
+    captured.device.is_host = host
+    captured.pinned = pinned
+    live.dtype = captured.dtype = "int64"
+    live.shape = captured.shape = (1,)
+    captured.to_numpy.return_value = np.array([1])
+    live.to_numpy.return_value = np.array([2])
+    inputs = MagicMock(
+        tokens=live, input_row_offsets=MagicMock(), buffers=(live,)
+    )
+    warmup_inputs = MagicMock(buffers=(captured,))
+    order: list[str] = []
+    submitted: list[object] = []
+    model = MagicMock()
+    model.prepare_initial_token_inputs.return_value = inputs
+    pipeline._pipeline_model = model
+
+    def begin(original: object) -> None:
+        assert any(original is item for item in submitted_inputs)
+        submitted.clear()
+        order.append("begin")
+
+    def success(original: object) -> None:
+        assert not submitted
+        assert any(original is item for item in submitted_inputs)
+        submitted.append(original)
+        order.append("success")
+
+    submitted_inputs: list[object] = [inputs]
+    model.begin_captured_submission.side_effect = begin
+    model.on_captured_submission_success.side_effect = success
+    model.finalize_kv_cache_writes.side_effect = lambda _: order.append(
+        "finalize"
+    )
+    pipeline._kv_manager.step.side_effect = lambda _: order.append("step")
+    runner = object.__new__(ServeGraphCaptureRunner)
+    runner._max_batch_size = 1
+    runner._verify_widths = [0]
+    runner._widths_by_batch_size = [[], [0]]
+    runner._max_cache_length_upper_bound = 128
+    runner._kv_params = MagicMock()
+    runner._kv_params.graph_capture_probe_cache_lengths.return_value = [128]
+    runner._is_spec_decode = False
+    runner._compiled = None
+    runner._records = {}
+    runner.graph_entries = {}
+    runner._host_input_guard_mode = "abort" if host or pinned else None
+    runner._host_inputs_reported = set()
+    engine = MagicMock()
+    engine.input_metadata = [SimpleNamespace(name="host_lengths")]
+    engine.capture.return_value = [MagicMock()]
+    runner._engine_model = engine
+    monkeypatch.setattr(
+        runner,
+        "_warmup_model_inputs",
+        lambda *_: nullcontext(warmup_inputs),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        runner, "_resolve_graph_key", lambda *_: MagicMock(name="capture_key")
+    )
+
+    def refresh(*_: object) -> None:
+        assert not submitted
+        order.append("refresh")
+
+    monkeypatch.setattr(capture_module, "batch_inplace_copy", refresh)
+
+    def debug(*_: object) -> None:
+        assert not submitted
+        order.append("debug")
+
+    def selected(*_: object) -> None:
+        assert not submitted
+        order.append("selected")
+
+    engine.debug_verify_replay.side_effect = debug
+    engine.replay.side_effect = selected
+    runner.warmup_pre_ready()
+    engine.capture.assert_called_once()
+    model.begin_captured_submission.assert_not_called()
+    model.on_captured_submission_success.assert_not_called()
+    assert not submitted
+    submitted.append(object())
+    pipeline._graph_capture_runner = runner
+    return SimpleNamespace(
+        pipeline=pipeline,
+        model=model,
+        runner=runner,
+        engine=engine,
+        inputs=inputs,
+        batch=batch,
+        order=order,
+        submitted=submitted,
+        submitted_inputs=submitted_inputs,
+    )
+
+
+def test_captured_selected_dispatch_uses_live_inputs_not_reused_buffers_or_debug_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _captured_dispatch_fixture(monkeypatch)
+    second = copy.copy(fixture.inputs)
+    fixture.submitted_inputs.append(second)
+    fixture.model.prepare_initial_token_inputs.side_effect = [
+        fixture.inputs,
+        second,
+    ]
+    captured = next(iter(fixture.runner.graph_entries.values()))[0]
+    for original in (fixture.inputs, second):
+        fixture.order.clear()
+        fixture.pipeline.execute(fixture.batch)
+        assert fixture.order == [
+            "begin",
+            "refresh",
+            "debug",
+            "selected",
+            "success",
+            "finalize",
+            "step",
+        ]
+        assert fixture.submitted == [original]
+        assert fixture.model.begin_captured_submission.call_args.args == (
+            original,
+        )
+        assert fixture.model.on_captured_submission_success.call_args.args == (
+            original,
+        )
+        assert original is not captured
+    fixture.model.execute.assert_not_called()
+    assert fixture.engine.debug_verify_replay.call_count == 2
+    assert fixture.engine.replay.call_count == 2
+
+
+def test_debug_success_then_failed_selected_replay_has_no_witness_or_cache_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _captured_dispatch_fixture(monkeypatch)
+
+    def fail(*_: object) -> None:
+        fixture.order.append("selected")
+        raise RuntimeError("selected replay failed")
+
+    fixture.engine.replay.side_effect = fail
+    with pytest.raises(RuntimeError, match="selected replay failed"):
+        fixture.pipeline.execute(fixture.batch)
+    assert fixture.order == ["begin", "refresh", "debug", "selected"]
+    assert fixture.submitted == []
+    fixture.model.on_captured_submission_success.assert_not_called()
+    fixture.model.finalize_kv_cache_writes.assert_not_called()
+    fixture.pipeline._kv_manager.step.assert_not_called()
+    fixture.engine.debug_verify_replay.assert_called_once()
+
+
+@pytest.mark.parametrize("host,pinned", [(True, False), (False, True)])
+def test_existing_host_and_pinned_guard_fails_before_submission_association(
+    monkeypatch: pytest.MonkeyPatch, host: bool, pinned: bool
+) -> None:
+    fixture = _captured_dispatch_fixture(monkeypatch, host=host, pinned=pinned)
+    with pytest.raises(RuntimeError, match="Captured host input"):
+        fixture.pipeline.execute(fixture.batch)
+    assert fixture.order == ["begin"]
+    assert fixture.submitted == []
+    fixture.engine.debug_verify_replay.assert_not_called()
+    fixture.engine.replay.assert_not_called()
+    fixture.model.on_captured_submission_success.assert_not_called()
+    fixture.model.finalize_kv_cache_writes.assert_not_called()
+    fixture.pipeline._kv_manager.step.assert_not_called()
+
+
+def test_intermediate_chunk_in_mixed_verify_step_counts_no_drafts() -> None:
+    """An intermediate chunk in a mixed verify step counts no drafts.
+
+    The next step's cache length is ``processed_length`` plus the drafts the
+    launched step counted as cached, and only a row that sampled a token is
+    rolled back to its accepted count. The chunk row samples nothing, so it
+    must count no drafts; the decode row counts every verified draft until
+    its step syncs.
+    """
+    k = 3
+    chunked = TextContext(
+        request_id=RequestID("chunked"),
+        max_length=1000,
+        tokens=TokenBuffer(np.arange(100, 110, dtype=np.int64)),
+    )
+    chunked.tokens.chunk(4)
+    decode = TextContext(
+        request_id=RequestID("decode"),
+        max_length=1000,
+        tokens=TokenBuffer(np.array([5, 6, 7], dtype=np.int64)),
+    )
+    decode.update(8)
+    batch = [chunked, decode]
+
+    for ctx in batch:
+        ctx.update_with_future_token()
+        ctx.spec_decoding_state.maybe_accepted_draft_tokens = (
+            in_flight_draft_placeholders(ctx, k)
+        )
+    assert chunked.tokens.generated_length == 0
+    assert len(decode.spec_decoding_state.maybe_accepted_draft_tokens) == k
+
+    update_spec_decode_context_and_prepare_responses(
+        draft_tokens=np.array(
+            [[MAGIC_DRAFT_TOKEN_ID] * k, [11, 12, 13]], dtype=np.int32
+        ),
+        next_draft_tokens=np.zeros((2, k), dtype=np.int32),
+        num_accepted_draft_tokens=np.array([0, 1], dtype=np.int32),
+        next_tokens=np.array([50, 60], dtype=np.int32),
+        context_batch=batch,
+        max_seq_len=1000,
+    )
+
+    cache_length = chunked.tokens.processed_length + len(
+        chunked.spec_decoding_state.maybe_accepted_draft_tokens
+    )
+    assert cache_length == 4

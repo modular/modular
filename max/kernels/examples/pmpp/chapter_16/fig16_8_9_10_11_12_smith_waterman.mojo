@@ -15,7 +15,7 @@
 # Figures 16.8, 16.9, 16.10, 16.11, 16.12 translated from CUDA to Mojo
 
 from std.math import ceildiv
-from std.gpu import block_idx, thread_idx
+from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
@@ -58,9 +58,9 @@ def max4(a: Int, b: Int, c: Int, d: Int) -> Int:
 
 
 def sw_kernel_square(
-    sw: UnsafePointer[Int32, MutAnyOrigin],
-    rea: UnsafePointer[UInt8, ImmutAnyOrigin],
-    ref_seq: UnsafePointer[UInt8, ImmutAnyOrigin],
+    sw: MutPointer[Int32, MutUntrackedOrigin],
+    rea: ImmPointer[UInt8, ImmUntrackedOrigin],
+    ref_seq: ImmPointer[UInt8, ImmUntrackedOrigin],
     L_dev: Int32,
     d_dev: Int32,
     tile_width_dev: Int32,
@@ -82,8 +82,8 @@ def sw_kernel_square(
     # Allocate shared memory for tile
     var swTile = unsafe_stack_allocation[
         MAX_TILE_WIDTH * MAX_TILE_WIDTH,
-        Scalar[DType.int32],
-        address_space=AddressSpace.SHARED,
+        Int32,
+        address_space=.shared,
     ]()
 
     var numTiles_x = ceildiv(L - 1, tile_width)
@@ -111,21 +111,21 @@ def sw_kernel_square(
                 if r_tile == 0:
                     n = sw[(r - 1) * L + q]
                 else:
-                    n = Int32(swTile[(r_tile - 1) * tile_width + q_tile])
+                    n = swTile[(r_tile - 1) * tile_width + q_tile]
 
                 # load_w - load value from west (previous column)
                 var w: Int32
                 if q_tile == 0:
                     w = sw[r * L + (q - 1)]
                 else:
-                    w = Int32(swTile[r_tile * tile_width + (q_tile - 1)])
+                    w = swTile[r_tile * tile_width + (q_tile - 1)]
 
                 # load_nw - load value from northwest (diagonal)
                 var nw: Int32
                 if r_tile == 0 or q_tile == 0:
                     nw = sw[(r - 1) * L + (q - 1)]
                 else:
-                    nw = Int32(swTile[(r_tile - 1) * tile_width + (q_tile - 1)])
+                    nw = swTile[(r_tile - 1) * tile_width + (q_tile - 1)]
 
                 # Similarity score
                 var subs_val: Int
@@ -141,9 +141,7 @@ def sw_kernel_square(
                     Int(w) + DELETION,
                     Int(n) + INSERTION,
                 )
-                swTile[r_tile * tile_width + q_tile] = Scalar[DType.int32](
-                    score
-                )
+                swTile[r_tile * tile_width + q_tile] = Int32(score)
 
             barrier()  # Thread block synchronization
 
@@ -152,7 +150,7 @@ def sw_kernel_square(
             var r = tile_width * tile_row + row + 1
             var q = tile_width * tile_col + thread_idx.x + 1
             if r < L and q < L:
-                sw[r * L + q] = Int32(swTile[row * tile_width + thread_idx.x])
+                sw[r * L + q] = swTile[row * tile_width + thread_idx.x]
 
 
 # ========================== CPU REFERENCE ==========================
@@ -181,9 +179,9 @@ def max4_host(a: Int, b: Int, c: Int, d: Int) -> Int:
 
 
 def cpu_smith_waterman(
-    sw: UnsafePointer[mut=True, Int32, _],
-    rea: UnsafePointer[UInt8, _],
-    ref_seq: UnsafePointer[UInt8, _],
+    sw: MutPointer[Int32, _],
+    rea: Pointer[UInt8, _],
+    ref_seq: Pointer[UInt8, _],
     L: Int,
 ):
     """CPU version of Smith-Waterman algorithm for verification.
@@ -223,7 +221,7 @@ def cpu_smith_waterman(
 
 
 def generate_random_sequence(
-    seq: UnsafePointer[mut=True, UInt8, _],
+    seq: MutPointer[UInt8, _],
     length: Int,
     mut seed: UInt32,
 ) -> UInt32:
@@ -242,19 +240,20 @@ def generate_random_sequence(
         seed = seed * 1664525 + 1013904223
         var base_idx = seed % 4
         # 'A' = 65, 'C' = 67, 'G' = 71, 'T' = 84
-        if base_idx == 0:
-            seq[i] = 65  # 'A'
-        elif base_idx == 1:
-            seq[i] = 67  # 'C'
-        elif base_idx == 2:
-            seq[i] = 71  # 'G'
-        else:
-            seq[i] = 84  # 'T'
+        match base_idx:
+            case 0:
+                seq[i] = 65  # 'A'
+            case 1:
+                seq[i] = 67  # 'C'
+            case 2:
+                seq[i] = 71  # 'G'
+            case _:
+                seq[i] = 84  # 'T'
     return seed
 
 
 def print_matrix(
-    matrix: UnsafePointer[Int32, _], rows: Int, cols: Int, title: String
+    matrix: Pointer[Int32, _], rows: Int, cols: Int, title: String
 ):
     """Print scoring matrix (partial for large matrices).
 
@@ -277,21 +276,13 @@ def print_matrix(
         print(row_str)
     if rows > 20 or cols > 20:
         print(
-            "... (showing "
-            + String(print_rows)
-            + "x"
-            + String(print_cols)
-            + " of "
-            + String(rows)
-            + "x"
-            + String(cols)
-            + " matrix)"
+            t"... (showing {print_rows}x{print_cols} of {rows}x{cols} matrix)"
         )
     print("")
 
 
 def print_sequence(
-    seq: UnsafePointer[UInt8, _], length: Int, max_chars: Int
+    seq: Pointer[UInt8, _], length: Int, max_chars: Int
 ) -> String:
     """Convert sequence to string for display.
 
@@ -328,30 +319,31 @@ def main() raises:
     print("Tile width (threads per block):", tile_width)
 
     # Allocate host memory
-    var h_rea = alloc[UInt8](L_seq)
-    var h_ref = alloc[UInt8](L_seq)
-    var h_sw_gpu = alloc[Int32](L * L)
-    var h_sw_cpu = alloc[Int32](L * L)
+    var h_rea = List(length=L_seq, fill=UInt8(0))
+    var h_ref = List(length=L_seq, fill=UInt8(0))
+    var h_sw_gpu = List(length=L * L, fill=Int32(0))
+    var h_sw_cpu = List(length=L * L, fill=Int32(0))
 
     # Generate random DNA sequences
     var seed = UInt32(42)  # Fixed seed for reproducibility
-    seed = generate_random_sequence(h_rea, L_seq, seed)
-    _ = generate_random_sequence(h_ref, L_seq, seed)
+    seed = generate_random_sequence(h_rea.unsafe_ptr(), L_seq, seed)
+    _ = generate_random_sequence(h_ref.unsafe_ptr(), L_seq, seed)
 
-    print("Query sequence (first 40):", print_sequence(h_rea, L_seq, 40))
-    print("Reference sequence (first 40):", print_sequence(h_ref, L_seq, 40))
-
-    # Initialize scoring matrices
-    for i in range(L * L):
-        h_sw_gpu[i] = 0
-        h_sw_cpu[i] = 0
+    print(
+        "Query sequence (first 40):",
+        print_sequence(h_rea.unsafe_ptr(), L_seq, 40),
+    )
+    print(
+        "Reference sequence (first 40):",
+        print_sequence(h_ref.unsafe_ptr(), L_seq, 40),
+    )
 
     # GPU computation
     with DeviceContext() as ctx:
         # Allocate device memory
-        var d_rea = ctx.enqueue_create_buffer[DType.uint8](L_seq)
-        var d_ref = ctx.enqueue_create_buffer[DType.uint8](L_seq)
-        var d_sw = ctx.enqueue_create_buffer[DType.int32](L * L)
+        var d_rea = ctx.enqueue_create_buffer[.uint8](L_seq)
+        var d_ref = ctx.enqueue_create_buffer[.uint8](L_seq)
+        var d_sw = ctx.enqueue_create_buffer[.int32](L * L)
 
         # Copy sequences to device
         ctx.enqueue_copy(d_rea, h_rea)
@@ -396,16 +388,18 @@ def main() raises:
 
     # Print GPU result (partial)
     if L <= 21:
-        print_matrix(h_sw_gpu, L, L, "GPU Smith-Waterman result")
+        print_matrix(h_sw_gpu.unsafe_ptr(), L, L, "GPU Smith-Waterman result")
 
     # Run CPU reference
     print("\nRunning CPU Smith-Waterman reference...")
-    cpu_smith_waterman(h_sw_cpu, h_rea, h_ref, L)
+    cpu_smith_waterman(
+        h_sw_cpu.unsafe_ptr(), h_rea.unsafe_ptr(), h_ref.unsafe_ptr(), L
+    )
     print("CPU Smith-Waterman completed")
 
     # Print CPU result (partial)
     if L <= 21:
-        print_matrix(h_sw_cpu, L, L, "CPU Smith-Waterman result")
+        print_matrix(h_sw_cpu.unsafe_ptr(), L, L, "CPU Smith-Waterman result")
 
     # Verify results
     var errors = 0
@@ -448,9 +442,3 @@ def main() raises:
         )
     else:
         print("\n✗ ERROR: Found", errors, "mismatches between GPU and CPU")
-
-    # Cleanup
-    h_rea.free()
-    h_ref.free()
-    h_sw_gpu.free()
-    h_sw_cpu.free()

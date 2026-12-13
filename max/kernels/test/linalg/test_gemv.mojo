@@ -17,12 +17,10 @@ from std.sys import simd_width_of, size_of
 
 import std.benchmark
 from layout import TileTensor
-from layout.tile_layout import row_major
+from layout.layout import row_major
 from linalg.gemv import gemv, naive_gemv
 from linalg.matmul import matmul
 from std.testing import assert_false
-
-comptime alignment = 64
 
 
 def bench_run(
@@ -37,33 +35,29 @@ def test_gemv() raises:
     comptime absolute_tolerance = 1e-08
     comptime relative_tolerance = 1e-05
 
-    # alias type = DType.float16
-    # alias absolute_tolerance = 5e-02
-    # alias relative_tolerance = 5e-01
-
     comptime simd_width = simd_width_of[type]()
-    # alias m = 22016
-    # alias k = 4096
 
     comptime m = 4096
     comptime k = 11008
 
-    var lhs_storage = alloc[Scalar[type],](m * k, alignment=alignment)
-    var lhs = TileTensor(lhs_storage.as_unsafe_any_origin(), row_major[m, k]())
+    # SAFETY: The elements are scalars, which need no destructor, and each list
+    # is non-empty, so it hands over real storage.
+    var lhs_list = List(length=m * k, fill=Scalar[type](0))
+    var lhs_storage = lhs_list.unsafe_take_allocation().into_managed()
+    var rhs_list = List(length=k, fill=Scalar[type](0))
+    var rhs_storage = rhs_list.unsafe_take_allocation().into_managed()
+    var out_list = List(length=m, fill=Scalar[type](0))
+    var out_storage = out_list.unsafe_take_allocation().into_managed()
+    var ref_out_list = List(length=m, fill=Scalar[type](0))
+    var ref_out_storage = ref_out_list.unsafe_take_allocation().into_managed()
 
-    var rhs_storage = alloc[Scalar[type],](k, alignment=alignment)
-    var rhs = TileTensor(rhs_storage.as_unsafe_any_origin(), row_major[k]())
+    var lhs = TileTensor(lhs_storage.unsafe_ptr(), row_major[m, k]())
+    var rhs = TileTensor(rhs_storage.unsafe_ptr(), row_major[k]())
+    var out = TileTensor(out_storage.unsafe_ptr(), row_major[m]())
+    var ref_out = TileTensor(ref_out_storage.unsafe_ptr(), row_major[m]())
 
-    var out_storage = alloc[Scalar[type],](m, alignment=alignment)
-    var out = TileTensor(out_storage.as_unsafe_any_origin(), row_major[m]())
-
-    var ref_out_storage = alloc[Scalar[type]](m, alignment=alignment)
-    var ref_out = TileTensor(
-        ref_out_storage.as_unsafe_any_origin(), row_major[m]()
-    )
-
-    rand[type](lhs_storage, m * k)
-    rand[type](rhs_storage, k)
+    rand[type](lhs_storage.unsafe_ptr(), m * k)
+    rand[type](rhs_storage.unsafe_ptr(), k)
 
     # Compute reference output
     naive_gemv(ref_out, lhs, rhs)
@@ -104,7 +98,7 @@ def test_gemv() raises:
     comptime gigabyte = 1024 * 1024 * 1024
 
     # Serial Gemv
-    @always_inline
+    @inline(.always)
     def bench_fn_serial() raises {var}:
         gemv[parallelize=False](out, lhs, rhs)
 
@@ -114,40 +108,26 @@ def test_gemv() raises:
         Float64(bytes_per_iteration) / serial_perf.mean()
     ) / gigabyte
     print(
-        "Serial GEMV Bandwidth: ",
-        serial_bandwidth,
-        "(",
-        serial_perf.mean(),
-        ")",
+        t"Serial GEMV Bandwidth:  {serial_bandwidth} ( {serial_perf.mean()} )"
     )
     print("Serial GEMV GFLOP/s", 1e-9 * ((2 * m * k) / serial_perf.mean()))
 
     # Parallel Gemv
-    @always_inline
+    @inline(.always)
     def bench_fn_parallel() raises {var}:
         gemv[parallelize=True](out, lhs, rhs)
 
     var par_perf = bench_run(bench_fn_parallel)
     std.benchmark.keep(out[10])
 
-    var rhs_mat = TileTensor(
-        rhs_storage.as_unsafe_any_origin(), row_major[k, 1]()
-    )
-    var out_mat = TileTensor(
-        out_storage.as_unsafe_any_origin(), row_major[m, 1]()
-    )
+    var rhs_mat = TileTensor(rhs_storage.unsafe_ptr(), row_major[k, 1]())
+    var out_mat = TileTensor(out_storage.unsafe_ptr(), row_major[m, 1]())
 
     # Compute speedup and bandwidth stats
     var par_bandwidth = (
         Float64(bytes_per_iteration) / par_perf.mean()
     ) / gigabyte
-    print(
-        "Parallel GEMV Bandwidth: ",
-        par_bandwidth,
-        "(",
-        par_perf.mean(),
-        ")",
-    )
+    print(t"Parallel GEMV Bandwidth:  {par_bandwidth} ( {par_perf.mean()} )")
     print("Parallel GEMV GFLOP/s", 1e-9 * ((2 * m * k) / par_perf.mean()))
 
     var bandwidth_increase = par_bandwidth / serial_bandwidth
@@ -156,7 +136,7 @@ def test_gemv() raises:
     var speedup = serial_perf.mean() / par_perf.mean()
     print("--> Mean Runtime Speedup: ", speedup)
 
-    @always_inline
+    @inline(.always)
     def bench_fn_matmul() raises {var}:
         matmul(out_mat, lhs, rhs_mat)
 
@@ -166,11 +146,6 @@ def test_gemv() raises:
     std.benchmark.keep(out[10])
     matmul_perf.print()
     print("Matmul GEMV GFLOP/s", 1e-9 * ((2 * m * k) / matmul_perf.mean()))
-
-    lhs_storage.free()
-    rhs_storage.free()
-    out_storage.free()
-    ref_out_storage.free()
 
 
 def main() raises:

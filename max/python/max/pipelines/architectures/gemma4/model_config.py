@@ -10,20 +10,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+"""Gemma 4 configuration."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import ClassVar
 
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
-from max.nn.kv_cache import MultiKVCacheParams
-from max.nn.transformer import ReturnHiddenStates, ReturnLogits
-from max.pipelines.architectures.gemma3.model_config import (
+from max.nn.kv_cache import KVCacheParamInterface, MultiKVCacheParams
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.quant_config import QuantConfig
+from max.pipelines.architectures.gemma_common.model_config import (
     _HIDDEN_ACTIVATION_MAP,
-    Gemma3Config,
+)
+from max.pipelines.architectures.gpt_oss.hybrid_kv_params_util import (
+    hybrid_swa_full_kv_params,
 )
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
@@ -38,6 +43,13 @@ from max.pipelines.lib.config.model_config import (
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    ArchConfigWithVisionCache,
+    ModelOutputConfig,
+)
+from max.pipelines.lib.pipeline_parallel import (
+    ArchConfigWithPartitionSpec,
+    PartitionSpec,
+    stage_layers,
 )
 from max.pipelines.modeling.config_enums import (
     SupportedEncoding,
@@ -48,6 +60,39 @@ from transformers import AutoConfig, PretrainedConfig
 from typing_extensions import Self, override
 
 from .layers.rotary_embedding import ProportionalScalingParams
+
+MAX_IMAGES_PER_REQUEST = "max_images_per_request"
+"""The one ``--vision-config-overrides`` key Gemma 4 reads."""
+
+
+def max_images_per_request(pipeline_config: PipelineConfig) -> int | None:
+    """Returns the per-request image cap, ``None`` for no cap.
+
+    Set with ``--vision-config-overrides '{"max_images_per_request": N}'``,
+    as vLLM's ``--limit-mm-per-prompt``. ``0`` serves text only: the vision
+    tower is not built, and the router rejects any request with an image or
+    a video, since both go through that tower.
+
+    Raises:
+        ValueError: On any other override key, or a cap that is not a
+            non-negative integer.
+    """
+    overrides = dict(pipeline_config.model.vision_config_overrides)
+    unknown = sorted(overrides.keys() - {MAX_IMAGES_PER_REQUEST})
+    if unknown:
+        raise ValueError(
+            f"Gemma 4 vision_config_overrides accepts only "
+            f"{MAX_IMAGES_PER_REQUEST!r}, got {unknown}"
+        )
+    cap = overrides.get(MAX_IMAGES_PER_REQUEST)
+    if cap is not None and (
+        isinstance(cap, bool) or not isinstance(cap, int) or cap < 0
+    ):
+        raise ValueError(
+            f"{MAX_IMAGES_PER_REQUEST} must be a non-negative integer, "
+            f"got {cap!r}"
+        )
+    return cap
 
 
 def _resolve_num_global_kv_heads(text_config: PretrainedConfig) -> int:
@@ -68,23 +113,161 @@ def _resolve_num_global_kv_heads(text_config: PretrainedConfig) -> int:
     return num_global_kv_heads
 
 
+def _resolve_head_dims(huggingface_config: PretrainedConfig) -> tuple[int, int]:
+    """Resolves the (sliding, full-attention) head widths of a Gemma 4 config.
+
+    transformers >= 5.20 makes ``head_dim`` a per-layer attribute: the global
+    read raises and ``global_head_dim`` is folded into the per-layer
+    overrides. The HF modeling code reads the width off the layer's own
+    config, so read it the same way. Older transformers keep the config
+    homogeneous and expose both widths as plain attributes.
+    """
+    layer_types = getattr(huggingface_config, "layer_types", None) or []
+    per_layer = getattr(huggingface_config, "per_layer_config", None)
+    if per_layer is None or not layer_types:
+        return (
+            int(huggingface_config.head_dim),
+            int(huggingface_config.global_head_dim),
+        )
+
+    widths: dict[str, int] = {}
+    for idx, layer_type in enumerate(layer_types):
+        try:
+            width = int(per_layer[idx].head_dim)
+        except (AttributeError, IndexError, KeyError, TypeError) as exc:
+            raise ValueError(
+                "cannot resolve the head width of the Gemma 4 config "
+                f"(layer {idx}, type {layer_type!r})"
+            ) from exc
+        kind = "full" if "full" in str(layer_type) else "local"
+        widths.setdefault(kind, width)
+
+    local = widths.get("local")
+    if local is None:
+        raise ValueError(
+            "cannot resolve the sliding-window head width of the Gemma 4 "
+            "config: no sliding-attention layer"
+        )
+    return local, widths.get("full", local)
+
+
+def video_token_id(huggingface_config: AutoConfig) -> int:
+    """Returns the video placeholder id a Gemma 4 config states.
+
+    Returns 262144 for a config that predates the field.
+    """
+    return getattr(huggingface_config, "video_token_id", 262_144)
+
+
 @dataclass(kw_only=True)
-class Gemma4TextConfig(Gemma3Config):
+class Gemma4TextConfig(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     """Text configuration for Gemma 4 models.
 
     Defaults are from gemma-4-31b-it.
+
+    Gemma 4 shares Gemma 3's text field set, declared here rather than
+    inherited so the built-in tree keeps no config dependency on the Gemma 3
+    text architecture in ``max[contrib]``.
 
     The following parameters are ignored:
       - routed_layer_pattern
       - stream_and_decode_in_f32
     """
 
+    DEFAULT_ENCODING: ClassVar[SupportedEncoding] = "bfloat16"
+    SUPPORTED_ENCODINGS: ClassVar[set[SupportedEncoding]] = {"bfloat16"}
+
+    # Gemma 3 text fields.
+    vocab_size: int
+    """Vocabulary size of the Gemma4 text model."""
+
+    hidden_size: int
+    """Dimension of the hidden representations."""
+
+    intermediate_size: int
+    """Dimension of the MLP representations."""
+
+    num_hidden_layers: int
+    """Number of hidden layers in the Transformer decoder."""
+
+    num_attention_heads: int
+    """Number of attention heads for each attention layer."""
+
+    num_key_value_heads: int
+    """Number of key/value heads, for grouped-query attention."""
+
+    head_dim: int
+    """The sliding-attention head dimension."""
+
+    hidden_activation: str
+    """The non-linear activation function (function or string) in the decoder."""
+
+    max_position_embeddings: int
+    """The maximum sequence length that this model might ever be used with."""
+
+    rms_norm_eps: float
+    """The epsilon used by the rms normalization layers."""
+
+    attention_bias: bool
+    """Whether the attention projections carry a bias."""
+
+    sliding_window: int
+    """The sliding window size of the sliding-attention layers."""
+
+    final_logit_softcapping: float | None
+    """Scaling factor when applying tanh softcapping on the logits."""
+
+    rope_local_base_freq: float
+    """The base period of the RoPE embeddings for local attention."""
+
+    rope_theta: float = -1.0
+    """Unused: Gemma 4 selects a rope theta per attention type, through
+    ``global_rope_theta`` and ``sliding_window_rope_theta``."""
+
+    rope_scaling: ProportionalScalingParams | None = None
+    """Unused: Gemma 4 selects rope scaling per attention type, through
+    ``global_rope_scaling``."""
+
+    sliding_window_pattern: int
+    """Pattern for the sliding window attention. Unused by Gemma 4, whose
+    HuggingFace config lists the attention type per layer."""
+
+    dtype: DType
+    """DType of the model weights and input."""
+
+    devices: list[DeviceRef]
+    """Devices to run the model with."""
+
+    interleaved_rope_weights: bool
+    """True if the rope weights are in interleaved complex format."""
+
+    return_logits: ReturnLogits = ReturnLogits.LAST_TOKEN
+    """Whether to return the last token, all logits, or a variable number of
+    logits."""
+
+    kv_params: KVCacheParamInterface
+    """KV cache parameters."""
+
+    tie_word_embeddings: bool = False
+    """Whether to tie weight embeddings."""
+
+    quant_config: QuantConfig | None = None
+    """Scaled quantization configuration."""
+
+    quantization_encoding: SupportedEncoding | None = None
+    """The resolved quantization encoding the model runs with."""
+
+    # Gemma 4 fields.
     vocab_size_per_layer_input: int = 262144
     """Vocab size used in the per-layer input embedding (used in smaller architectures)."""
 
     hidden_size_per_layer_input: int = 0
     """Hidden size output of the per-layer input embedding. When this is 0, the
     per-layer input embedding is not used."""
+
+    pad_token_id: int = 0
+    """The pad token id. The per-layer embedding looks up this id in place of
+    every image, video, and audio placeholder token."""
 
     num_global_key_value_heads: int = 4
     """Number of key value heads used in full attention layers."""
@@ -100,17 +283,6 @@ class Gemma4TextConfig(Gemma3Config):
 
     num_kv_shared_layers: int = 0
     """An optimization used in smaller models to share the kv cache across layers."""
-
-    fused_projection_weights: bool = False
-    """Load MLP gate/up and attention qkv/qk projections pre-fused (DISTINF-194).
-
-    When true (single-device, non-quantized only), each decoder layer's MLP uses
-    :class:`~max.nn.FusedMLP` (one ``gate_up_proj_fused`` weight) and attention
-    uses ``StackedLinear(stacked=True)`` (one ``qkv_proj``/``qk_proj`` weight),
-    and the weight adapter concatenates the checkpoint projections accordingly.
-    Avoids the in-graph concat the compiler would otherwise hoist to model init
-    and materialize as a second on-device copy. The gen-mef build tool sets
-    this after config finalization when ``--engine-owned-weights`` is enabled."""
 
     enable_moe_block: bool = False
     """If the model uses MOE."""
@@ -136,6 +308,12 @@ class Gemma4TextConfig(Gemma3Config):
     sliding_window_rope_theta: float = 10000.0
     """Rope theta used for the RoPE embeddings used in sliding window attention."""
 
+    ffn_fp16_loss_scale: float = 256.0
+    """Divisor the dense MLP applies to its up projection when activations are
+    float16, keeping the gated product and the down projection within float16
+    range. The post-feedforward norm cancels it. Use a power of two so the
+    division is exact; 1.0 disables it."""
+
     return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
     """Which hidden states the text model returns alongside logits."""
 
@@ -153,42 +331,107 @@ class Gemma4TextConfig(Gemma3Config):
     query_pre_attn_scalar: float | None = None
     attn_logit_softcapping: int | None = None
 
-    @property  # type: ignore[misc]
-    def rope_theta(self) -> float:
-        raise ValueError(
-            "rope_theta is not supported for Gemma4TextConfig. Use"
-            " global_rope_theta or sliding_window_rope_theta instead."
-        )
-
-    @rope_theta.setter
-    def rope_theta(self, value: float) -> None:
-        pass
-
-    @property  # type: ignore[misc, override]
-    def rope_scaling(self) -> ProportionalScalingParams | None:
-        raise ValueError(
-            "rope_scaling is not supported for Gemma4TextConfig. Use"
-            " global_rope_scaling or sliding_window_rope_scaling instead."
-        )
-
-    @rope_scaling.setter
-    def rope_scaling(self, value: ProportionalScalingParams | None) -> None:
-        pass
-
     def get_max_seq_len(self) -> int:
+        """The maximum sequence length the config allows."""
         return self.max_seq_len
 
     @classmethod
     def calculate_max_seq_len(
         cls,
-        pipeline_config: PipelineConfig,
         huggingface_config: AutoConfig,
-        model_config: MAXModelConfig | None = None,
+        model_config: MAXModelConfig,
     ) -> int:
+        """The checkpoint's ``max_position_embeddings``."""
         # Gemma3Config (parent) is permissive; Gemma4 text uses upper-bounded
         # max_length semantics instead.
         return ArchConfigWithStoredKVParams.calculate_max_seq_len(
-            pipeline_config, huggingface_config, model_config
+            huggingface_config, model_config
+        )
+
+    @override
+    @classmethod
+    def construct_kv_params(
+        cls,
+        huggingface_config: AutoConfig,
+        pipeline_config: PipelineConfig,
+        devices: list[DeviceRef],
+        kv_cache_config: KVCacheConfig,
+        cache_dtype: DType,
+        *,
+        allow_kv_head_replication: bool = False,
+    ) -> MultiKVCacheParams:
+        """Constructor for hybrid sliding + full KV tree.
+
+        Gemma 4 HF text configs list attention type per layer and may use a
+        wider full-attention head (``global_head_dim``,
+        ``num_global_key_value_heads``) than the sliding-window leaf. A
+        pipeline stage caches only its own layers.
+
+        Raises:
+            ValueError: If a pipeline stage lacks a sliding or a full
+                attention layer.
+        """
+        layer_types = list(huggingface_config.layer_types)
+        layers = stage_layers(pipeline_config, len(layer_types))
+        layer_types = layer_types[layers.start : layers.stop]
+        if (
+            pipeline_config.model.pipeline_stage is not None
+            and len(set(layer_types)) < 2
+        ):
+            raise ValueError(
+                f"Gemma4 layers {layers.start} to {layers.stop - 1} need both"
+                " sliding and full attention to run as a pipeline stage."
+            )
+        local_head_dim, full_head_dim = _resolve_head_dims(huggingface_config)
+        return hybrid_swa_full_kv_params(
+            layer_types=layer_types,
+            sliding_window=huggingface_config.sliding_window,
+            pipeline_config=pipeline_config,
+            devices=devices,
+            kv_cache_config=kv_cache_config,
+            cache_dtype=cache_dtype,
+            n_kv_heads=huggingface_config.num_key_value_heads,
+            head_dim=local_head_dim,
+            allow_kv_head_replication=allow_kv_head_replication,
+            full_n_kv_heads=_resolve_num_global_kv_heads(huggingface_config),
+            full_head_dim=full_head_dim,
+        )
+
+    @override
+    @classmethod
+    def initialize(
+        cls,
+        pipeline_config: PipelineConfig,
+        model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
+    ) -> Self:
+        """Initializes the text config from a pipeline configuration.
+
+        Args:
+            pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The model configuration, or none to read it from
+                ``pipeline_config.model``.
+            max_seq_len: The maximum sequence length the config allows.
+
+        Returns:
+            An initialized Gemma4TextConfig instance.
+        """
+        model_config = model_config or pipeline_config.model
+        huggingface_config = model_config.huggingface_config
+        if huggingface_config is None:
+            raise ValueError(
+                f"HuggingFace config is required for '{model_config.model_path}', "
+                "but config could not be loaded. "
+                "Please ensure the model repository contains a valid config.json file."
+            )
+        # A multimodal checkpoint nests the text config under ``text_config``.
+        if hasattr(huggingface_config, "text_config"):
+            huggingface_config = huggingface_config.text_config
+        return cls.initialize_from_config(
+            pipeline_config,
+            huggingface_config,
+            max_seq_len=max_seq_len,
         )
 
     @classmethod
@@ -196,12 +439,19 @@ class Gemma4TextConfig(Gemma3Config):
         cls,
         pipeline_config: PipelineConfig,
         huggingface_config: AutoConfig,
+        *,
+        max_seq_len: int,
+        allow_kv_head_replication: bool = False,
     ) -> Self:
-        """Initialize Gemma4TextConfig from pipeline and HuggingFace configs.
+        """Builds the text config from the pipeline and HuggingFace configs.
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
             huggingface_config: HuggingFace text model configuration.
+            max_seq_len: The maximum sequence length the config allows.
+            allow_kv_head_replication: Whether the KV cache may repeat each
+                KV head on a group of devices when there are more devices
+                than heads.
 
         Returns:
             An initialized Gemma4TextConfig instance.
@@ -219,6 +469,7 @@ class Gemma4TextConfig(Gemma3Config):
         interleaved_rope_weights = _interleaved_rope_weights(
             pipeline_config.model
         )
+        local_head_dim, full_head_dim = _resolve_head_dims(huggingface_config)
         device_refs = [
             DeviceRef(spec.device_type, spec.id)
             for spec in pipeline_config.model.device_specs
@@ -263,16 +514,11 @@ class Gemma4TextConfig(Gemma3Config):
             num_hidden_layers=huggingface_config.num_hidden_layers,
             num_attention_heads=huggingface_config.num_attention_heads,
             num_key_value_heads=huggingface_config.num_key_value_heads,
-            head_dim=huggingface_config.head_dim,
+            head_dim=local_head_dim,
             hidden_activation=hidden_activation,
             max_position_embeddings=huggingface_config.max_position_embeddings,
-            max_seq_len=Gemma4TextConfig.calculate_max_seq_len(
-                pipeline_config, huggingface_config=huggingface_config
-            ),
+            max_seq_len=max_seq_len,
             rms_norm_eps=huggingface_config.rms_norm_eps,
-            # Gemma4 uses different ropes for global and sliding window attention
-            rope_theta=-1,
-            rope_scaling=None,
             attention_bias=huggingface_config.attention_bias,
             sliding_window=huggingface_config.sliding_window,
             final_logit_softcapping=huggingface_config.final_logit_softcapping,
@@ -281,20 +527,22 @@ class Gemma4TextConfig(Gemma3Config):
             dtype=dtype,
             devices=device_refs,
             interleaved_rope_weights=interleaved_rope_weights,
-            kv_params=Gemma3Config.construct_kv_params(
+            kv_params=cls.construct_kv_params(
                 huggingface_config=huggingface_config,
                 pipeline_config=pipeline_config,
                 devices=device_refs,
                 kv_cache_config=kv_cache_config,
                 cache_dtype=cache_dtype,
+                allow_kv_head_replication=allow_kv_head_replication,
             ),
             # Gemma4-specific fields
             vocab_size_per_layer_input=huggingface_config.vocab_size_per_layer_input,
             hidden_size_per_layer_input=huggingface_config.hidden_size_per_layer_input,
+            pad_token_id=getattr(huggingface_config, "pad_token_id", None) or 0,
             num_global_key_value_heads=_resolve_num_global_kv_heads(
                 huggingface_config
             ),
-            global_head_dim=huggingface_config.global_head_dim,
+            global_head_dim=full_head_dim,
             attention_k_eq_v=huggingface_config.attention_k_eq_v,
             num_kv_shared_layers=huggingface_config.num_kv_shared_layers,
             enable_moe_block=huggingface_config.enable_moe_block,
@@ -310,6 +558,45 @@ class Gemma4TextConfig(Gemma3Config):
             layer_types=huggingface_config.layer_types,
             quantization_encoding=quantization_encoding,
         )
+
+    def finalize(
+        self,
+        huggingface_config: AutoConfig,
+        state_dict: Mapping[str, WeightData],
+        return_logits: ReturnLogits | ModelOutputConfig,
+        quant_config: QuantConfig | None = None,
+    ) -> None:
+        """Define parameters that can't be determined just from the pipeline config.
+
+        Args:
+            huggingface_config: The HuggingFace text model configuration.
+            state_dict: The model's state dictionary containing weights.
+            return_logits: Whether to return the last token, all tokens or a
+                variable number of logits, or the outputs the pipeline
+                requires. Given the outputs, as a registered ``DECODER``'s
+                config is, the scaled quantization config is read from
+                ``state_dict``.
+            quant_config: Scaled quantization configuration (optional).
+        """
+        if isinstance(return_logits, ModelOutputConfig):
+            return_logits = return_logits.return_logits
+            quant_config = parse_quant_config(
+                huggingface_config,
+                state_dict,
+                self.dtype,
+                state_dict_name_prefix="",
+                ignored_modules_prefix="model.",
+            )
+        # When tie_word_embeddings=True, the embedding weights are shared with
+        # the output weights.
+        tie_word_embeddings = (
+            getattr(huggingface_config, "tie_word_embeddings", False)
+            or "language_model.lm_head.weight" not in state_dict
+        )
+
+        self.tie_word_embeddings = tie_word_embeddings
+        self.quant_config = quant_config
+        self.return_logits = return_logits
 
 
 @dataclass
@@ -433,7 +720,11 @@ class Gemma4VisionConfig:
 
 
 @dataclass(kw_only=True)
-class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
+class Gemma4ForConditionalGenerationConfig(
+    ArchConfigWithKVCache,
+    ArchConfigWithVisionCache,
+    ArchConfigWithPartitionSpec,
+):
     """Base configuration for Gemma 4 multimodal models.
 
     This is the top-level config that composes text and vision sub-configs.
@@ -446,6 +737,9 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
         "float16",
         "float4_e2m1fnx2",
     }
+    ALLOW_KV_HEAD_REPLICATION: ClassVar[bool] = False
+    """Whether the attention repeats each KV head on a group of devices when
+    there are more devices than heads."""
 
     devices: list[DeviceRef]
     """Devices to run the model with."""
@@ -465,6 +759,10 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
     video_token_index: int = 262_144
     """The video token index to encode the video prompt."""
 
+    audio_token_index: int | None = None
+    """The audio token index to encode the audio prompt, or ``None`` for
+    checkpoints that declare no audio token (the text-only line)."""
+
     text_config: Gemma4TextConfig
     """The config object of the text backbone."""
 
@@ -479,6 +777,10 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
     quantization_encoding: SupportedEncoding | None = None
     """The resolved quantization encoding the model runs with."""
 
+    layer_ids: range | None = None
+    """The decoder layers this config builds, a pipeline stage's. ``None``
+    means every layer."""
+
     def get_kv_params(self) -> MultiKVCacheParams:
         """Returns the KV cache parameters."""
         return self.kv_params
@@ -487,8 +789,26 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
         """Returns the maximum sequence length from the embedded text config."""
         return self.text_config.get_max_seq_len()
 
-    @staticmethod
+    @classmethod
+    def construct_partition_spec(
+        cls, huggingface_config: AutoConfig
+    ) -> PartitionSpec:
+        """Returns where the decoder, nested under ``text_config``, may be cut.
+
+        Every stage needs both a sliding and a full attention layer, which
+        depends on both of its ends rather than on one cut, so building a
+        stage checks it. Every stage also holds them in the model's
+        proportion, which the split checks against ``layer_types``.
+        """
+        text_config = huggingface_config.text_config
+        return PartitionSpec(
+            num_layers=int(text_config.num_hidden_layers),
+            layer_kinds=tuple(getattr(text_config, "layer_types", None) or ()),
+        )
+
+    @classmethod
     def construct_kv_params(
+        cls,
         huggingface_config: AutoConfig,
         pipeline_config: PipelineConfig,
         devices: list[DeviceRef],
@@ -507,67 +827,24 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
         Returns:
             Configured KV cache parameters.
         """
-        sliding_window_layers = 0
-        global_layers = 0
-        for attention_type in huggingface_config.text_config.layer_types:
-            if attention_type == "sliding_attention":
-                sliding_window_layers += 1
-            elif attention_type == "full_attention":
-                global_layers += 1
-            else:
-                raise ValueError(f"Unknown attention type: {attention_type}")
-
-        num_spec_tokens = (
-            (pipeline_config.speculative.num_speculative_tokens or 0)
-            if pipeline_config.speculative
-            else 0
-        )
-        sliding_window_kv_params = kv_cache_config.to_params(
-            dtype=cache_dtype,
-            n_kv_heads=huggingface_config.text_config.num_key_value_heads,
-            head_dim=huggingface_config.text_config.head_dim,
-            num_layers=sliding_window_layers,
+        return Gemma4TextConfig.construct_kv_params(
+            huggingface_config=huggingface_config.text_config,
+            pipeline_config=pipeline_config,
             devices=devices,
-            data_parallel_degree=pipeline_config.model.data_parallel_degree,
-            speculative_method=(
-                pipeline_config.speculative.speculative_method
-                if pipeline_config.speculative
-                else None
-            ),
-            num_draft_tokens=num_spec_tokens,
-            window_size=huggingface_config.text_config.sliding_window,
-        )
-        global_kv_params = kv_cache_config.to_params(
-            dtype=cache_dtype,
-            n_kv_heads=_resolve_num_global_kv_heads(
-                huggingface_config.text_config
-            ),
-            head_dim=huggingface_config.text_config.global_head_dim,
-            num_layers=global_layers,
-            devices=devices,
-            data_parallel_degree=pipeline_config.model.data_parallel_degree,
-            speculative_method=(
-                pipeline_config.speculative.speculative_method
-                if pipeline_config.speculative
-                else None
-            ),
-            num_draft_tokens=num_spec_tokens,
-            window_size=None,
-        )
-        return MultiKVCacheParams.from_params(
-            {
-                "sliding_attention": sliding_window_kv_params,
-                "full_attention": global_kv_params,
-            }
+            kv_cache_config=kv_cache_config,
+            cache_dtype=cache_dtype,
+            allow_kv_head_replication=cls.ALLOW_KV_HEAD_REPLICATION,
         )
 
-    @staticmethod
+    @classmethod
     def calculate_max_seq_len(
-        pipeline_config: PipelineConfig, huggingface_config: AutoConfig
+        cls,
+        huggingface_config: AutoConfig,
+        model_config: MAXModelConfig,
     ) -> int:
         """Calculates the maximum sequence length for the Gemma 4 model."""
         return Gemma4TextConfig.calculate_max_seq_len(
-            pipeline_config, huggingface_config.text_config
+            huggingface_config.text_config, model_config
         )
 
     @override
@@ -576,12 +853,15 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes from pipeline configuration.
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
             model_config: Optional model config override.
+            max_seq_len: The maximum sequence length the config allows.
 
         Returns:
             An initialized config instance.
@@ -595,13 +875,17 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
                 " Please ensure the model repository contains a valid"
                 " config.json file."
             )
-        return cls.initialize_from_config(pipeline_config, huggingface_config)
+        return cls.initialize_from_config(
+            pipeline_config, huggingface_config, max_seq_len=max_seq_len
+        )
 
     @classmethod
     def initialize_from_config(
         cls,
         pipeline_config: PipelineConfig,
         huggingface_config: AutoConfig,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes from pipeline and HuggingFace configs.
 
@@ -610,6 +894,7 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
             huggingface_config: Top-level HuggingFace model configuration.
+            max_seq_len: The maximum sequence length the config allows.
 
         Returns:
             A config instance ready for finalization.
@@ -636,12 +921,18 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
         if hf_vision_config is None:
             raise ValueError("vision_config not found in huggingface_config")
         vision_config: Gemma4VisionConfig | None
+        staged = pipeline_config.model.pipeline_stage is not None
         if getattr(huggingface_config, "model_type", None) == "gemma4_unified":
             # These checkpoints (e.g. google/gemma-4-12B-it) carry a
             # lightweight vision_embedder with a different schema that is not
             # implemented yet; serve text-only. Keyed on model_type so a
             # genuinely malformed full-vision config fails loudly below
             # instead of silently degrading to text-only.
+            vision_config = None
+        elif staged:
+            # A pipeline stage serves text only.
+            vision_config = None
+        elif max_images_per_request(pipeline_config) == 0:
             vision_config = None
         else:
             vision_config = Gemma4VisionConfig.initialize_from_config(
@@ -654,6 +945,8 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
         text_config = Gemma4TextConfig.initialize_from_config(
             pipeline_config=pipeline_config,
             huggingface_config=hf_text_config,
+            max_seq_len=max_seq_len,
+            allow_kv_head_replication=cls.ALLOW_KV_HEAD_REPLICATION,
         )
 
         kv_params = cls.construct_kv_params(
@@ -672,10 +965,21 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
             vision_config=vision_config,
             text_config=text_config,
             image_token_index=huggingface_config.image_token_id,
-            video_token_index=getattr(
-                huggingface_config, "video_token_id", 262_144
-            ),
+            video_token_index=video_token_id(huggingface_config),
+            # Checkpoints name the audio placeholder ``audio_token_id`` (the
+            # processor's spelling) or ``audio_token_index``; a checkpoint
+            # without an audio tower declares neither, which leaves the field
+            # ``None`` and the placeholder mask unchanged.
+            audio_token_index=getattr(
+                huggingface_config, "audio_token_id", None
+            )
+            or getattr(huggingface_config, "audio_token_index", None),
             quantization_encoding=quantization_encoding,
+            layer_ids=stage_layers(
+                pipeline_config, int(hf_text_config.num_hidden_layers)
+            )
+            if staged
+            else None,
         )
 
     def finalize(
@@ -694,7 +998,6 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
             state_dict: Model weights dictionary.
             return_logits: Return logits configuration.
         """
-
         hf_text_config = getattr(huggingface_config, "text_config", None)
         if hf_text_config is None:
             raise ValueError("text_config not found in huggingface_config")
@@ -723,3 +1026,64 @@ class Gemma4ForConditionalGenerationConfig(ArchConfigWithKVCache):
             return_logits=return_logits,
             quant_config=quant_config,
         )
+
+    @classmethod
+    def estimate_vision_cache_entry_bytes(
+        cls,
+        huggingface_config: AutoConfig,
+    ) -> int:
+        """Estimates per-entry bytes for the Gemma4 vision encoder cache.
+
+        Worst-case tokens per image is
+        ``position_embedding_size / pooling_kernel_size²``, stored at the text
+        hidden size in bfloat16.
+
+        Args:
+            huggingface_config: HuggingFace model configuration.
+
+        Returns:
+            Estimated bytes per vision cache entry.
+
+        Raises:
+            ValueError: If the required vision or text config is absent.
+        """
+        vision_config = getattr(huggingface_config, "vision_config", None)
+        if vision_config is None:
+            raise ValueError(
+                "Gemma4 requires a vision_config in the HuggingFace config"
+            )
+        text_config = getattr(huggingface_config, "text_config", None)
+        if text_config is None:
+            raise ValueError(
+                "Gemma4 requires a text_config in the HuggingFace config"
+            )
+        if getattr(huggingface_config, "model_type", None) == "gemma4_unified":
+            # These checkpoints are served text-only (different vision
+            # schema); no vision cache is needed.
+            return 0
+        k = vision_config.pooling_kernel_size
+        max_tokens = vision_config.position_embedding_size // (k * k)
+        spec = cls.get_vision_cache_row_spec(huggingface_config)
+        if spec is None:
+            return 0
+        hidden, dtype = spec
+        return max_tokens * hidden * dtype.size_in_bytes
+
+    @classmethod
+    def get_vision_cache_row_spec(
+        cls,
+        huggingface_config: AutoConfig,
+    ) -> tuple[int, DType] | None:
+        """One embedding row per merged vision token: text hidden, bfloat16.
+
+        ``None`` for the text-only ``gemma4_unified`` checkpoints, which
+        have no vision cache.
+        """
+        if getattr(huggingface_config, "model_type", None) == "gemma4_unified":
+            return None
+        text_config = getattr(huggingface_config, "text_config", None)
+        if text_config is None:
+            raise ValueError(
+                "Gemma4 requires a text_config in the HuggingFace config"
+            )
+        return (text_config.hidden_size, DType.bfloat16)

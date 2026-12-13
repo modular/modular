@@ -15,7 +15,7 @@ name: MAX feature request
 description: Suggest an enhancement for MAX
 title: "[Feature Request]"
 labels:
-  - "enhancement,max,Needs Triage"
+  - "enhancement,max,needs: triage"
 body:
   - type: markdown
     attributes:

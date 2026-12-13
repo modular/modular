@@ -22,11 +22,8 @@ from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
 from max.nn.kv_cache import KVCacheParams
-from max.nn.rotary_embedding import (
-    Llama3RopeScalingParams,
-    LongRoPEScalingParams,
-)
-from max.nn.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
+from max.nn.rope_scaling import Llama3RopeScalingParams, LongRoPEScalingParams
 from max.pipelines.kv_cache import cache_dtype_for_encoding
 from max.pipelines.lib import (
     KVCacheConfig,
@@ -40,6 +37,7 @@ from max.pipelines.lib.config.model_config import (
 from max.pipelines.lib.interfaces.arch_config import (
     ArchConfigWithKVCache,
     ArchConfigWithStoredKVParams,
+    ModelOutputConfig,
 )
 from max.pipelines.lib.pipeline_variants.utils import get_rope_theta
 from max.pipelines.modeling.config_enums import (
@@ -90,6 +88,9 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
     longrope_scaling_params: LongRoPEScalingParams | None = None
     logits_scaling: float = 1.0
     return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE
+    target_layer_ids: list[int] | None = None
+    """For ``ReturnHiddenStates.SELECTED_LAYERS``, the layers whose outputs
+    (post-residual, before the final norm) are returned, in layer order."""
     quantization_encoding: SupportedEncoding | None = None
 
     @classmethod
@@ -100,9 +101,12 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         devices: list[DeviceRef],
         kv_cache_config: KVCacheConfig,
         cache_dtype: DType,
+        *,
+        allow_kv_head_replication: bool = False,
     ) -> KVCacheParams:
         """Grouped-attention KV with EAGLE draft-token count when speculative is on."""
         return kv_cache_config.to_params(
+            allow_kv_head_replication=allow_kv_head_replication,
             dtype=cache_dtype,
             n_kv_heads=huggingface_config.num_key_value_heads,
             head_dim=cls.get_head_dim(huggingface_config),
@@ -121,16 +125,19 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
 
     @staticmethod
     def get_head_dim_from_config(config: Llama3Config) -> int:
+        """The head width the config's KV parameters carry."""
         return config.kv_params.head_dim
 
     @staticmethod
     def get_num_layers(huggingface_config: AutoConfig) -> int:
+        """The checkpoint's hidden layer count."""
         return huggingface_config.num_hidden_layers
 
     @staticmethod
     def calculate_attention_multiplier(
         huggingface_config: AutoConfig,
     ) -> float:
+        """The attention scale, from the checkpoint or the head width."""
         return getattr(
             huggingface_config,
             "attention_multiplier",
@@ -145,6 +152,8 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         model_config = model_config or pipeline_config.model
         huggingface_config = model_config.huggingface_config
@@ -218,9 +227,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
                 dim=huggingface_config.hidden_size,
                 n_heads=huggingface_config.num_attention_heads,
                 theta=get_rope_theta(huggingface_config),
-                max_seq_len=Llama3Config.calculate_max_seq_len(
-                    pipeline_config, huggingface_config=huggingface_config
-                ),
+                max_seq_len=max_seq_len,
                 device=device_refs[0].to_device(),
                 interleaved=interleaved_rope_weights,
                 scaling_params=longrope_scaling_params,
@@ -239,9 +246,7 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
             interleaved_rope_weights=interleaved_rope_weights,
             vocab_size=huggingface_config.vocab_size,
             dtype=dtype,
-            max_seq_len=Llama3Config.calculate_max_seq_len(
-                pipeline_config, huggingface_config=huggingface_config
-            ),
+            max_seq_len=max_seq_len,
             kv_params=Llama3Config.construct_kv_params(
                 huggingface_config=huggingface_config,
                 pipeline_config=pipeline_config,
@@ -318,3 +323,39 @@ class Llama3Config(ArchConfigWithStoredKVParams, ArchConfigWithKVCache):
         self.attention_bias = attention_bias
         self.return_logits = return_logits
         self.return_hidden_states = return_hidden_states
+
+
+@dataclass(kw_only=True)
+class Llama3DecoderConfig(Llama3Config):
+    """The config of the registered :class:`~.llama3.Llama3Decoder`.
+
+    The framework finalizes a registered config with one
+    :class:`~max.pipelines.lib.interfaces.arch_config.ModelOutputConfig`,
+    which :meth:`finalize` also takes in place of ``return_logits``.
+    """
+
+    # TODO(kathywu): Fold into Llama3Config.finalize once OlmoConfig and
+    # Idefics3Config finalize through ModelOutputConfig too.
+    def finalize(
+        self,
+        huggingface_config: AutoConfig,
+        state_dict: dict[str, WeightData],
+        return_logits: ReturnLogits | ModelOutputConfig,
+        return_hidden_states: ReturnHiddenStates = ReturnHiddenStates.NONE,
+        norm_method: Literal["rms_norm", "layer_norm"] = "rms_norm",
+        attention_bias: bool = False,
+    ) -> None:
+        """Completes the config in place with checkpoint-dependent fields."""
+        if isinstance(return_logits, ModelOutputConfig):
+            if return_logits.target_layer_ids:
+                self.target_layer_ids = list(return_logits.target_layer_ids)
+            return_hidden_states = return_logits.return_hidden_states
+            return_logits = return_logits.return_logits
+        super().finalize(
+            huggingface_config=huggingface_config,
+            state_dict=state_dict,
+            return_logits=return_logits,
+            return_hidden_states=return_hidden_states,
+            norm_method=norm_method,
+            attention_bias=attention_bias,
+        )

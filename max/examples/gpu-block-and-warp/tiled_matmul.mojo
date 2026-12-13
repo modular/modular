@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# DOC: max/gpu/block-and-warp.mdx
+# DOC: gpu/block-and-warp.mdx
 
 """
 Tiled Matrix Multiplication GPU Kernel Example.
@@ -36,11 +36,11 @@ from std.sys import exit, has_accelerator
 # GPU programming imports from open source stdlib and max accelerator library
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
-from std.gpu import thread_idx, block_idx
+from max.gpu import thread_idx, block_idx
 
 # TileTensor support from open source layout package
-from layout import TileTensor, stack_allocation
-from layout.tile_layout import row_major
+from layout import ImmTileTensor, MutTileTensor, TileTensor, stack_allocation
+from layout.layout import row_major
 
 # Data type selection: float32 provides good balance of precision and performance
 comptime float_dtype = DType.float32
@@ -76,9 +76,15 @@ comptime tile_b_layout = row_major[TILE_K, TILE_N]()
 
 
 def tiled_matmul_kernel(
-    matrix_a: TileTensor[float_dtype, type_of(matrix_a_layout), MutAnyOrigin],
-    matrix_b: TileTensor[float_dtype, type_of(matrix_b_layout), MutAnyOrigin],
-    matrix_c: TileTensor[float_dtype, type_of(matrix_c_layout), MutAnyOrigin],
+    matrix_a: ImmTileTensor[
+        float_dtype, type_of(matrix_a_layout), ImmUntrackedOrigin
+    ],
+    matrix_b: ImmTileTensor[
+        float_dtype, type_of(matrix_b_layout), ImmUntrackedOrigin
+    ],
+    matrix_c: MutTileTensor[
+        float_dtype, type_of(matrix_c_layout), MutUntrackedOrigin
+    ],
 ):
     # Thread and block indices
     var thread_x = thread_idx.x
@@ -95,13 +101,13 @@ def tiled_matmul_kernel(
     var tile_col_start = block_x * TILE_N
 
     # Allocate shared memory tiles for fast on-chip access
-    var tile_a_shared = stack_allocation[
-        float_dtype, address_space=AddressSpace.SHARED
-    ](tile_a_layout)
+    var tile_a_shared = stack_allocation[float_dtype, address_space=.shared](
+        tile_a_layout
+    )
 
-    var tile_b_shared = stack_allocation[
-        float_dtype, address_space=AddressSpace.SHARED
-    ](tile_b_layout)
+    var tile_b_shared = stack_allocation[float_dtype, address_space=.shared](
+        tile_b_layout
+    )
 
     # Initialize accumulator and start tiling loop
     var accumulator: matrix_c.ElementType = 0.0
@@ -242,8 +248,8 @@ def main() raises:
 
         # Launch the kernel
         ctx.enqueue_function[tiled_matmul_kernel](
-            device_matrix_a,
-            device_matrix_b,
+            device_matrix_a.as_imm(),
+            device_matrix_b.as_imm(),
             device_matrix_c,
             grid_dim=(num_blocks_x, num_blocks_y),
             block_dim=(block_dim_x, block_dim_y),
@@ -255,6 +261,11 @@ def main() raises:
         )
         ctx.enqueue_copy(src_buf=matrix_c_buffer, dst_buf=host_matrix_c_buffer)
         ctx.synchronize()
+        # Mojo destroys a value after its last use. Using the device buffers
+        # here keeps them alive until the queued work no longer needs them.
+        _ = matrix_a_buffer^
+        _ = matrix_b_buffer^
+        _ = matrix_c_buffer^
 
         var result_matrix = TileTensor(host_matrix_c_buffer, matrix_c_layout)
 
@@ -302,7 +313,7 @@ def main() raises:
             var i = test_coords_i[idx]
             var j = test_coords_j[idx]
             var expected = Float32((i + 1) * MATRIX_K * (j + 1))
-            var actual = result_matrix[i, j].cast[DType.float32]()
+            var actual = result_matrix[i, j].cast[.float32]()
             var diff = abs(actual - expected)
 
             if diff > TOLERANCE:

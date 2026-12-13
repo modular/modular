@@ -32,8 +32,11 @@ Modules
    dtype
    engine
    experimental
+   functional
    graph
    nn
    pipelines
    profiler
-   support.image
+   support
+   tensor
+   tree

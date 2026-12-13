@@ -1,0 +1,100 @@
+---
+title: Mojo decorators
+sidebar_label: Overview
+description: A reference of Mojo's built-in decorators
+hide_table_of_contents: true
+---
+
+import ListingCard from '@site/src/components/Listing/ListingCard';
+import ListingCards from '@site/src/components/Listing/ListingCards';
+
+A Mojo decorator modifies or extends the behavior of a struct, function, or
+other declaration at compile time. You place the decorator on the line
+above the declaration it applies to, prefixed with `@`.
+
+```mojo
+@fieldwise_init
+struct Point:
+    var x: Float64
+    var y: Float64
+```
+
+After the `@`, a decorator is followed by a name, with optional arguments
+in parentheses. Each decorator goes on its own line. You can stack multiple
+decorators on a single declaration:
+
+```mojo
+@fieldwise_init
+@align(64)
+struct CacheLine:
+    var data: SIMD[DType.float32, 16]
+```
+
+Decorators apply bottom-up: the one closest to the declaration
+is applied first.
+
+:::note No custom decorators
+Mojo doesn't support custom decorators. The decorators in this section
+are built into the compiler.
+:::
+
+## Decorators
+
+The following pages describe each built-in decorator with examples.
+
+<ListingCards>
+  <ListingCard title="@align"
+    url="/docs/reference/decorators/align"
+    description="Specifies a minimum alignment for a struct." />
+  <ListingCard title="@always_inline"
+    url="/docs/reference/decorators/always-inline"
+    description="Copies the body of a function directly into the body of the calling function (in new code, use `@inline` instead)." />
+  <ListingCard title="@deprecated"
+    url="/docs/reference/decorators/deprecated"
+    description="Marks outdated APIs for removal and optionally suggests a replacement." />
+  <ListingCard title="@doc_hidden"
+    url="/docs/reference/decorators/doc-hidden"
+    description="Hides declarations from generated documentation." />
+  <ListingCard title="@export"
+    url="/docs/reference/decorators/export"
+    description="Marks a function for export." />
+  <ListingCard title="@fieldwise_init"
+    url="/docs/reference/decorators/fieldwise-init"
+    description="Generates fieldwise initializer for a struct." />
+  <ListingCard title="@implicit"
+    url="/docs/reference/decorators/implicit"
+    description="Marks an initializer as eligible for implicit conversion." />
+  <ListingCard title="@inline"
+    url="/docs/reference/decorators/inline"
+    description="Sets a function's inline level." />
+  <ListingCard title="@no_inline"
+    url="/docs/reference/decorators/no-inline"
+    description="Prevents a function from being inlined (in new code, use `@inline` instead)." />
+  <ListingCard title="@staticmethod"
+    url="/docs/reference/decorators/staticmethod"
+    description="Declares a struct method as static." />
+</ListingCards>
+
+## Decorator targets
+
+Not every decorator works on every declaration. This table shows
+which decorators are valid on which targets.
+
+<!-- rumdl-disable MD033 -->
+
+| Decorator                     | `struct` | `def`           | method | `trait` | `comptime` | `var` | field |
+|-------------------------------|----------|-----------------|--------|---------|------------|-------|-------|
+| `@align`                      | yes      |                 |        |         |            |       |       |
+| `@always_inline` <sup>1</sup> |          | yes             | yes    |         |            |       |       |
+| `@deprecated`                 | yes      | yes             | yes    | yes     | yes        |       |       |
+| `@doc_hidden`                 | yes      | yes             | yes    |         | yes        |       | yes   |
+| `@export`                     |          | yes             |        |         |            |       |       |
+| `@fieldwise_init`             | yes      |                 |        |         |            |       |       |
+| `@implicit`                   |          |                 | yes    |         |            |       |       |
+| `@inline`                     |          | yes             | yes    |         |            |       |       |
+| `@no_inline` <sup>1</sup>     |          | yes             | yes    |         |            |       |       |
+| `@staticmethod`               |          |                 | yes    |         |            |       |       |
+
+<sup>1</sup>Prefer `@inline` for new code.
+
+<!-- rumdl-enable MD033 -->

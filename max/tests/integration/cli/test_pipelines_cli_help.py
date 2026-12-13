@@ -11,12 +11,20 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+import os
 import subprocess
 import time
+from pathlib import Path
+from typing import Any
 
+import pytest
 import python.runfiles
-from click.testing import CliRunner
+from click.testing import CliRunner, Result
 from max._entrypoints import pipelines
+from max._entrypoints.cli import serve as cli_serve
+from max.experimental.cascade.serve import main as cascade_main
+from max.pipelines.lib import PipelineArgs, serve_engine
+from max.pipelines.lib.serve_engine import EngineChoice
 
 
 def test_main_help() -> None:
@@ -74,3 +82,136 @@ def test_serve_no_device_graph_capture_flag() -> None:
     result = runner.invoke(pipelines.main, ["serve", "--help"])
     assert result.exit_code == 0
     assert "--no-device-graph-capture" in result.output
+
+
+def test_serve_legacy_flag_published() -> None:
+    # --legacy is the one server flag; cascade is the default.
+    runner = CliRunner()
+    result = runner.invoke(pipelines.main, ["serve", "--help"])
+    assert result.exit_code == 0
+    assert "--legacy" in result.output
+    assert "--cascade" not in result.output
+
+
+@pytest.mark.parametrize(
+    "flag",
+    [
+        "--cascade-transport",
+        "--cascade-local-cpu-workers",
+        "--cascade-local-gpu-workers",
+        "--cascade-remote-cpu-workers",
+        "--cascade-remote-gpu-workers",
+    ],
+)
+def test_serve_removed_cascade_options_are_rejected(flag: str) -> None:
+    # Cascade runs every worker in the server process, so it takes no worker
+    # pool or transport options.
+    result = CliRunner().invoke(pipelines.main, ["serve", f"{flag}=a:9001"])
+    assert result.exit_code == 2
+    assert "No such option" in result.output
+
+
+class _Served:
+    """Records which server ``max serve`` started, with what."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.selected: list[dict[str, Any]] = []
+
+        async def cascade(**kwargs: Any) -> None:
+            self.calls.append(("cascade", kwargs))
+
+        def legacy(**kwargs: Any) -> None:
+            self.calls.append(("legacy", kwargs))
+
+        monkeypatch.setattr(cascade_main, "serve_deployed", cascade)
+        monkeypatch.setattr(
+            cli_serve, "serve_api_server_and_model_worker", legacy
+        )
+
+    def pick(
+        self, monkeypatch: pytest.MonkeyPatch, choice: EngineChoice
+    ) -> None:
+        def select(args: PipelineArgs, **kwargs: Any) -> EngineChoice:
+            self.selected.append(kwargs)
+            return choice
+
+        monkeypatch.setattr(serve_engine, "select_engine", select)
+
+    @property
+    def servers(self) -> list[str]:
+        return [server for server, _ in self.calls]
+
+
+_MACH = EngineChoice(
+    "mach", "cascade", "artifact cached", Path("/cache/model.m")
+)
+_LEGACY = EngineChoice("python", "legacy", "no MAX architecture for this model")
+
+
+def _serve(*flags: str) -> Result:
+    return CliRunner().invoke(
+        pipelines.main, ["serve", "--model", "echo:org/model", *flags]
+    )
+
+
+def test_serve_without_a_flag_boots_the_picked_artifact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    served = _Served(monkeypatch)
+    served.pick(monkeypatch, _MACH)
+    result = _serve()
+    assert result.exit_code == 0, result.output
+    assert served.selected[0]["legacy"] is False
+    [(server, kwargs)] = served.calls
+    assert server == "cascade"
+    assert kwargs["mach_artifact"] == _MACH.artifact
+
+
+def test_serve_without_a_flag_falls_through_to_legacy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    served = _Served(monkeypatch)
+    served.pick(monkeypatch, _LEGACY)
+    result = _serve()
+    assert result.exit_code == 0, result.output
+    assert served.servers == ["legacy"]
+
+
+def test_serve_legacy_serves_on_the_legacy_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The real select_engine: --legacy needs no probe or export.
+    served = _Served(monkeypatch)
+    result = _serve("--legacy")
+    assert result.exit_code == 0, result.output
+    assert served.servers == ["legacy"]
+
+
+def test_serve_artifact_cache_dir_reaches_select_engine(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Register the variable with monkeypatch so the CLI's write is undone.
+    monkeypatch.setenv(serve_engine.ARTIFACT_CACHE_ENV, "unset-me")
+    monkeypatch.delenv(serve_engine.ARTIFACT_CACHE_ENV)
+    served = _Served(monkeypatch)
+    served.pick(monkeypatch, _LEGACY)
+    cache_dir = tmp_path / "artifacts"
+    result = _serve("--artifact-cache-dir", str(cache_dir))
+    assert result.exit_code == 0, result.output
+    cache = served.selected[0]["cache"]
+    assert isinstance(cache, serve_engine.ArtifactCache)
+    assert cache.root == cache_dir
+    assert os.environ[serve_engine.ARTIFACT_CACHE_ENV] == str(cache_dir)
+
+
+def test_serve_without_artifact_cache_dir_leaves_the_cache_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(serve_engine.ARTIFACT_CACHE_ENV, raising=False)
+    served = _Served(monkeypatch)
+    served.pick(monkeypatch, _LEGACY)
+    result = _serve()
+    assert result.exit_code == 0, result.output
+    assert served.selected[0]["cache"] is None
+    assert serve_engine.ARTIFACT_CACHE_ENV not in os.environ

@@ -20,11 +20,13 @@ from shmem import *
 from std.testing import assert_equal
 
 
-def ring_bcast(
-    data: Pointer[c_int, MutAnyOrigin],
+def ring_bcast[
+    data_origin: MutOrigin, psync_origin: MutOrigin
+](
+    data: Pointer[c_int, data_origin],
     nelem_dev: Int32,
     root: c_int,
-    psync: Pointer[UInt64, MutAnyOrigin],
+    psync: Pointer[UInt64, psync_origin],
 ):
     # `Int` is not device-passable; widen the fixed-width arg.
     var nelem = Int(nelem_dev)
@@ -49,30 +51,32 @@ def ring_bcast(
 
 def test_ring_bcast(ctx: SHMEMContext) raises:
     comptime data_len = 32
-    var destination = ctx.enqueue_create_buffer[DType.int32](1)
+    var destination = ctx.enqueue_create_buffer[.int32](1)
 
-    var data = ctx.enqueue_create_buffer[DType.int32](data_len)
-    var data_h = alloc[Int32](data_len)
-    var psync = shmem_calloc[DType.uint64](1)
+    var data = ctx.enqueue_create_buffer[.int32](data_len)
+    var data_h = List(length=data_len, fill=Int32(0))
+    var psync = shmem_calloc[.uint64](1)
 
     for i in range(data_len):
         data_h[i] = shmem_my_pe() + Int32(i)
 
-    data.enqueue_copy_from(data_h)
+    data.enqueue_copy_from(data_h.unsafe_ptr())
 
     var root: Int32 = 0
     ctx.barrier_all()
-    ctx.enqueue_function_collective_checked[ring_bcast](
+    ctx.enqueue_function_collective_checked[
+        ring_bcast[origin_of(data), type_of(psync).origin]
+    ](
         data,
         Int32(data_len),
         root,
-        DeviceBuffer[DType.uint64](ctx._ctx, psync, 1, owning=False),
+        DeviceBuffer[.uint64](ctx._ctx, psync, 1, owning=False),
         grid_dim=1,
         block_dim=1,
     )
     ctx.barrier_all()
 
-    data.enqueue_copy_to(data_h)
+    data.enqueue_copy_to(data_h.unsafe_ptr())
     ctx.synchronize()
 
     var mype = shmem_my_pe()

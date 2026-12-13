@@ -1,0 +1,152 @@
+##===----------------------------------------------------------------------===##
+# Copyright (c) 2026, Modular Inc. All rights reserved.
+#
+# Licensed under the Apache License v2.0 with LLVM Exceptions:
+# https://llvm.org/LICENSE.txt
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+##===----------------------------------------------------------------------===##
+# Config sweep for the replica LM head, `N=129280, K=5120, M in [66, 144]`.
+#
+# One group per arm. With `swap_ab: True` (what production picks) the vocab is
+# on MMA-M (`mma_m` the vocab tile) and the tokens on MMA-N (`mma_n` = 144, so
+# one binary covers every served M); with `False` the tokens are on MMA-M,
+# padded to 128 rows, and `mma_n` is the vocab tile.
+#
+#   ./bazelw run //max/kernels/benchmarks/autotune:kbench -- \
+#     $KERNEL_BENCHMARKS_ROOT/gpu/linalg/bench_lmhead_replica_bf16.yaml
+
+name: bench_lmhead_replica_bf16
+file: $KERNEL_BENCHMARKS_ROOT/gpu/linalg/bench_lmhead_replica_bf16.mojo
+
+defaults: &defaults
+  N: 129280
+  K: 5120
+  $M: [66, 80, 96, 120, 144]
+  cta_group: 2
+  cluster_x: 2
+  cluster_y: 1
+  block_swizzle_size: 8
+  rasterize_order: 1
+  k_group_size: 1
+  num_clc_pipeline_stages: 2
+  num_accum_pipeline_stages: 2
+  num_output_stages: 2
+  num_split_k: 1
+  num_pipeline_stages: 0
+  swap_ab: True
+
+params:
+# 0: swapped 256-vocab x 144-token tile, the production shape at M=144.
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+
+# 1-2: block swizzle width.
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  block_swizzle_size: 1
+
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  block_swizzle_size: 0
+
+# 3-5: CLC depth.
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  num_clc_pipeline_stages: 0
+
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  num_clc_pipeline_stages: 1
+
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  num_clc_pipeline_stages: 3
+
+# 6-8: explicit pipeline depth.
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  num_pipeline_stages: 8
+
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  num_pipeline_stages: 12
+
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  num_pipeline_stages: 14
+
+# 9-10: k-group and accumulator depth.
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  k_group_size: 2
+
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  num_accum_pipeline_stages: 1
+
+# 11-13: a 128-wide vocab tile doubles the CTA count (2020 CTAs, 13.6 waves).
+- <<: *defaults
+  mma_m: 128
+  mma_n: 144
+
+- <<: *defaults
+  mma_m: 128
+  mma_n: 144
+  block_swizzle_size: 1
+
+- <<: *defaults
+  mma_m: 128
+  mma_n: 144
+  num_clc_pipeline_stages: 0
+
+# 14-15: one SM per CTA, no cluster.
+- <<: *defaults
+  mma_m: 256
+  mma_n: 144
+  cta_group: 1
+  cluster_x: 1
+
+- <<: *defaults
+  mma_m: 128
+  mma_n: 144
+  cta_group: 1
+  cluster_x: 1
+
+# 16-19: unswapped tiles - the token axis on MMA-M, 128 rows padded from M.
+- <<: *defaults
+  swap_ab: False
+  mma_m: 128
+  mma_n: 256
+
+- <<: *defaults
+  swap_ab: False
+  mma_m: 128
+  mma_n: 224
+
+- <<: *defaults
+  swap_ab: False
+  mma_m: 128
+  mma_n: 128
+
+- <<: *defaults
+  swap_ab: False
+  mma_m: 128
+  mma_n: 256
+  cta_group: 1
+  cluster_x: 1

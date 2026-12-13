@@ -1,0 +1,65 @@
+"""LLVM setup for the internal build."""
+
+llvm_source = use_extension("//bazel/public-patches:llvm_source.bzl", "llvm_source")
+use_repo(llvm_source, "llvm-raw")
+
+llvm_source.configure(
+    extra_patches = [
+        "//bazel/public-patches:llvm-amd.patch",
+        "//bazel/public-patches:llvm-amd-relax-alloca-verifier.patch",
+        # https://linear.app/modularml/issue/MOCO-2579/disable-ftz-modifier-for-setp-in-nvptx-backend-to-fix-illegal
+        "//bazel/public-patches:llvm-nvptx-fsetp-no-ftz.patch",
+        # Revert ca5bc14 which disabled MFMA rewrite scheduling stage.
+        # Re-enable it to fix VGPR spills in AMD matmul assembly kernels.
+        "//bazel/public-patches:llvm-revert-mfma-rewrite-disable.patch",
+        # Allow RewriteMFMAFormStage to rewrite MFMAs whose AGPR-form result
+        # escapes to non-MAI users (recovers the AGPR-form rewrite for AMD
+        # matmul epilogues that #198555 disabled). #198555 rejected any
+        # candidate with a non-MAI *user*; those users are already bridged by
+        # the #170335 Case 2/3 result-copy machinery, so instead reject only
+        # candidates whose result *register* has a non-MAI def (a VALU op
+        # reusing the vreg post-SSA): that def is the value producer and cannot
+        # be bridged, so wholesale AGPR reclassification would be illegal.
+        # Tracking: MOCO-4155.
+        "//bazel/public-patches:llvm-mfma-allow-non-mai-users.patch",
+        # Don't merge stores into HVX vectors without auto-HVX:
+        # https://github.com/llvm/llvm-project/pull/242323
+        "//bazel/public-patches:llvm-hexagon-store-merge-no-autohvx.patch",
+        # Truncate HVX halfword and word lanes to i1 by the lane's low bit,
+        # not the low bit of each byte:
+        # https://github.com/llvm/llvm-project/pull/250554
+        "//bazel/public-patches:llvm-hexagon-hvx-trunc-bool.patch",
+        # Don't fold to a floating-point vector constant of illegal scalars
+        # once types are legal:
+        # https://github.com/llvm/llvm-project/pull/247214
+        "//bazel/public-patches:llvm-hexagon-fp-const-illegal-scalar.patch",
+        # Convert a qf value that reaches a spill through a phi:
+        # https://github.com/llvm/llvm-project/pull/251040
+        "//bazel/public-patches:llvm-hexagon-qfp-phi-spill.patch",
+        # Adds optional_targets (below): backends whose libraries exist but
+        # stay out of the default aggregates, libLLVM and Targets.def.
+        "//bazel/public-patches:llvm-optional-targets.patch",
+        # Restores llc-driver for the OpenCL hardware plugin's spirv-llc.
+        # Temporary: upstream removed it in
+        # https://github.com/llvm/llvm-project/pull/244971
+        "//bazel/public-patches:llvm-llc-driver.patch",
+    ],
+)
+
+llvm_configure = use_extension("//bazel/public-patches:llvm_project.bzl", "llvm_configure")
+use_repo(llvm_configure, "llvm-project")
+
+llvm_configure.configure(
+    extra_targets = [
+        # buildifier: keep sorted
+        "AMDGPU",
+        "Hexagon",
+        "NVPTX",
+    ],
+    optional_targets = [
+        # Linked only by its explicit users (the OpenCL hardware plugin),
+        # never into libLLVM. Temporary: remove it once a plugin can build
+        # against its own LLVM target set.
+        "SPIRV",
+    ],
+)

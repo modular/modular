@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 
 from layout import TileTensor, from_numpy, row_major, to_numpy
-from layout.coord import Coord, Idx
-from std.python import Python, PythonObject
+from layout.coord import Idx
+from std.python import Python
 from std.testing import (
     assert_almost_equal,
     assert_equal,
@@ -25,7 +25,7 @@ from std.testing import (
 def test_from_numpy_shape_and_values() raises:
     var np = Python.import_module("numpy")
     var array = np.arange(6, dtype="float64").reshape(2, 3)
-    var tensor = from_numpy[DType.float64, 2](array)
+    var tensor = from_numpy[.float64, 2](array)
 
     assert_equal(tensor.layout.size(), 6)
     for r in range(2):
@@ -37,7 +37,7 @@ def test_from_numpy_shape_and_values() raises:
 def test_from_numpy_rank3() raises:
     var np = Python.import_module("numpy")
     var array = np.arange(24, dtype="int64").reshape(2, 3, 4)
-    var tensor = from_numpy[DType.int64, 3](array)
+    var tensor = from_numpy[.int64, 3](array)
 
     assert_equal(tensor.layout.size(), 24)
     assert_equal(tensor[1, 2, 3], 23)
@@ -48,7 +48,7 @@ def test_from_numpy_aliases() raises:
     # The borrow is zero-copy, so writes are visible on both sides.
     var np = Python.import_module("numpy")
     var array = np.zeros(Python.tuple(2, 2), dtype="float64")
-    var tensor = from_numpy[DType.float64, 2](array)
+    var tensor = from_numpy[.float64, 2](array)
     tensor[1, 1] = 5.0
     assert_almost_equal(Float64(py=array[1][1]), 5.0)
     _ = array
@@ -58,7 +58,7 @@ def test_from_numpy_wrong_rank_raises() raises:
     var np = Python.import_module("numpy")
     var array = np.arange(6, dtype="float64").reshape(2, 3)
     with assert_raises(contains="expected a 3-D array"):
-        _ = from_numpy[DType.float64, 3](array)
+        _ = from_numpy[.float64, 3](array)
     _ = array
 
 
@@ -66,15 +66,13 @@ def test_from_numpy_non_contiguous_raises() raises:
     var np = Python.import_module("numpy")
     var array = np.arange(12, dtype="float64").reshape(3, 4)[:, ::2]
     with assert_raises(contains="C-contiguous"):
-        _ = from_numpy[DType.float64, 2](array)
+        _ = from_numpy[.float64, 2](array)
     _ = array
 
 
 def test_to_numpy_contiguous() raises:
-    var storage = Array[Float32, 6](uninitialized=True)
-    for i in range(6):
-        storage[i] = Float32(i)
-    var tensor = TileTensor(Span(storage), row_major(Coord(Idx[2], Idx[3])))
+    var storage = Array[Float32, 6](fill_with=lambda i: Float32(i))
+    var tensor = TileTensor(Span(storage), row_major(Idx[2], Idx[3]))
     var array = to_numpy(tensor)
 
     assert_equal(Int(py=array.ndim), 2)
@@ -87,10 +85,8 @@ def test_to_numpy_contiguous() raises:
 
 
 def test_to_numpy_is_independent() raises:
-    var storage = Array[Float32, 4](uninitialized=True)
-    for i in range(4):
-        storage[i] = Float32(i)
-    var tensor = TileTensor(Span(storage), row_major(Coord(Idx[2], Idx[2])))
+    var storage = Array[Float32, 4](fill_with=lambda i: Float32(i))
+    var tensor = TileTensor(Span(storage), row_major(Idx[2], Idx[2]))
     var array = to_numpy(tensor)
     storage[0] = 99.0
     assert_almost_equal(Float64(py=array[0][0]), 0.0)
@@ -99,12 +95,8 @@ def test_to_numpy_is_independent() raises:
 def test_to_numpy_gathers_non_contiguous() raises:
     # A tile has the parent's strides, so it is not row-major contiguous and
     # must be gathered element by element.
-    var storage = Array[Float32, 24](uninitialized=True)
-    for i in range(24):
-        storage[i] = Float32(i)
-    var tensor = TileTensor(
-        Span(storage), row_major(Coord(Idx[2], Idx[3], Idx[4]))
-    )
+    var storage = Array[Float32, 24](fill_with=lambda i: Float32(i))
+    var tensor = TileTensor(Span(storage), row_major(Idx[2], Idx[3], Idx[4]))
     var tile = tensor.tile[1, 2, 2](0, 0, 0)
     var array = to_numpy(tile)
 
@@ -121,7 +113,7 @@ def test_to_numpy_gathers_non_contiguous() raises:
 def test_numpy_roundtrip() raises:
     var np = Python.import_module("numpy")
     var array = np.arange(12, dtype="int32").reshape(3, 4)
-    var tensor = from_numpy[DType.int32, 2](array)
+    var tensor = from_numpy[.int32, 2](array)
     var back = to_numpy(tensor)
 
     assert_equal(Int(py=back.shape[0]), 3)

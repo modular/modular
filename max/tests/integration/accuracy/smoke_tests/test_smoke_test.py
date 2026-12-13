@@ -11,28 +11,47 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+from pathlib import Path
+
+import pytest
+import reasoning_parser_selection
 from pytest import MonkeyPatch
 from smoke_tests import smoke_test
 from smoke_tests.smoke_test import MODEL_RECIPES
 
 
-def _custom_recipe_keys() -> list[str]:
-    return [key for key in MODEL_RECIPES if "__" in key]
+@pytest.fixture(autouse=True)
+def _no_checkpoint_downloads(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        reasoning_parser_selection, "_hf_architectures", lambda model: []
+    )
 
 
-def test_model_aliases_contain_exactly_one_double_underscore() -> None:
-    for alias in _custom_recipe_keys():
-        count = alias.count("__")
+def test_reasoning_parser_selection(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        reasoning_parser_selection, "_hf_architectures", lambda model: [model]
+    )
+    get_parser = reasoning_parser_selection.get_reasoning_parser_arg
+    arch = "MuseGlimmerForConditionalGeneration"
+    assert get_parser("vllm", arch) == "muse_glimmer"
+    assert get_parser("sglang", arch) == "muse"
+    assert get_parser("sglang", "UnknownArchitecture") == "auto"
+    assert get_parser("vllm", "UnknownArchitecture") is None
+
+
+def test_variants_contain_exactly_one_double_underscore() -> None:
+    for variant in (key for key in MODEL_RECIPES if "__" in key):
+        count = variant.count("__")
         assert count == 1, (
-            f"Model alias {alias!r} must contain exactly one '__'"
+            f"Model variant {variant!r} must contain exactly one '__'"
             f" (found {count})"
         )
 
 
 def test_all_model_recipes_load() -> None:
-    for alias, recipe_path in MODEL_RECIPES.items():
+    for variant, recipe_path in MODEL_RECIPES.items():
         recipe = smoke_test._load_recipe(recipe_path)
-        assert recipe.model.model_path is not None, alias
+        assert recipe.model.model_path is not None, variant
 
 
 def test_hf_repos_for_model_includes_draft_model() -> None:
@@ -44,12 +63,17 @@ def test_hf_repos_for_model_includes_draft_model() -> None:
     assert "atomicapple0/EAGLE-LLaMA3.1-Instruct-8B" in repos
 
 
+def test_hf_repos_for_model_includes_variant_repos() -> None:
+    repos = smoke_test.hf_repos_for_model("google/gemma-4-31B-it__pp_mtp")
+    assert repos == ["google/gemma-4-31B-it", "google/gemma-4-31B-it-assistant"]
+
+
 def test_hf_repos_for_model_prefers_recipe_casing() -> None:
-    """A lowercased alias still resolves to the recipe's canonical casing.
+    """A lowercased variant still resolves to the recipe's canonical casing.
 
     The cache is case-sensitive, so the prefetch script's offline probe
     only hits if the repo name matches the cached snapshot exactly. The
-    helper adds the recipe-derived `model.model_path` before the alias
+    helper adds the recipe-derived `model.model_path` before the variant
     prefix so the casefold dedup keeps the canonical casing.
     """
     repos = smoke_test.hf_repos_for_model(
@@ -58,30 +82,9 @@ def test_hf_repos_for_model_prefers_recipe_casing() -> None:
     assert repos[0] == "meta-llama/Llama-3.1-8B-Instruct"
 
 
-def test_model_aliases_lookup_is_case_insensitive() -> None:
-    for key in MODEL_RECIPES:
-        assert MODEL_RECIPES.get(key.lower()) is not None
-        assert MODEL_RECIPES.get(key.upper()) is not None
-
-
-def test_recipe_aliases_preserve_key_model_path_and_speculation() -> None:
-    mtp_recipe = smoke_test._load_recipe(
-        MODEL_RECIPES["nvidia/DeepSeek-V3.1-NVFP4__mtp"]
-    )
-    assert mtp_recipe.speculative is not None
-    assert mtp_recipe.speculative.num_speculative_tokens == 3
-
-    kimi_recipe = smoke_test._load_recipe(
-        MODEL_RECIPES["nvidia/Kimi-K2.7-Code-NVFP4"]
-    )
-    assert kimi_recipe.model.model_path == "nvidia/Kimi-K2.7-Code-NVFP4"
-    assert kimi_recipe.speculative is not None
-    assert kimi_recipe.speculative.num_speculative_tokens == 3
-
-
 def test_recipe_gpu_overrides_scale_matching_parallelism() -> None:
     recipe = smoke_test._load_recipe(
-        "max/pipelines/architectures/deepseekV3/recipes/nvfp4_fp8kv_8x_b200.yaml"
+        "max/pipelines/architectures/minimax_m2/recipes/minimax_m2_nvfp4_8x_b200.yaml"
     )
 
     args = smoke_test._recipe_gpu_overrides(recipe, gpu_count=4)
@@ -98,7 +101,7 @@ def test_recipe_gpu_overrides_scale_matching_parallelism() -> None:
 
 def test_recipe_gpu_overrides_preserve_intentional_fixed_parallelism() -> None:
     recipe = smoke_test._load_recipe(
-        "max/pipelines/architectures/deepseekV3/recipes/nvfp4_tpep_8x_b200.yaml"
+        "max/pipelines/architectures/glm5_1_modulev3/recipes/glm_5_2_fp8_tp_ep_8x_b200_mtp.yaml"
     )
 
     args = smoke_test._recipe_gpu_overrides(recipe, gpu_count=4)
@@ -122,9 +125,9 @@ def test_8x_recipe_auto_reduces_on_4_gpu_machine(
     """Regression: an 8-GPU recipe on a 4-GPU runner scales down to 4."""
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
 
-    # amd/Kimi-K2.7-Code-MXFP4 pins device_specs [0..7] and ep_size 8.
+    # zai-org/GLM-5.3__fp8_tpep_mi355 pins device_specs [0..7] and ep_size 8.
     cmd, _ = smoke_test.get_server_cmd(
-        "max", "amd/Kimi-K2.7-Code-MXFP4", gpu_spec=("AMD MI355X", 4)
+        "max", "zai-org/GLM-5.3__fp8_tpep_mi355", gpu_spec=("AMD MI355X", 4)
     )
 
     assert cmd[cmd.index("--devices") + 1] == "gpu:0,1,2,3"
@@ -137,7 +140,7 @@ def test_no_autoscale_devices_honors_recipe(monkeypatch: MonkeyPatch) -> None:
 
     cmd, _ = smoke_test.get_server_cmd(
         "max",
-        "amd/Kimi-K2.7-Code-MXFP4",
+        "zai-org/GLM-5.3__fp8_tpep_mi355",
         autoscale_devices=False,
         gpu_spec=("AMD MI355X", 4),
     )
@@ -146,18 +149,29 @@ def test_no_autoscale_devices_honors_recipe(monkeypatch: MonkeyPatch) -> None:
     assert "--ep-size" not in cmd
 
 
-def test_vllm_minimax_keeps_flashinfer_workaround(
-    monkeypatch: MonkeyPatch,
-) -> None:
+def test_max_enables_vmm_on_amd_up_to_4_gpus(monkeypatch: MonkeyPatch) -> None:
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
 
-    # MiniMaxAI/MiniMax-M2.7 has no MODEL_RECIPES entry anymore (retired from
-    # CI), but the "minimax-m2" vLLM workaround this test targets is specific
-    # to that architecture family, so pass the still-present recipe directly.
-    cmd, env = smoke_test.get_server_cmd(
+    def vmm(gpu_spec: tuple[str, int]) -> str | None:
+        _, env = smoke_test.get_server_cmd(
+            "max", "Qwen/Qwen3.5-9B", gpu_spec=gpu_spec
+        )
+        return env.get("MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_VMM")
+
+    assert vmm(("AMD MI355X", 1)) == "1"
+    assert vmm(("AMD MI355X", 4)) == "1"
+    assert vmm(("AMD MI355X", 8)) is None
+    assert vmm(("NVIDIA B200", 4)) is None
+
+
+def test_vllm_translates_recipe_parallelism(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+
+    cmd, _ = smoke_test.get_server_cmd(
         "vllm",
         "MiniMaxAI/MiniMax-M2.7",
         recipe_path="max/pipelines/architectures/minimax_m2/recipes/minimax_m2_8x_b200.yaml",
+        serve_image="vllm/vllm-openai:v0.27.1",
         gpu_spec=("NVIDIA B200", 8),
     )
 
@@ -166,9 +180,27 @@ def test_vllm_minimax_keeps_flashinfer_workaround(
     assert "--gpu-memory-utilization" in cmd
     assert "0.8" in cmd
     assert "--data-parallel-size=8" in cmd
-    assert "--attention-backend" in cmd
-    assert "FLASH_ATTN" in cmd
-    assert env["VLLM_USE_FLASHINFER_MOE_FP8"] == "0"
+
+
+def test_container_args_per_vendor(monkeypatch: MonkeyPatch) -> None:
+    monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    monkeypatch.setenv("HF_TOKEN", "hf_secret")
+
+    for image, wanted, unwanted in (
+        ("vllm/vllm-openai:v0.27.1", "nvidia.com/gpu=all", "/dev/kfd"),
+        ("vllm/vllm-openai-rocm:v0.27.1", "/dev/kfd", "nvidia.com/gpu=all"),
+    ):
+        cmd, _ = smoke_test.get_server_cmd(
+            "vllm",
+            "meta-llama/Llama-3.1-8B-Instruct",
+            serve_image=image,
+            gpu_spec=("NVIDIA B200", 1),
+        )
+
+        assert wanted in cmd
+        assert unwanted not in cmd
+        assert "hf_secret" not in " ".join(cmd)
+        assert any(a.endswith("/root/.cache/huggingface/hub:ro") for a in cmd)
 
 
 def test_vllm_uses_tp_for_recipe_default_data_parallel_degree(
@@ -178,7 +210,8 @@ def test_vllm_uses_tp_for_recipe_default_data_parallel_degree(
 
     cmd, _ = smoke_test.get_server_cmd(
         "vllm",
-        "nvidia/DeepSeek-V3.1-NVFP4__tpep",
+        "nvidia/GLM-5.2-NVFP4__mtp_tpep",
+        serve_image="vllm/vllm-openai:v0.27.1",
         gpu_spec=("NVIDIA B200", 8),
     )
 
@@ -194,7 +227,8 @@ def test_sglang_uses_tp_for_recipe_with_tensor_parallel_attention(
 
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
-        "nvidia/DeepSeek-V3.1-NVFP4__tpep",
+        "nvidia/GLM-5.2-NVFP4__mtp_tpep",
+        serve_image="lmsysorg/sglang:v1.0.0",
         gpu_spec=("NVIDIA B200", 8),
     )
 
@@ -202,29 +236,41 @@ def test_sglang_uses_tp_for_recipe_with_tensor_parallel_attention(
     assert "--expert-parallel-size" in cmd
     assert "8" in cmd
     assert "--mem-fraction-static" in cmd
-    assert "0.8" in cmd
+    assert "0.75" in cmd
     assert "--data-parallel-size=8" not in cmd
     assert "--enable-dp-attention" not in cmd
 
 
 def test_sglang_uses_data_parallel_attention_for_recipe_dp(
-    monkeypatch: MonkeyPatch,
+    monkeypatch: MonkeyPatch, tmp_path: Path
 ) -> None:
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
+    recipe = tmp_path / "dp4_ep4.yaml"
+    recipe.write_text(
+        "model:\n"
+        "  model_path: deepseek-ai/DeepSeek-V4.1-Flash-1017\n"
+        "  device_specs: [0, 1, 2, 3]\n"
+        "  data_parallel_degree: 4\n"
+        "runtime:\n"
+        "  ep_size: 4\n"
+    )
 
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
-        "nvidia/DeepSeek-V3.1-NVFP4__fp8kv",
-        gpu_spec=("NVIDIA B200", 8),
+        "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+        serve_image="lmsysorg/sglang:v1.0.0",
+        recipe_path=str(recipe),
+        gpu_spec=("NVIDIA B200", 4),
     )
 
-    assert "--data-parallel-size=8" in cmd
+    assert "--data-parallel-size=4" in cmd
     assert "--enable-dp-attention" in cmd
     assert "--expert-parallel-size" in cmd
-    assert "8" in cmd
-    assert "--mem-fraction-static" in cmd
-    assert "0.8" in cmd
-    assert "--tp-size=8" not in cmd
+    assert "4" in cmd
+    assert "--tp-size=4" not in cmd
+    # The recipe sets no device memory utilization, so sglang keeps its default
+    # rather than capping it.
+    assert "--mem-fraction-static" not in cmd
 
 
 def test_sglang_uses_recipe_memory_cap(monkeypatch: MonkeyPatch) -> None:
@@ -233,6 +279,7 @@ def test_sglang_uses_recipe_memory_cap(monkeypatch: MonkeyPatch) -> None:
     cmd, _ = smoke_test.get_server_cmd(
         "sglang",
         "meta-llama/Llama-3.1-8B-Instruct__dflash",
+        serve_image="lmsysorg/sglang:v1.0.0",
         gpu_spec=("NVIDIA B200", 8),
     )
 
@@ -240,21 +287,21 @@ def test_sglang_uses_recipe_memory_cap(monkeypatch: MonkeyPatch) -> None:
     assert "0.75" in cmd
 
 
-def test_max_get_server_cmd_recipe_alias_resolves_yaml(
+def test_max_get_server_cmd_variant_resolves_yaml(
     monkeypatch: MonkeyPatch,
 ) -> None:
     """``get_server_cmd`` must load built-in recipe YAML without importing ``max``.
 
     Serve smoke CI runs the driver under ``uv run`` without the Modular package;
     this path used to fail with ``ModuleNotFoundError: max`` when resolving
-    ``MODEL_RECIPES`` aliases.
+    ``MODEL_RECIPES`` variants.
     """
     monkeypatch.setattr(smoke_test, "_inside_bazel", lambda: False)
 
-    alias = "microsoft/phi-4__modulev3"
-    recipe_path = MODEL_RECIPES[alias]
+    variant = "google/gemma-4-31B-it__modulev3"
+    recipe_path = MODEL_RECIPES[variant]
     cmd, _ = smoke_test.get_server_cmd(
-        "max", alias, gpu_spec=("NVIDIA L40S", 1)
+        "max", variant, gpu_spec=("NVIDIA L40S", 1)
     )
 
     assert cmd[:3] == [
@@ -268,6 +315,24 @@ def test_max_get_server_cmd_recipe_alias_resolves_yaml(
     cfg_idx = cmd.index("--config-file")
     assert cmd[cfg_idx + 1] == recipe_path
     assert "--trust-remote-code" not in cmd
+
+
+@pytest.mark.parametrize("framework", ["max-ci", "max"])
+def test_max_rows_serve_on_max_serves_default(
+    monkeypatch: MonkeyPatch, framework: str
+) -> None:
+    # Smoke tests what max serve picks with no flag; --legacy comes only
+    # from --serve-extra-args.
+    monkeypatch.setattr(
+        smoke_test, "_inside_bazel", lambda: framework == "max-ci"
+    )
+    cmd, _ = smoke_test.get_server_cmd(
+        framework,
+        "meta-llama/Llama-3.1-8B-Instruct__modulev3",
+        gpu_spec=("NVIDIA B200", 1),
+    )
+    assert not {"--legacy", "--no-cascade"} & set(cmd)
+    assert not any(arg.startswith("--cascade") for arg in cmd)
 
 
 def test_merge_serve_extra_args_appends_when_absent() -> None:
@@ -323,3 +388,29 @@ def test_merge_serve_extra_args_does_not_mutate_input() -> None:
     snapshot = list(args)
     smoke_test.merge_serve_extra_args(args, "--kv-connector-config=tiered.json")
     assert args == snapshot
+
+
+CASCADE_KEY = "google/gemma-4-31B-it__cascade"
+
+
+def test_cascade_gate_admits_max_and_mach_only() -> None:
+    for framework in ("max", "max-ci", "mach-ci"):
+        smoke_test.cascade_gate(framework, cascade=True)
+    for framework in ("vllm", "sglang"):
+        with pytest.raises(ValueError, match="only supported for MAX and Mach"):
+            smoke_test.cascade_gate(framework, cascade=True)
+    # A non-Cascade run is unaffected.
+    smoke_test.cascade_gate("vllm", cascade=False)
+
+
+def test_the_gemma_cascade_row_runs_vision() -> None:
+    assert smoke_test.tasks_for(CASCADE_KEY, override=()) == [
+        smoke_test.VISION_TASK,
+        smoke_test.TEXT_TASK,
+    ]
+
+
+def test_override_tasks_win_over_the_cascade_default() -> None:
+    assert smoke_test.tasks_for(CASCADE_KEY, override=("babilong_qa1",)) == [
+        "babilong_qa1"
+    ]

@@ -11,12 +11,12 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.gpu import thread_idx, WARP_SIZE
+from max.gpu import thread_idx, WARP_SIZE
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
-from std.gpu.primitives.id import lane_id, warp_id
-from std.gpu.primitives.warp import shuffle_up
+from max.gpu.primitives.id import lane_id, warp_id
+from max.gpu.primitives.warp import shuffle_up
 
 from std.math import abs
 from std.atomic import Atomic
@@ -67,7 +67,7 @@ def block_scan(val: Float32) -> Float32:
     var warp_sums_s = unsafe_stack_allocation[
         NUM_WARPS,
         Float32,
-        address_space=AddressSpace.SHARED,
+        address_space=.shared,
     ]()
 
     # Step 2: Collect warp sums
@@ -97,8 +97,8 @@ def block_scan(val: Float32) -> Float32:
 def inter_block_scan(
     val: Float32,
     bid: UInt32,
-    partial_sums: UnsafePointer[Float32, MutAnyOrigin],
-    flags: UnsafePointer[UInt32, MutAnyOrigin],
+    partial_sums: MutPointer[Float32, _],
+    flags: MutPointer[UInt32, _],
 ) -> Float32:
     """Inter-block scan using atomic operations for synchronization.
 
@@ -115,7 +115,7 @@ def inter_block_scan(
     var prev_block_partial_sum_s = unsafe_stack_allocation[
         1,
         Float32,
-        address_space=AddressSpace.SHARED,
+        address_space=.shared,
     ]()
 
     if thread_idx.x == BLOCK_DIM - 1:
@@ -123,7 +123,7 @@ def inter_block_scan(
             prev_block_partial_sum_s[0] = 0.0
         else:
             # Wait for previous block to pass partial sum
-            while Atomic.load(flags + Int(bid - 1)) == 0:
+            while Atomic.load(flags.unsafe_offset(Int(bid - 1))) == 0:
                 pass
 
             # Read previous block's partial sum
@@ -133,7 +133,7 @@ def inter_block_scan(
         partial_sums[Int(bid)] = prev_block_partial_sum_s[0] + val
 
         # Set this block's flag
-        _ = Atomic.fetch_add(flags + Int(bid), UInt32(1))
+        _ = Atomic.fetch_add(flags.unsafe_offset(Int(bid)), UInt32(1))
 
     barrier()
     return prev_block_partial_sum_s[0]
@@ -141,11 +141,11 @@ def inter_block_scan(
 
 # ========================== KERNEL CODE ==========================
 def scan_kernel(
-    input: UnsafePointer[Float32, MutAnyOrigin],
-    output: UnsafePointer[Float32, MutAnyOrigin],
-    block_counter: UnsafePointer[UInt32, MutAnyOrigin],
-    partial_sums: UnsafePointer[Float32, MutAnyOrigin],
-    flags: UnsafePointer[UInt32, MutAnyOrigin],
+    input: ImmPointer[Float32, ImmUntrackedOrigin],
+    output: MutPointer[Float32, MutUntrackedOrigin],
+    block_counter: MutPointer[UInt32, MutUntrackedOrigin],
+    partial_sums: MutPointer[Float32, MutUntrackedOrigin],
+    flags: MutPointer[UInt32, MutUntrackedOrigin],
     N: UInt32,
 ):
     """Full scan kernel with coarsening, register tiling, and dynamic block assignment.
@@ -162,7 +162,7 @@ def scan_kernel(
     var bid_s = unsafe_stack_allocation[
         1,
         UInt32,
-        address_space=AddressSpace.SHARED,
+        address_space=.shared,
     ]()
 
     if thread_idx.x == 0:
@@ -175,25 +175,25 @@ def scan_kernel(
     # Allocate shared memory for buffer
     var buffer_s = unsafe_stack_allocation[
         COARSE_FACTOR * BLOCK_DIM,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
 
     # Load data to shared memory
     for c in range(COARSE_FACTOR):
         var idx = block_segment + c * BLOCK_DIM + thread_idx.x
         var val = Float32(0.0) if idx >= Int(N) else input[idx]
-        buffer_s[c * BLOCK_DIM + thread_idx.x] = Scalar[DType.float32](val)
+        buffer_s[c * BLOCK_DIM + thread_idx.x] = Float32(val)
 
     barrier()
 
     # Scan thread subsegment using registers
     var thread_segment = thread_idx.x * COARSE_FACTOR
     var buffer_r = StaticTuple[Float32, COARSE_FACTOR]()
-    buffer_r[0] = Float32(buffer_s[thread_segment])
+    buffer_r[0] = buffer_s[thread_segment]
 
     comptime for c in range(1, COARSE_FACTOR):
-        buffer_r[c] = Float32(buffer_s[thread_segment + c]) + buffer_r[c - 1]
+        buffer_r[c] = buffer_s[thread_segment + c] + buffer_r[c - 1]
 
     # Block-wide scan of thread sums
     var thread_sum = buffer_r[COARSE_FACTOR - 1]
@@ -203,7 +203,7 @@ def scan_kernel(
     var thread_sums = unsafe_stack_allocation[
         BLOCK_DIM,
         Float32,
-        address_space=AddressSpace.SHARED,
+        address_space=.shared,
     ]()
     thread_sums[thread_idx.x] = thread_sum
 
@@ -224,7 +224,7 @@ def scan_kernel(
 
     # Add previous block's partial sum
     comptime for c in range(COARSE_FACTOR):
-        buffer_s[thread_segment + c] = Scalar[DType.float32](
+        buffer_s[thread_segment + c] = Float32(
             buffer_r[c] + prev_block_partial_sum
         )
 
@@ -234,13 +234,13 @@ def scan_kernel(
     for c in range(COARSE_FACTOR):
         var idx = block_segment + c * BLOCK_DIM + thread_idx.x
         if idx < Int(N):
-            output[idx] = Float32(buffer_s[c * BLOCK_DIM + thread_idx.x])
+            output[idx] = buffer_s[c * BLOCK_DIM + thread_idx.x]
 
 
 # ========================== TEST CODE ==========================
 def cpu_scan(
-    input: UnsafePointer[mut=False, Float32, _],
-    output: UnsafePointer[mut=True, Float32, _],
+    input: ImmPointer[Float32, _],
+    output: MutPointer[Float32, _],
     N: UInt32,
 ):
     """CPU reference scan implementation.
@@ -262,13 +262,9 @@ def main() raises:
     comptime dtype = DType.float32
 
     # Allocate host memory
-    var h_input = alloc[Float32](N)
-    var h_output = alloc[Float32](N)
-    var h_ref = alloc[Float32](N)
-
-    # Initialize input
-    for i in range(N):
-        h_input[i] = 1.0
+    var h_input = List(length=N, fill=Float32(1.0))
+    var h_output = List(length=N, fill=Float32(0))
+    var h_ref = List(length=N, fill=Float32(0))
 
     print(
         "Launching full scan kernel (Fig 11.18) with",
@@ -284,23 +280,18 @@ def main() raises:
         # Device memory allocation
         var d_input = ctx.enqueue_create_buffer[dtype](N)
         var d_output = ctx.enqueue_create_buffer[dtype](N)
-        var d_block_counter = ctx.enqueue_create_buffer[DType.uint32](1)
+        var d_block_counter = ctx.enqueue_create_buffer[.uint32](1)
         var d_partial_sums = ctx.enqueue_create_buffer[dtype](num_blocks)
-        var d_flags = ctx.enqueue_create_buffer[DType.uint32](num_blocks)
+        var d_flags = ctx.enqueue_create_buffer[.uint32](num_blocks)
 
         # Copy data to device
         ctx.enqueue_copy(d_input, h_input)
 
         # Initialize block counter and flags to 0
-        var h_counter = alloc[UInt32](1)
-        var h_flags = alloc[UInt32](num_blocks)
-        h_counter[0] = 0
-        for i in range(num_blocks):
-            h_flags[i] = 0
+        var h_counter = List(length=1, fill=UInt32(0))
+        var h_flags = List(length=num_blocks, fill=UInt32(0))
         ctx.enqueue_copy(d_block_counter, h_counter)
         ctx.enqueue_copy(d_flags, h_flags)
-        h_counter.free()
-        h_flags.free()
 
         # Launch kernel
         ctx.enqueue_function[scan_kernel](
@@ -317,9 +308,12 @@ def main() raises:
         # Copy result back to host
         ctx.enqueue_copy(h_output, d_output)
         ctx.synchronize()
+        # Keep these host lists alive until their async copies complete.
+        _ = h_counter^
+        _ = h_flags^
 
     # Run CPU reference
-    cpu_scan(h_input, h_ref, N)
+    cpu_scan(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var errors = 0
@@ -335,11 +329,6 @@ def main() raises:
                     h_output[i],
                 )
             errors += 1
-
-    # Cleanup
-    h_input.free()
-    h_output.free()
-    h_ref.free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

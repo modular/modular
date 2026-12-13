@@ -30,13 +30,13 @@ from extensibility import (
 
 from layout import ComptimeInt, Coord, RowMajorLayout, TileTensor, row_major
 from layout.tile_io import TileCopier
-from layout.tile_layout import TensorLayout
+from layout.layout import TensorLayout
 
 from std.memory import unsafe_stack_allocation as raw_stack_allocation
 
 from max.gpu.host import DeviceContext
 from std.testing import assert_equal
-from std.utils.index import IndexList
+from std.utils.coord import DynamicCoord
 
 comptime M = 32
 comptime N = 32
@@ -51,10 +51,10 @@ comptime FullLayout = RowMajorLayout[ComptimeInt[M], ComptimeInt[N]]
 # manufactures `a + b` for the requested output tile.
 @fieldwise_init
 struct AddFusionTile(ElementwiseFusionTile):
-    var a: TileTensor[DType.float32, FullLayout, MutUntrackedOrigin]
-    var b: TileTensor[DType.float32, FullLayout, MutUntrackedOrigin]
+    var a: TileTensor[.float32, FullLayout, MutUntrackedOrigin]
+    var b: TileTensor[.float32, FullLayout, MutUntrackedOrigin]
 
-    @always_inline
+    @inline(.always)
     def compute[
         dtype: DType,
         rank: Int,
@@ -62,7 +62,7 @@ struct AddFusionTile(ElementwiseFusionTile):
         Copier: TileCopier,
     ](
         self,
-        tile_coords: IndexList[rank],
+        tile_coords: DynamicCoord[DType.int, rank],
         copier: Copier,
         dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
     ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
@@ -90,13 +90,11 @@ struct AddFusionTile(ElementwiseFusionTile):
         )
         copier.copy(rhs, b_tile.address_space_cast[Copier.src_address_space]())
 
-        # `Add.elementwise` operates on GENERIC / `MutAnyOrigin` tiles; `dst` is
+        # `Add.elementwise` operates on GENERIC-address-space tiles; `dst` is
         # already one, so only `rhs` needs a generic view. Add writes into `dst`
         # in place and returns it.
         var rhs_g = TileTensor(
-            rhs._storage.address_space_cast[
-                AddressSpace.GENERIC
-            ]().unsafe_origin_cast[MutAnyOrigin](),
+            rhs._storage.unsafe_address_space_cast[.generic](),
             dst.layout,
         )
         return Add.elementwise[dtype, LayoutType](dst, rhs_g)
@@ -104,16 +102,16 @@ struct AddFusionTile(ElementwiseFusionTile):
 
 def test_foreach_fusion_tile_add(ctx: DeviceContext) raises:
     """`foreach_fusion_tile` computes `out = a + b` tile-by-tile on GPU."""
-    var a_host = ctx.enqueue_create_host_buffer[DType.float32](NUM)
-    var b_host = ctx.enqueue_create_host_buffer[DType.float32](NUM)
+    var a_host = ctx.enqueue_create_host_buffer[.float32](NUM)
+    var b_host = ctx.enqueue_create_host_buffer[.float32](NUM)
     ctx.synchronize()
     for i in range(NUM):
         a_host[i] = Float32(i)
         b_host[i] = Float32(1000 + i)
 
-    var a_dev = ctx.enqueue_create_buffer[DType.float32](NUM)
-    var b_dev = ctx.enqueue_create_buffer[DType.float32](NUM)
-    var out_dev = ctx.enqueue_create_buffer[DType.float32](NUM)
+    var a_dev = ctx.enqueue_create_buffer[.float32](NUM)
+    var b_dev = ctx.enqueue_create_buffer[.float32](NUM)
+    var out_dev = ctx.enqueue_create_buffer[.float32](NUM)
     ctx.enqueue_copy(a_dev, a_host)
     ctx.enqueue_copy(b_dev, b_host)
 
@@ -127,16 +125,14 @@ def test_foreach_fusion_tile_add(ctx: DeviceContext) raises:
     )
     var elem = AddFusionTile(a_tt, b_tt)
 
-    comptime spec = get_row_major_tensor_spec_static[DType.float32, 2, M, N]()
+    comptime spec = get_row_major_tensor_spec_static[.float32, 2, M, N]()
     var out_mts = ManagedTensorSlice[
         mut=True, io_spec=IOSpec.Unknown, static_spec=spec
-    ](out_dev.unsafe_ptr(), IndexList[2](M, N))
+    ](out_dev.unsafe_ptr(), (M, N))
 
-    foreach_fusion_tile[target="gpu", tile_shape=IndexList[2](TM, TN)](
-        out_mts, elem, ctx
-    )
+    foreach_fusion_tile[tile_shape=(Int(TM), Int(TN))](out_mts, elem, ctx)
 
-    var out_host = ctx.enqueue_create_host_buffer[DType.float32](NUM)
+    var out_host = ctx.enqueue_create_host_buffer[.float32](NUM)
     ctx.enqueue_copy(out_host, out_dev)
     ctx.synchronize()
 

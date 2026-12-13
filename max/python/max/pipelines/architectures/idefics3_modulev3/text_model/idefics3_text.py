@@ -20,24 +20,25 @@ from __future__ import annotations
 
 import functools
 
+from max import functional as F
+from max import tree
 from max.dtype import DType
-from max.experimental import functional as F
-from max.experimental.nn import Module
-from max.experimental.nn.common_layers.attention import AttentionWithRope
-from max.experimental.nn.common_layers.mlp import MLP
-from max.experimental.nn.embedding import Embedding
-from max.experimental.nn.linear import Linear
-from max.experimental.nn.norm import RMSNorm
-from max.experimental.nn.sequential import ModuleList
-from max.experimental.tensor import Tensor
-from max.graph import TensorValue, ops
-from max.nn.kernels import scatter_nd_skip_oob_indices as _scatter_nd
+from max.graph import ops
+from max.nn import Module
+from max.nn._graph_ops import scatter_nd_skip_oob_indices as _scatter_nd
+from max.nn.common_layers.attention import AttentionWithRope
+from max.nn.common_layers.mlp import MLP
+from max.nn.embedding import Embedding
 from max.nn.kv_cache import (
-    KVCacheInputs,
+    KVCacheInputsPerDevice,
     KVCacheParamInterface,
     PagedCacheValues,
 )
-from max.nn.transformer import ReturnLogits
+from max.nn.linear import Linear
+from max.nn.norm import RMSNorm
+from max.nn.outputs import ReturnLogits
+from max.nn.sequential import ModuleList
+from max.tensor import Tensor
 
 from ...llama3_modulev3.layers.mlp import LlamaStackedMLP
 from ...llama3_modulev3.layers.rotary_embedding import Llama3RotaryEmbedding
@@ -189,6 +190,7 @@ class Idefics3TextModel(
         image_embeddings: Tensor,
         image_token_indices: Tensor,
     ) -> tuple[Tensor, ...]:
+        """Runs the decoder over ``tokens``, merging the image embeddings."""
         # Get text embeddings and merge in image embeddings.
         h = self.embed_tokens(tokens)
         h = merge_multimodal_embeddings(
@@ -198,9 +200,7 @@ class Idefics3TextModel(
         )
 
         if self.embedding_multiplier != 1.0:
-            h = h * F.constant(
-                self.embedding_multiplier, h.dtype, device=h.device
-            )
+            h = h * float(self.embedding_multiplier)
 
         # Run through transformer layers.
         for idx, layer in enumerate(self.layers):
@@ -237,7 +237,7 @@ class Idefics3TextModel(
             logits = self._compute_logits(self.norm(last_tokens))
             offsets = ops.range(
                 0,
-                TensorValue(last_indices.shape[0]) + return_n_logits[0],
+                last_indices.shape[0] + return_n_logits[0],
                 return_n_logits[0],
                 out_dim="logit_offsets",
                 device=h.device,
@@ -286,11 +286,13 @@ class Idefics3Language(Module[..., tuple[Tensor, ...]]):
         image_token_indices: Tensor,
         *variadic_args,
     ) -> tuple[Tensor, ...]:
+        """Runs the language model over the tokens and the KV inputs."""
         symbolic_inputs = self.kv_params.unflatten_kv_inputs(
             iter(variadic_args)
         )
-        assert isinstance(symbolic_inputs, KVCacheInputs)
-        kv_collections = symbolic_inputs.inputs
+        kv_collections = tree.leaves(
+            symbolic_inputs, leaf=KVCacheInputsPerDevice
+        )
 
         return self.language_model(
             tokens,

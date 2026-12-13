@@ -15,7 +15,7 @@
 # Basic matrix multiplication implementation
 
 from std.math import ceildiv
-from std.gpu import global_idx
+from max.gpu import global_idx
 from max.gpu.host import DeviceContext
 from std.itertools import product
 
@@ -23,9 +23,9 @@ from std.itertools import product
 
 
 def matrix_mul_kernel(
-    M: UnsafePointer[Float32, MutUntrackedOrigin],
-    N: UnsafePointer[Float32, MutUntrackedOrigin],
-    P: UnsafePointer[Float32, MutUntrackedOrigin],
+    M: MutPointer[Float32, MutUntrackedOrigin],
+    N: MutPointer[Float32, MutUntrackedOrigin],
+    P: MutPointer[Float32, MutUntrackedOrigin],
     width_dev: Int32,
 ):
     """GPU kernel for matrix multiplication.
@@ -52,9 +52,9 @@ def matrix_mul_kernel(
 
 
 def matmul_cpu(
-    A_host: UnsafePointer[mut=False, Float32, _],
-    B_host: UnsafePointer[mut=False, Float32, _],
-    C_ref: UnsafePointer[mut=True, Float32, _],
+    A_host: ImmPointer[Float32, _],
+    B_host: ImmPointer[Float32, _],
+    C_ref: MutPointer[Float32, _],
     Width: Int,
 ):
     """CPU reference implementation for matrix multiplication.
@@ -74,8 +74,8 @@ def matmul_cpu(
 
 
 def initialize_host(
-    A_host: UnsafePointer[Float32, MutUntrackedOrigin],
-    B_host: UnsafePointer[Float32, MutUntrackedOrigin],
+    A_host: MutPointer[Float32, _],
+    B_host: MutPointer[Float32, _],
     Width: Int,
 ):
     """Initialize input matrices with test data.
@@ -97,13 +97,13 @@ def main() raises:
     var num_elements = Width * Width
 
     # Allocate host memory
-    var A_h = alloc[Float32](num_elements)
-    var B_h = alloc[Float32](num_elements)
-    var C_h = alloc[Float32](num_elements)
-    var C_ref = alloc[Float32](num_elements)
+    var A_h = List(length=num_elements, fill=Float32(0))
+    var B_h = List(length=num_elements, fill=Float32(0))
+    var C_h = List(length=num_elements, fill=Float32(0))
+    var C_ref = List(length=num_elements, fill=Float32(0))
 
     # Initialize host arrays
-    initialize_host(A_h, B_h, Width)
+    initialize_host(A_h.unsafe_ptr(), B_h.unsafe_ptr(), Width)
 
     # Run GPU matrix multiplication
     with DeviceContext() as ctx:
@@ -141,7 +141,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU matrix multiplication
-    matmul_cpu(A_h, B_h, C_ref.as_unsafe_any_origin(), Width)
+    matmul_cpu(A_h.unsafe_ptr(), B_h.unsafe_ptr(), C_ref.unsafe_ptr(), Width)
 
     # Compare results (allow small floating point error)
     var errors = 0
@@ -169,9 +169,3 @@ def main() raises:
         print("Total errors:", errors)
     else:
         print("Success")
-
-    # Cleanup
-    A_h.free()
-    B_h.free()
-    C_h.free()
-    C_ref.free()

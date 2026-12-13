@@ -15,10 +15,12 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "MLRT/Driver/CAPI/DriverCAPI.h"
 #include "Utils.h"
 #include "max/c/common.h"
 #include "max/c/device.h"
 #include "max/c/tensor.h"
+#include "max/max_license/API/c/TensorDriverBuffer.h"
 #include "gmock/gmock.h"
 #include "gtest/gtest.h"
 
@@ -259,6 +261,41 @@ TEST_F(GPUTest, RoundTripTensorData) {
   M_freeTensorSpec(spec);
 }
 
+// The handle names the device memory MAX allocated for the tensor. The CPU
+// test in TensorTest.cpp covers copies and lifetime.
+TEST_F(GPUTest, TensorDriverBufferNamesTheTensorsMemory) {
+  int64_t shape[] = {1024};
+  M_TensorSpec *spec = M_newTensorSpec(shape, 1, M_FLOAT32, "values", host);
+  std::vector<float> values(1024, 1.0f);
+  M_AsyncTensorMap *tensorMap = M_newAsyncTensorMap(context);
+  M_borrowTensorInto(tensorMap, values.data(), spec, status);
+  ASSERT_FALSE(M_isError(status)) << M_getError(status);
+  M_AsyncTensor *hostTensor =
+      M_getTensorByNameFrom(tensorMap, "values", status);
+  ASSERT_FALSE(M_isError(status)) << M_getError(status);
+  M_AsyncTensor *gpuTensor =
+      M_copyTensorToDevice(hostTensor, gpuDevice, status);
+  ASSERT_FALSE(M_isError(status)) << M_getError(status);
+
+  M_DriverBuffer *buffer = M_getTensorDriverBuffer(gpuTensor);
+  ASSERT_NE(buffer, nullptr);
+  void *address = nullptr;
+  ASSERT_EQ(M_DriverBufferPointer(buffer, &address), M_DRIVER_OK);
+  EXPECT_EQ(address, M_getTensorData(gpuTensor));
+  uint64_t byteSize = 0;
+  ASSERT_EQ(M_DriverBufferByteSize(buffer, &byteSize), M_DRIVER_OK);
+  EXPECT_EQ(byteSize, values.size() * sizeof(float));
+  bool isHost = true;
+  ASSERT_EQ(M_DriverBufferIsHost(buffer, &isHost), M_DRIVER_OK);
+  EXPECT_FALSE(isHost);
+
+  ASSERT_EQ(M_DriverBufferDestroy(buffer), M_DRIVER_OK);
+  M_freeTensor(gpuTensor);
+  M_freeTensor(hostTensor);
+  M_freeAsyncTensorMap(tensorMap);
+  M_freeTensorSpec(spec);
+}
+
 TEST_F(GPUTest, TensorSpecWithGPUDevice) {
   int64_t shape[] = {1, 28, 28};
   M_TensorSpec *spec =
@@ -484,26 +521,21 @@ TEST_F(GPUTest, CaptureAndReplayModel) {
   ASSERT_THAT(capturedOutputs, ::testing::NotNull());
   ASSERT_EQ(numOutputs, 1u);
 
-  // Verify captured output: vector1 + vector2 = {9, 9, 9, 9, 9, 9, 9, 9}
-  M_AsyncTensor *outputHost =
-      M_copyTensorToDevice(capturedOutputs[0], host, status);
-  ASSERT_SUCCESS(status, "Failed to copy output to host");
-  const float *outputData =
-      static_cast<const float *>(M_getTensorData(outputHost));
-  for (int i = 0; i < 8; i++)
-    EXPECT_FLOAT_EQ(outputData[i], 9.0f);
-  M_freeTensor(outputHost);
+  // Capture records the model without running it, so the outputs hold no
+  // result until a replay. Expect vector1 + vector2 after each replay.
+  for (int replay = 0; replay < 2; ++replay) {
+    M_replayModelSync(context, model, &graphKey, 1, inputArray, 2, status);
+    ASSERT_SUCCESS(status, "Replay failed");
 
-  // Replay with same inputs and verify outputs are still correct.
-  M_replayModelSync(context, model, &graphKey, 1, inputArray, 2, status);
-  ASSERT_SUCCESS(status, "Replay failed");
-
-  outputHost = M_copyTensorToDevice(capturedOutputs[0], host, status);
-  ASSERT_SUCCESS(status, "Failed to copy output to host after replay");
-  outputData = static_cast<const float *>(M_getTensorData(outputHost));
-  for (int i = 0; i < 8; i++)
-    EXPECT_FLOAT_EQ(outputData[i], 9.0f);
-  M_freeTensor(outputHost);
+    M_AsyncTensor *outputHost =
+        M_copyTensorToDevice(capturedOutputs[0], host, status);
+    ASSERT_SUCCESS(status, "Failed to copy output to host after replay");
+    const float *outputData =
+        static_cast<const float *>(M_getTensorData(outputHost));
+    for (int i = 0; i < 8; i++)
+      EXPECT_FLOAT_EQ(outputData[i], 9.0f) << "replay " << replay;
+    M_freeTensor(outputHost);
+  }
 
   // Clean up.
   M_freeTensor(capturedOutputs[0]);

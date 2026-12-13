@@ -22,8 +22,8 @@ resolution:
 - `gmem_edge_masked_load` — reinterprets any pointer as device (global).
 - `smem_edge_masked_load` — reinterprets any pointer as threadgroup (shared).
 
-Apple M5 only: the AGX3 intrinsics don't exist elsewhere, so callers dispatch
-on `compute_capability() == 5`.
+Apple M5 and newer: the AGX3 intrinsics don't exist on earlier generations,
+so callers dispatch on `compute_capability() >= 5`.
 """
 
 from std.collections.string import StaticString
@@ -32,11 +32,11 @@ from std.memory import bitcast
 from std.sys import size_of
 
 
-@always_inline
+@inline(.always)
 def build_edge_mask(
     index: Int32, lower_bound: Int32, upper_bound: Int32
 ) -> Int16:
-    """Computes the per-lane edge mask for a vector access (Apple M5 only).
+    """Computes the per-lane edge mask for a vector access (Apple M5 and newer).
 
     Bit `i` of the result is set when element `index + i` lies in
     `[lower_bound, upper_bound)`. Pass it as an `*edge_masked_load` `mask`.
@@ -55,7 +55,7 @@ def build_edge_mask(
     )
 
 
-@always_inline
+@inline(.always)
 def _emask_load[
     dtype: DType,
     src_space: AddressSpace,
@@ -104,16 +104,16 @@ def _emask_load[
     comptime full_mask = Int16((1 << width) - 1)
     comptime elt_size = Int16(size_of[dtype]())
 
-    var byte_ptr = ptr.unsafe_bitcast[
-        Scalar[DType.uint8]
-    ]().unsafe_address_space_cast[target_space]()
+    var byte_ptr = ptr.unsafe_bitcast[UInt8]().unsafe_address_space_cast[
+        target_space
+    ]()
     var raw = external_call[name, SIMD[lane_dtype, width]](
         byte_ptr, mask, full_mask, elt_size
     )
     return bitcast[dtype, width](raw)
 
 
-@always_inline
+@inline(.always)
 def edge_masked_load[
     dtype: DType,
     src_space: AddressSpace,
@@ -124,7 +124,7 @@ def edge_masked_load[
     mask: Int16,
 ) -> SIMD[dtype, width]:
     """Loads a predicated (edge-masked) vector in the pointer's own address
-    space (Apple M5 only).
+    space (Apple M5 and newer).
 
     Loads `width` elements from `ptr`, zeroing any lane whose `mask` bit is
     clear; masked-off lanes are not read, so the vector may safely straddle the
@@ -146,10 +146,10 @@ def edge_masked_load[
 
     Constraints:
         `width` in {1, 2, 4}, `dtype` 8/16/32/64-bit, `src_space` `GLOBAL` or
-        `SHARED`. Apple M5 only.
+        `SHARED`. Apple M5 and newer.
     """
     comptime assert (
-        src_space == AddressSpace.GLOBAL or src_space == AddressSpace.SHARED
+        src_space == AddressSpace.global or src_space == AddressSpace.shared
     ), (
         "edge_masked_load requires a GLOBAL or SHARED pointer; use"
         " gmem_edge_masked_load / smem_edge_masked_load to reinterpret a"
@@ -157,11 +157,11 @@ def edge_masked_load[
     )
     comptime name_space = StaticString(
         "global"
-    ) if src_space == AddressSpace.GLOBAL else StaticString("local")
+    ) if src_space == AddressSpace.global else StaticString("local")
     return _emask_load[width, name_space, src_space](ptr, mask)
 
 
-@always_inline
+@inline(.always)
 def gmem_edge_masked_load[
     dtype: DType,
     src_space: AddressSpace,
@@ -172,7 +172,7 @@ def gmem_edge_masked_load[
     mask: Int16,
 ) -> SIMD[dtype, width]:
     """Loads an edge-masked vector, treating `ptr` as device (global) memory
-    (Apple M5 only).
+    (Apple M5 and newer).
 
     Like `edge_masked_load` but reinterprets any pointer as global — for a
     generic-typed pointer to device memory. Emits AGX3
@@ -191,12 +191,12 @@ def gmem_edge_masked_load[
         A `SIMD[dtype, width]`; in-range lanes loaded, masked-off lanes zero.
 
     Constraints:
-        `width` in {1, 2, 4}, `dtype` 8/16/32/64-bit. Apple M5 only.
+        `width` in {1, 2, 4}, `dtype` 8/16/32/64-bit. Apple M5 and newer.
     """
-    return _emask_load[width, "global", AddressSpace.GLOBAL](ptr, mask)
+    return _emask_load[width, "global", AddressSpace.global](ptr, mask)
 
 
-@always_inline
+@inline(.always)
 def smem_edge_masked_load[
     dtype: DType,
     src_space: AddressSpace,
@@ -207,7 +207,7 @@ def smem_edge_masked_load[
     mask: Int16,
 ) -> SIMD[dtype, width]:
     """Loads an edge-masked vector, treating `ptr` as threadgroup (shared)
-    memory (Apple M5 only).
+    memory (Apple M5 and newer).
 
     Like `edge_masked_load` but reinterprets any pointer as shared — for a
     generic-typed pointer to threadgroup memory. Emits AGX3
@@ -226,6 +226,6 @@ def smem_edge_masked_load[
         A `SIMD[dtype, width]`; in-range lanes loaded, masked-off lanes zero.
 
     Constraints:
-        `width` in {1, 2, 4}, `dtype` 8/16/32/64-bit. Apple M5 only.
+        `width` in {1, 2, 4}, `dtype` 8/16/32/64-bit. Apple M5 and newer.
     """
-    return _emask_load[width, "local", AddressSpace.SHARED](ptr, mask)
+    return _emask_load[width, "local", AddressSpace.shared](ptr, mask)

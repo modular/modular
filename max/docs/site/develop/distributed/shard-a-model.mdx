@@ -1,0 +1,157 @@
+---
+title: Shard a model
+description: Learn how to place weights for tensor and data parallelism, read the placements an op produces, and check a sharded result against an unsharded one.
+---
+
+import { PartialSumViz } from '../../components/DeviceMeshViz';
+
+To run your own model with tensor or data parallelism, you give each weight
+and the batch a placement on the mesh. Each op's sharding rule then returns
+the placements its result may take. On this page, you choose a placement for
+each weight, see the placement each layer's result gets, and check the sharded
+result against an unsharded run. To serve a supported model across
+GPUs without writing this code, use the
+[parallelism settings](/serve/parallelism/#tensor-parallelism) for `max serve`.
+
+## Choose a placement for each weight
+
+Tensor parallelism splits each weight of a linear layer across the devices on a
+mesh axis. A weight split on its output features is *column-parallel*, and a
+weight split on its input features is *row-parallel*. The placement of `x @ w`
+comes from the placements of both operands, so each row below also names the
+placement `x` needs. With any other placement on `x`, the matmul raises
+[`ShardingError`](/api/python/generated/max.tensor.sharding.ShardingError/) by
+default. The table assumes a 2-D activation `x` and a weight `w` shaped
+`[in_features, out_features]`:
+
+| Weight split                   | Placement on the weight                                                 | Placement on `x`                             | Placement of the result                                                                           |
+|--------------------------------|-------------------------------------------------------------------------|----------------------------------------------|---------------------------------------------------------------------------------------------------|
+| Output features across devices | [`Sharded(1)`](/api/python/generated/max.tensor.sharding.Sharded/)      | `Replicated()`                               | `Sharded(1)`, one column block per device                                                         |
+| Input features across devices  | `Sharded(0)`                                                            | `Sharded(1)`                                 | [`Partial()`](/api/python/generated/max.tensor.sharding.Partial/), one term of the sum per device |
+| No split, weights copied       | [`Replicated()`](/api/python/generated/max.tensor.sharding.Replicated/) | `Replicated()`, `Sharded(0)`, or `Partial()` | The placement of `x`                                                                              |
+
+[`Linear`](/api/python/generated/max.nn.Linear/) stores its weight transposed as
+`[out_features, in_features]` and computes `x @ weight.T + bias`, so the
+placements swap on
+[`Linear.weight`](/api/python/generated/max.nn.Linear/#max.nn.Linear.weight):
+`Sharded(0)` splits the output features, and `Sharded(1)` splits the input
+features and leaves `x @ weight.T` as `Partial()`. The bias add has no row for
+a `Partial()` sum beside a replicated bias, so a row-parallel `Linear` with a
+bias raises `ShardingError` by default. Build it with `bias=False` and add the
+bias after the allreduce.
+
+## Follow a column-parallel layer with a row-parallel one
+
+A column-parallel layer followed by a row-parallel one needs no collective
+between them: the first layer's split output columns are the second layer's
+split input features. The row-parallel layer leaves a `Partial()` sum. Each of
+these calls runs an allreduce that adds its terms:
+[`to()`](/api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.to) with a
+replicated mapping,
+[`materialize()`](/api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.materialize),
+and
+[`to_numpy()`](/api/python/generated/max.tensor.Tensor/#max.tensor.Tensor.to_numpy).
+
+Place `x` and both weights on the mesh, and print the placement of each layer's
+result:
+
+```python
+from max.driver import CPU
+from max.functional import relu
+from max.tensor import Tensor
+from max.tensor.sharding import DeviceMapping, DeviceMesh, Replicated, Sharded
+
+mesh = DeviceMesh(devices=(CPU(), CPU()), mesh_shape=(2,), axis_names=("tp",))
+x = Tensor.ones([4, 8], device=CPU()).to(DeviceMapping(mesh, (Replicated(),)))
+
+w1 = Tensor.ones([8, 16], device=CPU()).to(DeviceMapping(mesh, (Sharded(1),)))
+h = relu(x @ w1)
+print("h:", h.placements)
+
+w2 = Tensor.ones([16, 4], device=CPU()).to(DeviceMapping(mesh, (Sharded(0),)))
+y = h @ w2
+print("y:", y.placements)
+```
+
+```output
+h: (Sharded(axis=1),)
+y: (Partial(),)
+```
+
+The printed placements come from each op's sharding rule.
+[`relu()`](/api/python/functional/#max.functional.relu)'s rule returns a row
+for a `Replicated()` input and a row for each `Sharded()` axis. Each row gives
+the result the input's placement, so `h` stays split by column.
+
+The matmul against the row-parallel weight contracts the split axis, so `y`'s
+placement is `Partial()`: each device sums eight of the sixteen terms. `to()`
+with a replicated mapping runs the allreduce that adds them.
+
+`relu()`'s rule returns no row for a `Partial()` input, so `relu(y)` raises
+`ShardingError` by default. Inside an
+[`auto_reshard()`](/api/python/generated/max.tensor.sharding.auto_reshard/)
+block with `mode="silent"` or `mode="warn"`, MAX allreduces `y` first, and
+`relu()` returns a `Replicated()` result. Apply the activation between the
+column-parallel and row-parallel layers to keep every collective at the end.
+
+<PartialSumViz rows={4} columns={4} partialValue="64.0" totalValue="128.0" />
+
+## Split the batch for data parallelism
+
+Tensor parallelism splits the weights. Data parallelism splits the batch and
+copies the weights. Give each weight `Replicated()` and the batch tensor
+`Sharded(0)`. Each device then runs the same ops on its own rows.
+
+Whether a reduction over the split batch axis moves data depends on its rule.
+[`sum()`](/api/python/functional/#max.functional.sum) returns `Partial()`
+without moving data, and `to()` with a replicated mapping allreduces it.
+[`mean()`](/api/python/functional/#max.functional.mean),
+[`max()`](/api/python/functional/#max.functional.max),
+[`min()`](/api/python/functional/#max.functional.min),
+[`prod()`](/api/python/functional/#max.functional.prod),
+[`argmax()`](/api/python/functional/#max.functional.argmax), and
+[`argmin()`](/api/python/functional/#max.functional.argmin) return no row for an
+input split along the reduced axis, so they raise `ShardingError` by default.
+Inside `auto_reshard(mode="silent")` or `auto_reshard(mode="warn")`, MAX
+gathers the batch first, and the result is `Replicated()`.
+
+A model can combine data and tensor parallelism. A mesh with a data-parallel
+axis (`dp`) and a tensor-parallel axis (`tp`) gives each weight one placement
+per mesh axis. MAX picks one rule row per mesh axis, in mesh-axis order, and
+each axis starts from the placements the axes before it chose. When the row on
+any axis moves an operand, the op raises `ShardingError` by default, and
+`auto_reshard()` sets which moves each axis allows.
+
+## Check a sharded result
+
+A sharded model is correct when its result matches the same computation,
+unsharded, on a single device. In the unsharded computation, each of the 16
+values in a row of `h` is 8, so every cell of the product is 8 × 16 = 128.
+Allreduce `y` into the replicated tensor `full_y` with `to()`, copy it to the
+host with `to_numpy()`, and compare it with that value:
+
+```python
+import numpy as np
+
+full_y = y.to(DeviceMapping(mesh, (Replicated(),)))
+expected = np.full((4, 4), 8 * 16, dtype=np.float32)
+print(np.allclose(full_y.to_numpy(), expected))
+```
+
+```output
+True
+```
+
+[Compare logits with a reference](/develop/logit-comparison/) covers the
+end-to-end check once a whole model runs.
+
+## Next steps
+
+- [Steering resharding](/develop/distributed/resharding/): what happens when
+  an op meets a placement it cannot use.
+- [Pipelines](/develop/pipelines/#shard-the-model-across-devices): where a
+  pipeline architecture builds its device mesh.
+- [Layers](/develop/layers/): how a layer takes its weight placements from the
+  mesh in scope.
+- [Modules](/develop/modules/): how MAX walks a module to find the weights
+  these placements attach to.

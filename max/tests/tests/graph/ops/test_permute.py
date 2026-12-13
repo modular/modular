@@ -16,7 +16,8 @@ import pytest
 from conftest import GraphBuilder, axes, shapes, tensor_types
 from hypothesis import assume, given
 from hypothesis import strategies as st
-from max.graph import TensorType
+from max.dtype import DType
+from max.graph import DeviceRef, TensorType
 
 shared_shapes = st.shared(shapes())
 
@@ -39,6 +40,17 @@ def test_permute_success(
     with graph_builder(input_types=[input_type]) as graph:
         out = graph.inputs[0].tensor.permute(dims)
         assert out.type == expected_type
+
+        graph.output(out)
+
+
+def test_permute_scalar(graph_builder: GraphBuilder) -> None:
+    # `shapes()` starts at rank 1, so the property test above never stages
+    # the empty permutation.
+    input_type = TensorType(DType.float32, [], DeviceRef.CPU())
+    with graph_builder(input_types=[input_type]) as graph:
+        out = graph.inputs[0].tensor.permute([])
+        assert out.type == input_type
 
         graph.output(out)
 

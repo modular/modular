@@ -1,0 +1,30 @@
+{
+  "argument_syntax": "json",
+  "call": {
+    "begin": {
+      "text": "<tool_call>"
+    },
+    "end": {
+      "text": "</tool_call>"
+    },
+    "name_layout": {
+      "args_key": "arguments",
+      "kind": "json_object",
+      "name_key": "name"
+    },
+    "section": null,
+    "sep": null
+  },
+  "delivery": {
+    "kind": "text"
+  },
+  "format": "formatspec.spec",
+  "json_whitespace": "spaced",
+  "reasoning": null,
+  "spec_version": 1,
+  "terminators": [
+    {
+      "text": "<|im_end|>"
+    }
+  ]
+}

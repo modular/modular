@@ -60,9 +60,10 @@ For example:
 from __future__ import annotations
 
 import copy
+import gc
 import logging
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Container, Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import (
@@ -77,12 +78,13 @@ from typing import (
 
 import numpy as np
 import numpy.typing as npt
+from max import tree
 from max.driver import (
     CPU,
     Buffer,
     Device,
     DeviceEvent,
-    DevicePinnedBuffer,
+    Usage,
     is_virtual_device_mode,
     load_devices,
 )
@@ -104,16 +106,14 @@ from max.graph.weights import (
     load_weights,
     weights_format,
 )
-from max.nn import kernels
+from max.nn import _graph_ops as kernels
 from max.nn.kv_cache import (
     BatchCharacteristics,
     KVCacheInputs,
-    KVCacheInputsInterface,
     KVCacheInputsPerDevice,
-    MultiKVCacheInputs,
     spec_decode_cache_slack,
 )
-from max.nn.transformer import ReturnLogits
+from max.nn.outputs import ReturnLogits
 from max.pipelines.context import (
     EOSTracker,
     SpecDecodingState,
@@ -126,17 +126,24 @@ from max.pipelines.context.exceptions import (  # noqa: F401 (for docstring)
     InputError,
 )
 from max.pipelines.context.tokens import TokenBuffer
-from max.pipelines.kv_cache import PagedKVCacheManagerInterface
-from max.pipelines.kv_cache.paged_kv_cache.cache_manager import (
-    _contiguous_prefix_2d,
+from max.pipelines.graph_input_stager import (
+    GraphInputStager,
+    InputDescriptor,
+)
+from max.pipelines.kv_cache import NullKVCache, PagedKVCacheManagerInterface
+from max.pipelines.kv_cache.paged_kv_cache._common import (
     cache_valid_length_for_context,
     prompt_tokens_for_context,
 )
+from max.pipelines.lib.request_state import RequestStateMixin
 from max.pipelines.lib.vision_encoder_cache import (
     SupportsPooledVisionMetrics,
-    SupportsVisionEncoding,
     VisionEncoderCache,
     as_vision_context_batches,
+    vision_encoding,
+)
+from max.pipelines.modeling.eager_validation import (
+    eager_usage_validator,
 )
 from max.pipelines.modeling.types import (
     BatchType,
@@ -148,16 +155,36 @@ from max.pipelines.modeling.types import (
     TextGenerationInputs,
     TextGenerationRequest,
 )
-from max.pipelines.speculative.config import MAGIC_DRAFT_TOKEN_ID
+from max.pipelines.speculative.adaptive_width import AdaptiveVerifyWidth
+from max.pipelines.speculative.config import (
+    MAGIC_DRAFT_TOKEN_ID,
+    SpeculativeConfig,
+)
 from max.pipelines.speculative.ragged_token_merger import _shape_to_scalar
+from max.pipelines.speculative.spec_width_policy import (
+    SpecWidthPolicy,
+    declares_skippable_draft,
+)
 from max.pipelines.speculative.utils import _SpeculativeDecodingMetrics
 from max.profiler import Tracer, traced
 
-from ..memory_estimation import MemoryPlan
+from .. import memory_ledger
+from ..memory_plan import MemoryPlan
+from ..shape_dispatch import StepLimits
+from ._label_scoring import BatchLabelScorer
+from .spec_decode_pipeline_model import (
+    SpecDecodePipelineModel,
+    _UnifiedSpecDecodeModelMixin,
+    extra_output_count,
+)
 from .structured_output_overlap import StructuredOutputOverlapState
-from .text_generation import TextGenerationPipelineInterface, load_kv_manager
-from .unified_spec_decode_model import _UnifiedSpecDecodeModelMixin
+from .text_generation import (
+    TextGenerationPipelineInterface,
+    load_kv_manager,
+    load_sampler_graphs,
+)
 from .utils import (
+    CommittedSpanSnapshot,
     StructuredOutputHelper,
     update_context_and_prepare_responses,
     update_spec_decode_context_and_prepare_responses,
@@ -166,15 +193,20 @@ from .utils import (
 if TYPE_CHECKING:
     from ..config import MAXModelConfig, PipelineConfig
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from max.pipelines.sampling import (
     FusedSamplingProcessor,
     apply_logits_processors,
-    token_sampler,
+    batch_max_k,
+    request_row_seed,
 )
 
-from ..graph_capture import ServeGraphCaptureRunner
+from ..graph_capture import (
+    ServeGraphCaptureRunner,
+    debug_verify_replay_refusal,
+)
+from ..graph_specs import GraphRole
 from ..interfaces import (
     ModelInputs,
     ModelOutputs,
@@ -182,6 +214,7 @@ from ..interfaces import (
     PipelineModelWithKVCache,
     UnifiedEagleOutputs,
 )
+from ..synthesis_bucket_aligner import SynthesisBucketAligner
 from ..utils import CompilationTimer
 from ..vision_encoder_cache import VideoEncoderMetrics, VisionEncoderMetrics
 
@@ -189,6 +222,109 @@ logger = logging.getLogger("max.pipelines")
 
 _MAX_GRAPH_CAPTURE_BATCH_SIZE = 128
 _OOB_IDX = np.iinfo(np.int32).min
+
+
+SPEC_DRAFT_TOKENS = "spec_draft_tokens"
+"""Device input holding each request's draft tokens for verification."""
+
+
+def _contiguous_prefix_2d(buffer: Buffer, rows: int, cols: int) -> Buffer:
+    """Returns a contiguous 2D prefix view of ``buffer``.
+
+    For the persistent pinned mirrors below, which a forward copies *into*
+    from the device. :class:`GraphInputStager` stages host to device and
+    hands its own staging out fresh each step, so it does not model a buffer
+    whose whole point is to persist and be written from the other direction.
+    """
+    if rows < 0 or cols < 0:
+        raise ValueError("rows and cols must be non-negative")
+
+    num_elements = rows * cols
+    if num_elements > buffer.num_elements:
+        raise ValueError(
+            "Requested contiguous prefix exceeds backing buffer capacity: "
+            f"{num_elements} > {buffer.num_elements}."
+        )
+
+    flat = buffer.view(buffer.dtype, (buffer.num_elements,))
+    return flat[:num_elements].view(buffer.dtype, (rows, cols))
+
+
+def _sampled_draft_vocab_size(
+    model: object, speculative: SpeculativeConfig
+) -> int | None:
+    """The vocabulary the compiled graph's draft distributions span.
+
+    ``None`` under ``draft_proposal="argmax"``. The size comes from the
+    compiled graph.
+
+    Raises:
+        ValueError: If the config asks for a sampled proposal the graph does
+            not implement, or the reverse, or for a ``draft_probs_layout``
+            the graph's distribution outputs don't match.
+    """
+    vocab_size = (
+        model.sampled_draft_vocab_size
+        if isinstance(
+            model, (_UnifiedSpecDecodeModelMixin, SpecDecodePipelineModel)
+        )
+        else None
+    )
+    sampled = speculative.draft_proposal == "sampled"
+    if sampled != (vocab_size is not None):
+        raise ValueError(
+            f"{type(model).__name__} does not support"
+            f" draft_proposal='{speculative.draft_proposal}': its compiled graph"
+            f" {'does not return' if sampled else 'returns'} the draft's"
+            " proposal distributions"
+        )
+    if vocab_size is not None:
+        assert isinstance(
+            model, (_UnifiedSpecDecodeModelMixin, SpecDecodePipelineModel)
+        )
+        if (speculative.draft_probs_layout == "replica") != (
+            model.num_draft_distributions > 1
+        ):
+            raise ValueError(
+                f"{type(model).__name__} does not support"
+                f" draft_probs_layout='{speculative.draft_probs_layout}': its"
+                f" compiled graph returns {model.num_draft_distributions}"
+                " proposal distributions"
+            )
+    return vocab_size
+
+
+def _next_draft_tokens_dtype(model: object) -> DType:
+    """The dtype the compiled graph emits ``next_draft_tokens`` at.
+
+    Most graphs emit the engine's int64 token ids, but a graph may declare
+    narrower ones (DeepSeek-V4.1's ModuleV3 DSpark drafts int32), so the
+    buffers that receive them follow the graph and widen where they feed an
+    int64 input.
+
+    A virtual-device boot never runs a step, and the compile-only stand-in
+    its load returns refuses the metadata read, so the default serves it:
+    the only consumers are the pinned staging buffers and the step path,
+    both of which a virtual boot never reaches.
+    """
+    if is_virtual_device_mode():
+        return DType.int64
+    if isinstance(
+        model, (_UnifiedSpecDecodeModelMixin, SpecDecodePipelineModel)
+    ):
+        return model.next_draft_tokens_dtype
+    return DType.int64
+
+
+def _contiguous_prefix_1d(buffer: Buffer, num_elements: int) -> Buffer:
+    """Returns a contiguous 1D prefix view of ``buffer``, aliasing it."""
+    if num_elements > buffer.num_elements:
+        raise ValueError(
+            "Requested contiguous prefix exceeds backing buffer capacity: "
+            f"{num_elements} > {buffer.num_elements}."
+        )
+    flat = buffer.view(buffer.dtype, (buffer.num_elements,))
+    return flat[:num_elements]
 
 
 def _contiguous_prefix_3d(
@@ -205,14 +341,93 @@ def _contiguous_prefix_3d(
     return flat[:num_elements].view(buffer.dtype, (rows, cols, depth))
 
 
+def _cleared_prefix(
+    persistent: Buffer, zeros: Buffer, rows: int, num_draft_tokens: int
+) -> Buffer:
+    """``persistent``'s ``[rows, num_draft_tokens, vocab_size]`` prefix, zeroed.
+
+    ``zeros`` holds at least one zero row of ``persistent``'s.
+    """
+    vocab_size = persistent.shape[2]
+    view = _contiguous_prefix_3d(persistent, rows, num_draft_tokens, vocab_size)
+    if num_draft_tokens == 0 or rows == 0:
+        return view
+    row_elems = num_draft_tokens * vocab_size
+    flat = view.view(view.dtype, (view.num_elements,))
+    zero_row = zeros.view(zeros.dtype, (zeros.num_elements,))[:row_elems]
+    for i in range(rows):
+        flat[i * row_elems : (i + 1) * row_elems].inplace_copy_from(zero_row)
+    return view
+
+
+def _carry_replica_draft_probs(
+    prev: Sequence[Buffer],
+    curr: Sequence[Buffer],
+    prev_to_curr_map: npt.NDArray[np.int64],
+    prev_sizes: Sequence[int],
+    curr_sizes: Sequence[int],
+) -> None:
+    """Copies each carried-over row's distribution into its current slot.
+
+    A request keeps its replica, so a row only moves within its replica's
+    buffers, on that replica's device. A row the map leaves out keeps the
+    zeros it was cleared to, which the acceptance reads as no distribution.
+    Rows that stay consecutive move in one copy when the widths match.
+
+    Args:
+        prev: Per replica, the previous step's ``[rows, K, vocab]`` output.
+        curr: Per replica, this step's ``[rows, width, vocab]`` input view.
+        prev_to_curr_map: Previous flat-batch row to current flat-batch row,
+            or ``_OOB_IDX``.
+        prev_sizes: The previous step's rows per replica.
+        curr_sizes: This step's rows per replica.
+    """
+    prev_start = curr_start = 0
+    for src, dst, n_prev, n_curr in zip(
+        prev, curr, prev_sizes, curr_sizes, strict=True
+    ):
+        width, vocab = int(dst.shape[1]), int(dst.shape[2])
+        src_row = int(src.shape[1]) * vocab
+        dst_row = width * vocab
+        src_flat = src.view(src.dtype, (src.num_elements,))
+        dst_flat = dst.view(dst.dtype, (dst.num_elements,))
+        runs: list[list[int]] = []
+        for p in range(n_prev if width else 0):
+            c = int(prev_to_curr_map[prev_start + p])
+            if c == _OOB_IDX:
+                continue
+            c -= curr_start
+            assert 0 <= c < n_curr, "a request moved between replicas"
+            last = runs[-1] if runs else None
+            if (
+                last
+                and src_row == dst_row
+                and (p, c)
+                == (
+                    last[0] + last[2],
+                    last[1] + last[2],
+                )
+            ):
+                last[2] += 1
+            else:
+                runs.append([p, c, 1])
+        for p, c, n in runs:
+            dst_flat[c * dst_row : (c + n) * dst_row].inplace_copy_from(
+                src_flat[p * src_row : p * src_row + n * dst_row]
+            )
+        prev_start += n_prev
+        curr_start += n_curr
+
+
 @runtime_checkable
 class _UnifiedSpecDecodeInputs(Protocol):
     tokens: Buffer
     input_row_offsets: Buffer
-    kv_cache_inputs: KVCacheInputsInterface[Buffer, Buffer]
+    kv_cache_inputs: KVCacheInputs[Buffer, Buffer]
 
     draft_tokens: Buffer | None
     draft_probs_full: Buffer | None
+    draft_probs_replicas: list[Buffer] | None
 
     seed: Buffer | None
 
@@ -222,6 +437,8 @@ class _UnifiedSpecDecodeInputs(Protocol):
     top_p: Buffer | None
     min_top_p: Buffer | None
     in_thinking_phase: Buffer | None
+    draft_slot_ids: Buffer | None
+    draft_block_offsets: Buffer | None
 
 
 @dataclass
@@ -266,22 +483,90 @@ def _host_mirror_realized_drafts(
     Using ``prev_to_curr_map`` (the same scatter map the device graph uses)
     keeps this a line-for-line mirror of the device scatter.
 
+    The previous batch always drafted the configured depth, but this step may
+    verify fewer, so the source row is trimmed to the verify width exactly as
+    the device graph trims ``prev_generated_draft_tokens``. Dropping the tail
+    here rather than raising is what keeps the two mirrors in step.
+
     Args:
-        draft_tokens_np: ``[curr_batch, K]`` pre-scatter device state (the host
-            array copied to the device draft buffer before the realize scatter).
+        draft_tokens_np: ``[curr_batch, verify_width]`` pre-scatter device state
+            (the host array copied to the device draft buffer before the
+            realize scatter).
         prev_to_curr_map: ``[prev_batch]`` mapping prev-batch row -> current
             row, with ``_OOB_IDX`` for prev rows absent from the current batch.
-        prev_next_draft_tokens: ``[prev_batch, K]`` previous batch's next drafts.
+        prev_next_draft_tokens: ``[prev_batch, K]`` previous batch's next
+            drafts, at the configured depth.
 
     Returns:
-        ``[curr_batch, K]`` host mirror of the device draft buffer.
+        ``[curr_batch, verify_width]`` host mirror of the device draft buffer.
     """
     realized = draft_tokens_np.copy()
-    curr_batch_size = realized.shape[0]
+    curr_batch_size, verify_width = realized.shape
     for prev_i, curr_i in enumerate(prev_to_curr_map):
         if 0 <= curr_i < curr_batch_size:
-            realized[curr_i] = prev_next_draft_tokens[prev_i]
+            realized[curr_i] = prev_next_draft_tokens[prev_i, :verify_width]
     return realized
+
+
+def in_flight_draft_placeholders(
+    ctx: TextGenerationContextType, num_draft_tokens_to_verify: int
+) -> list[int]:
+    """The drafts a launched step counts as cached for a row until it syncs.
+
+    The cache length of a row's next step assumes every draft this step
+    verifies was accepted, and the next step rolls that back to the accepted
+    count once the row is realized. Only a row that samples a token this step
+    is realized. An intermediate prefill chunk in a mixed prefill and decode
+    step samples nothing and commits only its chunk, so it counts no drafts.
+
+    Args:
+        ctx: The row's context, after its future token was appended.
+        num_draft_tokens_to_verify: How many drafts this step verifies.
+
+    Returns:
+        One placeholder per counted draft.
+    """
+    if not ctx.tokens.generated_length:
+        return []
+    return [_OOB_IDX] * num_draft_tokens_to_verify
+
+
+def overlap_disabled(
+    disable_overlap: bool, step_limits: StepLimits | None
+) -> bool:
+    """Returns whether the pipeline synchronizes after every execution.
+
+    A graph that declares step limits takes its inputs on the host, which
+    overlap does not feed, so it never overlaps.
+    """
+    return disable_overlap or step_limits is not None
+
+
+def _is_constrained(ctx: TextGenerationContextType) -> bool:
+    """Whether a request decodes under a grammar or JSON schema."""
+    return (
+        ctx.matcher is not None
+        or ctx.grammar is not None
+        or ctx.json_schema is not None
+    )
+
+
+def _should_verify_drafts(
+    inputs: TextGenerationInputs[TextGenerationContextType],
+    *,
+    allow_mixed_batches: bool,
+) -> bool:
+    """Whether this batch runs the K>0 draft-verification path."""
+    if inputs.batch_type == BatchType.TG:
+        return True
+    if not allow_mixed_batches:
+        return False
+    has_decode_row = False
+    for ctx in inputs.flat_batch:
+        if _is_constrained(ctx) or getattr(ctx, "needs_vision_encoding", False):
+            return False
+        has_decode_row = has_decode_row or ctx.tokens.generated_length > 0
+    return has_decode_row
 
 
 def _resolve_thinking_token_ids(
@@ -293,7 +578,7 @@ def _resolve_thinking_token_ids(
     their delimiter ids by implementing
     :class:`~max.pipelines.modeling.types.ReasoningPipelineTokenizer` (Gemma 4's
     ``<|channel>``/``<channel|>``, Kimi K2.5's and MiniMax M2's
-    ``<think>``/``</think>``, etc.) and resolving the ids once at
+    ``<think>``/``</think>`` and so on) and resolving the ids once at
     construction.
     """
     return (
@@ -320,13 +605,17 @@ class SpecDecodeState:
     num_speculative_tokens: int
     """The number of speculative tokens to generate."""
 
+    spec_width_policy: SpecWidthPolicy
+    """How many of its carried drafts each step verifies."""
+
     kv_manager: PagedKVCacheManagerInterface
     """The KVCache manager for model."""
 
-    persistent_draft_tokens: Buffer
-    """Persistent input buffer for draft tokens.
+    stager: GraphInputStager
+    """The declared model inputs this pipeline stages, sized up front.
 
-    A stable buffer must be used for inputs to device graphs."""
+    Holds :data:`SPEC_DRAFT_TOKENS`, whose device buffer is stable across
+    steps because a device graph input must be."""
 
     persistent_temperature: Buffer
     """Persistent per-batch temperature for stochastic target acceptance."""
@@ -342,12 +631,12 @@ class SpecDecodeState:
 
     persistent_seed: Buffer
     """Persistent ``[total_max_batch]`` uint64 seed values, one per request,
-    derived from ``sampling_params.seed + len(tokens)``."""
+    derived by :func:`~max.pipelines.sampling.request_row_seed`."""
 
     batch_metrics: _SpeculativeDecodingMetrics | None = None
     """Per-batch metrics for the most recently completed batch."""
 
-    persistent_bonus_tokens_pinned: DevicePinnedBuffer | None = None
+    persistent_bonus_tokens_pinned: Buffer | None = None
     """Pinned memory for async callback: bonus tokens (next_tokens) per request.
 
     Shape: [total_max_batch]. DType int64. Reused across iterations; the
@@ -356,22 +645,26 @@ class SpecDecodeState:
     None when structured output is disabled globally.
     """
 
-    persistent_num_accepted_pinned: DevicePinnedBuffer | None = None
+    persistent_num_accepted_pinned: Buffer | None = None
     """Pinned memory for async callback: accepted draft token counts.
 
     Shape: [total_max_batch]. DType int64 (from ops.argmax).
     None when structured output is disabled globally.
     """
 
-    persistent_next_draft_tokens_pinned: DevicePinnedBuffer | None = None
+    persistent_next_draft_tokens_pinned: Buffer | None = None
     """Pinned memory for async callback: next-batch draft tokens.
 
-    Shape: [total_max_batch, num_speculative_tokens]. DType int64.
+    Shape: [total_max_batch, num_speculative_tokens]. DType
+    :attr:`next_draft_tokens_dtype`.
     None when structured output is disabled globally.
     """
 
-    persistent_accepted_draft_tokens_pinned: DevicePinnedBuffer | None = None
-    """Pinned memory for async callback: accepted draft tokens from the GPU.
+    next_draft_tokens_dtype: DType = DType.int64
+    """The dtype the compiled graph emits ``next_draft_tokens`` at."""
+
+    accepted_token_pinned: Buffer | None = None
+    """Pinned mirror of the accepted draft tokens.
 
     The GPU acceptance sampler writes the verified accepted tokens back into
     the draft_tokens device buffer after the forward pass. These are D2H'd
@@ -380,12 +673,22 @@ class SpecDecodeState:
     it fires. This avoids the race where a per-batch .copy() on the main
     thread captures stale MAGIC tokens before the D2H completes.
 
-    Shape: [total_max_batch, num_speculative_tokens]. DType int64.
+    Shape: [total_max_batch, num_speculative_tokens]. DType int64. Sized for
+    the deepest draft a step can carry; a step verifying fewer takes a
+    contiguous prefix view, so one allocation serves every verify width.
     None when structured output is disabled globally.
     """
 
     has_precomputed_bitmask: bool = False
     """True when a CUDA host callback has computed a bitmask for the next batch."""
+
+    bitmask_callback_enqueued: bool = False
+    """True when this step enqueued the async bitmask callback."""
+
+    prev_step_enqueued_bitmask_callback: bool = False
+    """True when the previous step enqueued the async bitmask callback. Until
+    that step's outputs are synced the callback may still be writing the
+    pinned bitmask, and it will signal the flag."""
 
     overlap_state: StructuredOutputOverlapState | None = None
     """Flag + pinned/device bitmask buffers for constrained-decoding
@@ -400,10 +703,19 @@ class SpecDecodeState:
 
     persistent_draft_probs_full: Buffer | None = None
     """Persistent input buffer for the draft's whole proposal distribution, ``[max_batch, K, vocab_size]``, paired with
-    :attr:`persistent_draft_tokens`. ``None`` unless
+    the :data:`SPEC_DRAFT_TOKENS` input. ``None`` unless
     ``draft_proposal == "sampled"``. Device-only:
     unlike the scalar probabilities it is never mirrored to the host, since
     only the acceptance graph reads it."""
+
+    replica_draft_probs: list[Buffer] | None = None
+    """Under ``draft_probs_layout="replica"``, in place of
+    :attr:`persistent_draft_probs_full`: one ``[max_batch_size, K,
+    vocab_size]`` buffer per data-parallel replica, on its leader device,
+    holding that replica's rows."""
+
+    replica_draft_probs_zero_rows: list[Buffer] | None = None
+    """:attr:`draft_probs_full_zero_row` on each replica's leader device."""
 
     @classmethod
     def load(
@@ -414,10 +726,13 @@ class SpecDecodeState:
         max_batch_size: int,
         available_cache_memory: int | None = None,
         vocab_size: int | None = None,
+        kv_manager: PagedKVCacheManagerInterface | None = None,
     ) -> SpecDecodeState:
         """Load the spec decode state.
 
         Note: if vocab_size is None then structured output bitmask is not allocated.
+        ``kv_manager``, when given, is used instead of loading one from
+        ``available_cache_memory``.
         """
         if pipeline_config.speculative is None:
             raise ValueError(
@@ -430,140 +745,196 @@ class SpecDecodeState:
         buffer_device: Device = (
             CPU() if is_virtual_device_mode() else model.devices[0]
         )
-
-        kv_manager = load_kv_manager(
-            params=model.kv_params,
-            max_batch_size=max_batch_size,
-            max_seq_len=model.max_seq_len,
-            session=session,
-            available_cache_memory=available_cache_memory,
+        # A target that keeps its token domain on the host takes its drafts
+        # and sampling parameters there.
+        token_buffer_device: Device = (
+            CPU()
+            if isinstance(model, SpecDecodePipelineModel)
+            and model.pairing.host_token_domain
+            else buffer_device
         )
 
-        # Dflash-style block drafters resolve the draft width from the
-        # draft checkpoint at model construction and expose it on the
-        # model; eagle/mtp resolve theirs at SpeculativeConfig construction.
-        num_speculative_tokens: int | None = None
-        if isinstance(model, _UnifiedSpecDecodeModelMixin):
-            num_speculative_tokens = model.resolved_num_speculative_tokens
-        if num_speculative_tokens is None:
-            assert pipeline_config.speculative is not None
-            num_speculative_tokens = (
-                pipeline_config.speculative.num_speculative_tokens
+        if kv_manager is None:
+            kv_manager = load_kv_manager(
+                params=model.kv_params,
+                max_batch_size=max_batch_size,
+                max_seq_len=model.max_seq_len,
+                session=session,
+                available_cache_memory=available_cache_memory,
+                model_name=pipeline_config.model.model_name,
+                max_num_input_tokens=pipeline_config.runtime.max_num_input_tokens,
             )
+
+        assert pipeline_config.speculative is not None
+        num_speculative_tokens = (
+            pipeline_config.speculative.num_speculative_tokens
+        )
         assert num_speculative_tokens is not None
         total_max_batch = (
             max_batch_size * pipeline_config.model.data_parallel_degree
         )
-        persistent_draft_tokens = Buffer(
-            dtype=DType.int64,
-            shape=(total_max_batch, num_speculative_tokens),
-            device=buffer_device,
+        spec_width_policy = SpecWidthPolicy.from_config(
+            pipeline_config.speculative,
+            num_speculative_tokens,
+            max_batch_size,
+            mixed_steps_verify=(
+                pipeline_config.runtime.enable_spec_decode_mixed_batches
+            ),
+            skippable_draft=declares_skippable_draft(
+                pipeline_config.speculative
+            ),
+        )
+
+        stager = GraphInputStager(
+            [
+                InputDescriptor(
+                    name=SPEC_DRAFT_TOKENS,
+                    dtype=DType.int64,
+                    max_shape=(total_max_batch, num_speculative_tokens),
+                    destinations=[token_buffer_device],
+                )
+            ]
         )
         persistent_temperature = Buffer(
             dtype=DType.float32,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_top_k = Buffer(
             dtype=DType.int64,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_top_p = Buffer(
             dtype=DType.float32,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_seed = Buffer(
             dtype=DType.uint64,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
         persistent_draft_probs_full: Buffer | None = None
         draft_probs_full_zero_row: Buffer | None = None
-        if pipeline_config.speculative.draft_proposal == "sampled":
-            draft_vocab_size = getattr(
-                model.huggingface_config, "vocab_size", None
+        draft_vocab_size = _sampled_draft_vocab_size(
+            model, pipeline_config.speculative
+        )
+        replica_draft_probs: list[Buffer] | None = None
+        replica_draft_probs_zero_rows: list[Buffer] | None = None
+        zero_shape = (num_speculative_tokens, draft_vocab_size or 0)
+        if pipeline_config.speculative.draft_probs_layout == "replica":
+            assert draft_vocab_size is not None
+            dp = pipeline_config.model.data_parallel_degree
+            leaders: list[Device] = (
+                [buffer_device] * dp
+                if is_virtual_device_mode()
+                else list(model.devices[:: len(model.devices) // dp])
             )
-            if draft_vocab_size is not None:
-                persistent_draft_probs_full = Buffer(
+            replica_draft_probs = [
+                Buffer(
                     dtype=DType.float32,
-                    shape=(
-                        total_max_batch,
-                        num_speculative_tokens,
-                        draft_vocab_size,
-                    ),
-                    device=buffer_device,
+                    shape=(max_batch_size, *zero_shape),
+                    device=leader,
                 )
-                zero_shape = (num_speculative_tokens, draft_vocab_size)
-                draft_probs_full_zero_row = Buffer.from_numpy(
-                    np.zeros(zero_shape, dtype=np.float32)
-                ).to(buffer_device)
+                for leader in leaders
+            ]
+            replica_draft_probs_zero_rows = [
+                Buffer.from_numpy(np.zeros(zero_shape, dtype=np.float32)).to(
+                    leader
+                )
+                for leader in leaders
+            ]
+        elif draft_vocab_size is not None:
+            persistent_draft_probs_full = Buffer(
+                dtype=DType.float32,
+                shape=(
+                    total_max_batch,
+                    num_speculative_tokens,
+                    draft_vocab_size,
+                ),
+                device=buffer_device,
+            )
+            draft_probs_full_zero_row = Buffer.from_numpy(
+                np.zeros(zero_shape, dtype=np.float32)
+            ).to(buffer_device)
 
         # The packed-int32 bitmask the async FSM callback fills lives in
         # :class:`StructuredOutputOverlapState`'s ``pinned_bitmask`` (allocated
         # below). The callback writes the packed bitmask there directly and the
         # GPU acceptance sampler unpacks and applies it, so no separate staging
         # buffer is needed.
-        persistent_bonus_tokens_pinned: DevicePinnedBuffer | None = None
-        persistent_num_accepted_pinned: DevicePinnedBuffer | None = None
-        persistent_next_draft_tokens_pinned: DevicePinnedBuffer | None = None
-        persistent_accepted_draft_tokens_pinned: DevicePinnedBuffer | None = (
-            None
-        )
+        persistent_bonus_tokens_pinned: Buffer | None = None
+        persistent_num_accepted_pinned: Buffer | None = None
+        persistent_next_draft_tokens_pinned: Buffer | None = None
+        next_draft_tokens_dtype = _next_draft_tokens_dtype(model)
+        accepted_token_pinned: Buffer | None = None
         if vocab_size is not None and not is_virtual_device_mode():
-            persistent_bonus_tokens_pinned = DevicePinnedBuffer(
+            persistent_bonus_tokens_pinned = Buffer(
                 dtype=DType.int64,
                 shape=(total_max_batch,),
                 device=model.devices[0],
+                usage=Usage.STAGING | Usage.UNTRACKED,
             )
-            persistent_num_accepted_pinned = DevicePinnedBuffer(
+            persistent_num_accepted_pinned = Buffer(
                 dtype=DType.int64,
                 shape=(total_max_batch,),
                 device=model.devices[0],
+                usage=Usage.STAGING | Usage.UNTRACKED,
             )
-            persistent_next_draft_tokens_pinned = DevicePinnedBuffer(
+            persistent_next_draft_tokens_pinned = Buffer(
+                dtype=next_draft_tokens_dtype,
+                shape=(total_max_batch, num_speculative_tokens),
+                device=model.devices[0],
+                usage=Usage.STAGING | Usage.UNTRACKED,
+            )
+            accepted_token_pinned = Buffer(
                 dtype=DType.int64,
                 shape=(total_max_batch, num_speculative_tokens),
                 device=model.devices[0],
-            )
-            persistent_accepted_draft_tokens_pinned = DevicePinnedBuffer(
-                dtype=DType.int64,
-                shape=(total_max_batch, num_speculative_tokens),
-                device=model.devices[0],
+                usage=Usage.STAGING | Usage.UNTRACKED,
             )
         persistent_in_thinking_phase = Buffer(
             dtype=DType.bool,
             shape=(total_max_batch,),
-            device=buffer_device,
+            device=token_buffer_device,
         )
 
         overlap_state: StructuredOutputOverlapState | None = None
         if vocab_size is not None and not is_virtual_device_mode():
+            # A step binds ``verified drafts + 1`` bitmask positions. Width 1
+            # is always included for the prefill->decode boundary, where
+            # nothing was drafted yet.
             overlap_state = StructuredOutputOverlapState(
                 device=model.devices[0],
                 cpu=CPU(),
                 max_batch_size=total_max_batch,
-                num_positions=num_speculative_tokens + 1,
+                num_positions=sorted(
+                    {1} | {w + 1 for w in spec_width_policy.reachable_widths()}
+                ),
                 vocab_size=vocab_size,
             )
 
         return SpecDecodeState(
             num_speculative_tokens=num_speculative_tokens,
+            spec_width_policy=spec_width_policy,
             kv_manager=kv_manager,
-            persistent_draft_tokens=persistent_draft_tokens,
+            stager=stager,
             persistent_temperature=persistent_temperature,
             persistent_top_k=persistent_top_k,
             persistent_top_p=persistent_top_p,
             persistent_bonus_tokens_pinned=persistent_bonus_tokens_pinned,
             persistent_num_accepted_pinned=persistent_num_accepted_pinned,
             persistent_next_draft_tokens_pinned=persistent_next_draft_tokens_pinned,
-            persistent_accepted_draft_tokens_pinned=persistent_accepted_draft_tokens_pinned,
+            next_draft_tokens_dtype=next_draft_tokens_dtype,
+            accepted_token_pinned=accepted_token_pinned,
             persistent_in_thinking_phase=persistent_in_thinking_phase,
             persistent_seed=persistent_seed,
             overlap_state=overlap_state,
             persistent_draft_probs_full=persistent_draft_probs_full,
             draft_probs_full_zero_row=draft_probs_full_zero_row,
+            replica_draft_probs=replica_draft_probs,
+            replica_draft_probs_zero_rows=replica_draft_probs_zero_rows,
         )
 
 
@@ -580,13 +951,11 @@ class _SupportsModelCapture(Protocol):
 
 @runtime_checkable
 class SupportsSSMStateWarmup(Protocol):
-    """Protocol for pipeline models with SSM/conv state pools.
+    """Protocol for pipeline models holding state slots of their own.
 
-    Models (e.g. Nemotron-H, Qwen3.5, LFM2) that allocate per-request state
-    pool slots outside the KV cache must implement
-    :meth:`release_warmup_state` so that graph-capture warmup can release
-    those slots after each ``(batch_size, cache_length)`` probe.  Without it,
-    warmup would exhaust the state pool before reaching steady serving.
+    A model whose per-request SSM/conv state is a slot pool outside the KV
+    cache must implement :meth:`release_warmup_state`; nothing else frees
+    those slots. A model whose state lives in KV pages needs none of this.
 
     The overlap pipeline's ``_warmup_model_inputs`` context manager calls
     ``release_warmup_state`` after each probe's capture completes, with the
@@ -610,32 +979,6 @@ class SupportsSSMStateWarmup(Protocol):
 class _AsyncBatchOutput:
     output_dict: PipelineOutputsDict[TextGenerationOutput]
     spec_decode_metrics: _SpeculativeDecodingMetrics | None = None
-
-
-def _merge_generation_outputs(
-    older: TextGenerationOutput, newer: TextGenerationOutput
-) -> TextGenerationOutput:
-    """Merges two consecutive per-step outputs for the same request.
-
-    Used when draining two in-flight schedule-ahead batches in one call:
-    the older batch's realized token(s) precede the newer batch's, and the
-    newer output carries the authoritative final status.
-    """
-    log_probabilities = None
-    if (
-        older.log_probabilities is not None
-        or newer.log_probabilities is not None
-    ):
-        log_probabilities = (older.log_probabilities or []) + (
-            newer.log_probabilities or []
-        )
-    return TextGenerationOutput(
-        request_id=newer.request_id,
-        tokens=older.tokens + newer.tokens,
-        log_probabilities=log_probabilities,
-        final_status=newer.final_status,
-        num_cached_tokens=newer.num_cached_tokens,
-    )
 
 
 @dataclass
@@ -693,6 +1036,10 @@ class AsyncSpecDecodeBatch:
     The shape of the buffer is
     (batch_size, num_speculative_tokens, vocab_size).
     """
+
+    next_draft_probs_replicas_device: list[Buffer] | None = None
+    """:attr:`next_draft_probs_full_device` under
+    ``draft_probs_layout="replica"``: each replica's rows on its own device."""
 
     @property
     def num_draft_tokens_to_verify(self) -> int:
@@ -753,6 +1100,11 @@ class AsyncBatch(Generic[TextGenerationContextType]):
     think_start_token_id: int | None = None
     think_end_token_id: int | None = None
     """``None`` disables ``in_reasoning_phase`` tracking on commit."""
+
+    label_log_probabilities: dict[RequestID, list[float]] = field(
+        default_factory=dict
+    )
+    """Label scores of the scoring requests in this batch, already on host."""
 
     @traced
     def sync_and_process_outputs(
@@ -843,6 +1195,9 @@ class AsyncBatch(Generic[TextGenerationContextType]):
                 self.inputs.flat_batch,
                 overwrite_future=self.overwrite_future,
             )
+            for request_id, scores in self.label_log_probabilities.items():
+                if request_id in outputs:
+                    outputs[request_id].label_log_probabilities = scores
             wrapped_outputs = _AsyncBatchOutput(output_dict=outputs)
         else:
             spec_decode_batch = self.spec_decode
@@ -873,7 +1228,6 @@ class AsyncBatch(Generic[TextGenerationContextType]):
                 skip_fsm_advance=spec_decode_batch.fsm_advanced_by_callback,
             )
 
-            num_speculative_tokens = next_draft_tokens.shape[1]
             num_draft_tokens_to_verify = draft_tokens_np.shape[1]
 
             # Compute per-position acceptance counts.
@@ -897,7 +1251,7 @@ class AsyncBatch(Generic[TextGenerationContextType]):
                 num_verifications = batch_size - sum(is_dummy_draft_tokens)
 
             metrics = _SpeculativeDecodingMetrics(
-                num_speculative_tokens=num_speculative_tokens,
+                num_speculative_tokens=num_draft_tokens_to_verify,
                 accepted_per_position=accepted_per_position,
                 num_verifications=num_verifications,
             )
@@ -914,74 +1268,25 @@ _Tensor = TypeVar("_Tensor")
 _Buffer = TypeVar("_Buffer")
 
 
-@dataclass
+@tree.dataclass(kw_only=True)
 class _RealizeFutureTokenSpecDecodeInputs(Generic[_Tensor, _Buffer]):
     curr_draft_tokens: _Tensor
-    data_parallel_splits: _Tensor | None
+    data_parallel_splits: _Tensor | None = None
     curr_cache_lengths: Sequence[_Tensor]
-    signal_buffers: Sequence[_Buffer] | None
+    signal_buffers: Sequence[_Buffer] | None = None
     prev_generated_draft_tokens: _Tensor
     prev_draft_tokens: _Tensor
     prev_num_accepted_draft_tokens: _Tensor
-    curr_draft_probs_full: _Tensor | None = None
-    """Draft proposal distributions paired with ``curr_draft_tokens``. Set
-    iff ``draft_proposal="sampled"``."""
+    curr_draft_probs_full: _Buffer | None = None
+    """The bound draft proposal distributions paired with
+    ``curr_draft_tokens``, overwritten in place. Set iff
+    ``draft_proposal="sampled"``."""
     prev_generated_draft_probs_full: _Tensor | None = None
     """Previous batch's ``next_draft_probs_full`` device tensor, paired with
     ``prev_generated_draft_tokens``."""
 
-    def flatten(self) -> list[_Tensor | _Buffer]:
-        return [
-            self.curr_draft_tokens,
-            *(
-                (self.data_parallel_splits,)
-                if self.data_parallel_splits is not None
-                else ()
-            ),
-            *self.curr_cache_lengths,
-            *(self.signal_buffers if self.signal_buffers is not None else ()),
-            self.prev_generated_draft_tokens,
-            self.prev_draft_tokens,
-            self.prev_num_accepted_draft_tokens,
-            *(
-                (self.curr_draft_probs_full,)
-                if self.curr_draft_probs_full is not None
-                else ()
-            ),
-            *(
-                (self.prev_generated_draft_probs_full,)
-                if self.prev_generated_draft_probs_full is not None
-                else ()
-            ),
-        ]
 
-    def unflatten(
-        self, it: Iterator[Any]
-    ) -> _RealizeFutureTokenSpecDecodeInputs[Any, Any]:
-        return _RealizeFutureTokenSpecDecodeInputs(
-            curr_draft_tokens=next(it),
-            data_parallel_splits=next(it)
-            if self.data_parallel_splits is not None
-            else None,
-            curr_cache_lengths=[
-                next(it) for _ in range(len(self.curr_cache_lengths))
-            ],
-            signal_buffers=[next(it) for _ in range(len(self.signal_buffers))]
-            if self.signal_buffers is not None
-            else None,
-            prev_generated_draft_tokens=next(it),
-            prev_draft_tokens=next(it),
-            prev_num_accepted_draft_tokens=next(it),
-            curr_draft_probs_full=next(it)
-            if self.curr_draft_probs_full is not None
-            else None,
-            prev_generated_draft_probs_full=next(it)
-            if self.prev_generated_draft_probs_full is not None
-            else None,
-        )
-
-
-@dataclass
+@tree.dataclass
 class _RealizeFutureTokenInputs(Generic[_Tensor, _Buffer]):
     prev_to_curr_map: _Tensor
     curr_to_prev_map: _Tensor
@@ -993,34 +1298,6 @@ class _RealizeFutureTokenInputs(Generic[_Tensor, _Buffer]):
         _RealizeFutureTokenSpecDecodeInputs[_Tensor, _Buffer] | None
     ) = None
 
-    def flatten(self) -> list[_Tensor | _Buffer]:
-        return [
-            self.prev_to_curr_map,
-            self.curr_to_prev_map,
-            self.curr_tokens,
-            self.curr_input_row_offsets,
-            self.prev_generated_tokens,
-            *(
-                self.spec_decode.flatten()
-                if self.spec_decode is not None
-                else ()
-            ),
-        ]
-
-    def unflatten(
-        self, it: Iterator[Any]
-    ) -> _RealizeFutureTokenInputs[Any, Any]:
-        return _RealizeFutureTokenInputs(
-            prev_to_curr_map=next(it),
-            curr_to_prev_map=next(it),
-            curr_tokens=next(it),
-            curr_input_row_offsets=next(it),
-            prev_generated_tokens=next(it),
-            spec_decode=self.spec_decode.unflatten(it)
-            if self.spec_decode is not None
-            else None,
-        )
-
 
 def build_realize_future_token_graph(
     *,
@@ -1029,6 +1306,8 @@ def build_realize_future_token_graph(
     num_speculative_tokens: int,
     data_parallel_degree: int = 1,
     sampled_draft_vocab_size: int | None = None,
+    next_draft_tokens_dtype: DType = DType.int64,
+    custom_extensions: Sequence[Path] = (),
 ) -> Graph:
     """Builds a graph that prepares the input for the next batch.
 
@@ -1049,6 +1328,11 @@ def build_realize_future_token_graph(
             ``[batch, K, vocab_size]`` ``draft_probs_full`` paired with
             ``draft_tokens``, on the same slot indices so a distribution
             cannot drift away from the token it proposed.
+        next_draft_tokens_dtype: The dtype the model's graph emits the
+            previous batch's ``next_draft_tokens`` at; widened to the int64
+            draft tokens it is scattered into.
+        custom_extensions: Custom-op extension paths to compile the graph
+            with.
     """
     device0 = devices[0]
     if num_speculative_tokens > 0:
@@ -1089,10 +1373,10 @@ def build_realize_future_token_graph(
             if len(devices) > 1
             else None,
             prev_generated_draft_tokens=TensorType(
-                DType.int64,
+                next_draft_tokens_dtype,
                 shape=[
                     SymbolicDim("prev_batch_size"),
-                    SymbolicDim("num_draft_tokens"),
+                    SymbolicDim("gen_num_draft_tokens"),
                 ],
                 device=device0,
             ),
@@ -1109,7 +1393,7 @@ def build_realize_future_token_graph(
                 shape=[SymbolicDim("prev_batch_size")],
                 device=device0,
             ),
-            curr_draft_probs_full=TensorType(
+            curr_draft_probs_full=BufferType(
                 DType.float32,
                 shape=[
                     SymbolicDim("curr_batch_size"),
@@ -1124,7 +1408,7 @@ def build_realize_future_token_graph(
                 DType.float32,
                 shape=[
                     SymbolicDim("prev_batch_size"),
-                    SymbolicDim("num_draft_tokens"),
+                    SymbolicDim("gen_num_draft_tokens"),
                     sampled_draft_vocab_size,
                 ],
                 device=device0,
@@ -1162,12 +1446,13 @@ def build_realize_future_token_graph(
         ),
         spec_decode=spec_decode_input_types,
     )
+    flat_input_types, input_treedef = tree.flatten(input_types)
     with Graph(
         "realize_future_token_graph",
-        input_types=input_types.flatten(),
+        input_types=flat_input_types,
+        custom_extensions=custom_extensions,
     ) as graph:
-        it = iter(graph.inputs)
-        input_values = input_types.unflatten(it)
+        input_values = tree.unflatten(input_treedef, graph.inputs)
 
         curr_to_prev_map = ops.unsqueeze(input_values.curr_to_prev_map, axis=-1)
         prev_to_curr_map = ops.unsqueeze(input_values.prev_to_curr_map, axis=-1)
@@ -1198,14 +1483,21 @@ def build_realize_future_token_graph(
             graph.output(realized_tokens)
         else:
             spec_decode = input_values.spec_decode
-            num_draft_tokens_dim = (
-                spec_decode.prev_generated_draft_tokens.shape[1]
-            )
+            num_draft_tokens_dim = spec_decode.curr_draft_tokens.shape[1]
             num_draft_tokens = _shape_to_scalar(
                 num_draft_tokens_dim, device0, dtype=DType.uint32
             )
+            prev_generated_draft_tokens = (
+                spec_decode.prev_generated_draft_tokens[
+                    :, :num_draft_tokens_dim
+                ]
+            )
+            if prev_generated_draft_tokens.dtype != DType.int64:
+                prev_generated_draft_tokens = prev_generated_draft_tokens.cast(
+                    DType.int64
+                )
 
-            # 0...K
+            # 0...verify_width
             draft_col_range = ops.range(
                 start=0,
                 stop=num_draft_tokens_dim,
@@ -1233,29 +1525,37 @@ def build_realize_future_token_graph(
                 input=spec_decode.curr_draft_tokens.reshape(
                     [total_curr_draft_elems]
                 ),
-                updates=spec_decode.prev_generated_draft_tokens.reshape(
+                updates=prev_generated_draft_tokens.reshape(
                     [total_prev_draft_elems]
                 ),
                 indices=flat_draft_slot_indices,
             ).reshape(["curr_batch_size", "num_draft_tokens"])
 
-            # Same slot indices as the tokens, just widened by the vocabulary
-            # axis, so a distribution cannot drift away from the token it
-            # proposed. Rows not in the previous batch keep the zeros
-            # `_prepare_draft_probs_full` cleared them to.
-            realized_draft_probs_full: TensorValue | None = None
             if spec_decode.curr_draft_probs_full is not None:
                 assert spec_decode.prev_generated_draft_probs_full is not None
-                vocab_dim = spec_decode.curr_draft_probs_full.shape[2]
-                realized_draft_probs_full = kernels.scatter_nd_skip_oob_indices(
-                    input=spec_decode.curr_draft_probs_full.reshape(
-                        [total_curr_draft_elems, vocab_dim]
+                carried = input_values.curr_to_prev_map >= 0
+                prev_slot = ops.where(
+                    carried,
+                    input_values.curr_to_prev_map,
+                    ops.constant(0, DType.int64, device=device0),
+                )
+                prev_generated_probs = (
+                    spec_decode.prev_generated_draft_probs_full[
+                        :, :num_draft_tokens_dim, :
+                    ]
+                )
+                realized_draft_probs_full = ops.where(
+                    ops.unsqueeze(ops.unsqueeze(carried, -1), -1),
+                    ops.gather(prev_generated_probs, prev_slot, axis=0),
+                    ops.constant(0.0, DType.float32, device=device0),
+                )
+                ops.buffer_store(
+                    spec_decode.curr_draft_probs_full,
+                    ops.rebind(
+                        realized_draft_probs_full,
+                        spec_decode.curr_draft_probs_full.shape,
                     ),
-                    updates=spec_decode.prev_generated_draft_probs_full.reshape(
-                        [total_prev_draft_elems, vocab_dim]
-                    ),
-                    indices=flat_draft_slot_indices,
-                ).reshape(["curr_batch_size", "num_draft_tokens", vocab_dim])
+                )
 
             # Per-sequence increments in int64 (may be negative), then fold into
             # uint32 cache lengths to match :class:`~max.nn.kv_cache.KVCacheParams`
@@ -1265,11 +1565,12 @@ def build_realize_future_token_graph(
                 ["curr_batch_size"],
             )
 
-            # The curr cache lengths already account for the draft tokens optimistically
-            # (full speculative depth). Subtract that depth using the configured
-            # ``num_speculative_tokens``, not the realize graph's draft-column count:
-            # when the current batch passes ``draft_tokens`` with shape ``(B, 0)`` we
-            # still must subtract the full K used for optimistic cache extension.
+            # The curr cache lengths optimistically assume every draft the
+            # PREVIOUS step verified was accepted, so roll back by that step's
+            # own verify width ``prev_draft_tokens``, not this step's
+            # draft-column count, which may be 0 or a different width entirely.
+            # It is also the width ``maybe_accepted_draft_tokens`` was filled
+            # to, which is what the host added to the cache length.
             prev_num_draft_tokens = _shape_to_scalar(
                 spec_decode.prev_draft_tokens.shape[1],
                 device0,
@@ -1358,22 +1659,25 @@ def build_realize_future_token_graph(
                     )
                 )
 
-            # The realized probabilities must precede the variadic
-            # cache-lengths tail: the call site unpacks
-            # ``(tokens, draft_tokens, [draft_probs, draft_probs_full,]
-            # *cache_lengths)``.
             graph.output(
                 realized_tokens,
                 realized_draft_tokens,
-                *(
-                    (realized_draft_probs_full,)
-                    if realized_draft_probs_full is not None
-                    else ()
-                ),
                 *realized_cache_lengths,
             )
 
     return graph
+
+
+def _carries_future_token(
+    context: TextGenerationContextType,
+    curr_request_ids: Container[RequestID],
+) -> bool:
+    """Returns whether a previous-batch request has a future token to realize."""
+    # If generated_length is still 0, then there is no placeholder future
+    # token. This is possible due to chunked prefill.
+    return context.request_id in curr_request_ids and bool(
+        context.tokens.generated_length
+    )
 
 
 class RealizeFutureTokenProcessor:
@@ -1394,6 +1698,8 @@ class RealizeFutureTokenProcessor:
         enable_dp: bool = False,
         data_parallel_degree: int = 1,
         sampled_draft_vocab_size: int | None = None,
+        next_draft_tokens_dtype: DType = DType.int64,
+        custom_extensions: Sequence[Path] = (),
     ) -> None:
         with CompilationTimer("realize_future_token") as timer:
             graph = build_realize_future_token_graph(
@@ -1402,6 +1708,8 @@ class RealizeFutureTokenProcessor:
                 enable_dp=enable_dp,
                 data_parallel_degree=data_parallel_degree,
                 sampled_draft_vocab_size=sampled_draft_vocab_size,
+                next_draft_tokens_dtype=next_draft_tokens_dtype,
+                custom_extensions=custom_extensions,
             )
             timer.mark_build_complete()
             self._graph = session.load(graph)
@@ -1410,11 +1718,28 @@ class RealizeFutureTokenProcessor:
         self._num_devices = len(devices)
         self._sampled_draft_proposal = sampled_draft_vocab_size is not None
 
+    def has_carried_requests(
+        self,
+        prev_batch: AsyncBatch[TextGenerationContextType],
+        inputs: TextGenerationInputs[TextGenerationContextType],
+    ) -> bool:
+        """Returns whether ``realize_future_tokens`` runs its graph for ``inputs``.
+
+        It runs iff a request carries a future token over from
+        ``prev_batch``; otherwise it returns early and leaves the bound
+        ``draft_probs_full`` untouched.
+        """
+        curr_request_ids = {ctx.request_id for ctx in inputs.flat_batch}
+        return any(
+            _carries_future_token(ctx, curr_request_ids)
+            for ctx in prev_batch.inputs.flat_batch
+        )
+
     def _compute_mappings(
         self,
         prev_batch: AsyncBatch[TextGenerationContextType],
         inputs: TextGenerationInputs[TextGenerationContextType],
-    ) -> tuple[DevicePinnedBuffer, DevicePinnedBuffer] | None:
+    ) -> tuple[Buffer, Buffer] | None:
         """Computes scatter indices mapping previous-batch tokens to current slots.
 
         Returns None if all indices are out-of-bounds (no overlap between
@@ -1429,18 +1754,20 @@ class RealizeFutureTokenProcessor:
 
         # Prepare the scatter indices.
         prev_batch_size = prev_generated_tokens.shape[0]
-        prev_to_curr_map_host = DevicePinnedBuffer(
+        prev_to_curr_map_host = Buffer(
             shape=(prev_batch_size,),
             dtype=DType.int64,
             device=device,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         prev_to_curr_map = prev_to_curr_map_host.to_numpy()
 
         curr_batch_size = len(inputs.flat_batch)
-        curr_to_prev_map_host = DevicePinnedBuffer(
+        curr_to_prev_map_host = Buffer(
             shape=(curr_batch_size,),
             dtype=DType.int64,
             device=device,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         curr_to_prev_map = curr_to_prev_map_host.to_numpy()
 
@@ -1459,12 +1786,7 @@ class RealizeFutureTokenProcessor:
         prev_flat_batch = prev_batch.inputs.flat_batch
         for prev_idx, context in enumerate(prev_flat_batch):
             req_id = context.request_id
-            # If generated_length is still 0, then there is no placeholder future
-            # token. This is possible due to chunked prefill.
-            if (
-                req_id in req_id_to_curr_batch_idx
-                and context.tokens.generated_length
-            ):
+            if _carries_future_token(context, req_id_to_curr_batch_idx):
                 prev_to_curr_map[prev_idx] = req_id_to_curr_batch_idx[req_id]
                 curr_to_prev_map[req_id_to_curr_batch_idx[req_id]] = prev_idx
 
@@ -1505,28 +1827,17 @@ class RealizeFutureTokenProcessor:
             "RealizeFutureTokenProcessor is None but there are tokens to scatter."
         )
 
-        device = model_inputs.tokens.device
-
-        # Traverse the KV tree and collect the KV cache inputs per device.
-        def _recurse_kv_tree(
-            kv: KVCacheInputsInterface[Any, Any],
-            kv_collections: list[KVCacheInputsPerDevice[Buffer, Buffer]],
-        ) -> None:
-            if isinstance(kv, KVCacheInputs):
-                kv_collections.extend(kv.inputs)
-            elif isinstance(kv, MultiKVCacheInputs):
-                for child in kv.children.values():
-                    _recurse_kv_tree(child, kv_collections)
-            else:
-                raise ValueError(f"Unexpected KV cache input type: {type(kv)}")
-
         kv_collections: list[KVCacheInputsPerDevice[Buffer, Buffer]] = []
 
         if self._num_speculative_tokens > 0:
             assert isinstance(model_inputs, _UnifiedSpecDecodeInputs)
             assert prev_batch.spec_decode is not None
             assert model_inputs.kv_cache_inputs is not None
-            _recurse_kv_tree(model_inputs.kv_cache_inputs, kv_collections)
+            kv_collections.extend(
+                tree.leaves(
+                    model_inputs.kv_cache_inputs, leaf=KVCacheInputsPerDevice
+                )
+            )
 
             cache_lengths = [
                 kv.cache_lengths for kv in kv_collections[: self._num_devices]
@@ -1571,24 +1882,9 @@ class RealizeFutureTokenProcessor:
                     prev_batch.spec_decode.next_draft_probs_full_device
                 )
 
-            if num_draft_tokens_to_verify == 0:
-                prev_batch_size = prev_generated_draft_tokens.shape[0]
-                prev_generated_draft_tokens = Buffer(
-                    dtype=prev_generated_draft_tokens.dtype,
-                    shape=(prev_batch_size, 0),
-                    device=device,
-                )
-                if prev_generated_draft_probs_full is not None:
-                    prev_generated_draft_probs_full = Buffer(
-                        dtype=prev_generated_draft_probs_full.dtype,
-                        shape=(
-                            prev_batch_size,
-                            0,
-                            prev_generated_draft_probs_full.shape[2],
-                        ),
-                        device=device,
-                    )
-
+            # The generated array binds at its own width and the graph
+            # trims it to this step's verify width, so a zero-verify step needs
+            # no substitute empty buffer here.
             spec_decode: (
                 _RealizeFutureTokenSpecDecodeInputs[Buffer, Buffer] | None
             ) = _RealizeFutureTokenSpecDecodeInputs(
@@ -1624,30 +1920,27 @@ class RealizeFutureTokenProcessor:
             spec_decode=spec_decode,
         )
 
-        out = self._graph.execute(*my_inputs.flatten())
+        out = self._graph.execute(*tree.leaves(my_inputs))
 
         # Execute the realize_future_tokens kernel.
         if my_inputs.spec_decode is not None:
             assert isinstance(model_inputs, _UnifiedSpecDecodeInputs)
-            draft_probs_full = None
-            if my_inputs.spec_decode.curr_draft_probs_full is not None:
-                (
-                    tokens,
-                    draft_tokens,
-                    draft_probs_full,
-                    *cache_lengths,
-                ) = out
-            else:
-                (tokens, draft_tokens, *cache_lengths) = out
+            (tokens, draft_tokens, *cache_lengths) = out
             model_inputs.tokens = tokens
             # This is pretty subtle. We copy the realized tokens into the original
             # draft tokens buffer so that when we read from draft_tokens later on
             # we get the real values...
             model_inputs.draft_tokens.inplace_copy_from(draft_tokens)
-            if draft_probs_full is not None:
-                assert model_inputs.draft_probs_full is not None
-                model_inputs.draft_probs_full.inplace_copy_from(
-                    draft_probs_full
+            prev_replicas = (
+                prev_batch.spec_decode.next_draft_probs_replicas_device
+            )
+            if model_inputs.draft_probs_replicas is not None and prev_replicas:
+                _carry_replica_draft_probs(
+                    prev_replicas,
+                    model_inputs.draft_probs_replicas,
+                    prev_to_curr_map.to_numpy(),
+                    [len(batch) for batch in prev_batch.inputs.batches],
+                    [len(batch) for batch in inputs.batches],
                 )
             # Overwrite the cache_lengths with the realized cache_lengths.
             for i, kv in enumerate(kv_collections):
@@ -1694,9 +1987,9 @@ class _AsyncSpecDecodeHostBuffers:
     and are safe to read on a later iteration's sync path.
     """
 
-    num_accepted_draft_tokens_host: DevicePinnedBuffer
-    next_tokens_host: DevicePinnedBuffer
-    next_draft_tokens_host: DevicePinnedBuffer
+    num_accepted_draft_tokens_host: Buffer
+    next_tokens_host: Buffer
+    next_draft_tokens_host: Buffer
 
 
 @final
@@ -1707,6 +2000,22 @@ class OverlapTextGenerationPipeline(
     """Overlap text generation pipeline."""
 
     _pipeline_model: PipelineModelWithKVCache[Any]
+
+    _spec_width_policy: SpecWidthPolicy = SpecWidthPolicy(
+        num_speculative_tokens=0
+    )
+    """How many carried drafts each step verifies. Without speculative
+    decoding there are none to verify."""
+
+    _adaptive_width: AdaptiveVerifyWidth | None = None
+    """Picks the width by measured tokens per second. ``None`` keeps it
+    static."""
+
+    _draft_slot_ids_full: Buffer | None = None
+    _draft_block_offsets_full: Buffer | None = None
+    _draft_block_offsets_zero: Buffer | None = None
+    """Backing buffers for a block drafter's runtime row count. Contents never
+    change, so a step is two prefix views and no H2D copy."""
 
     def __init__(
         self,
@@ -1719,7 +2028,6 @@ class OverlapTextGenerationPipeline(
             TextGenerationRequest,
         ],
         memory_plan: MemoryPlan,
-        disable_overlap: bool = False,
     ) -> None:
         """Initialize a text generation pipeline instance.
 
@@ -1733,9 +2041,6 @@ class OverlapTextGenerationPipeline(
             tokenizer: Tokenizer implementation used to build contexts and decode.
             memory_plan: Memory plan from the registry containing max_batch_size
                 and other resolved memory parameters.
-            disable_overlap: When this flag is set, the overlap scheduler will
-                immediately synchronize after model execution. This removes any
-                potential cpu / gpu overlap.
 
         Raises:
             ValueError: If ``quantization_encoding`` is not configured in
@@ -1743,8 +2048,8 @@ class OverlapTextGenerationPipeline(
                 requested without a valid tokenizer delegate.
         """
         self._pipeline_config = pipeline_config
-        self._max_batch_size = memory_plan.max_batch_size
-        max_batch_size = memory_plan.max_batch_size
+        self._max_batch_size = memory_plan.planned_max_batch_size
+        max_batch_size = memory_plan.planned_max_batch_size
 
         model_config: MAXModelConfig = pipeline_config.model
         huggingface_config = model_config.huggingface_config
@@ -1799,8 +2104,15 @@ class OverlapTextGenerationPipeline(
             devices=[*self._devices],
             precompiled_mefs=pipeline_config.runtime.precompiled_mefs,
             export_mefs=pipeline_config.runtime.export_mefs,
+            verify_body=pipeline_config.runtime.precompiled_mefs_verify_body,
         )
         self.session = session
+        self._label_scorer = BatchLabelScorer(
+            session,
+            self._devices[0],
+            pipeline_config.sampling.in_dtype,
+            self.vocab_size,
+        )
 
         # Configure session with pipeline settings.
         self._pipeline_config.configure_session(session)
@@ -1820,40 +2132,73 @@ class OverlapTextGenerationPipeline(
             raise ValueError(
                 "Enable Echo is not supported for speculative decoding. Please disable echo."
             )
-        if is_spec_decode and pipeline_config.runtime.max_pending_futures > 1:
-            raise ValueError(
-                "max_pending_futures > 1 (schedule-ahead decoding) is not "
-                "supported with speculative decoding. Use the default of 1."
-            )
         if is_spec_decode:
             return_logits = ReturnLogits.VARIABLE
         else:
             return_logits = ReturnLogits.LAST_TOKEN
-        self._pipeline_model: PipelineModelWithKVCache[Any] = pipeline_model(
-            pipeline_config=self._pipeline_config,
-            session=session,
-            devices=self._devices,
-            kv_cache_config=model_config.kv_cache,
-            weights=load_weights(weight_paths),
-            adapter=weight_adapters.get(weights_format(weight_paths)),
-            return_logits=return_logits,
-            max_batch_size=max_batch_size,
+        self._request_validator = eager_usage_validator(
+            pipeline_config.runtime.eager_usage_validator, "execution"
         )
+        with eager_usage_validator(
+            pipeline_config.runtime.eager_usage_validator, "initialization"
+        ):
+            self._pipeline_model: PipelineModelWithKVCache[Any] = (
+                pipeline_model(
+                    pipeline_config=self._pipeline_config,
+                    session=session,
+                    devices=self._devices,
+                    kv_cache_config=model_config.kv_cache,
+                    weights=load_weights(weight_paths),
+                    adapter=weight_adapters.get(weights_format(weight_paths)),
+                    return_logits=return_logits,
+                    max_batch_size=max_batch_size,
+                    memory_plan=memory_plan,
+                )
+            )
+        # Quantized export builds the model and writes its weights. The KV
+        # cache, sampler, and warmup measurement are for generation.
+        if pipeline_config.export_only:
+            return
 
-        available_cache_memory = memory_plan.available_cache_memory
         kv_params = self._pipeline_model.kv_params
+        self.memory_plan = memory_plan
+        """The plan the pipeline runs with, its KV budget filled in."""
+        self.memory_ledger: memory_ledger.Ledger | None = None
+        """The warmups' measurement, once :meth:`size_kv_cache` ran."""
+        # With no budget planned, the pipeline builds against the null page
+        # and memory_ledger.size_kv_cache swaps the real cache in once the
+        # weights are resident (and the warmups measured, when they run).
+        measuring = (
+            memory_plan.available_cache_memory is None
+            and memory_ledger.sizes_after_load(self._devices)
+        )
+        null_cache = (
+            NullKVCache(
+                params=kv_params,
+                max_batch_size=max_batch_size,
+                max_seq_len=self._pipeline_model.max_seq_len,
+                max_num_input_tokens=pipeline_config.runtime.max_num_input_tokens,
+            )
+            if measuring
+            else None
+        )
+        available_cache_memory = memory_plan.available_cache_memory
 
         # Load the KVCache manager.  For models with multiple KV caches
         # (e.g. sliding-window + global attention), a single manager
         # handles all caches natively via MultiKVCacheParams.
         self._spec_decode_state: SpecDecodeState | None = None
-        if not is_spec_decode:
+        if null_cache is not None and not is_spec_decode:
+            self._kv_manager: PagedKVCacheManagerInterface = null_cache
+        elif not is_spec_decode:
             self._kv_manager = load_kv_manager(
                 params=kv_params,
                 max_batch_size=max_batch_size,
                 max_seq_len=self._pipeline_model.max_seq_len,
                 session=session,
                 available_cache_memory=available_cache_memory,
+                model_name=pipeline_config.model.model_name,
+                max_num_input_tokens=self._pipeline_config.runtime.max_num_input_tokens,
             )
         else:
             # vocab_size gates bitmask buffer + overlap_state
@@ -1872,8 +2217,17 @@ class OverlapTextGenerationPipeline(
                     if pipeline_config.needs_bitmask_constraints
                     else None
                 ),
+                kv_manager=null_cache,
             )
             self._kv_manager = self._spec_decode_state.kv_manager
+            policy = self._spec_decode_state.spec_width_policy
+            self._spec_width_policy = policy
+            policy.log_summary()
+            if policy.adaptive is not None:
+                self._adaptive_width = AdaptiveVerifyWidth(
+                    policy.adaptive,
+                    min_batch_size=policy.adaptive_min_batch_size,
+                )
             if (
                 self._pipeline_config.speculative is not None
                 and self._pipeline_config.speculative.synthetic_acceptance_rate
@@ -1889,9 +2243,13 @@ class OverlapTextGenerationPipeline(
         self._encoder_cache: VisionEncoderCache[TextAndVisionContext] | None = (
             None
         )
-        if isinstance(self._pipeline_model, SupportsVisionEncoding):
+        self._vision_encoding = vision_encoding(self._pipeline_model)
+        if self._vision_encoding is not None:
+            # A block reservation is carved from the measured budget, so
+            # the warmups run with the entry-count cache, which reserves
+            # nothing.
             self._encoder_cache = VisionEncoderCache[TextAndVisionContext](
-                plan=memory_plan.vision_cache_plan,
+                plan=None if measuring else memory_plan.vision_cache_plan,
                 devices=self._devices,
             )
 
@@ -1918,30 +2276,25 @@ class OverlapTextGenerationPipeline(
 
         self._sampler_with_bitmask: Model | None = None
         self._sampler_without_bitmask: Model | None = None
+        compiled_modules = self._pipeline_model.compiled_graphs
         if not is_spec_decode:
-            with_bitmask_graph = None
-            with CompilationTimer("sampler") as sampler_timer:
-                if pipeline_config.needs_bitmask_constraints:
-                    with_bitmask_graph = token_sampler(
-                        pipeline_config.sampling,
-                        device=sampler_device_ref,
-                        needs_bitmask_input=True,
-                        custom_extensions=sampler_extensions,
-                    )
-                without_bitmask_graph = token_sampler(
-                    pipeline_config.sampling,
-                    device=sampler_device_ref,
-                    needs_bitmask_input=False,
-                    custom_extensions=sampler_extensions,
-                )
-                sampler_timer.mark_build_complete()
-                if with_bitmask_graph is not None:
-                    self._sampler_with_bitmask = session.load(
-                        with_bitmask_graph
-                    )
-                self._sampler_without_bitmask = session.load(
-                    without_bitmask_graph
-                )
+            samplers = load_sampler_graphs(
+                session,
+                pipeline_config,
+                sampler_device_ref,
+                self.vocab_size,
+                custom_extensions=sampler_extensions,
+            )
+            bitmask_sampler = samplers.get(GraphRole.SAMPLER_BITMASK)
+            self._sampler_with_bitmask = (
+                bitmask_sampler.engine_model if bitmask_sampler else None
+            )
+            sampler = samplers.get(GraphRole.SAMPLER)
+            self._sampler_without_bitmask = (
+                sampler.engine_model if sampler else None
+            )
+            compiled_modules |= samplers
+        self.compiled_modules = compiled_modules
 
         # Pre-allocate pinned buffer for D2H token copies only when the
         # bitmask path is wired in. This buffer is used for async token
@@ -1954,10 +2307,11 @@ class OverlapTextGenerationPipeline(
             and not self._sampler_device.is_host
             and not is_virtual_device_mode()
         ):
-            self._pinned_new_tokens = DevicePinnedBuffer(
+            self._pinned_new_tokens = Buffer(
                 shape=(max_batch_size,),
                 dtype=DType.int64,
                 device=self._sampler_device,
+                usage=Usage.STAGING | Usage.UNTRACKED,
             )
 
         # Persistent pinned host buffer for the per-step generated-token D2H in
@@ -1975,8 +2329,24 @@ class OverlapTextGenerationPipeline(
 
         # Overlap scheduling specific initialization.
 
-        # Load the realize future tokens graph — not needed on prefill-only
-        # workers (no decode phase, so no future tokens to scatter).
+        step_limits = self._pipeline_model.step_limits
+        self._disable_overlap = overlap_disabled(
+            pipeline_config.runtime.disable_overlap, step_limits
+        )
+        if pipeline_config.runtime.disable_overlap:
+            logger.info(
+                "disable_overlap: synchronizing after every execution."
+                " CPU/GPU overlap is off and throughput will drop."
+            )
+        elif self._disable_overlap:
+            logger.info(
+                "The model's graph declares step limits, so CPU/GPU overlap"
+                " is off and the pipeline synchronizes after every execution."
+            )
+
+        # Load the realize future tokens graph — not needed for a graph that
+        # declares step limits, which never overlaps and so never carries a
+        # future token.
         num_speculative_tokens = (
             self._spec_decode_state.num_speculative_tokens
             if self._spec_decode_state is not None
@@ -1993,6 +2363,9 @@ class OverlapTextGenerationPipeline(
                 num_speculative_tokens=num_speculative_tokens,
                 enable_dp=model_config.data_parallel_degree > 1,
                 data_parallel_degree=model_config.data_parallel_degree,
+                # The graph runs on the model's devices, so their kernels
+                # (e.g. an accelerator's own scatter) must resolve.
+                custom_extensions=self._pipeline_model.sampler_custom_extensions,
                 # Derived from the one existing source of truth: the
                 # persistent probs buffer exists iff
                 # speculative.draft_proposal == "sampled".
@@ -2003,9 +2376,13 @@ class OverlapTextGenerationPipeline(
                     is not None
                     else None
                 ),
+                next_draft_tokens_dtype=(
+                    self._spec_decode_state.next_draft_tokens_dtype
+                    if self._spec_decode_state is not None
+                    else DType.int64
+                ),
             )
-            if self._pipeline_config.runtime.pipeline_role
-            in ("prefill_and_decode", "decode_only")
+            if step_limits is None
             else None
         )
         # Set previous asynchronously executing batch to None.
@@ -2020,50 +2397,47 @@ class OverlapTextGenerationPipeline(
         self._graph_capture_runner: ServeGraphCaptureRunner | None = None
         # set a default graph capture size, 128
         self._max_graph_capture_batch_size: int = _MAX_GRAPH_CAPTURE_BATCH_SIZE
+        # Cache-length bucket aligner for the device-graph-synthesis pathway.
+        self._synthesis_aligner: SynthesisBucketAligner | None = None
 
-        # Fold greedy token selection (argmax) into the captured forward graph
-        # so all-greedy decode batches materialize the sampled token during the
-        # single replay instead of a separate blocking sampler submission.
-        # Gated on the architecture actually emitting the folded token output:
-        # for every other architecture the runtime flag (default on) is a
-        # no-op, and the capture path must not peel a trailing output that is
-        # really the logits buffer.
-        self._fold_sampler_into_graph: bool = (
-            pipeline_config.runtime.fold_sampler_into_graph
-            and self._pipeline_model.emits_folded_sampled_tokens
-        )
+        # The pipeline (and the spec-decode state) hold the null cache now;
+        # this frame's reference would keep its slab alive past the swap.
+        del null_cache
+        if measuring:
+            memory_ledger.size_kv_cache(self, memory_plan)
 
-        # Maximum unrealized future-token placeholders per request. A value of
-        # 2 enables schedule-ahead decoding: two forward passes stay in flight
-        # and each batch's outputs are consumed one step late, so the host
-        # never blocks on the just-enqueued forward. Deeper queues are not
-        # implemented. Prefill-only workers never decode ahead (they have no
-        # realize-future-token processor), so they are pinned to depth 1.
-        max_pending_futures = pipeline_config.runtime.max_pending_futures
-        if max_pending_futures < 1 or max_pending_futures > 2:
-            raise ValueError(
-                "max_pending_futures must be 1 (classic overlap) or 2 "
-                f"(schedule-ahead decoding), got {max_pending_futures}."
+    def install_kv_manager(
+        self,
+        kv_manager: PagedKVCacheManagerInterface | None,
+        memory_plan: MemoryPlan,
+    ) -> None:
+        """Replaces the KV cache the pipeline runs against.
+
+        :func:`~max.pipelines.lib.memory_ledger.size_kv_cache` swaps the
+        null cache the warmups ran against for the real one, passing
+        ``None`` first so the null cache is gone before the real one
+        claims its memory.
+
+        Args:
+            kv_manager: The cache, or ``None`` to drop the current one.
+            memory_plan: The plan the cache was sized with.
+        """
+        self._kv_manager = kv_manager  # type: ignore[assignment]
+        if self._spec_decode_state is not None:
+            self._spec_decode_state.kv_manager = kv_manager  # type: ignore[assignment]
+        self._max_batch_size = memory_plan.planned_max_batch_size
+        self.memory_plan = memory_plan
+        if kv_manager is None:
+            self._prev_batch = None
+            gc.collect()
+        elif (
+            self._vision_encoding is not None
+            and memory_plan.vision_cache_plan is not None
+        ):
+            self._encoder_cache = VisionEncoderCache[TextAndVisionContext](
+                plan=memory_plan.vision_cache_plan,
+                devices=self._devices,
             )
-        if self._realize_future_token_processor is None:
-            max_pending_futures = 1
-        self._max_pending_futures: int = max_pending_futures
-
-        # Older of the (at most two) in-flight batches under schedule-ahead
-        # decoding; always None at depth 1. Invariant: when set, `_prev_batch`
-        # is also set and holds the NEWER unsynced batch (the realize scatter
-        # always fills placeholders from the newest in-flight batch).
-        self._prev_prev_batch: AsyncBatch[TextGenerationContextType] | None = (
-            None
-        )
-        # Second pinned host slot + parity for the per-step generated-token
-        # D2H at depth 2 (see `_sample_logits`): with two batches in flight, a
-        # single reused buffer would be overwritten before the older batch's
-        # tokens are read.
-        self._pinned_generated_tokens_host_alt: Buffer | None = None
-        self._generated_tokens_host_parity: int = 0
-
-        self._disable_overlap = disable_overlap
 
     @property
     def max_batch_size(self) -> int:
@@ -2100,6 +2474,15 @@ class OverlapTextGenerationPipeline(
         current one.
         """
         return not self._disable_overlap
+
+    @property
+    def graph_capture_ready(self) -> bool:
+        """Whether :meth:`warmup_graph_capture` has run.
+
+        Once it has, pure-decode steps with at most the capture batch size per
+        replica replay captured graphs, and every other step runs eagerly.
+        """
+        return self._graph_capture_runner is not None
 
     @property
     def pipeline_config(self) -> PipelineConfig:
@@ -2149,9 +2532,12 @@ class OverlapTextGenerationPipeline(
             batch: The generation contexts for the batch.
 
         Returns:
-            A bitmask array of shape [batch_size, vocab_size] if structured
-            output is enabled; otherwise ``None``.
+            A bitmask array of shape [batch_size, vocab_size] if constrained
+            decoding can execute for this worker; otherwise ``None``.
         """
+        if not self._pipeline_config.needs_bitmask_constraints:
+            return None
+
         if not self._structured_output.enabled:
             return None
 
@@ -2192,8 +2578,10 @@ class OverlapTextGenerationPipeline(
         batch: AsyncBatch[TextGenerationContextType],
         spec_decode_metrics: _SpeculativeDecodingMetrics | None,
         sync_monotonic: float,
-    ) -> None:
-        """Records stats for a batch whose outputs were just synchronized.
+        early_sync_duration_s: float | None = None,
+        num_output_tokens: int | None = None,
+    ) -> CompletedBatchStats:
+        """Records and returns stats for a batch whose outputs just synced.
 
         The execution time is estimated host-side as the interval from when
         the batch could have started executing — the later of its enqueue
@@ -2201,6 +2589,9 @@ class OverlapTextGenerationPipeline(
         back-to-back on the same stream) — until its outputs were observed on
         the host. On a saturated GPU this converges to the batch's GPU
         duration; it overestimates by any GPU idle gap before the batch.
+
+        ``early_sync_duration_s`` carries the ``_should_early_sync_prev_batch``
+        guard's own blocking duration, when it fired for this batch.
         """
         start_bound = batch.enqueue_monotonic
         if self._last_sync_monotonic is not None:
@@ -2212,9 +2603,12 @@ class OverlapTextGenerationPipeline(
             num_input_tokens=inputs.input_tokens,
             num_context_tokens=inputs.context_tokens,
             execution_time_s=max(sync_monotonic - start_bound, 0.0),
+            early_sync_duration_s=early_sync_duration_s,
+            num_output_tokens=num_output_tokens,
         )
         if spec_decode_metrics is not None:
-            stats.num_output_tokens = spec_decode_metrics.output_tokens
+            if num_output_tokens is None:
+                stats.num_output_tokens = spec_decode_metrics.output_tokens
             stats.draft_tokens_generated = (
                 spec_decode_metrics.draft_tokens_generated
             )
@@ -2232,18 +2626,21 @@ class OverlapTextGenerationPipeline(
             )
         self._completed_batch_stats = stats
         self._last_sync_monotonic = sync_monotonic
+        return stats
 
     # Warmup inputs use runtime construction with explicit max-cache-length LUT
     # sizing, so eager warmup and capture both see replay-stable buffer shapes.
     @contextmanager
     def _warmup_model_inputs(
-        self, batch_size: int, batch_characteristics: BatchCharacteristics
+        self,
+        batch_size: int,
+        batch_characteristics: BatchCharacteristics,
     ) -> Iterator[ModelInputs]:
         dp_size = self._pipeline_config.model.data_parallel_degree
         replica_batches: list[list[TextContext]] = []
 
         num_speculative_tokens = (
-            self._spec_decode_state.num_speculative_tokens
+            batch_characteristics.max_prompt_length - 1
             if self._spec_decode_state is not None
             else 0
         )
@@ -2302,29 +2699,28 @@ class OverlapTextGenerationPipeline(
         # compiled graph unconditionally declares must be finalized here
         # with the model's empties.
         if self._encoder_cache is not None:
-            assert isinstance(self._pipeline_model, SupportsVisionEncoding)
+            assert self._vision_encoding is not None
             self._encoder_cache.finalize_vision_inputs(
-                self._pipeline_model, model_inputs, self._devices, None
+                self._vision_encoding, model_inputs, self._devices, None
             )
 
         if self._spec_decode_state is not None:
             assert isinstance(model_inputs, _UnifiedSpecDecodeInputs)
-            draft_tokens = Buffer.from_numpy(
-                np.zeros(
+            with self._spec_decode_state.stager.stage() as staging:
+                draft_tokens_host, (persistent_draft_tokens,) = staging.get(
+                    SPEC_DRAFT_TOKENS,
                     (batch_size * dp_size, num_speculative_tokens),
-                    dtype=np.int64,
                 )
-            )
-            persistent_draft_tokens = (
-                self._spec_decode_state.persistent_draft_tokens
-            )
-            persistent_draft_tokens = _contiguous_prefix_2d(
-                persistent_draft_tokens,
-                batch_size * dp_size,
-                num_speculative_tokens,
-            )
-            persistent_draft_tokens.inplace_copy_from(draft_tokens)
+                draft_tokens_host.to_numpy().fill(0)
             model_inputs.draft_tokens = persistent_draft_tokens
+            if self._spec_width_policy.skippable_draft:
+                (
+                    model_inputs.draft_slot_ids,
+                    model_inputs.draft_block_offsets,
+                ) = self._skippable_draft_buffers(
+                    batch_size * dp_size,
+                    self._spec_width_policy.draft_width(batch_size),
+                )
 
             if self._spec_decode_state.persistent_draft_probs_full is not None:
                 model_inputs.draft_probs_full = _contiguous_prefix_3d(
@@ -2335,12 +2731,31 @@ class OverlapTextGenerationPipeline(
                         2
                     ],
                 )
+            if self._spec_decode_state.replica_draft_probs is not None:
+                model_inputs.draft_probs_replicas = [
+                    _contiguous_prefix_3d(
+                        buffer,
+                        batch_size,
+                        num_speculative_tokens,
+                        buffer.shape[2],
+                    )
+                    for buffer in self._spec_decode_state.replica_draft_probs
+                ]
 
             warmup_flat_batch = [
                 ctx for replica in replica_batches for ctx in replica
             ]
             sampling_buffers = self._build_spec_decode_sampling_buffers(
                 warmup_flat_batch
+            )
+            # Capture freezes these two host launch args at their warmup
+            # value, so pin the permissive universal that is correct for
+            # every batch a captured graph replays.
+            sampling_buffers.max_k = Buffer.from_numpy(
+                np.array(-1, dtype=np.int64)
+            )
+            sampling_buffers.min_top_p = Buffer.from_numpy(
+                np.array(1.0, dtype=np.float32)
             )
             model_inputs.temperature = sampling_buffers.temperature
             model_inputs.top_k = sampling_buffers.top_k
@@ -2359,7 +2774,9 @@ class OverlapTextGenerationPipeline(
             overlap_state = self._spec_decode_state.overlap_state
             total_batch = batch_size * dp_size
             if overlap_state is not None:
-                num_positions = overlap_state.num_positions
+                # The width being probed, not the deepest one, so the captured
+                # bitmask buffers are the ones this width binds at replay.
+                num_positions = num_speculative_tokens + 1
                 packed_vocab_dim = overlap_state.packed_vocab_size
                 prime_np = np.full(
                     (total_batch, num_positions, packed_vocab_dim),
@@ -2387,18 +2804,43 @@ class OverlapTextGenerationPipeline(
         try:
             yield model_inputs
         finally:
-            # Models that maintain per-request SSM / conv state pools
-            # outside the KV cache (e.g. Nemotron-H, Qwen3.5, LFM2) must
-            # release their warmup slots here; otherwise the pool is
-            # exhausted before serving begins.
+            # State slots a model owns itself; KV pages go with the release
+            # below.
             if isinstance(self._pipeline_model, SupportsSSMStateWarmup):
                 self._pipeline_model.release_warmup_state(warmup_request_ids)
             for replica in replica_batches:
                 for context in replica:
                     self._kv_manager.release(context)
 
+    def _refuse_debug_verify_over_recurrent_state(self) -> None:
+        """Raises when launch-trace verification would corrupt this model.
+
+        The flag is debug-only and the corruption it causes is silent --
+        garbage tokens with a passing launch-trace check -- so it is refused
+        here, at capture construction, rather than at the first replay. Two
+        signals cover every capture-capable arch that advances state in
+        place: a recurrent leaf in the KV-params tree, and the request-state
+        store a registered decoder keeps outside it, which the tree cannot
+        see. A bound store is refused even if it updates from graph outputs
+        rather than in place: over-refusing a debug flag is cheap, a silent
+        double advance is not.
+        """
+        if not self._pipeline_config.debug_verify_replay:
+            return
+        holds_request_state = (
+            isinstance(self._pipeline_model, RequestStateMixin)
+            and self._pipeline_model.holds_request_state
+        )
+        refusal = debug_verify_replay_refusal(
+            self._kv_manager.params,
+            holds_request_state=holds_request_state,
+        )
+        if refusal is not None:
+            raise ValueError(refusal)
+
     def warmup_graph_capture(self) -> None:
         """Initializes and runs overlap device graph capture warmup."""
+        self._refuse_debug_verify_over_recurrent_state()
         if not isinstance(self._pipeline_model, _SupportsModelCapture):
             raise RuntimeError(
                 "Device graph capture is enabled but pipeline model does not "
@@ -2424,6 +2866,8 @@ class OverlapTextGenerationPipeline(
             else 0
         )
 
+        # Pure-decode widths only. A mixed batch is CE, replay is TG-only, so a
+        # mixed step never reaches a captured graph.
         graph_capture_runner = ServeGraphCaptureRunner(
             model=self._pipeline_model.model,
             kv_params=self._kv_manager.params,
@@ -2431,13 +2875,62 @@ class OverlapTextGenerationPipeline(
             max_cache_length_upper_bound=self._effective_max_cache_length,
             max_batch_size=max_capture_batch_size,
             num_speculative_tokens=num_speculative_tokens,
-            fold_sampler_into_graph=self._fold_sampler_into_graph,
+            skip_output_count=extra_output_count(self._pipeline_config),
+            widths_by_batch_size=self._spec_width_policy.widths_by_batch_size(
+                max_capture_batch_size
+            ),
         )
         self._graph_capture_runner = graph_capture_runner
         self._max_graph_capture_batch_size = max_capture_batch_size
         logger.info("Starting serve device graph capture warmup.")
         graph_capture_runner.warmup_pre_ready()
         logger.info("Completed serve device graph capture warmup.")
+
+    def prepare_graph_synthesis_buckets(self) -> None:
+        """Builds the device-graph-synthesis cache-length bucket aligner.
+
+        Synthesis records into a device graph lazily inside ``execute`` (no
+        pre-capture warmup like graph capture), so this only fixes the
+        cache-length boundaries the runtime cache length snaps up to. The
+        boundaries reuse the KV-cache probe-length policy from graph capture,
+        keeping dispatch-metadata buffer contents stable across consecutive
+        decode steps so the driver ``DeviceGraphCache`` hits instead of
+        rebuilding each step (a ~3.3x decode cost without this).
+        """
+        num_speculative_tokens = (
+            self._spec_decode_state.num_speculative_tokens
+            if self._spec_decode_state is not None
+            else 0
+        )
+        # One decode shape is recorded for the whole run, so a step verifying
+        # fewer drafts than configured arrives at a q the aligner rejects. The
+        # mixed-batch width is exempt: it narrows CE batches only, and
+        # synthesis is TG-only.
+        unservable = [
+            width
+            for width in self._spec_width_policy.decode_widths(
+                self._max_batch_size
+            )
+            if width != num_speculative_tokens
+        ]
+        if unservable:
+            raise ValueError(
+                "Device graph synthesis records one decode shape, at verify "
+                f"width {num_speculative_tokens}, so a step verifying "
+                f"{unservable} cannot be served. Use one width in "
+                "--num-speculative-tokens and unset "
+                "--num-speculative-tokens-per-batch-size, or disable "
+                "--experimental-device-graph-synthesis."
+            )
+        self._synthesis_aligner = SynthesisBucketAligner(
+            kv_params=self._kv_manager.params,
+            max_cache_length_upper_bound=self._effective_max_cache_length,
+            num_speculative_tokens=num_speculative_tokens,
+        )
+        logger.info(
+            "Prepared device-graph-synthesis cache-length buckets: %s",
+            self._synthesis_aligner.recorded_cache_lengths,
+        )
 
     def _build_spec_decode_sampling_buffers(
         self,
@@ -2492,20 +2985,32 @@ class OverlapTextGenerationPipeline(
             count=batch_size,
         )
 
-        temperature_pinned = DevicePinnedBuffer(
-            shape=(batch_size,), dtype=DType.float32, device=device0
+        temperature_pinned = Buffer(
+            shape=(batch_size,),
+            dtype=DType.float32,
+            device=device0,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         temperature_pinned.to_numpy()[:] = temperature_np
-        top_k_pinned = DevicePinnedBuffer(
-            shape=(batch_size,), dtype=DType.int64, device=device0
+        top_k_pinned = Buffer(
+            shape=(batch_size,),
+            dtype=DType.int64,
+            device=device0,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         top_k_pinned.to_numpy()[:] = top_k_np
-        top_p_pinned = DevicePinnedBuffer(
-            shape=(batch_size,), dtype=DType.float32, device=device0
+        top_p_pinned = Buffer(
+            shape=(batch_size,),
+            dtype=DType.float32,
+            device=device0,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         top_p_pinned.to_numpy()[:] = top_p_np
-        in_thinking_phase_pinned = DevicePinnedBuffer(
-            shape=(batch_size,), dtype=DType.bool, device=device0
+        in_thinking_phase_pinned = Buffer(
+            shape=(batch_size,),
+            dtype=DType.bool,
+            device=device0,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         in_thinking_phase_pinned.to_numpy()[:] = in_thinking_phase_np
 
@@ -2525,26 +3030,26 @@ class OverlapTextGenerationPipeline(
         )
         in_thinking_phase_view.inplace_copy_from(in_thinking_phase_pinned)
 
-        max_k = Buffer.from_numpy(np.array(int(top_k_np.max()), dtype=np.int64))
+        max_k = Buffer.from_numpy(
+            np.array(batch_max_k(top_k_np), dtype=np.int64)
+        )
         min_top_p = Buffer.from_numpy(
             np.array(float(top_p_np.min()), dtype=np.float32)
         )
 
-        # Per-request seed mirrors the production sampler at
-        # `SamplerInputs.create` (sampling_logits_processor.py:610-619):
-        # seed[i] = sampling_params.seed + len(context.tokens). Adding the
-        # current token count gives a fresh effective Philox seed per
-        # decoding step without needing in-graph seed mutation.
+        # Shares `request_row_seed` with the production sampler at
+        # `SamplerInputs.create`, so a request keeps its key whichever of the
+        # two paths samples it.
         seed_np = np.fromiter(
-            (
-                ctx.sampling_params.seed + len(ctx.tokens)
-                for ctx in context_batch
-            ),
+            (request_row_seed(ctx) for ctx in context_batch),
             dtype=np.uint64,
             count=batch_size,
         )
-        seed_pinned = DevicePinnedBuffer(
-            shape=(batch_size,), dtype=DType.uint64, device=device0
+        seed_pinned = Buffer(
+            shape=(batch_size,),
+            dtype=DType.uint64,
+            device=device0,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         seed_pinned.to_numpy()[:] = seed_np
         seed_view = self._spec_decode_state.persistent_seed[:batch_size]
@@ -2560,46 +3065,217 @@ class OverlapTextGenerationPipeline(
             seed=seed_view,
         )
 
+    def _pending_realize(
+        self,
+    ) -> (
+        tuple[
+            AsyncBatch[TextGenerationContextType],
+            RealizeFutureTokenProcessor,
+        ]
+        | None
+    ):
+        """Returns the previous batch and processor this step realizes from."""
+        if (
+            self._prev_batch is None
+            or self._realize_future_token_processor is None
+            or self._prev_batch._is_processed
+        ):
+            return None
+        return self._prev_batch, self._realize_future_token_processor
+
     def _prepare_draft_probs_full(
         self,
-        batch_size: int,
+        replica_sizes: Sequence[int],
         num_draft_tokens_to_verify: int,
-    ) -> Buffer | None:
-        """Binds this batch's draft-distribution view, cleared to zero.
+        clear: bool = True,
+    ) -> Buffer | list[Buffer] | None:
+        """Binds this batch's draft-distribution view.
 
-        These distributions live only on device, indexed by batch slot. The
-        realize scatter refreshes the rows carried over from the previous
-        batch; every other row still holds whatever request last occupied that
-        slot. Clearing the prefix first makes the scatter the only source of
-        truth, so a request that was preempted, resumed, or simply moved slots
-        gets zeros rather than a stranger's proposal.
+        Under ``draft_probs_layout="replica"`` it binds one view per replica,
+        of that replica's rows, on its own device, cleared to zero: the carry
+        copies only the rows carried over from the previous batch.
+
+        These distributions live only on device, indexed by batch slot. Under
+        the full layout, when the realize graph runs it rewrites every row:
+        carried-over rows from the previous batch, zeros for the rest. When it
+        does not, every row still holds whatever request last occupied that
+        slot, so ``clear`` zeroes them; a request that was preempted, resumed,
+        or simply moved slots gets zeros rather than a stranger's proposal.
 
         Zero is what the acceptance path reads as "no distribution for this
         row": it falls back to typical acceptance and the argmax residual,
         which cannot re-emit the token the target just rejected.
         """
-        assert self._spec_decode_state is not None
-        persistent = self._spec_decode_state.persistent_draft_probs_full
+        state = self._spec_decode_state
+        assert state is not None
+        if state.replica_draft_probs is not None:
+            assert state.replica_draft_probs_zero_rows is not None
+            return [
+                _cleared_prefix(buffer, zeros, rows, num_draft_tokens_to_verify)
+                for buffer, zeros, rows in zip(
+                    state.replica_draft_probs,
+                    state.replica_draft_probs_zero_rows,
+                    replica_sizes,
+                    strict=True,
+                )
+            ]
+        persistent = state.persistent_draft_probs_full
         if persistent is None:
             return None
-
-        vocab_size = persistent.shape[2]
-        view = _contiguous_prefix_3d(
-            persistent, batch_size, num_draft_tokens_to_verify, vocab_size
-        )
-        if num_draft_tokens_to_verify == 0 or batch_size == 0:
-            return view
-
-        zeros = self._spec_decode_state.draft_probs_full_zero_row
-        assert zeros is not None
-        row_elems = num_draft_tokens_to_verify * vocab_size
-        flat = view.view(view.dtype, (view.num_elements,))
-        zero_row = zeros.view(zeros.dtype, (zeros.num_elements,))[:row_elems]
-        for i in range(batch_size):
-            flat[i * row_elems : (i + 1) * row_elems].inplace_copy_from(
-                zero_row
+        rows = sum(replica_sizes)
+        if not clear:
+            return _contiguous_prefix_3d(
+                persistent,
+                rows,
+                num_draft_tokens_to_verify,
+                persistent.shape[2],
             )
-        return view
+        zeros = state.draft_probs_full_zero_row
+        assert zeros is not None
+        return _cleared_prefix(
+            persistent, zeros, rows, num_draft_tokens_to_verify
+        )
+
+    def _verify_width(
+        self, inputs: TextGenerationInputs[TextGenerationContextType]
+    ) -> int:
+        """How many of the carried drafts this step verifies; 0 for none.
+
+        A step always drafts the configured number of proposals; this is how
+        many of them the target checks.
+
+        This is the single source of the width for a step. Both the draft
+        array and the constrained-decoding bitmask are shaped from it.
+
+        """
+        policy = self._spec_width_policy
+        if not _should_verify_drafts(
+            inputs, allow_mixed_batches=policy.verifies_mixed_steps
+        ):
+            return 0
+        # Past the gate above, a CE batch is a mixed prefill+decode batch: a
+        # pure prefill batch does not verify at all.
+        batch_size = max((len(b) for b in inputs.batches), default=0)
+        mixed_step = inputs.batch_type == BatchType.CE
+        if self._adaptive_width is not None and (
+            not mixed_step or policy.mixed is None
+        ):
+            # A width below the capture floor rounds up to the widest. Verifying
+            # extra drafts is safe: the step drafted them all.
+            wanted = self._adaptive_width.next_step_width(batch_size)
+            return next(
+                width
+                for width in policy.captured_adaptive_widths(batch_size)
+                if width >= wanted
+            )
+        return policy.verify_width(batch_size, mixed_step=mixed_step)
+
+    def _record_spec_decode_metrics(
+        self,
+        batch: AsyncBatch[TextGenerationContextType],
+        metrics: _SpeculativeDecodingMetrics | None,
+        stats: CompletedBatchStats | None,
+    ) -> None:
+        """Publishes one synced batch's metrics and trains the adaptive width.
+
+        Without ``stats`` the step is untimed, and only acceptance trains.
+        """
+        assert self._spec_decode_state is not None
+        assert metrics is not None
+        self._spec_decode_state.batch_metrics = metrics
+        # A mixed batch runs eager, so it says nothing about a decode step.
+        if (
+            self._adaptive_width is not None
+            and batch.inputs.batch_type == BatchType.TG
+            and metrics.num_verifications
+        ):
+            assert metrics.accepted_per_position is not None
+            # An early sync's time includes the forced sync.
+            step_time_s = (
+                None
+                if stats is None or stats.early_sync_duration_s is not None
+                else stats.execution_time_s
+            )
+            self._adaptive_width.record_step(
+                max(len(b) for b in batch.inputs.batches),
+                metrics.num_speculative_tokens,
+                metrics.accepted_per_position,
+                metrics.num_verifications,
+                step_time_s,
+            )
+
+    def _draft_width(
+        self, inputs: TextGenerationInputs[TextGenerationContextType]
+    ) -> int:
+        """How many drafts this step produces for the next step to verify.
+
+        Unlike :meth:`_verify_width` this does not return 0 on a prefill batch.
+        Prefill is exactly where the first drafts come from.
+        """
+        batch_size = max((len(b) for b in inputs.batches), default=0)
+        return self._spec_width_policy.draft_width(batch_size)
+
+    def _skippable_draft_buffers(
+        self, batch_size: int, width: int
+    ) -> tuple[Buffer, Buffer]:
+        """Returns this step's ``(draft_slot_ids, draft_block_offsets)``.
+
+        A ``width`` of 0 skips the drafter: ``draft_slot_ids`` is empty, and
+        the offsets hand the drafter no rows. A block drafter gets
+        ``batch_size`` sequences of zero rows, which keeps its KV lookup table
+        aligned 1:1 with the batch. A sequential drafter gets zero sequences.
+        """
+        assert self._spec_decode_state is not None
+        speculative = self._pipeline_config.speculative
+        assert speculative is not None
+        # EAGLE and MTP draft autoregressively, one row per sequence per step.
+        # A block drafter (DFlash) consumes its whole block in one forward, so
+        # its stride is the block width.
+        sequential = speculative.is_eagle() or speculative.is_mtp()
+        k = (
+            1
+            if sequential
+            else self._spec_decode_state.num_speculative_tokens + 1
+        )
+        if self._draft_slot_ids_full is None:
+            device0 = self._devices[0]
+            # One buffer spans every replica's rows, and each replica can
+            # hold up to ``_max_batch_size`` sequences, so the flat batch
+            # can be DP times that.
+            cap = (
+                self._max_batch_size
+                * self._pipeline_config.model.data_parallel_degree
+            )
+            self._draft_slot_ids_full = Buffer.from_numpy(
+                np.arange(cap * k, dtype=np.int32)
+            ).to(device0)
+            self._draft_block_offsets_full = Buffer.from_numpy(
+                (np.arange(cap + 1, dtype=np.uint32) * k).astype(np.uint32)
+            ).to(device0)
+            self._draft_block_offsets_zero = Buffer.from_numpy(
+                np.zeros(cap + 1, dtype=np.uint32)
+            ).to(device0)
+        assert self._draft_block_offsets_full is not None
+        assert self._draft_block_offsets_zero is not None
+        slot_ids = _contiguous_prefix_1d(
+            self._draft_slot_ids_full, batch_size * k if width > 0 else 0
+        )
+        if width > 0:
+            offsets = _contiguous_prefix_1d(
+                self._draft_block_offsets_full, batch_size + 1
+            )
+        elif sequential:
+            # A sequential drafter emits one row per sequence, so zero rows per
+            # sequence would still emit a row each. One entry is an empty
+            # sequence list: the drafter is handed no sequences at all, so it
+            # reads neither cache_lengths nor the lookup table and the
+            # alignment they need does not arise.
+            offsets = _contiguous_prefix_1d(self._draft_block_offsets_zero, 1)
+        else:
+            offsets = _contiguous_prefix_1d(
+                self._draft_block_offsets_zero, batch_size + 1
+            )
+        return slot_ids, offsets
 
     def _replay_batch_characteristics(
         self, inputs: TextGenerationInputs[TextGenerationContextType]
@@ -2636,7 +3312,7 @@ class OverlapTextGenerationPipeline(
         draft_tokens: Buffer | None = None,
         sampling_buffers: _SpecDecodeSamplingBuffers | None = None,
         draft_tokens_np: npt.NDArray[np.int64] | None = None,
-        draft_probs_full: Buffer | None = None,
+        draft_probs_full: Buffer | list[Buffer] | None = None,
     ) -> ModelOutputs:
         """Runs the forward pass for the provided inputs and returns the ModelOutputs.
 
@@ -2654,7 +3330,8 @@ class OverlapTextGenerationPipeline(
                 before graph replay. Required when ``draft_tokens`` is set
                 and structured output is enabled.
             draft_probs_full: Distributions the draft sampled ``draft_tokens``
-                from. Set iff ``draft_proposal="sampled"``.
+                from. Set iff ``draft_proposal="sampled"``; one per replica
+                under ``draft_probs_layout="replica"``.
 
         Returns:
             The model outputs containing logits and other inference results.
@@ -2673,6 +3350,18 @@ class OverlapTextGenerationPipeline(
             and bool(inputs)
             and inputs.batch_type == BatchType.TG
             and batch_per_rank <= self._max_graph_capture_batch_size
+            # Warmup records one graph per verify width the schedule can
+            # reach, including width 0, whose recording skips the draft block.
+            and (
+                draft_tokens is None
+                or runner.captures_verify_width(num_draft_tokens_to_verify)
+            )
+        )
+        # The device graph synthesis version of `use_graph_capture_replay`.
+        use_graph_synthesis = (
+            self._synthesis_aligner is not None
+            and bool(inputs)
+            and inputs.batch_type == BatchType.TG
             and (draft_tokens is None or num_draft_tokens_to_verify > 0)
         )
         debug_verify_replay_enabled = (
@@ -2698,6 +3387,24 @@ class OverlapTextGenerationPipeline(
                 max_cache_length=self._graph_capture_runner._max_cache_length_upper_bound,
                 batch_characteristics=aligned_characteristics,
             )
+        elif use_graph_synthesis:
+            assert self._synthesis_aligner is not None
+            # Mirror the use_graph_capture_replay path, substituting the
+            # ServeGraphCaptureRunner for the SynthesisBucketAligner.
+
+            # Align the batch's real (upper-bound) shape to a captured graph,
+            # then prepare dispatch metadata once for the aligned cache length.
+            # The caching infrastructure in the graph synthesis workflow
+            # automatically re-uses the correct device graph.
+            real_characteristics = self._replay_batch_characteristics(inputs)
+            aligned_characteristics = self._synthesis_aligner.align(
+                real_characteristics
+            )
+            kv_cache_inputs = self._kv_manager.runtime_inputs(
+                inputs.batches,
+                max_cache_length=self._synthesis_aligner.max_cache_length_upper_bound,
+                batch_characteristics=aligned_characteristics,
+            )
         else:
             kv_cache_inputs = self._kv_manager.runtime_inputs(inputs.batches)
 
@@ -2713,25 +3420,17 @@ class OverlapTextGenerationPipeline(
             )
 
         if self._encoder_cache is not None:
-            assert isinstance(self._pipeline_model, SupportsVisionEncoding)
+            assert self._vision_encoding is not None
             vision_result = self._encoder_cache.run_vision_encode(
-                self._pipeline_model,
+                self._vision_encoding,
                 as_vision_context_batches(inputs.batches),
                 self._devices,
             )
             self._encoder_cache.finalize_vision_inputs(
-                self._pipeline_model,
+                self._vision_encoding,
                 model_inputs,
                 self._devices,
                 vision_result,
-            )
-
-        if debug_verify_replay_enabled:
-            # Reuse non-KV buffers from replay inputs and only swap the
-            # runtime-shaped KV inputs used for debug verification.
-            debug_verify_model_inputs = copy.copy(model_inputs)
-            debug_verify_model_inputs.update(
-                kv_cache_inputs=self._kv_manager.runtime_inputs(inputs.batches)
             )
 
         if not isinstance(model_inputs, _HasRaggedTokens):
@@ -2739,20 +3438,15 @@ class OverlapTextGenerationPipeline(
                 "OverlapTextGenerationPipeline requires model inputs with a "
                 "Buffer `tokens` field."
             )
-        if debug_verify_model_inputs is not None and not isinstance(
-            debug_verify_model_inputs, _HasRaggedTokens
-        ):
-            raise RuntimeError(
-                "OverlapTextGenerationPipeline requires debug-verify model "
-                "inputs with a Buffer `tokens` field."
-            )
 
         # Wrap the model inputs when speculative decoding is enabled.
         if draft_tokens is not None:
             assert self._spec_decode_state is not None
             assert isinstance(model_inputs, _UnifiedSpecDecodeInputs)
             model_inputs.draft_tokens = draft_tokens
-            if draft_probs_full is not None:
+            if isinstance(draft_probs_full, list):
+                model_inputs.draft_probs_replicas = draft_probs_full
+            elif draft_probs_full is not None:
                 model_inputs.draft_probs_full = draft_probs_full
             assert sampling_buffers is not None
             model_inputs.temperature = sampling_buffers.temperature
@@ -2762,22 +3456,28 @@ class OverlapTextGenerationPipeline(
             model_inputs.min_top_p = sampling_buffers.min_top_p
             model_inputs.seed = sampling_buffers.seed
             model_inputs.in_thinking_phase = sampling_buffers.in_thinking_phase
+            if self._spec_width_policy.skippable_draft:
+                # The whole flat batch, not the per-replica maximum
+                # ``_draft_width`` reads: the selection spans every replica's
+                # rows, and the drivers split it back out per replica.
+                (
+                    model_inputs.draft_slot_ids,
+                    model_inputs.draft_block_offsets,
+                ) = self._skippable_draft_buffers(
+                    len(inputs.flat_batch), self._draft_width(inputs)
+                )
         realized_draft_tokens_host: npt.NDArray[np.int64] | None = None
-        if (
-            self._prev_batch is not None
-            and self._realize_future_token_processor is not None
-            and not self._prev_batch._is_processed
-        ):
+        pending_realize = self._pending_realize()
+        if pending_realize is not None:
+            prev_batch, realize_processor = pending_realize
             realized_draft_tokens_host = (
-                self._realize_future_token_processor.realize_future_tokens(
-                    prev_batch=self._prev_batch,
+                realize_processor.realize_future_tokens(
+                    prev_batch=prev_batch,
                     inputs=inputs,
                     model_inputs=model_inputs,
                     draft_tokens_np=draft_tokens_np,
                 )
             )
-            if debug_verify_model_inputs is not None:
-                debug_verify_model_inputs.tokens = model_inputs.tokens
         # Compute speculative bitmasks here, as late as possible before graph
         # replay, so that all model-input preparation above can overlap with
         # the CUDA host callback computing the bitmask on the driver thread.
@@ -2811,18 +3511,34 @@ class OverlapTextGenerationPipeline(
                 realized_draft_tokens_host=realized_draft_tokens_host,
             )
 
+        if debug_verify_replay_enabled:
+            # The debug copy must be taken after every step input is assigned
+            # (draft tokens, sampling buffers, realized tokens, bitmasks) so
+            # the eager verification run sees the same inputs the replay
+            # reads. Reuse those buffers and only swap in the runtime-shaped
+            # KV inputs, whose dispatch scalars the captured graph froze.
+            debug_verify_model_inputs = copy.copy(model_inputs)
+            debug_verify_model_inputs.update(
+                kv_cache_inputs=self._kv_manager.runtime_inputs(inputs.batches)
+            )
+
         # Execute the model and get next tokens.
         try:
             with Tracer("pipeline_model.execute"):
                 if use_graph_capture_replay:
                     assert runner is not None
                     assert aligned_characteristics is not None
-                    return runner.replay(
+                    self._pipeline_model.begin_captured_submission(model_inputs)
+                    outputs = runner.replay(
                         model_inputs=model_inputs,
                         batch_characteristics=aligned_characteristics,
                         debug_verify_replay=debug_verify_replay_enabled,
                         debug_verify_model_inputs=debug_verify_model_inputs,
                     )
+                    self._pipeline_model.on_captured_submission_success(
+                        model_inputs
+                    )
+                    return outputs
 
                 return self._pipeline_model.execute(model_inputs=model_inputs)
         except Exception:
@@ -2891,159 +3607,6 @@ class OverlapTextGenerationPipeline(
 
         return sampling_processor, bitmask
 
-    def _can_use_folded_sampler(
-        self,
-        model_outputs: ModelOutputs,
-        sampling_processor: FusedSamplingProcessor,
-        flat_batch: list[TextGenerationContextType],
-    ) -> bool:
-        """Whether the folded in-graph argmax token can replace the sampler.
-
-        The folded output selects ``argmax`` over the LAST_TOKEN logits, which
-        is token-for-token identical to the greedy sampler only when every
-        request is pure greedy and no logits-modifying feature is engaged for
-        the batch. Any deviation falls back to the separate sampler, whose
-        (ignored) folded output costs nothing.
-        """
-        if not self._fold_sampler_into_graph:
-            return False
-        if model_outputs.sampled_tokens is None:
-            return False
-        # Folded argmax is over LAST_TOKEN [B, V] logits; the variable-logit
-        # (logit_offsets) path is out of scope for the greedy fold.
-        if model_outputs.logit_offsets is not None:
-            return False
-        # Structured output, penalties, and min-token masking all rewrite the
-        # logits before selection, so the folded argmax would diverge.
-        if sampling_processor.bitmask is not None:
-            return False
-        if sampling_processor.penalty_inputs is not None:
-            return False
-        if sampling_processor.min_tokens_masks:
-            return False
-        # Every request must be pure greedy (argmax-equivalent): temperature 0
-        # (SamplingParams then forces top_k=1) with no logits-rewriting
-        # feature (penalties, custom processors). top_p / min_p need no gate
-        # at temperature 0: both filters always retain the max-probability
-        # token, so they cannot change the argmax selection — and models
-        # commonly ship generation-config defaults like top_p=0.95 that
-        # would otherwise disable the fold for all greedy traffic.
-        for ctx in flat_batch:
-            params = ctx.sampling_params
-            if params.temperature != 0.0:
-                return False
-            if params.needs_penalties:
-                return False
-            if params.logits_processors is not None:
-                return False
-        return True
-
-    def _can_defer_sync(
-        self, inputs: TextGenerationInputs[TextGenerationContextType]
-    ) -> bool:
-        """Whether this step may run schedule-ahead (defer the newest sync).
-
-        Deferring keeps the newest in-flight batch unsynced so this step's
-        forward queues directly behind it on the device, and consumes the
-        OLDER in-flight batch's outputs instead. It is only correct for a
-        steady pure-greedy token-generation step:
-
-        * The batch must be TG: a CE / mixed batch admits requests whose
-          host token state the deferred batch has not realized yet, and the
-          structured-output cold-start paths assume the previous batch's FSM
-          state is final.
-        * Every request must be pure greedy with no logits-modifying feature
-          (penalties / min-tokens / custom processors / structured output).
-          Those features read host token state that would be one step staler
-          than the classic overlap depth, and structured output requires the
-          previous batch's FSM advance before this batch's bitmask fill.
-        * Every request with an unrealized placeholder must be present in the
-          newest in-flight batch: the on-device realize scatter fills
-          placeholders from that batch only. A request whose placeholder came
-          from an older batch needs a host realize (drain) first.
-
-        Callers must treat a ``False`` at depth 2 as a drain-to-depth-1
-        signal (see :meth:`_drain_pending_batches`).
-        """
-        if self._max_pending_futures < 2:
-            return False
-        if self._disable_overlap:
-            return False
-        if self._spec_decode_state is not None:
-            return False
-        if self._realize_future_token_processor is None:
-            return False
-        if self._sampler_device.is_host:
-            return False
-        if not inputs or inputs.batch_type != BatchType.TG:
-            return False
-
-        newest = self._prev_batch
-        newest_request_ids: set[RequestID] = (
-            {ctx.request_id for ctx in newest.inputs.flat_batch}
-            if newest is not None and not newest._is_processed
-            else set()
-        )
-        for ctx in inputs.flat_batch:
-            if ctx._is_padding_ctx:
-                # DP padding contexts are outside the schedule-ahead scope.
-                return False
-            params = ctx.sampling_params
-            # top_p / min_p need no gate at temperature 0: both filters
-            # always retain the max-probability token, so they cannot change
-            # the argmax selection (see _can_use_folded_sampler).
-            if params.temperature != 0.0:
-                return False
-            if params.needs_penalties:
-                return False
-            if params.logits_processors is not None:
-                return False
-            if params.min_new_tokens > 0:
-                return False
-            if (
-                ctx.json_schema is not None
-                or ctx.grammar is not None
-                or ctx.matcher is not None
-            ):
-                return False
-            if (
-                ctx.pending_future_count > 0
-                and ctx.request_id not in newest_request_ids
-            ):
-                return False
-        return True
-
-    def _drain_pending_batches(
-        self, inputs: TextGenerationInputs[TextGenerationContextType]
-    ) -> PipelineOutputsDict[TextGenerationOutput]:
-        """Syncs both in-flight batches (oldest first), merging outputs.
-
-        Called before building a step that cannot run schedule-ahead
-        (composition change, CE batch, or sampling features) while two
-        batches are still in flight. Draining first host-realizes every
-        outstanding placeholder, so the step's model inputs are built from
-        fully realized token buffers. A request present in both batches gets
-        both realized tokens merged into a single response.
-        """
-        merged: PipelineOutputsDict[TextGenerationOutput] = {}
-        curr_flat_batch = inputs.flat_batch if inputs else None
-        for batch in (self._prev_prev_batch, self._prev_batch):
-            if batch is None:
-                continue
-            wrapped = batch.sync_and_process_outputs(
-                curr_flat_batch=curr_flat_batch
-            )
-            for req_id, output in wrapped.output_dict.items():
-                older = merged.get(req_id)
-                merged[req_id] = (
-                    _merge_generation_outputs(older, output)
-                    if older is not None
-                    else output
-                )
-        self._prev_prev_batch = None
-        self._prev_batch = None
-        return merged
-
     def _sample_logits(
         self,
         inputs: TextGenerationInputs[TextGenerationContextType],
@@ -3060,56 +3623,82 @@ class OverlapTextGenerationPipeline(
         Returns:
             An AsyncBatch with the sampled tokens and copy event.
         """
-        device0 = self._devices[0]
         flat_batch = inputs.flat_batch
 
-        # Fast path: the greedy token was already selected inside the captured
-        # forward graph (argmax folded in). Skip the separate sampler
-        # submission entirely and consume the folded output. Only taken when
-        # every request is pure-greedy; otherwise fall through to the sampler.
-        use_folded_sampler = self._can_use_folded_sampler(
-            model_outputs, sampling_processor, flat_batch
+        if model_outputs.logit_offsets is None:
+            batch_size = len(flat_batch)
+            logits_batch = int(model_outputs.logits.shape[0])
+            if logits_batch != batch_size:
+                raise AssertionError(
+                    "Model returned LAST_TOKEN logits with a leading dimension "
+                    f"that does not match request batch size: logits.shape[0]={logits_batch}, "
+                    f"batch_size={batch_size}, input_tokens={sum(ctx.tokens.active_length for ctx in flat_batch)}, "
+                    f"active_lengths={[ctx.tokens.active_length for ctx in flat_batch]}, "
+                    f"generated_lengths={[ctx.tokens.generated_length for ctx in flat_batch]}."
+                )
+
+        # Scoring precedes the logits processors, which edit the logits in
+        # place. It syncs the device, so only steps with a scoring request lose
+        # overlap.
+        label_log_probabilities = self._label_scorer.score(
+            model_outputs, flat_batch
         )
 
-        if use_folded_sampler:
-            assert model_outputs.sampled_tokens is not None
-            generated_tokens = model_outputs.sampled_tokens
-        else:
-            if model_outputs.logit_offsets is None:
-                batch_size = len(flat_batch)
-                logits_batch = int(model_outputs.logits.shape[0])
-                if logits_batch != batch_size:
-                    raise AssertionError(
-                        "Model returned LAST_TOKEN logits with a leading dimension "
-                        f"that does not match request batch size: logits.shape[0]={logits_batch}, "
-                        f"batch_size={batch_size}, input_tokens={sum(ctx.tokens.active_length for ctx in flat_batch)}, "
-                        f"active_lengths={[ctx.tokens.active_length for ctx in flat_batch]}, "
-                        f"generated_lengths={[ctx.tokens.generated_length for ctx in flat_batch]}."
-                    )
-
-            with Tracer("apply_logits_processors"):
-                sample_logits, sample_offsets = (
-                    sampling_processor.logits_for_sampling(
-                        logits=model_outputs.logits,
-                        next_token_logits=model_outputs.next_token_logits,
-                        logit_offsets=model_outputs.logit_offsets,
-                    )
+        with Tracer("apply_logits_processors"):
+            sample_logits, sample_offsets = (
+                sampling_processor.logits_for_sampling(
+                    logits=model_outputs.logits,
+                    next_token_logits=model_outputs.next_token_logits,
+                    logit_offsets=model_outputs.logit_offsets,
                 )
-                apply_logits_processors(
-                    context_batch=flat_batch,
-                    batch_logits=sample_logits,
-                    batch_logit_offsets=sample_offsets,
-                    batch_processors=[sampling_processor],
-                )
-            generated_tokens = sampling_processor.generated_tokens
+            )
+            apply_logits_processors(
+                context_batch=flat_batch,
+                batch_logits=sample_logits,
+                batch_logit_offsets=sample_offsets,
+                batch_processors=[sampling_processor],
+            )
+        generated_tokens = sampling_processor.generated_tokens
         # [B, 1] -> [B]
         generated_tokens = generated_tokens.view(
             dtype=generated_tokens.dtype,
             shape=(generated_tokens.shape[0],),
         )
+        return self._async_batch(
+            inputs,
+            generated_tokens,
+            on_host=self._sampler_device.is_host,
+            label_log_probabilities=label_log_probabilities,
+        )
 
+    def _async_batch(
+        self,
+        inputs: TextGenerationInputs[TextGenerationContextType],
+        generated_tokens: Buffer,
+        *,
+        on_host: bool,
+        label_log_probabilities: dict[RequestID, list[float]] | None = None,
+    ) -> AsyncBatch[TextGenerationContextType]:
+        """Starts the D2H copy of the batch's ``[B]`` generated tokens.
+
+        Returns the AsyncBatch that waits on it.
+
+        Args:
+            inputs: The text generation inputs.
+            generated_tokens: The generated tokens, on the host when
+                ``on_host`` is set and on the first model device otherwise.
+            on_host: Whether ``generated_tokens`` is on the host.
+            label_log_probabilities: Label scores for this batch's scoring
+                requests. ``None`` on the path where the model returns
+                ``next_tokens``, which never materializes the logits a score
+                would need.
+
+        Returns:
+            An AsyncBatch with the generated tokens and copy event.
+        """
+        device0 = self._devices[0]
         with Tracer("D2H generated_tokens"):
-            if self._sampler_device.is_host:
+            if on_host:
                 generated_tokens_host = generated_tokens
                 generated_tokens_device = generated_tokens.to(device0)
             else:
@@ -3118,40 +3707,22 @@ class OverlapTextGenerationPipeline(
                 # of page-locking a fresh one every decode step (this allocation
                 # was exposed host time on the per-step critical path). The
                 # overlap scheduler reads the previous batch's copy in
-                # sync_and_process_outputs strictly before _sample_logits writes
+                # sync_and_process_outputs strictly before _async_batch writes
                 # the next batch's copy, so a single reused buffer is race-free.
                 d2h_batch = int(generated_tokens_device.shape[0])
-                # Under schedule-ahead decoding (depth 2) two batches are in
-                # flight, so their host token copies must land in different
-                # pinned slots: a single reused buffer would be overwritten by
-                # this batch's D2H before the older, still-unsynced batch's
-                # tokens are read. Alternate between two persistent slots. At
-                # depth 1 the single buffer is used unchanged.
-                use_alt_slot = (
-                    self._max_pending_futures > 1
-                    and self._generated_tokens_host_parity == 1
-                )
-                pinned = (
-                    self._pinned_generated_tokens_host_alt
-                    if use_alt_slot
-                    else self._pinned_generated_tokens_host
-                )
+                pinned = self._pinned_generated_tokens_host
                 if (
                     pinned is None
                     or int(pinned.shape[0]) < d2h_batch
                     or pinned.dtype != generated_tokens_device.dtype
                 ):
-                    pinned = DevicePinnedBuffer(
+                    pinned = Buffer(
                         shape=(max(self._max_batch_size, d2h_batch),),
                         dtype=generated_tokens_device.dtype,
                         device=device0,
+                        usage=Usage.STAGING | Usage.UNTRACKED,
                     )
-                    if use_alt_slot:
-                        self._pinned_generated_tokens_host_alt = pinned
-                    else:
-                        self._pinned_generated_tokens_host = pinned
-                if self._max_pending_futures > 1:
-                    self._generated_tokens_host_parity ^= 1
+                    self._pinned_generated_tokens_host = pinned
                 generated_tokens_host = pinned[:d2h_batch]
                 generated_tokens_host.inplace_copy_from(generated_tokens_device)
             # Record an event to track the completion of the copy. This ensures
@@ -3177,6 +3748,7 @@ class OverlapTextGenerationPipeline(
             # sync_and_process_outputs() with the real token.
             overwrite_future=True,
             structured_output=self._structured_output,
+            label_log_probabilities=label_log_probabilities or {},
         )
 
     def _assign_bitmask_inputs(
@@ -3219,16 +3791,36 @@ class OverlapTextGenerationPipeline(
 
         spec_state = self._spec_decode_state
         batch_size = len(context_batch)
+        # One position per verified draft plus the bonus slot. This must be the
+        # width this step actually verifies.
         # When num_draft_tokens_to_verify == 0 (prefill->decode boundary),
         # compute_speculative_bitmasks writes only slot 0 and leaves
         # trailing slots unconstrained (all bits set, i.e. -1 in the
         # packed int32 bitmask).
-        num_positions = overlap_state.num_positions
+        num_positions = num_draft_tokens_to_verify + 1
 
         callback_available = spec_state.has_precomputed_bitmask
         spec_state.has_precomputed_bitmask = False
 
-        if not callback_available:
+        if not callback_available and not any(
+            _is_constrained(ctx) for ctx in context_batch
+        ):
+            # Nothing to constrain: every row allows every token. The previous
+            # step's callback, if one may still be running, gates that step's
+            # graph and signals the flag itself; signalling here could let
+            # that graph read rows the callback has not written yet. Its rows
+            # are all-valid too (this predicate held for its batch, or the
+            # early sync above retired it), so writing -1 under it is benign.
+            prev_batch = self._prev_batch
+            callback_in_flight = (
+                spec_state.prev_step_enqueued_bitmask_callback
+                and prev_batch is not None
+                and not prev_batch._is_processed
+            )
+            overlap_state.prime_all_valid(
+                batch_size, num_positions, signal=not callback_in_flight
+            )
+        elif not callback_available:
             # Cold start: no callback advanced the FSM (prefill->first-decode,
             # or first iter after a non-verify batch). Compute every row
             # synchronously in this batch's order; prime writes rows
@@ -3280,11 +3872,17 @@ class OverlapTextGenerationPipeline(
     ) -> Callable[[], None]:
         """Build a callback closure that advances FSM then computes bitmasks.
 
+        Snapshots each producing row's token history before returning, while
+        still on the main thread. The worker must not read ctx.tokens itself:
+        the enqueuing execute() goes on to realize this batch's committed span
+        into that buffer while the worker runs. Capturing here rather than at
+        the call site is what keeps the snapshots paired with context_batch.
+
         All numpy arrays must be views into persistent pinned buffers owned by
         SpecDecodeState / StructuredOutputOverlapState (or plain copies for
         CPU-only data). Views are safe because the owning state objects
         outlive every callback invocation, so freeing a DLPack view inside
-        the CUDA host callback never drives the owning DevicePinnedBuffer's
+        the CUDA host callback never drives the owning staging Buffer's
         refcount to zero, and cuMemFreeHost is never called from within the
         callback.
 
@@ -3316,6 +3914,11 @@ class OverlapTextGenerationPipeline(
         """
         structured_output = self._structured_output
 
+        with Tracer("capture_committed_span_snapshots"):
+            committed_span_snapshots = CommittedSpanSnapshot.capture(
+                context_batch
+            )
+
         def callback() -> None:
             try:
                 # Write the packed int32 FSM bitmask straight into the pinned
@@ -3332,6 +3935,7 @@ class OverlapTextGenerationPipeline(
                     next_draft_tokens=next_draft_tokens_np,
                     bitmask_out=overlap_pinned_np,
                     output_context_batch=output_context_batch,
+                    committed_span_snapshots=committed_span_snapshots,
                 )
             except Exception as e:
                 logger.error(
@@ -3360,6 +3964,7 @@ class OverlapTextGenerationPipeline(
     def _enqueue_prev_bitmask_callback(
         self,
         curr_context_batch: list[TextGenerationContextType],
+        curr_verify_width: int,
     ) -> bool:
         """Enqueue the previous batch's FSM-advance + in-order bitmask callback.
 
@@ -3379,7 +3984,7 @@ class OverlapTextGenerationPipeline(
         iteration's D2H runs later, in ``_execute_spec_decode``). The kickoff
         trampoline lands on the device default stream after that D2H, so the
         worker observes complete data; it signals the completion flag the next
-        iter's in-graph ``mo.wait_host_value_with_dep`` gates the H2D on. The
+        iter's in-graph ``runtime.wait_host_value_with_dep`` gates the H2D on. The
         FSM advance + bitmask compute run on a separate AsyncRT worker, so they
         overlap this iteration's target forward.
 
@@ -3391,10 +3996,15 @@ class OverlapTextGenerationPipeline(
         Returns early without enqueuing when there is no previous batch, when
         the previous batch did not verify drafts (a prefill / mixed batch has
         no committed tokens to advance through -- its successor cold-starts via
-        prime instead), or when structured output is not configured.
+        prime instead), when no request in either batch is constrained (the
+        successor primes an all-valid bitmask), or when structured output is
+        not configured.
 
         Args:
             curr_context_batch: This iteration's contexts, in logits row order.
+            curr_verify_width: How many drafts this iteration will verify. The
+                bitmask carries one position per verified draft plus the bonus
+                slot, and this iteration is the consumer.
 
         Returns:
             True if the callback was enqueued.
@@ -3407,10 +4017,14 @@ class OverlapTextGenerationPipeline(
             spec_state is None
             or spec_state.persistent_bonus_tokens_pinned is None
             or spec_state.persistent_num_accepted_pinned is None
-            or spec_state.persistent_accepted_draft_tokens_pinned is None
+            or spec_state.accepted_token_pinned is None
             or spec_state.persistent_next_draft_tokens_pinned is None
         ):
             return False
+        spec_state.prev_step_enqueued_bitmask_callback = (
+            spec_state.bitmask_callback_enqueued
+        )
+        spec_state.bitmask_callback_enqueued = False
 
         prev_batch = self._prev_batch
         if prev_batch is None or prev_batch.spec_decode is None:
@@ -3465,6 +4079,17 @@ class OverlapTextGenerationPipeline(
         if not all_continuing:
             return False
 
+        # With no grammar in either batch there is no FSM to advance and every
+        # row allows every token, so ``_assign_bitmask_inputs`` primes an
+        # all-valid bitmask on the main thread instead. That keeps the
+        # callback's host node, and the stream stall behind it while the
+        # worker waits for the GIL, out of every unconstrained decode step.
+        if not any(
+            _is_constrained(ctx)
+            for ctx in (*prev_context_batch, *curr_context_batch)
+        ):
+            return False
+
         overlap_state = spec_state.overlap_state
         assert overlap_state is not None, (
             "Async bitmask callback requires structured output to be enabled"
@@ -3472,18 +4097,18 @@ class OverlapTextGenerationPipeline(
 
         prev_batch_size = len(prev_context_batch)
         next_draft_k = prev_batch.spec_decode.next_draft_tokens_host.shape[1]
-        num_positions = next_draft_k + 1
+        # The bitmask is for the consuming step, so its width is how many
+        # drafts that step will verify.
+        num_positions = curr_verify_width + 1
         curr_batch_size = len(curr_context_batch)
 
         # Capture BEFORE enqueue: capture numpy views into the persistent pinned
-        # buffers so the closure binds live data. Use DevicePinnedBuffer.to_numpy()
-        # not Buffer.to_numpy() — the latter may synchronize on a view/slice.
+        # buffers so the closure binds live data. They are untracked staging
+        # memory, so to_numpy() on them or on a view/slice never synchronizes.
         with Tracer("convert_buffers_to_np_views"):
             assert spec_state.persistent_bonus_tokens_pinned is not None
             assert spec_state.persistent_num_accepted_pinned is not None
-            assert (
-                spec_state.persistent_accepted_draft_tokens_pinned is not None
-            )
+            assert spec_state.accepted_token_pinned is not None
             assert spec_state.persistent_next_draft_tokens_pinned is not None
             bonus_tokens_np = (
                 spec_state.persistent_bonus_tokens_pinned.to_numpy()[
@@ -3495,10 +4120,17 @@ class OverlapTextGenerationPipeline(
                     :prev_batch_size
                 ]
             )
+            # Reshape in numpy, not in buffer views: the D2H packed rows
+            # tightly at the step's verify width, which is narrower than the
+            # buffer's own stride. Taking that prefix with Buffer.view/slice
+            # would drop back to a plain Buffer, whose to_numpy() can trigger
+            # the stream sync this callback exists to avoid.
             accepted_draft_tokens_np = (
-                spec_state.persistent_accepted_draft_tokens_pinned.to_numpy()[
-                    :prev_batch_size, :prev_num_draft_tokens_to_verify
+                spec_state.accepted_token_pinned.to_numpy()
+                .reshape(-1)[
+                    : prev_batch_size * prev_num_draft_tokens_to_verify
                 ]
+                .reshape(prev_batch_size, prev_num_draft_tokens_to_verify)
             )
             next_draft_tokens_np = (
                 spec_state.persistent_next_draft_tokens_pinned.to_numpy()[
@@ -3512,8 +4144,8 @@ class OverlapTextGenerationPipeline(
         # batch on this path). The captured graph reads the whole rectangle,
         # gated on the worker's release-store of the flag. Same lifetime
         # guarantees as the other captured views: the underlying
-        # DevicePinnedBuffer outlives every callback invocation.
-        overlap_pinned_np = overlap_state.pinned_bitmask.to_numpy()[
+        # staging Buffer outlives every callback invocation.
+        overlap_pinned_np = overlap_state.pinned_for(num_positions).to_numpy()[
             :curr_batch_size, :num_positions, :
         ]
 
@@ -3542,6 +4174,7 @@ class OverlapTextGenerationPipeline(
         # must skip the now-redundant advance.
         prev_batch.spec_decode.fsm_advanced_by_callback = True
         spec_state.has_precomputed_bitmask = True
+        spec_state.bitmask_callback_enqueued = True
         return True
 
     def _d2h_spec_decode_outputs(
@@ -3558,11 +4191,11 @@ class OverlapTextGenerationPipeline(
 
         1. Persistent pinned buffers on SpecDecodeState (read by the async
            bitmask callback). Views into persistent memory are safe to release
-           on the CUDA driver thread because the owning DevicePinnedBuffers
+           on the CUDA driver thread because the owning staging Buffers
            live for the pipeline's lifetime, so DLPack teardown never calls
            `cuMemFreeHost` from a host callback.
 
-        2. Fresh per-batch DevicePinnedBuffers (read by the sync path on the
+        2. Fresh per-batch staging Buffers (read by the sync path on the
            next iteration). The persistent buffers cannot be reused for the
            sync path because `_execute_spec_decode(N+1)` queues N+1's D2H
            into them BEFORE this iteration's sync path runs — by the time
@@ -3589,12 +4222,11 @@ class OverlapTextGenerationPipeline(
             and spec_state.persistent_bonus_tokens_pinned is not None
             and spec_state.persistent_num_accepted_pinned is not None
             and spec_state.persistent_next_draft_tokens_pinned is not None
-            and spec_state.persistent_accepted_draft_tokens_pinned is not None
+            and spec_state.accepted_token_pinned is not None
         ):
             # D2H into persistent pinned buffers. The callback reads numpy
-            # views from these directly (via DevicePinnedBuffer.to_numpy()),
-            # which avoids the stream sync that Buffer.to_numpy() on a
-            # view/slice can trigger.
+            # views from these directly; untracked staging memory makes
+            # to_numpy() skip the stream sync, including on a view/slice.
             _contiguous_prefix_2d(
                 spec_state.persistent_num_accepted_pinned,
                 batch_size,
@@ -3614,32 +4246,38 @@ class OverlapTextGenerationPipeline(
                 batch_size,
                 next_draft_k,
             ).inplace_copy_from(next_draft_tokens_device)
-            _contiguous_prefix_2d(
-                spec_state.persistent_accepted_draft_tokens_pinned,
-                batch_size,
-                num_draft_tokens_to_verify,
-            ).inplace_copy_from(draft_tokens_device)
+            # A prefill->decode boundary step verifies nothing, so there is
+            # no accepted array to mirror.
+            if num_draft_tokens_to_verify > 0:
+                _contiguous_prefix_2d(
+                    spec_state.accepted_token_pinned,
+                    batch_size,
+                    num_draft_tokens_to_verify,
+                ).inplace_copy_from(draft_tokens_device)
 
         # Fresh per-batch allocations for the sync path — immune to the next
         # batch's writes into the persistent buffers above.
-        num_accepted_draft_tokens_host = DevicePinnedBuffer(
+        num_accepted_draft_tokens_host = Buffer(
             shape=num_accepted_draft_tokens_device.shape,
             dtype=num_accepted_draft_tokens_device.dtype,
             device=device0,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         num_accepted_draft_tokens_host.inplace_copy_from(
             num_accepted_draft_tokens_device
         )
-        next_tokens_host = DevicePinnedBuffer(
+        next_tokens_host = Buffer(
             shape=next_tokens_device.shape,
             dtype=next_tokens_device.dtype,
             device=device0,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         next_tokens_host.inplace_copy_from(next_tokens_device)
-        next_draft_tokens_host = DevicePinnedBuffer(
+        next_draft_tokens_host = Buffer(
             shape=next_draft_tokens_device.shape,
             dtype=next_draft_tokens_device.dtype,
             device=device0,
+            usage=Usage.STAGING | Usage.UNTRACKED,
         )
         next_draft_tokens_host.inplace_copy_from(next_draft_tokens_device)
 
@@ -3651,23 +4289,25 @@ class OverlapTextGenerationPipeline(
 
     @traced
     def _execute_spec_decode(
-        self, inputs: TextGenerationInputs[TextGenerationContextType]
+        self,
+        inputs: TextGenerationInputs[TextGenerationContextType],
+        *,
+        num_draft_tokens_to_verify: int,
     ) -> AsyncBatch[TextGenerationContextType]:
         """Executes unified EAGLE speculative decoding.
 
         Single graph call handles: merge, target forward, greedy rejection,
         shift, and draft forward.
+
+        Args:
+            inputs: This step's batch.
+            num_draft_tokens_to_verify: Drafts this step verifies. Resolved
+                once by the caller so the bitmask shares the same width.
         """
         assert self._spec_decode_state is not None
-        num_speculative_tokens = self._spec_decode_state.num_speculative_tokens
 
         context_batch = inputs.flat_batch
-        verify_draft_tokens = all(
-            ctx.tokens.generated_length > 0 for ctx in context_batch
-        )
-        num_draft_tokens_to_verify = (
-            num_speculative_tokens if verify_draft_tokens else 0
-        )
+        verify_draft_tokens = num_draft_tokens_to_verify > 0
 
         # The bitmask callback is only ever enqueued for decode batches
         # (verify_draft_tokens=True). Any has_precomputed_bitmask=True
@@ -3685,34 +4325,41 @@ class OverlapTextGenerationPipeline(
                     ctx.spec_decoding_state.draft_tokens_to_verify = []
 
         # Load or create draft tokens.
-        draft_tokens_pinned = DevicePinnedBuffer(
-            shape=(len(context_batch), num_draft_tokens_to_verify),
-            dtype=DType.int64,
-            device=self._devices[0],
-        )
-        draft_tokens_np = draft_tokens_pinned.to_numpy()
-        if num_draft_tokens_to_verify:
-            for i, ctx in enumerate(context_batch):
-                # If there are no draft_tokens to verify, populate it with a
-                # arbitrary token value. This is to trigger token verification
-                # more often. When we do not verify tokens, we cannot replay cuda
-                # graph which hurts perf.
-                if not ctx.spec_decoding_state.draft_tokens_to_verify:
-                    ctx.spec_decoding_state.draft_tokens_to_verify = [
-                        MAGIC_DRAFT_TOKEN_ID
-                    ] * num_draft_tokens_to_verify
-                tokens = ctx.spec_decoding_state.draft_tokens_to_verify
-                assert len(tokens) == num_draft_tokens_to_verify
-                draft_tokens_np[i, :] = tokens
+        # This step's staging and the stable device input it feeds. The
+        # host buffer carries traffic in both directions within one step: the
+        # forward writes the accepted tokens back into the device buffer and
+        # they are mirrored into it below, after the scope has sent it.
+        with self._spec_decode_state.stager.stage() as staging:
+            draft_tokens_pinned, (draft_tokens_device,) = staging.get(
+                SPEC_DRAFT_TOKENS,
+                (len(context_batch), num_draft_tokens_to_verify),
+            )
+            draft_tokens_np = draft_tokens_pinned.to_numpy()
+            if num_draft_tokens_to_verify:
+                for i, ctx in enumerate(context_batch):
+                    # If there are no draft_tokens to verify, populate it with
+                    # a arbitrary token value. This is to trigger token
+                    # verification more often. When we do not verify tokens, we
+                    # cannot replay cuda graph which hurts perf.
+                    if not ctx.spec_decoding_state.draft_tokens_to_verify:
+                        ctx.spec_decoding_state.draft_tokens_to_verify = [
+                            MAGIC_DRAFT_TOKEN_ID
+                        ] * num_draft_tokens_to_verify
+                    tokens = ctx.spec_decoding_state.draft_tokens_to_verify
+                    if len(tokens) > num_draft_tokens_to_verify:
+                        tokens = tokens[:num_draft_tokens_to_verify]
+                        ctx.spec_decoding_state.draft_tokens_to_verify = tokens
+                    assert len(tokens) == num_draft_tokens_to_verify
+                    draft_tokens_np[i, :] = tokens
 
-        draft_tokens_device = self._spec_decode_state.persistent_draft_tokens
-        draft_tokens_device = _contiguous_prefix_2d(
-            draft_tokens_device, len(context_batch), num_draft_tokens_to_verify
-        )
-        draft_tokens_device.inplace_copy_from(draft_tokens_pinned)
-
+        pending_realize = self._pending_realize()
         draft_probs_full_device = self._prepare_draft_probs_full(
-            len(context_batch), num_draft_tokens_to_verify
+            [len(batch) for batch in inputs.batches],
+            num_draft_tokens_to_verify,
+            clear=pending_realize is None
+            or not pending_realize[1].has_carried_requests(
+                pending_realize[0], inputs
+            ),
         )
 
         sampling_buffers = self._build_spec_decode_sampling_buffers(
@@ -3781,6 +4428,9 @@ class OverlapTextGenerationPipeline(
                     max_seq_len=self._pipeline_model.max_seq_len,
                     fsm_advanced_by_callback=False,
                     next_draft_probs_full_device=outputs.next_draft_probs_full,
+                    next_draft_probs_replicas_device=(
+                        outputs.next_draft_probs_replicas
+                    ),
                 ),
                 think_start_token_id=(
                     self._think_start_token_id
@@ -3808,7 +4458,9 @@ class OverlapTextGenerationPipeline(
             and self._prev_batch.spec_decode.num_draft_tokens_to_verify > 0
         )
 
-    def _should_early_sync_prev_batch(self) -> bool:
+    def _should_early_sync_prev_batch(
+        self, curr_flat_batch: Sequence[TextGenerationContextType]
+    ) -> bool:
         """Return True iff the previous batch must be early-synced.
 
         Checked at the head of `execute`, just after
@@ -3816,7 +4468,7 @@ class OverlapTextGenerationPipeline(
         previous batch's FSM via the async callback.
 
         Fires whenever no async callback advanced the previous batch's FSM,
-        i.e. `fsm_advanced_by_callback` is still False after
+        that is, `fsm_advanced_by_callback` is still False after
         `_enqueue_prev_bitmask_callback` ran. With structured output enabled
         and a previous batch present, that is the case when:
 
@@ -3845,6 +4497,11 @@ class OverlapTextGenerationPipeline(
         callback is ever enqueued, so `fsm_advanced_by_callback` is always
         False. Without this gate the guard would fire every decode step.
 
+        Also gated on a constrained request in the previous or current batch.
+        With none, there is no FSM to advance and every bitmask row allows
+        every token, so syncing would only stall the GPU at each prefill
+        boundary.
+
         IMPORTANT: even when this returns True, `_prev_batch` is NOT cleared
         by the caller. `_run_forward` needs it so `realize_future_tokens` can
         scatter the previous batch's GPU-side EAGLE draft tokens into the
@@ -3862,6 +4519,13 @@ class OverlapTextGenerationPipeline(
             and self._prev_batch is not None
             and self._prev_batch.spec_decode is not None
             and not self._prev_batch.spec_decode.fsm_advanced_by_callback
+            and any(
+                _is_constrained(ctx)
+                for ctx in (
+                    *self._prev_batch.inputs.flat_batch,
+                    *curr_flat_batch,
+                )
+            )
         )
 
     @traced
@@ -3922,6 +4586,13 @@ class OverlapTextGenerationPipeline(
             A dictionary of request IDs to outputs. The outputs do not correspond
             to the requests in the input batch. Instead they are from the previous batch.
         """
+        with self._request_validator:
+            return self._execute(inputs)
+
+    def _execute(
+        self,
+        inputs: TextGenerationInputs[TextGenerationContextType],
+    ) -> PipelineOutputsDict[TextGenerationOutput]:
         if inputs.enable_log_probs:
             raise ValueError(
                 "Log probabilities are not supported with overlap pipeline"
@@ -3939,21 +4610,10 @@ class OverlapTextGenerationPipeline(
         # below to prevent double-calling sync_and_process_outputs.
         _early_sync_outputs: _AsyncBatchOutput | None = None
         _early_sync_monotonic: float | None = None
+        _early_sync_duration_s: float | None = None
 
         if self._spec_decode_state is not None:
             self._spec_decode_state.batch_metrics = None
-
-        # Schedule-ahead (depth 2) decision for this step. When deferring, the
-        # newest in-flight batch stays unsynced (so this step's forward queues
-        # directly behind it on the device) and the OLDER in-flight batch is
-        # consumed instead. Any step that cannot defer drains both in-flight
-        # batches to depth 0 BEFORE building its model inputs, so every
-        # outstanding placeholder is realized on the host first.
-        defer_sync = False
-        if self._max_pending_futures > 1 and self._spec_decode_state is None:
-            defer_sync = self._can_defer_sync(inputs)
-            if not defer_sync and self._prev_prev_batch is not None:
-                outputs = self._drain_pending_batches(inputs)
 
         if inputs:
             # Spec-decode handles sampling internally.
@@ -3967,22 +4627,30 @@ class OverlapTextGenerationPipeline(
                 # decide whether the previous batch still needs a synchronous
                 # FSM advance (it does only when no callback advanced it, e.g.
                 # the prefill->decode boundary).
+                curr_verify_width = self._verify_width(inputs)
                 self._enqueue_prev_bitmask_callback(
-                    curr_context_batch=inputs.flat_batch
+                    curr_context_batch=inputs.flat_batch,
+                    curr_verify_width=curr_verify_width,
                 )
 
-                if self._should_early_sync_prev_batch():
+                if self._should_early_sync_prev_batch(inputs.flat_batch):
                     assert self._prev_batch is not None
+                    _early_sync_start_monotonic = time.monotonic()
                     _early_sync_outputs = (
                         self._prev_batch.sync_and_process_outputs()
                     )
                     _early_sync_monotonic = time.monotonic()
+                    _early_sync_duration_s = (
+                        _early_sync_monotonic - _early_sync_start_monotonic
+                    )
 
                 # FSM is advanced asynchronously by the host callback enqueued
-                # just above. The captured graph's ``mo.wait_host_value_with_dep``
+                # just above. The captured graph's ``runtime.wait_host_value_with_dep``
                 # blocks the in-graph H2D until the worker signals, so the FSM
                 # advancement is observed before the sampler runs.
-                curr_batch = self._execute_spec_decode(inputs)
+                curr_batch = self._execute_spec_decode(
+                    inputs, num_draft_tokens_to_verify=curr_verify_width
+                )
             else:
                 # Run the entire forward pass and output processing if the
                 # batch has at least one request.
@@ -3999,10 +4667,14 @@ class OverlapTextGenerationPipeline(
                 # and host token lengths are unchanged by the forward launch),
                 # and both still precede the previous-batch sync / FSM advance
                 # below, so ordering and results are identical.
+                #
+                # A model that returns ``next_tokens`` sampled the batch itself
+                # (see ``greedy_argmax_suffices``), so it gets no sampler.
                 model_outputs = self._run_forward(inputs)
-                sampling_processor, bitmask = self._create_sampling_processor(
-                    inputs.flat_batch
-                )
+                if model_outputs.next_tokens is None:
+                    sampling_processor, bitmask = (
+                        self._create_sampling_processor(inputs.flat_batch)
+                    )
 
         elif self.pipeline_config.runtime.execute_empty_batches:
             # If the batch is empty and execute_empty_batches is True, we will
@@ -4010,23 +4682,7 @@ class OverlapTextGenerationPipeline(
             # for EP + DP. We skip all output processing.
             self._run_forward(inputs)
 
-        if self._prev_batch is not None and defer_sync:
-            # Schedule-ahead: leave the newest in-flight batch unsynced and
-            # consume the OLDER one, if any. Its GPU work finished at least a
-            # full step ago, so this sync does not block the host between the
-            # two forward enqueues. On the ramp-up step (only one batch in
-            # flight) nothing is synced and no outputs are returned yet.
-            if self._prev_prev_batch is not None:
-                wrapped_outputs = (
-                    self._prev_prev_batch.sync_and_process_outputs(
-                        curr_flat_batch=inputs.flat_batch if inputs else None,
-                        bitmask=bitmask,
-                        sampling_processor=sampling_processor,
-                    )
-                )
-                self._prev_prev_batch = None
-                outputs = wrapped_outputs.output_dict
-        elif self._prev_batch is not None:
+        if self._prev_batch is not None:
             assert not self._disable_overlap, (
                 "Cannot have a previous batch when overlap is disabled"
             )
@@ -4043,43 +4699,50 @@ class OverlapTextGenerationPipeline(
                     sampling_processor=sampling_processor,
                 )
 
-            if self._spec_decode_state is not None:
-                assert wrapped_outputs.spec_decode_metrics is not None
-                self._spec_decode_state.batch_metrics = (
-                    wrapped_outputs.spec_decode_metrics
-                )
-            self._record_completed_batch_stats(
+            stats = self._record_completed_batch_stats(
                 self._prev_batch,
                 wrapped_outputs.spec_decode_metrics,
                 sync_monotonic=_early_sync_monotonic
                 if _early_sync_monotonic is not None
                 else time.monotonic(),
+                early_sync_duration_s=_early_sync_duration_s,
+                num_output_tokens=sum(
+                    len(output.tokens)
+                    for output in wrapped_outputs.output_dict.values()
+                ),
             )
+            if self._spec_decode_state is not None:
+                self._record_spec_decode_metrics(
+                    self._prev_batch, wrapped_outputs.spec_decode_metrics, stats
+                )
             outputs = wrapped_outputs.output_dict
             self._prev_batch = None
 
         # Sample logits for current batch (if we have inputs).
-        if (
-            inputs
-            and model_outputs is not None
-            and sampling_processor is not None
-        ):
-            curr_batch = self._sample_logits(
-                inputs, model_outputs, sampling_processor
-            )
+        if inputs and model_outputs is not None:
+            if model_outputs.next_tokens is not None:
+                curr_batch = self._async_batch(
+                    inputs, model_outputs.next_tokens, on_host=False
+                )
+            elif sampling_processor is not None:
+                curr_batch = self._sample_logits(
+                    inputs, model_outputs, sampling_processor
+                )
 
         if curr_batch is not None:
             for context in inputs.flat_batch:
-                context.update_with_future_token(self._max_pending_futures)
+                context.update_with_future_token()
                 # TODO: these two fields should not both be named spec_decode_state...
                 if self._spec_decode_state is not None:
                     assert curr_batch.spec_decode is not None
                     num_draft_tokens_to_verify = (
                         curr_batch.spec_decode.num_draft_tokens_to_verify
                     )
-                    context.spec_decoding_state.maybe_accepted_draft_tokens = [
-                        _OOB_IDX
-                    ] * num_draft_tokens_to_verify
+                    context.spec_decoding_state.maybe_accepted_draft_tokens = (
+                        in_flight_draft_placeholders(
+                            context, num_draft_tokens_to_verify
+                        )
+                    )
                     if (
                         context.tokens.generated_length
                         and not self._disable_overlap
@@ -4102,7 +4765,8 @@ class OverlapTextGenerationPipeline(
                         context.spec_decoding_state.draft_tokens_to_verify = []
 
         # Commit the new KV blocks into the prefix cache, ignoring the trailing
-        # placeholder future tokens (one per pending forward).
+        # placeholder future token.
+        self._pipeline_model.finalize_kv_cache_writes(inputs.flat_batch)
         for ctx in inputs.flat_batch:
             self._kv_manager.step(ctx)
 
@@ -4112,9 +4776,8 @@ class OverlapTextGenerationPipeline(
                 # results of the current batch.
                 wrapped_outputs = curr_batch.sync_and_process_outputs()
                 if self._spec_decode_state is not None:
-                    assert wrapped_outputs.spec_decode_metrics is not None
-                    self._spec_decode_state.batch_metrics = (
-                        wrapped_outputs.spec_decode_metrics
+                    self._record_spec_decode_metrics(
+                        curr_batch, wrapped_outputs.spec_decode_metrics, None
                     )
                 # Merge current batch outputs with any previous batch outputs
                 outputs.update(wrapped_outputs.output_dict)
@@ -4124,11 +4787,6 @@ class OverlapTextGenerationPipeline(
                 # sync_and_process_outputs() after the FSM is advanced,
                 # so overlap scheduling still works correctly.
                 curr_batch.enqueue_monotonic = execute_start_monotonic
-                if defer_sync and self._prev_batch is not None:
-                    # Schedule-ahead: two batches are now in flight. The
-                    # current batch becomes the newest; the previous one is
-                    # consumed on a later step (FIFO).
-                    self._prev_prev_batch = self._prev_batch
                 self._prev_batch = curr_batch
 
         return outputs
@@ -4137,7 +4795,7 @@ class OverlapTextGenerationPipeline(
         """Mark the context as complete, releasing the cache slot from the KV manager.
 
         Note: Primary KV cache lifecycle is managed by the scheduler. This method
-        handles extra KV caches managed by the pipeline model (e.g., indexer cache
+        handles extra KV caches managed by the pipeline model (such as indexer cache
         for DeepSeekV3.2).
         """
         # Primary KV cache release is handled by the scheduler via batch_constructor.
@@ -4155,7 +4813,7 @@ class OverlapTextGenerationPipeline(
         """Returns vision encoder metrics for the most recent batch.
 
         Returns ``None`` for text-only models and for batches that did no
-        vision encoding (e.g. decode steps). The metrics come from the
+        vision encoding (such as decode steps). The metrics come from the
         pipeline-owned :class:`VisionEncoderCache`, if this pipeline has one;
         otherwise, for a model that owns its encoder cache internally, from
         :class:`SupportsPooledVisionMetrics`.

@@ -20,25 +20,20 @@ launch shape themselves.
 """
 
 from max.gpu.host import DeviceContext
-from std.sys.info import _has_sm_9x_or_newer
 from layout import (
     ComptimeInt,
     Coord,
-    PointerStorage,
+    DefaultEngine,
     TensorLayout,
-    TensorStorage,
+    TensorEngine,
     TileTensor,
 )
-from layout.tile_layout import Layout
+from layout.layout import Layout
 
 from .sampling import (
+    apply_masked_penalties_to_logits,
     apply_penalties_to_logits,
     update_frequency_data,
-)
-from .topk_fi import (
-    topk_mask_logits,
-    topk_sampling_from_prob,
-    topk_softmax_sample,
 )
 from .topk_fi import topk_topp_masked_probs as _topk_topp_masked_probs_single
 from .topk_fi import (
@@ -48,41 +43,59 @@ from .topk_fi_cluster import (
     topk_topp_masked_probs_cluster,
     topk_topp_sampling_from_prob_cluster,
 )
+from .dspark_draft import dspark_draft_sample_gpu
+from .spec_glue import accept_pair, first_rejected_index
 
 
 def topk_topp_masked_probs[
     dtype: DType,
     block_size: Int = 1024,
     TopKArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopPArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TemperatureLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     ProbsLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
+    TopKArrEngine: TensorEngine = DefaultEngine[element_width=1],
+    TopPArrEngine: TensorEngine = DefaultEngine[element_width=1],
+    TemperatureEngine: TensorEngine = DefaultEngine[element_width=1],
+    *,
+    ProbsEngine: TensorEngine,
 ](
     ctx: DeviceContext,
     logits: TileTensor[mut=False, dtype, ...],
-    probs: TileTensor[DType.float32, ProbsLayoutType, MutAnyOrigin],
+    probs: TileTensor[
+        .float32, ProbsLayoutType, MutAnyOrigin, Engine=ProbsEngine
+    ],
     top_k_val: Int,
     top_p_val: Float32 = 1.0,
     top_k_arr: Optional[
-        TileTensor[DType.int64, TopKArrLayoutType, ImmutAnyOrigin]
+        TileTensor[
+            .int64, TopKArrLayoutType, ImmAnyOrigin, Engine=TopKArrEngine
+        ]
     ] = None,
     top_p_arr: Optional[
-        TileTensor[DType.float32, TopPArrLayoutType, ImmutAnyOrigin]
+        TileTensor[
+            .float32, TopPArrLayoutType, ImmAnyOrigin, Engine=TopPArrEngine
+        ]
     ] = None,
     temperature: Optional[
-        TileTensor[DType.float32, TemperatureLayoutType, ImmutAnyOrigin]
+        TileTensor[
+            .float32,
+            TemperatureLayoutType,
+            ImmAnyOrigin,
+            Engine=TemperatureEngine,
+        ]
     ] = None,
 ) raises:
     """Computes per-row top-k/top-p masked softmax.
@@ -95,8 +108,19 @@ def topk_topp_masked_probs[
     See `topk_fi.topk_topp_masked_probs` for the parameters, arguments and
     output contract; both sides share them.
     """
-    comptime if _has_sm_9x_or_newer():
-        topk_topp_masked_probs_cluster[dtype, block_size](
+    comptime if ctx.target._is_sm_9x_or_newer():
+        topk_topp_masked_probs_cluster[
+            dtype,
+            block_size,
+            TopKArrLayoutType,
+            TopPArrLayoutType,
+            TemperatureLayoutType,
+            ProbsLayoutType,
+            TopKArrEngine,
+            TopPArrEngine,
+            TemperatureEngine,
+            ProbsEngine=ProbsEngine,
+        ](
             ctx,
             logits,
             probs,
@@ -107,7 +131,18 @@ def topk_topp_masked_probs[
             temperature,
         )
     else:
-        _topk_topp_masked_probs_single[dtype, block_size](
+        _topk_topp_masked_probs_single[
+            dtype,
+            block_size,
+            TopKArrLayoutType,
+            TopPArrLayoutType,
+            TemperatureLayoutType,
+            ProbsLayoutType,
+            TopKArrEngine,
+            TopPArrEngine,
+            TemperatureEngine,
+            ProbsEngine=ProbsEngine,
+        ](
             ctx,
             logits,
             probs,
@@ -125,41 +160,44 @@ def topk_topp_sampling_from_prob[
     block_size: Int = 1024,
     from_logits: Bool = False,
     emit_dist: Bool = False,
-    dist_dtype: DType = DType.float32,
+    dist_dtype: DType = .float32,
     DistLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64, Int64].element_types,
-        stride_types=Coord[Int64, ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64, Int64].Ts,
+        stride_types=Coord[Int64, ComptimeInt[1]].Ts,
     ],
     TopKArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     IndicesLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TopPArrLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     SeedLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     TemperatureLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
     MinPLayoutType: TensorLayout = Layout[
-        shape_types=Coord[Int64].element_types,
-        stride_types=Coord[ComptimeInt[1]].element_types,
+        shape_types=Coord[Int64].Ts,
+        stride_types=Coord[ComptimeInt[1]].Ts,
     ],
-    TopKArrStorageType: TensorStorage = PointerStorage[element_width=1],
-    IndicesStorageType: TensorStorage = PointerStorage[element_width=1],
-    TopPArrStorageType: TensorStorage = PointerStorage[element_width=1],
-    SeedStorageType: TensorStorage = PointerStorage[element_width=1],
-    TemperatureStorageType: TensorStorage = PointerStorage[element_width=1],
-    MinPStorageType: TensorStorage = PointerStorage[element_width=1],
+    TopKArrEngine: TensorEngine = DefaultEngine[element_width=1],
+    IndicesEngine: TensorEngine = DefaultEngine[element_width=1],
+    TopPArrEngine: TensorEngine = DefaultEngine[element_width=1],
+    SeedEngine: TensorEngine = DefaultEngine[element_width=1],
+    TemperatureEngine: TensorEngine = DefaultEngine[element_width=1],
+    MinPEngine: TensorEngine = DefaultEngine[element_width=1],
+    # Defaulted because `out_dist` is optional: when it is None there is no
+    # tile argument for the engine to be inferred from.
+    OutDistEngine: TensorEngine = DefaultEngine[element_width=1],
 ](
     ctx: DeviceContext,
     probs: TileTensor[mut=False, dtype, ...],
@@ -168,57 +206,50 @@ def topk_topp_sampling_from_prob[
     top_p_val: Float32 = 1.0,
     deterministic: Bool = False,
     rng_seed: Optional[
-        TileTensor[
-            DType.uint64,
-            SeedLayoutType,
-            ImmutAnyOrigin,
-            Storage=SeedStorageType,
-        ]
+        TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
     rng_offset: UInt64 = 0,
     indices: Optional[
         TileTensor[
             out_idx_type,
             IndicesLayoutType,
-            ImmutAnyOrigin,
-            Storage=IndicesStorageType,
+            ImmAnyOrigin,
+            Engine=IndicesEngine,
         ]
     ] = None,
     top_k_arr: Optional[
         TileTensor[
             out_idx_type,
             TopKArrLayoutType,
-            ImmutAnyOrigin,
-            Storage=TopKArrStorageType,
+            ImmAnyOrigin,
+            Engine=TopKArrEngine,
         ]
     ] = None,
     top_p_arr: Optional[
         TileTensor[
-            DType.float32,
+            .float32,
             TopPArrLayoutType,
-            ImmutAnyOrigin,
-            Storage=TopPArrStorageType,
+            ImmAnyOrigin,
+            Engine=TopPArrEngine,
         ]
     ] = None,
     temperature: Optional[
         TileTensor[
-            DType.float32,
+            .float32,
             TemperatureLayoutType,
-            ImmutAnyOrigin,
-            Storage=TemperatureStorageType,
+            ImmAnyOrigin,
+            Engine=TemperatureEngine,
         ]
     ] = None,
     min_p: Optional[
-        TileTensor[
-            DType.float32,
-            MinPLayoutType,
-            ImmutAnyOrigin,
-            Storage=MinPStorageType,
-        ]
+        TileTensor[.float32, MinPLayoutType, ImmAnyOrigin, Engine=MinPEngine]
     ] = None,
     out_dist: Optional[
-        TileTensor[dist_dtype, DistLayoutType, MutAnyOrigin]
+        TileTensor[
+            dist_dtype, DistLayoutType, MutAnyOrigin, Engine=OutDistEngine
+        ]
     ] = None,
+    num_coop_blocks: Int = 0,
 ) raises:
     """Joint top-k + top-p sampling from probability distribution.
 
@@ -228,10 +259,14 @@ def topk_topp_sampling_from_prob[
     launcher. The branch is a comptime one, so a target without
     thread-block clusters never instantiates the cluster kernels.
 
+    `num_coop_blocks` reaches only the single-block launcher, which is the one
+    that splits a row across a resident block group; the cluster launcher sizes
+    its cluster itself.
+
     See `topk_fi.topk_topp_sampling_from_prob` for the parameters,
     arguments and output contract; both sides share them.
     """
-    comptime if emit_dist and from_logits and _has_sm_9x_or_newer():
+    comptime if emit_dist and from_logits and ctx.target._is_sm_9x_or_newer():
         topk_topp_sampling_from_prob_cluster[
             dtype,
             out_idx_type,
@@ -278,4 +313,5 @@ def topk_topp_sampling_from_prob[
             temperature,
             min_p,
             out_dist,
+            num_coop_blocks=num_coop_blocks,
         )

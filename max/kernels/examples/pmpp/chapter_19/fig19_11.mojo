@@ -26,12 +26,13 @@ with shared memory. The key optimization is that B is loaded from X using
 complex indexing that implicitly performs the im2col transformation.
 """
 
-from std.gpu import block_idx, thread_idx, block_dim, grid_dim
+from max.gpu import block_idx, thread_idx, block_dim, grid_dim
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.memory import unsafe_stack_allocation
 
 from conv_utils import idx_x, idx_y, conv_cpu, init_data, verify_results
+from std.math import ceildiv
 
 comptime TILE_WIDTH = 16
 
@@ -43,9 +44,9 @@ def conv_layer_mm_kernel(
     W_dev: Int32,
     K_dev: Int32,
     N_batch_dev: Int32,
-    F: UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin],
-    X: UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin],
-    Y: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+    F: ImmPointer[Float32, ImmUntrackedOrigin],
+    X: ImmPointer[Float32, ImmUntrackedOrigin],
+    Y: MutPointer[Float32, MutUntrackedOrigin],
 ):
     """Tiled matrix multiplication kernel for convolution.
 
@@ -78,13 +79,13 @@ def conv_layer_mm_kernel(
     # Fds[TILE_WIDTH][TILE_WIDTH] + Bds[TILE_WIDTH][TILE_WIDTH]
     var Fds = unsafe_stack_allocation[
         TILE_WIDTH * TILE_WIDTH,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
     var Bds = unsafe_stack_allocation[
         TILE_WIDTH * TILE_WIDTH,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
 
     var bx = block_idx.x
@@ -106,7 +107,7 @@ def conv_layer_mm_kernel(
     var width_A = C * K * K
 
     # Loop over F and B tiles
-    var num_phases = (width_A + TILE_WIDTH - 1) // TILE_WIDTH
+    var num_phases = ceildiv(width_A, TILE_WIDTH)
 
     for ph in range(num_phases):
         # Load F tile into shared memory
@@ -184,27 +185,22 @@ def main() raises:
     var size_Y = N * M * H_out * W_out
 
     # Allocate host memory
-    var h_X = alloc[Float32](size_X)
-    var h_F = alloc[Float32](size_F)
-    var h_Y_cpu = alloc[Float32](size_Y)
-    var h_Y_gpu = alloc[Float32](size_Y)
+    var h_X = List(length=size_X, fill=Float32(0))
+    var h_F = List(length=size_F, fill=Float32(0))
+    var h_Y_cpu = List(length=size_Y, fill=Float32(0))
+    var h_Y_gpu = List(length=size_Y, fill=Float32(0))
 
     # Initialize data
-    init_data(h_X, size_X)
-    init_data(h_F, size_F)
-
-    # Initialize output
-    for i in range(size_Y):
-        h_Y_cpu[i] = 0.0
-        h_Y_gpu[i] = 0.0
+    init_data(h_X.unsafe_ptr(), size_X)
+    init_data(h_F.unsafe_ptr(), size_F)
 
     # Create device context
     var ctx = DeviceContext()
 
     # Allocate device memory
-    var d_X = ctx.enqueue_create_buffer[DType.float32](size_X)
-    var d_F = ctx.enqueue_create_buffer[DType.float32](size_F)
-    var d_Y = ctx.enqueue_create_buffer[DType.float32](size_Y)
+    var d_X = ctx.enqueue_create_buffer[.float32](size_X)
+    var d_F = ctx.enqueue_create_buffer[.float32](size_F)
+    var d_Y = ctx.enqueue_create_buffer[.float32](size_Y)
 
     # Copy to device
     ctx.enqueue_copy(d_X, h_X)
@@ -216,8 +212,8 @@ def main() raises:
     # Grid Z: Batch size
     var num_output_pixels = H_out * W_out
 
-    var grid_x = (num_output_pixels + TILE_WIDTH - 1) // TILE_WIDTH
-    var grid_y = (M + TILE_WIDTH - 1) // TILE_WIDTH
+    var grid_x = ceildiv(num_output_pixels, TILE_WIDTH)
+    var grid_y = ceildiv(M, TILE_WIDTH)
 
     print("Launching MM Kernel with Grid(", grid_x, ",", grid_y, ",", N, ")")
 
@@ -240,15 +236,21 @@ def main() raises:
     ctx.synchronize()
 
     # CPU verification
-    conv_cpu(N, M, C, H, W, K, h_X, h_F, h_Y_cpu)
+    conv_cpu(
+        N,
+        M,
+        C,
+        H,
+        W,
+        K,
+        h_X.unsafe_ptr(),
+        h_F.unsafe_ptr(),
+        h_Y_cpu.unsafe_ptr(),
+    )
 
-    if verify_results(h_Y_cpu, h_Y_gpu, N, M, H_out, W_out):
+    if verify_results(
+        h_Y_cpu.unsafe_ptr(), h_Y_gpu.unsafe_ptr(), N, M, H_out, W_out
+    ):
         print("Figure 19.11 Kernel Passed!")
     else:
         print("Figure 19.11 Kernel Failed!")
-
-    # Cleanup
-    h_X.free()
-    h_F.free()
-    h_Y_cpu.free()
-    h_Y_gpu.free()

@@ -29,7 +29,7 @@ from max.gpu.host import DeviceContext
 from std.memory import alloc
 from internal_utils import assert_almost_equal, assert_equal
 from std.random import rand
-from layout import Coord, TileTensor, row_major, Idx
+from layout import TileTensor, row_major, Idx
 from linalg.gemv import GEMVAlgorithm
 from linalg.matmul.gpu.sm100_structured.default.dispatch import (
     matmul_dispatch_sm100,
@@ -80,16 +80,8 @@ def run_case[
     past M).
     """
     print(
-        "[case] MNK=(",
-        M,
-        N,
-        K,
-        ") tile_m=",
-        tile_m,
-        " M % tile_m=",
-        M % tile_m,
-        " guard_rows=",
-        tile_m,
+        t"[case] MNK=( {M} {N} {K} ) tile_m= {tile_m}  M % tile_m="
+        t" {M % tile_m}  guard_rows= {tile_m}"
     )
 
     # The matmul sees an [M, N] output, but the C/A buffers carry `tile_m`
@@ -104,28 +96,21 @@ def run_case[
     var c_size = m_alloc * N
     var c_logical = M * N
 
-    var a_host_ptr = alloc[Scalar[a_type]](a_size)
-    var b_host_ptr = alloc[Scalar[b_type]](b_size)
-    var c_host_ptr = alloc[Scalar[c_type]](c_size)
-    var c_ref_host_ptr = alloc[Scalar[c_type]](c_logical)
-    # Sentinel reference for the guard region: what guard rows must still be.
-    var sentinel_ref_ptr = alloc[Scalar[c_type]](guard_rows * N)
-
-    # Random activations/weights for the logical [M, K] x [N, K] problem.
-    rand(a_host_ptr, M * K, min=-1.0, max=1.0)
-    rand(b_host_ptr, b_size, min=-1.0, max=1.0)
-    # Zero the A guard rows: an OOB activation read from the last block lands
-    # here (in-bounds of the allocation) instead of faulting.
-    for i in range(M * K, a_size):
-        a_host_ptr[i] = Scalar[a_type](0)
-
+    var a_host_ptr = List(length=a_size, fill=Scalar[a_type](0))
+    var b_host_ptr = List(length=b_size, fill=Scalar[b_type](0))
     # Sentinel fill the entire C buffer (incl. guard rows). A correct kernel
     # overwrites exactly the first M rows; guard rows must keep the sentinel.
     var sentinel = Scalar[c_type](-987654.0)
-    for i in range(c_size):
-        c_host_ptr[i] = sentinel
-    for i in range(guard_rows * N):
-        sentinel_ref_ptr[i] = sentinel
+    var c_host_ptr = List(length=c_size, fill=sentinel)
+    var c_ref_host_ptr = List(length=c_logical, fill=Scalar[c_type](0))
+    # Sentinel reference for the guard region: what guard rows must still be.
+    var sentinel_ref_ptr = List(length=guard_rows * N, fill=sentinel)
+
+    # Random activations/weights for the logical [M, K] x [N, K] problem. The
+    # A guard rows keep their zero fill: an OOB activation read from the last
+    # block lands there (in-bounds of the allocation) instead of faulting.
+    rand(a_host_ptr[: M * K], min=-1.0, max=1.0)
+    rand(b_host_ptr, min=-1.0, max=1.0)
 
     var a_dev = ctx.enqueue_create_buffer[a_type](a_size)
     var b_dev = ctx.enqueue_create_buffer[b_type](b_size)
@@ -142,12 +127,12 @@ def run_case[
     # Static N and K (matched at comptime by small_MN_gemms_rule), dynamic M
     # (so the dispatcher uses runtime `m` -> `ceildiv(m, tile_m)` grid). The A
     # and C tensors report M rows even though their buffers hold M + guard_rows.
-    var a_tt = TileTensor(a_dev, row_major(Coord(Int64(M), Idx[K])))
-    var b_tt = TileTensor(b_dev, row_major(Coord(Idx[N], Idx[K])))
-    var c_tt = TileTensor(c_dev, row_major(Coord(Int64(M), Idx[N])))
+    var a_tt = TileTensor(a_dev, row_major(Int64(M), Idx[K]))
+    var b_tt = TileTensor(b_dev, row_major(Idx[N], Idx[K]))
+    var c_tt = TileTensor(c_dev, row_major(Int64(M), Idx[N]))
 
     matmul_dispatch_sm100[transpose_b=True](
-        c_tt, a_tt.as_immut(), b_tt.as_immut(), ctx
+        c_tt, a_tt.as_imm(), b_tt.as_imm(), ctx
     )
 
     # (a) reference: cuBLAS on-device for the logical [M, N] region. cuBLAS is
@@ -157,12 +142,12 @@ def run_case[
     # dispatcher selected: routing to small_MN_gemms is assumed (the tuning
     # table is consulted first under default build flags), not observed
     # directly.
-    var c_ref_tt = TileTensor(c_ref_dev, row_major(Coord(Int64(M), Idx[N])))
+    var c_ref_tt = TileTensor(c_ref_dev, row_major(Int64(M), Idx[N]))
     vendor_blas.matmul(
         ctx,
-        c_ref_tt.to_layout_tensor(),
-        a_tt.to_layout_tensor(),
-        b_tt.to_layout_tensor(),
+        c_ref_tt,
+        a_tt,
+        b_tt,
         c_row_major=True,
         transpose_b=True,
     )
@@ -175,8 +160,8 @@ def run_case[
     # Long-K bf16 reduction -> loose-ish tol (cuBLAS vs Mojo kernel drift a
     # few bf16 ulps).
     assert_almost_equal(
-        c_host_ptr,
-        c_ref_host_ptr,
+        c_host_ptr.unsafe_ptr(),
+        c_ref_host_ptr.unsafe_ptr(),
         c_logical,
         "valid [M, N] region must match cuBLAS reference",
         atol=1e-1,
@@ -186,8 +171,8 @@ def run_case[
 
     # (b) THE OOB GUARD: the `tile_m` guard rows past row M must be untouched.
     assert_equal(
-        c_host_ptr + c_logical,
-        sentinel_ref_ptr,
+        c_host_ptr.unsafe_ptr().unsafe_offset(c_logical),
+        sentinel_ref_ptr.unsafe_ptr(),
         guard_rows * N,
         (
             "OOB WRITE: guard rows past M were clobbered -- the kernel wrote"
@@ -197,11 +182,8 @@ def run_case[
     print("    guard rows intact (no OOB row write)")
     print("    PASS")
 
-    a_host_ptr.free()
-    b_host_ptr.free()
-    c_host_ptr.free()
-    c_ref_host_ptr.free()
-    sentinel_ref_ptr.free()
+    _ = a_host_ptr^
+    _ = b_host_ptr^
     _ = a_dev^
     _ = b_dev^
     _ = c_dev^
@@ -231,7 +213,7 @@ def main() raises:
             # gemm_mma_cpasync_kernel). A smaller table value would undersize
             # the guard, so a regressed kernel could fault past it instead of
             # tripping the sentinel check.
-            comptime if config.kernel_kind == GEMVAlgorithm.GEMM_MMA_CPASYNC:
+            comptime if config.kernel_kind == GEMVAlgorithm.GemmMmaCpasync:
                 comptime assert config.tile_m == 16, (
                     "GEMM_MMA_CPASYNC entry must have tile_m=16 (the kernel's"
                     " hard-wired row tile); this test sizes its guard region"

@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.gpu import block_idx, thread_idx
+from max.gpu import block_idx, thread_idx
 from max.gpu.host import DeviceContext
 from std.math import ceildiv
 from std.atomic import Atomic
@@ -23,8 +23,8 @@ comptime NUM_BINS = 256
 
 # ========================== KERNEL CODE ==========================
 def histogram_kernel(
-    image: UnsafePointer[UInt8, ImmutAnyOrigin],
-    bins: UnsafePointer[UInt32, MutAnyOrigin],
+    image: ImmPointer[UInt8, ImmUntrackedOrigin],
+    bins: MutPointer[UInt32, MutUntrackedOrigin],
     width: UInt32,
     height: UInt32,
 ):
@@ -40,13 +40,13 @@ def histogram_kernel(
 
     if i < width * height:
         var b = image[Int(i)]
-        _ = Atomic.fetch_add(bins + Int(b), UInt32(1))
+        _ = Atomic.fetch_add(bins.unsafe_offset(Int(b)), UInt32(1))
 
 
 # ========================== TEST CODE ==========================
 def cpu_histogram(
-    image: UnsafePointer[mut=False, UInt8, _],
-    bins: UnsafePointer[mut=True, UInt32, _],
+    image: ImmPointer[UInt8, _],
+    bins: MutPointer[UInt32, _],
     width: UInt32,
     height: UInt32,
 ):
@@ -69,18 +69,13 @@ def main() raises:
     var total_pixels = Int(width * height)
 
     # Host memory allocation
-    var h_image = alloc[UInt8](total_pixels)
-    var h_bins = alloc[UInt32](NUM_BINS)
-    var h_ref = alloc[UInt32](NUM_BINS)
+    var h_image = List(length=total_pixels, fill=UInt8(0))
+    var h_bins = List(length=NUM_BINS, fill=UInt32(0))
+    var h_ref = List(length=NUM_BINS, fill=UInt32(0))
 
     # Initialize image with random values
     for i in range(total_pixels):
         h_image[i] = UInt8(random_ui64(0, NUM_BINS - 1))
-
-    # Initialize bins to zero
-    for i in range(NUM_BINS):
-        h_bins[i] = 0
-        h_ref[i] = 0
 
     # Launch kernel
     var threads_per_block = 256
@@ -96,8 +91,8 @@ def main() raises:
 
     with DeviceContext() as ctx:
         # Device memory allocation
-        var d_image = ctx.enqueue_create_buffer[DType.uint8](total_pixels)
-        var d_bins = ctx.enqueue_create_buffer[DType.uint32](NUM_BINS)
+        var d_image = ctx.enqueue_create_buffer[.uint8](total_pixels)
+        var d_bins = ctx.enqueue_create_buffer[.uint32](NUM_BINS)
 
         # Copy data to device
         ctx.enqueue_copy(d_image, h_image)
@@ -118,7 +113,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_histogram(h_image, h_ref, width, height)
+    cpu_histogram(h_image.unsafe_ptr(), h_ref.unsafe_ptr(), width, height)
 
     # Verify results
     var errors = 0
@@ -129,11 +124,6 @@ def main() raises:
                     "Error at bin", i, ": CPU=", h_ref[i], ", GPU=", h_bins[i]
                 )
             errors += 1
-
-    # Cleanup
-    h_image.free()
-    h_bins.free()
-    h_ref.free()
 
     if errors == 0:
         print("SUCCESS: All values match!")

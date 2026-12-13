@@ -23,17 +23,17 @@ Validates:
 - Bounded store with partial output region
 """
 
-from std.memory import AddressSpace, unsafe_stack_allocation
+from std.memory import AddressSpace
 from std.random import random_si64
 from std.sys.info import _accelerator_arch
 
-from std.gpu import WARP_SIZE, lane_id
+from max.gpu import WARP_SIZE, lane_id
 from max.gpu.sync import barrier
 from max.gpu.compute.arch.mma_apple import _apple_frag_layout
 from max.gpu.host import DeviceContext
 
 from layout import TileTensor
-from layout.tile_layout import row_major, col_major
+from layout.layout import row_major, col_major
 from linalg.arch.apple.mma import MmaOpApple
 
 comptime _N = 16
@@ -49,8 +49,8 @@ comptime _FRAG_SIZE = 8  # 8 elements per thread
 def _host_matmul_ref[
     ta: Bool, tb: Bool
 ](
-    a: UnsafePointer[Scalar[DType.float16], ...],
-    b: UnsafePointer[Scalar[DType.float16], ...],
+    a: ImmPointer[Float16, _],
+    b: ImmPointer[Float16, _],
     M: Int,
     N: Int,
     K: Int,
@@ -81,7 +81,7 @@ def _host_matmul_ref[
 
 
 def _verify_fragments(
-    out_ptr: UnsafePointer[mut=True, Scalar[DType.float32], _],
+    out_ptr: MutPointer[Float32, _],
 ) -> Bool:
     """Verify 32 threads' fragment outputs against the canonical layout.
 
@@ -102,14 +102,7 @@ def _verify_fragments(
             var expected = Float32(r * _N + c)
             var got = out_ptr[base + j]
             if got != expected:
-                print(
-                    "FAIL: tid",
-                    tid,
-                    "lo[" + String(j) + "]",
-                    got,
-                    "!=",
-                    expected,
-                )
+                print(t"FAIL: tid {tid} lo[{j}] {got} != {expected}")
                 pass_ = False
 
         for j in range(4):
@@ -118,14 +111,7 @@ def _verify_fragments(
             var expected = Float32(r * _N + c)
             var got = out_ptr[base + 4 + j]
             if got != expected:
-                print(
-                    "FAIL: tid",
-                    tid,
-                    "hi[" + String(j) + "]",
-                    got,
-                    "!=",
-                    expected,
-                )
+                print(t"FAIL: tid {tid} hi[{j}] {got} != {expected}")
                 pass_ = False
     return pass_
 
@@ -135,9 +121,11 @@ def _verify_fragments(
 # ---------------------------------------------------------------------------
 
 
-def fragment_load_kernel(
-    input_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-    output_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def fragment_load_kernel[
+    input_origin: MutOrigin, output_origin: MutOrigin
+](
+    input_ptr: MutPointer[Float32, input_origin],
+    output_ptr: MutPointer[Float32, output_origin],
 ):
     """Each thread loads its 8-element fragment and writes to output.
 
@@ -150,12 +138,12 @@ def fragment_load_kernel(
     var rb = UInt16(((Int(lid) & 7) >> 1) + ((Int(lid) & 16) >> 2))
     var cb = UInt16(((Int(lid) & 1) << 2) + (Int(lid) & 8))
 
-    var row_stride = Int(tile.layout.stride[0]().value())
+    var row_stride = Int(tile.dynamic_stride(0))
     var offset_lo = Int(rb) * row_stride + Int(cb)
     var offset_hi = offset_lo + 8 * row_stride
 
-    var lo = (tile._storage + offset_lo).load[width=4]()
-    var hi = (tile._storage + offset_hi).load[width=4]()
+    var lo = tile._storage.unsafe_offset(offset_lo).unsafe_load[width=4]()
+    var hi = tile._storage.unsafe_offset(offset_hi).unsafe_load[width=4]()
     var frag = lo.join(hi)
 
     # Write 8 elements to output at offset tid * 8
@@ -169,17 +157,19 @@ def fragment_load_kernel(
 # ---------------------------------------------------------------------------
 
 
-def mma_1x1_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_1x1_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """1x1 MMA: 16x16 @ 16x16 -> 16x16 (NN, F16 -> F32)."""
     var a_tile = TileTensor(a_ptr, row_major[16, 16]())
     var b_tile = TileTensor(b_ptr, row_major[16, 16]())
     var d_tile = TileTensor(d_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma(accum, a_tile, b_tile)
     mma_op.store(accum, d_tile)
@@ -188,17 +178,19 @@ def mma_1x1_kernel(
 comptime _K_2x2 = 64
 
 
-def mma_2x2_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_2x2_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """2x2 MMA: A[32,64] @ B[64,32] -> D[32,32], K-loop with 4 iters."""
     var a_mat = TileTensor(a_ptr, row_major[32, _K_2x2]())
     var b_mat = TileTensor(b_ptr, row_major[_K_2x2, 32]())
     var d_mat = TileTensor(d_ptr, row_major[32, 32]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 2, 2]()
+    var mma_op = MmaOpApple[.float32, .float16, 2, 2]()
     var accum = type_of(mma_op).zero_accum()
 
     for k16 in range(_K_2x2 // 16):
@@ -210,10 +202,12 @@ def mma_2x2_kernel(
 
 
 # Transpose kernels: each needs its own comptime transpose_a/transpose_b.
-def mma_tn_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_tn_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """TN: transpose_a=True, transpose_b=False."""
     var a_tile = TileTensor(a_ptr, row_major[16, 16]())
@@ -228,10 +222,12 @@ def mma_tn_kernel(
     mma_op.store(accum, d_tile)
 
 
-def mma_nt_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_nt_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """NT: transpose_a=False, transpose_b=True."""
     var a_tile = TileTensor(a_ptr, row_major[16, 16]())
@@ -247,10 +243,12 @@ def mma_nt_kernel(
     mma_op.store(accum, d_tile)
 
 
-def mma_tt_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_tt_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """TT: transpose_a=True, transpose_b=True."""
     var a_tile = TileTensor(a_ptr, row_major[16, 16]())
@@ -266,10 +264,12 @@ def mma_tt_kernel(
 
 
 # Parent stride kernel: operates on a 16x16 subtile of a 256x256 matrix.
-def mma_parent_stride_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_parent_stride_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """MMA on subtile at (1,2) of a 256x256 parent matrix.
 
@@ -284,18 +284,23 @@ def mma_parent_stride_kernel(
     var a_sub = a_mat.tile[16, 16](1, 2)
     var b_sub = b_mat.tile[16, 16](2, 1)
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma(accum, a_sub, b_sub)
     mma_op.store(accum, d_mat)
 
 
 # zero_accum kernel: two matmuls with reset between them.
-def zero_accum_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d1_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-    d2_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def zero_accum_kernel[
+    a_origin: MutOrigin,
+    b_origin: MutOrigin,
+    d1_origin: MutOrigin,
+    d2_origin: MutOrigin,
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d1_ptr: MutPointer[Float32, d1_origin],
+    d2_ptr: MutPointer[Float32, d2_origin],
 ):
     """Two successive matmuls with zero_accum between them.
 
@@ -307,7 +312,7 @@ def zero_accum_kernel(
     var d1_tile = TileTensor(d1_ptr, row_major[16, 16]())
     var d2_tile = TileTensor(d2_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma(accum, a_tile, b_tile)
     mma_op.store(accum, d1_tile)
@@ -325,24 +330,23 @@ def test_fragment_load_layout(ctx: DeviceContext) raises:
     print("== test_fragment_load_layout")
 
     # Fill 16x16 tile with tile[r][c] = r * 16 + c
-    var input_host = ctx.enqueue_create_host_buffer[DType.float32](
-        _NUM_ELEMENTS
-    )
+    var input_host = ctx.enqueue_create_host_buffer[.float32](_NUM_ELEMENTS)
     for r in range(_N):
         for c in range(_N):
             input_host[r * _N + c] = Float32(r * _N + c)
 
-    var input_dev = ctx.enqueue_create_buffer[DType.float32](_NUM_ELEMENTS)
-    var output_dev = ctx.enqueue_create_buffer[DType.float32](
-        WARP_SIZE * _FRAG_SIZE
-    )
+    var input_dev = ctx.enqueue_create_buffer[.float32](_NUM_ELEMENTS)
+    var output_dev = ctx.enqueue_create_buffer[.float32](WARP_SIZE * _FRAG_SIZE)
     ctx.enqueue_copy(input_dev, input_host)
 
-    ctx.enqueue_function[fragment_load_kernel](
-        input_dev, output_dev, grid_dim=(1), block_dim=(WARP_SIZE)
-    )
+    ctx.enqueue_function[
+        fragment_load_kernel[
+            input_origin=origin_of(input_dev),
+            output_origin=origin_of(output_dev),
+        ]
+    ](input_dev, output_dev, grid_dim=(1), block_dim=(WARP_SIZE))
 
-    var output_host = ctx.enqueue_create_host_buffer[DType.float32](
+    var output_host = ctx.enqueue_create_host_buffer[.float32](
         WARP_SIZE * _FRAG_SIZE
     )
     ctx.enqueue_copy(output_host, output_dev)
@@ -374,28 +378,28 @@ def test_mma_2x2(ctx: DeviceContext) raises:
     comptime K = _K_2x2  # 64
 
     # Fill with small integers [-2, 2]
-    var a_host = ctx.enqueue_create_host_buffer[DType.float16](M * K)
-    var b_host = ctx.enqueue_create_host_buffer[DType.float16](K * N)
+    var a_host = ctx.enqueue_create_host_buffer[.float16](M * K)
+    var b_host = ctx.enqueue_create_host_buffer[.float16](K * N)
     for i in range(M * K):
-        a_host[i] = Scalar[DType.float16](
-            random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
-        )
+        a_host[i] = Float16(random_si64(Int64(-2), Int64(2)).cast[.float16]())
     for i in range(K * N):
-        b_host[i] = Scalar[DType.float16](
-            random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
-        )
+        b_host[i] = Float16(random_si64(Int64(-2), Int64(2)).cast[.float16]())
 
-    var a_dev = ctx.enqueue_create_buffer[DType.float16](M * K)
-    var b_dev = ctx.enqueue_create_buffer[DType.float16](K * N)
-    var d_dev = ctx.enqueue_create_buffer[DType.float32](M * N)
+    var a_dev = ctx.enqueue_create_buffer[.float16](M * K)
+    var b_dev = ctx.enqueue_create_buffer[.float16](K * N)
+    var d_dev = ctx.enqueue_create_buffer[.float32](M * N)
     ctx.enqueue_copy(a_dev, a_host)
     ctx.enqueue_copy(b_dev, b_host)
 
-    ctx.enqueue_function[mma_2x2_kernel](
-        a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE)
-    )
+    ctx.enqueue_function[
+        mma_2x2_kernel[
+            a_origin=origin_of(a_dev),
+            b_origin=origin_of(b_dev),
+            d_origin=origin_of(d_dev),
+        ]
+    ](a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE))
 
-    var d_host = ctx.enqueue_create_host_buffer[DType.float32](M * N)
+    var d_host = ctx.enqueue_create_host_buffer[.float32](M * N)
     ctx.enqueue_copy(d_host, d_dev)
     ctx.synchronize()
 
@@ -421,9 +425,9 @@ def _check_matmul_result[
     ta: Bool, tb: Bool
 ](
     name: String,
-    a_ptr: UnsafePointer[Scalar[DType.float16], ...],
-    b_ptr: UnsafePointer[Scalar[DType.float16], ...],
-    d_ptr: UnsafePointer[Scalar[DType.float32], ...],
+    a_ptr: ImmPointer[Float16, _],
+    b_ptr: ImmPointer[Float16, _],
+    d_ptr: ImmPointer[Float32, _],
     M: Int,
     N: Int,
     K: Int,
@@ -445,14 +449,8 @@ def _check_matmul_result[
             var got = d_ptr[i * N + j]
             if abs(got - expected) > tol:
                 print(
-                    "FAIL:",
-                    name,
-                    "index",
-                    i * N + j,
-                    "got",
-                    got,
-                    "expected",
-                    expected,
+                    t"FAIL: {name} index {i * N + j} got {got} expected"
+                    t" {expected}"
                 )
                 pass_ = False
     return pass_
@@ -463,17 +461,19 @@ def _check_matmul_result[
 # ---------------------------------------------------------------------------
 
 
-def mma_k32_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_k32_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """16x16 matmul with K=32: single mma() call handles two K steps."""
     var a_tile = TileTensor(a_ptr, row_major[16, 32]())
     var b_tile = TileTensor(b_ptr, row_major[32, 16]())
     var d_tile = TileTensor(d_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma(accum, a_tile, b_tile)
     mma_op.store(accum, d_tile)
@@ -487,24 +487,28 @@ def test_mma_k32(ctx: DeviceContext) raises:
     comptime N = 16
     comptime K = 32
 
-    var a_host = ctx.enqueue_create_host_buffer[DType.float16](M * K)
-    var b_host = ctx.enqueue_create_host_buffer[DType.float16](K * N)
+    var a_host = ctx.enqueue_create_host_buffer[.float16](M * K)
+    var b_host = ctx.enqueue_create_host_buffer[.float16](K * N)
     for i in range(M * K):
-        a_host[i] = Scalar[DType.float16](Int(random_si64(-2, 2)))
+        a_host[i] = Float16(Int(random_si64(-2, 2)))
     for i in range(K * N):
-        b_host[i] = Scalar[DType.float16](Int(random_si64(-2, 2)))
+        b_host[i] = Float16(Int(random_si64(-2, 2)))
 
-    var a_dev = ctx.enqueue_create_buffer[DType.float16](M * K)
-    var b_dev = ctx.enqueue_create_buffer[DType.float16](K * N)
-    var d_dev = ctx.enqueue_create_buffer[DType.float32](M * N)
+    var a_dev = ctx.enqueue_create_buffer[.float16](M * K)
+    var b_dev = ctx.enqueue_create_buffer[.float16](K * N)
+    var d_dev = ctx.enqueue_create_buffer[.float32](M * N)
     ctx.enqueue_copy(a_dev, a_host)
     ctx.enqueue_copy(b_dev, b_host)
 
-    ctx.enqueue_function[mma_k32_kernel](
-        a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE)
-    )
+    ctx.enqueue_function[
+        mma_k32_kernel[
+            a_origin=origin_of(a_dev),
+            b_origin=origin_of(b_dev),
+            d_origin=origin_of(d_dev),
+        ]
+    ](a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE))
 
-    var d_host = ctx.enqueue_create_host_buffer[DType.float32](M * N)
+    var d_host = ctx.enqueue_create_host_buffer[.float32](M * N)
     ctx.enqueue_copy(d_host, d_dev)
     ctx.synchronize()
 
@@ -521,23 +525,25 @@ def test_mma_k32(ctx: DeviceContext) raises:
         print("PASS")
 
 
-def mma_shared_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_shared_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """1x1 MMA with operands staged through threadgroup shared memory.
 
     Correctness-only — the simdgroup can load directly from global with
     better perf. This confirms the MMA path works when fragments come
-    from an `AddressSpace.SHARED` TileTensor.
+    from an `AddressSpace.shared` TileTensor.
     """
-    var a_shared = unsafe_stack_allocation[
-        _NUM_ELEMENTS, DType.float16, address_space=AddressSpace.SHARED
-    ]()
-    var b_shared = unsafe_stack_allocation[
-        _NUM_ELEMENTS, DType.float16, address_space=AddressSpace.SHARED
-    ]()
+    @__address_space(.shared)
+    var a_shared_storage = Array[Float16, _NUM_ELEMENTS](uninitialized=True)
+    var a_shared = a_shared_storage.unsafe_ptr()
+    @__address_space(.shared)
+    var b_shared_storage = Array[Float16, _NUM_ELEMENTS](uninitialized=True)
+    var b_shared = b_shared_storage.unsafe_ptr()
 
     # 32 threads cooperatively copy 256 elements (8 per lane, strided).
     var lid = Int(lane_id())
@@ -550,7 +556,7 @@ def mma_shared_kernel(
     var b_tile = TileTensor(b_shared, row_major[16, 16]())
     var d_tile = TileTensor(d_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma(accum, a_tile, b_tile)
     mma_op.store(accum, d_tile)
@@ -562,10 +568,12 @@ def test_mma_shared_mem(ctx: DeviceContext) raises:
     _run_16x16_mma_test[mma_shared_kernel]("test_mma_shared_mem", ctx)
 
 
-def mma_i8_k32_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.int8], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.int8], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.int32], MutAnyOrigin],
+def mma_i8_k32_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Int8, a_origin],
+    b_ptr: MutPointer[Int8, b_origin],
+    d_ptr: MutPointer[Int32, d_origin],
 ):
     """16x16 matmul with K=32 and i8 inputs, i32 accumulator.
 
@@ -576,7 +584,7 @@ def mma_i8_k32_kernel(
     var b_tile = TileTensor(b_ptr, row_major[32, 16]())
     var d_tile = TileTensor(d_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.int32, DType.int8, 1, 1]()
+    var mma_op = MmaOpApple[.int32, .int8, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma(accum, a_tile, b_tile)
     mma_op.store(accum, d_tile)
@@ -590,24 +598,28 @@ def test_mma_i8_k32(ctx: DeviceContext) raises:
     comptime N = 16
     comptime K = 32
 
-    var a_host = ctx.enqueue_create_host_buffer[DType.int8](M * K)
-    var b_host = ctx.enqueue_create_host_buffer[DType.int8](K * N)
+    var a_host = ctx.enqueue_create_host_buffer[.int8](M * K)
+    var b_host = ctx.enqueue_create_host_buffer[.int8](K * N)
     for i in range(M * K):
-        a_host[i] = Scalar[DType.int8](Int(random_si64(-5, 5)))
+        a_host[i] = Int8(Int(random_si64(-5, 5)))
     for i in range(K * N):
-        b_host[i] = Scalar[DType.int8](Int(random_si64(-5, 5)))
+        b_host[i] = Int8(Int(random_si64(-5, 5)))
 
-    var a_dev = ctx.enqueue_create_buffer[DType.int8](M * K)
-    var b_dev = ctx.enqueue_create_buffer[DType.int8](K * N)
-    var d_dev = ctx.enqueue_create_buffer[DType.int32](M * N)
+    var a_dev = ctx.enqueue_create_buffer[.int8](M * K)
+    var b_dev = ctx.enqueue_create_buffer[.int8](K * N)
+    var d_dev = ctx.enqueue_create_buffer[.int32](M * N)
     ctx.enqueue_copy(a_dev, a_host)
     ctx.enqueue_copy(b_dev, b_host)
 
-    ctx.enqueue_function[mma_i8_k32_kernel](
-        a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE)
-    )
+    ctx.enqueue_function[
+        mma_i8_k32_kernel[
+            a_origin=origin_of(a_dev),
+            b_origin=origin_of(b_dev),
+            d_origin=origin_of(d_dev),
+        ]
+    ](a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE))
 
-    var d_host = ctx.enqueue_create_host_buffer[DType.int32](M * N)
+    var d_host = ctx.enqueue_create_host_buffer[.int32](M * N)
     ctx.enqueue_copy(d_host, d_dev)
     ctx.synchronize()
 
@@ -622,12 +634,7 @@ def test_mma_i8_k32(ctx: DeviceContext) raises:
             var got = d_host[i * N + j]
             if got != acc:
                 print(
-                    "FAIL: i8 K=32 index",
-                    i * N + j,
-                    "got",
-                    got,
-                    "expected",
-                    acc,
+                    t"FAIL: i8 K=32 index {i * N + j} got {got} expected {acc}"
                 )
                 pass_ = False
 
@@ -660,27 +667,27 @@ def test_parent_stride(ctx: DeviceContext) raises:
     comptime _P = 256  # parent matrix is 256x256
 
     # Fill two 256x256 F16 matrices with small integers
-    var a_host = ctx.enqueue_create_host_buffer[DType.float16](_P * _P)
-    var b_host = ctx.enqueue_create_host_buffer[DType.float16](_P * _P)
+    var a_host = ctx.enqueue_create_host_buffer[.float16](_P * _P)
+    var b_host = ctx.enqueue_create_host_buffer[.float16](_P * _P)
     for i in range(_P * _P):
-        a_host[i] = Scalar[DType.float16](
-            random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
-        )
-        b_host[i] = Scalar[DType.float16](
-            random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
-        )
+        a_host[i] = Float16(random_si64(Int64(-2), Int64(2)).cast[.float16]())
+        b_host[i] = Float16(random_si64(Int64(-2), Int64(2)).cast[.float16]())
 
-    var a_dev = ctx.enqueue_create_buffer[DType.float16](_P * _P)
-    var b_dev = ctx.enqueue_create_buffer[DType.float16](_P * _P)
-    var d_dev = ctx.enqueue_create_buffer[DType.float32](_NUM_ELEMENTS)
+    var a_dev = ctx.enqueue_create_buffer[.float16](_P * _P)
+    var b_dev = ctx.enqueue_create_buffer[.float16](_P * _P)
+    var d_dev = ctx.enqueue_create_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(a_dev, a_host)
     ctx.enqueue_copy(b_dev, b_host)
 
-    ctx.enqueue_function[mma_parent_stride_kernel](
-        a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE)
-    )
+    ctx.enqueue_function[
+        mma_parent_stride_kernel[
+            a_origin=origin_of(a_dev),
+            b_origin=origin_of(b_dev),
+            d_origin=origin_of(d_dev),
+        ]
+    ](a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE))
 
-    var d_host = ctx.enqueue_create_host_buffer[DType.float32](_NUM_ELEMENTS)
+    var d_host = ctx.enqueue_create_host_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(d_host, d_dev)
     ctx.synchronize()
 
@@ -702,14 +709,7 @@ def test_parent_stride(ctx: DeviceContext) raises:
                 acc += av * bv
             var got = d_ptr[i * _N + j]
             if abs(got - acc) > 0.01:
-                print(
-                    "FAIL: index",
-                    i * _N + j,
-                    "got",
-                    got,
-                    "expected",
-                    acc,
-                )
+                print(t"FAIL: index {i * _N + j} got {got} expected {acc}")
                 pass_ = False
 
     if pass_:
@@ -725,27 +725,32 @@ def test_zero_accum(ctx: DeviceContext) raises:
     print("== test_zero_accum")
 
     # Fill A and B with small integers
-    var a_host = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
-    var b_host = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
+    var a_host = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
+    var b_host = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
     for i in range(_N):
         for j in range(_N):
             var idx = i * _N + j
-            a_host[idx] = Scalar[DType.float16]((i * 3 + j * 7) % 5 - 2)
-            b_host[idx] = Scalar[DType.float16]((i * 11 + j * 5) % 5 - 2)
+            a_host[idx] = Float16((i * 3 + j * 7) % 5 - 2)
+            b_host[idx] = Float16((i * 11 + j * 5) % 5 - 2)
 
-    var a_dev = ctx.enqueue_create_buffer[DType.float16](_NUM_ELEMENTS)
-    var b_dev = ctx.enqueue_create_buffer[DType.float16](_NUM_ELEMENTS)
-    var d1_dev = ctx.enqueue_create_buffer[DType.float32](_NUM_ELEMENTS)
-    var d2_dev = ctx.enqueue_create_buffer[DType.float32](_NUM_ELEMENTS)
+    var a_dev = ctx.enqueue_create_buffer[.float16](_NUM_ELEMENTS)
+    var b_dev = ctx.enqueue_create_buffer[.float16](_NUM_ELEMENTS)
+    var d1_dev = ctx.enqueue_create_buffer[.float32](_NUM_ELEMENTS)
+    var d2_dev = ctx.enqueue_create_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(a_dev, a_host)
     ctx.enqueue_copy(b_dev, b_host)
 
-    ctx.enqueue_function[zero_accum_kernel](
-        a_dev, b_dev, d1_dev, d2_dev, grid_dim=(1), block_dim=(WARP_SIZE)
-    )
+    ctx.enqueue_function[
+        zero_accum_kernel[
+            a_origin=origin_of(a_dev),
+            b_origin=origin_of(b_dev),
+            d1_origin=origin_of(d1_dev),
+            d2_origin=origin_of(d2_dev),
+        ]
+    ](a_dev, b_dev, d1_dev, d2_dev, grid_dim=(1), block_dim=(WARP_SIZE))
 
-    var d1_host = ctx.enqueue_create_host_buffer[DType.float32](_NUM_ELEMENTS)
-    var d2_host = ctx.enqueue_create_host_buffer[DType.float32](_NUM_ELEMENTS)
+    var d1_host = ctx.enqueue_create_host_buffer[.float32](_NUM_ELEMENTS)
+    var d2_host = ctx.enqueue_create_host_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(d1_host, d1_dev)
     ctx.enqueue_copy(d2_host, d2_dev)
     ctx.synchronize()
@@ -756,14 +761,7 @@ def test_zero_accum(ctx: DeviceContext) raises:
     var pass_ = True
     for i in range(_NUM_ELEMENTS):
         if abs(d1_ptr[i] - d2_ptr[i]) > 0.001:
-            print(
-                "FAIL: index",
-                i,
-                "d1",
-                d1_ptr[i],
-                "d2",
-                d2_ptr[i],
-            )
+            print(t"FAIL: index {i} d1 {d1_ptr[i]} d2 {d2_ptr[i]}")
             pass_ = False
 
     if pass_:
@@ -775,10 +773,12 @@ def test_zero_accum(ctx: DeviceContext) raises:
 # ---------------------------------------------------------------------------
 
 
-def bounded_mma_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def bounded_mma_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
     m_valid_dev: Int32,
     k_valid_dev: Int32,
 ):
@@ -789,7 +789,7 @@ def bounded_mma_kernel(
     var b_tile = TileTensor(b_ptr, row_major[16, 16]())
     var d_tile = TileTensor(d_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma[bounded=True](
         accum,
@@ -801,10 +801,12 @@ def bounded_mma_kernel(
     mma_op.store(accum, d_tile)
 
 
-def bounded_store_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def bounded_store_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
     m_valid_dev: Int32,
     n_valid_dev: Int32,
 ):
@@ -815,7 +817,7 @@ def bounded_store_kernel(
     var b_tile = TileTensor(b_ptr, row_major[16, 16]())
     var d_tile = TileTensor(d_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma[bounded=True](
         accum,
@@ -839,25 +841,31 @@ def test_bounded_mma(ctx: DeviceContext) raises:
     comptime K_VALID = 10
 
     # Fill full 16x16 A and B with small integers in [-2, 2]
-    var a_host = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
-    var b_host = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
+    var a_host = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
+    var b_host = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
     for i in range(_N):
         for j in range(_N):
             var idx = i * _N + j
-            a_host[idx] = Scalar[DType.float16](
-                random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
+            a_host[idx] = Float16(
+                random_si64(Int64(-2), Int64(2)).cast[.float16]()
             )
-            b_host[idx] = Scalar[DType.float16](
-                random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
+            b_host[idx] = Float16(
+                random_si64(Int64(-2), Int64(2)).cast[.float16]()
             )
 
-    var a_dev = ctx.enqueue_create_buffer[DType.float16](_NUM_ELEMENTS)
-    var b_dev = ctx.enqueue_create_buffer[DType.float16](_NUM_ELEMENTS)
-    var d_dev = ctx.enqueue_create_buffer[DType.float32](_NUM_ELEMENTS)
+    var a_dev = ctx.enqueue_create_buffer[.float16](_NUM_ELEMENTS)
+    var b_dev = ctx.enqueue_create_buffer[.float16](_NUM_ELEMENTS)
+    var d_dev = ctx.enqueue_create_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(a_dev, a_host)
     ctx.enqueue_copy(b_dev, b_host)
 
-    ctx.enqueue_function[bounded_mma_kernel](
+    ctx.enqueue_function[
+        bounded_mma_kernel[
+            a_origin=origin_of(a_dev),
+            b_origin=origin_of(b_dev),
+            d_origin=origin_of(d_dev),
+        ]
+    ](
         a_dev,
         b_dev,
         d_dev,
@@ -867,7 +875,7 @@ def test_bounded_mma(ctx: DeviceContext) raises:
         block_dim=(WARP_SIZE),
     )
 
-    var d_host = ctx.enqueue_create_host_buffer[DType.float32](_NUM_ELEMENTS)
+    var d_host = ctx.enqueue_create_host_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(d_host, d_dev)
     ctx.synchronize()
 
@@ -893,14 +901,7 @@ def test_bounded_mma(ctx: DeviceContext) raises:
                 acc += av * bv
             var got = d_ptr[i * _N + j]
             if abs(got - acc) > 0.01:
-                print(
-                    "FAIL: index",
-                    i * _N + j,
-                    "got",
-                    got,
-                    "expected",
-                    acc,
-                )
+                print(t"FAIL: index {i * _N + j} got {got} expected {acc}")
                 pass_ = False
 
     if pass_:
@@ -919,33 +920,37 @@ def test_store_bounded(ctx: DeviceContext) raises:
     comptime N_VALID = 14
 
     # Fill full 16x16 A and B with small integers in [-2, 2]
-    var a_host = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
-    var b_host = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
+    var a_host = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
+    var b_host = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
     for i in range(_N):
         for j in range(_N):
             var idx = i * _N + j
-            a_host[idx] = Scalar[DType.float16](
-                random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
+            a_host[idx] = Float16(
+                random_si64(Int64(-2), Int64(2)).cast[.float16]()
             )
-            b_host[idx] = Scalar[DType.float16](
-                random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
+            b_host[idx] = Float16(
+                random_si64(Int64(-2), Int64(2)).cast[.float16]()
             )
 
     # Initialize output to -1.0 sentinel
-    var d_host_init = ctx.enqueue_create_host_buffer[DType.float32](
-        _NUM_ELEMENTS
-    )
+    var d_host_init = ctx.enqueue_create_host_buffer[.float32](_NUM_ELEMENTS)
     for i in range(_NUM_ELEMENTS):
         d_host_init[i] = Float32(-1.0)
 
-    var a_dev = ctx.enqueue_create_buffer[DType.float16](_NUM_ELEMENTS)
-    var b_dev = ctx.enqueue_create_buffer[DType.float16](_NUM_ELEMENTS)
-    var d_dev = ctx.enqueue_create_buffer[DType.float32](_NUM_ELEMENTS)
+    var a_dev = ctx.enqueue_create_buffer[.float16](_NUM_ELEMENTS)
+    var b_dev = ctx.enqueue_create_buffer[.float16](_NUM_ELEMENTS)
+    var d_dev = ctx.enqueue_create_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(a_dev, a_host)
     ctx.enqueue_copy(b_dev, b_host)
     ctx.enqueue_copy(d_dev, d_host_init)
 
-    ctx.enqueue_function[bounded_store_kernel](
+    ctx.enqueue_function[
+        bounded_store_kernel[
+            a_origin=origin_of(a_dev),
+            b_origin=origin_of(b_dev),
+            d_origin=origin_of(d_dev),
+        ]
+    ](
         a_dev,
         b_dev,
         d_dev,
@@ -955,7 +960,7 @@ def test_store_bounded(ctx: DeviceContext) raises:
         block_dim=(WARP_SIZE),
     )
 
-    var d_host = ctx.enqueue_create_host_buffer[DType.float32](_NUM_ELEMENTS)
+    var d_host = ctx.enqueue_create_host_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(d_host, d_dev)
     ctx.synchronize()
 
@@ -982,12 +987,8 @@ def test_store_bounded(ctx: DeviceContext) raises:
                 var got = d_ptr[i * _N + j]
                 if abs(got - acc) > 0.01:
                     print(
-                        "FAIL: in-bounds index",
-                        i * _N + j,
-                        "got",
-                        got,
-                        "expected",
-                        acc,
+                        t"FAIL: in-bounds index {i * _N + j} got {got} expected"
+                        t" {acc}"
                     )
                     pass_ = False
             else:
@@ -995,11 +996,7 @@ def test_store_bounded(ctx: DeviceContext) raises:
                 var got = d_ptr[i * _N + j]
                 if got != Float32(-1.0):
                     print(
-                        "FAIL: OOB index",
-                        i * _N + j,
-                        "got",
-                        got,
-                        "expected -1.0",
+                        t"FAIL: OOB index {i * _N + j} got {got} expected -1.0"
                     )
                     pass_ = False
 
@@ -1012,58 +1009,66 @@ def test_store_bounded(ctx: DeviceContext) raises:
 # ---------------------------------------------------------------------------
 
 
-def mma_col_major_a_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_col_major_a_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """A stored col-major, B stored row-major. D = A @ B."""
     var a_tile = TileTensor(a_ptr, col_major[16, 16]())
     var b_tile = TileTensor(b_ptr, row_major[16, 16]())
     var d_tile = TileTensor(d_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma(accum, a_tile, b_tile)
     mma_op.store(accum, d_tile)
 
 
-def mma_col_major_b_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_col_major_b_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """A stored row-major, B stored col-major. D = A @ B."""
     var a_tile = TileTensor(a_ptr, row_major[16, 16]())
     var b_tile = TileTensor(b_ptr, col_major[16, 16]())
     var d_tile = TileTensor(d_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma(accum, a_tile, b_tile)
     mma_op.store(accum, d_tile)
 
 
-def mma_col_major_ab_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_col_major_ab_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """Both A and B stored col-major. D = A @ B."""
     var a_tile = TileTensor(a_ptr, col_major[16, 16]())
     var b_tile = TileTensor(b_ptr, col_major[16, 16]())
     var d_tile = TileTensor(d_ptr, row_major[16, 16]())
 
-    var mma_op = MmaOpApple[DType.float32, DType.float16, 1, 1]()
+    var mma_op = MmaOpApple[.float32, .float16, 1, 1]()
     var accum = type_of(mma_op).zero_accum()
     mma_op.mma(accum, a_tile, b_tile)
     mma_op.store(accum, d_tile)
 
 
-def mma_col_major_a_transpose_a_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_col_major_a_transpose_a_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """A col-major + transpose_a=True. XOR cancels: hw_flag=False.
 
@@ -1084,10 +1089,12 @@ def mma_col_major_a_transpose_a_kernel(
     mma_op.store(accum, d_tile)
 
 
-def mma_col_major_b_transpose_b_kernel(
-    a_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    b_ptr: UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-    d_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+def mma_col_major_b_transpose_b_kernel[
+    a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+](
+    a_ptr: MutPointer[Float16, a_origin],
+    b_ptr: MutPointer[Float16, b_origin],
+    d_ptr: MutPointer[Float32, d_origin],
 ):
     """B col-major + transpose_b=True. XOR cancels: hw_flag=False.
 
@@ -1107,10 +1114,12 @@ def mma_col_major_b_transpose_b_kernel(
 
 
 def _run_16x16_mma_test[
-    kernel_fn: def(
-        UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-        UnsafePointer[Scalar[DType.float16], MutAnyOrigin],
-        UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
+    kernel_fn: def[
+        a_origin: MutOrigin, b_origin: MutOrigin, d_origin: MutOrigin
+    ](
+        MutPointer[Float16, a_origin],
+        MutPointer[Float16, b_origin],
+        MutPointer[Float32, d_origin],
     ) thin -> None,
     a_col_major: Bool = False,
     b_col_major: Bool = False,
@@ -1125,20 +1134,20 @@ def _run_16x16_mma_test[
     """
     print("==", name)
 
-    var a_logical = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
-    var b_logical = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
+    var a_logical = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
+    var b_logical = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
     for i in range(_N):
         for j in range(_N):
-            a_logical[i * _N + j] = Scalar[DType.float16](
-                random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
+            a_logical[i * _N + j] = Float16(
+                random_si64(Int64(-2), Int64(2)).cast[.float16]()
             )
-            b_logical[i * _N + j] = Scalar[DType.float16](
-                random_si64(Int64(-2), Int64(2)).cast[DType.float16]()
+            b_logical[i * _N + j] = Float16(
+                random_si64(Int64(-2), Int64(2)).cast[.float16]()
             )
 
     # Store each input in the requested physical layout.
-    var a_phys = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
-    var b_phys = ctx.enqueue_create_host_buffer[DType.float16](_NUM_ELEMENTS)
+    var a_phys = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
+    var b_phys = ctx.enqueue_create_host_buffer[.float16](_NUM_ELEMENTS)
     for r in range(_N):
         for c in range(_N):
             var val_a = a_logical[r * _N + c]
@@ -1154,17 +1163,17 @@ def _run_16x16_mma_test[
             else:
                 b_phys[r * _N + c] = val_b
 
-    var a_dev = ctx.enqueue_create_buffer[DType.float16](_NUM_ELEMENTS)
-    var b_dev = ctx.enqueue_create_buffer[DType.float16](_NUM_ELEMENTS)
-    var d_dev = ctx.enqueue_create_buffer[DType.float32](_NUM_ELEMENTS)
+    var a_dev = ctx.enqueue_create_buffer[.float16](_NUM_ELEMENTS)
+    var b_dev = ctx.enqueue_create_buffer[.float16](_NUM_ELEMENTS)
+    var d_dev = ctx.enqueue_create_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(a_dev, a_phys)
     ctx.enqueue_copy(b_dev, b_phys)
 
-    ctx.enqueue_function[kernel_fn](
-        a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE)
-    )
+    ctx.enqueue_function[
+        kernel_fn[origin_of(a_dev), origin_of(b_dev), origin_of(d_dev)]
+    ](a_dev, b_dev, d_dev, grid_dim=(1), block_dim=(WARP_SIZE))
 
-    var d_host = ctx.enqueue_create_host_buffer[DType.float32](_NUM_ELEMENTS)
+    var d_host = ctx.enqueue_create_host_buffer[.float32](_NUM_ELEMENTS)
     ctx.enqueue_copy(d_host, d_dev)
     ctx.synchronize()
 
@@ -1224,7 +1233,7 @@ def test_col_major_b_transpose_b(ctx: DeviceContext) raises:
 
 def _skip(name: String):
     print("==", name)
-    print("SKIP: requires Apple M5 + Metal 4")
+    print("SKIP: requires Apple M5 or newer + Metal 4")
 
 
 def _skip_all():

@@ -33,21 +33,17 @@ If it fails, the lane-mapping doc is wrong, and all FP8-cast logic
 downstream is built on bad assumptions.
 """
 
-from std.gpu import lane_id, thread_idx
+from max.gpu import lane_id
 from max.gpu.host import DeviceContext
 from max.gpu.compute.mma import mma as gpu_mma
-from std.memory import AddressSpace
 from std.testing import assert_equal
-
-from layout.tile_layout import row_major
-from layout.tile_tensor import stack_allocation as tt_stack_allocation
 
 
 # v_mfma_f32_32x32x16_bf16 accumulator layout (reference kernel.cpp lines 124-165,
 # also documented in `MhaMmaOp.ACC_ROW_OFFSETS_32x32`).
 # Per BASE TILE, each lane holds 16 fp32 arranged as 8 packed data[idx]
 # (.x, .y) entries, at rows:
-comptime ACC_ROW_OFFSETS_32x32 = SIMD[DType.int32, 16](
+comptime ACC_ROW_OFFSETS_32x32 = SIMD[.int32, 16](
     0, 1, 2, 3, 8, 9, 10, 11, 16, 17, 18, 19, 24, 25, 26, 27
 )
 # Plus +4 if lane >= 32. Col within tile is just (lane & 31).
@@ -143,9 +139,9 @@ def _fp8_a_k_for(lane: Int, elt: Int) -> Int:
 # ===========================================================================
 # Kernel: BF16 32x32x16 — uniform C value (sum-of-k validation)
 # ===========================================================================
-def kernel_bf16_32x32x16(
-    dump_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
+def kernel_bf16_32x32x16[
+    dump_origin: MutOrigin,
+](dump_ptr: MutPointer[Float32, dump_origin],):
     """Per-lane test of v_mfma_f32_32x32x16_bf16 with uniform output.
 
     A[m, k] = 1.0   (per-lane: a_frag[elt] = 1.0)
@@ -160,17 +156,17 @@ def kernel_bf16_32x32x16(
     var lid = Int(lane_id())
 
     # A: SIMD[bf16, 8] — all ones (every element of A is 1.0).
-    var a_frag = SIMD[DType.bfloat16, BF16_FRAG](1.0)
+    var a_frag = SIMD[.bfloat16, BF16_FRAG](1.0)
 
     # B: SIMD[bf16, 8] — element `elt` gets value k+1 where k is the
     # K-index this lane/elt owns. With the above mapping:
     #   b_frag[elt] = (lane // 32) * 8 + elt + 1
-    var b_frag = SIMD[DType.bfloat16, BF16_FRAG](0)
+    var b_frag = SIMD[.bfloat16, BF16_FRAG](0)
     for elt in range(BF16_FRAG):
         b_frag[elt] = BFloat16(_bf16_b_k_for(lid, elt) + 1)
 
     # C: SIMD[fp32, 16] — zero accumulator.
-    var c_frag = SIMD[DType.float32, C_FRAG](0.0)
+    var c_frag = SIMD[.float32, C_FRAG](0.0)
 
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
@@ -182,9 +178,9 @@ def kernel_bf16_32x32x16(
 # ===========================================================================
 # Kernel: BF16 32x32x16 — non-uniform C (validates row/col fragment layout)
 # ===========================================================================
-def kernel_bf16_32x32x16_col(
-    dump_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
+def kernel_bf16_32x32x16_col[
+    dump_origin: MutOrigin,
+](dump_ptr: MutPointer[Float32, dump_origin],):
     """Stress per-lane (row, col) decomposition of the C fragment.
 
     A[m, k] = 1.0
@@ -195,24 +191,24 @@ def kernel_bf16_32x32x16_col(
     """
     var lid = Int(lane_id())
 
-    var a_frag = SIMD[DType.bfloat16, BF16_FRAG](1.0)
+    var a_frag = SIMD[.bfloat16, BF16_FRAG](1.0)
 
     # B[k, n] = n. Each lane's per-elt n is constant in elt (= lane % 32).
-    var b_frag = SIMD[DType.bfloat16, BF16_FRAG](0)
+    var b_frag = SIMD[.bfloat16, BF16_FRAG](0)
     var n_val = BFloat16(_bf16_b_n_for(lid))
     for elt in range(BF16_FRAG):
         b_frag[elt] = n_val
 
-    var c_frag = SIMD[DType.float32, C_FRAG](0.0)
+    var c_frag = SIMD[.float32, C_FRAG](0.0)
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
     for p in range(C_FRAG):
         dump_ptr[lid * C_FRAG + p] = c_frag[p]
 
 
-def kernel_bf16_32x32x16_row(
-    dump_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
+def kernel_bf16_32x32x16_row[
+    dump_origin: MutOrigin,
+](dump_ptr: MutPointer[Float32, dump_origin],):
     """Stress per-lane row mapping by placing the M-index in A.
 
     A[m, k] = m     (every K-element of row m has value m)
@@ -224,14 +220,14 @@ def kernel_bf16_32x32x16_row(
     var lid = Int(lane_id())
 
     # A[m, k] = m. Per-lane: m = lane % 32, constant across elts.
-    var a_frag = SIMD[DType.bfloat16, BF16_FRAG](0)
+    var a_frag = SIMD[.bfloat16, BF16_FRAG](0)
     var m_val = BFloat16(_bf16_a_m_for(lid))
     for elt in range(BF16_FRAG):
         a_frag[elt] = m_val
 
-    var b_frag = SIMD[DType.bfloat16, BF16_FRAG](1.0)
+    var b_frag = SIMD[.bfloat16, BF16_FRAG](1.0)
 
-    var c_frag = SIMD[DType.float32, C_FRAG](0.0)
+    var c_frag = SIMD[.float32, C_FRAG](0.0)
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
     for p in range(C_FRAG):
@@ -241,9 +237,9 @@ def kernel_bf16_32x32x16_row(
 # ===========================================================================
 # Kernel: FP8 32x32x64 — non-uniform variants
 # ===========================================================================
-def kernel_fp8_32x32x64_col(
-    dump_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
+def kernel_fp8_32x32x64_col[
+    dump_origin: MutOrigin,
+](dump_ptr: MutPointer[Float32, dump_origin],):
     """FP8 analogue of `kernel_bf16_32x32x16_col`.
 
     A[m, k] = 1.0
@@ -255,24 +251,24 @@ def kernel_fp8_32x32x64_col(
     """
     var lid = Int(lane_id())
 
-    var a_frag = SIMD[DType.float8_e4m3fn, FP8_FRAG](1.0)
+    var a_frag = SIMD[.float8_e4m3fn, FP8_FRAG](1.0)
 
-    var b_frag = SIMD[DType.float8_e4m3fn, FP8_FRAG](0)
+    var b_frag = SIMD[.float8_e4m3fn, FP8_FRAG](0)
     var n_val = Float32(_fp8_b_n_for(lid)) / 32.0
-    var n_fp8 = n_val.cast[DType.float8_e4m3fn]()
+    var n_fp8 = n_val.cast[.float8_e4m3fn]()
     for elt in range(FP8_FRAG):
         b_frag[elt] = n_fp8
 
-    var c_frag = SIMD[DType.float32, C_FRAG](0.0)
+    var c_frag = SIMD[.float32, C_FRAG](0.0)
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
     for p in range(C_FRAG):
         dump_ptr[lid * C_FRAG + p] = c_frag[p]
 
 
-def kernel_fp8_32x32x64_row(
-    dump_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
+def kernel_fp8_32x32x64_row[
+    dump_origin: MutOrigin,
+](dump_ptr: MutPointer[Float32, dump_origin],):
     """FP8 analogue of `kernel_bf16_32x32x16_row`. Tests row mapping.
 
     A[m, k] = quantized(m / 32), exact-FP8 nearest representable.
@@ -280,15 +276,15 @@ def kernel_fp8_32x32x64_row(
     """
     var lid = Int(lane_id())
 
-    var a_frag = SIMD[DType.float8_e4m3fn, FP8_FRAG](0)
+    var a_frag = SIMD[.float8_e4m3fn, FP8_FRAG](0)
     var m_val = Float32(_fp8_a_m_for(lid)) / 32.0
-    var m_fp8 = m_val.cast[DType.float8_e4m3fn]()
+    var m_fp8 = m_val.cast[.float8_e4m3fn]()
     for elt in range(FP8_FRAG):
         a_frag[elt] = m_fp8
 
-    var b_frag = SIMD[DType.float8_e4m3fn, FP8_FRAG](1.0)
+    var b_frag = SIMD[.float8_e4m3fn, FP8_FRAG](1.0)
 
-    var c_frag = SIMD[DType.float32, C_FRAG](0.0)
+    var c_frag = SIMD[.float32, C_FRAG](0.0)
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
     for p in range(C_FRAG):
@@ -298,9 +294,9 @@ def kernel_fp8_32x32x64_row(
 # ===========================================================================
 # Kernel: BF16 32x32x16 swap_a_b
 # ===========================================================================
-def kernel_bf16_32x32x16_swap(
-    dump_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
+def kernel_bf16_32x32x16_swap[
+    dump_origin: MutOrigin,
+](dump_ptr: MutPointer[Float32, dump_origin],):
     """Emulates swap_a_b by calling gpu_mma with A and B swapped.
 
     Set the *other* operand to be the K-pattern; A becomes B and B becomes A.
@@ -319,12 +315,12 @@ def kernel_bf16_32x32x16_swap(
     # Now we want B @ A semantically; B=ones, A=k-pattern.
     # In the swap call, original B operand (passed first) is the new "A
     # role". So make orig_a = k-pattern and orig_b = 1.
-    var a_frag = SIMD[DType.bfloat16, BF16_FRAG](0)
+    var a_frag = SIMD[.bfloat16, BF16_FRAG](0)
     for elt in range(BF16_FRAG):
         a_frag[elt] = BFloat16(_bf16_a_k_for(lid, elt) + 1)
-    var b_frag = SIMD[DType.bfloat16, BF16_FRAG](1.0)
+    var b_frag = SIMD[.bfloat16, BF16_FRAG](1.0)
 
-    var c_frag = SIMD[DType.float32, C_FRAG](0.0)
+    var c_frag = SIMD[.float32, C_FRAG](0.0)
 
     # Swapped argument order: gpu_mma(c, b, a, c).
     gpu_mma(c_frag, b_frag, a_frag, c_frag)
@@ -336,9 +332,9 @@ def kernel_bf16_32x32x16_swap(
 # ===========================================================================
 # Kernel: FP8 32x32x64
 # ===========================================================================
-def kernel_fp8_32x32x64(
-    dump_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
+def kernel_fp8_32x32x64[
+    dump_origin: MutOrigin,
+](dump_ptr: MutPointer[Float32, dump_origin],):
     """Per-lane test of v_mfma_scale_f32_32x32x64_f8f6f4 (e4m3fn).
 
     A[m, k] = 1.0
@@ -353,16 +349,16 @@ def kernel_fp8_32x32x64(
     var lid = Int(lane_id())
 
     # A: SIMD[fp8, 32] — all ones.
-    var a_frag = SIMD[DType.float8_e4m3fn, FP8_FRAG](1.0)
+    var a_frag = SIMD[.float8_e4m3fn, FP8_FRAG](1.0)
 
     # B: SIMD[fp8, 32] — element elt gets value ((k % 8) + 1) / 8.
-    var b_frag = SIMD[DType.float8_e4m3fn, FP8_FRAG](0)
+    var b_frag = SIMD[.float8_e4m3fn, FP8_FRAG](0)
     for elt in range(FP8_FRAG):
         var k = _fp8_b_k_for(lid, elt)
         var val = Float32((k % 8) + 1) * 0.125
-        b_frag[elt] = val.cast[DType.float8_e4m3fn]()
+        b_frag[elt] = val.cast[.float8_e4m3fn]()
 
-    var c_frag = SIMD[DType.float32, C_FRAG](0.0)
+    var c_frag = SIMD[.float32, C_FRAG](0.0)
 
     gpu_mma(c_frag, a_frag, b_frag, c_frag)
 
@@ -373,22 +369,22 @@ def kernel_fp8_32x32x64(
 # ===========================================================================
 # Kernel: FP8 32x32x64 swap_a_b
 # ===========================================================================
-def kernel_fp8_32x32x64_swap(
-    dump_ptr: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-):
+def kernel_fp8_32x32x64_swap[
+    dump_origin: MutOrigin,
+](dump_ptr: MutPointer[Float32, dump_origin],):
     """Emulates swap_a_b for FP8 32x32x64. Same idea as BF16 swap test."""
     var lid = Int(lane_id())
 
     # orig_a = k-pattern, orig_b = ones; swap brings k-pattern into the
     # B-operand slot.
-    var a_frag = SIMD[DType.float8_e4m3fn, FP8_FRAG](0)
+    var a_frag = SIMD[.float8_e4m3fn, FP8_FRAG](0)
     for elt in range(FP8_FRAG):
         var k = _fp8_a_k_for(lid, elt)
         var val = Float32((k % 8) + 1) * 0.125
-        a_frag[elt] = val.cast[DType.float8_e4m3fn]()
-    var b_frag = SIMD[DType.float8_e4m3fn, FP8_FRAG](1.0)
+        a_frag[elt] = val.cast[.float8_e4m3fn]()
+    var b_frag = SIMD[.float8_e4m3fn, FP8_FRAG](1.0)
 
-    var c_frag = SIMD[DType.float32, C_FRAG](0.0)
+    var c_frag = SIMD[.float32, C_FRAG](0.0)
 
     gpu_mma(c_frag, b_frag, a_frag, c_frag)
 
@@ -406,14 +402,14 @@ def kernel_fp8_32x32x64_swap(
 def test_bf16_32x32x16(ctx: DeviceContext) raises:
     print("--- BF16 32x32x16 (gpu_mma direct) ---")
 
-    var dev_dump = ctx.enqueue_create_buffer[DType.float32](C_DUMP_SIZE)
-    var host_dump = ctx.enqueue_create_host_buffer[DType.float32](C_DUMP_SIZE)
+    var dev_dump = ctx.enqueue_create_buffer[.float32](C_DUMP_SIZE)
+    var host_dump = ctx.enqueue_create_host_buffer[.float32](C_DUMP_SIZE)
     # Zero-init dev buffer so unwritten dump entries don't carry old state.
     with dev_dump.map_to_host() as init_h:
         for i in range(C_DUMP_SIZE):
             init_h[i] = Float32(0)
 
-    ctx.enqueue_function[kernel_bf16_32x32x16](
+    ctx.enqueue_function[kernel_bf16_32x32x16[origin_of(dev_dump)]](
         dev_dump, grid_dim=1, block_dim=64
     )
     ctx.enqueue_copy(host_dump, dev_dump)
@@ -434,26 +430,13 @@ def test_bf16_32x32x16(ctx: DeviceContext) raises:
                 mismatches += 1
                 if mismatches <= 5:
                     print(
-                        "  BF16 32x32x16: MISMATCH lane=",
-                        lane,
-                        " p=",
-                        p,
-                        " (row=",
-                        _c_row_for(lane, p),
-                        " col=",
-                        _c_col_for(lane),
-                        ") got=",
-                        got,
-                        " expected=",
-                        expected,
+                        t"  BF16 32x32x16: MISMATCH lane= {lane}  p= {p}  (row="
+                        t" {_c_row_for(lane, p)}  col= {_c_col_for(lane)} )"
+                        t" got= {got}  expected= {expected}"
                     )
     print(
-        "  BF16 32x32x16: mismatches=",
-        mismatches,
-        " max_diff=",
-        max_diff,
-        " expected=",
-        expected,
+        t"  BF16 32x32x16: mismatches= {mismatches}  max_diff= {max_diff} "
+        t" expected= {expected}"
     )
     assert_equal(mismatches, 0)
     _ = dev_dump^
@@ -465,13 +448,13 @@ def test_bf16_32x32x16_col(ctx: DeviceContext) raises:
     """Validates per-lane C-fragment col mapping for BF16 32x32x16."""
     print("--- BF16 32x32x16 col-pattern (validates fragment col mapping) ---")
 
-    var dev_dump = ctx.enqueue_create_buffer[DType.float32](C_DUMP_SIZE)
-    var host_dump = ctx.enqueue_create_host_buffer[DType.float32](C_DUMP_SIZE)
+    var dev_dump = ctx.enqueue_create_buffer[.float32](C_DUMP_SIZE)
+    var host_dump = ctx.enqueue_create_host_buffer[.float32](C_DUMP_SIZE)
     with dev_dump.map_to_host() as init_h:
         for i in range(C_DUMP_SIZE):
             init_h[i] = Float32(0)
 
-    ctx.enqueue_function[kernel_bf16_32x32x16_col](
+    ctx.enqueue_function[kernel_bf16_32x32x16_col[origin_of(dev_dump)]](
         dev_dump, grid_dim=1, block_dim=64
     )
     ctx.enqueue_copy(host_dump, dev_dump)
@@ -491,18 +474,9 @@ def test_bf16_32x32x16_col(ctx: DeviceContext) raises:
                 mismatches += 1
                 if mismatches <= 5:
                     print(
-                        "  BF16 col: MISMATCH lane=",
-                        lane,
-                        " p=",
-                        p,
-                        " (row=",
-                        _c_row_for(lane, p),
-                        " col=",
-                        _c_col_for(lane),
-                        ") got=",
-                        got,
-                        " expected=",
-                        expected,
+                        t"  BF16 col: MISMATCH lane= {lane}  p= {p}  (row="
+                        t" {_c_row_for(lane, p)}  col= {_c_col_for(lane)} )"
+                        t" got= {got}  expected= {expected}"
                     )
     print(
         "  BF16 32x32x16 col: mismatches=",
@@ -520,13 +494,13 @@ def test_bf16_32x32x16_row(ctx: DeviceContext) raises:
     """Validates per-lane C-fragment row mapping for BF16 32x32x16."""
     print("--- BF16 32x32x16 row-pattern (validates fragment row mapping) ---")
 
-    var dev_dump = ctx.enqueue_create_buffer[DType.float32](C_DUMP_SIZE)
-    var host_dump = ctx.enqueue_create_host_buffer[DType.float32](C_DUMP_SIZE)
+    var dev_dump = ctx.enqueue_create_buffer[.float32](C_DUMP_SIZE)
+    var host_dump = ctx.enqueue_create_host_buffer[.float32](C_DUMP_SIZE)
     with dev_dump.map_to_host() as init_h:
         for i in range(C_DUMP_SIZE):
             init_h[i] = Float32(0)
 
-    ctx.enqueue_function[kernel_bf16_32x32x16_row](
+    ctx.enqueue_function[kernel_bf16_32x32x16_row[origin_of(dev_dump)]](
         dev_dump, grid_dim=1, block_dim=64
     )
     ctx.enqueue_copy(host_dump, dev_dump)
@@ -546,18 +520,9 @@ def test_bf16_32x32x16_row(ctx: DeviceContext) raises:
                 mismatches += 1
                 if mismatches <= 5:
                     print(
-                        "  BF16 row: MISMATCH lane=",
-                        lane,
-                        " p=",
-                        p,
-                        " (row=",
-                        _c_row_for(lane, p),
-                        " col=",
-                        _c_col_for(lane),
-                        ") got=",
-                        got,
-                        " expected=",
-                        expected,
+                        t"  BF16 row: MISMATCH lane= {lane}  p= {p}  (row="
+                        t" {_c_row_for(lane, p)}  col= {_c_col_for(lane)} )"
+                        t" got= {got}  expected= {expected}"
                     )
     print(
         "  BF16 32x32x16 row: mismatches=",
@@ -571,27 +536,27 @@ def test_bf16_32x32x16_row(ctx: DeviceContext) raises:
     print("  PASSED")
 
 
-@always_inline
+@inline(.always)
 def _fp8_quantize(x: Float32) -> Float32:
     """Round-trip a value through FP8 e4m3fn to get the nearest representable value.
 
     Used by the FP8 col/row validators to compute expected values that
     match what the MFMA actually sees (FP8-quantized inputs).
     """
-    return Float32(x.cast[DType.float8_e4m3fn]())
+    return Float32(x.cast[.float8_e4m3fn]())
 
 
 def test_fp8_32x32x64_col(ctx: DeviceContext) raises:
     """Validates per-lane C-fragment col mapping for FP8 32x32x64."""
     print("--- FP8 32x32x64 col-pattern (KEY DATAPOINT for fragment col) ---")
 
-    var dev_dump = ctx.enqueue_create_buffer[DType.float32](C_DUMP_SIZE)
-    var host_dump = ctx.enqueue_create_host_buffer[DType.float32](C_DUMP_SIZE)
+    var dev_dump = ctx.enqueue_create_buffer[.float32](C_DUMP_SIZE)
+    var host_dump = ctx.enqueue_create_host_buffer[.float32](C_DUMP_SIZE)
     with dev_dump.map_to_host() as init_h:
         for i in range(C_DUMP_SIZE):
             init_h[i] = Float32(0)
 
-    ctx.enqueue_function[kernel_fp8_32x32x64_col](
+    ctx.enqueue_function[kernel_fp8_32x32x64_col[origin_of(dev_dump)]](
         dev_dump, grid_dim=1, block_dim=64
     )
     ctx.enqueue_copy(host_dump, dev_dump)
@@ -615,18 +580,9 @@ def test_fp8_32x32x64_col(ctx: DeviceContext) raises:
                 mismatches += 1
                 if mismatches <= 5:
                     print(
-                        "  FP8 col: MISMATCH lane=",
-                        lane,
-                        " p=",
-                        p,
-                        " (row=",
-                        _c_row_for(lane, p),
-                        " col=",
-                        _c_col_for(lane),
-                        ") got=",
-                        got,
-                        " expected=",
-                        expected,
+                        t"  FP8 col: MISMATCH lane= {lane}  p= {p}  (row="
+                        t" {_c_row_for(lane, p)}  col= {_c_col_for(lane)} )"
+                        t" got= {got}  expected= {expected}"
                     )
     print(
         "  FP8 32x32x64 col: mismatches=",
@@ -644,13 +600,13 @@ def test_fp8_32x32x64_row(ctx: DeviceContext) raises:
     """Validates per-lane C-fragment row mapping for FP8 32x32x64."""
     print("--- FP8 32x32x64 row-pattern (KEY DATAPOINT for fragment row) ---")
 
-    var dev_dump = ctx.enqueue_create_buffer[DType.float32](C_DUMP_SIZE)
-    var host_dump = ctx.enqueue_create_host_buffer[DType.float32](C_DUMP_SIZE)
+    var dev_dump = ctx.enqueue_create_buffer[.float32](C_DUMP_SIZE)
+    var host_dump = ctx.enqueue_create_host_buffer[.float32](C_DUMP_SIZE)
     with dev_dump.map_to_host() as init_h:
         for i in range(C_DUMP_SIZE):
             init_h[i] = Float32(0)
 
-    ctx.enqueue_function[kernel_fp8_32x32x64_row](
+    ctx.enqueue_function[kernel_fp8_32x32x64_row[origin_of(dev_dump)]](
         dev_dump, grid_dim=1, block_dim=64
     )
     ctx.enqueue_copy(host_dump, dev_dump)
@@ -672,18 +628,9 @@ def test_fp8_32x32x64_row(ctx: DeviceContext) raises:
                 mismatches += 1
                 if mismatches <= 5:
                     print(
-                        "  FP8 row: MISMATCH lane=",
-                        lane,
-                        " p=",
-                        p,
-                        " (row=",
-                        _c_row_for(lane, p),
-                        " col=",
-                        _c_col_for(lane),
-                        ") got=",
-                        got,
-                        " expected=",
-                        expected,
+                        t"  FP8 row: MISMATCH lane= {lane}  p= {p}  (row="
+                        t" {_c_row_for(lane, p)}  col= {_c_col_for(lane)} )"
+                        t" got= {got}  expected= {expected}"
                     )
     print(
         "  FP8 32x32x64 row: mismatches=",
@@ -700,13 +647,13 @@ def test_fp8_32x32x64_row(ctx: DeviceContext) raises:
 def test_bf16_32x32x16_swap(ctx: DeviceContext) raises:
     print("--- BF16 32x32x16 swap_a_b ---")
 
-    var dev_dump = ctx.enqueue_create_buffer[DType.float32](C_DUMP_SIZE)
-    var host_dump = ctx.enqueue_create_host_buffer[DType.float32](C_DUMP_SIZE)
+    var dev_dump = ctx.enqueue_create_buffer[.float32](C_DUMP_SIZE)
+    var host_dump = ctx.enqueue_create_host_buffer[.float32](C_DUMP_SIZE)
     with dev_dump.map_to_host() as init_h:
         for i in range(C_DUMP_SIZE):
             init_h[i] = Float32(0)
 
-    ctx.enqueue_function[kernel_bf16_32x32x16_swap](
+    ctx.enqueue_function[kernel_bf16_32x32x16_swap[origin_of(dev_dump)]](
         dev_dump, grid_dim=1, block_dim=64
     )
     ctx.enqueue_copy(host_dump, dev_dump)
@@ -727,22 +674,12 @@ def test_bf16_32x32x16_swap(ctx: DeviceContext) raises:
                 mismatches += 1
                 if mismatches <= 5:
                     print(
-                        "  BF16 swap: MISMATCH lane=",
-                        lane,
-                        " p=",
-                        p,
-                        " got=",
-                        got,
-                        " expected=",
-                        expected,
+                        t"  BF16 swap: MISMATCH lane= {lane}  p= {p}  got="
+                        t" {got}  expected= {expected}"
                     )
     print(
-        "  BF16 32x32x16 swap: mismatches=",
-        mismatches,
-        " max_diff=",
-        max_diff,
-        " expected=",
-        expected,
+        t"  BF16 32x32x16 swap: mismatches= {mismatches}  max_diff= {max_diff} "
+        t" expected= {expected}"
     )
     assert_equal(mismatches, 0)
     _ = dev_dump^
@@ -753,13 +690,13 @@ def test_bf16_32x32x16_swap(ctx: DeviceContext) raises:
 def test_fp8_32x32x64(ctx: DeviceContext) raises:
     print("--- FP8 32x32x64 (gpu_mma direct) ---")
 
-    var dev_dump = ctx.enqueue_create_buffer[DType.float32](C_DUMP_SIZE)
-    var host_dump = ctx.enqueue_create_host_buffer[DType.float32](C_DUMP_SIZE)
+    var dev_dump = ctx.enqueue_create_buffer[.float32](C_DUMP_SIZE)
+    var host_dump = ctx.enqueue_create_host_buffer[.float32](C_DUMP_SIZE)
     with dev_dump.map_to_host() as init_h:
         for i in range(C_DUMP_SIZE):
             init_h[i] = Float32(0)
 
-    ctx.enqueue_function[kernel_fp8_32x32x64](
+    ctx.enqueue_function[kernel_fp8_32x32x64[origin_of(dev_dump)]](
         dev_dump, grid_dim=1, block_dim=64
     )
     ctx.enqueue_copy(host_dump, dev_dump)
@@ -781,26 +718,13 @@ def test_fp8_32x32x64(ctx: DeviceContext) raises:
                 mismatches += 1
                 if mismatches <= 5:
                     print(
-                        "  FP8 32x32x64: MISMATCH lane=",
-                        lane,
-                        " p=",
-                        p,
-                        " (row=",
-                        _c_row_for(lane, p),
-                        " col=",
-                        _c_col_for(lane),
-                        ") got=",
-                        got,
-                        " expected=",
-                        expected,
+                        t"  FP8 32x32x64: MISMATCH lane= {lane}  p= {p}  (row="
+                        t" {_c_row_for(lane, p)}  col= {_c_col_for(lane)} )"
+                        t" got= {got}  expected= {expected}"
                     )
     print(
-        "  FP8 32x32x64: mismatches=",
-        mismatches,
-        " max_diff=",
-        max_diff,
-        " expected=",
-        expected,
+        t"  FP8 32x32x64: mismatches= {mismatches}  max_diff= {max_diff} "
+        t" expected= {expected}"
     )
     assert_equal(mismatches, 0)
     _ = dev_dump^
@@ -811,13 +735,13 @@ def test_fp8_32x32x64(ctx: DeviceContext) raises:
 def test_fp8_32x32x64_swap(ctx: DeviceContext) raises:
     print("--- FP8 32x32x64 swap_a_b ---")
 
-    var dev_dump = ctx.enqueue_create_buffer[DType.float32](C_DUMP_SIZE)
-    var host_dump = ctx.enqueue_create_host_buffer[DType.float32](C_DUMP_SIZE)
+    var dev_dump = ctx.enqueue_create_buffer[.float32](C_DUMP_SIZE)
+    var host_dump = ctx.enqueue_create_host_buffer[.float32](C_DUMP_SIZE)
     with dev_dump.map_to_host() as init_h:
         for i in range(C_DUMP_SIZE):
             init_h[i] = Float32(0)
 
-    ctx.enqueue_function[kernel_fp8_32x32x64_swap](
+    ctx.enqueue_function[kernel_fp8_32x32x64_swap[origin_of(dev_dump)]](
         dev_dump, grid_dim=1, block_dim=64
     )
     ctx.enqueue_copy(host_dump, dev_dump)
@@ -837,22 +761,12 @@ def test_fp8_32x32x64_swap(ctx: DeviceContext) raises:
                 mismatches += 1
                 if mismatches <= 5:
                     print(
-                        "  FP8 swap: MISMATCH lane=",
-                        lane,
-                        " p=",
-                        p,
-                        " got=",
-                        got,
-                        " expected=",
-                        expected,
+                        t"  FP8 swap: MISMATCH lane= {lane}  p= {p}  got="
+                        t" {got}  expected= {expected}"
                     )
     print(
-        "  FP8 32x32x64 swap: mismatches=",
-        mismatches,
-        " max_diff=",
-        max_diff,
-        " expected=",
-        expected,
+        t"  FP8 32x32x64 swap: mismatches= {mismatches}  max_diff= {max_diff} "
+        t" expected= {expected}"
     )
     assert_equal(mismatches, 0)
     _ = dev_dump^

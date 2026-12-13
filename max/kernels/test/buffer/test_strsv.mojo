@@ -18,17 +18,12 @@ comptime simd_width = 8
 
 def strsv[
     size: Int
-](
-    L_ptr_in: UnsafePointer[Float32, _],
-    x_ptr_in: UnsafePointer[mut=True, Float32, _],
-):
+](L_ptr_in: ImmPointer[Float32, _], x_ptr_in: MutPointer[Float32, _],):
     # assuming size is a multiple of simd_width
     var x_ptr = x_ptr_in
     var L_ptr = L_ptr_in
     var n: Int = size
-    var x_solved_storage = Array[Float32, simd_width * simd_width](
-        uninitialized=True
-    )
+    var x_solved_storage = Array[Float32, simd_width * simd_width](fill={})
     var x_solved_ptr = x_solved_storage.unsafe_ptr()
     var x_solved = x_solved_ptr
 
@@ -44,33 +39,35 @@ def strsv[
 
         # Save the solution of the triangular tile in stack, while
         # packing them as simd vectors.
-        var x_vec: SIMD[DType.float32, simd_width]
+        var x_vec: SIMD[.float32, simd_width]
         for i in range(simd_width):
             # Broadcast one solution value to a simd vector.
             x_vec = x_ptr[i]
-            x_solved.store(i * simd_width, x_vec)
+            x_solved.unsafe_store(i * simd_width, x_vec)
 
-        x_ptr += simd_width
-        L_ptr += simd_width
+        x_ptr = x_ptr.unsafe_offset(simd_width)
+        L_ptr = L_ptr.unsafe_offset(simd_width)
 
         # Update the columns under the triangular tile
         # Move down tile by tile.
         for i in range(0, n, simd_width):
-            x_vec = x_ptr.load[width=simd_width](i)
+            x_vec = x_ptr.unsafe_load[width=simd_width](i)
             # Move to right column by column within in a tile.
             for j in range(simd_width):
-                var x_solved_vec = x_solved.load[width=simd_width](
+                var x_solved_vec = x_solved.unsafe_load[width=simd_width](
                     j * simd_width
                 )
-                var L_col_vec = L_ptr.load[width=simd_width](i + j * size)
+                var L_col_vec = L_ptr.unsafe_load[width=simd_width](
+                    i + j * size
+                )
                 x_vec = x_solved_vec.fma(-L_col_vec, x_vec)
-            x_ptr.store(i, x_vec)
+            x_ptr.unsafe_store(i, x_vec)
 
-        L_ptr += size * simd_width
+        L_ptr = L_ptr.unsafe_offset(size * simd_width)
 
 
 # Fill the lower triangle matrix.
-def fill_L[size: Int](L: UnsafePointer[mut=True, Float32, _]):
+def fill_L[size: Int](L: MutPointer[Float32, _]):
     for j in range(size):
         for i in range(size):
             if i == j:
@@ -80,14 +77,14 @@ def fill_L[size: Int](L: UnsafePointer[mut=True, Float32, _]):
 
 
 # Fill the rhs, which is also used to save the solution vector.
-def fill_x[size: Int](x: UnsafePointer[mut=True, Float32, _]):
+def fill_x[size: Int](x: MutPointer[Float32, _]):
     for i in range(size):
         x[i] = 1.0
 
 
 def naive_strsv[
     size: Int
-](L: UnsafePointer[Float32, _], x: UnsafePointer[mut=True, Float32, _],):
+](L: ImmPointer[Float32, _], x: MutPointer[Float32, _],):
     for j in range(size):
         var x_j = x[j]
         for i in range(j + 1, size):
@@ -99,9 +96,9 @@ def test_strsv() raises:
     print("== test_strsv")
 
     comptime size: Int = 64
-    var l_stack = Array[Float32, size * size](uninitialized=True)
-    var x0_stack = Array[Float32, size](uninitialized=True)
-    var x1_stack = Array[Float32, size](uninitialized=True)
+    var l_stack = Array[Float32, size * size](fill={})
+    var x0_stack = Array[Float32, size](fill={})
+    var x1_stack = Array[Float32, size](fill={})
 
     var L = l_stack.unsafe_ptr()
     var x0_ptr = x0_stack.unsafe_ptr()

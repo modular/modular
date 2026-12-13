@@ -18,16 +18,24 @@ package_group(
         "//bazel/...",
         "//docs/...",
         "//examples/...",  # OSS only
-        "//mach/tools/...",  # mach engine's Python benchmark/MEF tooling
         "//max/...",
+        "//max/mach/tools/...",  # mach engine's Python benchmark/MEF tooling
         "//max_private/...",  # private-only entrypoints + tool parsers
         "//oss/...",
         "//oss/modular/max/...",
+        "//plugins/...",
         "//utils/...",
     ],
 )
 
 max_aliases()
+
+# `builtin_kernels` is a namespace whose modules each precompile on their own,
+# so the label stands for all of them rather than for one package.
+alias(
+    name = "builtin_kernels",
+    actual = "//max/kernels/src/graph_compiler/builtin_kernels",
+)
 
 alias(
     name = "max",

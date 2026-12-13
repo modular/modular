@@ -17,15 +17,8 @@ from std.random import rand, random_float64
 from std.sys import size_of
 
 from max.algorithm import sync_parallelize
-from layout import (
-    IntTuple,
-    Layout,
-    LayoutTensor,
-    RuntimeLayout,
-    RuntimeTuple,
-    UNKNOWN_VALUE,
-    lt_to_tt,
-)
+from layout import Coord, TileTensor, row_major
+
 from quantization.qmatmul import matmul_qint4, matmul_qint4_pack_b
 from quantization.qmatmul_k import (
     _block_Q4_K,
@@ -37,35 +30,30 @@ from quantization.qmatmul_k import (
     matmul_Q6_K_pack_b,
 )
 
-from std.utils.index import Index
+
+comptime MatrixLayout = type_of(row_major(Int(0), Int(0)))
 
 
 def fill_random[dtype: DType](mut array: Array[Scalar[dtype], ...]):
-    rand(array.unsafe_ptr(), len(array))
+    rand(array)
 
 
 def random_float16(min: Float64 = 0, max: Float64 = 1) -> Float16:
     # Avoid pulling in a __truncdfhf2 dependency for a float64->float16
     # conversion by casting through float32 first.
-    return (
-        random_float64(min=min, max=max)
-        .cast[DType.float32]()
-        .cast[DType.float16]()
-    )
+    return random_float64(min=min, max=max).cast[.float32]().cast[.float16]()
 
 
 def quantize_a_Q8[
     group_size: Int
-](
-    a: UnsafePointer[Float32, ...], a_quant: UnsafePointer[mut=True, Int8, ...]
-) -> Float32:
-    var fp_data = a.load[width=group_size]()
+](a: ImmPointer[Float32, ...], a_quant: MutPointer[Int8, ...]) -> Float32:
+    var fp_data = a.unsafe_load[width=group_size]()
     var max_value = abs(fp_data).reduce_max()
     var multiplier = 127.0 / max_value if max_value != 0.0 else 0.0
-    var scale = (max_value / 127.0).cast[DType.float32]()
-    var quant_data = round(fp_data * multiplier).cast[DType.int8]()
+    var scale = (max_value / 127.0).cast[.float32]()
+    var quant_data = round(fp_data * multiplier).cast[.int8]()
 
-    a_quant.store(quant_data)
+    a_quant.unsafe_store(quant_data)
     return scale
 
 
@@ -75,16 +63,16 @@ def dot_product_QK_K[
     group_size: Int,
     b_zero_point: Int32 = 0,
 ](
-    a_quant_data: UnsafePointer[Int8, ...],
-    b_quant_data: UnsafePointer[UInt8, ...],
-    b_scales: UnsafePointer[Scalar[b_scales_type], ...],
+    a_quant_data: ImmPointer[Int8, ...],
+    b_quant_data: ImmPointer[UInt8, ...],
+    b_scales: ImmPointer[Scalar[b_scales_type], ...],
 ) -> Int32:
     var sum: Int32 = 0
     for i in range(_block_QK_K.quantized_k):
         sum += (
-            a_quant_data[i].cast[DType.int32]()
-            * (b_quant_data[i].cast[DType.int32]() - b_zero_point)
-            * b_scales[i // group_size].cast[DType.int32]()
+            a_quant_data[i].cast[.int32]()
+            * (b_quant_data[i].cast[.int32]() - b_zero_point)
+            * b_scales[i // group_size].cast[.int32]()
         )
     return sum
 
@@ -95,30 +83,28 @@ trait QuantizedGemm:
         ...
 
     @staticmethod
-    def build_b_buffer(
-        N: Int, K: Int
-    ) -> LayoutTensor[DType.uint8, Layout.row_major[2](), MutAnyOrigin]:
+    def build_b_buffer(N: Int, K: Int) -> List[UInt8]:
         ...
 
     @staticmethod
     def pack_b_buffer(
-        b: LayoutTensor[mut=True, DType.uint8, Layout.row_major[2](), _],
-        b_packed: LayoutTensor[mut=True, DType.uint8, Layout.row_major[2](), _],
+        b: TileTensor[mut=True, .uint8, MatrixLayout, _],
+        b_packed: TileTensor[mut=True, .uint8, MatrixLayout, _],
     ) raises:
         ...
 
     @staticmethod
     def kernel(
-        a: LayoutTensor[DType.float32, Layout.row_major[2](), _],
-        b: LayoutTensor[DType.uint8, Layout.row_major[2](), _],
-        c: LayoutTensor[mut=True, DType.float32, Layout.row_major[2](), _],
+        a: TileTensor[.float32, MatrixLayout, _],
+        b: TileTensor[.uint8, MatrixLayout, _],
+        c: TileTensor[mut=True, .float32, MatrixLayout, _],
     ):
         ...
 
     @staticmethod
     def dot_product(
-        a: LayoutTensor[DType.float32, Layout.row_major[2](), _],
-        b: LayoutTensor[DType.uint8, Layout.row_major[2](), _],
+        a: TileTensor[.float32, MatrixLayout, _],
+        b: TileTensor[.uint8, MatrixLayout, _],
         m: Int,
         n: Int,
         k: Int,
@@ -139,95 +125,88 @@ struct qgemm_Q4_0(QuantizedGemm):
         return _block_Q4_0.group_size
 
     @staticmethod
-    def build_b_buffer(
-        N: Int, K: Int
-    ) -> LayoutTensor[DType.uint8, Layout.row_major[2](), MutUntrackedOrigin]:
+    def build_b_buffer(N: Int, K: Int) -> List[UInt8]:
         var k_groups = ceildiv(K, Self.k_group_size())
-        var b_ptr = alloc[UInt8](N * k_groups * size_of[_block_Q4_0]())
-        var block_ptr = b_ptr.bitcast[_block_Q4_0]()
+        var b = List(
+            length=N * k_groups * size_of[_block_Q4_0](), fill=UInt8(0)
+        )
+        var block_ptr = b.unsafe_ptr().unsafe_bitcast[_block_Q4_0]()
 
         for _n in range(N):
             for _k in range(k_groups):
                 block_ptr[].base_scale = random_float16(max=0.001)
                 fill_random(block_ptr[].q_bits)
-                block_ptr += 1
+                block_ptr = block_ptr.unsafe_offset(1)
 
-        return LayoutTensor[DType.uint8, Layout.row_major[2]()](
-            b_ptr,
-            RuntimeLayout[Layout.row_major[2]()].row_major(
-                Index(N, k_groups * size_of[_block_Q4_0]())
-            ),
-        )
+        return b^
 
     @staticmethod
     def pack_b_buffer(
-        b: LayoutTensor[mut=True, DType.uint8, Layout.row_major[2](), _],
-        b_packed: LayoutTensor[mut=True, DType.uint8, Layout.row_major[2](), _],
+        b: TileTensor[mut=True, .uint8, MatrixLayout, _],
+        b_packed: TileTensor[mut=True, .uint8, MatrixLayout, _],
     ) raises:
-        matmul_qint4_pack_b[_block_Q4_0.group_size](
-            lt_to_tt(b), lt_to_tt(b_packed)
-        )
+        matmul_qint4_pack_b[_block_Q4_0.group_size](b, b_packed)
 
     @staticmethod
     def kernel(
-        a: LayoutTensor[DType.float32, Layout.row_major[2](), _],
-        b: LayoutTensor[DType.uint8, Layout.row_major[2](), _],
-        c: LayoutTensor[mut=True, DType.float32, Layout.row_major[2](), _],
+        a: TileTensor[.float32, MatrixLayout, _],
+        b: TileTensor[.uint8, MatrixLayout, _],
+        c: TileTensor[mut=True, .float32, MatrixLayout, _],
     ):
-        matmul_qint4[_block_Q4_0.group_size](
-            lt_to_tt(a), lt_to_tt(b), lt_to_tt(c)
-        )
+        matmul_qint4[_block_Q4_0.group_size](a, b, c)
 
     @staticmethod
     def dot_product(
-        a: LayoutTensor[DType.float32, Layout.row_major[2](), _],
-        b: LayoutTensor[DType.uint8, Layout.row_major[2](), _],
+        a: TileTensor[.float32, MatrixLayout, _],
+        b: TileTensor[.uint8, MatrixLayout, _],
         m: Int,
         n: Int,
         k: Int,
     ) -> Float32:
-        var block_ptr = (b.ptr + b._offset(Index(n, 0))).bitcast[
-            _block_Q4_0
-        ]() + (k // Self.k_group_size())
-
-        var a_quant_data = Array[Int8, _block_Q4_0.group_size](
-            uninitialized=True
+        var block_ptr = (
+            b.ptr_at_offset(Coord(n, 0))
+            .unsafe_bitcast[_block_Q4_0]()
+            .unsafe_offset(k // Self.k_group_size())
         )
+
+        var a_quant_data = Array[Int8, _block_Q4_0.group_size](fill={})
 
         var a_scale = quantize_a_Q8[_block_Q4_0.group_size](
-            a.ptr + a._offset(Index(m, k)), a_quant_data.unsafe_ptr()
+            a.ptr_at_offset(Coord(m, k)), a_quant_data.unsafe_ptr()
         )
 
-        var b_quant_data = Array[UInt8, _block_Q4_0.group_size](
-            uninitialized=True
-        )
+        var b_quant_data = Array[UInt8, _block_Q4_0.group_size](fill={})
 
-        # Decode the bits of the weight data.
-        var q_bits_ptr: UnsafePointer[
+        # Decode the bits of the weight data. The origin here is
+        # parametrically mutable (it inherits `block_ptr`'s origin), so it can
+        # be neither `MutPointer` (not statically mutable) nor `ImmPointer`
+        # (not statically immutable); the bare `Pointer` keeps it parametric.
+        var q_bits_ptr: Pointer[
             UInt8, origin_of(block_ptr[].q_bits)
         ] = block_ptr[].q_bits.unsafe_ptr()
-        var q_packed_bits = q_bits_ptr.load[width=_block_Q4_0.group_size // 2]()
+        var q_packed_bits = q_bits_ptr.unsafe_load[
+            width=_block_Q4_0.group_size // 2
+        ]()
 
-        var b_quant_data_ptr: UnsafePointer[
+        var b_quant_data_ptr: MutPointer[
             UInt8, origin_of(b_quant_data)
         ] = b_quant_data.unsafe_ptr()
         for j in range(2):
             var idx = j * _block_Q4_0.group_size // 2
             var q_bits = (q_packed_bits >> UInt8(j * 4)) & 15
-            b_quant_data_ptr.store(idx, q_bits)
+            b_quant_data_ptr.unsafe_store(idx, q_bits)
 
         var sum: Int32 = 0
 
         comptime b_zero_point = 8
 
         for i in range(_block_Q4_0.group_size):
-            sum += a_quant_data[i].cast[DType.int32]() * (
-                (b_quant_data[i].cast[DType.int32]() - b_zero_point)
+            sum += a_quant_data[i].cast[.int32]() * (
+                (b_quant_data[i].cast[.int32]() - b_zero_point)
             )
 
         var sumf = (
-            sum.cast[DType.float32]()
-            * block_ptr[].base_scale.cast[DType.float32]()
+            sum.cast[.float32]() * block_ptr[].base_scale.cast[.float32]()
         )
 
         return sumf * a_scale
@@ -239,12 +218,12 @@ struct qgemm_Q4_K(QuantizedGemm):
         return _block_QK_K.quantized_k
 
     @staticmethod
-    def build_b_buffer(
-        N: Int, K: Int
-    ) -> LayoutTensor[DType.uint8, Layout.row_major[2](), MutUntrackedOrigin]:
+    def build_b_buffer(N: Int, K: Int) -> List[UInt8]:
         var k_groups = ceildiv(K, Self.k_group_size())
-        var b_ptr = alloc[UInt8](N * k_groups * size_of[_block_Q4_K]())
-        var block_ptr = b_ptr.bitcast[_block_Q4_K]()
+        var b = List(
+            length=N * k_groups * size_of[_block_Q4_K](), fill=UInt8(0)
+        )
+        var block_ptr = b.unsafe_ptr().unsafe_bitcast[_block_Q4_K]()
 
         for _n in range(N):
             for _k in range(k_groups):
@@ -252,103 +231,98 @@ struct qgemm_Q4_K(QuantizedGemm):
                 block_ptr[].base_min = random_float16(min=-0.01, max=0.01)
                 fill_random(block_ptr[].q_scales_and_mins)
                 fill_random(block_ptr[].q_bits)
-                block_ptr += 1
+                block_ptr = block_ptr.unsafe_offset(1)
 
-        return LayoutTensor[DType.uint8, Layout.row_major[2]()](
-            b_ptr,
-            RuntimeLayout[Layout.row_major[2]()].row_major(
-                Index(N, k_groups * size_of[_block_Q4_K]())
-            ),
-        )
+        return b^
 
     @staticmethod
     def pack_b_buffer(
-        b: LayoutTensor[mut=True, DType.uint8, Layout.row_major[2](), _],
-        b_packed: LayoutTensor[mut=True, DType.uint8, Layout.row_major[2](), _],
+        b: TileTensor[mut=True, .uint8, MatrixLayout, _],
+        b_packed: TileTensor[mut=True, .uint8, MatrixLayout, _],
     ) raises:
-        matmul_Q4_K_pack_b(lt_to_tt(b), lt_to_tt(b_packed))
+        matmul_Q4_K_pack_b(b, b_packed)
 
     @staticmethod
     def kernel(
-        a: LayoutTensor[DType.float32, Layout.row_major[2](), _],
-        b: LayoutTensor[DType.uint8, Layout.row_major[2](), _],
-        c: LayoutTensor[mut=True, DType.float32, Layout.row_major[2](), _],
+        a: TileTensor[.float32, MatrixLayout, _],
+        b: TileTensor[.uint8, MatrixLayout, _],
+        c: TileTensor[mut=True, .float32, MatrixLayout, _],
     ):
-        matmul_Q4_K(lt_to_tt(a), lt_to_tt(b), lt_to_tt(c))
+        matmul_Q4_K(a, b, c)
 
     @staticmethod
     def dot_product(
-        a: LayoutTensor[DType.float32, Layout.row_major[2](), _],
-        b: LayoutTensor[DType.uint8, Layout.row_major[2](), _],
+        a: TileTensor[.float32, MatrixLayout, _],
+        b: TileTensor[.uint8, MatrixLayout, _],
         m: Int,
         n: Int,
         k: Int,
     ) -> Float32:
-        var block_ptr = (b.ptr + b._offset(Index(n, 0))).bitcast[
-            _block_Q4_K
-        ]() + (k // Self.k_group_size())
-
-        var a_quant_data = Array[Int8, _block_QK_K.quantized_k](
-            uninitialized=True
+        var block_ptr = (
+            b.ptr_at_offset(Coord(n, 0))
+            .unsafe_bitcast[_block_Q4_K]()
+            .unsafe_offset(k // Self.k_group_size())
         )
+
+        var a_quant_data = Array[Int8, _block_QK_K.quantized_k](fill={})
 
         var a_scale = quantize_a_Q8[_block_QK_K.quantized_k](
-            a.ptr + a._offset(Index(m, k)), a_quant_data.unsafe_ptr()
+            a.ptr_at_offset(Coord(m, k)), a_quant_data.unsafe_ptr()
         )
 
-        var a_block_sums = Array[Int32, _block_Q4_K.group_count](
-            uninitialized=True
-        )
-        var a_quant_data_ptr: UnsafePointer[
+        var a_quant_data_ptr: MutPointer[
             Int8, origin_of(a_quant_data)
         ] = a_quant_data.unsafe_ptr()
-        for i in range(_block_Q4_K.group_count):
-            a_block_sums[i] = (
-                a_quant_data_ptr.load[width=_block_Q4_K.group_size](
+        var a_block_sums = Array[Int32, _block_Q4_K.group_count](
+            fill_with=lambda i: (
+                a_quant_data_ptr.unsafe_load[width=_block_Q4_K.group_size](
                     i * _block_Q4_K.group_size
                 )
-                .cast[DType.int32]()
+                .cast[.int32]()
                 .reduce_add()
             )
-
-        var b_scales = Array[UInt8, _block_Q4_K.group_count](uninitialized=True)
-        var b_mins = Array[UInt8, _block_Q4_K.group_count](uninitialized=True)
-
-        for i in range(_block_Q4_K.group_count):
-            if i < 4:
-                b_scales[i] = block_ptr[].q_scales_and_mins[i] & 63
-                b_mins[i] = block_ptr[].q_scales_and_mins[i + 4] & 63
-            else:
-                b_scales[i] = (block_ptr[].q_scales_and_mins[i + 4] & 15) | (
-                    (block_ptr[].q_scales_and_mins[i - 4] >> 6) << 4
-                )
-                b_mins[i] = (block_ptr[].q_scales_and_mins[i + 4] >> 4) | (
-                    (block_ptr[].q_scales_and_mins[i - 0] >> 6) << 4
-                )
-
-        var b_quant_data = Array[UInt8, _block_QK_K.quantized_k](
-            uninitialized=True
         )
-        var b_quant_data_ptr: UnsafePointer[
+
+        def b_scale_at(i: Int) {imm} -> UInt8:
+            if i < 4:
+                return block_ptr[].q_scales_and_mins[i] & 63
+            return (block_ptr[].q_scales_and_mins[i + 4] & 15) | (
+                (block_ptr[].q_scales_and_mins[i - 4] >> 6) << 4
+            )
+
+        def b_min_at(i: Int) {imm} -> UInt8:
+            if i < 4:
+                return block_ptr[].q_scales_and_mins[i + 4] & 63
+            return (block_ptr[].q_scales_and_mins[i + 4] >> 4) | (
+                (block_ptr[].q_scales_and_mins[i - 0] >> 6) << 4
+            )
+
+        var b_scales = Array[UInt8, _block_Q4_K.group_count](
+            fill_with=b_scale_at
+        )
+        var b_mins = Array[UInt8, _block_Q4_K.group_count](fill_with=b_min_at)
+
+        var b_quant_data = Array[UInt8, _block_QK_K.quantized_k](fill={})
+        var b_quant_data_ptr: MutPointer[
             UInt8, origin_of(b_quant_data)
         ] = b_quant_data.unsafe_ptr()
 
         # Decode the bits of the weight data.
         for i in range(0, _block_QK_K.quantized_k // 2, 32):
-            var q_bits_ptr: UnsafePointer[
+            var q_bits_ptr: Pointer[
                 UInt8, origin_of(block_ptr[].q_bits)
             ] = block_ptr[].q_bits.unsafe_ptr()
-            var q_packed_bits = q_bits_ptr.load[width=32](i)
+            var q_packed_bits = q_bits_ptr.unsafe_load[width=32](i)
 
             for j in range(2):
                 var idx = i * 2 + j * 32
                 var q_bits = (q_packed_bits >> UInt8(j * 4)) & 15
-                b_quant_data_ptr.store(idx, q_bits)
+                b_quant_data_ptr.unsafe_store(idx, q_bits)
 
         var sum2: Int32 = 0
 
         for i in range(_block_Q4_K.group_count):
-            sum2 += a_block_sums[i] * b_mins[i].cast[DType.int32]()
+            sum2 += a_block_sums[i] * b_mins[i].cast[.int32]()
 
         var sum = dot_product_QK_K[group_size=_block_Q4_K.group_size](
             a_quant_data.unsafe_ptr(),
@@ -357,13 +331,10 @@ struct qgemm_Q4_K(QuantizedGemm):
         )
 
         var sumf = (
-            sum.cast[DType.float32]()
-            * block_ptr[].base_scale.cast[DType.float32]()
+            sum.cast[.float32]() * block_ptr[].base_scale.cast[.float32]()
         )
         sumf = (
-            sumf
-            - sum2.cast[DType.float32]()
-            * block_ptr[].base_min.cast[DType.float32]()
+            sumf - sum2.cast[.float32]() * block_ptr[].base_min.cast[.float32]()
         )
 
         return sumf * a_scale
@@ -375,12 +346,12 @@ struct qgemm_Q6_K(QuantizedGemm):
         return _block_QK_K.quantized_k
 
     @staticmethod
-    def build_b_buffer(
-        N: Int, K: Int
-    ) -> LayoutTensor[DType.uint8, Layout.row_major[2](), MutUntrackedOrigin]:
+    def build_b_buffer(N: Int, K: Int) -> List[UInt8]:
         var k_groups = ceildiv(K, Self.k_group_size())
-        var b_ptr = alloc[UInt8](N * k_groups * size_of[_block_Q6_K]())
-        var block_ptr = b_ptr.bitcast[_block_Q6_K]()
+        var b = List(
+            length=N * k_groups * size_of[_block_Q6_K](), fill=UInt8(0)
+        )
+        var block_ptr = b.unsafe_ptr().unsafe_bitcast[_block_Q6_K]()
 
         for _n in range(N):
             for _k in range(k_groups):
@@ -388,81 +359,74 @@ struct qgemm_Q6_K(QuantizedGemm):
                 fill_random(block_ptr[].q_bits_hi)
                 fill_random(block_ptr[].q_scales)
                 block_ptr[].base_scale = random_float16(max=0.001)
-                block_ptr += 1
+                block_ptr = block_ptr.unsafe_offset(1)
 
-        return LayoutTensor[DType.uint8, Layout.row_major[2]()](
-            b_ptr,
-            RuntimeLayout[Layout.row_major[2]()].row_major(
-                Index(N, k_groups * size_of[_block_Q6_K]())
-            ),
-        )
+        return b^
 
     @staticmethod
     def pack_b_buffer(
-        b: LayoutTensor[mut=True, DType.uint8, Layout.row_major[2](), _],
-        b_packed: LayoutTensor[mut=True, DType.uint8, Layout.row_major[2](), _],
+        b: TileTensor[mut=True, .uint8, MatrixLayout, _],
+        b_packed: TileTensor[mut=True, .uint8, MatrixLayout, _],
     ) raises:
-        matmul_Q6_K_pack_b(lt_to_tt(b), lt_to_tt(b_packed))
+        matmul_Q6_K_pack_b(b, b_packed)
 
     @staticmethod
     def kernel(
-        a: LayoutTensor[DType.float32, Layout.row_major[2](), _],
-        b: LayoutTensor[DType.uint8, Layout.row_major[2](), _],
-        c: LayoutTensor[mut=True, DType.float32, Layout.row_major[2](), _],
+        a: TileTensor[.float32, MatrixLayout, _],
+        b: TileTensor[.uint8, MatrixLayout, _],
+        c: TileTensor[mut=True, .float32, MatrixLayout, _],
     ):
-        matmul_Q6_K(lt_to_tt(a), lt_to_tt(b), lt_to_tt(c))
+        matmul_Q6_K(a, b, c)
 
     @staticmethod
     def dot_product(
-        a: LayoutTensor[DType.float32, Layout.row_major[2](), _],
-        b: LayoutTensor[DType.uint8, Layout.row_major[2](), _],
+        a: TileTensor[.float32, MatrixLayout, _],
+        b: TileTensor[.uint8, MatrixLayout, _],
         m: Int,
         n: Int,
         k: Int,
     ) -> Float32:
-        var block_ptr = (b.ptr + b._offset(Index(n, 0))).bitcast[
-            _block_Q6_K
-        ]() + (k // Self.k_group_size())
-
-        var a_quant_data = Array[Int8, _block_QK_K.quantized_k](
-            uninitialized=True
+        var block_ptr = (
+            b.ptr_at_offset(Coord(n, 0))
+            .unsafe_bitcast[_block_Q6_K]()
+            .unsafe_offset(k // Self.k_group_size())
         )
+
+        var a_quant_data = Array[Int8, _block_QK_K.quantized_k](fill={})
 
         var a_scale = quantize_a_Q8[_block_QK_K.quantized_k](
-            a.ptr + a._offset(Index(m, k)), a_quant_data.unsafe_ptr()
+            a.ptr_at_offset(Coord(m, k)), a_quant_data.unsafe_ptr()
         )
 
-        var b_quant_data = Array[UInt8, _block_QK_K.quantized_k](
-            uninitialized=True
-        )
-        var b_quant_data_ptr: UnsafePointer[
+        var b_quant_data = Array[UInt8, _block_QK_K.quantized_k](fill={})
+        var b_quant_data_ptr: MutPointer[
             UInt8, origin_of(b_quant_data)
         ] = b_quant_data.unsafe_ptr()
 
         # Decode the bottom bits of the weight data.
         for i in range(0, _block_QK_K.quantized_k // 2, 64):
-            var q_bits_lo_ptr: UnsafePointer[
+            var q_bits_lo_ptr: Pointer[
                 UInt8, origin_of(block_ptr[].q_bits_lo)
             ] = block_ptr[].q_bits_lo.unsafe_ptr()
-            var q_packed_bits = q_bits_lo_ptr.load[width=64](i)
+            var q_packed_bits = q_bits_lo_ptr.unsafe_load[width=64](i)
 
             for j in range(2):
                 var idx = i * 2 + j * 64
                 var q_bits = (q_packed_bits >> UInt8(j * 4)) & 15
-                b_quant_data_ptr.store(idx, q_bits)
+                b_quant_data_ptr.unsafe_store(idx, q_bits)
 
         # Decode the top bits of the weight data.
         for i in range(0, _block_QK_K.quantized_k // 4, 32):
-            var q_bits_hi_ptr: UnsafePointer[
+            var q_bits_hi_ptr: Pointer[
                 UInt8, origin_of(block_ptr[].q_bits_hi)
             ] = block_ptr[].q_bits_hi.unsafe_ptr()
-            var q_packed_bits = q_bits_hi_ptr.load[width=32](i)
+            var q_packed_bits = q_bits_hi_ptr.unsafe_load[width=32](i)
 
             for j in range(4):
                 var idx = i * 4 + j * 32
-                var q_bits_lo = b_quant_data_ptr.load[width=32](idx)
+                var q_bits_lo = b_quant_data_ptr.unsafe_load[width=32](idx)
                 var q_bits_hi = ((q_packed_bits >> UInt8(j * 2)) & 3) << 4
-                b_quant_data_ptr.store(idx, q_bits_hi | q_bits_lo)
+                b_quant_data_ptr.unsafe_store(idx, q_bits_hi | q_bits_lo)
 
         var sum = dot_product_QK_K[
             group_size=_block_Q6_K.group_size, b_zero_point=32
@@ -473,8 +437,7 @@ struct qgemm_Q6_K(QuantizedGemm):
         )
 
         var sumf = (
-            sum.cast[DType.float32]()
-            * block_ptr[].base_scale.cast[DType.float32]()
+            sum.cast[.float32]() * block_ptr[].base_scale.cast[.float32]()
         )
 
         return sumf * a_scale
@@ -483,22 +446,20 @@ struct qgemm_Q6_K(QuantizedGemm):
 def reference_gemm[
     qgemm: QuantizedGemm
 ](
-    a: LayoutTensor[DType.float32, Layout.row_major[2](), _],
-    b: LayoutTensor[DType.uint8, Layout.row_major[2](), _],
-    c: LayoutTensor[mut=True, DType.float32, Layout.row_major[2](), _],
+    a: TileTensor[.float32, MatrixLayout, _],
+    b: TileTensor[.uint8, MatrixLayout, _],
+    c: TileTensor[mut=True, .float32, MatrixLayout, _],
 ):
-    var M = a.dim[0]()
-    var N = b.dim[0]()
-    var K = a.dim[1]()
+    var M = Int(a.dim[0]())
+    var N = Int(b.dim[0]())
+    var K = Int(a.dim[1]())
 
     comptime grain_size = 128
 
     var total_work = M * N
     var num_workers = ceildiv(total_work, grain_size)
 
-    @__copy_capture(total_work, N, K)
-    @__parameter
-    def task_func(task_id: Int):
+    def task_func(task_id: Int) {var total_work, var N, var K, imm}:
         var task_start = task_id * grain_size
         var task_count = min(total_work - task_start, grain_size)
 
@@ -510,77 +471,77 @@ def reference_gemm[
             for k in range(0, K, qgemm.k_group_size()):
                 result += qgemm.dot_product(a, b, m, n, k)
 
-            c.store(Index(m, n), result)
+            c.store((m, n), result)
 
-    sync_parallelize[task_func](num_workers)
+    sync_parallelize(task_func, num_workers)
 
 
-struct GemmContext[qgemm: QuantizedGemm]:
-    @__allow_legacy_any_origin_fields
-    var a: LayoutTensor[DType.float32, Layout.row_major[2](), MutAnyOrigin]
+def build_float_buffer(length: Int) -> List[Float32]:
+    var buffer = List(length=length, fill=Float32(0))
+    for i in range(length):
+        buffer[i] = random_float64(min=-1.0, max=+1.0).cast[.float32]()
+    return buffer^
 
-    @__allow_legacy_any_origin_fields
-    var b: LayoutTensor[DType.uint8, Layout.row_major[2](), MutAnyOrigin]
 
-    @__allow_legacy_any_origin_fields
-    var b_packed: LayoutTensor[DType.uint8, Layout.row_major[2](), MutAnyOrigin]
+struct GemmContext[qgemm: QuantizedGemm](Movable):
+    var m: Int
+    var n: Int
+    var k: Int
+    var a_buffer: List[Float32]
+    var b_buffer: List[UInt8]
+    var b_packed_buffer: List[UInt8]
+    var c_buffer: List[Float32]
+    var c_golden_buffer: List[Float32]
 
-    @__allow_legacy_any_origin_fields
-    var c: LayoutTensor[DType.float32, Layout.row_major[2](), MutAnyOrigin]
+    def __init__(out self, m: Int, n: Int, k: Int) raises:
+        self.m = m
+        self.n = n
+        self.k = k
+        self.a_buffer = build_float_buffer(m * k)
+        self.b_buffer = Self.qgemm.build_b_buffer(n, k)
+        self.b_packed_buffer = List(length=len(self.b_buffer), fill=UInt8(0))
+        self.c_buffer = build_float_buffer(m * n)
+        self.c_golden_buffer = build_float_buffer(m * n)
+        Self.qgemm.pack_b_buffer(self.b(), self.b_packed())
 
-    @__allow_legacy_any_origin_fields
-    var c_golden: LayoutTensor[
-        DType.float32, Layout.row_major[2](), MutAnyOrigin
-    ]
-
-    @staticmethod
-    def _build_float_buffer(
-        M: Int, N: Int
-    ) raises -> LayoutTensor[
-        DType.float32, Layout.row_major[2](), MutUntrackedOrigin
+    def a(
+        ref self,
+    ) -> TileTensor[
+        .float32, MatrixLayout, type_of(Span(self.a_buffer)).origin
     ]:
-        var ptr = alloc[Float32](M * N)
-        for i in range(M * N):
-            ptr[i] = random_float64(min=-1.0, max=+1.0).cast[DType.float32]()
-        return LayoutTensor[DType.float32, Layout.row_major[2]()](
-            ptr, RuntimeLayout[Layout.row_major[2]()].row_major(Index(M, N))
+        return TileTensor(Span(self.a_buffer), row_major(self.m, self.k))
+
+    def b(
+        ref self,
+    ) -> TileTensor[.uint8, MatrixLayout, type_of(Span(self.b_buffer)).origin]:
+        return TileTensor(
+            Span(self.b_buffer),
+            row_major(self.n, len(self.b_buffer) // self.n),
         )
 
-    @staticmethod
-    def _build_b_buffer(
-        N: Int, K: Int
-    ) raises -> LayoutTensor[DType.uint8, Layout.row_major[2](), MutAnyOrigin]:
-        return Self.qgemm.build_b_buffer(N, K)
-
-    @staticmethod
-    def _pack_b_buffer(
-        b: LayoutTensor[mut=True, DType.uint8, Layout.row_major[2](), _]
-    ) raises -> LayoutTensor[
-        DType.uint8, Layout.row_major[2](), MutUntrackedOrigin
+    def b_packed(
+        ref self,
+    ) -> TileTensor[
+        .uint8, MatrixLayout, type_of(Span(self.b_packed_buffer)).origin
     ]:
-        var b_packed_buffer = alloc[UInt8](b.size())
-        var b_packed = LayoutTensor[DType.uint8, Layout.row_major[2]()](
-            b_packed_buffer,
-            RuntimeLayout[Layout.row_major[2]()].row_major(
-                b.runtime_layout.shape.value.canonicalize()
-            ),
+        return TileTensor(
+            Span(self.b_packed_buffer),
+            row_major(self.n, len(self.b_packed_buffer) // self.n),
         )
-        Self.qgemm.pack_b_buffer(b, b_packed)
-        return b_packed
 
-    def __init__(out self, M: Int, N: Int, K: Int) raises:
-        self.a = Self._build_float_buffer(M, K)
-        self.b = Self._build_b_buffer(N, K)
-        self.b_packed = Self._pack_b_buffer(self.b)
-        self.c = Self._build_float_buffer(M, N)
-        self.c_golden = Self._build_float_buffer(M, N)
+    def c(
+        ref self,
+    ) -> TileTensor[
+        .float32, MatrixLayout, type_of(Span(self.c_buffer)).origin
+    ]:
+        return TileTensor(Span(self.c_buffer), row_major(self.m, self.n))
 
-    def free(mut self) raises:
-        self.a.ptr.free()
-        self.b.ptr.free()
-        self.b_packed.ptr.free()
-        self.c.ptr.free()
-        self.c_golden.ptr.free()
+    def c_golden(
+        ref self,
+    ) -> TileTensor[
+        .float32, MatrixLayout, type_of(Span(self.c_golden_buffer)).origin
+    ]:
+        return TileTensor(Span(self.c_golden_buffer), row_major(self.m, self.n))
 
 
 def test_case[qgemm: QuantizedGemm](M: Int, N: Int, K: Int) raises:
@@ -589,26 +550,22 @@ def test_case[qgemm: QuantizedGemm](M: Int, N: Int, K: Int) raises:
     if K % qgemm.k_group_size() != 0:
         raise ("K must be a multiple of qgemm.k_group_size()")
 
-    reference_gemm[qgemm](ctx.a, ctx.b, ctx.c_golden)
-    qgemm.kernel(ctx.a, ctx.b_packed, ctx.c)
+    var c = ctx.c()
+    var c_golden = ctx.c_golden()
+    reference_gemm[qgemm](ctx.a(), ctx.b(), c_golden)
+    qgemm.kernel(ctx.a(), ctx.b_packed(), c)
 
     var mismatch = False
-    for i in range(ctx.c.size()):
-        if not isclose(ctx.c.ptr[i], ctx.c_golden.ptr[i], atol=1e-4, rtol=1e-4):
-            print(
-                "MISMATCH",
-                ctx.c.runtime_layout.idx2crd(
-                    RuntimeTuple[IntTuple(UNKNOWN_VALUE)](i)
-                ),
-                ctx.c.ptr[i],
-                ctx.c_golden.ptr[i],
-            )
-            mismatch = True
+    for m in range(M):
+        for n in range(N):
+            if not isclose(c[m, n], c_golden[m, n], atol=1e-4, rtol=1e-4):
+                print("MISMATCH", m, n, c[m, n], c_golden[m, n])
+                mismatch = True
+                break
+        if mismatch:
             break
     if mismatch:
         raise Error("found mismatch")
-
-    ctx.free()
 
 
 def test_cases[qgemm: QuantizedGemm]() raises:

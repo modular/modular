@@ -14,7 +14,7 @@
 """Figure 15.3: Tiled matrix multiplication kernel combining all optimizations."""
 
 from std.math import ceildiv
-from std.gpu import block_idx, thread_idx
+from max.gpu import block_idx, thread_idx
 from max.gpu.sync import barrier
 from max.gpu.host import DeviceContext
 from std.itertools import product
@@ -28,18 +28,13 @@ comptime tN = 4
 comptime NUM_THREADS_PER_BLOCK = 128
 
 
-@always_inline
+@inline(.always)
 def loadTile(
-    T: UnsafePointer[Float32, _],
+    T: Pointer[Float32, _],
     lda: Int,
     maxRow: Int,
     maxCol: Int,
-    T_s: UnsafePointer[
-        mut=True,
-        Scalar[DType.float32],
-        _,
-        address_space=AddressSpace.SHARED,
-    ],
+    T_s: MutPointer[Float32, _, address_space=.shared],
     ldas: Int,
     height: Int,
     width: Int,
@@ -66,15 +61,15 @@ def loadTile(
         row += subtile * num_rows_per_tile
 
         if row < maxRow and col < maxCol:
-            T_s[row * ldas + col] = Scalar[DType.float32](T[row * lda + col])
+            T_s[row * ldas + col] = T[row * lda + col]
         else:
-            T_s[row * ldas + col] = Scalar[DType.float32](0.0)
+            T_s[row * ldas + col] = 0.0
 
 
 def mm_tiled_kernel(
-    A: UnsafePointer[Float32, ImmutAnyOrigin],
-    B: UnsafePointer[Float32, ImmutAnyOrigin],
-    C: UnsafePointer[Float32, MutAnyOrigin],
+    A: ImmPointer[Float32, ImmUntrackedOrigin],
+    B: ImmPointer[Float32, ImmUntrackedOrigin],
+    C: MutPointer[Float32, MutUntrackedOrigin],
     M: UInt32,
     N: UInt32,
     K: UInt32,
@@ -102,26 +97,26 @@ def mm_tiled_kernel(
     var tCol = tile_y * tN
 
     # Register accumulator - use SIMD vector
-    var Cr = SIMD[DType.float32, tM * tN](0.0)
+    var Cr = SIMD[.float32, tM * tN](0.0)
 
     # Allocate shared memory
     var A_s = unsafe_stack_allocation[
         bM * bK,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
     var B_s = unsafe_stack_allocation[
         bK * bN,
-        Scalar[DType.float32],
-        address_space=AddressSpace.SHARED,
+        Float32,
+        address_space=.shared,
     ]()
 
     # Iterate over tiles
     for i in range(ceildiv(Int(K), bK)):
         # Load tiles into shared memory
         var curr_offset = i * bK
-        var addr_A = A + bRow * Int(K) + curr_offset
-        var addr_B = B + curr_offset * Int(N) + bCol
+        var addr_A = A.unsafe_offset(bRow * Int(K)).unsafe_offset(curr_offset)
+        var addr_B = B.unsafe_offset(curr_offset * Int(N)).unsafe_offset(bCol)
 
         loadTile(
             addr_A, Int(K), Int(M) - bRow, Int(K) - curr_offset, A_s, bK, bM, bK
@@ -138,9 +133,7 @@ def mm_tiled_kernel(
                 for k in range(bK):
                     var a_idx = (tRow + row) * bK + k
                     var b_idx = k * bN + (tCol + col)
-                    Cr[row * tN + col] += Float32(A_s[a_idx]) * Float32(
-                        B_s[b_idx]
-                    )
+                    Cr[row * tN + col] += A_s[a_idx] * B_s[b_idx]
 
         barrier()
 
@@ -155,9 +148,9 @@ def mm_tiled_kernel(
 
 
 def cpu_mm(
-    A: UnsafePointer[Float32, _],
-    B: UnsafePointer[Float32, _],
-    C: UnsafePointer[mut=True, Float32, _],
+    A: Pointer[Float32, _],
+    B: Pointer[Float32, _],
+    C: MutPointer[Float32, _],
     M: Int,
     N: Int,
     K: Int,
@@ -200,17 +193,13 @@ def main() raises:
     )
 
     # Allocate host memory
-    var h_A = alloc[Float32](M * K)
-    var h_B = alloc[Float32](K * N)
-    var h_C_gpu = alloc[Float32](M * N)
-    var h_C_cpu = alloc[Float32](M * N)
+    var h_C_gpu = List(length=M * N, fill=Float32(0))
+    var h_C_cpu = List(length=M * N, fill=Float32(0))
 
     # Initialize matrices
     print("Initializing matrices...")
-    for i in range(M * K):
-        h_A[i] = Float32(i + 1)
-    for i in range(K * N):
-        h_B[i] = Float32(i + 1)
+    var h_A = List[Float32](length=M * K, fill_with=lambda i: Float32(i + 1))
+    var h_B = List[Float32](length=K * N, fill_with=lambda i: Float32(i + 1))
 
     # GPU computation
     with DeviceContext() as ctx:
@@ -257,7 +246,7 @@ def main() raises:
 
     # CPU verification
     print("Running CPU verification...")
-    cpu_mm(h_A, h_B, h_C_cpu, M, N, K)
+    cpu_mm(h_A.unsafe_ptr(), h_B.unsafe_ptr(), h_C_cpu.unsafe_ptr(), M, N, K)
     print("CPU computation complete")
 
     # Verify results
@@ -307,9 +296,3 @@ def main() raises:
         print("✓ SUCCESS: All results match within tolerance!")
     else:
         print("✗ FAILED: Results do not match!")
-
-    # Cleanup
-    h_A.free()
-    h_B.free()
-    h_C_gpu.free()
-    h_C_cpu.free()

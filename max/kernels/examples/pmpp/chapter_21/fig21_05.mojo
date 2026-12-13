@@ -21,17 +21,17 @@ Note: Scatter pattern has poor parallelism for few atoms and requires
 atomic operations which can be a performance bottleneck.
 """
 
-from std.math import sqrt
+from std.math import ceildiv, sqrt
 from std.atomic import Atomic
-from std.gpu import block_idx, thread_idx, block_dim
+from max.gpu import block_idx, thread_idx, block_dim
 from max.gpu.host import DeviceContext
 
 from dcs_utils import GridDim, init_atoms, verify_grid
 
 
 def cenergy_scatter_kernel(
-    energygrid: UnsafePointer[Scalar[DType.float32], MutAnyOrigin],
-    atoms: UnsafePointer[Scalar[DType.float32], ImmutAnyOrigin],
+    energygrid: MutPointer[Float32, MutUntrackedOrigin],
+    atoms: ImmPointer[Float32, ImmUntrackedOrigin],
     grid_x_dev: Int32,
     grid_y_dev: Int32,
     gridspacing: Float32,
@@ -84,16 +84,17 @@ def cenergy_scatter_kernel(
                 # Scatter add with atomic operation
                 var energy_contrib = charge / sqrt(dx * dx + dy2 + dz2)
                 _ = Atomic.fetch_add(
-                    energygrid + grid_row_offset + i, energy_contrib
+                    energygrid.unsafe_offset(grid_row_offset).unsafe_offset(i),
+                    energy_contrib,
                 )
 
 
 def cenergy_cpu_reference(
-    energygrid: UnsafePointer[mut=True, Float32, _],
+    energygrid: MutPointer[Float32, _],
     grid: GridDim,
     gridspacing: Float32,
     z: Float32,
-    atoms: UnsafePointer[mut=False, Float32, _],
+    atoms: ImmPointer[Float32, _],
     numatoms: Int,
 ):
     """CPU reference implementation for verification."""
@@ -134,33 +135,34 @@ def main() raises:
     var grid_size = vol_dim.x * vol_dim.y * vol_dim.z
 
     # Allocate host memory
-    var h_atoms = alloc[Float32](atoms_size)
-    var h_energygrid_cpu = alloc[Float32](grid_size)
-    var h_energygrid_gpu = alloc[Float32](grid_size)
+    var h_atoms = List(length=atoms_size, fill=Float32(0))
+    var h_energygrid_cpu = List(length=grid_size, fill=Float32(0))
+    var h_energygrid_gpu = List(length=grid_size, fill=Float32(0))
 
     # Initialize
-    init_atoms(h_atoms, numatoms, gridspacing, vol_dim.x, vol_dim.y, vol_dim.z)
-    for i in range(grid_size):
-        h_energygrid_cpu[i] = 0.0
-        h_energygrid_gpu[i] = 0.0
+    init_atoms(
+        h_atoms.unsafe_ptr(),
+        numatoms,
+        gridspacing,
+        vol_dim.x,
+        vol_dim.y,
+        vol_dim.z,
+    )
 
     # Allocate device memory
-    var d_atoms = ctx.enqueue_create_buffer[DType.float32](atoms_size)
-    var d_energygrid = ctx.enqueue_create_buffer[DType.float32](grid_size)
+    var d_atoms = ctx.enqueue_create_buffer[.float32](atoms_size)
+    var d_energygrid = ctx.enqueue_create_buffer[.float32](grid_size)
 
     # Copy atoms to device
     ctx.enqueue_copy(d_atoms, h_atoms)
 
     # Initialize device grid to zero
-    var h_zeros = alloc[Float32](grid_size)
-    for i in range(grid_size):
-        h_zeros[i] = 0.0
+    var h_zeros = List(length=grid_size, fill=Float32(0))
     ctx.enqueue_copy(d_energygrid, h_zeros)
-    h_zeros.free()
 
     # Launch config: one thread per atom
     var block_size = 256
-    var num_blocks = (numatoms + block_size - 1) // block_size
+    var num_blocks = ceildiv(numatoms, block_size)
 
     ctx.enqueue_function[cenergy_scatter_kernel](
         d_energygrid,
@@ -174,6 +176,8 @@ def main() raises:
         block_dim=(block_size, 1, 1),
     )
     ctx.synchronize()
+    # Keep `h_zeros` alive until its async copy completes.
+    _ = h_zeros^
 
     # Copy results back
     ctx.enqueue_copy(h_energygrid_gpu, d_energygrid)
@@ -181,15 +185,19 @@ def main() raises:
 
     # CPU verification
     cenergy_cpu_reference(
-        h_energygrid_cpu, vol_dim, gridspacing, z_coord, h_atoms, numatoms
+        h_energygrid_cpu.unsafe_ptr(),
+        vol_dim,
+        gridspacing,
+        z_coord,
+        h_atoms.unsafe_ptr(),
+        numatoms,
     )
 
-    if verify_grid(h_energygrid_cpu, h_energygrid_gpu, vol_dim.x * vol_dim.y):
+    if verify_grid(
+        h_energygrid_cpu.unsafe_ptr(),
+        h_energygrid_gpu.unsafe_ptr(),
+        vol_dim.x * vol_dim.y,
+    ):
         print("Figure 21.5 (Scatter) Passed!")
     else:
         print("Figure 21.5 (Scatter) Failed!")
-
-    # Cleanup
-    h_atoms.free()
-    h_energygrid_cpu.free()
-    h_energygrid_gpu.free()

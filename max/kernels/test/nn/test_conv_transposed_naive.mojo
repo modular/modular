@@ -38,30 +38,23 @@ def test_convtranspose_pads():
 
     comptime input_layout = row_major[1, 1, 3, 3, 1]()
     var input_stack = Array[Scalar[type], input_layout.product()](
-        uninitialized=True
+        fill_with=lambda i: Float32(i)
     )
-    var input_stack_ptr: UnsafePointer[
+    var input_stack_ptr: MutPointer[
         Scalar[type], origin_of(input_stack)
     ] = input_stack.unsafe_ptr()
     var input = TileTensor(input_stack_ptr, input_layout)
-    for i in range(9):
-        input.raw_store(i, Float32(i))
 
     comptime filter_layout = row_major[1, 3, 3, 2, 1]()
-    var filter_stack = Array[Scalar[type], filter_layout.product()](
-        uninitialized=True
-    )
-    var filter_stack_ptr: UnsafePointer[
+    var filter_stack = Array[Scalar[type], filter_layout.product()](fill=1.0)
+    var filter_stack_ptr: MutPointer[
         Scalar[type], origin_of(filter_stack)
     ] = filter_stack.unsafe_ptr()
     var filter = TileTensor(filter_stack_ptr, filter_layout)
-    _ = filter.fill(1.0)
 
     comptime output_layout = row_major[1, 1, 7, 3, 2]()
-    var output_stack = Array[Scalar[type], output_layout.product()](
-        uninitialized=True
-    )
-    var output_stack_ptr: UnsafePointer[
+    var output_stack = Array[Scalar[type], output_layout.product()](fill={})
+    var output_stack_ptr: MutPointer[
         Scalar[type], origin_of(output_stack)
     ] = output_stack.unsafe_ptr()
     var output = TileTensor(output_stack_ptr, output_layout)
@@ -73,23 +66,14 @@ def test_convtranspose_pads():
     var pad_w = Index(2, 2)
 
     conv_transpose_naive[type](
-        TileTensor(
-            output._storage,
-            row_major(Coord(IndexList[5](1, 1, 7, 3, 2))),
-        ),
-        TileTensor(
-            input._storage,
-            row_major(Coord(IndexList[5](1, 1, 3, 3, 1))),
-        ),
-        TileTensor(
-            filter._storage,
-            row_major(Coord(IndexList[5](1, 3, 3, 2, 1))),
-        ),
-        stride,
-        dilation,
-        pad_d,
-        pad_h,
-        pad_w,
+        output.reshape(row_major(Coord(IndexList[5](1, 1, 7, 3, 2)))),
+        input.reshape(row_major(Coord(IndexList[5](1, 1, 3, 3, 1)))),
+        filter.reshape(row_major(Coord(IndexList[5](1, 3, 3, 2, 1)))),
+        Coord(stride),
+        Coord(dilation),
+        Coord(pad_d),
+        Coord(pad_h),
+        Coord(pad_w),
     )
 
     print()
@@ -119,30 +103,23 @@ def test_convtranspose():
 
     comptime input_layout = row_major[1, 1, 3, 3, 1]()
     var input_stack = Array[Scalar[type], input_layout.product()](
-        uninitialized=True
+        fill_with=lambda i: Float32(i)
     )
-    var input_stack_ptr: UnsafePointer[
+    var input_stack_ptr: MutPointer[
         Scalar[type], origin_of(input_stack)
     ] = input_stack.unsafe_ptr()
     var input = TileTensor(input_stack_ptr, input_layout)
-    for i in range(9):
-        input.raw_store(i, Float32(i))
 
     comptime filter_layout = row_major[1, 3, 3, 2, 1]()
-    var filter_stack = Array[Scalar[type], filter_layout.product()](
-        uninitialized=True
-    )
-    var filter_stack_ptr: UnsafePointer[
+    var filter_stack = Array[Scalar[type], filter_layout.product()](fill=1.0)
+    var filter_stack_ptr: MutPointer[
         Scalar[type], origin_of(filter_stack)
     ] = filter_stack.unsafe_ptr()
     var filter = TileTensor(filter_stack_ptr, filter_layout)
-    _ = filter.fill(1.0)
 
     comptime output_layout = row_major[1, 1, 5, 5, 2]()
-    var output_stack = Array[Scalar[type], output_layout.product()](
-        uninitialized=True
-    )
-    var output_stack_ptr: UnsafePointer[
+    var output_stack = Array[Scalar[type], output_layout.product()](fill={})
+    var output_stack_ptr: MutPointer[
         Scalar[type], origin_of(output_stack)
     ] = output_stack.unsafe_ptr()
     var output = TileTensor(output_stack_ptr, output_layout)
@@ -154,23 +131,14 @@ def test_convtranspose():
     var pad_w = Index(0, 0)
 
     conv_transpose_naive[type](
-        TileTensor(
-            output._storage,
-            row_major(Coord(IndexList[5](1, 1, 5, 5, 2))),
-        ),
-        TileTensor(
-            input._storage,
-            row_major(Coord(IndexList[5](1, 1, 3, 3, 1))),
-        ),
-        TileTensor(
-            filter._storage,
-            row_major(Coord(IndexList[5](1, 3, 3, 2, 1))),
-        ),
-        stride,
-        dilation,
-        pad_d,
-        pad_h,
-        pad_w,
+        output.reshape(row_major(Coord(IndexList[5](1, 1, 5, 5, 2)))),
+        input.reshape(row_major(Coord(IndexList[5](1, 1, 3, 3, 1)))),
+        filter.reshape(row_major(Coord(IndexList[5](1, 3, 3, 2, 1)))),
+        Coord(stride),
+        Coord(dilation),
+        Coord(pad_d),
+        Coord(pad_h),
+        Coord(pad_w),
     )
 
     print()
@@ -194,41 +162,37 @@ def test_convtranspose_dilation():
     comptime type = DType.float32
 
     comptime input_layout = row_major[1, 1, 3, 3, 1]()
-    var input_stack = Array[Scalar[type], input_layout.product()](
-        uninitialized=True
-    )
-    var input_stack_ptr: UnsafePointer[
+    var input_stack = Array[Scalar[type], input_layout.product()](fill={})
+    var input_stack_ptr: MutPointer[
         Scalar[type], origin_of(input_stack)
     ] = input_stack.unsafe_ptr()
     var input = TileTensor(input_stack_ptr, input_layout)
-    input.raw_store(0, 3)
-    input.raw_store(1, 8)
-    input.raw_store(2, 1)
-    input.raw_store(3, 9)
-    input.raw_store(4, 5)
-    input.raw_store(5, 7)
-    input.raw_store(6, 3)
-    input.raw_store(7, 2)
-    input.raw_store(8, 6)
+    var input_flat = input.coalesce()
+    input_flat[0] = 3
+    input_flat[1] = 8
+    input_flat[2] = 1
+    input_flat[3] = 9
+    input_flat[4] = 5
+    input_flat[5] = 7
+    input_flat[6] = 3
+    input_flat[7] = 2
+    input_flat[8] = 6
 
     comptime filter_layout = row_major[1, 2, 2, 1, 1]()
-    var filter_stack = Array[Scalar[type], filter_layout.product()](
-        uninitialized=True
-    )
-    var filter_stack_ptr: UnsafePointer[
+    var filter_stack = Array[Scalar[type], filter_layout.product()](fill={})
+    var filter_stack_ptr: MutPointer[
         Scalar[type], origin_of(filter_stack)
     ] = filter_stack.unsafe_ptr()
     var filter = TileTensor(filter_stack_ptr, filter_layout)
-    filter.raw_store(0, 7)
-    filter.raw_store(1, 2)
-    filter.raw_store(2, 1)
-    filter.raw_store(3, 9)
+    var filter_flat = filter.coalesce()
+    filter_flat[0] = 7
+    filter_flat[1] = 2
+    filter_flat[2] = 1
+    filter_flat[3] = 9
 
     comptime output_layout = row_major[1, 1, 5, 5, 1]()
-    var output_stack = Array[Scalar[type], output_layout.product()](
-        uninitialized=True
-    )
-    var output_stack_ptr: UnsafePointer[
+    var output_stack = Array[Scalar[type], output_layout.product()](fill={})
+    var output_stack_ptr: MutPointer[
         Scalar[type], origin_of(output_stack)
     ] = output_stack.unsafe_ptr()
     var output = TileTensor(output_stack_ptr, output_layout)
@@ -239,23 +203,14 @@ def test_convtranspose_dilation():
     var pad_w = Index(0, 0)
 
     conv_transpose_naive[type](
-        TileTensor(
-            output._storage,
-            row_major(Coord(IndexList[5](1, 1, 5, 5, 1))),
-        ),
-        TileTensor(
-            input._storage,
-            row_major(Coord(IndexList[5](1, 1, 3, 3, 1))),
-        ),
-        TileTensor(
-            filter._storage,
-            row_major(Coord(IndexList[5](1, 2, 2, 1, 1))),
-        ),
-        stride,
-        dilation,
-        pad_d,
-        pad_h,
-        pad_w,
+        output.reshape(row_major(Coord(IndexList[5](1, 1, 5, 5, 1)))),
+        input.reshape(row_major(Coord(IndexList[5](1, 1, 3, 3, 1)))),
+        filter.reshape(row_major(Coord(IndexList[5](1, 2, 2, 1, 1)))),
+        Coord(stride),
+        Coord(dilation),
+        Coord(pad_d),
+        Coord(pad_h),
+        Coord(pad_w),
     )
 
     print()
@@ -295,30 +250,23 @@ def test_convtranspose_attributes():
 
     comptime input_layout = row_major[1, 1, 3, 3, 1]()
     var input_stack = Array[Scalar[type], input_layout.product()](
-        uninitialized=True
+        fill_with=lambda i: Float32(i)
     )
-    var input_stack_ptr: UnsafePointer[
+    var input_stack_ptr: MutPointer[
         Scalar[type], origin_of(input_stack)
     ] = input_stack.unsafe_ptr()
     var input = TileTensor(input_stack_ptr, input_layout)
-    for i in range(9):
-        input.raw_store(i, Float32(i))
 
     comptime filter_layout = row_major[1, 3, 3, 2, 1]()
-    var filter_stack = Array[Scalar[type], filter_layout.product()](
-        uninitialized=True
-    )
-    var filter_stack_ptr: UnsafePointer[
+    var filter_stack = Array[Scalar[type], filter_layout.product()](fill=1.0)
+    var filter_stack_ptr: MutPointer[
         Scalar[type], origin_of(filter_stack)
     ] = filter_stack.unsafe_ptr()
     var filter = TileTensor(filter_stack_ptr, filter_layout)
-    _ = filter.fill(1.0)
 
     comptime output_layout = row_major[1, 1, 10, 8, 2]()
-    var output_stack = Array[Scalar[type], output_layout.product()](
-        uninitialized=True
-    )
-    var output_stack_ptr: UnsafePointer[
+    var output_stack = Array[Scalar[type], output_layout.product()](fill={})
+    var output_stack_ptr: MutPointer[
         Scalar[type], origin_of(output_stack)
     ] = output_stack.unsafe_ptr()
     var output = TileTensor(output_stack_ptr, output_layout)
@@ -330,23 +278,14 @@ def test_convtranspose_attributes():
     var pad_w = Index(0, 0)
 
     conv_transpose_naive[type](
-        TileTensor(
-            output._storage,
-            row_major(Coord(IndexList[5](1, 1, 10, 8, 2))),
-        ),
-        TileTensor(
-            input._storage,
-            row_major(Coord(IndexList[5](1, 1, 3, 3, 1))),
-        ),
-        TileTensor(
-            filter._storage,
-            row_major(Coord(IndexList[5](1, 3, 3, 2, 1))),
-        ),
-        stride,
-        dilation,
-        pad_d,
-        pad_h,
-        pad_w,
+        output.reshape(row_major(Coord(IndexList[5](1, 1, 10, 8, 2)))),
+        input.reshape(row_major(Coord(IndexList[5](1, 1, 3, 3, 1)))),
+        filter.reshape(row_major(Coord(IndexList[5](1, 3, 3, 2, 1)))),
+        Coord(stride),
+        Coord(dilation),
+        Coord(pad_d),
+        Coord(pad_h),
+        Coord(pad_w),
     )
 
     print()

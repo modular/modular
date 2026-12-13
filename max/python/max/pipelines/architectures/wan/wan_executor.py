@@ -21,16 +21,21 @@ from typing import Any, ClassVar
 
 import numpy as np
 import numpy.typing as npt
-from max.driver import CPU, Buffer, Device, load_devices
+from max.driver import (
+    CPU,
+    Buffer,
+    Device,
+    float32_to_bfloat16_as_uint16,
+    load_devices,
+)
 from max.dtype import DType
 from max.engine import InferenceSession, Model
 from max.graph import Graph, TensorType, ops
 from max.pipelines.diffusion.cache import (
-    DenoisingCacheConfig,
     TaylorSeerBufferState,
     TaylorSeerCache,
 )
-from max.pipelines.lib.bfloat16_utils import float32_to_bfloat16_as_uint16
+from max.pipelines.diffusion.config import DenoisingCacheConfig
 from max.pipelines.lib.config.model_config import (
     _resolve_component_encoding_and_weights,
 )
@@ -49,8 +54,7 @@ logger = logging.getLogger("max.pipelines")
 
 
 def _tokens_are_cfg_batched(tokens_shape: tuple[int, ...]) -> bool:
-    """Whether a tokens tensor holds a pre-concatenated ``[cond; uncond]`` CFG
-    batch.
+    """Whether a tokens tensor holds a pre-concatenated ``[cond; uncond]`` CFG batch.
 
     ``prepare_inputs`` only batches CFG for the T2V path, producing a 2-D
     ``[2, seq_len]`` tensor. The I2V / sequential path leaves tokens 1-D
@@ -182,11 +186,6 @@ class WanExecutor(
 
     default_num_inference_steps: int = 50
 
-    # TaylorSeer defaults (from https://github.com/Shenyi-Z/TaylorSeer).
-    _DEFAULT_TAYLORSEER_CACHE_INTERVAL: int = 5
-    _DEFAULT_TAYLORSEER_WARMUP_STEPS: int = 4
-    _DEFAULT_TAYLORSEER_MAX_ORDER: int = 1
-
     def __init__(
         self,
         manifest: ModelManifest,
@@ -248,7 +247,6 @@ class WanExecutor(
         self._cache_config: DenoisingCacheConfig = (
             runtime_config.denoising_cache
         )
-        self._resolve_cache_defaults()
 
         self._taylor_cache: TaylorSeerCache | None = None
         if self._cache_config.taylorseer:
@@ -274,6 +272,7 @@ class WanExecutor(
 
     @traced(message="WanExecutor.prepare_inputs")
     def prepare_inputs(self, contexts: list[WanContext]) -> WanExecutorInputs:
+        """Builds the executor's inputs from the request contexts."""
         if len(contexts) != 1:
             raise ValueError(
                 "WanExecutor currently supports batch_size=1. "
@@ -417,6 +416,7 @@ class WanExecutor(
 
     @traced(message="WanExecutor.execute")
     def execute(self, inputs: WanExecutorInputs) -> WanExecutorOutputs:
+        """Runs the graphs over the prepared inputs."""
         device = self._model_device
 
         # Bulk device transfer.
@@ -923,18 +923,6 @@ class WanExecutor(
 
     # -- TaylorSeer helpers ---------------------------------------------------
 
-    def _resolve_cache_defaults(self) -> None:
-        """Fill nullable DenoisingCacheConfig fields with Wan defaults."""
-        cc = self._cache_config
-        if cc.taylorseer_cache_interval is None:
-            cc.taylorseer_cache_interval = (
-                self._DEFAULT_TAYLORSEER_CACHE_INTERVAL
-            )
-        if cc.taylorseer_warmup_steps is None:
-            cc.taylorseer_warmup_steps = self._DEFAULT_TAYLORSEER_WARMUP_STEPS
-        if cc.taylorseer_max_order is None:
-            cc.taylorseer_max_order = self._DEFAULT_TAYLORSEER_MAX_ORDER
-
     def _taylor_predict_5d(
         self,
         state: TaylorSeerBufferState,
@@ -978,7 +966,7 @@ class WanExecutor(
         """Return True when the full transformer pass can be skipped.
 
         Matches the TaylorSeer-Wan2.1 reference schedule: anchor on
-        ``step == 0`` and every ``interval``-th step thereafter (e.g.
+        ``step == 0`` and every ``interval``-th step thereafter (such as
         steps 0, 5, 10, … with ``interval=5``).
 
         Cold-start safety: if the per-stream cache state has no anchor

@@ -10,41 +10,38 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-"""Mistral3 text encoder sub-``Module`` for the FLUX.2 ModuleV3 executor."""
+"""Mistral3 text encoder sub-``Module`` for the FLUX.2 executor."""
 
 from __future__ import annotations
 
 from typing import Any
 
 from max.driver import DeviceSpec, load_devices
-from max.experimental.nn import Module
-from max.experimental.tensor import Tensor
 from max.graph import TensorType
-from max.pipelines.architectures.flux2.arch import FLUX2_TEXT_SEQ_LEN
-from max.pipelines.architectures.mistral3_modulev3.text_encoder.mistral3 import (
-    Mistral3TextEncoderTransformer,
-)
-from max.pipelines.architectures.mistral3_modulev3.text_encoder.model_config import (
-    Mistral3TextEncoderConfig,
-)
+from max.nn import Module
 from max.pipelines.lib.weight_loader import WeightLoader, rename
 from max.pipelines.modeling.config_enums import SupportedEncoding
+from max.tensor import Tensor
+
+from ..model_config import FLUX2_TEXT_SEQ_LEN
+from ..text_encoder.mistral3.mistral3 import Mistral3TextEncoderTransformer
+from ..text_encoder.mistral3.model_config import Mistral3TextEncoderConfig
 
 
 class TextEncoder(Module[[Tensor], Tensor]):
-    """ModuleV3 text encoder: Mistral3 ``tokens`` -> fused prompt embeddings.
+    """Text encoder: Mistral3 ``tokens`` -> fused prompt embeddings.
 
     Built directly from a HuggingFace config dict, quantization encoding,
     and device specs.  Constructs the underlying
     :class:`Mistral3TextEncoderTransformer` and places itself on
     ``device_specs[0]`` so the caller only needs to wrap construction
-    in :func:`max.experimental.functional.lazy` and drive compilation.
+    in :func:`max.functional.lazy` and drive compilation.
 
     Weight loading is decoupled from construction.  :meth:`adapt_loader`
     wraps a source :class:`~max.pipelines.lib.weight_loader.WeightLoader`
     (typically composed by the
     :func:`~max.pipelines.lib.weight_loader.adapt_module_loader` walker
-    over a parent :class:`~max.experimental.nn.Module`) so the encoder's
+    over a parent :class:`~max.nn.Module`) so the encoder's
     parameter queries resolve against the HF Mistral3 checkpoint
     namespace.
     """
@@ -87,7 +84,7 @@ class TextEncoder(Module[[Tensor], Tensor]):
     def adapt_loader(loader: WeightLoader) -> WeightLoader:
         """Translate this Module's parameter queries to HF Mistral3 keys.
 
-        The encoder asks for ``encoder.*`` names (e.g.
+        The encoder asks for ``encoder.*`` names (such as
         ``"encoder.layers.0.input_layernorm.weight"``); the source
         checkpoint stores them under one of several HF prefixes
         (``language_model.model.``, ``model.``, or none).  Each query is

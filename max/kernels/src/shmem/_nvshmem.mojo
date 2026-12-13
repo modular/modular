@@ -25,7 +25,7 @@ from std.ffi import (
 from std.sys.info import CompilationTarget, is_nvidia_gpu
 
 from max.gpu.host import DeviceContext
-from max.gpu.host._nvidia_cuda import CUmodule, CUstream
+from max.gpu.host import CUmodule, CUstream
 
 from ._mpi import MPI_Comm_rank, MPI_Init, MPIComm, get_mpi_comm_world
 from .shmem_api import SHMEMScope
@@ -33,17 +33,6 @@ from .shmem_api import SHMEMScope
 # ===-----------------------------------------------------------------------===#
 # Library Load
 # ===-----------------------------------------------------------------------===#
-
-
-struct NVSHMEMIVersion(RegisterPassable):
-    var major: c_int
-    var minor: c_int
-    var patch: c_int
-
-    def __init__(out self):
-        self.major = 3
-        self.minor = 4
-        self.patch = 5
 
 
 comptime NVSHMEM_LIBRARY = _Global["NVSHMEM_LIBRARY", _init_nvshmem_dylib]
@@ -65,7 +54,7 @@ def _init_nvshmem_dylib() -> OwnedDLHandle:
         abort(t"failed to load NVSHMEM library: {e}")
 
 
-@always_inline
+@inline(.always)
 def _get_nvshmem_function[
     func_name: StaticString, result_type: TrivialRegisterPassable
 ]() -> result_type:
@@ -104,7 +93,7 @@ comptime NVSHMEM_THREAD_SINGLE: c_int = 0
 comptime NVSHMEM_THREAD_FUNNELED: c_int = 1
 comptime NVSHMEM_THREAD_SERIALIZED: c_int = 2
 comptime NVSHMEM_THREAD_MULTIPLE: c_int = 3
-comptime NVSHMEM_THREAD_TYPE_SENTINEL: c_int = c_int.MAX
+comptime NVSHMEM_THREAD_TYPE_SENTINEL: c_int = c_int.max
 
 comptime NVSHMEM_CMP_EQ: c_int = 0
 comptime NVSHMEM_CMP_NE: c_int = 1
@@ -112,12 +101,12 @@ comptime NVSHMEM_CMP_GT: c_int = 2
 comptime NVSHMEM_CMP_LE: c_int = 3
 comptime NVSHMEM_CMP_LT: c_int = 4
 comptime NVSHMEM_CMP_GE: c_int = 5
-comptime NVSHMEM_CMP_SENTINEL: c_int = c_int.MAX
+comptime NVSHMEM_CMP_SENTINEL: c_int = c_int.max
 
 comptime PROXY_GLOBAL_EXIT_INIT: c_int = 1
 comptime PROXY_GLOBAL_EXIT_REQUESTED: c_int = 2
 comptime PROXY_GLOBAL_EXIT_FINISHED: c_int = 3
-comptime PROXY_GLOBAL_EXIT_MAX_STATE: c_int = c_int.MAX
+comptime PROXY_GLOBAL_EXIT_MAX_STATE: c_int = c_int.max
 
 comptime PROXY_DMA_REQ_BYTES: c_int = 32
 comptime PROXY_AMO_REQ_BYTES: c_int = 40
@@ -128,7 +117,7 @@ comptime NVSHMEM_STATUS_IS_BOOTSTRAPPED: c_int = 1
 comptime NVSHMEM_STATUS_IS_INITIALIZED: c_int = 2
 comptime NVSHMEM_STATUS_LIMITED_MPG: c_int = 4
 comptime NVSHMEM_STATUS_FULL_MPG: c_int = 5
-comptime NVSHMEM_STATUS_INVALID: c_int = c_int.MAX
+comptime NVSHMEM_STATUS_INVALID: c_int = c_int.max
 
 comptime NVSHMEM_SIGNAL_SET: c_int = 9
 comptime NVSHMEM_SIGNAL_ADD: c_int = 10
@@ -147,17 +136,17 @@ comptime NVSHMEM_TEAM_SAME_GPU_INDEX: nvshmem_team_id_t = 4
 comptime NVSHMEMI_TEAM_GPU_LEADERS: nvshmem_team_id_t = 5
 comptime NVSHMEM_TEAM_GPU_LEADERS_INDEX: nvshmem_team_id_t = 5
 comptime NVSHMEM_TEAMS_MIN: nvshmem_team_id_t = 6
-comptime NVSHMEM_TEAM_INDEX_MAX: nvshmem_team_id_t = nvshmem_team_id_t.MAX
+comptime NVSHMEM_TEAM_INDEX_MAX: nvshmem_team_id_t = nvshmem_team_id_t.max
 
 
 # Structs
 struct NVSHMEMXInitAttr[origin: MutOrigin]:
     var version: c_int
 
-    var mpi_comm: UnsafePointer[MPIComm, Self.origin]
+    var mpi_comm: MutPointer[MPIComm, Self.origin]
     var args: NVSHMEMXInitArgs
 
-    def __init__(out self, mpi_comm: UnsafePointer[MPIComm, Self.origin]):
+    def __init__(out self, mpi_comm: MutPointer[MPIComm, Self.origin]):
         comptime assert (
             size_of[Self]() == 144
         ), "NVSHMEMXInitAttr must be 144 bytes"
@@ -183,7 +172,7 @@ struct NVSHMEMXInitArgs:
 struct NVSHMEMXUniqueIDArgs:
     var version: c_int
 
-    var id: Optional[UnsafePointer[NVSHMEMXUniqueID, MutUntrackedOrigin]]
+    var id: Optional[MutPointer[NVSHMEMXUniqueID, MutUntrackedOrigin]]
     var myrank: c_int
     var nranks: c_int
 
@@ -260,36 +249,37 @@ def _dtype_to_nvshmem_type[
     ptrdiff_t            ptrdiff       64
     """
 
-    comptime if dtype == DType.float16:
-        return get_static_string[prefix, "half", suffix, scope]()
-    elif dtype == DType.bfloat16:
-        return get_static_string[prefix, "bfloat16", suffix, scope]()
-    elif dtype == DType.float32:
-        return get_static_string[prefix, "float", suffix, scope]()
-    elif dtype == DType.float64:
-        return get_static_string[prefix, "double", suffix, scope]()
-    elif dtype == DType.int8:
-        return get_static_string[prefix, "int8", suffix, scope]()
-    elif dtype == DType.uint8:
-        return get_static_string[prefix, "uint8", suffix, scope]()
-    elif dtype == DType.int16:
-        return get_static_string[prefix, "int16", suffix, scope]()
-    elif dtype == DType.uint16:
-        return get_static_string[prefix, "uint16", suffix, scope]()
-    elif dtype == DType.int32:
-        return get_static_string[prefix, "int32", suffix, scope]()
-    elif dtype == DType.uint32:
-        return get_static_string[prefix, "uint32", suffix, scope]()
-    elif dtype == DType.int64:
-        return get_static_string[prefix, "int64", suffix, scope]()
-    elif dtype == DType.uint64:
-        return get_static_string[prefix, "uint64", suffix, scope]()
-    elif dtype == DType.int:
-        return get_static_string[prefix, "size", suffix, scope]()
-    else:
-        CompilationTarget.unsupported_target_error[
-            operation=__get_current_function_name()
-        ]()
+    comptime match dtype:
+        case .float16:
+            return get_static_string[prefix, "half", suffix, scope]()
+        case .bfloat16:
+            return get_static_string[prefix, "bfloat16", suffix, scope]()
+        case .float32:
+            return get_static_string[prefix, "float", suffix, scope]()
+        case .float64:
+            return get_static_string[prefix, "double", suffix, scope]()
+        case .int8:
+            return get_static_string[prefix, "int8", suffix, scope]()
+        case .uint8:
+            return get_static_string[prefix, "uint8", suffix, scope]()
+        case .int16:
+            return get_static_string[prefix, "int16", suffix, scope]()
+        case .uint16:
+            return get_static_string[prefix, "uint16", suffix, scope]()
+        case .int32:
+            return get_static_string[prefix, "int32", suffix, scope]()
+        case .uint32:
+            return get_static_string[prefix, "uint32", suffix, scope]()
+        case .int64:
+            return get_static_string[prefix, "int64", suffix, scope]()
+        case .uint64:
+            return get_static_string[prefix, "uint64", suffix, scope]()
+        case .int:
+            return get_static_string[prefix, "size", suffix, scope]()
+        case _:
+            CompilationTarget.unsupported_target_error[
+                operation=__get_current_function_name()
+            ]()
 
 
 # ===-----------------------------------------------------------------------===#
@@ -308,20 +298,20 @@ def nvshmemx_init() raises:
     var rank = c_int(0)
     var mpi_comm = get_mpi_comm_world()
 
-    _ = MPI_Comm_rank(mpi_comm, UnsafePointer(to=rank).as_unsafe_any_origin())
+    _ = MPI_Comm_rank(mpi_comm, Pointer(to=rank).as_unsafe_any_origin())
     # Set CUDA device early - needed for CUDA-related NVSHMEM initialization
     var ctx = DeviceContext(device_id=Int(rank))
     ctx.set_as_current()
 
     # Initialize NVSHMEM with MPI
-    var attr = NVSHMEMXInitAttr(UnsafePointer(to=mpi_comm))
+    var attr = NVSHMEMXInitAttr(Pointer(to=mpi_comm))
     # For single process per GPU, fallback to one device per process per node.
     attr.args.uid_args.myrank = 0
     attr.args.uid_args.nranks = 1
 
     _ = nvshmemx_hostlib_init_attr(
         NVSHMEMX_INIT_WITH_MPI_COMM,
-        UnsafePointer(to=attr).as_unsafe_any_origin(),
+        Pointer(to=attr).as_unsafe_any_origin(),
     )
 
     # Check initialization status
@@ -338,13 +328,13 @@ def nvshmemx_init_thread(ctx: DeviceContext, gpus_per_node: Int = -1) raises:
 
     # Initialize NVSHMEM with MPI
     var mpi_comm = get_mpi_comm_world()
-    var attr = NVSHMEMXInitAttr(UnsafePointer(to=mpi_comm))
-    attr.args.uid_args.myrank = Int32(ctx.id())
+    var attr = NVSHMEMXInitAttr(Pointer(to=mpi_comm))
+    attr.args.uid_args.myrank = Int32(ctx.device().id)
     attr.args.uid_args.nranks = c_int(nranks)
 
     var status = nvshmemx_hostlib_init_attr(
         NVSHMEMX_INIT_WITH_MPI_COMM,
-        UnsafePointer(to=attr).as_unsafe_any_origin(),
+        Pointer(to=attr).as_unsafe_any_origin(),
     )
     if status:
         raise Error("failed to initialize NVSHMEM with status:", status)
@@ -358,7 +348,7 @@ def nvshmemx_hostlib_init_attr[
     origin: MutOrigin, //
 ](
     flags: UInt32,
-    attr: UnsafePointer[NVSHMEMXInitAttr[origin], MutAnyOrigin],
+    attr: MutPointer[NVSHMEMXInitAttr[origin], MutAnyOrigin],
 ) -> c_int:
     return _get_nvshmem_function[
         "nvshmemx_hostlib_init_attr",
@@ -422,29 +412,29 @@ def nvshmem_n_pes() -> c_int:
 
 def nvshmem_malloc[
     dtype: DType
-](size: c_size_t) -> UnsafePointer[Scalar[dtype], MutUntrackedOrigin]:
+](size: c_size_t) -> MutPointer[Scalar[dtype], MutUntrackedOrigin]:
     return _get_nvshmem_function[
         "nvshmem_malloc",
-        def(c_size_t) thin -> UnsafePointer[Scalar[dtype], MutUntrackedOrigin],
+        def(c_size_t) thin -> MutPointer[Scalar[dtype], MutUntrackedOrigin],
     ]()(size)
 
 
 def nvshmem_calloc[
     dtype: DType
-](count: c_size_t, size: c_size_t) -> UnsafePointer[
+](count: c_size_t, size: c_size_t) -> MutPointer[
     Scalar[dtype], MutUntrackedOrigin
 ]:
     return _get_nvshmem_function[
         "nvshmem_calloc",
         def(
             c_size_t, c_size_t
-        ) thin -> UnsafePointer[Scalar[dtype], MutUntrackedOrigin],
+        ) thin -> MutPointer[Scalar[dtype], MutUntrackedOrigin],
     ]()(count, size)
 
 
 def nvshmem_free[
     dtype: DType, //
-](ptr: UnsafePointer[Scalar[dtype], MutUntrackedOrigin]):
+](ptr: MutPointer[Scalar[dtype], MutUntrackedOrigin]):
     _get_nvshmem_function[
         "nvshmem_free",
         def(type_of(ptr)) thin -> NoneType,
@@ -482,8 +472,8 @@ def nvshmem_put[
     //,
     scope: SHMEMScope,
 ](
-    dest: UnsafePointer[Scalar[dtype], _],
-    source: UnsafePointer[Scalar[dtype], _],
+    dest: Pointer[Scalar[dtype], _],
+    source: Pointer[Scalar[dtype], _],
     nelems: c_size_t,
     pe: c_int,
 ):
@@ -498,8 +488,8 @@ def nvshmem_put_nbi[
     //,
     scope: SHMEMScope,
 ](
-    dest: UnsafePointer[Scalar[dtype], _],
-    source: UnsafePointer[Scalar[dtype], _],
+    dest: Pointer[Scalar[dtype], _],
+    source: Pointer[Scalar[dtype], _],
     nelems: c_size_t,
     pe: c_int,
 ):
@@ -511,7 +501,7 @@ def nvshmem_put_nbi[
 
 def nvshmem_p[
     dtype: DType
-](dest: UnsafePointer[Scalar[dtype], _], value: Scalar[dtype], pe: c_int,):
+](dest: Pointer[Scalar[dtype], _], value: Scalar[dtype], pe: c_int,):
     comptime symbol = _dtype_to_nvshmem_type["nvshmem_", dtype, "_p"]()
     external_call[symbol, NoneType](dest, value, pe)
 
@@ -521,8 +511,8 @@ def nvshmem_get[
     //,
     scope: SHMEMScope,
 ](
-    dest: UnsafePointer[Scalar[dtype], _],
-    source: UnsafePointer[Scalar[dtype], _],
+    dest: Pointer[Scalar[dtype], _],
+    source: Pointer[Scalar[dtype], _],
     nelems: c_size_t,
     pe: c_int,
 ):
@@ -537,8 +527,8 @@ def nvshmem_get_nbi[
     //,
     scope: SHMEMScope,
 ](
-    dest: UnsafePointer[Scalar[dtype], _],
-    source: UnsafePointer[Scalar[dtype], _],
+    dest: Pointer[Scalar[dtype], _],
+    source: Pointer[Scalar[dtype], _],
     nelems: c_size_t,
     pe: c_int,
 ):
@@ -550,7 +540,7 @@ def nvshmem_get_nbi[
 
 def nvshmem_g[
     dtype: DType
-](source: UnsafePointer[Scalar[dtype], _], pe: c_int) -> Scalar[dtype]:
+](source: Pointer[Scalar[dtype], _], pe: c_int) -> Scalar[dtype]:
     comptime symbol = _dtype_to_nvshmem_type["nvshmem_", dtype, "_g"]()
     return external_call[symbol, Scalar[dtype]](source, pe)
 
@@ -563,21 +553,21 @@ def nvshmem_g[
 
 @extern("nvshmemx_signal_op")
 def nvshmemx_signal_op(
-    sig_addr: UnsafePointer[UInt64, MutAnyOrigin],
+    sig_addr: MutPointer[UInt64, MutAnyOrigin],
     signal: UInt64,
     sig_op: c_int,
     pe: c_int,
-) abi("C"):
+) abi(.c):
     ...
 
 
 def nvshmem_put_signal_nbi[
     dtype: DType
 ](
-    dest: UnsafePointer[Scalar[dtype], _],
-    source: UnsafePointer[Scalar[dtype], _],
+    dest: Pointer[Scalar[dtype], _],
+    source: Pointer[Scalar[dtype], _],
     nelems: Int,
-    sig_addr: UnsafePointer[UInt64, _],
+    sig_addr: Pointer[UInt64, _],
     signal: UInt64,
     sig_op: c_int,
     pe: c_int,
@@ -628,8 +618,8 @@ def nvshmemx_barrier_all_on_stream(stream: CUstream):
 
 @extern("nvshmem_signal_wait_until")
 def nvshmem_signal_wait_until(
-    sig_addr: UnsafePointer[UInt64, MutAnyOrigin], cmp: c_int, cmp_value: UInt64
-) abi("C"):
+    sig_addr: MutPointer[UInt64, MutAnyOrigin], cmp: c_int, cmp_value: UInt64
+) abi(.c):
     ...
 
 
@@ -640,5 +630,5 @@ def nvshmem_signal_wait_until(
 
 
 @extern("nvshmem_fence")
-def nvshmem_fence() abi("C"):
+def nvshmem_fence() abi(.c):
     ...

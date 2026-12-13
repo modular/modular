@@ -20,8 +20,8 @@ from typing import ClassVar, Literal
 from max.dtype import DType
 from max.graph import DeviceRef
 from max.graph.weights import WeightData
-from max.nn.kv_cache import KVCacheParams
-from max.nn.transformer import ReturnLogits
+from max.nn.kv_cache import KVCacheParamInterface
+from max.nn.outputs import ReturnLogits
 from max.pipelines.architectures.llama3.model_config import Llama3Config
 from max.pipelines.lib import MAXModelConfig, PipelineConfig
 from max.pipelines.lib.config.model_config import _select_quantization_encoding
@@ -91,7 +91,6 @@ class Idefics3VisionConfig:
         text_config_hidden_size: int,
     ) -> Idefics3VisionConfig:
         """Initialize Idefics3VisionConfig from HuggingFace config."""
-
         quantization_encoding = _select_quantization_encoding(
             pipeline_config.model, Idefics3Config.DEFAULT_ENCODING
         )
@@ -161,7 +160,7 @@ class Idefics3Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
         total_patches = patches_per_side * patches_per_side
         return total_patches // (self.scale_factor * self.scale_factor)
 
-    def get_kv_params(self) -> KVCacheParams:
+    def get_kv_params(self) -> KVCacheParamInterface:
         """Returns the KV cache parameters from the embedded text config."""
         return self.text_config.get_kv_params()
 
@@ -179,11 +178,16 @@ class Idefics3Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
         cls,
         pipeline_config: PipelineConfig,
         model_config: MAXModelConfig | None = None,
+        *,
+        max_seq_len: int,
     ) -> Self:
         """Initializes an Idefics3Config instance from pipeline configuration.
 
         Args:
             pipeline_config: The MAX Engine pipeline configuration.
+            model_config: The MAX model configuration, or none to read it
+                from ``pipeline_config.model``.
+            max_seq_len: The maximum sequence length the config allows.
 
         Returns:
             An Idefics3Config instance with fields initialized from config.
@@ -202,7 +206,7 @@ class Idefics3Config(ArchVLConfigWithTextSubconfig, ArchConfigWithKVCache):
             huggingface_config, "text_config", huggingface_config
         )
         text_config = Llama3Config.initialize_from_config(
-            pipeline_config, hf_text_config
+            pipeline_config, hf_text_config, max_seq_len=max_seq_len
         )
 
         vision_config = Idefics3VisionConfig.initialize_from_config(

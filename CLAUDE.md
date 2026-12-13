@@ -25,7 +25,7 @@ All builds use the `./bazelw` wrapper from the repository root:
 
 # Build specific targets
 ./bazelw build //max/kernels/...
-./bazelw build //mojo/stdlib/...
+./bazelw build //Mojo/stdlib/...
 
 # Run tests
 ./bazelw test //...
@@ -57,9 +57,9 @@ pixi run test              # Run tests
 pixi run hello             # Run hello.mojo
 
 # Common Pixi tasks available in different directories:
-# - /mojo/: build, tests, examples, benchmarks
+# - /Mojo/: tests, format
 # - /max/examples/*/: main, test, hello, dev-server, format
-# - /mojo/examples/*/: main, test, hello, dev-server, format
+# - /Mojo/examples/*/: main, test, hello, dev-server, format
 
 # List available tasks
 pixi task list
@@ -87,9 +87,9 @@ docker run --gpus=1 -p 8000:8000 docker.modular.com/modular/max-nvidia-full:late
 
 ```text
 modular/
-├── mojo/                    # Mojo programming language
+├── Mojo/                    # Mojo programming language
 │   ├── stdlib/              # Standard library implementation
-│   ├── docs/                # User documentation (mojolang.org)
+│   ├── docs/                # Docs: site/ (mojolang.org) and contributor guides
 │   ├── proposals/           # Language proposals (RFCs)
 │   ├── examples/            # Mojo usage examples
 │   └── integration-test/    # Integration tests
@@ -184,7 +184,6 @@ python max/kernels/benchmarks/autotune/kbench.py benchmarks/gpu/linalg/bench_mat
 - Avoid deprecated types like `Tensor` (use modern alternatives)
 - Follow value semantics and ownership conventions
 - Use `Origin` parameters (`ImmOrigin`/`MutOrigin`) with `Pointer` in APIs
-- Prefer `Pointer` to the deprecated `UnsafePointer` alias
 
 ### MAX Kernel Development
 
@@ -213,11 +212,11 @@ Many benchmarks and tests use compile-time defines:
 
 Currently accepting contributions for:
 
-- Mojo standard library (`/mojo/stdlib/`)
+- Mojo standard library (`/Mojo/stdlib/`)
 - MAX accelerator library (`/max/kernels/`)
 - MAX API and models (`/max/`)
-- Code examples (`/max/examples/`, `/mojo/examples/`)
-- Mojo documentation (`/mojo/docs/`)
+- Code examples (`/max/examples/`, `/Mojo/examples/`)
+- Mojo documentation (`/Mojo/docs/site/`)
 
 Each area has its own guidelines in the nearest `CONTRIBUTING.md`; the root
 `CONTRIBUTING.md` is the full contributor guide. Other areas are not open for

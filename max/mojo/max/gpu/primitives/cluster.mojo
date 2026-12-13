@@ -22,23 +22,23 @@ with careful consideration of the underlying hardware synchronization mechanisms
 """
 
 from std.bit import next_power_of_two
-from std.gpu import thread_idx
-from std.gpu.primitives.warp import _ReduceFn
 from std.memory import bitcast
 from std.sys import _RegisterPackType, llvm_intrinsic, size_of
 from max.gpu.sync import barrier
 from std.sys._assembly import inlined_assembly
 from std.sys.info import _is_sm_9x_or_newer, _is_sm_100x_or_newer
 
+from std.utils.coord import Coord
 
-from std.utils.index import IndexList, product
+from max.gpu import thread_idx
+from max.gpu.primitives.warp import _ReduceFn
 
 # ===-----------------------------------------------------------------------===#
 #  1D ctaid in a cluster
 # ===-----------------------------------------------------------------------===#
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def block_rank_in_cluster() -> UInt32:
     """Returns the unique identifier (rank) for the current thread block within its cluster.
 
@@ -62,7 +62,7 @@ def block_rank_in_cluster() -> UInt32:
     ]()
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def elect_one_sync() -> Bool:
     """Elects a single thread within a warp to perform an operation.
 
@@ -81,7 +81,7 @@ def elect_one_sync() -> Bool:
     return Bool(__mlir_op.`nvvm.elect.sync`[_type=__mlir_type.`i1`]())
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def elect_one_sync_with_mask(mask: UInt32 = 0xFFFFFFFF) -> Bool:
     """Elects a single thread within a warp to perform an operation.
 
@@ -112,7 +112,7 @@ def elect_one_sync_with_mask(mask: UInt32 = 0xFFFFFFFF) -> Bool:
     return Bool(is_elected)
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def cluster_arrive_relaxed():
     """Signals arrival at a cluster synchronization point with relaxed memory ordering.
 
@@ -129,7 +129,7 @@ def cluster_arrive_relaxed():
     ]()
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def cluster_arrive():
     """Signals arrival at a cluster synchronization point with memory ordering guarantees.
 
@@ -145,7 +145,7 @@ def cluster_arrive():
     ]()
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def cluster_wait():
     """Waits for all thread blocks in the cluster to arrive at the synchronization point.
 
@@ -161,7 +161,7 @@ def cluster_wait():
     ]()
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def cluster_sync():
     """Performs a full cluster synchronization with memory ordering guarantees.
 
@@ -173,7 +173,7 @@ def cluster_sync():
     cluster_wait()
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def cluster_sync_relaxed():
     """Performs a full cluster synchronization with relaxed memory ordering.
 
@@ -185,7 +185,7 @@ def cluster_sync_relaxed():
     cluster_wait()
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def cluster_sync_acquire():
     """Acquires the cluster sync proxy.
 
@@ -202,7 +202,7 @@ def cluster_sync_acquire():
     ]()
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def cluster_sync_release():
     """Release the cluster sync proxy.
 
@@ -218,9 +218,9 @@ def cluster_sync_release():
     ]()
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def clusterlaunchcontrol_query_cancel_is_canceled(
-    result: Pointer[mut=True, UInt128, _, address_space=AddressSpace.SHARED]
+    result: Pointer[mut=True, UInt128, _, address_space=.shared]
 ) -> UInt32:
     """Decodes the cancellation request.
 
@@ -253,12 +253,10 @@ def clusterlaunchcontrol_query_cancel_is_canceled(
     return ret_val
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def clusterlaunchcontrol_query_cancel_get_first_ctaid[
     id: String
-](
-    result: Pointer[mut=True, UInt128, _, address_space=AddressSpace.SHARED]
-) -> UInt32:
+](result: Pointer[mut=True, UInt128, _, address_space=.shared]) -> UInt32:
     """Decodes the cancellation request.
 
     Parameters:
@@ -300,9 +298,9 @@ def clusterlaunchcontrol_query_cancel_get_first_ctaid[
     return ret_val
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def clusterlaunchcontrol_query_cancel_get_first_ctaid_v4(
-    result: Pointer[mut=True, UInt128, _, address_space=AddressSpace.SHARED],
+    result: Pointer[mut=True, UInt128, _, address_space=.shared],
 ) -> Tuple[UInt32, UInt32, UInt32]:
     """Decodes the cancellation request.
 
@@ -338,12 +336,12 @@ def clusterlaunchcontrol_query_cancel_get_first_ctaid_v4(
     )
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def clusterlaunchcontrol_try_cancel[
     multicast: Bool = False
 ](
-    result: Pointer[mut=True, UInt128, _, address_space=AddressSpace.SHARED],
-    mbar: Pointer[mut=True, Int64, _, address_space=AddressSpace.SHARED],
+    result: Pointer[mut=True, UInt128, _, address_space=.shared],
+    mbar: Pointer[mut=True, Int64, _, address_space=.shared],
 ):
     """Requests to atomically cancel the cluster launch if it has not started running yet.
 
@@ -375,9 +373,9 @@ def clusterlaunchcontrol_try_cancel[
     ](Int32(Int(result)), Int32(Int(mbar)))
 
 
-@always_inline("nodebug")
+@inline(.nodebug)
 def cluster_mask_base[
-    cluster_shape: IndexList[3],
+    cluster_shape: Coord,
     axis: Int,
 ]() -> UInt16:
     """Computes the base mask for a cluster. Base mask in an axis masks
@@ -401,18 +399,19 @@ def cluster_mask_base[
 
     """
     comptime assert axis in (0, 1), "axis must be one of 0, 1"
+    comptime assert cluster_shape.rank == 3, "the cluster shape has three axes"
 
     comptime assert (
-        product(cluster_shape) <= 16
+        cluster_shape.product() <= 16
     ), "cluster size must be less than or equal to 16"
 
     comptime if axis == 0:
-        return UInt16((1 << cluster_shape[0]) - 1)
+        return UInt16((1 << Int(cluster_shape[0])) - 1)
 
     var mask: UInt16 = 0
 
-    comptime for i in range(cluster_shape[1]):
-        mask |= UInt16(1 << (i * cluster_shape[0]))
+    comptime for i in range(Int(cluster_shape[1])):
+        mask |= UInt16(1 << (i * Int(cluster_shape[0])))
 
     return mask
 
@@ -432,40 +431,11 @@ def cluster_mask_base[
 # `(P,1,1)` cluster shape this equals `block_idx.x % P` (see `splitk_partition_idx`).
 
 
-@always_inline
-def cluster_remote_smem_addr(local_addr: UInt32, peer_rank: UInt32) -> UInt32:
-    """Map a local `.shared` byte address to peer `peer_rank`'s window in the cluster.
-
-    Wraps `mapa.shared::cluster.u32`. `local_addr` is the 32-bit shared-state-space
-    address of an object in *this* CTA's shared memory (e.g. `UInt32(Int(ptr))`); the
-    result is the corresponding `.shared::cluster` address of the same object in CTA
-    `peer_rank`'s shared memory. Pure address arithmetic; no memory access.
-
-    Args:
-        local_addr: The 32-bit shared-state-space address of an object in
-            this CTA's shared memory.
-        peer_rank: Cluster rank of the CTA whose shared-memory window the
-            address maps into.
-
-    Returns:
-        The `.shared::cluster` address of the same object in CTA
-        `peer_rank`'s shared memory.
-    """
-    return inlined_assembly[
-        "mapa.shared::cluster.u32 $0, $1, $2;",
-        UInt32,
-        constraints="=r,r,r",
-        has_side_effect=False,
-    ](local_addr, peer_rank)
-
-
-@always_inline
+@inline(.always)
 def load_cluster_smem[
     dtype: DType, width: Int
 ](
-    local_ptr: Pointer[
-        mut=True, Scalar[dtype], _, address_space=AddressSpace.SHARED
-    ],
+    local_ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     peer_rank: UInt32,
 ) -> SIMD[dtype, width]:
     """Load `width` elements from peer `peer_rank`'s shared memory at `local_ptr`.
@@ -496,7 +466,7 @@ def load_cluster_smem[
         size_of[dtype]() == 4
     ), "load_cluster_smem supports only 32-bit element dtypes"
     var base: UInt32 = UInt32(Int(local_ptr))
-    var words: SIMD[DType.uint32, width] = {}
+    var words: SIMD[.uint32, width] = {}
     # Fuse `mapa` + `ld.shared::cluster.{v4,v2,b32}` into ONE asm block per group
     # so the rebased `.shared::cluster` address stays in a `.reg` local and never
     # round-trips through a Mojo SSA general register. The split form (a `mapa`
@@ -558,13 +528,11 @@ def load_cluster_smem[
     return bitcast[dtype, width](words)
 
 
-@always_inline
+@inline(.always)
 def store_cluster_smem[
     dtype: DType, width: Int
 ](
-    local_ptr: Pointer[
-        mut=True, Scalar[dtype], _, address_space=AddressSpace.SHARED
-    ],
+    local_ptr: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     peer_rank: UInt32,
     val: SIMD[dtype, width],
 ):
@@ -591,7 +559,7 @@ def store_cluster_smem[
         size_of[dtype]() == 4
     ), "store_cluster_smem supports only 32-bit element dtypes"
     var base: UInt32 = UInt32(Int(local_ptr))
-    var words = bitcast[DType.uint32, width](val)
+    var words = bitcast[.uint32, width](val)
     # Fused `mapa` + `st.shared::cluster.{v4,v2,b32}`, widest-first (see
     # `load_cluster_smem` for why the split form is unsafe in the dense kernel;
     # mirrors `layout/tma_async.mojo`).
@@ -645,7 +613,7 @@ def store_cluster_smem[
         ](base + UInt32(4 * o1), peer_rank, words[o1])
 
 
-@always_inline
+@inline(.always)
 def cluster_allreduce[
     dtype: DType,
     width: SIMDLength,
@@ -654,9 +622,7 @@ def cluster_allreduce[
     cluster_size: Int,
     need_tail_sync: Bool = True,
 ](
-    slot: Pointer[
-        mut=True, Scalar[dtype], _, address_space=AddressSpace.SHARED
-    ],
+    slot: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     vals: SIMD[dtype, width],
 ) -> SIMD[dtype, width]:
     """Combines one block-reduced vector across every CTA of a cluster.
@@ -736,7 +702,7 @@ def cluster_allreduce[
         return acc
 
 
-@always_inline
+@inline(.always)
 def cluster_allgather[
     dtype: DType,
     width: SIMDLength,
@@ -744,9 +710,7 @@ def cluster_allgather[
     cluster_size: Int,
     need_tail_sync: Bool = True,
 ](
-    slot: Pointer[
-        mut=True, Scalar[dtype], _, address_space=AddressSpace.SHARED
-    ],
+    slot: Pointer[mut=True, Scalar[dtype], _, address_space=.shared],
     vals: SIMD[dtype, width],
 ) -> SIMD[dtype, width * next_power_of_two(cluster_size)]:
     """Gathers one block-reduced vector from every CTA of a cluster.

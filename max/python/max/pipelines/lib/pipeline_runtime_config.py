@@ -16,13 +16,19 @@
 from __future__ import annotations
 
 import os
+from itertools import pairwise
+from typing import Literal
 
-from max.config import ConfigFileModel
-from max.pipelines.diffusion.cache import DenoisingCacheConfig
-from max.pipelines.modeling.config_enums import PipelineRole
-from pydantic import Field, PrivateAttr
+from max.config import ConfigModel
+from max.pipelines.diffusion.config import (
+    DEFAULT_DENOISING_CACHE_CONFIG,
+    DenoisingCacheConfig,
+)
+from max.pipelines.modeling.config_enums import EagerValidatorMode
+from pydantic import ConfigDict, Field, PrivateAttr, model_validator
+from typing_extensions import Self
 
-# Default max batch input tokens for chunked prefill and memory estimation.
+#: Default max batch input tokens for chunked prefill and memory estimation.
 DEFAULT_MAX_BATCH_INPUT_TOKENS = 8192
 
 # Sentinel value users can pass to ``reasoning_parser`` / ``tool_parser`` to
@@ -30,21 +36,35 @@ DEFAULT_MAX_BATCH_INPUT_TOKENS = 8192
 # is matched case-insensitively (e.g. ``"none"``, ``"None"``, ``"NONE"``).
 DISABLE_PARSER_SENTINEL = "none"
 
+_ENV_FLAG_TRUE = ("1", "true", "on", "yes")
 
-class PipelineRuntimeConfig(ConfigFileModel):
+
+def _env_flag(name: str) -> bool:
+    """Returns whether environment variable ``name`` is set to a true value."""
+    return os.environ.get(name, "").strip().lower() in _ENV_FLAG_TRUE
+
+
+def _check_buckets(name: str, buckets: list[int]) -> None:
+    if not buckets:
+        raise ValueError(
+            f"{name} must list at least one bucket when"
+            " enable_shape_bucketing is True"
+        )
+    # Two equal buckets would compile two graphs with one name.
+    if any(a >= b for a, b in pairwise(buckets)):
+        raise ValueError(f"{name} must be strictly increasing")
+    if buckets[0] <= 0:
+        raise ValueError(f"{name} must contain positive values")
+
+
+class PipelineRuntimeConfig(ConfigModel):
     """Model-agnostic runtime settings for pipeline execution.
 
     Contains batching, scheduling, and execution configuration that is
     independent of any particular model architecture.
     """
 
-    pipeline_role: PipelineRole = Field(
-        default="prefill_and_decode",
-        description=(
-            "Whether the pipeline should serve both a prefill or decode role or "
-            "both."
-        ),
-    )
+    model_config = ConfigDict(frozen=True)
 
     max_batch_size: int | None = Field(
         default=None,
@@ -62,7 +82,22 @@ class PipelineRuntimeConfig(ConfigFileModel):
             "``--export-mefs``. Every graph is initialized from its artifact "
             "instead of being compiled, so the compiling and the executing run "
             "can happen on different machines. The runs must build the same "
-            "graphs; a mismatch is an error rather than a silent recompile."
+            "graphs: a graph with no artifact raises, and so does an artifact "
+            "built from a different graph, kernel libraries or compile "
+            "options, or by a different MAX build."
+        ),
+    )
+
+    precompiled_mefs_verify_body: bool = Field(
+        default=True,
+        description=(
+            "Whether to check each reused artifact against the graph claiming "
+            "it, raising when the two runs built different programs rather "
+            "than initializing an artifact of some other computation. Turn it "
+            "off for a split whose compiling run builds its graphs under "
+            "virtual devices, whose memory plan and weight staging differ from "
+            "the executing run's even when the reused program is the right "
+            "one."
         ),
     )
 
@@ -109,18 +144,67 @@ class PipelineRuntimeConfig(ConfigFileModel):
         ),
     )
 
-    eplb_profile: bool = Field(
-        default_factory=lambda: (
-            os.getenv("MAX_SERVE_EPLB_PROFILE", "").lower()
-            in ("1", "true", "yes")
-        ),
+    ep_backend: str = Field(
+        default="nvshmem",
         description=(
-            "When True, enables expert-parallel load balancing (EPLB) MoE "
-            "routing histogram profiling in the pipeline. Mirrors "
-            "Settings.eplb_profile for pipeline code that doesn't have "
-            "access to Settings."
+            "The expert-parallel token exchange's backend: ``nvshmem``, or "
+            "the name of an alternate backend registered in "
+            "``max.nn.ep_backend``."
         ),
     )
+
+    ep_node_id: int = Field(
+        default=-1,
+        description=(
+            "This node's 0-based ID when expert parallelism spans nodes. An "
+            "export across nodes needs it, since each node's graph holds "
+            "only its own experts."
+        ),
+    )
+
+    ep_fuse_ffn_combine_send: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the MoE FFN performs the expert-parallel combine send "
+            "from its own epilogue, which drops the local staging tensor for "
+            "its output. Unset defaults ON except for a decode-only worker, "
+            "since the span it speeds up grows with tokens per expert."
+        ),
+    )
+
+    ep_shared_expert_side_stream: Literal["pre", "post"] | None = Field(
+        default=None,
+        description=(
+            "Run the shared expert of a model that dispatches with per-token "
+            "NVFP4 global scales on a side stream, so it overlaps the "
+            "expert-parallel collectives instead of serializing with the "
+            "dispatch. ``pre`` issues it before the dispatch, ``post`` before "
+            "the combine. Unset keeps it inline."
+        ),
+    )
+
+    ep_combine_quant: Literal["none", "fp8"] = Field(
+        default="none",
+        description=(
+            "Send the expert-parallel combine of a prefill-sized step back as "
+            "MXFP8 (E4M3 values with an E8M0 scale per 32 elements), about "
+            "half the bytes of bfloat16, at some accuracy cost. Small decode "
+            "steps stay exact. Only models that run the split combine read it."
+        ),
+    )
+
+    tp_reduce_scatter_quant: Literal["none", "int4", "fp8"] = Field(
+        default="none",
+        description=(
+            "Quantize each device's contribution to the tensor-parallel "
+            "reduce-scatter of a prefill-sized batch, in groups of 32 "
+            "elements: symmetric INT4 with a bf16 scale, or MXFP8. It cuts the "
+            "bytes the collective moves at the cost of accuracy; small decode "
+            "batches stay exact. Only models whose blocks reduce-scatter the "
+            "attention output read it."
+        ),
+    )
+
     ce_delay_ms: float = Field(
         default=0.0,
         description=(
@@ -170,14 +254,75 @@ class PipelineRuntimeConfig(ConfigFileModel):
         ),
     )
 
-    eplb_replicas_per_gpu: int = Field(
+    enable_spec_decode_mixed_batches: bool = Field(
+        default=False,
+        description=(
+            "When enabled with speculative decoding, prefill requests are "
+            "batched into decode steps (implies in-flight batching) and the "
+            "decode rows keep verifying their draft tokens instead of "
+            "advancing draft-less. Architectures that do not declare "
+            "``supports_spec_decode_mixed_batches`` fall back to plain "
+            "in-flight batching."
+        ),
+    )
+
+    prefill_coalesce_min_pending: int = Field(
         default=0,
         description=(
-            "Number of redundant expert replicas to add per GPU when EPLB is "
-            "active. 0 (default) means no replication. k > 0 adds k extras "
-            "per GPU; total redundant slots = k * ep_size (so num_redundant "
-            "is always a multiple of the device count, which the rebalance "
-            "algorithm requires)."
+            "Under in-flight batching the scheduler holds queued fresh "
+            "prefill requests until enough can share one decode step. "
+            "Prefills are released once this many are queued, counted across "
+            "the whole data-parallel group, since one eager step serves every "
+            "replica at once. A held prefill is also released after this many "
+            "decode steps so it never waits indefinitely, unless "
+            "prefill_coalesce_max_held_steps sets that deadline separately. "
+            "Holding keeps more steps pure decode so they can replay the "
+            "captured graph. A step holding a prefill request runs eager. "
+            "The default of 0 holds nothing back."
+        ),
+    )
+
+    prefill_coalesce_max_held_steps: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Ceiling on how many consecutive decode steps a prefill is held "
+            "before it is admitted regardless of how few are queued. This "
+            "splits the release deadline out of prefill_coalesce_min_pending, "
+            "which otherwise serves as both the queue depth that opens the "
+            "gate and the step count that expires it. The default of 0 falls "
+            "back to prefill_coalesce_min_pending."
+        ),
+    )
+
+    prefill_schedule_interval: int = Field(
+        default=1,
+        ge=1,
+        description=(
+            "Admit prefill work only on every Nth scheduler step. "
+            "Data-parallel ranks advance in lockstep, so prefill on any rank "
+            "stalls the whole group; confining it to a shared cadence leaves "
+            "the steps in between entirely to decode. A step with no decode "
+            "work anywhere admits prefill regardless, rather than run an "
+            "empty batch. The default of 1 admits prefill every step."
+        ),
+    )
+
+    eplb_redundant_experts_per_gpu: int = Field(
+        default=0,
+        description=(
+            "Extra expert slots per GPU that an EPLB MEF export records for "
+            "the serving engine's placement. Reserved: only 0 is implemented."
+        ),
+    )
+
+    eplb_count_expert_load: bool = Field(
+        default=False,
+        description=(
+            "When True, every expert-parallel dispatch adds each local expert "
+            "slot's routed-token count to a per-GPU running tally, one row "
+            "per layer, that the serving engine reads back. It needs a model "
+            "that passes its layer index to the dispatch."
         ),
     )
 
@@ -188,6 +333,18 @@ class PipelineRuntimeConfig(ConfigFileModel):
             "This value is used for chunked prefill and memory estimation."
         ),
     )
+
+    max_request_input_tokens: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Ceiling, in tokens, on how much of a single request is encoded "
+            "in one batch, so short requests still fit alongside a long "
+            "prefill instead of queueing behind it. 0 (default) disables the "
+            "cap. Requires chunked prefill."
+        ),
+    )
+    """Per-request ceiling on prefill tokens per batch (0 = off)."""
 
     use_experimental_kernels: str = Field(
         default=os.environ.get("USE_EXPERIMENTAL_KERNELS", "false"),
@@ -254,16 +411,45 @@ class PipelineRuntimeConfig(ConfigFileModel):
         ),
     )
 
-    fold_sampler_into_graph: bool = Field(
-        default=True,
+    enable_shape_bucketing: bool = Field(
+        default=False,
         description=(
-            "Fold greedy token selection (argmax) into the captured forward "
-            "graph so a single device-graph replay materializes the sampled "
-            "token, avoiding a separate sampler submission and its blocking "
-            "readback. Only takes effect for all-greedy decode batches on "
-            "architectures that emit the folded token output (Nemotron-H); "
-            "any non-greedy request falls back to the separate sampler. "
-            "Default on."
+            "Compile one graph per bucket size and pad each batch up to the "
+            "smallest bucket that holds it, for targets that need static "
+            "shapes at compile time. Requires ``prefill_seq_len_buckets`` and "
+            "``decode_batch_buckets``. Honored only by architectures that opt "
+            "in."
+        ),
+    )
+
+    prefill_seq_len_buckets: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Prefill token-count buckets for ``enable_shape_bucketing``, "
+            "strictly increasing. The largest must cover "
+            "``max_batch_input_tokens``. Repeat the flag once per bucket."
+        ),
+    )
+
+    decode_batch_buckets: list[int] = Field(
+        default_factory=list,
+        description=(
+            "Decode batch-size buckets for ``enable_shape_bucketing``, "
+            "strictly increasing. The largest must cover ``max_batch_size``. "
+            "Repeat the flag once per bucket."
+        ),
+    )
+
+    experimental_device_graph_synthesis: bool = Field(
+        default=False,
+        description=(
+            "Compile model graphs with device-graph synthesis: the compiled "
+            "model constructs a device graph directly and executes it on "
+            "model forward passes. This is an experimental alternative to the "
+            "capture/replay workflow. Honored only by "
+            "architectures that opt in, and mutually exclusive with "
+            "``device_graph_capture``. "
+            "Use ``--experimental-device-graph-synthesis`` to enable."
         ),
     )
 
@@ -275,56 +461,38 @@ class PipelineRuntimeConfig(ConfigFileModel):
         ),
     )
 
-    max_pending_futures: int = Field(
-        default=1,
-        description=(
-            "Maximum number of unrealized future-token placeholders a request "
-            "may hold at once. The default of 1 is the classic overlap-"
-            "scheduler depth: one forward in flight per request. A value of 2 "
-            "enables experimental schedule-ahead decoding in the overlap "
-            "pipeline: two forwards stay in flight and each step's outputs "
-            "are consumed one step late, for pure-greedy token-generation "
-            "batches only (other batches drain to the classic depth). Not "
-            "supported with speculative decoding; prefill-only workers pin "
-            "to 1."
-        ),
-    )
-
-    decode_stall_timeout_s: float | None = Field(
-        default=float(os.environ["MODULAR_DECODE_STALL_TIMEOUT_S"])
-        if "MODULAR_DECODE_STALL_TIMEOUT_S" in os.environ
-        else None,
-        description=(
-            "Seconds of no-batch-activity after which the decode worker exits "
-            "to trigger a pod restart. ``None`` (the default) disables the "
-            "watchdog. Set with the ``MODULAR_DECODE_STALL_TIMEOUT_S`` environment "
-            "variable."
-        ),
-    )
-
-    decode_request_ttl_s: float | None = Field(
-        default=float(os.environ["MODULAR_DECODE_REQUEST_TTL_S"])
-        if "MODULAR_DECODE_REQUEST_TTL_S" in os.environ
-        else None,
-        description=(
-            "Per-request TTL in seconds for the decode-side ``prefill_reqs`` "
-            "and ``inflight_transfers`` dicts. Entries older than this are "
-            "evicted individually (KV blocks released, failure surfaced to "
-            "the client) before the stall watchdog fires. ``None`` (the "
-            "default) disables eviction. Set with the "
-            "``MODULAR_DECODE_REQUEST_TTL_S`` environment variable."
-        ),
-    )
-
-    enable_overlap_scheduler: bool = Field(
-        default=False,
+    enable_overlap_scheduler: bool | None = Field(
+        default=None,
         description=(
             "Whether to enable the overlap scheduler. This feature allows the scheduler "
             "to run alongside GPU execution. This helps improve GPU utilization. "
             "This is an experimental feature which may crash and burn. "
-            "This feature will be enabled by default for some selected architectures. "
-            "You can forcibly disable this by setting "
-            "``--no-enable-overlap-scheduler --force``."
+            "When unset, the architecture decides, and most turn it on. "
+            "Device graph capture turns it on too. "
+            "You can disable this by setting ``--no-enable-overlap-scheduler``."
+        ),
+    )
+
+    disable_overlap: bool = Field(
+        default_factory=lambda: _env_flag("MAX_DISABLE_OVERLAP"),
+        description=(
+            "Keeps the overlap pipeline but synchronizes after every model "
+            "execution, so CPU work no longer overlaps GPU work and throughput "
+            "drops. Device graph capture runs only in the overlap pipeline, so "
+            "this is how to run capture without overlap when debugging. "
+            "Defaults from the ``MAX_DISABLE_OVERLAP`` environment variable. "
+            "Has no effect when the overlap scheduler is off."
+        ),
+    )
+
+    disable_vendor_blas_fallback: bool = Field(
+        default_factory=lambda: _env_flag("MODULAR_DISABLE_VENDOR_FALLBACK"),
+        description=(
+            "Compiles kernels without the matmul vendor-BLAS fallback by "
+            "passing the ``MODULAR_DISABLE_VENDOR_FALLBACK`` define to the "
+            "kernel compile. Always on for device graph capture on HIP. "
+            "Defaults from the ``MODULAR_DISABLE_VENDOR_FALLBACK`` environment "
+            "variable."
         ),
     )
 
@@ -359,7 +527,9 @@ class PipelineRuntimeConfig(ConfigFileModel):
         description=(
             "Whether a below-threshold CE step with work on 2+ replicas "
             "runs immediately with each replica's chunk size reduced to "
-            "the balance level, deferring only the excess. When False, "
+            "the balance level, deferring only the excess. The balance level "
+            "must be at least ``chunked_prefill_min_chunk_size``, or half of "
+            "``max_batch_input_tokens`` when that is 0. When False, "
             "such steps are held whole until the threshold is met, a "
             "deadline expires, or there is nothing else to run. Only "
             "consulted when ``dp_ce_balance_timeout_ms`` > 0."
@@ -388,12 +558,34 @@ class PipelineRuntimeConfig(ConfigFileModel):
     )
 
     prefer_module_v3: bool = Field(
+        default=True,
+        description=(
+            "Whether to prefer the ModuleV3 architecture over the graph API architecture. "
+            "When ``True`` (default), the server uses the ModuleV3 architecture when "
+            "available and falls back to the graph API architecture. When ``False``, "
+            "the server uses the graph API architecture when available."
+        ),
+    )
+
+    eager: bool = Field(
         default=False,
         description=(
-            "Whether to prefer the eager API architecture over the graph API architecture. "
-            "When ``False`` (default), the inference server uses the graph API architecture. "
-            "When ``True``, the server uses the eager API architecture when available and "
-            "falls back to the graph API architecture."
+            "Run the decoder op by op instead of as a compiled graph, so a "
+            "debugger stopped inside a module's ``forward()`` sees real "
+            "values. Meant for debugging with ``max generate`` and "
+            "``AutoModel``, and much slower than the compiled graph. Runs "
+            "ModuleV3 architectures. The sampler stays compiled."
+        ),
+    )
+
+    eager_usage_validator: EagerValidatorMode = Field(
+        default=EagerValidatorMode.INIT_ONLY,
+        description=(
+            "Configure when to use the eager usage validator, which reports "
+            "unsafe API usage. ``init-only`` (default) validates model "
+            "initialization only; ``enabled`` validates both model "
+            "initialization and every request, at the cost of Python overhead "
+            "on the serving path; ``disabled`` turns it off."
         ),
     )
 
@@ -528,10 +720,10 @@ class PipelineRuntimeConfig(ConfigFileModel):
     )
 
     denoising_cache: DenoisingCacheConfig = Field(
-        default_factory=DenoisingCacheConfig,
+        default=DEFAULT_DENOISING_CACHE_CONFIG,
         description=(
-            "Cache configuration for diffusion model denoising "
-            "(FBCache, TaylorSeer)."
+            "Resolved denoising-cache config. Construction fills this from "
+            "top-level settings and architecture defaults."
         ),
     )
 
@@ -539,3 +731,36 @@ class PipelineRuntimeConfig(ConfigFileModel):
     """The section name to use when loading this config from a MAXConfig file.
     This is used to differentiate between different config sections in a single
     MAXConfig file."""
+
+    @model_validator(mode="after")
+    def _validate_shape_buckets(self) -> Self:
+        if not self.enable_shape_bucketing:
+            return self
+        prefill = self.prefill_seq_len_buckets
+        decode = self.decode_batch_buckets
+        _check_buckets("prefill_seq_len_buckets", prefill)
+        _check_buckets("decode_batch_buckets", decode)
+        # A batch no bucket holds fails bucket selection at run time.
+        if prefill[-1] < self.max_batch_input_tokens:
+            raise ValueError(
+                f"largest prefill bucket ({prefill[-1]}) must be >="
+                f" max_batch_input_tokens ({self.max_batch_input_tokens})"
+            )
+        if self.max_batch_size is not None and decode[-1] < self.max_batch_size:
+            raise ValueError(
+                f"largest decode bucket ({decode[-1]}) must be >="
+                f" max_batch_size ({self.max_batch_size})"
+            )
+        return self
+
+    @property
+    def max_num_input_tokens(self) -> int | None:
+        """Tokens one forward encodes, or None when a prompt is encoded whole.
+
+        Chunked prefill cuts a CE batch at ``max_batch_input_tokens``, which is
+        also what a request has to be allocated for. Without it a prompt is
+        admitted in full, so nothing bounds the allocation.
+        """
+        if not self.enable_chunked_prefill:
+            return None
+        return self.max_batch_input_tokens

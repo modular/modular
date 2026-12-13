@@ -41,31 +41,51 @@ class WeightPathParser:
 
         For example:
 
-        .. code-block:: pycon
+        .. code-block:: python
 
-            >>> WeightPathParser.parse("org/model", "path/to/weights.safetensors")
-            (["path/to/weights.safetensors"], None)
+            from pathlib import Path
 
-            >>> WeightPathParser.parse("org/model", ["path/to/weights1.safetensors", "path/to/weights2.safetensors"])
-            (["path/to/weights1.safetensors", "path/to/weights2.safetensors"], None)
+            from max.pipelines.weights.weight_path_parser import WeightPathParser
 
-            >>> WeightPathParser.parse("org/model", Path("path/to/weights.safetensors"))
-            ([Path("path/to/weights.safetensors")], None)
+            WeightPathParser.parse("org/model", "path/to/weights.safetensors")
+            # -> ([Path("path/to/weights.safetensors")], None)
 
-            >>> WeightPathParser.parse("org/model", "org/model/weights.safetensors")
-            ([Path("weights.safetensors")], "org/model")
+            WeightPathParser.parse(
+                "org/model",
+                ["path/to/weights1.safetensors", "path/to/weights2.safetensors"],
+            )
+            # -> ([Path("path/to/weights1.safetensors"),
+            #      Path("path/to/weights2.safetensors")], None)
 
-            >>> WeightPathParser.parse("org/model", ["local_weights.safetensors", "other_org/other_model/remote_weights.safetensors"])
-            ([Path("local_weights.safetensors"), Path("remote_weights.safetensors")], "other_org/other_model")
+            WeightPathParser.parse("org/model", Path("path/to/weights.safetensors"))
+            # -> ([Path("path/to/weights.safetensors")], None)
+
+            # A path under model_path's own repo is relative to that repo.
+            WeightPathParser.parse("org/model", "org/model/weights.safetensors")
+            # -> ([Path("weights.safetensors")], None)
+
+            WeightPathParser.parse(
+                "org/model",
+                [
+                    "local_weights.safetensors",
+                    "other_org/other_model/remote_weights.safetensors",
+                ],
+            )
+            # -> ([Path("local_weights.safetensors"),
+            #      Path("remote_weights.safetensors")], "other_org/other_model")
 
         When the weight path does not have a Hugging Face prefix,
         ``file_exists`` returns ``False`` and the whole path is treated as a
         local path:
 
-        .. code-block:: pycon
+        .. code-block:: python
 
-            >>> WeightPathParser.parse("org/model", "very/nested/subfolder/another_nested/weights.safetensors")
-            ([Path("very/nested/subfolder/another_nested/weights.safetensors")], None)
+            WeightPathParser.parse(
+                "org/model",
+                "very/nested/subfolder/another_nested/weights.safetensors",
+            )
+            # -> ([Path("very/nested/subfolder/another_nested/weights.safetensors")],
+            #     None)
 
         If ``model_path`` is empty and the repo ID cannot be derived, a
         ``ValueError`` is raised.
@@ -151,7 +171,11 @@ class WeightPathParser:
 
             if model_path != "" and repo_id == model_path:
                 return Path(file_name), None
-            elif huggingface_hub.file_exists(repo_id, file_name):
+            # Check the local cache first: file_exists is a network call that
+            # raises under HF_HUB_OFFLINE even when the file is cached.
+            elif isinstance(
+                huggingface_hub.try_to_load_from_cache(repo_id, file_name), str
+            ) or huggingface_hub.file_exists(repo_id, file_name):
                 return Path(file_name), repo_id
             elif model_path == "":
                 raise ValueError(error_message)

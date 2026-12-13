@@ -12,45 +12,46 @@
 # ===----------------------------------------------------------------------=== #
 
 from max.gpu.host import DeviceContext
-from std.gpu import block_idx, thread_idx
+from max.gpu import block_idx, thread_idx
 from layout import *
 
 
-def gpu_kernel(
-    dst: UnsafePointer[Float32, MutAnyOrigin],
-    rhs: UnsafePointer[Float32, ImmutAnyOrigin],
-    lhs: UnsafePointer[Float32, ImmutAnyOrigin],
+def gpu_kernel[
+    dst_origin: MutOrigin, rhs_origin: ImmOrigin, lhs_origin: ImmOrigin
+](
+    dst: MutPointer[Float32, dst_origin],
+    rhs: ImmPointer[Float32, rhs_origin],
+    lhs: ImmPointer[Float32, lhs_origin],
 ):
     dst[block_idx.x * 4 + thread_idx.x] = (
         rhs[block_idx.x * 4 + thread_idx.x]
         + lhs[block_idx.x * 4 + thread_idx.x]
     )
 
-    _ = LayoutTensor[DType.float32, Layout(IntTuple(16, 1), IntTuple(1, 1))](
-        dst
-    )
+    _ = TileTensor(dst, row_major[16, 1]())
 
 
 def main() raises:
     with DeviceContext() as ctx:
-        var vec_a_ptr = alloc[Float32](16)
-        var vec_b_ptr = alloc[Float32](16)
-        var vec_c_ptr = alloc[Float32](16)
+        var vec_a_ptr = List[Float32](length=16, fill_with=lambda i: Float32(i))
+        var vec_b_ptr = List[Float32](length=16, fill_with=lambda i: Float32(i))
+        var vec_c_ptr = List(length=16, fill=Float32(0))
 
-        var vec_a_dev = ctx.enqueue_create_buffer[DType.float32](16)
-        var vec_b_dev = ctx.enqueue_create_buffer[DType.float32](16)
-        var vec_c_dev = ctx.enqueue_create_buffer[DType.float32](16)
-
-        for i in range(16):
-            vec_a_ptr[i] = Float32(i)
-            vec_b_ptr[i] = Float32(i)
-            vec_c_ptr[i] = 0
+        var vec_a_dev = ctx.enqueue_create_buffer[.float32](16)
+        var vec_b_dev = ctx.enqueue_create_buffer[.float32](16)
+        var vec_c_dev = ctx.enqueue_create_buffer[.float32](16)
 
         ctx.enqueue_copy(vec_a_dev, vec_a_ptr)
         ctx.enqueue_copy(vec_b_dev, vec_b_ptr)
         ctx.enqueue_copy(vec_c_dev, vec_c_ptr)
 
-        ctx.enqueue_function[gpu_kernel](
+        ctx.enqueue_function[
+            gpu_kernel[
+                dst_origin=origin_of(vec_c_dev),
+                rhs_origin=origin_of(vec_a_dev),
+                lhs_origin=origin_of(vec_b_dev),
+            ]
+        ](
             vec_c_dev,
             vec_a_dev,
             vec_b_dev,

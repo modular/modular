@@ -20,8 +20,9 @@ from std.testing import assert_almost_equal
 
 
 def _linspace_fill[dtype: DType](mut buff: TileTensor[mut=True, dtype, ...]):
+    var flat = buff.reshape(row_major(buff.num_elements()))
     for i in range(buff.num_elements()):
-        buff.raw_store(i, Scalar[dtype](i))
+        flat.store((i,), Scalar[dtype](i))
 
 
 def _get_test_name[
@@ -35,20 +36,16 @@ def _get_test_name[
         (
             "_dynamic"
             + " x "
-            + String(shape_b[1]) if not shape_c.element_types[
-                0
-            ].is_static_value else " x "
+            + String(shape_b[1]) if not shape_c.Ts[0].is_static_value else " x "
             + String(shape_b[1])
         ),
         (
             "_dynamic"
             + " x "
-            + String(shape_a[1]) if not shape_b.element_types[
-                1
-            ].is_static_value else " x "
+            + String(shape_a[1]) if not shape_b.Ts[1].is_static_value else " x "
             + String(shape_a[1])
         ),
-        "_dynamic" if not shape_a.element_types[1].is_static_value else "",
+        "_dynamic" if not shape_a.Ts[1].is_static_value else "",
         ", ... ",
     )
 
@@ -114,10 +111,10 @@ def matmul_test_case[
 def create_matmul_test_case[
     MType: CoordLike, NType: CoordLike, KType: CoordLike, //, dtype: DType
 ](ctx: DeviceContext, m: MType, n: NType, k: KType) raises:
-    matmul_test_case[DType.float32,](Coord(m, n), Coord(m, k), Coord(k, n), ctx)
+    matmul_test_case[.float32,](Coord(m, n), Coord(m, k), Coord(k, n), ctx)
 
 
 def main() raises:
     with DeviceContext() as ctx:
-        create_matmul_test_case[DType.float32](ctx, Int(8), Idx[8], Idx[4])
-        create_matmul_test_case[DType.float32](ctx, Int(16), Idx[16], Idx[8])
+        create_matmul_test_case[.float32](ctx, Int(8), Idx[8], Idx[4])
+        create_matmul_test_case[.float32](ctx, Int(16), Idx[16], Idx[8])

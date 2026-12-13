@@ -19,14 +19,13 @@ rows [valid, BM) == 0 (the partial-tile zero-fill the LT path produces).
 """
 
 from layout import TensorLayout, TileTensor
-from layout.tile_tensor import stack_allocation as tt_stack_alloc
-from layout.tile_layout import (
+from layout.layout import (
     Layout as InternalLayout,
     row_major as tt_row_major,
 )
 from layout.tile_io import copy_dram_to_sram_async
 from layout.coord import ComptimeInt, Coord, Idx
-from std.gpu import block_idx, thread_idx
+from max.gpu import thread_idx
 from max.gpu.host import DeviceContext
 from max.gpu.sync import barrier
 from max.gpu.memory import (
@@ -34,7 +33,6 @@ from max.gpu.memory import (
     async_copy_wait_all,
     external_memory,
 )
-from std.memory import UnsafePointer
 from std.utils.index import IndexList
 from std.sys import simd_width_of, size_of
 
@@ -46,7 +44,7 @@ def _make_view[
     origin: Origin,
     address_space: AddressSpace,
 ](
-    ptr: UnsafePointer[Scalar[dtype], origin, address_space=address_space],
+    ptr: Pointer[Scalar[dtype], origin, address_space=address_space],
     shape: IndexList[rank],
     strides: IndexList[rank],
 ) -> TileTensor[
@@ -55,11 +53,11 @@ def _make_view[
         shape_types=ResultLayout._shape_types,
         stride_types=ResultLayout._stride_types,
     ],
-    ImmutAnyOrigin,
-    linear_idx_type=DType.int64,
+    ImmAnyOrigin,
+    linear_idx_type=.int64,
 ]:
     var immut_ptr = (
-        ptr.address_space_cast[AddressSpace.GENERIC]()
+        ptr.unsafe_address_space_cast[.generic]()
         .as_imm()
         .as_unsafe_any_origin()
     )
@@ -70,17 +68,13 @@ def _make_view[
     var shape_c = Coord[*ConcLayout.shape_types]()
     var stride_c = Coord[*ConcLayout.stride_types]()
     comptime for i in range(rank):
-        comptime if not shape_c.element_types[i].is_static_value:
-            shape_c[i] = rebind[shape_c.element_types[i]](
-                Scalar[DType.int64](shape[i])
-            )
-        comptime if not stride_c.element_types[i].is_static_value:
-            stride_c[i] = rebind[stride_c.element_types[i]](
-                Scalar[DType.int64](strides[i])
-            )
-    return TileTensor[
-        dtype, ConcLayout, ImmutAnyOrigin, linear_idx_type=DType.int64
-    ](ptr=immut_ptr, layout=ConcLayout(shape_c, stride_c))
+        comptime if not shape_c.Ts[i].is_static_value:
+            shape_c[i] = rebind[shape_c.Ts[i]](Int64(shape[i]))
+        comptime if not stride_c.Ts[i].is_static_value:
+            stride_c[i] = rebind[stride_c.Ts[i]](Int64(strides[i]))
+    return TileTensor[dtype, ConcLayout, ImmAnyOrigin, linear_idx_type=.int64](
+        ptr=immut_ptr, layout=ConcLayout(shape_c, stride_c)
+    )
 
 
 comptime depth = 64
@@ -98,10 +92,8 @@ comptime num_threads = 32
 # Direct TileTensor layout: static rows/depth with a non-contiguous row
 # stride (num_heads*depth) — matches mha's q_gmem_layout.
 comptime QTTLayout = InternalLayout[
-    shape_types=Coord[ComptimeInt[BM], ComptimeInt[depth]].element_types,
-    stride_types=Coord[
-        ComptimeInt[num_heads * depth], ComptimeInt[1]
-    ].element_types,
+    shape_types=Coord[ComptimeInt[BM], ComptimeInt[depth]].Ts,
+    stride_types=Coord[ComptimeInt[num_heads * depth], ComptimeInt[1]].Ts,
 ]
 
 # Thread layout matches the mha async_copy_q_layout shape:
@@ -114,25 +106,23 @@ comptime copy_layout = tt_row_major[
 
 @__name(t"scout_bounded")
 def scout_bounded(
-    q_tt: TileTensor[
-        dtype, QTTLayout, ImmutAnyOrigin, linear_idx_type=DType.int64
-    ],
-    out_buf: UnsafePointer[Scalar[dtype], MutAnyOrigin],
+    q_tt: TileTensor[dtype, QTTLayout, ImmAnyOrigin, linear_idx_type=.int64],
+    out_buf: MutPointer[Scalar[dtype], MutAnyOrigin],
     valid_rows_dev: Int32,
 ):
     # `Int` is not device-passable; widen the fixed-width arg.
     var valid_rows = Int(valid_rows_dev)
     # SMEM dst: [BM, depth] row-major.
     var smem = external_memory[
-        Scalar[dtype], address_space=AddressSpace.SHARED, alignment=16
+        Scalar[dtype], address_space=.shared, alignment=16
     ]()
     var q_smem = TileTensor(smem, tt_row_major[BM, depth]())
 
     # Sub-tile + bounded masked copy over depth//BK column tiles (NO swizzle so
     # the dst layout is the trivial row-major one we read back directly).
     comptime for q_id in range(depth // BK):
-        var dst_tile = q_smem.tile[BM, BK](Coord(Idx[0], Idx[q_id]))
-        var src_tile = q_tt.tile[BM, BK](Coord(Idx[0], Idx[q_id]))
+        var dst_tile = q_smem[:, Idx[q_id * BK] : Idx[(q_id + 1) * BK]]
+        var src_tile = q_tt[:, Idx[q_id * BK] : Idx[(q_id + 1) * BK]]
         copy_dram_to_sram_async[
             thread_layout=copy_layout,
             swizzle=None,
@@ -198,14 +188,8 @@ def main() raises:
                     if got != want:
                         if ok:
                             print(
-                                "MISMATCH r=",
-                                r,
-                                "c=",
-                                c,
-                                "got=",
-                                got,
-                                "want=",
-                                want,
+                                t"MISMATCH r= {r} c= {c} got= {got} want="
+                                t" {want}"
                             )
                         ok = False
         if ok:

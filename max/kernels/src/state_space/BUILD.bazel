@@ -7,7 +7,7 @@ package(default_visibility = ["//max:consumers"])
 filegroup(
     name = "srcs",
     srcs = glob(["**/*.mojo"]),
-    visibility = ["//KGEN/test/mojo-lsp-server/parse-tree:__pkg__"],
+    visibility = ["//Mojo/test/mojo-lsp-server/parse-tree:__pkg__"],
 )
 
 mojo_library(
@@ -20,6 +20,7 @@ mojo_library(
     use_production_compiler_for_asan = True,
     validate_missing_docs = False,
     deps = [
+        "//max:algorithm",
         "//max:extensibility",
         "//max:layout",
         "//max:max_mojo",
