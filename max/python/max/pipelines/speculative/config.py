@@ -462,15 +462,14 @@ class SpeculativeConfig(ConfigModel):
     draft_probs_layout: Literal["device0", "replica"] = Field(
         default="device0",
         description=(
-            "Where the sampled draft's proposal distributions live between "
-            "steps. 'device0' (default) keeps one ``[batch, K, vocab]`` "
-            "tensor on device 0. 'replica' keeps each data-parallel "
-            "replica's rows on its own device and verifies them there, "
-            "which drops the allgather onto device 0 and the verify's "
-            "single-device cost. Requires ``draft_proposal='sampled'`` and "
-            "``draft_head_parallelism='replica'``; the engine feeding the "
-            "graph has to bind one distribution per replica. MAX Serve's "
-            "speculative pipeline does not."
+            "Where a data-parallel block draft verifies its rows. "
+            "'device0' (default) verifies the whole batch on device 0, and "
+            "a sampled draft keeps one ``[batch, K, vocab]`` distribution "
+            "tensor there between steps. 'replica' verifies each "
+            "replica's rows on its own device, which drops the gather onto "
+            "device 0 and the verify's single-device cost, and a sampled "
+            "draft keeps each replica's distributions there, one tensor per "
+            "replica. Requires ``draft_head_parallelism='replica'``."
         ),
     )
 
@@ -536,14 +535,14 @@ class SpeculativeConfig(ConfigModel):
                 " takes the drafted token to be the draft's argmax, which a"
                 " sampled proposal does not guarantee"
             )
-        if self.draft_probs_layout == "replica" and (
-            self.draft_proposal != "sampled"
-            or self.draft_head_parallelism != "replica"
+        if (
+            self.draft_probs_layout == "replica"
+            and self.draft_head_parallelism != "replica"
         ):
             raise ValueError(
-                "draft_probs_layout='replica' needs draft_proposal='sampled'"
-                " and draft_head_parallelism='replica': the distributions"
-                " are drawn on each replica's device and stay there"
+                "draft_probs_layout='replica' needs"
+                " draft_head_parallelism='replica': each replica verifies the"
+                " drafts its own device drew"
             )
         return self
 

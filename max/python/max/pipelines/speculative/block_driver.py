@@ -1069,10 +1069,13 @@ class BlockDriver(
                 enable_sampled_draft_proposal=True,
                 vocab_size=vocab_size,
             )
-        self._replica_probs = (
-            self._sampled and speculative_config.draft_probs_layout == "replica"
+        # Each replica verifies its own rows on its own device, and a sampled
+        # draft's distributions stay there between steps.
+        self._replica_verify = (
+            speculative_config.draft_probs_layout == "replica"
         )
-        if self._replica_probs:
+        self._replica_probs = self._sampled and self._replica_verify
+        if self._replica_verify:
             if self.data_parallel_degree == 1 or len(self.devices) != (
                 self.data_parallel_degree
             ):
@@ -1080,6 +1083,7 @@ class BlockDriver(
                     "draft_probs_layout='replica' needs one device per"
                     " data-parallel replica of more than one"
                 )
+        if self._replica_probs:
             self._input_spec = replace(
                 self._input_spec,
                 draft_probs_replicas=self.data_parallel_degree,
@@ -1680,12 +1684,23 @@ class BlockDriver(
         block forward past the tokens the iteration actually commits.
         """
         device = batch.device0
-        if draft_probs_replicas is not None:
-            assert replica_logits is not None, (
-                "per-replica distributions need per-replica verify logits"
+        assert (replica_logits is not None) == self._replica_verify, (
+            "draft_probs_layout='replica' needs a target that hands each"
+            " replica its own verify logits"
+        )
+        # Only the sampler reads the masked copy; the magic-token count needs
+        # the real drafts or a k_r = 0 row would look all-magic.
+        verified_drafts = (
+            unverified_draft_placeholders(
+                batch.draft_tokens, batch.verify_lengths
             )
+            if batch.verify_lengths is not None
+            else batch.draft_tokens
+        )
+        if replica_logits is not None:
             num_accepted, recovered, bonus = self._verdict_per_replica(
                 batch,
+                verified_drafts,
                 replica_logits,
                 draft_probs_replicas,
                 seed=seed,
@@ -1694,19 +1709,12 @@ class BlockDriver(
                 max_k=max_k,
                 top_p=top_p,
                 min_top_p=min_top_p,
+                in_thinking_phase=in_thinking_phase,
                 token_bitmasks=token_bitmasks,
             )
         else:
-            # Only the sampler reads the masked copy; the magic-token count
-            # needs the real drafts or a k_r = 0 row would look all-magic.
             num_accepted, recovered, bonus = self.acceptance_sampler(
-                (
-                    unverified_draft_placeholders(
-                        batch.draft_tokens, batch.verify_lengths
-                    )
-                    if batch.verify_lengths is not None
-                    else batch.draft_tokens
-                ),
+                verified_drafts,
                 target_logits,
                 seed=seed,
                 temperature=temperature,
@@ -1793,8 +1801,9 @@ class BlockDriver(
     def _verdict_per_replica(
         self,
         batch: BlockBatch,
+        draft_tokens: TensorValue,
         replica_logits: list[TensorValue],
-        draft_probs: list[TensorValue],
+        draft_probs: list[TensorValue] | None,
         *,
         seed: TensorValue,
         temperature: TensorValue,
@@ -1802,15 +1811,16 @@ class BlockDriver(
         max_k: TensorValue,
         top_p: TensorValue,
         min_top_p: TensorValue,
+        in_thinking_phase: TensorValue | None,
         token_bitmasks: TensorValue | None,
     ) -> tuple[TensorValue, TensorValue, TensorValue]:
         """Judges each replica's proposals on its own device.
 
-        The proposals' distributions never leave the device that drew them, so
-        the ratio test and the residual read them in place. Every draw is keyed
-        by its row's own seed and position in the request, never by the row's
-        slot, so a row gets the verdict it would have in the whole batch. Only
-        the small verdicts return to device 0, in one gather.
+        A sampled draft's distributions never leave the device that drew them,
+        so the ratio test and the residual read them in place. Every draw is
+        keyed by its row's own seed and position in the request, never by the
+        row's slot, so a row gets the verdict it would have in the whole batch.
+        Only the small verdicts return to device 0, in one gather.
         """
         signals = batch.signal_buffers
         splits = batch.data_parallel_splits
@@ -1846,7 +1856,7 @@ class BlockDriver(
                 broadcast_per_device(value, signals, batch.n_devs), name
             )
 
-        draft_tokens = broadcast(batch.draft_tokens, "block_verdict_tokens")
+        tokens = broadcast(draft_tokens, "block_verdict_tokens")
         params = [
             broadcast(value, f"block_verdict_{name}")
             for name, value in (
@@ -1861,12 +1871,17 @@ class BlockDriver(
             if token_bitmasks is not None
             else [None] * n_replicas
         )
+        thinking = (
+            broadcast(in_thinking_phase, "block_verdict_thinking")
+            if in_thinking_phase is not None
+            else [None] * n_replicas
+        )
         verdicts = []
         dtypes: tuple[DType, DType, DType] | None = None
         for replica in range(n_replicas):
             rows = draft_probs_rows_name(replica)
             first_rejected, recovered, bonus = self.acceptance_sampler(
-                draft_tokens[replica],
+                tokens[replica],
                 replica_logits[replica],
                 seed=params[0][replica],
                 temperature=params[1][replica],
@@ -1874,8 +1889,11 @@ class BlockDriver(
                 max_k=max_k,
                 top_p=params[3][replica],
                 min_top_p=min_top_p,
+                in_thinking_phase=thinking[replica],
                 token_bitmasks=bitmasks[replica],
-                draft_probs_full=draft_probs[replica],
+                draft_probs_full=(
+                    draft_probs[replica] if draft_probs is not None else None
+                ),
                 rows=rows,
             )
             dtypes = (first_rejected.dtype, recovered.dtype, bonus.dtype)

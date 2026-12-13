@@ -159,6 +159,7 @@ def _per_row_driver(
         _bitmask_side_stream=False,
         _skips_draft_rows=False,
         _sampled=False,
+        _replica_verify=False,
         _replica_probs=False,
         _ctx_at_draft_cache_length=False,
         block_size=PER_ROW_K + 1,

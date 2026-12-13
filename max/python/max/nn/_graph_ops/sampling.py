@@ -981,7 +981,7 @@ class AcceptanceSampler:
             penalties: Presence/frequency penalties, one CSR row per row of
                 ``target_logits``, subtracted before anything is sampled.
             rows: The name of the batch dimension, for a caller that verifies
-                a slice of the batch (the stochastic and synthetic paths).
+                a slice of the batch.
             verify_lengths: Each row's verified draft count ``[batch]``
                 int32, in ``0..=num_steps`` (the sampled-proposal stochastic
                 path only). Argmax-family callers mask the draft ids past
@@ -989,10 +989,6 @@ class AcceptanceSampler:
                 raises; a synthetic rate refuses the pair at config
                 validation.
         """
-        if rows != "batch_size" and self.acceptance_rule == "greedy":
-            raise ValueError(
-                "a named row dimension needs stochastic or synthetic acceptance"
-            )
         if verify_lengths is not None and self._draft_proposal != "sampled":
             raise ValueError(
                 "verify_lengths needs draft_proposal='sampled': the"
