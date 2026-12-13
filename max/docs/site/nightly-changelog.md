@@ -36,6 +36,12 @@ This version is still a work in progress.
 
 ## C API
 
+- Safetensors loads read a checkpoint's tensors straight into device memory from
+  a bounded set of bounce buffers, instead of mapping the file and copying each
+  tensor after. On a 64 MiB checkpoint this reads 2.8x faster than the mapping
+  path and allocates one device buffer instead of one per tensor.
+  (`M_loadSafetensors` with an accelerator device.)
+
 ## Kernels and GPU programming
 
 - Removed the trailing coordinate argument from custom `elementwise()`
