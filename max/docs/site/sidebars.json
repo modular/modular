@@ -1270,6 +1270,17 @@
         },
         {
           "type": "category",
+          "label": "max.transforms",
+          "link": {
+            "type": "doc",
+            "id": "api/python/transforms"
+          },
+          "items": [
+            "__AUTOGEN:max.transforms__"
+          ]
+        },
+        {
+          "type": "category",
           "label": "max.tree",
           "link": {
             "type": "doc",
