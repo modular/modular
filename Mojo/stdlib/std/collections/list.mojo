@@ -366,7 +366,9 @@ struct List[T: AnyType, /](
 
     comptime IteratorType[
         iterable_mut: Bool, //, iterable_origin: Origin[mut=iterable_mut]
-    ]: Iterator = _ListIter[downcast[Self.T, Copyable], iterable_origin, True]
+    ]: Iterator = _ListIter[
+        downcast[Self.T, Copyable], Self._InteriorOrigin[iterable_origin], True
+    ]
     """The iterator type for this list.
 
     Parameters:
@@ -785,7 +787,7 @@ struct List[T: AnyType, /](
         comptime assert conforms_to(
             Self.T, Copyable
         ), "List iteration requires the element to be `Copyable`."
-        return _ListIter(0, self._storage_ptr(), self._len)
+        return _ListIter(0, self.unsafe_ptr(), self._len)
 
     # Without this, a call through a mutable `ref self` counts as a write to
     # the list and invalidates its existing pointers and views. This is safe
@@ -793,17 +795,15 @@ struct List[T: AnyType, /](
     # elements.
     def __reversed__(
         ref self,
-    ) -> _ListIter[Self.T, origin_of(self), False] where conforms_to(
-        Self.T, Copyable
-    ):
+    ) -> _ListIter[
+        Self.T, Self._InteriorOrigin[origin_of(self)], False
+    ] where conforms_to(Self.T, Copyable):
         """Iterate backwards over the list, returning immutable references.
 
         Returns:
             A reversed iterator of immutable references to the list elements.
         """
-        return _ListIter[forward=False](
-            len(self), self._storage_ptr(), self._len
-        )
+        return _ListIter[forward=False](len(self), self.unsafe_ptr(), self._len)
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations
@@ -1732,15 +1732,6 @@ struct List[T: AnyType, /](
             " [0, len(List)-1]"
         )
         Span(self).unsafe_swap_elements(elt_idx_1, elt_idx_2)
-
-    # TODO: Give list iterators and `Span(List)` the interior origin, then
-    # remove this.
-    @inline(.always)
-    def _storage_ptr[
-        origin: Origin,
-        //,
-    ](ref[origin] self) -> Pointer[Self.T, origin]:
-        return self._storage.unsafe_ptr().unsafe_origin_cast[origin]()
 
     # Without this, a call through a mutable `ref self` counts as a write to
     # the list and invalidates its existing pointers and views. This is safe

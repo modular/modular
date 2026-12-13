@@ -43,6 +43,10 @@ This version is still a work in progress.
 
 ## Fixed
 
+- Fixed `List` iteration to diagnose use of an iterator or its element
+  references after the list is mutated or reassigned, preventing access to
+  invalidated storage.
+
 - Fixed a hang in `gcd()` when an input is `Int.MIN`. Contributed by
   [@MSedgeMC](https://github.com/MSedgeMC) in
   [#7980](https://github.com/modular/modular/pull/7980).
