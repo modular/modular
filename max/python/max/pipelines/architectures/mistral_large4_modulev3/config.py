@@ -613,6 +613,10 @@ class MistralLarge4Config(
     max_batch_context_length: int = 131072
     graph_mode: str = "auto"  # "auto" | "prefill" | "decode"
 
+    deterministic: bool = True
+    """Whether the indexers' top-k is deterministic, from
+    :attr:`~max.pipelines.MAXModelConfig.deterministic`."""
+
     quant_config: QuantConfig | None = None
     """The routed experts' NVFP4 config, set by :meth:`finalize`."""
 
@@ -1136,6 +1140,7 @@ class MistralLarge4Config(
             graph_mode="auto",
             max_batch_context_length=131072,
             data_parallel_degree=model_config.data_parallel_degree,
+            deterministic=model_config.deterministic,
             final_logit_softcapping=float(
                 getattr(config, "final_logit_softcapping", 30.0)
             ),

@@ -186,6 +186,7 @@ class MistralLarge4SparseMLA(
         norm_eps: float = 1e-6,
         index_norm_eps: float = 1e-6,
         row_invariant_decode: bool = False,
+        deterministic: bool = True,
     ) -> None:
         """Builds the layer's projections for its place in the schedule.
 
@@ -213,6 +214,8 @@ class MistralLarge4SparseMLA(
             row_invariant_decode: Whether a decode step takes the DSpark
                 verify's split-K count and row-invariant BF16 projections,
                 so it computes each row bit for bit as the verify does.
+            deterministic: Whether an owned indexer's selection is
+                deterministic; see :class:`MistralLarge4Indexer`.
         """
         super().__init__()
         self.n_heads = num_attention_heads
@@ -276,6 +279,7 @@ class MistralLarge4SparseMLA(
                 rope_interleaved=rope_interleaved,
                 norm_eps=index_norm_eps,
                 row_invariant_decode=row_invariant_decode,
+                deterministic=deterministic,
             )
             if owns_indexer
             else None

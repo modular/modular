@@ -394,6 +394,14 @@ class PipelineArgs(ConfigFileModel):
         description=("Whether to use subgraphs for the model."),
     )
 
+    deterministic: bool = Field(
+        default=True,
+        description=(
+            "Whether the model's top-k selections and token sampler take "
+            "their deterministic kernels."
+        ),
+    )
+
     data_parallel_degree: int = Field(
         default=1,
         description=("Data-parallelism parameter."),

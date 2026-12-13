@@ -3715,12 +3715,17 @@ def pack_conv_transpose_filter_shape_shape(
 @extensibility.register("sampler.fused_token_sampling")
 struct Struct_fused_token_sampling:
     """Registers the `sampler.fused_token_sampling` graph op with the graph compiler.
+
+    Its `deterministic` parameter (defaults to `True`) selects the GPU
+    sampler's deterministic path; see `topk_topp_sampling_from_prob`. The CPU
+    sampler ignores it.
     """
 
     @inline(.always)
     @staticmethod
     def execute[
         _trace_name: StaticString,
+        deterministic: Bool = True,
     ](
         out_idxs: Some[Output & Tensor],
         K: Some[Input & Tensor],
@@ -3796,6 +3801,7 @@ struct Struct_fused_token_sampling:
                 seed=seed.to_tile_tensor[.uint64]()
                 .as_unsafe_any_origin()
                 .as_imm(),
+                deterministic=deterministic,
             )
 
 
@@ -3808,13 +3814,15 @@ struct Struct_fused_token_sampling_with_dist:
     Speculative decoding subtracts that distribution to build its rejection
     residual, and reads the sampled token's probability out of it. Op arity
     is fixed, so this is a second registration over the same kernel as
-    `sampler.fused_token_sampling` rather than an optional output on it.
+    `sampler.fused_token_sampling` rather than an optional output on it, and
+    it takes the same `deterministic` parameter.
     """
 
     @inline(.always)
     @staticmethod
     def execute[
         _trace_name: StaticString,
+        deterministic: Bool = True,
     ](
         out_tokens: Some[Output & Tensor],
         out_dist: Some[Output & Tensor],
@@ -3851,6 +3859,7 @@ struct Struct_fused_token_sampling_with_dist:
             input.to_tile_tensor(),
             out_tokens.to_tile_tensor[.int64](),
             Int(max_k),
+            deterministic=deterministic,
             top_k_arr=K.to_tile_tensor[.int64]()
             .as_unsafe_any_origin()
             .as_imm(),

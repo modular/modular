@@ -44,6 +44,12 @@ This version is still a work in progress.
   Under data parallelism, a block draft such as DSpark always drafts and
   verifies each replica's requests on that replica's first device.
 
+- Added the `--deterministic/--no-deterministic` model option, on by default.
+  It runs the sparse attention indexer's top-k and the fused top-k/top-p token
+  sampler on their deterministic kernels, so the same input and seed give the
+  same tokens on every run. `--no-deterministic` lets those ops take faster
+  kernels without that guarantee.
+
 ## Python API
 
 ## C API

@@ -225,6 +225,7 @@ class DeepseekV3_2DecoderLayer(Module):
             "index_topk": config.index_topk,
             "skip_topk": skip_topk,
             "indexer_rope_interleave": config.indexer_rope_interleave,
+            "deterministic": config.deterministic,
         }
 
         self.tp_attention = num_devices > 1 and config.data_parallel_degree == 1

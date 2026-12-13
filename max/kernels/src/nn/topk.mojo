@@ -2825,13 +2825,15 @@ def _topk_topp_sampling_fi[
     rng_seed: Optional[
         TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
+    deterministic: Bool = True,
 ) raises:
     """Top-K + top-P + min-P sampling.
 
     Performs top-k+top-p rejection sampling via the dual-pivot algorithm.
     Softmax with per-row temperature scaling and the optional min-p mask are
     fused into the sampling kernel (`from_logits=True`), so no intermediate
-    [batch_size, d] probability buffer is materialized.
+    [batch_size, d] probability buffer is materialized. `deterministic` is
+    the sampler's own flag; see `topk_topp_sampling_from_prob`.
     """
     # Reshape out_idxs from [batch, 1] (rank 2) to [batch] (rank 1).
     var out_1d = out_idxs.reshape(row_major(Int(out_idxs.dim(0))))
@@ -2841,6 +2843,7 @@ def _topk_topp_sampling_fi[
         out_1d,
         max_k,
         top_p_val=min_top_p,
+        deterministic=deterministic,
         top_k_arr=k,
         top_p_arr=top_p,
         rng_seed=rng_seed,
@@ -2892,11 +2895,13 @@ def fused_token_sampling_gpu[
     seed: Optional[
         TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
+    deterministic: Bool = True,
 ) raises:
     """
     Top K algorithm with fused sampling.
     Returns the sampled indices from the Top-K of the innermost
-    dimension of the input tensor for each row/subvolume.
+    dimension of the input tensor for each row/subvolume. `deterministic`
+    is the sampler's own flag; see `topk_topp_sampling_from_prob`.
     """
 
     var input_shape = input.layout.shape_coord()
@@ -2951,6 +2956,7 @@ def fused_token_sampling_gpu[
             top_p=top_p,
             min_p=min_p,
             rng_seed=seed,
+            deterministic=deterministic,
         )
 
 

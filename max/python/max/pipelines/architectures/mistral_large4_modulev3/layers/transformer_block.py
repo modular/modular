@@ -257,6 +257,7 @@ class MistralLarge4TransformerBlock(
             norm_eps=rms_norm_eps,
             index_norm_eps=index_norm_eps,
             row_invariant_decode=row_invariant_decode,
+            deterministic=config.deterministic,
         )
         tensor_parallel_sparse_mla(self.self_attn)
         self.mlp: (

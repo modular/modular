@@ -194,6 +194,10 @@ class Glm5NextConfig(
     max_batch_context_length: int = 131072
     graph_mode: str = "auto"  # "auto" | "prefill" | "decode"
 
+    deterministic: bool = True
+    """Whether the indexers' top-k is deterministic, from
+    :attr:`~max.pipelines.MAXModelConfig.deterministic`."""
+
     quant_config: QuantConfig | None = None
     """Block-scaled quantization config when the checkpoint is FP8/FP4.
 
@@ -687,6 +691,7 @@ class Glm5NextConfig(
             kv_params=kv_params,
             devices=device_refs,
             data_parallel_degree=model_config.data_parallel_degree,
+            deterministic=model_config.deterministic,
             layer_ids=stage_layers(
                 pipeline_config, text_config.num_hidden_layers
             ),

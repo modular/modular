@@ -138,6 +138,9 @@ class DeepseekV3_2Config(DeepseekV3Config):
     indexer_types: list[str] = field(default_factory=list)
     # GLM-5.x sets indexer_rope_interleave=true.
     indexer_rope_interleave: bool = False
+    deterministic: bool = True
+    """Whether the indexers' top-k is deterministic, from
+    :attr:`~max.pipelines.MAXModelConfig.deterministic`."""
 
     kv_b_proj_dtype: DType | None = None
     """Storage dtype of ``kv_b_proj`` when it differs from the rest of the
@@ -331,5 +334,6 @@ class DeepseekV3_2Config(DeepseekV3Config):
             indexer_rope_interleave=getattr(
                 config, "indexer_rope_interleave", False
             ),
+            deterministic=model_config.deterministic,
             quantization_encoding=quantization_encoding,
         )

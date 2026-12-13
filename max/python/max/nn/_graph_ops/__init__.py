@@ -21196,6 +21196,12 @@ def top_k_per_row(
     return values.tensor, indices.tensor
 
 
+def _sampler_parameters(deterministic: bool) -> dict[str, bool] | None:
+    # The op defaults to True, so only an opt-out is named. That leaves the
+    # graphs that take the default unchanged.
+    return None if deterministic else {"deterministic": False}
+
+
 def topk_fused_sampling(
     logits: TensorValue,
     top_k: TensorValueLike,
@@ -21206,6 +21212,7 @@ def topk_fused_sampling(
     top_p: TensorValueLike = 1.0,
     min_p: TensorValueLike | None = None,
     seed: TensorValueLike = 0,
+    deterministic: bool = True,
 ) -> TensorValue:
     """Performs top-k sampling with temperature scaling.
 
@@ -21225,6 +21232,9 @@ def topk_fused_sampling(
             [batch_size]. Tokens with probability below
             ``min_p * max_prob`` are zeroed before sampling.
         seed: Seed for the random number generator. Can be a scalar or tensor.
+        deterministic: Whether the GPU sampler takes its deterministic path.
+            ``False`` lets it take a faster path that gives up that
+            guarantee. The CPU sampler ignores it. Defaults to ``True``.
 
     Returns:
         Sampled tokens tensor of shape [batch_size, 1].
@@ -21352,6 +21362,7 @@ def topk_fused_sampling(
                 dtype=DType.int64, shape=batch_shape + [1], device=device
             )
         ],
+        parameters=_sampler_parameters(deterministic),
     )[0].tensor
 
 
@@ -21362,6 +21373,7 @@ def topk_fused_sampling_with_dist(
     temperature: TensorValue,
     top_p: TensorValue,
     seed: TensorValue,
+    deterministic: bool = True,
 ) -> tuple[TensorValue, TensorValue]:
     """Samples a token per row and returns the distribution it came from.
 
@@ -21385,6 +21397,8 @@ def topk_fused_sampling_with_dist(
             clamped, collapsing the row to its argmax.
         top_p: Per-row nucleus threshold ``[rows]``, float32.
         seed: Per-row RNG seed ``[rows]``, uint64.
+        deterministic: Whether the sampler takes its deterministic path, as
+            for :func:`topk_fused_sampling`. Defaults to ``True``.
 
     Returns:
         ``(token_ids, distribution)``: int64 ``[rows]`` and float32
@@ -21433,6 +21447,7 @@ def topk_fused_sampling_with_dist(
             TensorType(dtype=DType.int64, shape=[rows], device=device),
             TensorType(dtype=DType.float32, shape=logits.shape, device=device),
         ],
+        parameters=_sampler_parameters(deterministic),
     )
     return results[0].tensor, results[1].tensor
 

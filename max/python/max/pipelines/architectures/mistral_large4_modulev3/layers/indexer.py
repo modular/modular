@@ -126,6 +126,7 @@ class MistralLarge4Indexer(Module[..., Tensor]):
         norm_eps: float = 1e-6,
         rope_interleaved: bool = True,
         row_invariant_decode: bool = False,
+        deterministic: bool = True,
     ) -> None:
         """Builds the indexer's projections and norms.
 
@@ -141,6 +142,10 @@ class MistralLarge4Indexer(Module[..., Tensor]):
             row_invariant_decode: Whether the BF16 key projection runs the
                 row-invariant matmul, so a decode step's key matches the
                 DSpark verify's bit for bit.
+            deterministic: Whether the selection returns the same rows in the
+                same columns on every launch. The sparse MLA sums over the
+                selection in its column order, so ``False`` lets greedy decode
+                vary run to run.
 
         Raises:
             ValueError: If the rope width is neither 0 nor half of ``head_dim``,
@@ -153,6 +158,7 @@ class MistralLarge4Indexer(Module[..., Tensor]):
         self.rope_head_dim = rope_head_dim
         self.rope_interleaved = rope_interleaved
         self.row_invariant_decode = row_invariant_decode
+        self.deterministic = deterministic
         # The rotation covers the leading half of each head, so a non-zero rope
         # width must be exactly half of the head.
         if rope_head_dim != 0 and rope_head_dim * 2 != head_dim:
@@ -326,7 +332,5 @@ class MistralLarge4Indexer(Module[..., Tensor]):
             self.index_topk,
             quant_config.scales_granularity_mnk[2],
             mask_variant,
-            # The sparse MLA sums over the selection in its column order, so
-            # an arrival-ordered selection makes greedy decode vary run to run.
-            deterministic=True,
+            deterministic=self.deterministic,
         ).rebind_mapping(q_fp8.mapping)
