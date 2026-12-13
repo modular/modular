@@ -16,7 +16,6 @@
 from __future__ import annotations
 
 import logging
-import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, get_args
 
@@ -1348,16 +1347,6 @@ class PipelineConfig(ConfigFileModel):
         session._use_experimental_kernels(self.runtime.use_experimental_kernels)
         session._use_vendor_blas(self.runtime.use_vendor_blas)
         session._use_vendor_ccl(self.runtime.use_vendor_ccl)
-        # BLASST prefill sparsity sweep hook (off unless ENABLE_BLASST is set in
-        # the env). Injects the comptime defines the SM100 2Q attention kernel
-        # reads via get_defined_{bool,int}. Values must be str/int, never Python
-        # True (a UnitAttr fails KGEN's string coercion). No effect when unset.
-        if os.environ.get("ENABLE_BLASST"):
-            session._set_mojo_define("ENABLE_BLASST", "true")
-            session._set_mojo_define(
-                "BLASST_LOG_THRESHOLD_MAG",
-                int(os.environ.get("BLASST_LOG_THRESHOLD_MAG", "13000")),
-            )
         if self._disable_vendor_blas_fallback():
             session._set_mojo_define("MODULAR_DISABLE_VENDOR_FALLBACK", "true")
 

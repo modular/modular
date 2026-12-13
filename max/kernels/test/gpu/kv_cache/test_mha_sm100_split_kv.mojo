@@ -48,9 +48,7 @@ than the cache has key tiles. A pinned count that a route cannot honor must
 raise rather than run unsplit.
 
 `-D SPLIT_KV_K_DIM=128 -D SPLIT_KV_V_DIM=128` runs the same cases on an
-ordinary 128-wide cache. With `-D FA4_TMEM_CROSS_P=false` that is the 2Q
-shared-ring schedule without cross-stage P, the schedule the K-tail tile
-runs, covered here independently of the tail code.
+ordinary 128-wide cache.
 
 `-D SPLIT_KV_SWA=true` runs the sliding-window group instead: group 8, a
 128-key window and a learned sink logit per Q head, on all three paths. Its
@@ -88,7 +86,6 @@ comptime group = 8 if swa else 16
 comptime window = 128 if swa else 0
 comptime k_dim = get_defined_int["SPLIT_KV_K_DIM", 192]()
 comptime v_dim = get_defined_int["SPLIT_KV_V_DIM", 128]()
-comptime cross_p = get_defined_bool["FA4_TMEM_CROSS_P", True]()
 comptime split = k_dim != v_dim
 comptime padded_dim = 256
 # Workspace partials rounded to bfloat16 put the split path at 1.19-1.27x.
@@ -471,7 +468,7 @@ def _run_case[
 
     if case .some(reason) = refused:
         with assert_raises(contains=reason):
-            flash_attention[ragged=True, sink=swa, cross_p=cross_p](
+            flash_attention[ragged=True, sink=swa](
                 out.device_tensor(),
                 q.device_tensor().as_imm(),
                 native.get_key_cache(0),
@@ -491,7 +488,7 @@ def _run_case[
         )
         _ = key_offsets^
         return []
-    flash_attention[ragged=True, sink=swa, cross_p=cross_p](
+    flash_attention[ragged=True, sink=swa](
         out.device_tensor(),
         q.device_tensor().as_imm(),
         native.get_key_cache(0),
@@ -504,7 +501,7 @@ def _run_case[
         sink_weights=sink_weights,
         decode_dispatch_metadata=metadata,
     )
-    flash_attention[ragged=True, sink=swa, cross_p=cross_p](
+    flash_attention[ragged=True, sink=swa](
         out_pad.device_tensor(),
         q_pad.device_tensor().as_imm(),
         padded.get_key_cache(0),
