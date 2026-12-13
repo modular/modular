@@ -21,9 +21,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 
 from max import functional as F
-from max.dtype import DType
 from max.graph import TensorValue, ops
-from max.nn.common_layers.lm_head import vocab_parallel_logits
+from max.nn._graph_ops.sampling import mask_padded_tail
+from max.nn.common_layers.lm_head import replica_logits
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.pipelines.speculative._tensor_compat import as_graph_values
@@ -34,11 +34,12 @@ from max.pipelines.speculative.block_driver import (
     SampledDraftSampler,
     block_kv_with_dispatch,
     local_row_offsets,
+    replica_samplers,
 )
 from max.pipelines.speculative.draft_scores import draft_head_outputs
 from max.pipelines.speculative.driver import TensorAdapter
 from max.pipelines.speculative.spec_input_types import draft_probs_rows_name
-from max.pipelines.speculative.unified_graph_ops import mask_padded_tail
+from max.pipelines.speculative.unified_graph_ops import join_replica_rows
 from max.tensor import Tensor
 from max.tensor.realization_context import ensure_context
 from max.tensor.sharding import (
@@ -211,65 +212,38 @@ class DFlashMiMoV2Proposer(TensorAdapter):
         distributions stay where they were drawn.
         """
         drafts = self.num_speculative_tokens
-        splits = batch.data_parallel_splits
-        assert splits is not None
-        replicas = range(batch.data_parallel_degree)
-        rows = [draft_probs_rows_name(replica) for replica in replicas]
-        mapping = self._batch_mapping()
-        logits = vocab_parallel_logits(
-            Tensor.from_shard_values(shards, mapping),
+        rows = [
+            draft_probs_rows_name(replica)
+            for replica in range(batch.data_parallel_degree)
+        ]
+        # A padding id could never be accepted, so it would waste a slot.
+        logits = replica_logits(
+            Tensor.from_shard_values(shards, self._batch_mapping()),
             self.target.lm_head.weight,
+            self.sampleable_vocab_size,
         )
-
-        def select(value: TensorValue) -> list[TensorValue]:
-            # ``[batch_size]`` on device 0 -> each replica's rows on its
-            # device.
-            whole = F.distributed_broadcast(
-                Tensor.from_graph_value(value), self.mesh
-            )
-            return [
-                as_graph_values(
-                    F.rebind(
-                        F.slice_tensor(
-                            whole.local_shards[replica],
-                            [
-                                (
-                                    slice(splits[replica], splits[replica + 1]),
-                                    f"dflash_head_split_{replica}",
-                                ),
-                                ...,
-                            ],
-                        ),
-                        [rows[replica]],
-                    )
-                )
-                for replica in replicas
-            ]
+        _, samplers = replica_samplers(
+            sampler, [], batch, "dflash_head_split", rows
+        )
 
         def joined(values: Sequence[Tensor]) -> Tensor:
             # Every replica's rows on device 0, in replica order.
-            return F.allgather(
-                Tensor.from_shard_values(values, mapping)
-            ).local_shards[0]
+            return Tensor.from_graph_value(
+                join_replica_rows(
+                    as_graph_values(list(values)),
+                    batch.devices,
+                    as_graph_values(batch.signal_buffers),
+                )
+            )
 
-        samplers: Sequence[DraftSampler] = (
-            sampler.split(select, rows)
-            if isinstance(sampler, SampledDraftSampler)
-            else [sampler] * len(rows)
-        )
         vocab = int(logits[0].shape[-1])
         tokens: list[Tensor] = []
         scores: list[Tensor] = []
-        for replica, (replica_logits, local) in enumerate(
+        for replica, (local_logits, local) in enumerate(
             zip(logits, samplers, strict=True)
         ):
-            # A padding id could never be accepted, so it would waste a slot.
             view = (
-                mask_padded_tail(
-                    TensorValue(replica_logits.cast(DType.float32)),
-                    vocab,
-                    self.sampleable_vocab_size,
-                )
+                TensorValue(local_logits)
                 .reshape([-1, drafts, vocab])
                 .rebind([rows[replica], drafts, vocab])
             )

@@ -1748,10 +1748,8 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
             hidden,
             row_offsets,
             verify_lengths,
-            None,
             return_n_logits,
             _TP4_MESH,
-            1,
         )
         got = as_tensors(var_h)
 
@@ -1776,7 +1774,6 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
             verify_lengths: Tensor,
             return_n_logits: Tensor,
             mesh: DeviceMesh,
-            data_parallel_degree: int = 1,
             live_ends: Tensor | None = None,
         ) -> tuple[Tensor, Tensor]:
             seen.append(verify_lengths)
@@ -1786,7 +1783,6 @@ def test_a_tp4_per_row_verify_places_the_lengths_on_the_mesh() -> None:
                 verify_lengths,
                 return_n_logits,
                 mesh,
-                data_parallel_degree,
                 live_ends,
             )
 

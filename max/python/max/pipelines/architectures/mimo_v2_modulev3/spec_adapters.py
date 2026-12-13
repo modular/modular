@@ -29,6 +29,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from max.graph import TensorValue
+from max.nn.common_layers.lm_head import mask_padded_tail
 from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates
 from max.pipelines.speculative._tensor_compat import (
@@ -42,7 +43,6 @@ from max.pipelines.speculative.spec_adapters.target_adapter import (
     always_takes_prefill_rows,
 )
 from max.pipelines.speculative.spec_target import Verified
-from max.pipelines.speculative.unified_graph_ops import mask_padded_tail
 from max.tensor import Tensor
 
 from .dflash import DFlashMiMoV2
@@ -162,10 +162,8 @@ class MiMoV2BlockTarget:
 
     def _sampleable(self, logits: Tensor) -> Tensor:
         """``logits`` with the ids past the sampleable vocabulary masked."""
-        return Tensor.from_graph_value(
-            mask_padded_tail(
-                TensorValue(logits), self.vocab_size, self.sampleable_vocab_size
-            )
+        return mask_padded_tail(
+            logits, self.vocab_size, self.sampleable_vocab_size
         )
 
 

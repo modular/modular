@@ -40,7 +40,6 @@ __all__ = [
     "DataParallelBatch",
     "check_data_parallel_experts",
     "gather_last_tokens",
-    "gather_replica_rows",
     "is_data_parallel",
     "replica_mapping",
     "replica_rows_mapping",
@@ -187,18 +186,3 @@ def gather_last_tokens(
     return F.call_on_mesh(_last_tokens, h.mesh, out_specs=h.mapping)(
         h, input_row_offsets, live_ends
     )
-
-
-def gather_replica_rows(rows: Tensor) -> Tensor:
-    """Gathers every replica's rows onto every device, in replica order.
-
-    A vocabulary-sharded head needs every replica's rows on every device.
-    The replicas may hold different row counts.
-
-    Args:
-        rows: Each replica's own rows.
-
-    Returns:
-        The rows of the whole batch, replicated over the replicas.
-    """
-    return F.allgather(rows, mesh_axis=DP)

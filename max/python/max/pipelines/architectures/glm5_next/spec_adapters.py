@@ -36,6 +36,7 @@ from max.dtype import DType
 from max.graph import DimLike, TensorValue
 from max.nn._graph_ops.state_space.kimi_delta import kda_gate_mode
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.common_layers.lm_head import replica_logits
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.ep import init as ep_init
 from max.nn.kv_cache import RecurrentStateInputsPerDevice
@@ -44,7 +45,6 @@ from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.lib.utils import split_replicated_batch
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.config import SpeculativeConfig
-from max.pipelines.speculative.draft_scores import shard_argmax
 from max.pipelines.speculative.driver import (
     CarryDimNames,
     DecodeKVSwap,
@@ -55,6 +55,7 @@ from max.pipelines.speculative.driver import (
     SequentialBatch,
     TensorAdapter,
     gather_variable_rows,
+    replica_variable_rows,
 )
 from max.pipelines.speculative.spec_adapters.target_adapter import (
     STAGE_BOUNDARY,
@@ -240,30 +241,44 @@ def _verify(
             ),
         )
     # The verify reads only the logits over its window, so it skips the
-    # last-token projection, a vocab-wide matmul per step. Under data
-    # parallelism only the gathered rows join the whole batch.
-    gathered, _ = gather_variable_rows(
-        h,
-        offsets,
-        Tensor.from_graph_value(batch.return_n_logits),
-        mesh,
-        data_parallel_degree=batch.data_parallel_degree,
-    )
+    # last-token projection, a vocab-wide matmul per step.
+    return_n_logits = Tensor.from_graph_value(batch.return_n_logits)
+    vocab_size = language_model.config.vocab_size
+    # Under data parallelism each device's shard is its replica's rows, the
+    # layout the proposer's first step reads.
+    hidden = [
+        TensorValue(shard) for shard in language_model.norm(h).local_shards
+    ]
+    roll_forward = partial(_roll_forward, state)
+    if batch.data_parallel_degree > 1:
+        # Each replica's logits, of its own rows, land on its first device,
+        # where the driver judges its drafts.
+        replica = [
+            TensorValue(logits)
+            for logits in replica_logits(
+                language_model.norm(
+                    replica_variable_rows(h, offsets, return_n_logits, mesh)
+                ),
+                language_model.lm_head.weight,
+            )
+        ]
+        return Verified(
+            logits=replica[0],
+            replica_logits=replica,
+            hidden=hidden,
+            roll_forward=roll_forward,
+        )
+    gathered, _ = gather_variable_rows(h, offsets, return_n_logits, mesh)
     logits = project_to_logits(
         gathered,
         language_model.norm,
         language_model.lm_head,
         mesh,
-        language_model.config.vocab_size,
+        vocab_size,
         None,
     )
-    # Under data parallelism each device's shard is its replica's rows, the
-    # layout the proposer's first step reads.
-    hidden = language_model.norm(h)
     return Verified(
-        logits=TensorValue(logits),
-        hidden=[TensorValue(shard) for shard in hidden.local_shards],
-        roll_forward=partial(_roll_forward, state),
+        logits=TensorValue(logits), hidden=hidden, roll_forward=roll_forward
     )
 
 
@@ -315,14 +330,8 @@ def sequential_proposer(
     (state,) = verify.args
     assert isinstance(state, Glm5NextSpecState)
     assert isinstance(draft, Glm5NextMTP)
-    # Only an argmax draft can hand the driver ids: a sampled draft and a
-    # per-row verify read the logits themselves.
-    return Glm5NextMTPProposer(
-        draft,
-        state,
-        argmax_ids=speculative.draft_proposal == "argmax"
-        and not speculative.per_row_verify,
-    )
+    del speculative
+    return Glm5NextMTPProposer(draft, state)
 
 
 class Glm5NextMTPProposer(TensorAdapter):
@@ -343,20 +352,14 @@ class Glm5NextMTPProposer(TensorAdapter):
     draft_cache = DraftCache.OWN
     split_prefix = "mtp"
     carry_dim_names = CarryDimNames(prefix="mtp_step", per_device=True)
-    step_hidden_mode = ReturnHiddenStates.LAST_PER_DEVICE
+    step_hidden_mode = ReturnHiddenStates.ALL
     uses_thinking_phase = True
     supports_zero_draft_rows = False
     takes_distributed_inputs = True
 
-    def __init__(
-        self,
-        draft: Glm5NextMTP,
-        state: Glm5NextSpecState,
-        argmax_ids: bool = False,
-    ) -> None:
+    def __init__(self, draft: Glm5NextMTP, state: Glm5NextSpecState) -> None:
         self.draft = draft
         self.state = state
-        self.argmax_ids = argmax_ids
         self.language_model = state.language_model
         mesh = self.language_model.mesh
         assert mesh is not None
@@ -396,22 +399,25 @@ class Glm5NextMTPProposer(TensorAdapter):
         self.state.replay_draft_tail()
         # Every row's hidden state and the logits of each request's last
         # ``return_n_logits`` rows, which the driver gathers at the accepted
-        # position. Under data parallelism the hidden states and selection
-        # stay with their replica, and only the logit rows join the batch.
+        # position. Under data parallelism the hidden states, selection and
+        # logits stay with their replica.
+        hidden = list(h.local_shards)
+        reuse = list(selection.local_shards)
+        if batch.data_parallel_degree > 1:
+            return Proposed(
+                logits=None,
+                replica_logits=self._replica_project(
+                    replica_variable_rows(
+                        h, offsets, batch.return_n_logits, self.mesh
+                    )
+                ),
+                hidden=hidden,
+                reuse=reuse,
+            )
         rows, _ = gather_variable_rows(
-            h,
-            offsets,
-            batch.return_n_logits,
-            self.mesh,
-            data_parallel_degree=batch.data_parallel_degree,
+            h, offsets, batch.return_n_logits, self.mesh
         )
-        logits, ids = self._head(batch, rows)
-        return Proposed(
-            logits=logits,
-            hidden=list(h.local_shards),
-            reuse=list(selection.local_shards),
-            row_tokens=ids,
-        )
+        return Proposed(logits=self._project(rows), hidden=hidden, reuse=reuse)
 
     def step(
         self, batch: _Batch, draft_input: DraftStepInput[Tensor], index: int
@@ -436,29 +442,23 @@ class Glm5NextMTPProposer(TensorAdapter):
             selection_lag=index,
         )
         last = gather_last_tokens(h, offsets)
+        # Each device keeps its replica's rows, which is the carry the next
+        # step reads.
         if batch.data_parallel_degree > 1:
-            # LAST_PER_DEVICE hands the driver the whole batch on every
-            # device, which it slices back to each replica's rows.
-            last = F.allgather(last, tensor_axis=0)
-        logits, ids = self._head(batch, last)
+            return Proposed(
+                logits=None,
+                replica_logits=self._replica_project(last),
+                hidden=list(last.local_shards),
+            )
         return Proposed(
-            logits=logits, hidden=list(last.local_shards), token=ids
+            logits=self._project(last), hidden=list(last.local_shards)
         )
 
-    def _head(
-        self, batch: _Batch, h: Tensor
-    ) -> tuple[Tensor | None, Tensor | None]:
-        """Returns the logits of ``h``'s rows, or their ids.
-
-        An argmax draft under data parallelism gets ids: the head's
-        vocabulary is sharded over the replicas, so the logits would gather
-        a vocabulary-wide row per draft row onto every device, while the ids
-        move one pair per row and shard.
-        """
-        if self.argmax_ids and batch.data_parallel_degree > 1:
-            logits = self.language_model.lm_head(self.draft.shared_head_norm(h))
-            return None, shard_argmax(logits, self.draft.config.vocab_size)
-        return self._project(h), None
+    def _replica_project(self, rows: Tensor) -> list[Tensor]:
+        return replica_logits(
+            self.draft.shared_head_norm(rows),
+            self.language_model.lm_head.weight,
+        )
 
     def _project(self, h: Tensor) -> Tensor:
         return project_to_logits(

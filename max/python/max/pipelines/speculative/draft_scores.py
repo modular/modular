@@ -18,13 +18,11 @@ import functools
 import operator
 
 from max import functional as F
-from max.dtype import DType
 from max.graph import Dim, DimLike, TensorValue, ops
 from max.nn._graph_ops import (
     top_token_logit as _fused_top_token_logit,
 )
 from max.tensor import Tensor
-from max.tensor.sharding import DeviceMapping, Replicated, Sharded
 from max.tensor.sharding.rules import reduce_rule
 
 # Wrapped so eager and mesh tensors dispatch per device; the last-axis
@@ -34,8 +32,6 @@ _fused_rows = F.functional(_fused_top_token_logit, rule=reduce_rule)
 
 __all__ = [
     "draft_head_outputs",
-    "lowest_argmax",
-    "shard_argmax",
     "top_token_logit",
 ]
 
@@ -96,71 +92,3 @@ def draft_head_outputs(
     if not confidence_outputs:
         return tokens
     return tokens, top_token_logit(logits)
-
-
-def lowest_argmax(pairs: Tensor, vocab_size: int) -> tuple[Tensor, Tensor]:
-    """The global argmax from every vocabulary shard's ``(max, index)`` pair.
-
-    Args:
-        pairs: ``[shards, b, 2+]`` float32, each shard's row maxima and
-            their global indices in the first two columns.
-        vocab_size: An index no shard can return, for the shards that lose.
-
-    Returns:
-        The lowest index among the shards holding the row's maximum,
-        ``[b]`` int32, beside the maximum itself, ``[1, b]`` float32.
-    """
-    values = pairs[:, :, 0]
-    indices = pairs[:, :, 1]
-    best = F.max(values, axis=0)
-    candidates = F.where(F.equal(values, best), indices, float(vocab_size))
-    return F.squeeze(F.min(candidates, axis=0), 0).cast(DType.int32), best
-
-
-def shard_argmax(logits: Tensor, vocab_size: int) -> Tensor:
-    """Each row's argmax over a vocabulary sharded across one mesh axis.
-
-    Every shard reduces its own slice to a ``(max, global index)`` pair, and
-    only those pairs cross devices, so a draft head never gathers its full
-    logits. Ties go to the lowest index, as a single-device argmax does, and
-    the float32 maxima compare as the logits do, so the ids match an argmax
-    over the joined logits.
-
-    Args:
-        logits: ``[rows, vocab]``, the rows replicated and the vocabulary
-            sharded on the last axis, one shard per device.
-        vocab_size: The joined vocabulary's width.
-
-    Returns:
-        ``[rows]`` int64 ids on the mesh's first device.
-    """
-    shards = logits.local_shards
-    # One distinct vocabulary slice per device: a mesh that replicates the
-    # head over a second axis would repeat slices in the starts below.
-    assert (
-        sum(isinstance(p, Sharded) for p in logits.mapping.placements) == 1
-        and len(shards) == logits.mesh.num_devices
-        and logits.mesh.num_devices == max(logits.mesh.mesh_shape)
-    ), "shard_argmax needs the vocabulary sharded over a one-axis mesh"
-    widths = [int(shard.shape[-1]) for shard in shards]
-    starts = [sum(widths[:rank]) for rank in range(len(widths))]
-    pairs = []
-    for shard, start in zip(shards, starts, strict=True):
-        # Vocabulary ids stay below 2**24, so they ride the float32 pair
-        # exactly and one collective carries both halves.
-        index = (F.argmax(shard, axis=-1) + start).cast(DType.float32)
-        columns = [F.max(shard, axis=-1).cast(DType.float32), index]
-        pairs.append(F.unsqueeze(F.concat(columns, axis=-1), 0))
-    # The pairs shard over the mesh axis the vocabulary shards over.
-    pairs_mapping = DeviceMapping(
-        logits.mesh,
-        tuple(
-            Sharded(0) if isinstance(placement, Sharded) else Replicated()
-            for placement in logits.mapping.placements
-        ),
-    )
-    gathered = F.allgather(
-        Tensor.from_shard_values(pairs, pairs_mapping), tensor_axis=0
-    )
-    ids, _ = lowest_argmax(gathered.local_shards[0], vocab_size)
-    return ids.cast(DType.int64)

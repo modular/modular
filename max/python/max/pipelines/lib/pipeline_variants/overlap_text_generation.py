@@ -3085,16 +3085,18 @@ class OverlapTextGenerationPipeline(
     ) -> Buffer | list[Buffer] | None:
         """Binds this batch's draft-distribution view.
 
-        For a block draft under data parallelism it binds one view per
-        replica, of that replica's rows, on its own device, cleared to zero:
-        the carry copies only the rows carried over from the previous batch.
+        Under data parallelism, when the graph keeps a sampled draft's
+        distributions per replica, it binds one view per replica, of that
+        replica's rows, on its own device, cleared to zero: the carry copies
+        only the rows carried over from the previous batch.
 
-        These distributions live only on device, indexed by batch slot. Under
-        the full layout, when the realize graph runs it rewrites every row:
-        carried-over rows from the previous batch, zeros for the rest. When it
-        does not, every row still holds whatever request last occupied that
-        slot, so ``clear`` zeroes them; a request that was preempted, resumed,
-        or simply moved slots gets zeros rather than a stranger's proposal.
+        These distributions live only on device, indexed by batch slot.
+        Without data parallelism, when the realize graph runs it rewrites
+        every row: carried-over rows from the previous batch, zeros for the
+        rest. When it does not, every row still holds whatever request last
+        occupied that slot, so ``clear`` zeroes them; a request that was
+        preempted, resumed, or simply moved slots gets zeros rather than a
+        stranger's proposal.
 
         Zero is what the acceptance path reads as "no distribution for this
         row": it falls back to typical acceptance and the argmax residual,

@@ -10,6 +10,14 @@ This version is still a work in progress.
 
 ## Models
 
+- DeepSeek-V3 and Kimi-K2.5 speculative decoding now needs
+  `data_parallel_degree=1`. Under data parallelism, the speculative drivers
+  verify each replica's drafts on the replica's first device, and these targets
+  don't support that. The DeepSeek-V3 `nvfp4_mtp_8x_b200.yaml` recipe and
+  both Kimi-K2.5 `nvfp4_dflash_dp_8x_b200.yaml` recipes are removed. Use
+  `nvfp4_mtp_tpep_8x_b200.yaml` and `nvfp4_dflash_tp_8x_b200.yaml`, which run
+  the same drafts with tensor-parallel attention.
+
 ## Inference server
 
 - Safetensors checkpoints are read into the page cache ahead of the copy pass

@@ -268,10 +268,8 @@ class _Prefill(Module[..., tuple[Tensor, Tensor]]):
                     self.proposer._replicated,
                 ),
                 verify_lengths,
-                batch.distributed.data_parallel_splits,
                 batch.return_n_logits,
                 self.proposer.mesh,
-                batch.data_parallel_degree,
             )
             return proposed.logits, self.proposer._logits(
                 list(rows.local_shards)

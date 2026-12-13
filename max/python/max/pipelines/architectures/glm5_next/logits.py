@@ -16,31 +16,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from max import functional as F
 from max.dtype import DType
+from max.nn.common_layers.lm_head import mask_padded_tail
 from max.pipelines.lib.data_parallel import gather_last_tokens
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh
 
 __all__ = ["gather_last_tokens", "project_to_logits"]
-
-
-def mask_padded_tail(
-    logits: Tensor, vocab_size: int, unpadded_vocab_size: int | None
-) -> Tensor:
-    """Sends the dummy/padding rows of the vocabulary to negative infinity."""
-    if unpadded_vocab_size is None or unpadded_vocab_size >= vocab_size:
-        return logits
-    device = logits.device
-    # Two broadcast scalars rather than a materialized row: keeps a
-    # vocab-sized fp32 constant out of the graph.
-    keep = F.constant(0.0, DType.float32, device=device).broadcast_to(
-        [unpadded_vocab_size]
-    )
-    drop = F.constant(float("-inf"), DType.float32, device=device).broadcast_to(
-        [vocab_size - unpadded_vocab_size]
-    )
-    return logits + F.concat([keep, drop]).cast(logits.dtype)
 
 
 def project_to_logits(

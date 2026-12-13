@@ -67,7 +67,6 @@ from max.pipelines.lib.role_contracts import VisionInputs
 from max.pipelines.speculative._tensor_compat import as_tensors
 from max.pipelines.speculative.block_driver import (
     BlockBatch,
-    batch_data_parallel_splits,
 )
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.driver import (
@@ -435,16 +434,13 @@ def _verify(
     if batch.verify_lengths is not None:
         # A per-row window holds only the row's first k_r drafts, so the
         # fixed-stride tail gather would read rows no draft of its own owns.
-        splits = batch_data_parallel_splits(batch)
         live_ends = batch.merged_live_ends
         var_h, _ = gather_verify_prefix(
             h,
             offsets,
             Tensor.from_graph_value(batch.verify_lengths),
-            None if splits is None else Tensor.from_graph_value(splits),
             Tensor.from_graph_value(batch.return_n_logits),
             mesh,
-            batch.data_parallel_degree,
             # The anchored merge pads rows with filler behind their live
             # ends, so the gather reads the live ends.
             live_ends=(
@@ -573,17 +569,14 @@ class Qwen3_5MTPProposer(TensorAdapter):
         if batch.verify_lengths is not None:
             # A per-row window holds only the row's first k_r drafts, so
             # the gather reads each row's own prefix, not the tail.
-            splits = batch_data_parallel_splits(batch)
             rows, _ = gather_verify_prefix(
                 Tensor.from_shard_values(hidden, self._replicated),
                 Tensor.from_shard_values(
                     list(batch.query_offsets_per_dev), self._replicated
                 ),
                 as_tensors(batch.verify_lengths),
-                None if splits is None else as_tensors(splits),
                 as_tensors(batch.return_n_logits),
                 self.mesh,
-                batch.data_parallel_degree,
                 live_ends=(
                     None
                     if batch.merged_live_ends is None

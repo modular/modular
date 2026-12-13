@@ -38,7 +38,7 @@ from max.driver import (
     set_virtual_device_target_arch,
 )
 from max.dtype import DType
-from max.graph import BufferType, DeviceRef, TensorType, TensorValue
+from max.graph import BufferType, DeviceRef, Dim, TensorType, TensorValue
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.kv_cache import KVCacheInputsPerDevice, MultiKVCacheParams
@@ -74,6 +74,7 @@ from max.pipelines.speculative.block_driver import (
     SampledDraftSampler,
 )
 from max.tensor import Tensor, default_device, default_dtype
+from max.tensor.compilation import StagedGraph
 from max.tensor.sharding import DeviceMapping, DeviceMesh, Sharded
 
 _DP = 4
@@ -183,11 +184,13 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
         config: DeepseekV41Config,
         *,
         sampled: bool,
+        scores: bool = False,
     ) -> None:
         super().__init__()
         self.drafter = drafter
         self.config = config
         self.sampled = sampled
+        self.scores = scores
 
     def forward(self, *inputs: Tensor) -> tuple[Tensor, ...]:
         mesh = self.drafter.mesh
@@ -203,7 +206,10 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
         signals = [x._graph_value for x in inputs[2 * _DP + 6 :]]
         target = SimpleNamespace(head=SimpleNamespace(weight=head_weight))
         proposer = DSparkDeepseekV41Proposer(
-            self.drafter, cast(DeepseekV41, target), self.config
+            self.drafter,
+            cast(DeepseekV41, target),
+            self.config,
+            scores=self.scores,
         )
         sampler = (
             SampledDraftSampler(
@@ -216,11 +222,13 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
             if self.sampled
             else ArgmaxDraftSampler()
         )
-        drafts = proposer.head(
+        headed = proposer.head(
             cast(
                 BlockBatch,
                 SimpleNamespace(
-                    data_parallel_splits=splits, signal_buffers=signals
+                    devices=[DeviceRef.from_device(d) for d in mesh.devices],
+                    data_parallel_splits=splits,
+                    signal_buffers=signals,
                 ),
             ),
             block_hs,
@@ -229,22 +237,23 @@ class _ReplicaHead(Module[..., tuple[Tensor, ...]]):
             ),
             sampler,
         )
+        drafts, *scores = headed if isinstance(headed, tuple) else (headed,)
         assert isinstance(drafts, TensorValue)
         # Drafts keep the drafter's dtype, as the vocab-sharded head's do.
         assert drafts.dtype == DType.int32
+        joined = [Tensor.from_graph_value(v) for v in (drafts, *scores)]
         if not isinstance(sampler, SampledDraftSampler):
-            return (Tensor.from_graph_value(drafts),)
+            return tuple(joined)
         dists = sampler.replica_distributions
         assert dists is not None
         for replica, dist in enumerate(dists):
             assert dist.device == DeviceRef.from_device(mesh.devices[replica])
-        return (
-            Tensor.from_graph_value(drafts),
-            *(Tensor.from_graph_value(dist) for dist in dists),
-        )
+        return (*joined, *(Tensor.from_graph_value(dist) for dist in dists))
 
 
-def _staged_replica_head(config: DeepseekV41Config, *, sampled: bool) -> str:
+def _staged_replica_head(
+    config: DeepseekV41Config, *, sampled: bool, scores: bool = False
+) -> StagedGraph[..., object]:
     """The traced per-replica head's graph, on SM100 virtual devices."""
     text = _text()
     with _virtual_devices(_DP):
@@ -258,7 +267,9 @@ def _staged_replica_head(config: DeepseekV41Config, *, sampled: bool) -> str:
                 rope=RopeParams.from_text_config(text),
                 data_parallel_degree=_DP,
             )
-            module = _ReplicaHead(drafter, config, sampled=sampled)
+            module = _ReplicaHead(
+                drafter, config, sampled=sampled, scores=scores
+            )
         head_rows = config.vocab_size // _DP
         inputs: list[TensorType | BufferType] = []
         inputs += [
@@ -285,7 +296,7 @@ def _staged_replica_head(config: DeepseekV41Config, *, sampled: bool) -> str:
             )
         ]
         inputs += Signals(refs).input_types()
-        return str(module.trace(*inputs))
+        return module.trace(*inputs)
 
 
 def _head_gemm_widths(staged: str) -> list[int]:
@@ -312,7 +323,7 @@ def test_dp4_replica_head_drafts_on_every_device(sampled: bool) -> None:
     floats.
     """
     config = dataclasses.replace(_small_config(), vocab_size=128)
-    staged = _staged_replica_head(config, sampled=sampled)
+    staged = str(_staged_replica_head(config, sampled=sampled))
     draws = staged.count("sampler.gumbel_argmax_from_probs")
     assert draws == (_DP * config.dspark_block_size if sampled else 0)
     # The block rows and the drafted tokens cross the mesh.
@@ -320,6 +331,24 @@ def test_dp4_replica_head_drafts_on_every_device(sampled: bool) -> None:
     assert staged.count("mo.distributed.all_to_all") == 1
     assert staged.count("mo.distributed.broadcast") == (2 if sampled else 1)
     assert _head_gemm_widths(staged) == [config.vocab_size // _DP] * _DP
+
+
+def test_dp4_replica_head_joins_head_free_scores_on_device_0() -> None:
+    """Each replica scores its own drafts head-free, and one more
+    all-gather joins the scores on device 0 beside the drafts: one float32
+    score per drafted position."""
+    config = dataclasses.replace(_small_config(), vocab_size=128)
+    staged = _staged_replica_head(config, sampled=False, scores=True)
+    drafts, scores = staged.out_layouts
+    assert drafts.device.id == scores.device.id == 0
+    assert scores.dtype == DType.float32
+    assert list(scores.shape) == list(drafts.shape)
+    assert list(scores.shape) == [
+        Dim("batch_size"),
+        Dim(config.dspark_block_size),
+    ]
+    # The block rows, the drafts and the scores cross the mesh.
+    assert str(staged).count("mo.distributed.allgather") == 3
 
 
 class _StageBlock(Module[..., Tensor]):

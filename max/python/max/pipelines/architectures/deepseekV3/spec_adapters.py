@@ -49,9 +49,17 @@ def verify(
     Raises:
         ValueError: If the target wasn't built to return its normalized
             hidden states or the layers an EAGLE3 draft names, which only
-            the one-token-per-step drafts read.
+            the one-token-per-step drafts read, or it serves data-parallel
+            replicas.
     """
-    del target_config, draft_config
+    del draft_config
+    if target_config.data_parallel_degree > 1:
+        raise ValueError(
+            "A DeepseekV3 target speculates only with data_parallel_degree=1:"
+            " under data parallelism the speculative driver judges each"
+            " replica's drafts on its own device, from logits this target"
+            " joins onto device 0."
+        )
     if hidden_states not in (
         ReturnHiddenStates.ALL_NORMALIZED,
         ReturnHiddenStates.SELECTED_LAYERS,

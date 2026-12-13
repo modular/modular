@@ -31,7 +31,7 @@ from max.nn import (
 )
 from max.nn.common_layers.kv_cache import kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
-from max.nn.common_layers.lm_head import vocab_parallel_logits
+from max.nn.common_layers.lm_head import gather_replica_rows, replica_logits
 from max.nn.common_layers.mesh_axis import DP
 from max.nn.common_layers.moe_exchange import moe_forward
 from max.nn.common_layers.rotary_embedding import (
@@ -47,7 +47,6 @@ from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
     gather_last_tokens,
-    gather_replica_rows,
     split_replicas,
 )
 from max.pipelines.lib.role_contracts import DecoderInputs, DecoderOutputs
@@ -410,8 +409,7 @@ class _MiMoV2(Module[..., ModuleV3Outputs]):
         return logits.cast(DType.float32)
 
     def _replica_logits(self, rows: Tensor) -> list[Tensor]:
-        logits = vocab_parallel_logits(self.norm(rows), self.lm_head.weight)
-        return [replica.cast(DType.float32) for replica in logits]
+        return replica_logits(self.norm(rows), self.lm_head.weight)
 
     def _place(
         self, tokens: Tensor, input_row_offsets: Tensor
@@ -688,10 +686,8 @@ class _MiMoV2SpecTarget(_MiMoV2):
                 h,
                 offsets,
                 verify_lengths,
-                None,
                 return_n_logits,
                 h.mesh,
-                1,
                 live_ends=self._live_ends(
                     merged_live_ends, global_offsets, None, 1
                 ),

@@ -33,6 +33,7 @@ from max.nn._graph_ops.data_parallel import split_batch_replicated
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
+from max.nn.common_layers.lm_head import gather_replica_rows
 from max.nn.ep import EPBuffers
 from max.nn.ep import init as ep_init
 from max.nn.ep_config import EPConfig
@@ -47,7 +48,6 @@ from max.nn.sequential import ModuleList
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     gather_last_tokens,
-    gather_replica_rows,
     replica_mapping,
     replica_rows_mapping,
 )

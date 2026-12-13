@@ -464,8 +464,8 @@ class SpeculativeConfig(ConfigModel):
             "Declares presence/frequency penalty inputs on the fused "
             "speculative graph and applies them to the verified logits "
             "before acceptance. It takes effect only in an engine that feeds "
-            "those inputs. MAX Serve's speculative pipeline doesn't, and a "
-            "block draft refuses them."
+            "those inputs. MAX Serve's speculative pipeline doesn't. A "
+            "block draft refuses them, and so does data parallelism."
         ),
     )
 

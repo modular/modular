@@ -37,6 +37,7 @@ from max.graph import (
 )
 from max.graph import Module as GraphModule
 from max.nn._graph_ops.data_parallel import split_batch_replicated
+from max.nn._graph_ops.sampling import mask_padded_tail
 from max.nn.ep_config import EPConfig
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
@@ -116,25 +117,6 @@ def _validate_parallelism_config(config: DeepseekV3Config) -> None:
             "Expert-parallel (ep_config) must be enabled for multi-GPU"
             " DeepseekV3 with data-parallel attention."
         )
-
-
-def mask_padded_tail(
-    logits: TensorValue, vocab_size: int, unpadded_vocab_size: int | None
-) -> TensorValue:
-    """Sends the dummy/padding rows of the vocabulary to negative infinity."""
-    if unpadded_vocab_size is None or unpadded_vocab_size >= vocab_size:
-        return logits
-    device = logits.device
-    # Two broadcast scalars rather than a materialized row: keeps a
-    # vocab-sized fp32 constant out of the graph.
-    keep = ops.broadcast_to(
-        ops.constant(0.0, DType.float32, device=device), [unpadded_vocab_size]
-    )
-    drop = ops.broadcast_to(
-        ops.constant(float("-inf"), DType.float32, device=device),
-        [vocab_size - unpadded_vocab_size],
-    )
-    return logits + ops.cast(ops.concat([keep, drop]), logits.dtype)
 
 
 def deepseek_logits_postprocess(

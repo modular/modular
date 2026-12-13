@@ -27,6 +27,7 @@ from max.nn import Module, as_subgraph
 from max.nn.common_layers.embedding import VocabParallelEmbedding
 from max.nn.common_layers.kv_cache import PagedCacheValues, kv_input_values
 from max.nn.common_layers.linear import ColumnParallelLinear
+from max.nn.common_layers.lm_head import gather_replica_rows, mask_padded_tail
 from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.common_layers.multi_latent_attention import MLAPrefillMetadata
 from max.nn.common_layers.quant_moe import QuantizedMoE
@@ -41,7 +42,6 @@ from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
-    gather_replica_rows,
     replica_mapping,
     split_replicas,
 )
@@ -51,6 +51,9 @@ from max.pipelines.speculative.driver import (
     gather_variable_rows,
     gather_verify_prefix,
     replica_size,
+    replica_variable_rows,
+    replica_verify_prefix,
+    variable_row_offsets,
 )
 from max.tensor import Tensor, default_dtype
 from max.tensor.sharding import (
@@ -82,26 +85,6 @@ from .model_config import (
     indexer_cache_layer_map,
     stage_indexer_types,
 )
-
-
-def mask_padded_tail(
-    logits: Tensor, vocab_size: int, unpadded_vocab_size: int | None
-) -> Tensor:
-    """Sends the dummy/padding rows of the vocabulary to negative infinity."""
-    if unpadded_vocab_size is None or unpadded_vocab_size >= vocab_size:
-        return logits
-    device = logits.device
-    # Two broadcast scalars rather than a materialized row: keeps a
-    # vocab-sized fp32 constant out of the graph.
-    keep = F.broadcast_to(
-        F.constant(0.0, DType.float32, device=device),
-        shape=[unpadded_vocab_size],
-    )
-    drop = F.broadcast_to(
-        F.constant(float("-inf"), DType.float32, device=device),
-        shape=[vocab_size - unpadded_vocab_size],
-    )
-    return logits + F.cast(F.concat([keep, drop]), logits.dtype)
 
 
 def _replica_rows_on_first_device(t: Tensor, mesh: DeviceMesh) -> Tensor:
@@ -607,26 +590,46 @@ class DeepseekV3_2TextModel(Module[..., tuple[Tensor, ...]]):
         live_ends: Tensor | None = None,
     ) -> tuple[Tensor, Tensor]:
         assert self.mesh is not None
-        # Under data parallelism each replica holds only its own rows, and
-        # the vocab-sharded head needs the whole batch on every device.
+        degree = self.config.data_parallel_degree
+        if degree > 1:
+            # Each replica gathers its own rows.
+            if verify_lengths is not None:
+                assert data_parallel_splits is not None
+                rows = replica_verify_prefix(
+                    h,
+                    input_row_offsets,
+                    verify_lengths,
+                    data_parallel_splits,
+                    return_n_logits,
+                    self.mesh,
+                    degree,
+                    live_ends=live_ends,
+                )
+            else:
+                rows = replica_variable_rows(
+                    h, input_row_offsets, return_n_logits, self.mesh
+                )
+            # As with the last-token rows in ``forward``: replicas of one
+            # device join their rows before the vocabulary projection, and
+            # replicas of several join their logits after it.
+            if replica_size(self.mesh) == 1:
+                rows = gather_replica_rows(rows)
+            logits = self._project(rows)
+            return logits, variable_row_offsets(
+                logits, return_n_logits, self.mesh
+            )
         if verify_lengths is not None:
             variable_h, offsets = gather_verify_prefix(
                 h,
                 input_row_offsets,
                 verify_lengths,
-                data_parallel_splits,
                 return_n_logits,
                 self.mesh,
-                self.config.data_parallel_degree,
                 live_ends=live_ends,
             )
         else:
             variable_h, offsets = gather_variable_rows(
-                h,
-                input_row_offsets,
-                return_n_logits,
-                self.mesh,
-                data_parallel_degree=self.config.data_parallel_degree,
+                h, input_row_offsets, return_n_logits, self.mesh
             )
         return self._project(variable_h), offsets
 

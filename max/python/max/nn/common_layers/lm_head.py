@@ -16,8 +16,37 @@
 from __future__ import annotations
 
 from max import functional as F
+from max.dtype import DType
+from max.nn._graph_ops import sampling
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, Replicated, Sharded
+
+__all__ = [
+    "gather_replica_rows",
+    "mask_padded_tail",
+    "replica_logits",
+    "vocab_parallel_logits",
+]
+
+
+def gather_replica_rows(rows: Tensor) -> Tensor:
+    """Gathers every replica's rows onto every device, in replica order.
+
+    A vocabulary-sharded head needs every replica's rows on every device.
+    The replicas may hold different row counts. A replica of several devices
+    first splits its rows among them, with no communication, so one
+    all-gather over every device joins each row once.
+
+    Args:
+        rows: Each replica's own rows, split over the leading ``dp`` axis and
+            whole across each replica's devices.
+
+    Returns:
+        The rows of the whole batch, replicated over every device.
+    """
+    mesh = rows.mesh
+    every_device = DeviceMapping(mesh, (Sharded(0),) * mesh.ndim)
+    return F.allgather(rows.to(every_device), mesh_axis=tuple(range(mesh.ndim)))
 
 
 def vocab_parallel_logits(rows: Tensor, weight: Tensor) -> list[Tensor]:
@@ -25,13 +54,12 @@ def vocab_parallel_logits(rows: Tensor, weight: Tensor) -> list[Tensor]:
 
     Each data-parallel replica keeps its rows on its own devices, and
     ``weight`` splits the LM head's vocabulary over every device of the
-    mesh. A replica's devices first split its rows among themselves, with no
-    communication, so one all-gather over every device joins each row once.
-    Every device then scores every row against its slice of the vocabulary,
-    and one all-to-all hands each replica's first device its own rows over
-    every slice. No device holds the whole head, and each replica receives
-    only the logits of its own rows, however unevenly the replicas split the
-    batch.
+    mesh. :func:`gather_replica_rows` joins every replica's rows on every
+    device, each row once. Every device then scores every row against its
+    slice of the vocabulary, and one all-to-all hands each replica's first
+    device its own rows over every slice. No device holds the whole head, and
+    each replica receives only the logits of its own rows, however unevenly
+    the replicas split the batch.
 
     Args:
         rows: ``[rows, hidden]``, split along axis 0 over the replicas' mesh
@@ -69,11 +97,7 @@ def vocab_parallel_logits(rows: Tensor, weight: Tensor) -> list[Tensor]:
             f" got it placed {weight.mapping}"
         )
     every_axis = tuple(range(mesh.ndim))
-    every_device = DeviceMapping(mesh, (Sharded(0),) * mesh.ndim)
-    logits = (
-        F.allgather(rows.to(every_device), tensor_axis=0, mesh_axis=every_axis)
-        @ weight.T
-    )
+    logits = gather_replica_rows(rows) @ weight.T
     per_replica = mesh.num_devices // mesh.axis_size(range(replica_axes))
     sizes = [
         shard.shape[0] if device % per_replica == 0 else 0
@@ -87,6 +111,51 @@ def vocab_parallel_logits(rows: Tensor, weight: Tensor) -> list[Tensor]:
         split_sizes=sizes,
     ).local_shards
     return list(shards[::per_replica])
+
+
+def replica_logits(
+    rows: Tensor,
+    weight: Tensor,
+    unpadded_vocab_size: int | None = None,
+    dtype: DType = DType.float32,
+) -> list[Tensor]:
+    """Returns each replica's sampling logits of its ``rows``.
+
+    These are :func:`vocab_parallel_logits`'s logits in ``dtype``, the
+    dtype the sampler reads, with the head rows at or past
+    ``unpadded_vocab_size`` masked (:func:`mask_padded_tail`).
+
+    Args:
+        rows: As :func:`vocab_parallel_logits` takes them, after the final
+            norm.
+        weight: As :func:`vocab_parallel_logits` takes it.
+        unpadded_vocab_size: The tokenizer's vocabulary, when the head pads
+            past it.
+        dtype: The dtype the sampler reads.
+
+    Returns:
+        One ``[replica rows, vocab]`` tensor per replica, in ``dtype``, on
+        the replica's first device.
+    """
+    vocab_size = int(weight.shape[0])
+    return [
+        mask_padded_tail(logits.cast(dtype), vocab_size, unpadded_vocab_size)
+        for logits in vocab_parallel_logits(rows, weight)
+    ]
+
+
+def mask_padded_tail(
+    logits: Tensor, vocab_size: int, unpadded_vocab_size: int | None
+) -> Tensor:
+    """Sends the padding rows of a padded vocabulary to negative infinity.
+
+    A head padded past its tokenizer has live weights in those rows, so a
+    sampler could pick a token id no tokenizer decodes. The graph API's
+    mask does the work, so both APIs mask the same ids.
+    """
+    return F.functional(sampling.mask_padded_tail)(
+        logits, vocab_size, unpadded_vocab_size
+    )
 
 
 def _splits_rows(t: Tensor, mesh_axis: int) -> bool:
