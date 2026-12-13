@@ -223,6 +223,51 @@ def deprecated_implicit_conversion():
     foo(Int(1))
 
 
+comptime Chosen = type_of(choose(Source(0)))
+
+
+@fieldwise_init
+struct Source(ImplicitlyCopyable):
+    var value: Int
+
+
+struct Target:
+    # Resolving this signature during overload resolution for `choose` would
+    # recurse back into `Chosen`. This initializer cannot convert implicitly.
+    def __init__(out self, value: Chosen):
+        pass
+
+
+def choose(value: Target) -> String:
+    return "target"
+
+
+def choose(value: Source) -> Int:
+    return value.value
+
+
+# CHECK-LABEL: lit.fn @"construct(
+# CHECK: lit.call {{.*}}@Target::@{{.*}}__init__
+def construct() -> Target:
+    return Target(0)
+
+
+struct ImplicitTarget:
+    @`implicit`
+    def __init__(out self, value: Source):
+        pass
+
+
+def accept(value: ImplicitTarget):
+    pass
+
+
+# CHECK-LABEL: lit.fn @"convert(
+# CHECK: lit.call {{.*}}@ImplicitTarget::@{{.*}}__init__
+def convert(value: Source):
+    accept(value)
+
+
 # ===----------------------------------------------------------------------=== #
 # Struct decorators
 # ===----------------------------------------------------------------------=== #
