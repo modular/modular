@@ -14,8 +14,7 @@
 
 The helpers feed each decode step's tokens on the device. An artifact stores
 them as roles of its ``model`` component (:class:`HelperRole`), hashed like
-every other graph; ``gen_overlap_helpers`` writes the same graphs beside a
-registry MEF under the file names below.
+every other graph.
 """
 
 from __future__ import annotations
@@ -58,8 +57,7 @@ _TOK = DType.int64
 
 # The names a registry engine looks for the helpers by beside a model MEF,
 # where each carries the MEF's stem. The first four hold no geometry, so the
-# shared name, as `gen_overlap_helpers` writes them, serves any export that has
-# no file of its own.
+# shared name serves any export that has no file of its own.
 REALIZE_INPLACE_MEF = "overlap-realize-future-tokens-inplace.mef"
 REALIZE_DRAFTS_MEF = "overlap-realize-draft-tokens.mef"
 UPDATE_CACHE_LENGTHS_MEF = "overlap-update-cache-lengths.mef"

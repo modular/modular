@@ -24,6 +24,7 @@ modular_py_test(
         exclude = _SPECULATIVE_TEST_SRCS + _SPECULATIVE_SWEEP_SRCS + [
             "test_artifact.py",
             "test_overlap_helpers.py",
+            "test_overlap_helper_graphs.py",
             "test_export.py",
             "test_bounded_cache.py",
             "test_chat_encoder.py",
@@ -182,6 +183,20 @@ modular_py_test(
         "//max/python/max/pipelines/lib",
         requirement("huggingface-hub"),
         requirement("typing-extensions"),
+    ],
+)
+
+modular_py_test(
+    name = "test_overlap_helper_graphs",
+    srcs = ["test_overlap_helper_graphs.py"],
+    shard_count = 3,
+    deps = [
+        "//max/python/max/_artifact:overlap_helpers",
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
     ],
 )
 
