@@ -2497,8 +2497,10 @@ def mixed_gemv_store_epilogue[
     reproduces the plain launch bit for bit, and the fp32 form of the same
     kernel over a pre-cast activation is the reference both are compared to.
 
-    The B200 bands are `router_gate_mixed_gemv`'s: `tile_m` and `tile_n` move
-    with the row count, and neither reorders the K reduction. Only the SM100
+    The B200 bands are `router_gate_mixed_gemv`'s, except that a weight of at
+    most 32 rows takes one row per block up to 64 rows: `tile_m` and `tile_n`
+    move with the row count and the width, and neither reorders the K
+    reduction. Only the SM100
     launch is served here -- the `[896, 7168]` cold-weight table and the gfx950
     `[128, 6144]` sweep are expressed through `gemv_split_k` parameters
     (`small_m_static_k`, `small_m_k_chunk`, `expert_major_grid`, `act_wide_k`)
@@ -2586,8 +2588,13 @@ def mixed_gemv_store_epilogue[
             attributes=pdl_launch_attributes(PDLLevel.OVERLAP_AT_BEGINNING),
         )
 
+    # A narrow weight leaves the M-heavy tiles a grid of a few dozen blocks,
+    # so up to 64 rows each block takes one row and four weight rows instead.
+    comptime narrow = static_N <= 32
     if m <= 8:
         _launch[1, 1, 1]()
+    elif narrow and m <= 64:
+        _launch[1, 4, 1]()
     elif m <= 24:
         _launch[4, 1, 1]()
     elif m <= 32:

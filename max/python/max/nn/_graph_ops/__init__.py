@@ -1265,6 +1265,100 @@ def indexer_k_norm_quant_store(
     )
 
 
+def _check_indexer_k_operands(
+    op_name: str,
+    kv_collection: PagedCacheValues,
+    keys: TensorValue,
+    k_norm_weight: TensorValue,
+    k_norm_bias: TensorValue,
+    *,
+    key_col_offset: int,
+) -> tuple[BufferValue, TensorValue, TensorValue]:
+    """Checks the key-side operands of the indexer key-store ops.
+
+    Returns:
+        The cache's ``kv_scales``, ``scales_page_stride``, and
+        ``scales_lookup_table``.
+
+    Raises:
+        ValueError: If ``keys`` is not a rank-2 BF16 tensor, if
+            ``k_norm_weight`` or ``k_norm_bias`` is not rank 1, if ``keys``
+            has a static width other than ``key_col_offset + 128``, or if
+            ``kv_collection`` lacks its scale operands.
+    """
+    _check_rank(2, keys=keys)
+    _check_dtype(DType.bfloat16, keys=keys)
+    _check_rank(1, k_norm_weight=k_norm_weight, k_norm_bias=k_norm_bias)
+    if (
+        isinstance(keys.shape[1], StaticDim)
+        and int(keys.shape[1]) != key_col_offset + 128
+    ):
+        raise ValueError(
+            f"an index key is 128 channels at offset {key_col_offset}; got a"
+            f" {int(keys.shape[1])}-wide operand"
+        )
+    kv_scales = kv_collection.kv_scales
+    scales_page_stride = kv_collection.scales_page_stride
+    scales_lookup_table = kv_collection.scales_lookup_table
+    if (
+        kv_scales is None
+        or scales_page_stride is None
+        or scales_lookup_table is None
+    ):
+        raise ValueError(f"{op_name} needs a cache with scales")
+    return kv_scales, scales_page_stride, scales_lookup_table
+
+
+def _check_indexer_ssmax_operands(
+    positions: TensorValue, ssmax_s: TensorValue, ssmax_b: TensorValue
+) -> None:
+    """Checks the SSMax operands of the indexer query ops.
+
+    Raises:
+        ValueError: If ``ssmax_s`` or ``ssmax_b`` is not BF16, or if
+            ``positions`` is not uint32.
+    """
+    _check_dtype(DType.bfloat16, ssmax_s=ssmax_s, ssmax_b=ssmax_b)
+    _check_dtype(DType.uint32, positions=positions)
+
+
+def _indexer_q_operands(
+    q: TensorValue,
+    freqs_cis: TensorValue,
+    input_row_offsets: TensorValue,
+    start_pos: TensorValue,
+    *,
+    rope_dim: int,
+) -> TensorValue:
+    """Checks the query-side operands of the indexer query ops.
+
+    Returns:
+        ``freqs_cis`` on the device of ``q``.
+
+    Raises:
+        ValueError: If ``q`` is not a rank-3 BF16 tensor, if
+            ``input_row_offsets`` or ``start_pos`` is not uint32, or if
+            ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16 or not
+            ``rope_dim`` columns wide.
+    """
+    _check_rank(3, q=q)
+    _check_dtype(DType.bfloat16, q=q)
+    _check_dtype(
+        DType.uint32, input_row_offsets=input_row_offsets, start_pos=start_pos
+    )
+    if rope_dim:
+        _check_dtype(DType.bfloat16, freqs_cis=freqs_cis)
+        if int(freqs_cis.shape[1]) != rope_dim:
+            raise ValueError(
+                f"freqs_cis is {freqs_cis.shape[1]} wide; rope_dim={rope_dim}"
+            )
+    # As in `rope_ragged`: a cross-device table must be materialized on the
+    # kernel's device rather than fused in as a view.
+    if freqs_cis.device != q.device:
+        freqs_cis = freqs_cis.to(q.device)
+    return freqs_cis
+
+
 @_rejects_split_head_dims
 def indexer_k_quantize_store(
     kv_collection: PagedCacheValues,
@@ -1328,23 +1422,16 @@ def indexer_k_quantize_store(
         ValueError: If ``kv_collection`` lacks ``kv_scales``,
             ``scales_page_stride``, or ``scales_lookup_table``.
     """
-    _check_rank(2, keys=keys)
-    _check_dtype(DType.bfloat16, keys=keys)
-    _check_rank(1, k_norm_weight=k_norm_weight, k_norm_bias=k_norm_bias)
-    if (
-        isinstance(keys.shape[1], StaticDim)
-        and int(keys.shape[1]) != key_col_offset + 128
-    ):
-        raise ValueError(
-            f"an index key is 128 channels at offset {key_col_offset}; got a"
-            f" {int(keys.shape[1])}-wide operand"
+    kv_scales, scales_page_stride, scales_lookup_table = (
+        _check_indexer_k_operands(
+            "indexer_k_quantize_store",
+            kv_collection,
+            keys,
+            k_norm_weight,
+            k_norm_bias,
+            key_col_offset=key_col_offset,
         )
-    if (
-        kv_collection.kv_scales is None
-        or kv_collection.scales_page_stride is None
-        or kv_collection.scales_lookup_table is None
-    ):
-        raise ValueError("indexer_k_quantize_store needs a cache with scales")
+    )
     ops.inplace_custom(
         "indexer.k.quantize_store.fp8.paged.ragged",
         device=keys.device,
@@ -1357,9 +1444,9 @@ def indexer_k_quantize_store(
             input_row_offsets,
             kv_collection.max_prompt_length,
             kv_collection.max_cache_length,
-            kv_collection.kv_scales,
-            kv_collection.scales_page_stride,
-            kv_collection.scales_lookup_table,
+            kv_scales,
+            scales_page_stride,
+            scales_lookup_table,
             layer_idx,
             k_norm_weight,
             k_norm_bias,
@@ -1406,21 +1493,9 @@ def _indexer_q_quantize(
         ValueError: If a shared operand has the wrong rank or dtype, or if the
             RoPE table is not ``rope_dim`` wide.
     """
-    _check_rank(3, q=q)
-    _check_dtype(DType.bfloat16, q=q)
-    _check_dtype(
-        DType.uint32, input_row_offsets=input_row_offsets, start_pos=start_pos
+    freqs_cis = _indexer_q_operands(
+        q, freqs_cis, input_row_offsets, start_pos, rope_dim=rope_dim
     )
-    if rope_dim:
-        _check_dtype(DType.bfloat16, freqs_cis=freqs_cis)
-        if int(freqs_cis.shape[1]) != rope_dim:
-            raise ValueError(
-                f"freqs_cis is {freqs_cis.shape[1]} wide; rope_dim={rope_dim}"
-            )
-    # As in `rope_ragged`: a cross-device table must be materialized on the
-    # kernel's device rather than fused in as a view.
-    if freqs_cis.device != q.device:
-        freqs_cis = freqs_cis.to(q.device)
     result = ops.custom(
         op_name,
         device=q.device,
@@ -1488,8 +1563,7 @@ def indexer_q_ssmax_rope_quantize(
         ValueError: If ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16
             or not ``rope_dim`` columns wide.
     """
-    _check_dtype(DType.bfloat16, ssmax_s=ssmax_s, ssmax_b=ssmax_b)
-    _check_dtype(DType.uint32, positions=positions)
+    _check_indexer_ssmax_operands(positions, ssmax_s, ssmax_b)
     return _indexer_q_quantize(
         "indexer.q.ssmax_rope_quantize.fp8",
         q,
@@ -1500,6 +1574,150 @@ def indexer_q_ssmax_rope_quantize(
         scales_dtype=DType.float8_e8m0fnu,
         rope_dim=rope_dim,
     )
+
+
+@_rejects_split_head_dims
+def indexer_qk_ssmax_rope_quantize_store(
+    q: TensorValue,
+    positions: TensorValue,
+    ssmax_s: TensorValue,
+    ssmax_b: TensorValue,
+    kv_collection: PagedCacheValues,
+    keys: TensorValue,
+    k_norm_weight: TensorValue,
+    k_norm_bias: TensorValue,
+    k_norm_epsilon: float,
+    freqs_cis: TensorValue,
+    input_row_offsets: TensorValue,
+    start_pos: TensorValue,
+    layer_idx: TensorValue,
+    quantization_granularity: int,
+    *,
+    rope_dim: int,
+    key_col_offset: int = 0,
+) -> tuple[TensorValue, TensorValue]:
+    """Runs the query and key indexer epilogues on the same rows in one launch.
+
+    This is :func:`indexer_q_ssmax_rope_quantize` and
+    :func:`indexer_k_quantize_store` as one op, and it refuses every operand
+    either of them refuses.
+
+    The results are bit-identical to the two ops: the query and its scales
+    as :func:`indexer_q_ssmax_rope_quantize` returns them, and the keys and
+    their scales stored in ``kv_collection`` as
+    :func:`indexer_k_quantize_store` stores them. Both halves read the same
+    ``freqs_cis``, ``input_row_offsets`` and ``start_pos``, and rotate the
+    same ``rope_dim`` columns. A row at offset ``j`` within request ``b``
+    uses RoPE position ``start_pos[b] + j``, and its key is stored at cache
+    position ``cache_lengths[b] + j``. The op skips rows at or past
+    ``input_row_offsets[-1]``: it leaves their query and scales unwritten
+    and does not store their keys.
+
+    The op requires a GPU with 32-lane warps.
+
+    Args:
+        q: The BF16 query projection, ``[rows, heads, 128]``.
+        positions: The uint32 absolute position of each row for SSMax,
+            ``[rows]``.
+        ssmax_s: The BF16 SSMax scale of each head, ``[heads]``.
+        ssmax_b: The BF16 SSMax bias of each head, ``[heads]``.
+        kv_collection: The indexer's paged key cache, with FP8 E4M3 blocks and
+            float32 scales. Its ``kv_scales``, ``scales_page_stride``, and
+            ``scales_lookup_table`` must be set.
+        keys: The BF16 key projection, ``[rows, key_col_offset + 128]``. The
+            key is the last 128 columns.
+        k_norm_weight: The key LayerNorm scale weight, ``[128]``.
+        k_norm_bias: The key LayerNorm bias weight, ``[128]``.
+        k_norm_epsilon: The key LayerNorm epsilon.
+        freqs_cis: The BF16 interleaved RoPE table, ``[positions, rope_dim]``.
+            The op copies it to the device of ``q`` when it is on another
+            device.
+        input_row_offsets: The uint32 ragged row offsets, ``[batch + 1]``.
+        start_pos: The uint32 RoPE start position of each request,
+            ``[batch]``, with at least one entry per request.
+        layer_idx: The uint32 scalar that selects the cache layer.
+        quantization_granularity: The number of channels each stored key
+            scale covers. It must be ``128``.
+        rope_dim: The number of leading columns of each query head and each
+            key to rotate, at most 128. ``0`` rotates none. It must be a
+            multiple of 128 divided by the GPU's warp size, which is 4 on the
+            32-lane warp the op requires.
+        key_col_offset: The column of ``keys`` where the key starts, which is
+            the width of the columns before it in a merged projection.
+            Defaults to ``0``.
+
+    Returns:
+        A tuple of the FP8 E4M3 queries, ``[rows, heads, 128]``, and their
+        E8M0 scales, ``[rows, heads]``, both on the device of ``q``.
+
+    Raises:
+        ValueError: If the cache's key and value head dims differ.
+        ValueError: If ``q`` is not a rank-3 BF16 tensor, or ``keys`` is not
+            a rank-2 BF16 tensor.
+        ValueError: If ``ssmax_s`` or ``ssmax_b`` is not BF16.
+        ValueError: If ``positions``, ``input_row_offsets``, or ``start_pos``
+            is not uint32.
+        ValueError: If ``k_norm_weight`` or ``k_norm_bias`` is not rank 1.
+        ValueError: If ``rope_dim`` is nonzero and ``freqs_cis`` is not BF16
+            or not ``rope_dim`` columns wide.
+        ValueError: If ``keys`` has a static width other than
+            ``key_col_offset + 128``.
+        ValueError: If ``kv_collection`` lacks ``kv_scales``,
+            ``scales_page_stride``, or ``scales_lookup_table``.
+    """
+    _check_indexer_ssmax_operands(positions, ssmax_s, ssmax_b)
+    freqs_cis = _indexer_q_operands(
+        q, freqs_cis, input_row_offsets, start_pos, rope_dim=rope_dim
+    )
+    kv_scales, scales_page_stride, scales_lookup_table = (
+        _check_indexer_k_operands(
+            "indexer_qk_ssmax_rope_quantize_store",
+            kv_collection,
+            keys,
+            k_norm_weight,
+            k_norm_bias,
+            key_col_offset=key_col_offset,
+        )
+    )
+    result = ops.inplace_custom(
+        "indexer.qk.ssmax_rope_quantize_store.fp8.paged.ragged",
+        device=q.device,
+        values=[
+            q,
+            positions,
+            ssmax_s,
+            ssmax_b,
+            keys,
+            kv_collection.kv_blocks,
+            kv_collection.page_stride,
+            kv_collection.cache_lengths,
+            kv_collection.lookup_table,
+            input_row_offsets,
+            kv_collection.max_prompt_length,
+            kv_collection.max_cache_length,
+            kv_scales,
+            scales_page_stride,
+            scales_lookup_table,
+            layer_idx,
+            k_norm_weight,
+            k_norm_bias,
+            ops.constant(k_norm_epsilon, DType.float32, device=DeviceRef.CPU()),
+            freqs_cis,
+            start_pos,
+        ],
+        out_types=[
+            TensorType(DType.float8_e4m3fn, q.shape, device=q.device),
+            TensorType(
+                DType.float8_e8m0fnu, [q.shape[0], q.shape[1]], device=q.device
+            ),
+        ],
+        parameters={
+            "quantization_granularity": quantization_granularity,
+            "rope_dim": rope_dim,
+            "key_col_offset": key_col_offset,
+        },
+    )
+    return result[0].tensor, result[1].tensor
 
 
 def indexer_q_rope_quantize(

@@ -35,11 +35,11 @@ Scoring is the reference's: a float32 dot scaled by ``head_dim ** -0.5``, ReLU
 (no softmax), then a learned per-head weight scaled by ``heads ** -0.5``. The
 FP8 index cache and its per-token float32 scales are the DeepSeek-V3.2 layout.
 
-The query's SSMax, rope and FP8 quantize run as one launch; so does the whole key
-chain — the LayerNorm, the rope, the FP8 quantize and both cache stores — which
-rounds exactly where the separate ops do. The key chain reads its 128 columns out
-of the merged latent-and-key projection where the GEMM wrote them, so the key's
-slice is never copied out into a launch of its own.
+The query's SSMax, rope and FP8 quantize and the whole key chain — the
+LayerNorm, the rope, the FP8 quantize and both cache stores — run as one launch,
+which rounds exactly where the separate ops do. The key chain reads its 128
+columns out of the merged latent-and-key projection where the GEMM wrote them, so
+the key's slice is never copied out into a launch of its own.
 """
 
 from __future__ import annotations
@@ -53,8 +53,7 @@ from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.quant_linear import QuantizedLinear
 from max.nn.common_layers.quant_tensor import FP8BlockTensor
 from max.nn.kernels import (
-    indexer_k_quantize_store,
-    indexer_q_ssmax_rope_quantize,
+    indexer_qk_ssmax_rope_quantize_store,
     mixed_gemv_epilogue,
     mla_fp8_index_top_k_physical,
     row_invariant_matmul,
@@ -264,23 +263,6 @@ class MistralLarge4Indexer(Module[..., Tensor]):
         # zeros included, and the fused launch applies no bias.
         q = self._project_query(x)
         q = q.reshape((-1, self.n_heads, self.head_dim))
-        # SSMax goes on before the rope and before the FP8 quantize, all in
-        # one launch that rounds where the separate ops would.
-        q_fp8, q_scale = indexer_q_ssmax_rope_quantize(
-            q,
-            positions,
-            self.ssmax_scaling.s,
-            self.ssmax_scaling.b,
-            freqs_cis,
-            input_row_offsets,
-            indexer_k_collection.cache_lengths,
-            rope_dim=self.rope_head_dim,
-        )
-        q_fp8 = q_fp8.rebind_mapping(q.mapping)
-        q_scale = q_scale.rebind_mapping(q.mapping).reshape(
-            (-1, self.n_heads, 1)
-        )
-
         k_weight = self.k_norm.weight
         k_bias = self.k_norm.bias
         assert k_weight is not None and k_bias is not None
@@ -301,9 +283,15 @@ class MistralLarge4Indexer(Module[..., Tensor]):
         else:
             k = self.wk(x)
 
-        # The key's LayerNorm, rope, FP8 quantize and both cache stores are one
-        # launch that rounds where the separate ops do.
-        indexer_k_quantize_store(
+        # The query's SSMax, rope and FP8 quantize and the key's LayerNorm,
+        # rope, FP8 quantize and both cache stores read the same rows, rope
+        # table and offsets, so one launch runs both; it rounds where the
+        # separate ops do.
+        q_fp8, q_scale = indexer_qk_ssmax_rope_quantize_store(
+            q,
+            positions,
+            self.ssmax_scaling.s,
+            self.ssmax_scaling.b,
             indexer_k_collection,
             k,
             k_weight,
@@ -313,9 +301,13 @@ class MistralLarge4Indexer(Module[..., Tensor]):
             input_row_offsets,
             indexer_k_collection.cache_lengths,
             layer_idx,
-            quantization_granularity=quant_config.scales_granularity_mnk[2],
+            quant_config.scales_granularity_mnk[2],
             rope_dim=self.rope_head_dim,
             key_col_offset=offset,
+        )
+        q_fp8 = q_fp8.rebind_mapping(q.mapping)
+        q_scale = q_scale.rebind_mapping(q.mapping).reshape(
+            (-1, self.n_heads, 1)
         )
 
         # The head weights are projected in float32, as the reference does.

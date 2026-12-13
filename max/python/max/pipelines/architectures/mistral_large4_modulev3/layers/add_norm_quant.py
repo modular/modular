@@ -41,10 +41,15 @@ from max.tensor.sharding.cost import R
 from max.tensor.sharding.placements import Sharded
 from max.tensor.sharding.types import TensorLayout
 
+from ._dispatch import on_sm100
+
 FUSED_ADD_NORM_QUANT_ENV = "MODULAR_ML4_FUSED_ADD_NORM_QUANT"
-"""``1`` moves each ``TP_TP`` block's attention residual add into its
-post-attention norm (:func:`add_rms_norm_quantize_fp8_block`); read where the
-graph is built, so an exported MEF carries whichever arm it was built with."""
+"""On an SM100 target, unset or ``1`` moves each ``TP_TP`` block's attention
+residual add into its post-attention norm
+(:func:`add_rms_norm_quantize_fp8_block`); ``0`` keeps the unfused add, norm
+and quantize. Other targets always keep the unfused chain. The op equals that
+chain bit for bit, so the switch changes speed only. Read where the graph is
+built, so an exported MEF carries whichever arm it was built with."""
 
 HIDDEN = 6144
 """The stream width the op is built for."""
@@ -53,8 +58,13 @@ GROUP = 128
 
 
 def fused_add_norm_quant_enabled() -> bool:
-    """Returns whether ``MODULAR_ML4_FUSED_ADD_NORM_QUANT`` selects the op."""
-    return os.environ.get(FUSED_ADD_NORM_QUANT_ENV) == "1"
+    """Returns whether the fused add, norm and quantize op is selected.
+
+    It is on for an SM100 target unless ``MODULAR_ML4_FUSED_ADD_NORM_QUANT``
+    is ``0``. Other targets keep the unfused chain whatever the variable
+    says, because the op's kernel runs on SM100 only.
+    """
+    return os.environ.get(FUSED_ADD_NORM_QUANT_ENV) != "0" and on_sm100()
 
 
 def _add_norm_quant(

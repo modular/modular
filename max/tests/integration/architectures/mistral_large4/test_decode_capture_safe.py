@@ -856,15 +856,16 @@ def test_a_target_without_that_gemv_keeps_the_cast(
 def test_the_indexer_takes_the_fused_epilogues(
     staged_decode_graph: str, staged_tap_graph: str
 ) -> None:
-    """Each indexer quantizes its query and stores its key in one launch each.
+    """Each indexer quantizes its query and stores its key in one launch.
 
-    The query's SSMax, rope and FP8 quantize are one op, and the key's whole
-    tail -- the LayerNorm, the rope, the FP8 quantize and both cache stores --
-    is another. The separate key-scale store and the FP8 quantize of the old
-    chain are gone from both arms, and so are the key's own LayerNorm and rope
-    launches; the key's columns come out of the merged projection in place, so
-    no copy of them is staged either. Each rank runs every indexer, so each op
-    appears once per indexer owner and rank.
+    The query's SSMax, rope and FP8 quantize and the key's whole tail -- the
+    LayerNorm, the rope, the FP8 quantize and both cache stores -- are one op,
+    and the separate query and key ops it replaced are gone. The separate
+    key-scale store and the FP8 quantize of the old chain are gone from both
+    arms, and so are the key's own LayerNorm and rope launches; the key's
+    columns come out of the merged projection in place, so no copy of them is
+    staged either. Each rank runs every indexer, so each op appears once per
+    indexer owner and rank.
     """
     owners = len(
         MistralLarge4NormalizedConfig.from_params_json(
@@ -875,14 +876,18 @@ def test_the_indexer_takes_the_fused_epilogues(
         ("decode", staged_decode_graph),
         ("DSpark", staged_tap_graph),
     ):
+        fused = '"indexer.qk.ssmax_rope_quantize_store.fp8.paged.ragged"'
+        found = graph.count(fused)
+        assert found == owners * DEVICES, (
+            f"the {name} graph stages {found} {fused}; expected {owners} per"
+            " rank"
+        )
         for op in (
             '"indexer.q.ssmax_rope_quantize.fp8"',
             '"indexer.k.quantize_store.fp8.paged.ragged"',
         ):
-            found = graph.count(op)
-            assert found == owners * DEVICES, (
-                f"the {name} graph stages {found} {op}; expected {owners} per"
-                " rank"
+            assert op not in graph, (
+                f"the {name} graph still stages the separate {op}"
             )
         # Only the old chain quantized with E8M0 scales; every projection's
         # activation quantize keeps float32 scales.

@@ -14,6 +14,11 @@ _PDL_CONTRACT_GUARD_TESTS = [
 ]
 
 _EXTRA_CONSTRAINTS = {
+    # The fused add, norm and FP8 quantize is built for SM100 only.
+    "test_add_rms_norm_quantize_fp8_block.mojo": select({
+        "//:b200_gpu": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
     # The decode context-parallel indexer runs on the SM100 and gfx950 FP8
     # scorers.
     "test_mla_index_fp8_cp.mojo": select({
@@ -48,6 +53,7 @@ _EXTRA_CONSTRAINTS = {
         "//conditions:default": ["@platforms//:incompatible"],
     }),
     "test_indexer_q_rope_weights_quantize.mojo": ["//:nvidia_gpu"],
+    "test_indexer_qk_quantize_store.mojo": ["//:nvidia_gpu"],
     # MXFP4 packing uses SM100 conversion instructions.
     "test_indexer_k_store.mojo": select({
         "//:b200_gpu": [],
@@ -863,6 +869,7 @@ _EXTRA_DEPS = {
         "//max:kv_cache",
     ],
     "test_indexer_k_quantize_store.mojo": ["//max:kv_cache"],
+    "test_indexer_qk_quantize_store.mojo": ["//max:kv_cache"],
     "test_mla_index_windowed_keep.mojo": ["//max:kv_cache"],
     "attention/test_mha_sm100_depth512_sink.mojo": ["//max:kv_cache"],
     "test_mla_layout_g_mma_smoke.mojo": ["//max:max_mojo"],
@@ -870,6 +877,7 @@ _EXTRA_DEPS = {
     "test_layer_norm_rope_ragged.mojo": ["//max:builtin_kernels"],
     "test_mma_ws_ts_pv_m32.mojo": ["//max:max_mojo"],
     "test_rms_norm_residual_add.mojo": ["//max:builtin_kernels"],
+    "test_add_rms_norm_quantize_fp8_block.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares.mojo": ["//max:builtin_kernels"],
     "test_row_mean_of_squares_qk.mojo": ["//max:builtin_kernels"],
     "test_rowwise_determinism.mojo": [
