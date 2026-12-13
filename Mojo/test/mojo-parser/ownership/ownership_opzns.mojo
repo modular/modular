@@ -17,6 +17,23 @@
 
 # Test for CheckLifetimes optimizations.
 
+# The generated closure storage precedes the source declarations. Its witness
+# transfers the argument directly; only the capturing implementation destroys it.
+# CHECK-LABEL: lit.fn @"add_offset(
+# CHECK-SAME: %resource: !Resource owned
+# CHECK: [[SLOT:%[^ ]+]] = lit.var.decl "resource" arg
+# CHECK: lit.ref.store %resource, [[SLOT]]
+# CHECK-NOT: lit.call {{.*}}@Resource::@"__deinit__
+# CHECK: lit.call {{.*}}@Resource::@"__deinit__{{.*}}([[SLOT]])
+# CHECK-NOT: lit.call {{.*}}@Resource::@"__deinit__
+# CHECK: hlcf.return
+# CHECK-LABEL: lit.fn @"__call__$trait({{.*}}::add_offset::__storage,
+# CHECK-SAME: [[ARG:%[^:]+]]: !Resource owned
+# CHECK-NOT: lit.call {{.*}}@Resource::@"__deinit__
+# CHECK: lit.call {{.*}}::@"add_offset({{.*}}(%{{[0-9]+}}, [[ARG]])
+# CHECK-NOT: lit.call {{.*}}@Resource::@"__deinit__
+# CHECK: hlcf.return
+
 
 # CHECK-LABEL: lit.struct.decl @MemExample
 struct MemExample(ImplicitlyCopyable):
@@ -150,33 +167,37 @@ struct RegMovableCopyable(ImplicitlyCopyable, RegisterPassable):
 
 # CHECK-LABEL: lit.fn @"result_reg1
 def result_reg1(var a: RegUniqueMovable) -> RegUniqueMovable:
-    # CHECK-NEXT: lit.ownership.use %a
-    # CHECK-NEXT: [[AVAL:%.*]] = lit.load.consume %a
-    # CHECK-NEXT: hlcf.return [[AVAL]]
+    # CHECK: [[SLOT:%.*]] = lit.var.decl "a" arg
+    # CHECK: lit.ownership.use [[SLOT]]
+    # CHECK-NEXT: [[AVAL:%.*]] = lit.load.consume [[SLOT]]
+    # CHECK: hlcf.return [[AVAL]]
     return a^
 
 
 # CHECK-LABEL: lit.fn @"result_reg2
 def result_reg2(var a: RegMovableCopyable) -> RegMovableCopyable:
-    # CHECK-NEXT: [[A:%.*]] = lit.load.consume %a
-    # CHECK-NEXT: hlcf.return [[A]]
+    # CHECK: [[SLOT:%.*]] = lit.var.decl "a" arg
+    # CHECK: [[A:%.*]] = lit.load.consume [[SLOT]]
+    # CHECK: hlcf.return [[A]]
     return a
 
 
 # CHECK-LABEL: lit.fn @"result_reg3
 def result_reg3(var a: RegMovableCopyable) -> RegMovableCopyable:
-    # CHECK-NEXT: lit.ownership.use %a
-    # CHECK-NEXT: [[A:%.*]] = lit.load.consume %a
-    # CHECK-NEXT: hlcf.return [[A]]
+    # CHECK: [[SLOT:%.*]] = lit.var.decl "a" arg
+    # CHECK: lit.ownership.use [[SLOT]]
+    # CHECK-NEXT: [[A:%.*]] = lit.load.consume [[SLOT]]
+    # CHECK: hlcf.return [[A]]
     return a^
 
 
 # CHECK-LABEL: lit.fn @"result_reg4
 def result_reg4(var a: RegMovableCopyable) -> RegMovableCopyable:
-    # CHECK-NEXT: lit.ownership.use %a
+    # CHECK: [[SLOT:%.*]] = lit.var.decl "a" arg
+    # CHECK: lit.ownership.use [[SLOT]]
     # CHECK-NEXT: %x = lit.var.decl "x"
-    # CHECK-NEXT: [[A:%.*]] = lit.load.consume %a
-    # CHECK-NEXT: lifetime.start %x
+    # CHECK-NEXT: [[A:%.*]] = lit.load.consume [[SLOT]]
+    # CHECK: lifetime.start %x
     # CHECK-NEXT: lit.ref.store [[A]], %x
     var x = a^
 
@@ -239,18 +260,8 @@ def optimizeCopyElision():
     # CHECK-NEXT: [[COPY2:%.*]] = lit.load.consume %a
     # CHECK-NEXT: lifetime.end %a
 
-    # CHECK-NEXT: [[ANON:%.*]] = lit.var.decl
-    # CHECK-NEXT: lifetime.start [[ANON]]
-    # CHECK-NEXT: lit.ref.store [[COPY1]], [[ANON]]
-
-    # CHECK-NEXT: [[ANON2:%.*]] = lit.var.decl
-    # CHECK-NEXT: lifetime.start [[ANON2]]
-    # CHECK-NEXT: lit.ref.store [[COPY2]], [[ANON2]]
-
-    # CHECK-NEXT: lit.call {{.*}}takeTwo{{.*}}([[ANON]], [[ANON2]])
+    # CHECK-NEXT: lit.call {{.*}}takeTwo{{.*}}([[COPY1]], [[COPY2]])
     takeTwo(a, a)
-    # CHECK-NEXT: lifetime.end [[ANON2]]
-    # CHECK-NEXT: lifetime.end [[ANON]]
 
     # CHECK-NEXT: %x = lit.var.decl "x"
     # CHECK-NEXT: lifetime.start %x
@@ -388,3 +399,114 @@ def optimize_transfers() -> MemExample:
     var z = y^
     # CHECK: lit.call {{.*}}__init__{{.*}}move"
     return z^
+
+
+struct Resource(RegisterPassable):
+    var value: Int
+
+    def __init__(out self, value: Int):
+        self.value = value
+
+    def __deinit__(deinit self):
+        pass
+
+
+# CHECK-LABEL: lit.fn @"take(
+# CHECK-SAME: %resource: !Resource owned
+# CHECK: lit.call {{.*}}__deinit__
+# CHECK-NOT: lit.call {{.*}}__deinit__
+# CHECK: hlcf.return
+def take(var resource: Resource) -> Int:
+    resource.value = 42
+    return resource.value
+
+
+# CHECK-LABEL: lit.fn @"pass_temporary()
+# CHECK: [[VALUE:%[0-9]+]] = lit.call {{.*}}__init__
+# CHECK-NEXT: {{.*}}lit.call {{.*}}take{{.*}}([[VALUE]])
+def pass_temporary() -> Int:
+    return take(Resource(0))
+
+
+# CHECK-LABEL: lit.fn @"pass_local()
+# CHECK-NOT: lit.call {{.*}}__deinit__
+# CHECK: [[VALUE:%[0-9]+]] = lit.load.consume %resource
+# CHECK: lit.call {{.*}}take{{.*}}([[VALUE]])
+# CHECK-NOT: lit.call {{.*}}__deinit__
+def pass_local() -> Int:
+    var resource = Resource(0)
+    return take(resource^)
+
+
+# CHECK-LABEL: lit.fn @"pass_indirect(
+# CHECK: [[VALUE:%[0-9]+]] = lit.call {{.*}}__init__
+# CHECK-NEXT: {{.*}}lit.call_indirect tail %callee([[VALUE]])
+def pass_indirect(callee: def(var Resource) thin -> Int) -> Int:
+    return callee(Resource(0))
+
+
+def borrow_resource(resource: Resource) -> Int:
+    return resource.value
+
+
+# CHECK-LABEL: lit.fn @"pass_to_borrowing_thunk()
+# CHECK: lit.alias.decl {{.*}}def(var {{.*}}@"borrow_resource(
+# CHECK: [[ARG:%[0-9]+]] = lit.call {{.*}}@Resource::@"__init__
+# CHECK-NEXT: lit.call tail[{{.*}}!Resource owned{{.*}}: #alias_callee{{[0-9]*}}]([[ARG]])
+def pass_to_borrowing_thunk() -> Int:
+    comptime callee: def(var Resource) thin -> Int = borrow_resource
+    return callee(Resource(0))
+
+
+def call_owned_closure(callee: Some[def(var Resource) -> Int]) -> Int:
+    return callee(Resource(0))
+
+
+def pass_to_owned_closure(offset: Int) -> Int:
+    def add_offset(var resource: Resource) {offset} -> Int:
+        return resource.value + offset
+
+    return call_owned_closure(add_offset)
+
+
+struct OwnedContext(RegisterPassable):
+    var resource: Resource
+
+    def __init__(out self):
+        self.resource = Resource(0)
+
+    # CHECK-LABEL: lit.fn @"__enter__({{.*}}::OwnedContext$)"
+    # CHECK-SAME: %self: !OwnedContext owned
+    # CHECK: lit.call {{.*}}@OwnedContext::@"__deinit__
+    # CHECK-NOT: lit.call {{.*}}@OwnedContext::@"__deinit__
+    # CHECK: hlcf.return
+    def __enter__(var self) -> Int:
+        return self.resource.value
+
+
+# CHECK-LABEL: lit.fn @"enter_owned_context()
+# CHECK-NOT: lit.call {{.*}}@OwnedContext::@"__deinit__
+# CHECK: [[ARG:%[0-9]+]] = lit.load.consume %context
+# CHECK: lit.ref.store [[ARG]], %$CONTEXTMGR
+# CHECK-NEXT: [[SELF:%[0-9]+]] = lit.load.consume %$CONTEXTMGR
+# CHECK-NEXT: lit.var.lifetime.end %$CONTEXTMGR
+# CHECK-NEXT: lit.call {{.*}}@OwnedContext::@"__enter__{{.*}}([[SELF]])
+# CHECK-NOT: lit.call {{.*}}@OwnedContext::@"__deinit__
+# CHECK: {{^    }[[:space:]]*$}}
+def enter_owned_context() -> Int:
+    var context = OwnedContext()
+    with context^ as value:
+        return value
+
+
+# The thunk owns the register value but the target only borrows its spill.
+# CHECK-LABEL: lit.fn @"def(var {{[^|]*}}::Resource) thin -> {{[^|]*}}|def(resource: {{[^)]*}}::Resource)
+# CHECK-SAME: ([[OWNED:%[0-9]+]][*""]: !Resource owned)
+# CHECK-NEXT: [[SPILL:%[^ ]+]] = lit.var.decl
+# CHECK-NEXT: lit.var.lifetime.start [[SPILL]]
+# CHECK-NEXT: lit.ref.store [[OWNED]], [[SPILL]]
+# CHECK-NEXT: [[BORROW:%[0-9]+]] = lit.ref.immut [[SPILL]]
+# CHECK-NEXT: [[RESULT:%[0-9]+]] = lit.call{{.*}} imm_mem) -> !Int>: callee]{{.*}}([[BORROW]])
+# CHECK-NEXT: lit.call {{.*}}@Resource::@"__deinit__{{.*}}([[SPILL]])
+# CHECK-NEXT: lit.var.lifetime.end [[SPILL]]
+# CHECK-NEXT: hlcf.return [[RESULT]]

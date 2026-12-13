@@ -4250,9 +4250,8 @@ ParseResult StmtParser::parseSingleWithStmt(size_t curIndent, SMLoc smLoc,
     auto sig = FnOrFnLiteralTypeGeneratorType::tryGet(enterMethod.getType());
     if (sig.has_value() && !sig->getArgConventions().empty()) {
       auto firstArgConvention = sig->getArgConventions()[0];
-      assert(firstArgConvention != ArgConvention::OwnedReg &&
-             "not used by the mojo parser");
-      bool ownedSelf = firstArgConvention == ArgConvention::OwnedMem ||
+      bool ownedSelf = firstArgConvention == ArgConvention::OwnedReg ||
+                       firstArgConvention == ArgConvention::OwnedMem ||
                        firstArgConvention == ArgConvention::DeinitMem;
 
       // One error that people hit is defining a context manager with both an

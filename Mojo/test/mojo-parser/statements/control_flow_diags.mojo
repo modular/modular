@@ -214,6 +214,23 @@ def testBadCM():
     pass
 
 
+struct BadRegCM(RegisterPassable):  # expected-note {{'BadRegCM' declared here}}
+    def __init__(out self):
+        pass
+
+    def __enter__(var self) -> Int:
+        return 42
+
+    def __exit__(self):
+        pass
+
+
+def testBadRegCM():
+    # expected-error @below {{context manager of type 'BadRegCM' defines a consuming __enter__ method as well as an __exit__ method}}
+    with BadRegCM():
+        pass
+
+
 struct MyBool(TrivialRegisterPassable):
     var _mlir_value: __mlir_type.`!kgen.scalar<bool>`
 

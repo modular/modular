@@ -312,7 +312,7 @@ AnyValue CallEmitter::emitOneArgVal(ASTExprAnd<AnyValue> operand, size_t argIdx,
 
   switch (convention) {
   case ArgConvention::OwnedReg:
-    llvm_unreachable("not used by the mojo parser");
+    return emitter.emitRValue(operand, EC_CallArgValue, expectedType);
   case ArgConvention::PackImmMem:
   case ArgConvention::PackMut:
   case ArgConvention::PackOwnedMem:
@@ -885,6 +885,15 @@ CallEmitter::emitArgValues(const CallOperands &operands) {
   return std::make_pair(std::move(argumentValues), std::move(isDefaultMask));
 }
 
+/// Recover the source that an owned register argument consumed for this call.
+static Value getOwnedRegisterSource(Value value, ArgConvention convention) {
+  if (convention == ArgConvention::OwnedReg)
+    if (auto load =
+            RefImmutOp::stripRebinds(value).getDefiningOp<LoadConsumeOp>())
+      return load.getRef();
+  return {};
+}
+
 /// Given a call to a function with a memory only result and the desired value
 /// destination, decide if it is safe to directly emit into the slot.  Doing so
 /// requires a form of alias analysis to determine whether any input arguments
@@ -989,6 +998,8 @@ bool CallEmitter::isSafeToUseValueDestForDirectResult(
       continue;
 
     argTypes.push_back(value.getType());
+    if (Value source = getOwnedRegisterSource(value, convention))
+      argTypes.push_back(source.getType());
   }
 
   // We're doing field sensitive comparisons below, so we record a destination
@@ -1086,7 +1097,15 @@ Value CallEmitter::emitPreemittedArgumentAsDynamicValue(
   case ArgConvention::Unresolved:
     llvm_unreachable("unresolved convention in a resolved signature");
   case ArgConvention::OwnedReg:
-    llvm_unreachable("not used by the mojo parser");
+    if (argValAndExpr.ir.isMValue() &&
+        !argValAndExpr.ir.getMValueType().isDefaultAddrSpace()) {
+      RValue copy =
+          emitter.emitCopyFromNonDefaultAddressSpace(argValAndExpr, ctx);
+      if (!copy)
+        return {};
+      argValAndExpr.ir = copy;
+    }
+    return emitter.emitSRValue(argValAndExpr, ctx);
   case ArgConvention::OwnedMem:
   case ArgConvention::DeinitMem:
   case ArgConvention::PackOwnedMem:
@@ -1669,6 +1688,13 @@ void ExclusivityChecker::checkCall(Operation &call) {
   }
 
   EffectiveCallAccesses effectiveAccesses(call, shared.cachedOriginFinder);
+  // A consuming load transfers ownership before the call, but its source
+  // still participates in call exclusivity just like an OwnedMem operand.
+  for (auto [index, argument] : llvm::enumerate(LIT::getCalleeArguments(&call)))
+    if (Value source = getOwnedRegisterSource(
+            argument, calleeType.getArgConvention(index)))
+      checkOriginAccess(source, index,
+                        cast<RefType>(source.getType()).getOrigin());
   for (const EffectiveCallAccess &access : effectiveAccesses.getAccesses())
     checkOriginAccess(access.value, access.argumentIndex, access.origin);
 }
@@ -1766,9 +1792,9 @@ void ExclusivityChecker::diagViolation(Value val, size_t argIdx,
     return;
   }
 
-  if (hasAddress(convention) &&
-      OriginMutCastAttr::strip(sugarCast<RefType>(val.getType()).getOrigin()) ==
-          origin) {
+  auto refType = sugarDynCast<RefType>(val.getType());
+  if ((hasAddress(convention) || convention == ArgConvention::OwnedReg) &&
+      refType && OriginMutCastAttr::strip(refType.getOrigin()) == origin) {
     diag << "'" << ASTType::getOriginAsString(origin, &shared)
          << "' value is passed through aliasing '" << getUserSyntax(convention)
          << "' argument " << calleeType.getArgName(argIdx)

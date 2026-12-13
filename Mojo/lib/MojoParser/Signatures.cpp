@@ -2358,10 +2358,13 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   case ParsedArgument::kConventionByRefResult:
     llvm_unreachable("shouldn't occur in an argument list");
   case ParsedArgument::kConventionVar:
-    // Owned arguments are always passed in memory, allowing us to check for
-    // exclusivity and other requirements.  Register passable arguments are
-    // promoted to being passed in registers after elaboration.
     arg.kgenConvention = ArgConvention::OwnedMem;
+    // TODO(mojo-lang): Emit OwnedReg for trivial register-passable types too.
+    // For now, argument-convention lowering promotes them when the ABI permits.
+    if (arg.variadicKind == VariadicKind::None &&
+        type.getRegisterPassability(arg.loc, shared) ==
+            TypeConvention::RegisterPassable)
+      arg.kgenConvention = ArgConvention::OwnedReg;
     break;
   case ParsedArgument::kConventionDeinit:
     arg.kgenConvention = ArgConvention::DeinitMem;

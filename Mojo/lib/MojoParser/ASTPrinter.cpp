@@ -1626,7 +1626,8 @@ static void printFnGeneratorType(FnOrFnLiteralTypeGeneratorType type,
         os << "*, ";
     }
 
-    if (convention == ArgConvention::OwnedMem ||
+    if (convention == ArgConvention::OwnedReg ||
+        convention == ArgConvention::OwnedMem ||
         convention == ArgConvention::Mut ||
         convention == ArgConvention::ByRefResult ||
         convention == ArgConvention::DeinitMem)

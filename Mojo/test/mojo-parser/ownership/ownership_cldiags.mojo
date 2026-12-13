@@ -378,6 +378,16 @@ def issue15404():
     consume(c^)  # expected-error {{use of uninitialized value 'c'}}
 
 
+def consume_register(var x: RegExample):
+    pass
+
+
+def use_after_owned_register_call():
+    var resource = RegExample()  # expected-note {{'resource' declared here}}
+    consume_register(resource^)
+    consume_register(resource^)  # expected-error {{use of uninitialized value 'resource'}}
+
+
 @fieldwise_init
 struct SP[n: Int](Movable where False):
     pass

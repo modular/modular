@@ -1577,7 +1577,6 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
   switch (expectedConvention) {
   case ArgConvention::Unresolved:
     llvm_unreachable("unresolved convention in a resolved signature");
-  case ArgConvention::OwnedReg:
   case ArgConvention::ByRefResult:
   case ArgConvention::ByRefError:
     llvm_unreachable("not used by the mojo parser");
@@ -1722,6 +1721,7 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
     [[fallthrough]];
   }
   case ArgConvention::OwnedMem:
+  case ArgConvention::OwnedReg:
   case ArgConvention::DeinitMem:
   case ArgConvention::ImmMem:
   case ArgConvention::ImmReg:
@@ -1761,7 +1761,8 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
             operandIdx, expectedRVType,
             getSpillConvention(calleeSignature, argIdx)));
 
-  // If a register-passable type is being passed in-memory, remember this.
+  // Prefer immutable register arguments in overload ranking: they require
+  // neither an addressable operand nor a transfer of ownership.
   if (expectedConvention != ArgConvention::ImmReg &&
       expectedRVType.isRegisterPassable(operand.expr->getLoc(), getShared()))
     ++numMismatchedConventions;
@@ -1784,6 +1785,7 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
     if (operand.ir.getIfBValue() || operand.ir.getIfLValue()) {
       // Heavily penalize implicit copies.
       if (expectedConvention == ArgConvention::OwnedMem ||
+          expectedConvention == ArgConvention::OwnedReg ||
           expectedConvention == ArgConvention::DeinitMem)
         numMismatchedConventions += 2;
     } else {
@@ -1791,6 +1793,7 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
              "UValue and RValue expressions are always owned");
       // Slightly penalize RValue->ref conversions.
       if (expectedConvention != ArgConvention::OwnedMem &&
+          expectedConvention != ArgConvention::OwnedReg &&
           expectedConvention != ArgConvention::DeinitMem)
         ++numMismatchedConventions;
     }

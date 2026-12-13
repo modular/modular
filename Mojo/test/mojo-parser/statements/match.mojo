@@ -1390,7 +1390,8 @@ def match_optional(opt: Optional[Int], mut mut_opt: Optional[Int]):
 # CHECK-LABEL: lit.fn @"testLValueMutableMatch
 def testLValueMutableMatch(var a: Optional[Int]):
     # Discriminant is read immutably; payload projection stays mut on `"a`.
-    # CHECK:       lit.ref.immut %a
+    # CHECK:       [[A:%.*]] = lit.var.decl "a" arg
+    # CHECK:       lit.ref.immut [[A]]
     # CHECK:       lit.call {{.*}}@"_get_enum_discriminant{{.*}}[muttoimm *"a`
     # CHECK:       lit.call {{.*}}@"__eq__(
     # CHECK:       hlcf.if %{{.*}} {
@@ -1398,7 +1399,7 @@ def testLValueMutableMatch(var a: Optional[Int]):
     # CHECK:       } else {
     # CHECK:         hlcf.match.next
     # CHECK:       }
-    # CHECK:       lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}(%a)
+    # CHECK:       lit.call {{.*}}@"_unsafe_get_enum_payload{{.*}}([[A]])
     # CHECK:       [[VALUE:%.*]] = lit.var.decl "value" ref
     # CHECK:       lit.ref.store {{.*}}, [[VALUE]]
     # CHECK:       lit.call {{.*}}@"__iadd__{{.*}}[mut *"a`

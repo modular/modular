@@ -139,7 +139,8 @@ static LogicalResult emitForwardingCall(ImplicitLocOpBuilder &builder,
       continue;
 
     AnyValue argValue = [&]() -> AnyValue {
-      if (convention == ArgConvention::ImmReg)
+      if (convention == ArgConvention::ImmReg ||
+          convention == ArgConvention::OwnedReg)
         return SRValue(bbArg);
       // Forward the moved argument.
       if (convention == ArgConvention::OwnedMem ||

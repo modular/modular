@@ -56,10 +56,12 @@ using namespace LIT;
 // differences and extracting the pointee types to compare.
 bool checkConventionsConvertible(ArgConvention expectedConv,
                                  ArgConvention actualConv) {
-  // DeinitMem is the same as OwnedMem, so we can convert between them.
-  if (expectedConv == ArgConvention::DeinitMem)
+  // The owned conventions differ in representation, not ownership.
+  if (expectedConv == ArgConvention::DeinitMem ||
+      expectedConv == ArgConvention::OwnedReg)
     expectedConv = ArgConvention::OwnedMem;
-  if (actualConv == ArgConvention::DeinitMem)
+  if (actualConv == ArgConvention::DeinitMem ||
+      actualConv == ArgConvention::OwnedReg)
     actualConv = ArgConvention::OwnedMem;
 
   // Check the argument convention, reconciling allowed differences and
@@ -488,7 +490,8 @@ static FnOp generateConversionThunk(Attribute key, ASTDecl &moduleDecl,
     case ArgConvention::Unresolved:
       llvm_unreachable("unresolved convention in a resolved signature");
     case ArgConvention::OwnedReg:
-      llvm_unreachable("not used by the mojo parser");
+      value = SRValue(argForActual);
+      break;
     case ArgConvention::ByRefResult:
     case ArgConvention::ByRefError:
       continue; // Ignore this, it will be assigned to later.

@@ -342,17 +342,20 @@ struct FieldSensitiveMemExample(ImplicitlyCopyable):
 
 # CHECK-LABEL: lit.fn @"regpassable_owned_args_mutable
 def regpassable_owned_args_mutable(var x: RegExample):
-  # CHECK-NEXT: lit.call {{.*}}mutate{{.*}}(%x)
+  # CHECK: [[X:%.*]] = lit.var.decl "x" arg
+  # CHECK: lit.call {{.*}}mutate{{.*}}([[X]])
   x.mutate()
 
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}(%x)
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[X]])
+  # CHECK-NEXT: lit.var.lifetime.end [[X]]
   # CHECK-NEXT: [[TMP:%.*]] = lit.call {{.*}}"__init__{{.*}}()
-  # CHECK-NEXT: lit.ref.store [[TMP]], %x
+  # CHECK-NEXT: lit.var.lifetime.start [[X]]
+  # CHECK-NEXT: lit.ref.store [[TMP]], [[X]]
   x = RegExample()
 
-  # CHECK-NEXT: lit.call {{.*}}mutate{{.*}}(%x)
+  # CHECK-NEXT: lit.call {{.*}}mutate{{.*}}([[X]])
   x.mutate()
-  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}(%x)
+  # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}([[X]])
 
 # Result optimization cannot emit directly into a value that is passed as an
 # argument, because this forms a mutable reference to something immutable
@@ -559,17 +562,14 @@ def bigreg_test():
 
   # CHECK-NEXT: [[FIELD:%.*]] = lit.ref.struct.ger %varThing[a]
   # CHECK-NEXT: lit.ownership.use [[FIELD]]
-  # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[FIELD]])
+  # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[FIELD]]
+  # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[ARG]])
   consume(varThing.a^)
 
   # CHECK-NEXT: [[BREF:%.*]] = lit.ref.struct.ger %varThing[b]
   # CHECK-NEXT: [[BVAL:%.*]] = lit.ref.immut [[BREF]]
   # CHECK-NEXT: [[TMP:%.*]] = lit.call {{.*}}__init__{{.*}}copy"
-  # CHECK-NEXT: [[ANON:%.*]] = lit.var.decl "anonymous
-  # CHECK-NEXT: lifetime.start [[ANON]]
-  # CHECK-NEXT: lit.ref.store [[TMP]], [[ANON]]
-  # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[ANON]])
-  # CHECK-NEXT: lifetime.end [[ANON]]
+  # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[TMP]])
   consume(varThing.b)
 
   # CHECK-NEXT: [[AREF:%.*]] = lit.ref.struct.ger %varThing[a]
@@ -614,7 +614,8 @@ struct ExoticDelExample(RegisterPassable):
 
       # CHECK-NEXT: [[CREF:%.*]] = lit.ref.struct.ger %self[c]
       # CHECK-NEXT: lit.ownership.use [[CREF]]
-      # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[CREF]])
+      # CHECK-NEXT: [[ARG:%.*]] = lit.load.consume [[CREF]]
+      # CHECK-NEXT: lit.call {{.*}}consume{{.*}}([[ARG]])
       # CHECK-NEXT: hlcf.yield
       consume(self.c^)
 
@@ -1018,12 +1019,14 @@ def overwrite(y: MemExample, x: Bool) raises:
 # MOCO-721: Test that ownership is transferred and all the move optimizations are
 # done.
 def test_if_ownership(x: Bool, var a: RegExample, var b: RegExample) -> RegExample:
-    # CHECK-NEXT: lit.call {{.*}}__mlir_bool__
+    # CHECK: [[A:%.*]] = lit.var.decl "a" arg
+    # CHECK: [[B:%.*]] = lit.var.decl "b" arg
+    # CHECK: lit.call {{.*}}__mlir_bool__
     # CHECK-NEXT: [[RES:%.*]] = hlcf.if
-    # CHECK-NEXT:    [[TMP:%.*]] = lit.ref.upcast %a
+    # CHECK-NEXT:    [[TMP:%.*]] = lit.ref.upcast [[A]]
     # CHECK-NEXT:    hlcf.yield [[TMP]]
     # CHECK-NEXT:  } else {
-    # CHECK-NEXT:    [[TMP:%.*]] = lit.ref.upcast %b
+    # CHECK-NEXT:    [[TMP:%.*]] = lit.ref.upcast [[B]]
     # CHECK-NEXT:    hlcf.yield [[TMP]]{{.*}}
     # CHECK-NEXT:  }
 
@@ -1031,9 +1034,10 @@ def test_if_ownership(x: Bool, var a: RegExample, var b: RegExample) -> RegExamp
     # CHECK-NEXT:  [[IRES:%.*]] = lit.ref.immut [[RES]]
     # CHECK-NEXT:  [[RESULT:%.*]] = lit.call {{.*}}__init__{{.*}}copy"
 
-    # Last use of both x and b.
-    # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}(%b)
-    # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}(%a)
+    # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}([[B]])
+    # CHECK-NEXT:    lit.var.lifetime.end [[B]]
+    # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}([[A]])
+    # CHECK-NEXT:    lit.var.lifetime.end [[A]]
 
     # CHECK-NEXT:  hlcf.return [[RESULT]]
     return a if x else b
@@ -1326,7 +1330,9 @@ def testConds2(cond: __mlir_type.`!kgen.scalar<bool>`, a: MemExample, b: MemExam
 # CHECK-LABEL: lit.fn @"testConds3
 def testConds3(cond: __mlir_type.`!kgen.scalar<bool>`, var a: MemExample, var b: MemExample,
               var m: RegExample, var n: RegExample):
-  # CHECK-NEXT: %t1 = lit.var.decl
+  # CHECK: [[M:%.*]] = lit.var.decl "m" arg
+  # CHECK: [[N:%.*]] = lit.var.decl "n" arg
+  # CHECK: %t1 = lit.var.decl
   # CHECK-NEXT: hlcf.if %cond
   # CHECK-NEXT:    lit.call {{.*}}__deinit__{{.*}}(%b)
   # CHECK-NEXT:    lit.ownership.use %a
@@ -1343,14 +1349,18 @@ def testConds3(cond: __mlir_type.`!kgen.scalar<bool>`, var a: MemExample, var b:
   var t1 = a^ if cond else b^
 
   # CHECK-NEXT: [[IF:%.*]] = hlcf.if %cond
-  # CHECK-NEXT:    lit.call {{.*}}RegExample::@"__deinit__{{.*}}(%n)
-  # CHECK-NEXT:    lit.ownership.use %m
-  # CHECK-NEXT:    [[TMP:%.*]] = lit.load.consume %m
+  # CHECK-NEXT:    lit.call {{.*}}RegExample::@"__deinit__{{.*}}([[N]])
+  # CHECK-NEXT:    lit.var.lifetime.end [[N]]
+  # CHECK-NEXT:    lit.ownership.use [[M]]
+  # CHECK-NEXT:    [[TMP:%.*]] = lit.load.consume [[M]]
+  # CHECK-NEXT:    lit.var.lifetime.end [[M]]
   # CHECK-NEXT:    hlcf.yield [[TMP]]
   # CHECK-NEXT: } else {
-  # CHECK-NEXT:    lit.call {{.*}}RegExample::@"__deinit__{{.*}}(%m)
-  # CHECK-NEXT:    lit.ownership.use %n
-  # CHECK-NEXT:    [[TMP:%.*]] = lit.load.consume %n
+  # CHECK-NEXT:    lit.call {{.*}}RegExample::@"__deinit__{{.*}}([[M]])
+  # CHECK-NEXT:    lit.var.lifetime.end [[M]]
+  # CHECK-NEXT:    lit.ownership.use [[N]]
+  # CHECK-NEXT:    [[TMP:%.*]] = lit.load.consume [[N]]
+  # CHECK-NEXT:    lit.var.lifetime.end [[N]]
   # CHECK-NEXT:    hlcf.yield [[TMP]]{{.*}}
   # CHECK-NEXT: }
   # CHECK-NEXT: %t2 = lit.var.decl

@@ -35,17 +35,19 @@ def borrowed_generic[T: AnyType](x: T):
     pass
 
 
-# CHECK-LABEL: lit.fn @"test_owned{{.*}}(%x: !lit.ref<!RegPassable, mut *"x`"> owned_in_mem, %y: !lit.ref<!MemOnly, mut *"y`1"> owned_in_mem)
+# CHECK-LABEL: lit.fn @"test_owned
+# CHECK-SAME: (%x: !RegPassable owned, %y: !lit.ref<!MemOnly, mut *"y`"> owned_in_mem)
 def test_owned(var x: RegPassable, var y: MemOnly):
-    # CHECK: [[XIMUT:%.*]] = lit.ref.immut %x : <!RegPassable, mut *"x`">
+    # CHECK: [[X:%.*]] = lit.var.decl "x" arg
+    # CHECK: [[XIMUT:%.*]] = lit.ref.immut [[X]]
     # CHECK: lit.call {{.*}}::@"borrowed_generic{{.*}}<{{.*}}>([[XIMUT]])
     borrowed_generic(x)
 
-    # CHECK: [[YIMUT:%.*]] = lit.ref.immut %y : <!MemOnly, mut *"y`1">
+    # CHECK: [[YIMUT:%.*]] = lit.ref.immut %y
     # CHECK: lit.call {{.*}}::@"borrowed_generic{{.*}}<{{.*}}>([[YIMUT]])
     borrowed_generic(y)
 
-    # CHECK: [[XIMM:%.*]] = lit.ref.immut %x
+    # CHECK: [[XIMM:%.*]] = lit.ref.immut [[X]]
     # CHECK: [[XCOPY:%.*]] = lit.var.decl
     # CHECK: lit.call {{.*}}::@RegPassable::@"__init__{{.*}}copy"
     # CHECK: lit.call {{.*}}::@"owned_generic{{.*}}<{{.*}}>([[XCOPY]])
@@ -56,7 +58,7 @@ def test_owned(var x: RegPassable, var y: MemOnly):
     # CHECK: lit.call {{.*}}::@"owned_generic{{.*}}<{{.*}}>([[YCOPY]])
     owned_generic(y)
 
-    # CHECK: lit.call {{.*}}::@"owned_generic{{.*}}<{{.*}}>(%x)
+    # CHECK: lit.call {{.*}}::@"owned_generic{{.*}}<{{.*}}>([[X]])
     owned_generic(x^)
 
     # CHECK: lit.call {{.*}}::@"owned_generic{{.*}}<{{.*}}>(%y)
