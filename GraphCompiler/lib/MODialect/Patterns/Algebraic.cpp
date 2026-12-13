@@ -661,6 +661,9 @@ struct MoveConcatBeforeTransposePattern
 /// A concat that reads a run of these results back folds to one slice in the
 /// split stage (`ConcatOfSplitResultsPattern`), so the merge leaves consumers
 /// alone.
+///
+/// Declines on a device that compiles its fusions tile-based, where each
+/// matmul's consumers fuse into its own tile epilogue.
 // clang-format on
 template <typename MatmulOpType>
 struct MergeParallelMatmulPattern
@@ -671,6 +674,14 @@ struct MergeParallelMatmulPattern
   LogicalResult
   deviceAwareMatchAndRewrite(MatmulOpType op,
                              DeviceAwareRewriter &rewriter) const override {
+    // Under tile-based fusion a matmul's consumers can fuse into its own
+    // tile epilogue. After a merge, each consumer reads its half of the
+    // merged result through a slice, which output fusion cannot fold, so the
+    // epilogue is lost.
+    if (MO::usesTileBasedFusion(op))
+      return rewriter.notifyMatchFailure(
+          op, "parallel matmuls stay separate under tile-based fusion");
+
     Value activations = op.getInputA();
     SmallVector<MatmulOpType> matmulUsers;
     for (Operation *user : activations.getUsers()) {
