@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.sys.info import size_of
+from std.sys.info import simd_width_of, size_of
 
 from std.compile import compile_info
 from std.hash import hash
@@ -347,6 +347,69 @@ def test_array_contains() raises:
     var arr: Array[String, 3] = ["hi", "hello", "hey"]
     assert_true("hi" in arr)
     assert_true(not "greetings" in arr)
+
+
+def _check_array_contains_every_position[dtype: DType, size: Int]() raises:
+    var arr = Array[Scalar[dtype], size](fill=1)
+    assert_false(Scalar[dtype](7) in arr)
+    for i in range(size):
+        arr[i] = 7
+        assert_true(Scalar[dtype](7) in arr)
+        arr[i] = 1
+
+
+def _check_array_contains_lengths[dtype: DType]() raises:
+    # Lengths around each SIMD width the search steps through, so every
+    # vector loop and the scalar tail are covered.
+    comptime w = simd_width_of[dtype]()
+    comptime for size in [0, 1, 7, 9, 17, w - 1, w, w + 1, 2 * w + 3]:
+        _check_array_contains_every_position[dtype, size]()
+
+
+def test_array_contains_scalar() raises:
+    _check_array_contains_lengths[DType.uint8]()
+    _check_array_contains_lengths[DType.int32]()
+    _check_array_contains_lengths[DType.int64]()
+    _check_array_contains_lengths[DType.float32]()
+    _check_array_contains_lengths[DType.float64]()
+
+    var small: Array[Int, 3] = [1, 2, 3]
+    assert_true(3 in small)
+    assert_false(4 in small)
+
+    # The search must also work at compile time.
+    comptime bytes: Array[UInt8, 20] = [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+    ]
+    comptime assert UInt8(19) in bytes
+    comptime assert UInt8(20) not in bytes
+
+    # Same float semantics as `==`: NaN never matches, and -0.0 equals 0.0.
+    comptime nan = FloatLiteral.nan
+    var floats = Array[Float32, 40](fill=1)
+    floats[30] = nan
+    floats[31] = -0.0
+    assert_false(Float32(nan) in floats)
+    assert_true(Float32(0.0) in floats)
 
 
 def test_array_runs_destructors() raises:
