@@ -1169,16 +1169,16 @@ struct String(
         )
         return result^
 
-    def __add__(self, other: StringSpan) -> String:
+    def __add__(self, rhs: StringSpan) -> String:
         """Creates a string by appending a string slice at the end.
 
         Args:
-            other: The string slice to append.
+            rhs: The string slice to append.
 
         Returns:
             The new constructed string.
         """
-        return Self._add(self.as_bytes(), other.as_bytes())
+        return Self._add(self.as_bytes(), rhs.as_bytes())
 
     def _unsafe_append_byte(mut self, byte: Byte):
         """Appends a byte to the string assuming the capacity is sufficient.
@@ -1207,16 +1207,16 @@ struct String(
         )
         self._set_byte_length(new_length)
 
-    def __radd__(self, other: StringSpan[_]) -> String:
+    def __radd__(self, lhs: StringSpan[_]) -> String:
         """Creates a string by prepending another string slice to the start.
 
         Args:
-            other: The string to prepend.
+            lhs: The string to prepend.
 
         Returns:
             The new constructed string.
         """
-        return Self._add(other.as_bytes(), self.as_bytes())
+        return Self._add(lhs.as_bytes(), self.as_bytes())
 
     def _iadd(mut self, other: ImmSpan[Byte, _]):
         var other_len = len(other)
@@ -1232,13 +1232,13 @@ struct String(
         self._set_byte_length(new_len)
         self._clear_nul_terminator()
 
-    def __iadd__(mut self, other: StringSpan[_]):
+    def __iadd__(mut self, rhs: StringSpan[_]):
         """Appends another string slice to this string.
 
         Args:
-            other: The string to append.
+            rhs: The string to append.
         """
-        self._iadd(other.as_bytes())
+        self._iadd(rhs.as_bytes())
 
     def __iter__(
         self,

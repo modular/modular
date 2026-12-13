@@ -738,31 +738,31 @@ struct List[T: AnyType, /](
             self.extend(Span(orig))
 
     def __add__(
-        self, var other: Self
+        self, var rhs: Self
     ) -> Self where conforms_to(Self.T, Copyable):
         """Concatenates self with other and returns the result as a new list.
 
         Args:
-            other: List whose elements will be combined with the elements of
+            rhs: List whose elements will be combined with the elements of
                 self.
 
         Returns:
             The newly created list.
         """
         var result = self.copy()
-        result.extend(other^)
+        result.extend(rhs^)
         return result^
 
     @stable(since="1.0")
     def __iadd__(
-        mut self, var other: Self, /
+        mut self, var rhs: Self, /
     ) where conforms_to(Self.T, Copyable):
         """Appends the elements of other into self.
 
         Args:
-            other: List whose elements will be appended to self.
+            rhs: List whose elements will be appended to self.
         """
-        self.extend(other^)
+        self.extend(rhs^)
 
     def __iter__(
         var self,

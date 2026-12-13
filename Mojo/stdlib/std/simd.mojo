@@ -1995,86 +1995,86 @@ struct SIMD[dtype: DType, length: SIMDLength](
     # ===------------------------------------------------------------------=== #
 
     @always_inline("builtin")
-    def __radd__(self, value: Self) -> Self:
-        """Returns `value + self`.
+    def __radd__(self, lhs: Self) -> Self:
+        """Returns `lhs + self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value + self`.
+            `lhs + self`.
         """
         comptime assert Self.dtype.is_numeric(), "the SIMD type must be numeric"
-        return value + self
+        return lhs + self
 
     @always_inline("builtin")
-    def __rsub__(self, value: Self) -> Self:
-        """Returns `value - self`.
+    def __rsub__(self, lhs: Self) -> Self:
+        """Returns `lhs - self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value - self`.
+            `lhs - self`.
         """
         comptime assert Self.dtype.is_numeric(), "the SIMD type must be numeric"
-        return value - self
+        return lhs - self
 
     @always_inline("builtin")
-    def __rmul__(self, value: Self) -> Self:
-        """Returns `value * self`.
+    def __rmul__(self, lhs: Self) -> Self:
+        """Returns `lhs * self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value * self`.
+            `lhs * self`.
         """
         comptime assert Self.dtype.is_numeric(), "the SIMD type must be numeric"
-        return value * self
+        return lhs * self
 
     @inline(.nodebug)
-    def __rfloordiv__(self, rhs: Self) -> Self:
-        """Returns the division of rhs and self rounded down to the nearest
+    def __rfloordiv__(self, lhs: Self) -> Self:
+        """Returns the division of lhs and self rounded down to the nearest
         integer.
 
         Constraints:
             The element type of the SIMD vector must be numeric.
 
         Args:
-            rhs: The value to divide by self.
+            lhs: The value to divide by self.
 
         Returns:
-            `floor(rhs / self)` value.
+            `floor(lhs / self)` value.
         """
         comptime assert Self.dtype.is_numeric(), "the type must be numeric"
-        return rhs // self
+        return lhs // self
 
     @inline(.nodebug)
-    def __rtruediv__(self, value: Self) -> Self:
-        """Returns `value / self`.
+    def __rtruediv__(self, lhs: Self) -> Self:
+        """Returns `lhs / self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value / self`.
+            `lhs / self`.
         """
         comptime assert Self.dtype.is_numeric(), "the SIMD type must be numeric"
-        return value / self
+        return lhs / self
 
     @inline(.nodebug)
-    def __rmod__(self, value: Self) -> Self:
-        """Returns `value mod self`.
+    def __rmod__(self, lhs: Self) -> Self:
+        """Returns `lhs % self`.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value mod self`.
+            `lhs % self`.
         """
         comptime assert Self.dtype.is_numeric(), "the type must be numeric"
-        return value % self
+        return lhs % self
 
     @inline(.nodebug)
     def __rpow__(self, base: Self) -> Self:
@@ -2090,90 +2090,90 @@ struct SIMD[dtype: DType, length: SIMDLength](
         return base**self
 
     @always_inline("builtin")
-    def __rand__(self, value: Self) -> Self:
-        """Returns `value & self`.
+    def __rand__(self, lhs: Self) -> Self:
+        """Returns `lhs & self`.
 
         Constraints:
             The element type of the SIMD vector must be bool or integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value & self`.
+            `lhs & self`.
         """
         comptime assert (
             Self.dtype.is_integral() or Self.dtype == DType.bool
         ), "must be an integral or bool type"
-        return value & self
+        return lhs & self
 
     @always_inline("builtin")
-    def __rxor__(self, value: Self) -> Self:
-        """Returns `value ^ self`.
+    def __rxor__(self, lhs: Self) -> Self:
+        """Returns `lhs ^ self`.
 
         Constraints:
             The element type of the SIMD vector must be bool or integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value ^ self`.
+            `lhs ^ self`.
         """
         comptime assert (
             Self.dtype.is_integral() or Self.dtype == DType.bool
         ), "must be an integral or bool type"
-        return value ^ self
+        return lhs ^ self
 
     @always_inline("builtin")
-    def __ror__(self, value: Self) -> Self:
-        """Returns `value | self`.
+    def __ror__(self, lhs: Self) -> Self:
+        """Returns `lhs | self`.
 
         Constraints:
             The element type of the SIMD vector must be bool or integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value | self`.
+            `lhs | self`.
         """
         comptime assert (
             Self.dtype.is_integral() or Self.dtype == DType.bool
         ), "must be an integral or bool type"
-        return value | self
+        return lhs | self
 
     @always_inline("builtin")
-    def __rlshift__(self, value: Self) -> Self:
-        """Returns `value << self`.
+    def __rlshift__(self, lhs: Self) -> Self:
+        """Returns `lhs << self`.
 
         Constraints:
             The element type of the SIMD vector must be integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value << self`.
+            `lhs << self`.
         """
         comptime assert Self.dtype.is_integral(), "must be an integral type"
-        return value << self
+        return lhs << self
 
     @always_inline("builtin")
-    def __rrshift__(self, value: Self) -> Self:
-        """Returns `value >> self`.
+    def __rrshift__(self, lhs: Self) -> Self:
+        """Returns `lhs >> self`.
 
         Constraints:
             The element type of the SIMD vector must be integral.
 
         Args:
-            value: The other value.
+            lhs: The other value.
 
         Returns:
-            `value >> self`.
+            `lhs >> self`.
         """
         comptime assert Self.dtype.is_integral(), "must be an integral type"
-        return value >> self
+        return lhs >> self
 
     def to_python_object(var self) -> PythonObject:
         """Converts this value to a `PythonObject`. If the scalar

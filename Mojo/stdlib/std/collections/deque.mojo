@@ -302,30 +302,30 @@ struct Deque[ElementType: Movable](
     # ===-------------------------------------------------------------------===#
 
     def __add__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where conforms_to(Self.ElementType, Copyable & Deinitable):
         """Concatenates self with other and returns the result as a new deque.
 
         Args:
-            other: Deque whose elements will be appended to the elements of self.
+            rhs: Deque whose elements will be appended to the elements of self.
 
         Returns:
             The newly created deque with the properties of `self`.
         """
         var new = self.copy()
-        for element in other:
+        for element in rhs:
             new.append(element.copy())
         return new^
 
     def __iadd__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where conforms_to(Self.ElementType, Copyable & Deinitable):
         """Appends the elements of other deque into self.
 
         Args:
-            other: Deque whose elements will be appended to self.
+            rhs: Deque whose elements will be appended to self.
         """
-        for element in other:
+        for element in rhs:
             self.append(element.copy())
 
     def __mul__(

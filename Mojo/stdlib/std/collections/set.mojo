@@ -230,7 +230,7 @@ struct Set[
         return True
 
     def __and__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -239,16 +239,16 @@ struct Set[
         """The set intersection operator.
 
         Args:
-            other: Another Set instance to intersect with this one.
+            rhs: Another Set instance to intersect with this one.
 
         Returns:
             A new set containing only the elements which appear in both
-            this set and the `other` set.
+            this set and the `rhs` set.
         """
-        return self.intersection(other)
+        return self.intersection(rhs)
 
     def __iand__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -257,15 +257,15 @@ struct Set[
         """In-place set intersection.
 
         Updates the set to contain only the elements which are already in
-        the set and are also contained in the `other` set.
+        the set and are also contained in the `rhs` set.
 
         Args:
-            other: Another Set instance to intersect with this one.
+            rhs: Another Set instance to intersect with this one.
         """
-        self.intersection_update(other)
+        self.intersection_update(rhs)
 
     def __or__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -274,29 +274,29 @@ struct Set[
         """The set union operator.
 
         Args:
-            other: Another Set instance to union with this one.
+            rhs: Another Set instance to union with this one.
 
         Returns:
             A new set containing any elements which appear in either
-            this set or the `other` set.
+            this set or the `rhs` set.
         """
-        return self.union(other)
+        return self.union(rhs)
 
     def __ior__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """In-place set union.
 
-        Updates the set to contain all elements in the `other` set
+        Updates the set to contain all elements in the `rhs` set
         as well as keeping all elements it already contained.
 
         Args:
-            other: Another Set instance to union with this one.
+            rhs: Another Set instance to union with this one.
         """
-        self.update(other)
+        self.update(rhs)
 
     def __sub__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -305,25 +305,25 @@ struct Set[
         """Set subtraction.
 
         Args:
-            other: Another Set instance to subtract from this one.
+            rhs: Another Set instance to subtract from this one.
 
         Returns:
             A new set containing elements of this set, but not containing
-            any elements which were in the `other` set.
+            any elements which were in the `rhs` set.
         """
-        return self.difference(other)
+        return self.difference(rhs)
 
     def __isub__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """In-place set subtraction.
 
-        Updates the set to remove any elements from the `other` set.
+        Updates the set to remove any elements from the `rhs` set.
 
         Args:
-            other: Another Set instance to subtract from this one.
+            rhs: Another Set instance to subtract from this one.
         """
-        self.difference_update(other)
+        self.difference_update(rhs)
 
     def __le__(
         self, other: Self
@@ -386,7 +386,7 @@ struct Set[
         return len(self) < len(other) and self.issubset(other)
 
     def __xor__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -395,15 +395,15 @@ struct Set[
         """Overloads the ^ operator for sets. Works like as `symmetric_difference` method.
 
         Args:
-            other: The set to find the symmetric difference with.
+            rhs: The set to find the symmetric difference with.
 
         Returns:
             A new set containing the symmetric difference of the two sets.
         """
-        return self.symmetric_difference(other)
+        return self.symmetric_difference(rhs)
 
     def __ixor__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -414,9 +414,9 @@ struct Set[
         Updates the set with the symmetric difference of itself and another set.
 
         Args:
-            other: The set to find the symmetric difference with.
+            rhs: The set to find the symmetric difference with.
         """
-        self.symmetric_difference_update(other)
+        self.symmetric_difference_update(rhs)
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations

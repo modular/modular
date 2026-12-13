@@ -1082,7 +1082,7 @@ struct Dict[
         )
 
     def __or__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where (
         conforms_to(Self.K, Copyable & Deinitable)
         and conforms_to(Self.V, Copyable & Deinitable)
@@ -1091,26 +1091,26 @@ struct Dict[
         """Merge self with other and return the result as a new dict.
 
         Args:
-            other: The dictionary to merge with.
+            rhs: The dictionary to merge with.
 
         Returns:
             The result of the merge.
         """
         var result = self.copy()
-        result.update(other)
+        result.update(rhs)
         return result^
 
     def __ior__(
-        mut self, other: Self
+        mut self, rhs: Self
     ) where conforms_to(Self.K, Copyable & Deinitable) and conforms_to(
         Self.V, Copyable & Deinitable
     ):
         """Merge self with other in place.
 
         Args:
-            other: The dictionary to merge with.
+            rhs: The dictionary to merge with.
         """
-        self.update(other)
+        self.update(rhs)
 
     # ===-------------------------------------------------------------------===#
     # Trait implementations

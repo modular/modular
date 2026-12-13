@@ -340,11 +340,11 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
     # ===------------------------------------------------------------------===#
 
     @always_inline("builtin")
-    def __radd__(self, rhs: FloatLiteral) -> type_of(rhs + self):
+    def __radd__(self, lhs: FloatLiteral) -> type_of(lhs + self):
         """Reversed addition operator.
 
         Args:
-            rhs: The value to add.
+            lhs: The value to add.
 
         Returns:
             The sum of this and the given value.
@@ -352,11 +352,11 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         return {}
 
     @always_inline("builtin")
-    def __rsub__(self, rhs: FloatLiteral) -> type_of(rhs - self):
+    def __rsub__(self, lhs: FloatLiteral) -> type_of(lhs - self):
         """Reversed subtraction operator.
 
         Args:
-            rhs: The value to subtract from.
+            lhs: The value to subtract from.
 
         Returns:
             The result of subtracting this from the given value.
@@ -364,11 +364,11 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         return {}
 
     @always_inline("builtin")
-    def __rmul__(self, rhs: FloatLiteral) -> type_of(rhs * self):
+    def __rmul__(self, lhs: FloatLiteral) -> type_of(lhs * self):
         """Reversed multiplication operator.
 
         Args:
-            rhs: The value to multiply.
+            lhs: The value to multiply.
 
         Returns:
             The product of the given number and this.
@@ -376,35 +376,35 @@ struct FloatLiteral[value: __mlir_type.`!pop.float_literal`](
         return {}
 
     @always_inline("builtin")
-    def __rmod__(self, rhs: FloatLiteral) -> type_of(rhs.__mod__(self)):
-        """Return the remainder of rhs divided by self.
+    def __rmod__(self, lhs: FloatLiteral) -> type_of(lhs.__mod__(self)):
+        """Return the remainder of lhs divided by self.
 
         Args:
-            rhs: The value to divide on.
+            lhs: The value to divide on.
 
         Returns:
-            The remainder of dividing rhs by self.
+            The remainder of dividing lhs by self.
         """
         return {}
 
     @always_inline("builtin")
-    def __rfloordiv__(self, rhs: FloatLiteral) -> type_of(rhs // self):
-        """Returns rhs divided by self, rounded down to the nearest integer.
+    def __rfloordiv__(self, lhs: FloatLiteral) -> type_of(lhs // self):
+        """Returns lhs divided by self, rounded down to the nearest integer.
 
         Args:
-            rhs: The value to be divided by self.
+            lhs: The value to be divided by self.
 
         Returns:
-            `floor(rhs / self)` value.
+            `floor(lhs / self)` value.
         """
         return {}
 
     @always_inline("builtin")
-    def __rtruediv__(self, rhs: FloatLiteral) -> type_of(rhs / self):
+    def __rtruediv__(self, lhs: FloatLiteral) -> type_of(lhs / self):
         """Reversed division.
 
         Args:
-            rhs: The value to be divided by this.
+            lhs: The value to be divided by this.
 
         Returns:
             The result of dividing the given value by this.

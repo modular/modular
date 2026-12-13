@@ -465,16 +465,16 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
         return _int_tuple_binary_apply[apply_fn](self, rhs)
 
     @inline(.always)
-    def __rfloordiv__(self, rhs: Self) -> Self:
-        """Floor divides rhs by this object.
+    def __rfloordiv__(self, lhs: Self) -> Self:
+        """Floor divides lhs by this object.
 
         Args:
-            rhs: The value to elementwise divide by self.
+            lhs: The value to elementwise divide by self.
 
         Returns:
             The resulting index tuple.
         """
-        return rhs // self
+        return lhs // self
 
     @inline(.always)
     def remu(self, rhs: Self) -> Self:

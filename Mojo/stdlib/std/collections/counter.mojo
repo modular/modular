@@ -508,12 +508,12 @@ struct Counter[
     # ===------------------------------------------------------------------=== #
 
     def __add__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where conforms_to(Self.S, Defaultable & Copyable & Deinitable):
         """Add counts from two `Counter`s.
 
         Args:
-            other: The other `Counter` to add to this `Counter`.
+            rhs: The other `Counter` to add to this `Counter`.
 
         Returns:
             A new `Counter` with the counts from both `Counter`s added together.
@@ -521,26 +521,26 @@ struct Counter[
         var result = Counter[Self.V, Self.S]()
 
         result.update(self)
-        result.update(other)
+        result.update(rhs)
 
         return +result  # Remove zero and negative counts
 
-    def __iadd__(mut self, other: Self):
+    def __iadd__(mut self, rhs: Self):
         """Add counts from another `Counter` to this `Counter`.
 
         Args:
-            other: The other `Counter` to add to this `Counter`.
+            rhs: The other `Counter` to add to this `Counter`.
         """
-        self.update(other)
+        self.update(rhs)
         self._keep_positive()
 
     def __sub__(
-        self, other: Self
+        self, rhs: Self
     ) -> Self where conforms_to(Self.S, Deinitable & Copyable):
         """Subtract counts, but keep only results with positive counts.
 
         Args:
-            other: The other `Counter` to subtract from this `Counter`.
+            rhs: The other `Counter` to subtract from this `Counter`.
 
         Returns:
             A new `Counter` with the counts from the other `Counter` subtracted
@@ -548,27 +548,27 @@ struct Counter[
         """
         var result = self.copy()
 
-        result.subtract(other)
+        result.subtract(rhs)
 
         return +result  # Remove zero and negative counts
 
-    def __isub__(mut self, other: Self):
+    def __isub__(mut self, rhs: Self):
         """Subtract counts from another `Counter` from this `Counter`, but keep
         only results with positive counts.
 
         Args:
-            other: The other `Counter` to subtract from this `Counter`.
+            rhs: The other `Counter` to subtract from this `Counter`.
         """
-        self.subtract(other)
+        self.subtract(rhs)
         self._keep_positive()
 
     def __and__(
-        self, other: Self, out result: Self
+        self, rhs: Self, out result: Self
     ) where conforms_to(Self.S, Defaultable):
         """Intersection: keep common elements with the minimum count.
 
         Args:
-            other: The other `Counter` to intersect with.
+            rhs: The other `Counter` to intersect with.
 
         Returns:
             A new `Counter` with the common elements and the minimum count of
@@ -577,17 +577,17 @@ struct Counter[
         result = Counter[Self.V, Self.S]()
 
         for key in self.keys():
-            if key in other:
-                result[key] = min(self.get(key, 0), other.get(key, 0))
+            if key in rhs:
+                result[key] = min(self.get(key, 0), rhs.get(key, 0))
 
-    def __iand__(mut self, other: Self):
+    def __iand__(mut self, rhs: Self):
         """Intersection: keep common elements with the minimum count.
 
         Args:
-            other: The other `Counter` to intersect with.
+            rhs: The other `Counter` to intersect with.
         """
         for key in self.keys():
-            if key not in other:
+            if key not in rhs:
                 try:
                     var key_copy = key.copy()  # Copy due to incorrect origins.
                     _ = self.pop(key_copy)
@@ -595,15 +595,15 @@ struct Counter[
                     pass  # this should not happen
             else:
                 var key_copy = key.copy()  # Copy due to incorrect origins.
-                self[key_copy] = min(self.get(key, 0), other.get(key, 0))
+                self[key_copy] = min(self.get(key, 0), rhs.get(key, 0))
 
     def __or__(
-        self, other: Self, out result: Self
+        self, rhs: Self, out result: Self
     ) where conforms_to(Self.S, Defaultable):
         """Union: keep all elements with the maximum count.
 
         Args:
-            other: The other `Counter` to union with.
+            rhs: The other `Counter` to union with.
 
         Returns:
             A new `Counter` with all elements and the maximum count of the two
@@ -612,22 +612,22 @@ struct Counter[
         result = Counter[Self.V, Self.S]()
 
         for key in self.keys():
-            var newcount = max(self.get(key, 0), other.get(key, 0))
+            var newcount = max(self.get(key, 0), rhs.get(key, 0))
             if newcount > 0:
                 result[key] = newcount
 
-        for key in other.keys():
-            if key not in self and other.get(key, 0) > 0:
-                result[key] = other.get(key, 0)
+        for key in rhs.keys():
+            if key not in self and rhs.get(key, 0) > 0:
+                result[key] = rhs.get(key, 0)
 
-    def __ior__(mut self, other: Self):
+    def __ior__(mut self, rhs: Self):
         """Union: keep all elements with the maximum count.
 
         Args:
-            other: The other `Counter` to union with.
+            rhs: The other `Counter` to union with.
         """
-        for key in other.keys():
-            var newcount = max(self.get(key, 0), other.get(key, 0))
+        for key in rhs.keys():
+            var newcount = max(self.get(key, 0), rhs.get(key, 0))
             if newcount > 0:
                 self[key] = newcount
 
