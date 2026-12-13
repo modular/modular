@@ -1039,6 +1039,7 @@ def test_architecture_names_the_checkpoints_tokenizer_family(
     [
         "beam_modulev3",
         "deepseekV41",
+        "ergo_modulev3",
         "gemma4",
         "glm5_1_modulev3",
         "inkling",
