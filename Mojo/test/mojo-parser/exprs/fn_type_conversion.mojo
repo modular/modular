@@ -87,8 +87,8 @@ def test_owned_thin_function():
     var callback = func_with_arg_name
     # CHECK: %[[REBOUND:.*]] = kgen.rebind %callback
     # CHECK-NEXT: %[[COPY:.*]] = lit.ref.load %[[REBOUND]]
-    # CHECK: lit.ref.store %[[COPY]], %[[ARG:.*]] :
-    # CHECK: lit.call @{{.*}}::@CallbackEntry::@"__init__{{.*}}(%[[ARG]],
+    # CHECK-NEXT: [[RESULT:%[^ ]+]] = lit.var.decl "__call_result_tmp__"
+    # CHECK-NEXT: lit.call @{{.*}}::@CallbackEntry::@"__init__{{.*}}(%[[COPY]], [[RESULT]])
     _ = CallbackEntry(callback=callback)
     callback(0)
 

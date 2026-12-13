@@ -2359,11 +2359,9 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
     llvm_unreachable("shouldn't occur in an argument list");
   case ParsedArgument::kConventionVar:
     arg.kgenConvention = ArgConvention::OwnedMem;
-    // TODO(mojo-lang): Emit OwnedReg for trivial register-passable types too.
-    // For now, argument-convention lowering promotes them when the ABI permits.
     if (arg.variadicKind == VariadicKind::None &&
-        type.getRegisterPassability(arg.loc, shared) ==
-            TypeConvention::RegisterPassable)
+        type.getRegisterPassability(arg.loc, shared) !=
+            TypeConvention::MemoryOnly)
       arg.kgenConvention = ArgConvention::OwnedReg;
     break;
   case ParsedArgument::kConventionDeinit:
@@ -2977,6 +2975,20 @@ void TypeCheckedFnSignature::checkAccessesSpec() {
         shared.emitError(
             parsed.loc,
             "'out' arguments cannot have refined access specifications");
+        continue;
+      }
+
+    // An owned register argument has no signature storage origin. Diagnose
+    // direct refinements of its storage before trying to resolve that origin.
+    // Paths through the value can still refer to embedded origins.
+    if (auto *declRef = dyn_cast<DeclRefNode>(parsed.originExpr))
+      if (llvm::any_of(argList.parsedArgs, [&](const ParsedArgument &arg) {
+            return arg.name && arg.name.strref() == declRef->spelling &&
+                   arg.kgenConvention == ArgConvention::OwnedReg;
+          })) {
+        shared.emitError(parsed.loc,
+                         "'var' arguments are always mutable and cannot have "
+                         "refined access specifications");
         continue;
       }
 

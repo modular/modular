@@ -1078,7 +1078,7 @@ struct ValueInfo {
   ValueRef getFullValueRef(unsigned valueId) const;
 
   /// Return true if this value should emit a warning on unused assignment.
-  bool shouldWarnOnUnusedAssignment() const;
+  bool shouldWarnOnUnusedAssignment(Operation &assignment) const;
 
   /// Emit a new diagnostic error if this value has not yet been diagnosed.
   template <typename... Args>
@@ -1190,11 +1190,29 @@ ValueRef ValueInfo::getFullValueRef(unsigned valueId) const {
 }
 
 /// Return true if this value should emit a warning on unused assignment.
-bool ValueInfo::shouldWarnOnUnusedAssignment() const {
-  // VarDecls can warn about unused assignments.
-  if (auto varDecl = value.getDefiningOp<VarDeclOp>())
-    // Don't warn about temporaries etc.
+bool ValueInfo::shouldWarnOnUnusedAssignment(Operation &assignment) const {
+  if (auto varDecl = value.getDefiningOp<VarDeclOp>()) {
+    // A `var` register-passable argument is passed by reference then stored
+    // into a local VarDecl so it is mutable. We want to warn on user
+    // assignments to that slot, but not on the compiler's entry store, so see
+    // if this is the synthesized store.
+    if (varDecl.getKind() == VarDeclKind::Arg) {
+      for (Operation *user : varDecl->getUsers()) {
+        auto store = dyn_cast<RefStoreOp>(user);
+        if (!store || store.getDest() != value)
+          continue;
+        auto arg =
+            dyn_cast<BlockArgument>(RefImmutOp::stripRebinds(store.getValue()));
+        if (!arg)
+          continue;
+        auto fn = dyn_cast_or_null<FnOp>(arg.getOwner()->getParentOp());
+        if (fn && fn.getFuncTypeGenerator().getArgConvention(
+                      arg.getArgNumber()) == ArgConvention::OwnedReg)
+          return store.getOperation() != &assignment;
+      }
+    }
     return varDecl.shouldWarnAboutUnused();
+  }
 
   // 'var' / owned arguments should also warn.
   if (isa<BlockArgument>(value) &&
@@ -5942,8 +5960,7 @@ void DestructorInsertion::checkDef(Value value, Operation &op, bool isDeref,
     if (!dryRun && isFullUseDestroy) {
       ValueInfo &valueEntry = valueSet.getValueInfo(direct.valueId);
 
-      // Don't warn about assignments into synthesized temporaries or arguments.
-      if (valueEntry.shouldWarnOnUnusedAssignment()) {
+      if (valueEntry.shouldWarnOnUnusedAssignment(op)) {
         // Specialize the message for 'ref' values.
         auto varDecl = valueEntry.value.getDefiningOp<VarDeclOp>();
         if (varDecl && varDecl.getKind() == VarDeclKind::Ref) {

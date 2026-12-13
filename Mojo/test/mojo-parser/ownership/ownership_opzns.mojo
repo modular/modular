@@ -209,6 +209,8 @@ def result_reg4(var a: RegMovableCopyable) -> RegMovableCopyable:
     return x^
 
 
+# CHECK-LABEL: lit.fn @"takeOwnedInt(
+# CHECK-SAME: %x: !Int owned
 def takeOwnedInt(var x: Int):
     pass
 
@@ -219,11 +221,7 @@ def passFieldToOwnedInt(var a: MemExample):
     # CHECK-NEXT: %1 = lit.ref.load %0
     # CHECK-NEXT: lit.call {{.*}}__deinit__{{.*}}(%a)
     # CHECK-NEXT: [[RB:%.*]] = kgen.rebind %1
-    # CHECK-NEXT: [[ANON:%.*]] = lit.var.decl "anonymous*
-    # CHECK-NEXT: lit.var.lifetime.start [[ANON]]
-    # CHECK-NEXT: lit.ref.store [[RB]], [[ANON]]
-    # CHECK-NEXT: lit.call {{.*}}takeOwnedInt{{.*}}([[ANON]])
-    # CHECK-NEXT: lit.var.lifetime.end [[ANON]]
+    # CHECK-NEXT: lit.call {{.*}}takeOwnedInt{{.*}}([[RB]])
     takeOwnedInt(a.x)
 
     # CHECK-NEXT: kgen.param.constant: none

@@ -168,7 +168,7 @@ def withMutArg():
 # // -----
 
 # CHECK: lit.fn @"{{.*}}`lambda_0(
-# CHECK-SAME: %x: !lit.ref<{{.*}}> owned_in_mem) -> {{.*}}
+# CHECK-SAME: %x: !Int owned) -> {{.*}}
 
 
 def withVarArg():
