@@ -805,8 +805,9 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
   }
 
   // For a list or set literal, we need to unify the elements into a common
-  // element type.
-  auto unifyOperands = [&](ArrayRef<OperandValue> operands) -> CallOperands {
+  // element type. On failure this leaves `dest` to the caller, who resets it.
+  auto unifyOperands =
+      [&](ArrayRef<OperandValue> operands) -> FailureOr<CallOperands> {
     assert(!operands.empty() && "empty operands cannot be unified");
 
     // Emit all the values as CValues without a contextual type.
@@ -814,8 +815,7 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
     for (const auto &operand : operands) {
       auto value = emitter.emitCValue(operand, EC_CollectionLiteral);
       if (!value)
-        return CallOperands(CallSyntax::kTypeCall, operand.expr,
-                            std::move(dest));
+        return failure();
       elements.push_back(value);
     }
 
@@ -826,25 +826,22 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
       if (failed(emitter.coerceTypesToEachOther(lhsExpr->getLoc(), elements[0],
                                                 lhsExpr, elements[i],
                                                 get()[i].expr, {})))
-        return CallOperands(CallSyntax::kTypeCall, lhsExpr, std::move(dest));
+        return failure();
     }
 
     // If that succeeded, then the final result type of the first element is
     // the unified element type, which could have changed across each of the
     // elements. Form the constructor's operand list with a consistent element
     // type which will be used for the constructor call, allowing it to infer
-    // the element type.
+    // the element type. Make sure all of the elements agree with the unified
+    // element type as we go.
     CallOperands result(CallSyntax::kTypeCall, get().callExpr, std::move(dest));
     for (auto [i, elt] : llvm::enumerate(elements)) {
-      auto *expr = get()[i].expr;
-
-      // Make sure all of the elements agree with the first element's unified.
       if (failed(emitter.coerceTypesToEachOther(lhsExpr->getLoc(), elements[0],
                                                 lhsExpr, elements[i],
                                                 get()[i].expr, {})))
-        return CallOperands(CallSyntax::kTypeCall, expr,
-                            std::move(result.dest));
-      result.add({elt, expr});
+        return failure();
+      result.add({elt, get()[i].expr});
     }
     return result;
   };
@@ -867,16 +864,16 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
     }
 
     auto operands = unifyOperands(get().values);
-    if (operands.values.empty())
+    if (failed(operands))
       return {};
 
     // Add the __list_literal__ kwarg.
-    addNoneLiteralMarker(operands, "__list_literal__", emitter);
+    addNoneLiteralMarker(*operands, "__list_literal__", emitter);
     auto arrayType = emitter.shared.getStandardCollectionType(
         get().callExpr->getLoc(), "Array");
     if (!arrayType)
       return {};
-    return emitter.emitConstructorCall(arrayType, std::move(operands));
+    return emitter.emitConstructorCall(arrayType, std::move(*operands));
   }
   case Syntax::kDictLiteral: {
     // Let the nested list literals try to infer their own common element
@@ -909,17 +906,17 @@ CValue InitializerUValue::emitAsCValue(IREmitter &emitter, ExprDest &dest) {
 
     // Otherwise, all values, just pass them into Set constructor.
     auto operands = unifyOperands(get().values);
-    if (operands.values.empty())
+    if (failed(operands))
       return {};
 
     // Add the __set_literal__ kwarg.
-    addNoneLiteralMarker(operands, "__set_literal__", emitter);
+    addNoneLiteralMarker(*operands, "__set_literal__", emitter);
 
     auto setType = emitter.shared.getStandardCollectionType(
         get().callExpr->getLoc(), "Set");
     if (!setType)
       return {};
-    return emitter.emitConstructorCall(setType, std::move(operands));
+    return emitter.emitConstructorCall(setType, std::move(*operands));
   }
   }
   return {};

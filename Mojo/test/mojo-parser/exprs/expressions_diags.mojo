@@ -596,6 +596,16 @@ def bad_exprs(cond: Bool, x: Error, c1: Conv1, c2: Conv2):
   # expected-note @below {{or cast the right value to 'Conv1'}}
   _ = c1 if cond else c2
 
+def mixed_collection_literals(a: Int, x: Error):
+  # expected-error @+1 {{value of type 'Int' is not compatible with value of type 'Error'}}
+  var list = [a, x]
+  # No error here, because the type of `list` is not known.
+  _ = list
+  # expected-error @+1 {{value of type 'Int' is not compatible with value of type 'Error'}}
+  _ = [a, x]
+  # expected-error @+1 {{value of type 'Int' is not compatible with value of type 'Error'}}
+  var set = {a, x}
+
 def bad_assignment0() raises:
    var a: Int
    var b: Int
