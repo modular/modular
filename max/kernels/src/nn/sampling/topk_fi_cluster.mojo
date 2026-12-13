@@ -1446,7 +1446,7 @@ def topk_topp_sampling_from_prob_cluster[
     output: TileTensor[mut=True, out_idx_type, ...],
     top_k_val: Int,
     top_p_val: Float32 = 1.0,
-    deterministic: Bool = False,
+    deterministic: Bool = True,
     rng_seed: Optional[
         TileTensor[.uint64, SeedLayoutType, ImmAnyOrigin, Engine=SeedEngine]
     ] = None,
@@ -1544,7 +1544,8 @@ def topk_topp_sampling_from_prob_cluster[
         output: Output sampled indices [batch_size].
         top_k_val: Default top-k value (number of top tokens to consider).
         top_p_val: Default top-p value (nucleus probability threshold).
-        deterministic: Whether to use deterministic sampling.
+        deterministic: If True (the default), returns the same token for a
+            row however many blocks share it, at extra sampling cost.
         rng_seed: Optional per-row seed tensor [batch_size], indexed by the
             request's logical row (see `indices`). If None, defaults to 0.
         rng_offset: Random offset for Random number generator.
