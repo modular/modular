@@ -776,6 +776,38 @@ def test_dp_verify_gathers_each_replicas_prefix_in_its_local_frame() -> None:
     assert torch.equal(rows, torch.tensor([1, 2, 2, 6, 7, 8]))
 
 
+def test_dp_replica_verify_keeps_each_replicas_prefix_on_its_device() -> None:
+    """With per-replica verify logits, each replica keeps its own rows'
+    prefixes, unjoined, and the head split over the replicas hands each
+    replica only its own rows' logits."""
+    lengths = [3, 6]
+    with _eager():
+        target = _RecordingDPTarget(lengths)
+        # An identity head, split by vocabulary over the replicas, so each
+        # row's logits are its own mark.
+        eye = torch.eye(HIDDEN, dtype=torch.bfloat16)
+        half = HIDDEN // _DP
+        target.head = SimpleNamespace(
+            weight=Tensor.from_shard_values(
+                [_to_max(eye[r * half : (r + 1) * half]) for r in range(_DP)],
+                _DP_ROWS,
+            )
+        )
+        adapter = DeepseekV41BlockTarget(
+            cast(DeepseekV41, target), _kv_params_stub()
+        )
+        adapter.replica_logits = True
+        verified = adapter(_dp_batch(lengths=lengths, verify_lengths=[1, 2]))
+        assert verified.replica_logits is not None
+        replicas = [as_tensors(value) for value in verified.replica_logits]
+
+    rows = [_torch(logits)[:, 0].to(torch.int32) for logits in replicas]
+    # Replica 0's local rows 1, 2, 2 are global 1, 2, 2; replica 1's
+    # local 3, 4, 5 are global 6, 7, 8.
+    assert torch.equal(rows[0], torch.tensor([1, 2, 2]))
+    assert torch.equal(rows[1], torch.tensor([6, 7, 8]))
+
+
 def test_verify_carries_the_taps_with_the_rows_that_produced_them() -> None:
     """The proposer must store context at the verify forward's own rows.
 

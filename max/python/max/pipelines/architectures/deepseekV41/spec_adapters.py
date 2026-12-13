@@ -84,6 +84,7 @@ from max.pipelines.speculative.driver import (
     SequentialBatch,
     gather_variable_rows,
     gather_verify_prefix,
+    replica_verify_prefix,
     slice_requests,
 )
 from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
@@ -543,7 +544,21 @@ class DeepseekV41BlockTarget:
         hidden = target.hidden_states(stream, pre)
         # The sampler reads a fixed block of logit rows per request, which the
         # last-K+1 gather produces; a per-row verify gathers each row's prefix.
-        if batch.verify_lengths is not None:
+        # The anchored merge parks filler behind its last row's live end, so
+        # the prefix gather reads the live ends, not the span ends.
+        if batch.verify_lengths is not None and self.replica_logits and dp > 1:
+            assert batch.data_parallel_splits is not None
+            var_h = replica_verify_prefix(
+                hidden,
+                b.row_offsets,
+                as_tensors(batch.verify_lengths),
+                as_tensors(batch.data_parallel_splits),
+                as_tensors(batch.return_n_logits),
+                target.mesh,
+                dp,
+                live_ends=b.live_ends,
+            )
+        elif batch.verify_lengths is not None:
             var_h, _ = gather_verify_prefix(
                 hidden,
                 b.row_offsets,
@@ -554,8 +569,6 @@ class DeepseekV41BlockTarget:
                 as_tensors(batch.return_n_logits),
                 target.mesh,
                 dp,
-                # The anchored merge parks filler behind its last row's live
-                # end, so the gather must read the live ends, not the span ends.
                 live_ends=b.live_ends,
             )
         elif dp > 1:

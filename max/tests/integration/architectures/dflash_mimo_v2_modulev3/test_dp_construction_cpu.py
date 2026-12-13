@@ -675,3 +675,31 @@ def test_the_ep_config_refuses_an_unbounded_verify_batch() -> None:
     )
     with pytest.raises(ValueError, match="needs max_batch_size"):
         _ep_config_of(_pipeline_config(max_batch_size=None), config)
+
+
+@pytest.mark.parametrize("per_row", [False, True], ids=["sampled", "per_row"])
+def test_the_replica_layout_hands_each_replica_its_own_logits(
+    per_row: bool,
+) -> None:
+    """At DP2xEP2 the replica layout verifies and drafts each replica's rows
+    on its own device: the head split over every device hands each replica
+    only its own rows of the verify's and the draft head's logits, in one
+    all-to-all each. Sampled drafts keep their distributions per replica; a
+    per-row verify gathers each replica's own row prefixes."""
+    text, module = _staged_text(
+        N_DEVICES,
+        data_parallel_degree=N_DEVICES,
+        speculative=SpeculativeConfig(
+            speculative_method="dflash",
+            num_speculative_tokens=DRAFTS,
+            draft_proposal="argmax" if per_row else "sampled",
+            per_row_verify=per_row,
+            draft_head_parallelism="replica",
+            draft_probs_layout="replica",
+        ),
+    )
+    assert text.count("mo.distributed.all_to_all") == 2
+    driver = module.driver_call().driver
+    assert driver.input_spec.draft_probs_replicas == (
+        0 if per_row else N_DEVICES
+    )

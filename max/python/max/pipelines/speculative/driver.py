@@ -134,6 +134,7 @@ __all__ = [
     "gather_verify_prefix",
     "mesh_verify_lengths",
     "replica_size",
+    "replica_verify_prefix",
     "slice_requests",
     "tensor_compat_verify",
 ]
@@ -898,6 +899,36 @@ def gather_verify_prefix(
         return_n_logits,
         mesh,
         data_parallel_degree=data_parallel_degree,
+        live_ends=live_ends,
+    )
+
+
+def replica_verify_prefix(
+    h: Tensor,
+    input_row_offsets: Tensor,
+    verify_lengths: Tensor,
+    data_parallel_splits: Tensor,
+    return_n_logits: Tensor,
+    mesh: DeviceMesh,
+    data_parallel_degree: int,
+    live_ends: Tensor | None = None,
+) -> Tensor:
+    """:func:`gather_verify_prefix`'s rows, each replica's own on its devices.
+
+    Under data parallelism each replica gathers its rows' prefixes from its
+    own rows, in its local frame, and keeps them: a head that hands each
+    replica its own logits joins them itself, as
+    :func:`~max.nn.common_layers.lm_head.vocab_parallel_logits` does.
+    """
+    lengths = mesh_verify_lengths(
+        verify_lengths, data_parallel_splits, mesh, data_parallel_degree
+    )
+    return _gather_prefix_rows(
+        h,
+        input_row_offsets,
+        lengths,
+        return_n_logits,
+        mesh,
         live_ends=live_ends,
     )
 

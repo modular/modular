@@ -68,7 +68,9 @@ class MiMoV2BlockTarget:
     """The ModuleV3 MiMo-V2 target over the merged rows, returning its taps.
 
     Acceptance samples its recovered and bonus tokens from these logits, so
-    they carry the ``lm_head`` padding rows at negative infinity.
+    they carry the ``lm_head`` padding rows at negative infinity. With
+    ``replica_logits`` under data parallelism, each replica's rows of them
+    stay on its own device, where the driver judges its proposals.
     """
 
     def __init__(
@@ -81,6 +83,7 @@ class MiMoV2BlockTarget:
         self.target = target
         self.vocab_size = vocab_size
         self.sampleable_vocab_size = sampleable_vocab_size
+        self.replica_logits = False
         # Only data-parallel attention declares the distributed inputs; the
         # tensor-parallel export's slots stay those Mach already binds.
         self.takes_distributed_inputs = target.dp_attention
@@ -109,21 +112,44 @@ class MiMoV2BlockTarget:
             batch.ep_inputs or (),
             self.target.norm.weight.mesh,
         )
-        logits, taps = self.target.verify(
-            batch.merged_tokens,
-            batch.return_n_logits,
-            batch.merged_offsets,
-            {
-                FULL: as_graph_values(list(batch.kv_collections)),
-                SLIDING: as_graph_values(list(batch.passthrough_kv[SLIDING])),
-            },
-            ep=ep,
-            host_merged_offsets=batch.host_merged_offsets,
-            data_parallel_splits=batch.data_parallel_splits,
-            verify_lengths=batch.verify_lengths,
-            merged_live_ends=batch.merged_live_ends,
-            data_parallel_degree=batch.data_parallel_degree,
-        )
+        kv_by_group = {
+            FULL: as_graph_values(list(batch.kv_collections)),
+            SLIDING: as_graph_values(list(batch.passthrough_kv[SLIDING])),
+        }
+        replica_logits: list[Tensor] | None = None
+        if self.replica_logits and batch.data_parallel_degree > 1:
+            assert batch.host_merged_offsets is not None
+            assert batch.data_parallel_splits is not None
+            per_replica, taps = self.target.replica_verify(
+                batch.merged_tokens,
+                batch.return_n_logits,
+                batch.merged_offsets,
+                kv_by_group,
+                ep,
+                batch.host_merged_offsets,
+                batch.data_parallel_splits,
+                batch.verify_lengths,
+                batch.merged_live_ends,
+                batch.data_parallel_degree,
+            )
+            replica_logits = [
+                self._sampleable(logits) for logits in per_replica
+            ]
+            logits = replica_logits[0]
+        else:
+            joined, taps = self.target.verify(
+                batch.merged_tokens,
+                batch.return_n_logits,
+                batch.merged_offsets,
+                kv_by_group,
+                ep=ep,
+                host_merged_offsets=batch.host_merged_offsets,
+                data_parallel_splits=batch.data_parallel_splits,
+                verify_lengths=batch.verify_lengths,
+                merged_live_ends=batch.merged_live_ends,
+                data_parallel_degree=batch.data_parallel_degree,
+            )
+            logits = self._sampleable(joined.local_shards[0])
         n_devices = batch.n_devs
         # Device-major, as the graph-API target's capture tail is: the
         # proposer rebuilds one tensor per tap from the copies -- replicated
@@ -135,14 +161,15 @@ class MiMoV2BlockTarget:
             for t in range(len(taps))
         ]
         return Verified(
-            logits=Tensor.from_graph_value(
-                mask_padded_tail(
-                    TensorValue(logits.local_shards[0]),
-                    self.vocab_size,
-                    self.sampleable_vocab_size,
-                )
-            ),
-            hidden=list(hidden),
+            logits=logits, hidden=list(hidden), replica_logits=replica_logits
+        )
+
+    def _sampleable(self, logits: Tensor) -> Tensor:
+        """``logits`` with the ids past the sampleable vocabulary masked."""
+        return Tensor.from_graph_value(
+            mask_padded_tail(
+                TensorValue(logits), self.vocab_size, self.sampleable_vocab_size
+            )
         )
 
 
@@ -191,6 +218,7 @@ def block_proposer(
     """
     assert isinstance(verify, MiMoV2BlockTarget)
     assert isinstance(draft, DFlashMiMoV2)
+    verify.replica_logits = speculative.draft_probs_layout == "replica"
     proposer = DFlashMiMoV2Proposer(
         draft,
         verify.target,
@@ -198,6 +226,8 @@ def block_proposer(
         sampleable_vocab_size=draft_config.sampleable_vocab_size,
     )
     proposer.confidence_outputs = speculative.per_row_verify
+    proposer.per_replica_head = speculative.draft_head_parallelism == "replica"
+    proposer.per_replica_probs = verify.replica_logits
     return proposer
 
 
