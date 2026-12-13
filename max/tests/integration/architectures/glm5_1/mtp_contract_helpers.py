@@ -24,6 +24,7 @@ import pytest
 from max.driver import CPU
 from max.dtype import DType
 from max.graph import DeviceRef, TensorValue
+from max.nn.common_layers.mesh_axis import DP, TP
 from max.nn.kv_cache import KVCacheInputsPerDevice
 from max.nn.kv_cache.cache_params import MLAKVCacheParams
 from max.pipelines.architectures.glm5_1_modulev3 import spec_adapters
@@ -189,6 +190,13 @@ def make_batch(
         _cache(rank, counts[rank // devices_per_replica])
         for rank in range(mesh.num_devices)
     ]
+    # One context length per replica, or on a ``(dp, tp)`` mesh one per
+    # device, each its replica's, as the decoder's inputs declare them.
+    lengths_per_replica = (
+        devices_per_replica
+        if DP in mesh.axis_names and TP in mesh.axis_names
+        else 1
+    )
     return SequentialBatch(
         tokens=tokens,
         input_row_offsets=offsets,
@@ -203,7 +211,8 @@ def make_batch(
         if dp > 1
         else None,
         batch_context_lengths=[
-            Tensor([rank + 3], dtype=DType.int64) for rank in range(dp)
+            Tensor([rank // lengths_per_replica + 3], dtype=DType.int64)
+            for rank in range(dp * lengths_per_replica)
         ],
         ep_inputs=None,
         devices=[DeviceRef.CPU()] * mesh.num_devices,
@@ -495,6 +504,10 @@ def check_decode_replica_rows(dp: int, tp: int) -> None:
                 embedded.local_shards[rank],
                 np.arange(2 * start, 2 * end, dtype=np.float32).reshape(-1, 1),
             )
+        # Every device's prefill plan reads its replica's context length.
+        assert isinstance(plan, SimpleNamespace)
+        for rank, length in enumerate(plan.buffer_lengths.local_shards):
+            expect_values(length, [rank // tp + 3])
         return carried, carried
 
     proposer = object.__new__(spec_adapters.Glm5_1MTPProposer)

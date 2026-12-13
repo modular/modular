@@ -25,9 +25,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from max import functional as F
-from max.driver import CPU
 from max.dtype import DType
-from max.graph import BufferType, DimLike, TensorType, TensorValue
+from max.graph import BufferType, DimLike, TensorType
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.common_layers.lm_head import replica_logits
 from max.nn.common_layers.mesh_axis import DP
@@ -36,7 +35,10 @@ from max.nn.common_layers.multi_latent_attention import (
 )
 from max.nn.ep import init as ep_init
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
-from max.pipelines.lib.data_parallel import replica_mapping
+from max.pipelines.lib.data_parallel import (
+    replica_context_lengths,
+    replica_mapping,
+)
 from max.pipelines.lib.utils import (
     _split_replicated_row_values,
     split_replicated_batch,
@@ -142,20 +144,16 @@ def _replica_rows(mesh: DeviceMesh) -> DeviceMapping:
     )
 
 
-def _context_lengths(batch: _Batch) -> Tensor:
+def _context_lengths(batch: _Batch, mesh: DeviceMesh) -> Tensor:
     """The host cache-length bound the MLA prefill plan reads.
 
-    One per replica under data parallelism, where each replica's batch has
-    its own longest context.
+    Under data parallelism each replica's batch has its own longest context,
+    placed as the decoder places it
+    (:func:`~max.pipelines.lib.data_parallel.replica_context_lengths`).
     """
     if batch.data_parallel_degree == 1:
         return batch.batch_context_lengths[0]
-    degree = batch.data_parallel_degree
-    cpu_mesh = DeviceMesh(tuple(CPU() for _ in range(degree)), (degree,), (DP,))
-    return Tensor.from_shard_values(
-        [TensorValue(length) for length in batch.batch_context_lengths],
-        DeviceMapping(cpu_mesh, (Replicated(),)),
-    )
+    return replica_context_lengths(batch.batch_context_lengths, mesh)
 
 
 def _replica_live_ends(batch: _Batch) -> Tensor | None:
@@ -236,7 +234,7 @@ class Glm5_1Target:
             # The target broadcasts the merged tokens and offsets itself, and
             # under data parallelism splits them over its replicas.
             batch.merged_offsets,
-            _context_lengths(batch),
+            _context_lengths(batch, mesh),
             data_parallel_splits,
             merged_offsets_i64,
             ep,
@@ -521,7 +519,9 @@ class Glm5_1MTPProposer(TensorAdapter):
                 offsets, kv_collection
             )
             # Host-substitute the D2H buffer_length copy, as the target does.
-            mla_prefill_metadata.buffer_lengths = _context_lengths(batch)
+            mla_prefill_metadata.buffer_lengths = _context_lengths(
+                batch, self.mesh
+            )
 
         assert self.draft.ep_config is None or batch.ep_inputs is not None
         ep = ep_init.flat_buffers(
@@ -558,7 +558,7 @@ class Glm5_1MTPProposer(TensorAdapter):
         # its rows as the target does, with its own plan over its own caches:
         # the NextN layer's attention runs both paths, each on its rows.
         attention = self.draft.decoder_layer.self_attn
-        context_lengths = _context_lengths(batch)
+        context_lengths = _context_lengths(batch, self.mesh)
         active = prefill_predicate(embedded, offsets, context_lengths)
         pcp = PrefillContextParallelStep(
             dcp=attention.dcp_size,
@@ -654,15 +654,9 @@ def _per_row_layout_error(
     n_devices: int,
 ) -> str | None:
     """Returns why a layout cannot serve the per-row MTP verify."""
-    del decode_context_parallel_degree
+    del data_parallel_degree, decode_context_parallel_degree, n_devices
     if hisparse:
         return "per-row verify is not checked on HiSparse builds"
-    if 1 < data_parallel_degree < n_devices:
-        return (
-            "per-row verify is not checked on tensor-parallel replicas,"
-            " where --data-parallel-degree leaves more than one device per"
-            " replica"
-        )
     return None
 
 
@@ -684,6 +678,6 @@ ADAPTER = TargetAdapter(
     speculates_on_last_stage=True,
     per_row_verify_methods=frozenset({"mtp"}),
     # HiSparse's hot buffer mirrors whole pages, so the per-row verify's
-    # ragged reads are unchecked there, as are replicas of several devices.
+    # ragged reads are unchecked there.
     per_row_verify_layout_error=_per_row_layout_error,
 )

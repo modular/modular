@@ -305,10 +305,24 @@ def device_mesh(
 ) -> DeviceMesh:
     """Returns the mesh registered modules are constructed on.
 
-    It is a ``dp`` axis under data parallelism, else a ``tp`` axis.
+    It is a ``tp`` axis without data parallelism and a ``dp`` axis with one
+    replica per device. Replicas that span several devices split each
+    replica's share of the devices along a ``tp`` axis. Every module of a
+    deployment, a draft as well as its target, is constructed on this mesh.
+
+    Raises:
+        ValueError: If the replicas don't split the devices evenly.
     """
-    axis = DP if data_parallel_degree > 1 else TP
-    return DeviceMesh(tuple(devices), (len(devices),), (axis,))
+    replicas, count = data_parallel_degree, len(devices)
+    if replicas <= 1:
+        return DeviceMesh(tuple(devices), (count,), (TP,))
+    if count % replicas:
+        raise ValueError(
+            f"{replicas} replicas don't split {count} devices evenly"
+        )
+    if replicas == count:
+        return DeviceMesh(tuple(devices), (count,), (DP,))
+    return DeviceMesh(tuple(devices), (replicas, count // replicas), (DP, TP))
 
 
 def construct_module(
@@ -1310,28 +1324,6 @@ def _check_data_parallel(
         )
 
 
-def _decoder_mesh(
-    decoder_cls: type[Module[..., Any]],
-    devices: Sequence[Device],
-    data_parallel_degree: int,
-) -> DeviceMesh:
-    """Returns the mesh a registered decoder is constructed on.
-
-    It splits each replica's share of the devices along a ``tp`` axis when
-    the decoder's replicas span several devices.
-    """
-    replicas, count = data_parallel_degree, len(devices)
-    if (
-        1 < replicas < count
-        and count % replicas == 0
-        and supports_multi_device_replicas(decoder_cls)
-    ):
-        return DeviceMesh(
-            tuple(devices), (replicas, count // replicas), (DP, TP)
-        )
-    return device_mesh(devices, replicas)
-
-
 def writes_draft_context(pipeline_config: PipelineConfig) -> bool:
     """Returns whether a pipeline stage writes its draft's context.
 
@@ -1429,10 +1421,19 @@ class ModuleV3DecoderPipelineModel(
         return self.pipeline_config.model.data_parallel_degree
 
     def _device_mesh(self) -> DeviceMesh:
-        """Returns the mesh the modules are constructed on."""
-        return _decoder_mesh(
-            type(self).decoder_cls, self.devices, self._data_parallel_degree
+        """Returns the mesh the modules are constructed on.
+
+        Raises:
+            ValueError: If data parallelism is on and the decoder doesn't
+                support it, or the replicas don't split the devices evenly
+                into shares the decoder supports.
+        """
+        _check_data_parallel(
+            type(self).decoder_cls,
+            self._data_parallel_degree,
+            len(self.devices),
         )
+        return device_mesh(self.devices, self._data_parallel_degree)
 
     @property
     def vision_encoding(self) -> VisionBatchProcessor | None:
@@ -1660,11 +1661,9 @@ class ModuleV3DecoderPipelineModel(
                 support it, or the replicas don't split the devices evenly
                 into shares the decoder supports.
         """
-        decoder_cls = type(self).decoder_cls
-        _check_data_parallel(
-            decoder_cls, self._data_parallel_degree, len(self.devices)
+        return construct_module(
+            type(self).decoder_cls, model_config, self._device_mesh()
         )
-        return construct_module(decoder_cls, model_config, self._device_mesh())
 
     def _vision_graph_spec(
         self, model_config: Any, checkpoint: Mapping[str, Any] | None = None
@@ -2501,7 +2500,7 @@ class RegisteredDecoderBuilder:
         _check_data_parallel(decoder_cls, data_parallel_degree, len(devices))
         settings = pipeline_config.runtime
         runtime = ModuleRuntime(
-            mesh=_decoder_mesh(decoder_cls, devices, data_parallel_degree),
+            mesh=device_mesh(devices, data_parallel_degree),
             data_parallel_degree=data_parallel_degree,
             max_batch_input_tokens=settings.max_batch_input_tokens,
             max_batch_total_tokens=context.max_batch_total_tokens,

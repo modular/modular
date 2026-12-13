@@ -2185,8 +2185,8 @@ def test_export_refuses_the_per_row_combinations_no_boot_serves(
             return_value=name,
         )
 
-    # The layout rule gen_mef reads refuses the same export here: a DP
-    # degree that leaves more than one device per replica.
+    # The layout rule gen_mef reads refuses the same export here: a
+    # HiSparse build.
     glm = "GlmMoeDsaForCausalLM"
     with (
         arch_name(glm),
@@ -2201,8 +2201,7 @@ def test_export_refuses_the_per_row_combinations_no_boot_serves(
                     num_speculative_tokens="1,5",
                     per_row_verify=True,
                 ),
-                device_specs=list(_DEVICES) * 2,
-                data_parallel_degree=2,
+                kv_cache=KVCacheConfig.model_construct(hisparse_offload=True),
             ),
             tmp_path / "layout",
         )
@@ -2212,6 +2211,26 @@ def test_export_refuses_the_per_row_combinations_no_boot_serves(
     v41 = "DeepseekV41ForCausalLM"
     registry = export_module.PIPELINE_REGISTRY
     with patch.object(registry, "retrieve_pipeline_task", side_effect=_Built):
+        # Replicas of several devices serve the per-row verify: the export
+        # reaches the build.
+        with (
+            arch_name(glm),
+            hf_config(replay_checkpoint()),
+            pytest.raises(_Built),
+        ):
+            export_module.export_pipeline(
+                _pipeline_config(
+                    sampling=SamplingConfig.model_construct(),
+                    speculative=SpeculativeConfig(
+                        speculative_method="mtp",
+                        num_speculative_tokens="1,5",
+                        per_row_verify=True,
+                    ),
+                    device_specs=list(_DEVICES) * 2,
+                    data_parallel_degree=2,
+                ),
+                tmp_path / "replicas",
+            )
         # A per-row export over a decoder-replay checkpoint refuses,
         # whatever its widths: the engine refuses the sidecar at boot.
         with (

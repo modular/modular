@@ -79,6 +79,7 @@ from max.pipelines.lib.module_registration import (
     consumes_vision,
     decoder_input_types,
     decoder_vision_input_types,
+    device_mesh,
     finalize_config,
     graph_name,
     lora_targets,
@@ -1050,6 +1051,12 @@ def test_replicas_span_devices_only_where_the_decoder_supports_it() -> None:
     mesh = shared._device_mesh()
     assert mesh.mesh_shape == (2, 2)
     assert mesh.axis_names == ("dp", "tp")
+    # A draft, which knows only the devices and the replicas, lands on its
+    # target's mesh.
+    assert device_mesh([CPU()] * 4, 2) == mesh
+    assert device_mesh([CPU()] * 4, 1).axis_names == ("tp",)
+    with pytest.raises(ValueError, match="don't split 3 devices"):
+        device_mesh([CPU()] * 3, 2)
     # One replica per device keeps the one-axis mesh.
     assert _data_parallel_model(
         SharedReplicaDecoder, 4, 4

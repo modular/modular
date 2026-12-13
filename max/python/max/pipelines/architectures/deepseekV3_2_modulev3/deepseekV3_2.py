@@ -42,6 +42,7 @@ from max.nn.rope_scaling import DeepseekYarnRopeScalingParams
 from max.pipelines.lib import ModuleV3Outputs
 from max.pipelines.lib.data_parallel import (
     DataParallelBatch,
+    replica_context_lengths,
     replica_mapping,
     split_replicas,
 )
@@ -100,36 +101,6 @@ def _replica_rows_on_first_device(t: Tensor, mesh: DeviceMesh) -> Tensor:
         for r in range(mesh.num_devices // group)
     ]
     return F.concat(rows, axis=0)
-
-
-def replica_context_lengths(
-    batch_context_lengths: Sequence[Tensor], mesh: DeviceMesh
-) -> Tensor:
-    """Places the host context lengths on a host mirror of ``mesh``.
-
-    The lengths come one per replica, or, on a ``(dp, tp)`` mesh, one per
-    device, each holding its replica's (as the decoder's
-    ``batch_context_lengths`` input types declare them). Of ``count``
-    lengths, device ``i`` reads entry ``i // (mesh.num_devices // count)``.
-    The host mesh has ``mesh``'s shape and axis names, so the attention
-    layers address it like their device mesh.
-    """
-    count = len(batch_context_lengths)
-    if mesh.num_devices % count:
-        raise ValueError(
-            f"{count} context lengths do not split the "
-            f"{mesh.num_devices} devices of {mesh}"
-        )
-    group = mesh.num_devices // count
-    cpu_mesh = DeviceMesh(
-        tuple(CPU() for _ in range(mesh.num_devices)),
-        mesh.mesh_shape,
-        mesh.axis_names,
-    )
-    return Tensor.from_shard_values(
-        [batch_context_lengths[i // group] for i in range(mesh.num_devices)],
-        DeviceMapping(cpu_mesh, (Replicated(),) * mesh.ndim),
-    )
 
 
 def rotary_embedding(config: DeepseekV3_2Config) -> RotaryEmbedding:
