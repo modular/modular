@@ -406,46 +406,6 @@ http_archive(
     url = "https://developer.download.nvidia.com/compute/cuda/redist/libnvptxcompiler/linux-sbsa/libnvptxcompiler-linux-sbsa-{}-archive.tar.xz".format(NVPTX_COMPILER_VERSION),
 )
 
-CUFILE_VERSION = "1.18.0.66"
-
-http_archive(
-    name = "libcufile_x86_64",
-    build_file_content = """
-load("@rules_cc//cc:defs.bzl", "cc_library")
-cc_library(
-    name = "libcufile",
-    srcs = ["lib/libcufile_static.a"],
-    hdrs = ["include/cufile.h"],
-    includes = ["include"],
-    visibility = ["//visibility:public"],
-)""",
-    patches = [
-        "//bazel/public-patches:cufile.patch",
-    ],
-    sha256 = "be4b6376f9e407176f5bc1802c873a79ba629bc2b0b928a7b059471ef0d90081",
-    strip_prefix = "libcufile-linux-x86_64-{}-archive".format(CUFILE_VERSION),
-    url = "https://developer.download.nvidia.com/compute/cuda/redist/libcufile/linux-x86_64/libcufile-linux-x86_64-{}-archive.tar.xz".format(CUFILE_VERSION),
-)
-
-http_archive(
-    name = "libcufile_aarch64",
-    build_file_content = """
-load("@rules_cc//cc:defs.bzl", "cc_library")
-cc_library(
-    name = "libcufile",
-    srcs = ["lib/libcufile_static.a"],
-    hdrs = ["include/cufile.h"],
-    includes = ["include"],
-    visibility = ["//visibility:public"],
-)""",
-    patches = [
-        "//bazel/public-patches:cufile.patch",
-    ],
-    sha256 = "197ee55e3882016106c6c3007c71a30f01393ec61a2497f1bad0bd411e2edf1a",
-    strip_prefix = "libcufile-linux-sbsa-{}-archive".format(CUFILE_VERSION),
-    url = "https://developer.download.nvidia.com/compute/cuda/redist/libcufile/linux-sbsa/libcufile-linux-sbsa-{}-archive.tar.xz".format(CUFILE_VERSION),
-)
-
 # .........................CUDA Driver and NVML ...............................
 
 # Provide CUDA driver and NVML headers to projects requiring these defs.

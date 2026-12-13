@@ -45,27 +45,6 @@ modular_cc_library(
 )
 
 modular_cc_library(
-    name = "Core/IO",
-    srcs = glob([
-        "lib/Core/IO/*.cpp",
-    ]),
-    hdrs = glob([
-        "include/MLRT/Core/IO/*.h",
-    ]),
-    tags = [ALLOW_UNUSED_TAG],  # TODO: Remove once this library is used
-    deps = [
-        "//Support:ADT",
-        "//Support:Base",
-        "//Support:Filesystem",
-        "@llvm-project//llvm:Support",
-    ] + select({
-        "//:linux_x86_64": ["@libcufile_x86_64//:libcufile"],
-        "//:linux_aarch64": ["@libcufile_aarch64//:libcufile"],
-        "//conditions:default": [],
-    }),
-)
-
-modular_cc_library(
     name = "Core/Tensor",
     srcs = glob(["lib/Core/Tensor/*.cpp"]),
     hdrs = glob(["include/MLRT/Core/Tensor/*.h"]),
