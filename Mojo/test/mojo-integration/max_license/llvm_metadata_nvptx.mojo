@@ -68,7 +68,7 @@ struct MemStruct:
 def my_grid_constant_kernel[
     offset: Int
 ](g: Pointer[Int, MutAnyOrigin], x: MemStruct):
-    g[unsafe_offset=thread_idx.x] = x.val + offset
+    g.unsafe_offset(thread_idx.x)[] = x.val + offset
 
 
 # CHECK-DAG: "nvvm.grid_constant" %1

@@ -72,7 +72,7 @@ def add_one_kernel[
 ](data: Pointer[Scalar[dtype], MutAnyOrigin], n: Int32):
     var idx = global_idx.x
     if idx < Int(n):
-        data[unsafe_offset=idx] = data[unsafe_offset=idx] + 1
+        data.unsafe_offset(idx)[] = data.unsafe_offset(idx)[] + 1
 
 
 def main() raises:

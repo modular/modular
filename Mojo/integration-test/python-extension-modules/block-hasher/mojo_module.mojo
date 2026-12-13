@@ -61,7 +61,7 @@ struct PyArrayObject[dtype: DType](ImplicitlyCopyable):
     def num_elts(self) -> Int:
         var num_elts = 1
         for i in range(self.nd):
-            num_elts *= self.dimensions[unsafe_offset=i]
+            num_elts *= self.dimensions.unsafe_offset(i)[]
         return num_elts
 
 
