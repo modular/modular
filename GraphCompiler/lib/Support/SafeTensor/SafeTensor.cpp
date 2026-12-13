@@ -302,7 +302,16 @@ ErrorOr<SafeTensor> SafeTensor::get(const std::filesystem::path &path,
   if (result)
     return result.takeError();
 
-  return get(std::move(device), std::move(*result), /*isFileMapping=*/true);
+  auto safeTensor =
+      get(std::move(device), std::move(*result), /*isFileMapping=*/true);
+  if (safeTensor.isError())
+    return safeTensor.takeError();
+
+  // Start the read-ahead before the header is parsed: the copy pass that
+  // faults this mapping begins as soon as the graph is built.
+  safeTensor->pageCachePrefetcher =
+      PageCachePrefetcher::create(ArrayRef<std::filesystem::path>(path));
+  return safeTensor;
 }
 
 ErrorOr<SafeTensor::TensorInfo>
@@ -330,6 +339,9 @@ SafeTensor::getTensorMemory(const TensorInfo &info) const {
   auto subBuffer = parentBuffer->createSubBuffer(byteOffset, byteSize);
   assert(!subBuffer.isError() &&
          "sub-buffer dimensions should already have been validated");
+
+  if (pageCachePrefetcher)
+    pageCachePrefetcher->release(byteSize);
 
   return std::move(*subBuffer);
 }

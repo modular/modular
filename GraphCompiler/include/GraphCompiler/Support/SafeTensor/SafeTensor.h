@@ -18,6 +18,7 @@
 #ifndef RUNTIME_SAFETENSOR_H
 #define RUNTIME_SAFETENSOR_H
 
+#include "GraphCompiler/Support/SafeTensor/PageCachePrefetcher.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
 #include "Support/ErrorOr.h"
 #include "Support/LLVMForwardDecls.h"
@@ -26,6 +27,7 @@
 #include "Support/SymbolExport.h"
 #include "llvm/Support/JSON.h"
 #include <filesystem>
+#include <memory>
 #include <utility>
 
 namespace M {
@@ -101,6 +103,9 @@ private:
   /// both meaningful and safe. False for buffers that hold data some other
   /// way, where the same advice is at best a no-op.
   bool isFileMapping = false;
+  /// Reads the mapped file ahead of `getTensorMemory`'s faults. Null when the
+  /// checkpoint is not a mapped file or prefetching is off.
+  std::shared_ptr<PageCachePrefetcher> pageCachePrefetcher;
 };
 
 struct SafeTensorBundle {

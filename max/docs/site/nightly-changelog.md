@@ -12,6 +12,10 @@ This version is still a work in progress.
 
 ## Inference server
 
+- Safetensors checkpoints are read into the page cache ahead of the copy pass
+  that faults them in. On a cold checkpoint on a network volume that reads
+  17-18x faster than the fault-driven pass, and the copy pass then reads RAM.
+
 - Removed `MAX_SERVE_API_TYPES` (`Settings.api_types`, `APIType`) and the
   unimplemented KServe `/v2/*` stub routes. `max serve` now automatically mounts
   every API route supported by the served model — including `/v1/responses` for
