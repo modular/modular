@@ -93,18 +93,6 @@ struct FastDiv[dtype: DType](TrivialRegisterPassable, Writable):
             self._sh2 = 0
 
     @inline(.always)
-    def __rdiv__(self, other: Scalar[Self.uint_type]) -> Scalar[Self.uint_type]:
-        """Divides the other scalar by the divisor.
-
-        Args:
-            other: The dividend.
-
-        Returns:
-            The result of the division.
-        """
-        return other / self
-
-    @inline(.always)
     def __rtruediv__(
         self, other: Scalar[Self.uint_type]
     ) -> Scalar[Self.uint_type]:
@@ -152,11 +140,13 @@ struct FastDiv[dtype: DType](TrivialRegisterPassable, Writable):
         var q = other / self
         return other - (q * self._div)
 
+    # TODO([OSSMDLR-3260](https://github.com/modular/modular/issues/7999)): Use std.math.divmod at call sites once it can
+    # dispatch to this method.
     @inline(.always)
-    def __divmod__(
+    def __rdivmod__(
         self, other: Scalar[Self.uint_type]
     ) -> Tuple[Scalar[Self.uint_type], Scalar[Self.uint_type]]:
-        """Computes both quotient and remainder.
+        """Divides by the stored divisor and returns the quotient and remainder.
 
         Args:
             other: The dividend.
