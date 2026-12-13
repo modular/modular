@@ -2533,8 +2533,18 @@ LogicalResult DefASTDecl::resolveSignature(Lexer &lexer) {
   checkStableFunctionReturnType(*this, ASTType(signature.getUserResultType()),
                                 shared);
 
-  // Set the symbol and notice if we are redeclaring something.
-  if (Operation *existing = resolver.finalizeFuncSignature(funcOp, *this)) {
+  // Set the symbol and notice if we are redeclaring something. Nested functions
+  // share their parent function's symbol table, but name lookup gives each
+  // block its own scope, so only a function declared in the same block is a
+  // redefinition.
+  Operation *existing = resolver.finalizeFuncSignature(funcOp, *this);
+  if (existing && funcOp->getParentOfType<FnOp>() &&
+      !llvm::any_of(getParentDecl()->lookupInCurrentScope(baseName),
+                    [&](ASTDecl *decl) {
+                      return decl->getIfOperation() == existing;
+                    }))
+    existing = nullptr;
+  if (existing) {
     const char *errorMessage = nullptr;
     auto existingFunc = cast<FnOp>(existing);
 
