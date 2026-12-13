@@ -24,7 +24,7 @@ selection to the sparse MLA decode:
   per row as the ranked streaming select it replaced writes through the same
   scorer, bound and remap; the cluster kernel writes them in column order, the
   ranked select in score order, so the slots are compared as sets.
-- `BlockSplitTopk[]`, the default, promises neither; its differences are
+- `BlockSplitTopk[False]`, the opt-out, promises neither; its differences are
   printed, not checked, since a launch may happen to agree.
 
 Every launch of either contract must also be a well-formed selection: no slot
@@ -565,7 +565,7 @@ def _check_case(
     arm: Int,
     ctx: DeviceContext,
 ) raises:
-    var loose = _run_case[BlockSplitTopk[]](
+    var loose = _run_case[BlockSplitTopk[False]](
         batch_size, cache_len, q_len, frozen_cache_len, run_decode, arm, ctx
     )
     var strict = _run_case[BlockSplitTopk[True]](

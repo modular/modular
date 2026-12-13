@@ -4964,10 +4964,10 @@ def _mla_fp8_index_top_k(
         "quantization_granularity": quantization_granularity,
         "mask_str": mask_str,
     }
-    # Set only when asked for, so the graphs of the models that leave it off
-    # are unchanged.
-    if deterministic:
-        parameters["deterministic"] = True
+    # The kernels default it to True, so only an opt-out is named. That leaves
+    # the graphs of the models that take the default unchanged.
+    if not deterministic:
+        parameters["deterministic"] = False
     if own_group:
         if kpool < 2:
             raise ValueError("own_group needs a pooled (kpool > 1) selection.")
@@ -5034,7 +5034,7 @@ def mla_fp8_index_top_k(
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
     kpool: int = 1,
     *,
-    deterministic: bool = False,
+    deterministic: bool = True,
     own_group: bool = False,
 ) -> TensorValue:
     """Selects each token's top-k cached keys from an FP8 indexer cache.
@@ -5071,7 +5071,8 @@ def mla_fp8_index_top_k(
             run to run, and so can which of several keys tied at the threshold
             the op keeps. The column order changes the float32 summation order
             of ops that reduce over the columns, such as the sparse MLA ops.
-            Defaults to ``False``.
+            ``False`` also lets a few-row, long-context selection take a
+            faster kernel that gives up this guarantee. Defaults to ``True``.
         own_group: Whether to leave out the pool that the query's last visible
             token falls in, so the candidates are the pools strictly before
             the query's own group. Requires ``kpool`` greater than 1. For a
@@ -5196,7 +5197,7 @@ def mla_fp8_index_top_k_with_physical(
     quantization_granularity: int,
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
     *,
-    deterministic: bool = False,
+    deterministic: bool = True,
 ) -> tuple[TensorValue, TensorValue]:
     """Selects each token's top-k keys as positions and MLA cache rows.
 
@@ -5227,7 +5228,7 @@ def mla_fp8_index_top_k_with_physical(
             ``MHAMaskVariant.NULL_MASK``. Defaults to ``CAUSAL_MASK``.
         deterministic: Whether the same input always returns the same keys in
             the same columns, as for :func:`mla_fp8_index_top_k`. Defaults to
-            ``False``.
+            ``True``.
 
     Returns:
         A tuple of the logical positions and the physical rows. The
@@ -5279,7 +5280,7 @@ def mla_fp8_index_top_k_physical(
     quantization_granularity: int,
     mask_variant: MHAMaskVariant = MHAMaskVariant.CAUSAL_MASK,
     *,
-    deterministic: bool = False,
+    deterministic: bool = True,
 ) -> TensorValue:
     """Selects each token's top-k keys and returns their MLA cache rows.
 
@@ -5311,7 +5312,7 @@ def mla_fp8_index_top_k_physical(
             ``MHAMaskVariant.NULL_MASK``. Defaults to ``CAUSAL_MASK``.
         deterministic: Whether the same input always returns the same rows in
             the same columns, as for :func:`mla_fp8_index_top_k`. Defaults to
-            ``False``.
+            ``True``.
 
     Returns:
         The int32 physical rows, ``[total_seq_len, top_k]``, ``-1`` past a

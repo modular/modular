@@ -5431,7 +5431,7 @@ def _persistent_topk_block_split[
     in_dtype: DType,
     //,
     ordered: Bool = False,
-    deterministic: Bool = False,
+    deterministic: Bool = True,
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     scan_items: Int = _hsel_prefetch_scan_items[in_dtype, phi_dtype](),
@@ -5491,7 +5491,7 @@ def _persistent_topk_block_split[
             Only shapes that have a cheaper path take one; the rest stay
             ordered, which satisfies the weaker promise too.
         deterministic: Whether one input must always give one output: the same
-            `K` columns in the same slots on every run (defaults to `False`).
+            `K` columns in the same slots on every run (defaults to `True`).
             With `True` the set is the ordered contract's, and under
             `ordered=False` every route writes it in ascending column order,
             so the output depends on each row's live scores alone and not on
@@ -5504,8 +5504,9 @@ def _persistent_topk_block_split[
             more columns tie at the threshold than there are slots left, which
             of them survive is decided by the order the block's warps reach a
             cursor. In exchange the tail needs no ranking pass and few rows may
-            take the cluster-cooperative kernel. Only meaningful together with
-            `ordered=False`; the ordered path is deterministic by construction.
+            take the cluster-cooperative kernel. Under `ordered=True` it only
+            makes the single-block sort break ties by ascending column; the
+            other ordered routes are deterministic by construction.
         sig_bits: How many of a key half's register a score can occupy, which is
             what sets the radix select's round count. Defaults to
             `_hsel_sig_bits[in_dtype]()` -- 16 at bf16 and 32 at f32 -- so a
@@ -6125,7 +6126,7 @@ def persistent_topk_block_split[
     in_dtype: DType,
     //,
     ordered: Bool = False,
-    deterministic: Bool = False,
+    deterministic: Bool = True,
     sig_bits: Int = _hsel_sig_bits[in_dtype](),
     phi_dtype: DType = _hsel_phi_dtype[in_dtype](),
     scan_items: Int = _hsel_prefetch_scan_items[in_dtype, phi_dtype](),

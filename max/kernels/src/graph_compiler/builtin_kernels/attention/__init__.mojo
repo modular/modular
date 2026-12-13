@@ -1642,7 +1642,7 @@ struct MLAIndexerRaggedFloat8Paged:
         quantization_granularity: Int,
         mask_str: StaticString,
         kpool: Int = 1,
-        deterministic: Bool = False,
+        deterministic: Bool = True,
         own_group: Bool = False,
     ](
         output_indices: Some[Output & Tensor],
@@ -1682,7 +1682,7 @@ struct MLAIndexerRaggedFloat8Paged:
                 `k > 1` scores one pooled key per `kpool` consecutive tokens,
                 so the K cache holds pooled keys and `k` counts pools.
             deterministic: Whether the top-k must place the same columns in
-                the same slots on every launch (defaults to `False`). A
+                the same slots on every launch (defaults to `True`). A
                 consumer that sums over the slots in order, like the sparse
                 MLA softmax, is then bit-reproducible too.
             own_group: Whether the pool the query's last visible token falls
@@ -1797,7 +1797,7 @@ struct MLAIndexerRaggedFloat8PagedRemap:
         quantization_granularity: Int,
         mask_str: StaticString,
         write_logical: Bool = False,
-        deterministic: Bool = False,
+        deterministic: Bool = True,
     ](
         output_indices: Some[Output & Tensor],
         physical_indices: Some[Output & Tensor],
@@ -1831,7 +1831,7 @@ struct MLAIndexerRaggedFloat8PagedRemap:
                 `False`). With `False` only the physical rows are written, and
                 `output_indices` may have no rows.
             deterministic: Whether the top-k must place the same columns in
-                the same slots on every launch (defaults to `False`).
+                the same slots on every launch (defaults to `True`).
 
         Args:
             output_indices: Logical top-k key positions `[total_seq_len, k]`,
@@ -2487,7 +2487,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
         dcp_size: Int,
         dcp_interleave: Int,
         write_logical: Bool = False,
-        deterministic: Bool = False,
+        deterministic: Bool = True,
     ](
         output_indices: Some[Output & Tensor],
         physical_indices: Some[Output & Tensor],
@@ -2527,7 +2527,7 @@ struct MLAIndexerRaggedFloat8PagedRemapCPNVFP4:
             write_logical: Whether to write `output_indices`, the selected
                 local slots (defaults to `False`, which allows no rows).
             deterministic: Whether the top-k must place the same columns in
-                the same slots on every launch (defaults to `False`).
+                the same slots on every launch (defaults to `True`).
 
         Args:
             output_indices: Selected local slots `[total_seq_len, k]`.
