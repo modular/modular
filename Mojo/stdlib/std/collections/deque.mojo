@@ -586,7 +586,7 @@ struct Deque[ElementType: Movable](
 
     @__unsafe_nested_origins_read_only
     def append(
-        mut self, var value: Self.ElementType
+        mut self, var value: Self.ElementType, /
     ) where conforms_to(Self.ElementType, Deinitable):
         """Appends a value to the right side of the deque.
 
@@ -610,7 +610,7 @@ struct Deque[ElementType: Movable](
 
     @__unsafe_nested_origins_read_only
     def appendleft(
-        mut self, var value: Self.ElementType
+        mut self, var value: Self.ElementType, /
     ) where conforms_to(Self.ElementType, Deinitable):
         """Appends a value to the left side of the deque.
 
@@ -655,7 +655,7 @@ struct Deque[ElementType: Movable](
         self._tail = 0
 
     def count(
-        self, value: Self.ElementType
+        self, value: Self.ElementType, /
     ) -> Int where conforms_to(Self.ElementType, Equatable):
         """Counts the number of occurrences of a `value` in the deque.
 

@@ -368,7 +368,7 @@ struct LinkedList[ElementType: Movable](
         self._delete_list_elements(deinit_func)
 
     @__unsafe_nested_origins_read_only
-    def append(mut self, var value: Self.ElementType):
+    def append(mut self, var value: Self.ElementType, /):
         """Add an element to the end of the list.
 
         Args:
@@ -392,7 +392,7 @@ struct LinkedList[ElementType: Movable](
         self._size += 1
 
     @__unsafe_nested_origins_read_only
-    def prepend(mut self, var value: Self.ElementType):
+    def prepend(mut self, var value: Self.ElementType, /):
         """Add an element to the beginning of the list.
 
         Args:
@@ -459,7 +459,7 @@ struct LinkedList[ElementType: Movable](
     @inline(.always)
     def pop[
         I: Indexer & Deinitable, //
-    ](mut self, var i: I) raises -> Self.ElementType:
+    ](mut self, var i: I, /) raises -> Self.ElementType:
         """Remove the ith element of the list, counting from the tail if
         given a negative index.
 
@@ -525,7 +525,7 @@ struct LinkedList[ElementType: Movable](
     @inline(.always)
     def maybe_pop[
         I: Indexer & Deinitable, //
-    ](mut self, var i: I) -> Optional[Self.ElementType]:
+    ](mut self, var i: I, /) -> Optional[Self.ElementType]:
         """Remove the ith element of the list, counting from the tail if
         given a negative index.
 
@@ -585,7 +585,7 @@ struct LinkedList[ElementType: Movable](
 
     @__unsafe_nested_origins_read_only
     @inline(.always)
-    def insert[I: Indexer](mut self, idx: I, var elem: Self.ElementType):
+    def insert[I: Indexer](mut self, idx: I, var elem: Self.ElementType, /):
         """Insert an element `elem` into the list at index `idx`.
 
         Parameters:
@@ -671,7 +671,7 @@ struct LinkedList[ElementType: Movable](
             self._size = other._size
 
     def count(
-        self, imm elem: Self.ElementType
+        self, imm elem: Self.ElementType, /
     ) -> Int where conforms_to(Self.ElementType, Equatable):
         """Count the occurrences of `elem` in the list.
 
@@ -695,8 +695,7 @@ struct LinkedList[ElementType: Movable](
         return count
 
     def index(
-        self,
-        value: Self.ElementType,
+        self, value: Self.ElementType, /
     ) raises -> Int where conforms_to(Self.ElementType, Equatable):
         """Returns the index of the first occurrence of a value in the list.
 

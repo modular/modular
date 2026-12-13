@@ -563,7 +563,7 @@ struct Set[
             )
         )
 
-    def add(mut self, var t: Self.T) where conforms_to(Self.T, Deinitable):
+    def add(mut self, var t: Self.T, /) where conforms_to(Self.T, Deinitable):
         """Add an element to the set.
 
         Constraints:
@@ -596,7 +596,7 @@ struct Set[
         return self._data.insert(t^, None).map(reap)
 
     def remove(
-        mut self, t: Self.T
+        mut self, t: Self.T, /
     ) raises where conforms_to(Self.T, Deinitable):
         """Remove an element from the set.
 
@@ -641,7 +641,7 @@ struct Set[
             raise "Pop on empty set"
 
     def union(
-        self, other: Self
+        self, other: Self, /
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -663,7 +663,7 @@ struct Set[
         return result^
 
     def intersection(
-        self, other: Self
+        self, other: Self, /
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -686,7 +686,7 @@ struct Set[
         return result^
 
     def difference(
-        self, other: Self
+        self, other: Self, /
     ) -> Self where conforms_to(Self.T, Copyable) and conforms_to(
         Self.T, Deinitable
     ) where conforms_to(Self.S, Copyable):
@@ -706,7 +706,7 @@ struct Set[
         return result^
 
     def update(
-        mut self, other: Self
+        mut self, other: Self, /
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """In-place set update.
 
@@ -720,7 +720,7 @@ struct Set[
             self.add(e.copy())
 
     def intersection_update(
-        mut self, other: Self
+        mut self, other: Self, /
     ) where conforms_to(Self.T, Copyable) and conforms_to(
         Self.T, Deinitable
     ) where conforms_to(Self.S, Copyable & Deinitable):
@@ -750,7 +750,7 @@ struct Set[
                 self.discard(e)
 
     def difference_update(
-        mut self, other: Self
+        mut self, other: Self, /
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Deinitable):
         """In-place set subtraction.
 
@@ -766,7 +766,9 @@ struct Set[
             except:
                 pass
 
-    def issubset(self, other: Self) -> Bool where conforms_to(Self.T, Copyable):
+    def issubset(
+        self, other: Self, /
+    ) -> Bool where conforms_to(Self.T, Copyable):
         """Check if this set is a subset of another set.
 
         Args:
@@ -785,7 +787,7 @@ struct Set[
         return True
 
     def isdisjoint(
-        self, other: Self
+        self, other: Self, /
     ) -> Bool where conforms_to(Self.T, Copyable):
         """Check if this set is disjoint with another set.
 
@@ -802,7 +804,7 @@ struct Set[
         return True
 
     def issuperset(
-        self, other: Self
+        self, other: Self, /
     ) -> Bool where conforms_to(Self.T, Copyable):
         """Check if this set is a superset of another set.
 
@@ -822,7 +824,7 @@ struct Set[
         return True
 
     def symmetric_difference(
-        self, other: Self
+        self, other: Self, /
     ) -> Self where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -849,7 +851,7 @@ struct Set[
         return result^
 
     def symmetric_difference_update(
-        mut self, other: Self
+        mut self, other: Self, /
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -862,7 +864,9 @@ struct Set[
         """
         self = self.symmetric_difference(other)
 
-    def discard(mut self, value: Self.T) where conforms_to(Self.T, Deinitable):
+    def discard(
+        mut self, value: Self.T, /
+    ) where conforms_to(Self.T, Deinitable):
         """Remove a value from the set if it exists. Pass otherwise.
 
         Constraints:

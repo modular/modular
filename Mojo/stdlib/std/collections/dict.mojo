@@ -1364,7 +1364,7 @@ struct Dict[
 
     @inline(.always)
     def get(
-        self, key: Self.K
+        self, key: Self.K, /
     ) -> Optional[Self.V] where conforms_to(Self.V, Copyable):
         """Get a value from the dictionary by key.
 
@@ -1395,7 +1395,7 @@ struct Dict[
 
     @inline(.always)
     def get(
-        self, key: Self.K, var default: Self.V
+        self, key: Self.K, /, var default: Self.V
     ) -> Self.V where conforms_to(Self.V, Copyable & Deinitable):
         """Get a value from the dictionary by key.
 
@@ -1432,7 +1432,7 @@ struct Dict[
         return (self._table._slots.unsafe_offset(slot_idx))[].value.copy()
 
     def pop(
-        mut self, key: Self.K, var default: Self.V
+        mut self, key: Self.K, /, var default: Self.V
     ) -> Self.V where conforms_to(Self.K, Deinitable) and conforms_to(
         Self.V, Deinitable
     ):
@@ -1483,7 +1483,7 @@ struct Dict[
         return entry^.reap_value()
 
     def pop(
-        mut self, ref key: Self.K
+        mut self, ref key: Self.K, /
     ) raises DictKeyError[Self.K] -> Self.V where conforms_to(
         Self.K, Deinitable
     ):
@@ -2354,7 +2354,7 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def pop(
-        mut self, key: self.key_type, var default: Self.V
+        mut self, key: self.key_type, /, var default: Self.V
     ) -> Self.V where conforms_to(Self.V, Deinitable):
         """Remove a value from the dictionary by key.
 
@@ -2376,7 +2376,7 @@ struct StringDict[V: Movable](
 
     @inline(.always)
     def pop(
-        mut self, ref key: self.key_type
+        mut self, ref key: self.key_type, /
     ) raises DictKeyError[Self.key_type] -> Self.V:
         """Remove a value from the dictionary by key.
 

@@ -1160,7 +1160,7 @@ struct List[T: AnyType, /](
         return self.pop(len(self) - 1)
 
     @inline(.always)
-    def pop(mut self, i: Int) -> Self.T where conforms_to(Self.T, Movable):
+    def pop(mut self, i: Int, /) -> Self.T where conforms_to(Self.T, Movable):
         """Pops a value from the list at the given index.
 
         Args:
@@ -1684,7 +1684,9 @@ struct List[T: AnyType, /](
         check_bounds[cpu_default=False](idx, length=len(self))
         Span(self)._unchecked_get(idx) = value^
 
-    def count(self, value: Self.T) -> Int where conforms_to(Self.T, Equatable):
+    def count(
+        self, value: Self.T, /
+    ) -> Int where conforms_to(Self.T, Equatable):
         """Counts the number of occurrences of a value in the list.
 
         Args:

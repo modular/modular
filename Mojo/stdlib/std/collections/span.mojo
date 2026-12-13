@@ -355,8 +355,7 @@ struct Span[
 
     @inline(.always)
     def _unchecked_get(
-        self,
-        index: Int,
+        self, index: Int, /
     ) -> ref[Self.origin, Self.address_space] Self.T:
         return self._data.unsafe_offset(index)[]
 
@@ -741,7 +740,7 @@ struct Span[
 
     @inline(.always)
     def unsafe_get(
-        self, idx: Some[Indexer]
+        self, idx: Some[Indexer], /
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
         none Self.origin
     ):

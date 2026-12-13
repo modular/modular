@@ -128,7 +128,7 @@ struct Interval[T: IntervalElement](
         self.start = copy.start.copy()
         self.end = copy.end.copy()
 
-    def overlaps(self, other: Self) -> Bool:
+    def overlaps(self, other: Self, /) -> Bool:
         """Returns whether this interval overlaps with another interval.
 
         Args:
@@ -139,7 +139,7 @@ struct Interval[T: IntervalElement](
         """
         return other.start < self.end and other.end > self.start
 
-    def union(self, other: Self) -> Self:
+    def union(self, other: Self, /) -> Self:
         """Returns the union of this interval and another interval.
 
         Args:
@@ -163,7 +163,7 @@ struct Interval[T: IntervalElement](
         var end = self.end.copy() if self.end > other.end else other.end.copy()
         return Self(start, end)
 
-    def intersection(self, other: Self) -> Self:
+    def intersection(self, other: Self, /) -> Self:
         """Returns the intersection of this interval and another interval.
 
         Args:
