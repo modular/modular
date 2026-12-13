@@ -197,9 +197,6 @@ struct SliceToSplitPattern
 ///   =>
 ///   %r0 = mo.slice(%x, [0, 0],  [D1, max],      [1, 1])
 ///   %r1 = mo.slice(%x, [D1, 0], [D1 + D2, max], [1, 1])
-///
-/// `SkipAxisZero` avoids clashing with MGP optimizations on axis 0.
-template <bool SkipAxisZero = false>
 struct SplitToSlicePattern
     : public DeviceAwareRewritePattern<OpRewritePattern, SplitOp> {
   SplitToSlicePattern(MLIRContext *ctx) : DeviceAwareRewritePattern(ctx, 2) {}
@@ -225,15 +222,7 @@ struct SplitToSlicePattern
         }))
       return rewriter.notifyMatchFailure(op, "Output shape is unknown.");
 
-    int64_t axis = op.getAxisAttr().getInt();
-
-    if constexpr (SkipAxisZero) {
-      if (axis == 0)
-        return rewriter.notifyMatchFailure(
-            op, "Avoid clashing with MGP optimization when axis == 0");
-    }
-
-    axis = M::normalizeAxis(axis, rank);
+    int64_t axis = M::normalizeAxis(op.getAxisAttr().getInt(), rank);
 
     // An output can't fuse a slice in, so a split that an output reads stays
     // one kernel, unless its slices are contiguous and need no copy.

@@ -63,7 +63,7 @@ struct PatternFusionPass : public impl::PatternFusionBase<PatternFusionPass> {
     // The splits fusion left lower back to slices, in a set of their own since
     // split-to-slice undoes slice-to-split; the late fusions run with them.
     RewritePatternSet latePatterns{ctx};
-    latePatterns.add<SplitToSlicePattern<>>(ctx);
+    latePatterns.add<SplitToSlicePattern>(ctx);
     MO::populateLateFusionPatterns(latePatterns, registry,
                                    enableMegaFFNPattern.getValue());
     if (failed(applyPatternsGreedily(graphOp, std::move(latePatterns))))
