@@ -5549,6 +5549,56 @@ StmtParser::parseImportModuleName(SharedState::ImportPath &parsedName,
 // Definition statements
 //===----------------------------------------------------------------------===//
 
+/// Scan an initializer's argument list so copy and move synthesis can skip
+/// unrelated signatures during struct body resolution. This only needs to rule
+/// out definite non-candidates; leave ambiguous or malformed headers to normal
+/// signature resolution.
+static bool scanOrdinaryInitializer(ParserBase &p, size_t indent) {
+  bool sawSpecialName = false;
+  auto skipGroup = [&](Token::Kind closing, bool checkNames) {
+    SmallVector<Token::Kind> closers{closing};
+    p.consumeToken();
+    while (p.getToken().isNot(Token::eof)) {
+      Token token = p.consumeToken();
+      switch (token.getKind()) {
+      case Token::l_paren:
+        closers.push_back(Token::r_paren);
+        break;
+      case Token::l_square:
+        closers.push_back(Token::r_square);
+        break;
+      case Token::l_brace:
+        closers.push_back(Token::r_brace);
+        break;
+      case Token::r_paren:
+      case Token::r_square:
+      case Token::r_brace:
+        if (closers.pop_back_val() != token.getKind())
+          return false;
+        if (closers.empty())
+          return true;
+        break;
+      default:
+        if (checkNames && closers.size() == 1) {
+          StringRef spelling = token.getSpelling().trim('`');
+          sawSpecialName |= spelling == "copy" || spelling == "move";
+        }
+        break;
+      }
+    }
+    return false;
+  };
+
+  if (p.getToken().is(Token::l_square) &&
+      !skipGroup(Token::r_square, /*checkNames=*/false))
+    return false;
+  if (auto tokIndent = p.getToken().getIndentation();
+      tokIndent && *tokIndent <= indent)
+    return false;
+  return p.getToken().is(Token::l_paren) &&
+         skipGroup(Token::r_paren, /*checkNames=*/true) && !sawSpecialName;
+}
+
 ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
                                        size_t curIndent) {
   warnIfUnprefixedAsyncSpelling(getToken());
@@ -5635,12 +5685,18 @@ ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
   if (isa<TraitASTDecl>(curDeclScope))
     maybeMarkDefaultedTraitMethod(fnOp);
 
+  // Record whether the header rules out a copy or move initializer.
+  bool ordinaryInitializer =
+      baseName == "__init__" && scanOrdinaryInitializer(*this, curIndent);
+
   // Skip the body of this definition: go to a token at the start of the next
   // line at the same indent level (or less) as the current definition.
   skipUntilIndentation(curIndent);
   ASTDecl &funcDecl =
       getDeclResolver().addDecl(fnOp, loc, baseName, curDeclScope, startCursor,
                                 getLexer().getCursor(), curIndent);
+  if (ordinaryInitializer)
+    cast<DefASTDecl>(funcDecl).markOrdinaryInitializer();
 
   // Add an EndFnOp to the end of the body. This makes the function able to
   // verify clean, even if we don't body or signature resolve it.  We may end up

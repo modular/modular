@@ -789,7 +789,6 @@ struct TestOwnedDeinitErrors(Movable where False):
   # expected-error @+1 {{expected ')' in argument list}}
   def method(owned x): pass
 
-# expected-note @+1 {{previous definition here}}
 struct WrongType(RegisterPassable):
   # expected-error @+3 {{__init__ method must return Self type with 'out' argument}}
   # expected-error @+2 {{'self' argument must have type 'WrongType', but actually has type 'None'}}
@@ -802,7 +801,6 @@ struct WrongType(RegisterPassable):
   # TODO: Should err.
   def __init__(out self, *, copy: Int): pass
 
-  # expected-error @+2 {{redefinition of function '__init__', cannot overload on return type}}
   # expected-error @+1 {{'RegisterPassable' types must not declare explicit move constructors; values of these types have no identity, and the compiler can freely move them between registers}}
   def __init__(out self, *, deinit move: Self): pass
 
@@ -867,12 +865,10 @@ struct OtherInMemStruct(Movable where False):
   var y: InMemStruct # ok
 
 
-# expected-note @+1 {{previous definition here}}
 struct InvalidMember(TrivialRegisterPassable):
   var x: __mlir_type.index
   # expected-error @+1 {{'RegisterPassable' types must not declare explicit move constructors; values of these types have no identity, and the compiler can freely move them between registers}}
   def __init__(out self, *, deinit move: Self): pass
-  # expected-error @+2 {{redefinition of function '__init__', cannot overload on return type}}
   # expected-error @+1 {{trivial types must not declare explicit copy constructors; they are trivially copyable}}
   def __init__(out self, *, copy: Self): pass
   # expected-error @+2 {{trivial types must not declare '__deinit__' methods; they are trivially destroyable}}

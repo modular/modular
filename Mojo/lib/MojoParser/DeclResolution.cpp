@@ -4358,20 +4358,23 @@ LogicalResult StructASTDecl::resolveSignature(Lexer &lexer) {
   return success();
 }
 
-/// Look up a special method impl for the specified `type` when there is exactly
-/// one implementation (not overloaded).  This returns the method if successful,
-/// and returns null if there is none.
+/// Find the copy or move initializer, resolving only plausible overloads.
+///
+/// Struct body resolution calls this when deciding whether to synthesize copy
+/// and move initializers. Leave unrelated member signatures unresolved so the
+/// struct body does not force work that only a later use needs.
 static FnOp lookupSpecialInit(StructASTDecl &structDecl,
                               SpecialFunctionKind specialKind) {
   auto &shared = structDecl.getShared();
-  LookupResult inits =
-      shared.lookupAndResolveDecl("__init__", structDecl.getLoc(), structDecl,
-                                  /*searchParentScopes=*/false);
-
-  for (ASTDecl *candidate : inits.getIfSuccess()) {
+  for (ASTDecl *candidate : structDecl.lookupInCurrentScope("__init__")) {
     auto *defDecl = dyn_cast<DefASTDecl>(candidate);
-    if (!defDecl || failed(shared.getDeclResolver().resolveSignature(
-                        *candidate, candidate->getLoc())))
+    if (!defDecl || !defDecl->mayBeSpecialInitializer())
+      continue;
+
+    // Resolving an unrelated overload here can trigger a false cycle if its
+    // signature depends on a member of the struct whose body is being resolved.
+    if (failed(shared.getDeclResolver().resolveSignature(*defDecl,
+                                                         defDecl->getLoc())))
       continue;
     FnOp func = defDecl->getOp();
 
