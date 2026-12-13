@@ -1256,7 +1256,7 @@ comptime PyUnicode_AsUTF8AndSize = ExternalFunction[
     # const char *PyUnicode_AsUTF8AndSize(PyObject *unicode, Py_ssize_t *size)
     def(
         PyObjectPtr,
-        Optional[Pointer[Py_ssize_t, MutUntrackedOrigin]],
+        Optional[MutPointer[Py_ssize_t, _]],
     ) thin abi(.c) -> Optional[Pointer[c_char, ImmAnyOrigin]],
 ]
 
@@ -3326,10 +3326,9 @@ struct CPython(Defaultable, Movable):
         - https://docs.python.org/3/c-api/unicode.html#c.PyUnicode_AsUTF8AndSize
         """
         var length = Py_ssize_t(0)
-        var ptr = self._PyUnicode_AsUTF8AndSize(
-            obj,
-            Pointer(to=length).unsafe_origin_cast[MutUntrackedOrigin](),
-        )
+        # CPython writes into this stack frame, so keep the pointer's origin
+        # visible to prevent the call from being marked tail.
+        var ptr = self._PyUnicode_AsUTF8AndSize(obj, Pointer(to=length))
         if length == Py_ssize_t(-1):
             return None
         return StringSpan[ImmAnyOrigin](

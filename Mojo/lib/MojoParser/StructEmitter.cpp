@@ -1049,9 +1049,10 @@ TypedAttr StructEmitter::populateSpecialFnIsTrivial(SpecialFunctionKind kind) {
       continue;
     auto fnOp = fnDecl->getOp();
     if (fnOp.getSpecialFunctionKind() == kind) {
-      // If has a user provided implementation, consider them as non-trivial.
+      // A user implementation is nontrivial. Use a scalar constant so
+      // forming the witness does not resolve Bool's initializers.
       if (!decl->getCursor().isInvalid())
-        return emitBoolAttr(BoolAttr::get(emitter.getContext(), false));
+        return emitBoolAttr(SIMDAttr::getScalarBool(getContext(), false));
     }
   }
 
