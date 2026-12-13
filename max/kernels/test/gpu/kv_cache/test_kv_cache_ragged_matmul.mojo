@@ -17,7 +17,6 @@ from std.sys.defines import get_defined_string
 
 from max.gpu.host import DeviceBuffer, DeviceContext
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
     KVCacheT,
     PagedKVCacheCollection,
@@ -44,7 +43,6 @@ from std.utils import IndexList
 from kv_cache_test_utils import (
     CacheLengthsTable,
     PagedLookupTable,
-    random_distinct,
 )
 
 comptime kv_params_llama3 = KVCacheStaticParams(num_heads=8, head_size=128)
@@ -149,7 +147,6 @@ def execute_matmul_kv_cache_ragged[
     rtol: Float64,
 ](
     prompt_lens: List[Int],
-    max_seq_length_cache: Int,
     cache_sizes: List[Int],
     num_layers: Int,
     layer_idx: Int,
@@ -164,10 +161,17 @@ def execute_matmul_kv_cache_ragged[
     """
     comptime hidden_size = num_q_heads * kv_params.head_size
     comptime kv_hidden_size = kv_params.num_heads * kv_params.head_size
-    comptime num_blocks = 32
+    comptime num_paged_blocks = 32
+    comptime page_size = 512
 
-    comptime CollectionType = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
+    comptime CollectionType = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        page_size,
+        MutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
+        MutAnyOrigin,
     ]
 
     assert len(prompt_lens) == len(cache_sizes), (
@@ -176,15 +180,6 @@ def execute_matmul_kv_cache_ragged[
     )
 
     var batch_size = len(prompt_lens)
-
-    debug_assert(
-        batch_size < num_blocks,
-        "batch_size passed to unit test (",
-        batch_size,
-        ") is larger than configured num_blocks (",
-        num_blocks,
-        ")",
-    )
 
     # Initialize input row offsets and hidden states.
     var input_row_offsets_host_ptr = List(length=batch_size + 1, fill=UInt32(0))
@@ -235,19 +230,11 @@ def execute_matmul_kv_cache_ragged[
         max_prompt_len = max(max_prompt_len, prompt_lens[i])
         max_context_len = max(max_context_len, cache_sizes[i] + prompt_lens[i])
 
-    var kv_block_size = (
-        num_blocks
-        * 2
-        * num_layers
-        * max_seq_length_cache
-        * kv_params.num_heads
-        * kv_params.head_size
-    )
     var kv_block_shape = (
-        num_blocks,
+        num_paged_blocks,
         2,
         num_layers,
-        max_seq_length_cache,
+        page_size,
         kv_params.num_heads,
         kv_params.head_size,
     )
@@ -255,8 +242,6 @@ def execute_matmul_kv_cache_ragged[
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
     blocks_shape[0] = Int64(kv_block_shape[0])
     blocks_shape[2] = Int64(kv_block_shape[2])
-    blocks_shape[1] = Int64(kv_block_shape[1])
-    blocks_shape[3] = Int64(kv_block_shape[3])
     var blocks_strides = Coord[*BlocksLayout.stride_types]()
     blocks_strides[0] = Int64(
         kv_block_shape[1]
@@ -271,30 +256,18 @@ def execute_matmul_kv_cache_ragged[
         * kv_block_shape[4]
         * kv_block_shape[5]
     )
-    blocks_strides[2] = Int64(
-        kv_block_shape[3] * kv_block_shape[4] * kv_block_shape[5]
-    )
     var blocks_layout = BlocksLayout(blocks_shape, blocks_strides)
     var kv_block = HostDeviceTileTensor[dtype](blocks_layout, ctx)
 
-    var lookup_table = HostDeviceTileTensor[.uint32](
-        row_major(Int64(batch_size)), ctx
+    var paged_lut = PagedLookupTable[page_size].build(
+        prompt_lens, cache_sizes, max_context_len, num_paged_blocks, ctx
     )
-    var lookup_table_host = lookup_table.host_tensor().as_unsafe_any_origin()
-
-    # Assign each batch entry a distinct block. `random_ui64` is inclusive, so
-    # the original draw range `[0, num_blocks - 1]` is a population of
-    # `num_blocks` blocks.
-    var lut_blocks = random_distinct(num_blocks, batch_size)
-    for idx in range(batch_size):
-        lookup_table_host[idx] = UInt32(lut_blocks[idx])
 
     cache_lengths.to_device()
-    lookup_table.to_device()
     var kv_collection_device = CollectionType(
         kv_block.device_tensor().as_unsafe_any_origin(),
         cache_lengths.device_tensor().as_imm().as_unsafe_any_origin(),
-        lookup_table.device_tensor().as_imm().as_unsafe_any_origin(),
+        paged_lut.device_tile_tensor(),
         UInt32(max_prompt_len),
         UInt32(max_context_len),
     )
@@ -305,7 +278,7 @@ def execute_matmul_kv_cache_ragged[
     var kv_collection_host = CollectionType(
         kv_block.host_tensor().as_unsafe_any_origin(),
         cache_lengths.host_tensor().as_imm().as_unsafe_any_origin(),
-        lookup_table.host_tensor().as_imm().as_unsafe_any_origin(),
+        paged_lut.host_tile_tensor(),
         UInt32(max_prompt_len),
         UInt32(max_context_len),
     )
@@ -396,6 +369,7 @@ def execute_matmul_kv_cache_ragged[
     _ = weight_device^
     _ = ref_output_device^
     _ = input_row_offsets_device^
+    _ = paged_lut^
 
 
 def execute_matmul_k_cache_ragged[
@@ -991,181 +965,6 @@ def execute_paged_fused_qkv_matmul[
     _ = paged_lut^
 
 
-def execute_cont_batch_fused_qkv_matmul[
-    num_q_heads: Int,
-    dtype: DType,
-    kv_params: KVCacheStaticParams,
-    rtol: Float64,
-](
-    prompt_lens: List[Int],
-    max_seq_length_cache: Int,
-    cache_sizes: List[Int],
-    num_layers: Int,
-    layer_idx: Int,
-    ctx: DeviceContext,
-) raises:
-    comptime num_blocks = 32
-    comptime CollectionType = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
-    ]
-
-    assert len(prompt_lens) == len(cache_sizes), (
-        "mismatch between cache_sizes and prompt_lens, both should be"
-        " batch_size in length"
-    )
-
-    # Initialize our KVCache
-    var batch_size = len(cache_sizes)
-    var cache_lengths_host_ptr = List(length=batch_size, fill=UInt32(0))
-    var max_seq_length_batch = -1
-    var max_context_length = 0
-
-    for i in range(batch_size):
-        cache_lengths_host_ptr[i] = UInt32(cache_sizes[i])
-        max_context_length = max(
-            max_context_length, cache_sizes[i] + prompt_lens[i]
-        )
-        if prompt_lens[i] > max_seq_length_batch:
-            max_seq_length_batch = prompt_lens[i]
-
-    var cache_lengths_device = ctx.enqueue_create_buffer[.uint32](batch_size)
-    ctx.enqueue_copy(cache_lengths_device, cache_lengths_host_ptr)
-
-    var kv_block_size = (
-        num_blocks
-        * 2
-        * num_layers
-        * max_seq_length_cache
-        * kv_params.num_heads
-        * kv_params.head_size
-    )
-    var kv_block_shape = (
-        num_blocks,
-        2,
-        num_layers,
-        max_seq_length_cache,
-        kv_params.num_heads,
-        kv_params.head_size,
-    )
-    var kv_block_host_ptr = List(length=kv_block_size, fill=Scalar[dtype](0))
-    var kv_block_device = ctx.enqueue_create_buffer[dtype](kv_block_size)
-
-    # Assign each batch entry a distinct block. `random_ui64` is inclusive, so
-    # the original draw range `[0, num_blocks - 1]` is a population of
-    # `num_blocks` blocks.
-    var lut_blocks = random_distinct(num_blocks, batch_size)
-    var lookup_table_host_ptr = List[UInt32](
-        length=batch_size,
-        fill_with=lambda idx {imm lut_blocks}: UInt32(lut_blocks[idx]),
-    )
-
-    var lookup_table_device = ctx.enqueue_create_buffer[.uint32](batch_size)
-    ctx.enqueue_copy(lookup_table_device, lookup_table_host_ptr)
-
-    comptime BlocksLayout = CollectionType.blocks_tt_layout
-    var blocks_shape = Coord[*BlocksLayout.shape_types]()
-    blocks_shape[0] = Int64(kv_block_shape[0])
-    blocks_shape[2] = Int64(kv_block_shape[2])
-    blocks_shape[1] = Int64(kv_block_shape[1])
-    blocks_shape[3] = Int64(kv_block_shape[3])
-    var blocks_strides = Coord[*BlocksLayout.stride_types]()
-    blocks_strides[0] = Int64(
-        kv_block_shape[1]
-        * kv_block_shape[2]
-        * kv_block_shape[3]
-        * kv_block_shape[4]
-        * kv_block_shape[5]
-    )
-    blocks_strides[1] = Int64(
-        kv_block_shape[2]
-        * kv_block_shape[3]
-        * kv_block_shape[4]
-        * kv_block_shape[5]
-    )
-    blocks_strides[2] = Int64(
-        kv_block_shape[3] * kv_block_shape[4] * kv_block_shape[5]
-    )
-    var blocks_layout = BlocksLayout(blocks_shape, blocks_strides)
-    var kv_blocks_device_view = TileTensor(kv_block_device, blocks_layout)
-    var cache_lengths_device_view = TileTensor(
-        cache_lengths_device, row_major(Int64(batch_size))
-    )
-    var lookup_table_device_view = TileTensor(
-        lookup_table_device, row_major(Int64(batch_size))
-    )
-    var kv_collection_device = CollectionType(
-        kv_blocks_device_view.as_unsafe_any_origin(),
-        cache_lengths_device_view.as_imm().as_unsafe_any_origin(),
-        lookup_table_device_view.as_imm().as_unsafe_any_origin(),
-        UInt32(max_seq_length_batch),
-        UInt32(max_context_length),
-    )
-
-    # FIXME: K/V are disjoint planes of one allocation, but origin tracking
-    # cannot express that fact.
-    var k_cache_device = kv_collection_device.get_key_cache(
-        layer_idx
-    ).unsafe_origin_cast()
-    var v_cache_device = kv_collection_device.get_value_cache(
-        layer_idx
-    ).unsafe_origin_cast()
-
-    var kv_blocks_host_view = TileTensor(kv_block_host_ptr, blocks_layout)
-    var cache_lengths_host_view = TileTensor(
-        cache_lengths_host_ptr, row_major(Int64(batch_size))
-    )
-    var lookup_table_host_view = TileTensor(
-        lookup_table_host_ptr, row_major(Int64(batch_size))
-    )
-    var kv_collection_host = CollectionType(
-        kv_blocks_host_view.as_unsafe_any_origin(),
-        cache_lengths_host_view.as_imm().as_unsafe_any_origin(),
-        lookup_table_host_view.as_imm().as_unsafe_any_origin(),
-        UInt32(max_seq_length_batch),
-        UInt32(max_context_length),
-    )
-
-    var k_cache_host = kv_collection_host.get_key_cache(layer_idx)
-    var v_cache_host = kv_collection_host.get_value_cache(layer_idx)
-
-    # Execute the matmul
-    var results = generic_execute_fused_qkv_cache_ragged[
-        kv_params, dtype, num_q_heads
-    ](prompt_lens, cache_sizes, k_cache_device, v_cache_device, ctx)
-
-    var ref_output_device = results[0]
-    var ref_output_shape = results[1]
-    var test_output_device = results[2]
-    var test_output_shape = results[3]
-
-    ctx.enqueue_copy(kv_block_host_ptr, kv_block_device)
-
-    generic_assert_output_equals[num_q_heads=num_q_heads, rtol=rtol](
-        k_cache_host,
-        v_cache_host,
-        ref_output_device,
-        ref_output_shape,
-        test_output_device,
-        test_output_shape,
-        prompt_lens,
-        max_seq_length_batch,
-        ctx,
-    )
-
-    # Cleanup host memory
-    # kv_collection_host (k_cache_host/v_cache_host) holds untracked pointers.
-    _ = cache_lengths_host_ptr^
-    _ = kv_block_host_ptr^
-    _ = lookup_table_host_ptr^
-
-    # Cleanup device buffers
-    _ = kv_block_device^
-    _ = lookup_table_device^
-    _ = cache_lengths_device^
-    _ = ref_output_device^
-    _ = test_output_device^
-
-
 def execute_fused_matmul_suite[
     dtype: DType, rtol: Float64
 ](ctx: DeviceContext) raises:
@@ -1184,20 +983,15 @@ def execute_fused_matmul_suite[
             ce_cache_sizes.append(0)
 
         # llama3 context encoding
-        comptime if test_kernel == "all" or test_kernel == "fused_cont":
-            execute_cont_batch_fused_qkv_matmul[
-                llama_num_q_heads, dtype, kv_params_llama3, rtol
-            ](ce_seq_lens, 1024, ce_cache_sizes, 4, 1, ctx)
         comptime if test_kernel == "all" or test_kernel == "fused_paged":
             execute_paged_fused_qkv_matmul[
                 llama_num_q_heads, dtype, kv_params_llama3, rtol
             ](ce_seq_lens, 1024, ce_cache_sizes, 4, 1, ctx)
-        comptime if test_kernel == "all" or test_kernel == "kv_cont":
+        comptime if test_kernel == "all" or test_kernel == "kv_paged":
             execute_matmul_kv_cache_ragged[
                 llama_num_q_heads, dtype, kv_params_llama3, rtol
             ](
                 ce_seq_lens,
-                max_seq_length_cache=1024,
                 cache_sizes=ce_cache_sizes,
                 num_layers=4,
                 layer_idx=1,
@@ -1209,20 +1003,15 @@ def execute_fused_matmul_suite[
             ](ce_seq_lens, 1024, ce_cache_sizes, 4, 1, ctx)
 
         # llama3 token gen
-        comptime if test_kernel == "all" or test_kernel == "fused_cont":
-            execute_cont_batch_fused_qkv_matmul[
-                llama_num_q_heads, dtype, kv_params_llama3, rtol
-            ](tg_seq_lens, 1024, tg_cache_sizes, 4, 3, ctx)
         comptime if test_kernel == "all" or test_kernel == "fused_paged":
             execute_paged_fused_qkv_matmul[
                 llama_num_q_heads, dtype, kv_params_llama3, rtol
             ](tg_seq_lens, 1024, tg_cache_sizes, 4, 3, ctx)
-        comptime if test_kernel == "all" or test_kernel == "kv_cont":
+        comptime if test_kernel == "all" or test_kernel == "kv_paged":
             execute_matmul_kv_cache_ragged[
                 llama_num_q_heads, dtype, kv_params_llama3, rtol
             ](
                 tg_seq_lens,
-                max_seq_length_cache=1024,
                 cache_sizes=tg_cache_sizes,
                 num_layers=4,
                 layer_idx=3,
@@ -1247,14 +1036,10 @@ def main() raises:
     comptime test_kernel = get_defined_string["test_kernel", "all"]()
     comptime assert (
         test_kernel == "all"
-        or test_kernel == "fused_cont"
         or test_kernel == "fused_paged"
-        or test_kernel == "kv_cont"
+        or test_kernel == "kv_paged"
         or test_kernel == "k_paged"
-    ), (
-        "test_kernel must be one of: all, fused_cont, fused_paged, kv_cont,"
-        " k_paged"
-    )
+    ), "test_kernel must be one of: all, fused_paged, kv_paged, k_paged"
 
     with DeviceContext() as ctx:
         comptime if test_dtype == "all" or test_dtype == "float32":

@@ -278,9 +278,8 @@ _RAGGED_CAUSAL_MASK_DTYPES = [
         ("fp32", "float32"),
     )
     for test_kernel in (
-        "fused_cont",
         "fused_paged",
-        "kv_cont",
+        "kv_paged",
         "k_paged",
     )
 ]

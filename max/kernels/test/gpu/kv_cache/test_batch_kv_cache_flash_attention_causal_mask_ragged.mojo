@@ -12,16 +12,16 @@
 # ===----------------------------------------------------------------------=== #
 
 from std.collections import OptionalReg
-from std.math import rsqrt
+from std.math import ceildiv, rsqrt
 from std.memory import unsafe_memcpy
 from std.random import random_ui64, seed
 from std.sys import get_defined_bool
 
 from max.gpu.host import DeviceContext
-from kv_cache_test_utils import random_distinct
+from kv_cache_test_utils import padded_lut_cols, random_distinct
 from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
     KVCacheStaticParams,
+    PagedKVCacheCollection,
 )
 from layout import Idx, row_major
 from layout._fillers import random
@@ -64,23 +64,14 @@ def execute_ragged_flash_attention[
     sink: Bool = False,
 ](
     valid_lengths: List[Int],
-    max_seq_len_cache: Int,
     cache_lengths: List[Int],
     num_layers: Int,
     layer_idx: Int,
     ctx: DeviceContext,
 ) raises:
-    comptime num_blocks = 32
+    comptime page_size = 512
 
     var batch_size = len(valid_lengths)
-    debug_assert(
-        batch_size < num_blocks,
-        "batch_size passed to unit test (",
-        batch_size,
-        ") is larger than configured num_blocks (",
-        num_blocks,
-        ")",
-    )
     assert len(valid_lengths) == len(
         cache_lengths
     ), "expected valid_lengths and cache_lengths size to be equal"
@@ -167,15 +158,20 @@ def execute_ragged_flash_attention[
     var ref_output = HostDeviceTileTensor[output_type](q_padded_layout, ctx)
     var test_output = HostDeviceTileTensor[output_type](q_ragged_layout, ctx)
 
+    # Every sequence gets enough pages for the longest context, drawn from a
+    # pool with a few spare pages so the page ids are not dense.
+    var pages_per_seq = ceildiv(max_context_length, page_size)
+    var num_blocks = batch_size * pages_per_seq + 8
+
     # Initialize kv_block with random data using regular host memory
     # (not host-pinned memory via map_to_host) to avoid exhausting
     # the limited host-pinned memory buffer cache
     var kv_block = HostDeviceTileTensor[dtype](
         row_major(
             Int64(num_blocks),
-            Int64(2),
+            Idx[2],
             Int64(num_layers),
-            Int64(max_seq_len_cache),
+            Idx[page_size],
             Idx[kv_params.num_heads],
             Idx[kv_params.head_size],
         ),
@@ -184,26 +180,34 @@ def execute_ragged_flash_attention[
     random(kv_block.host_tensor())
     kv_block.to_device()
 
-    # Create lookup table
+    # Pad the LUT inner dim to honor `PagedKVCache.populate`'s SIMD padding
+    # invariant; see `padded_lut_cols`.
     var lookup_table_managed = HostDeviceTileTensor[.uint32](
-        lengths_layout, ctx
+        row_major(Int64(batch_size), Int64(padded_lut_cols(pages_per_seq))),
+        ctx,
     )
 
-    # Initialize lookup table with random block indices
+    # Assign each page a distinct random block.
     var lookup_table_host = lookup_table_managed.host_tensor()
-    # Assign each batch entry a distinct block. `random_ui64` is inclusive, so
-    # the original draw range `[0, num_blocks - 1]` is a population of
-    # `num_blocks` blocks.
-    var lut_blocks = random_distinct(num_blocks, batch_size)
-    for idx in range(batch_size):
-        lookup_table_host[idx] = UInt32(lut_blocks[idx])
+    var lut_blocks = random_distinct(num_blocks, batch_size * pages_per_seq)
+    for bs in range(batch_size):
+        for page in range(pages_per_seq):
+            lookup_table_host[bs, page] = UInt32(
+                lut_blocks[bs * pages_per_seq + page]
+            )
     lookup_table_managed.to_device()
 
     var input_row_offsets_tensor = input_row_offsets.device_tensor()
     var valid_lengths_tensor = valid_lengths_managed.device_tensor()
 
-    comptime Collection = ContinuousBatchingKVCacheCollection[
-        dtype, kv_params, MutAnyOrigin, ImmAnyOrigin, ImmAnyOrigin
+    comptime Collection = PagedKVCacheCollection[
+        dtype,
+        kv_params,
+        page_size,
+        MutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
+        MutAnyOrigin,
     ]
     var kv_collection_device = Collection(
         kv_block.device_tensor().as_unsafe_any_origin(),
@@ -319,24 +323,23 @@ def execute_flash_attention_suite(ctx: DeviceContext) raises:
             print("CE", bs, dtype)
             execute_ragged_flash_attention[
                 llama_num_q_heads, dtype, kv_params_llama3
-            ](ce_seq_lens, 1024, ce_cache_sizes, 2, 1, ctx)
+            ](ce_seq_lens, ce_cache_sizes, 2, 1, ctx)
 
             print("TG", bs, dtype)
             execute_ragged_flash_attention[
                 llama_num_q_heads, dtype, kv_params_llama3
-            ](tg_seq_lens, 1024, tg_cache_sizes, 2, 0, ctx)
+            ](tg_seq_lens, tg_cache_sizes, 2, 0, ctx)
 
     # edge cases
     var short_ce_seq_len: List[Int] = [2]
     var short_ce_cache_size: List[Int] = [0]
     execute_ragged_flash_attention[
         llama_num_q_heads, DType.bfloat16, kv_params_llama3
-    ](short_ce_seq_len, 1024, short_ce_cache_size, 2, 1, ctx)
+    ](short_ce_seq_len, short_ce_cache_size, 2, 1, ctx)
 
 
 def test_flash_attention_with_sink_weights(ctx: DeviceContext) raises:
     var valid_lengths: List[Int] = [100, 200, 300]
-    var max_seq_len_cache = 1024
     var cache_lengths: List[Int] = [100, 200, 300]
     var num_layers = 1
     var layer_idx = 0
@@ -345,7 +348,6 @@ def test_flash_attention_with_sink_weights(ctx: DeviceContext) raises:
         llama_num_q_heads, DType.float32, kv_params_llama3, sink=True
     ](
         valid_lengths,
-        max_seq_len_cache,
         cache_lengths,
         num_layers,
         layer_idx,
@@ -356,7 +358,6 @@ def test_flash_attention_with_sink_weights(ctx: DeviceContext) raises:
         llama_num_q_heads, DType.bfloat16, kv_params_llama3, sink=True
     ](
         valid_lengths,
-        max_seq_len_cache,
         cache_lengths,
         num_layers,
         layer_idx,
@@ -369,7 +370,6 @@ def test_flash_attention_with_sink_weights(ctx: DeviceContext) raises:
         llama_num_q_heads, DType.float32, kv_params_llama3, sink=True
     ](
         valid_lengths,
-        max_seq_len_cache,
         cache_lengths,
         num_layers,
         layer_idx,
@@ -380,7 +380,6 @@ def test_flash_attention_with_sink_weights(ctx: DeviceContext) raises:
         llama_num_q_heads, DType.bfloat16, kv_params_llama3, sink=True
     ](
         valid_lengths,
-        max_seq_len_cache,
         cache_lengths,
         num_layers,
         layer_idx,
@@ -397,7 +396,6 @@ def test_speculative_decode_query_lengths(ctx: DeviceContext) raises:
     comparison reads each output row at its ragged offset. Elsewhere these lengths
     take prefill and are still valid coverage.
     """
-    var max_seq_len_cache = 1024
 
     # Uniform S, one kernel instantiation per S on the fold path. S=8 is the
     # 1+7 verify step: 16 query heads over one KV head is BM = 128.
@@ -409,7 +407,7 @@ def test_speculative_decode_query_lengths(ctx: DeviceContext) raises:
             cache_lens.append(Int(random_ui64(512, 1000)))
         execute_ragged_flash_attention[
             fold_num_q_heads, DType.bfloat16, kv_params_single_kv
-        ](seq_lens, max_seq_len_cache, cache_lens, 2, 0, ctx)
+        ](seq_lens, cache_lens, 2, 0, ctx)
 
     # Non-uniform S in one launch (drafts accepted to different depths, including
     # a plain 1-token decode): the fold dispatches at S = max(seq_lens) and each
@@ -418,7 +416,7 @@ def test_speculative_decode_query_lengths(ctx: DeviceContext) raises:
     var mixed_cache_lens: List[Int] = [900, 512, 700, 1000, 613]
     execute_ragged_flash_attention[
         fold_num_q_heads, DType.bfloat16, kv_params_single_kv
-    ](mixed_seq_lens, max_seq_len_cache, mixed_cache_lens, 2, 0, ctx)
+    ](mixed_seq_lens, mixed_cache_lens, 2, 0, ctx)
 
     # Same at the widest arm (S=8), where a short sequence's pad rows span
     # warps rather than lanes.
@@ -426,14 +424,14 @@ def test_speculative_decode_query_lengths(ctx: DeviceContext) raises:
     var wide_mixed_cache_lens: List[Int] = [900, 512, 700, 1000, 613]
     execute_ragged_flash_attention[
         fold_num_q_heads, DType.bfloat16, kv_params_single_kv
-    ](wide_mixed_seq_lens, max_seq_len_cache, wide_mixed_cache_lens, 2, 0, ctx)
+    ](wide_mixed_seq_lens, wide_mixed_cache_lens, 2, 0, ctx)
 
     # Single sequence, and a cache length far short of the BN=128 key tile.
     var one_seq: List[Int] = [4]
     var one_cache: List[Int] = [29]
     execute_ragged_flash_attention[
         fold_num_q_heads, DType.bfloat16, kv_params_single_kv
-    ](one_seq, max_seq_len_cache, one_cache, 2, 0, ctx)
+    ](one_seq, one_cache, 2, 0, ctx)
 
     # `group == 1`: a folded CTA's rows are the S tokens, stepping by the BSHD
     # token stride rather than by depth. S=5 and S=9 are EAGLE3 step-0 widths.
@@ -445,7 +443,7 @@ def test_speculative_decode_query_lengths(ctx: DeviceContext) raises:
             one_q_cache_lens.append(Int(random_ui64(512, 1000)))
         execute_ragged_flash_attention[
             fold_num_q_heads, DType.bfloat16, kv_params_one_q_per_kv
-        ](one_q_seq_lens, max_seq_len_cache, one_q_cache_lens, 2, 0, ctx)
+        ](one_q_seq_lens, one_q_cache_lens, 2, 0, ctx)
 
     # Non-uniform S at `group == 1` — the production case, since a step-0
     # declares K+2 but feeds K+1 rows. Exercises pad-row clamping where dead
@@ -456,7 +454,6 @@ def test_speculative_decode_query_lengths(ctx: DeviceContext) raises:
         fold_num_q_heads, DType.bfloat16, kv_params_one_q_per_kv
     ](
         one_q_mixed_seq_lens,
-        max_seq_len_cache,
         one_q_mixed_cache_lens,
         2,
         0,
@@ -467,7 +464,6 @@ def test_speculative_decode_query_lengths(ctx: DeviceContext) raises:
         fold_num_q_heads, DType.bfloat16, kv_params_one_q_per_kv
     ](
         one_q_wide_mixed_seq_lens,
-        max_seq_len_cache,
         one_q_mixed_cache_lens,
         2,
         0,
@@ -529,7 +525,7 @@ def test_decode_fold_padded_tile_fp8(ctx: DeviceContext) raises:
             seq_lens.append(s)
         execute_ragged_flash_attention[
             fold_num_q_heads, fp8, kv_params_single_kv, DType.bfloat16
-        ](seq_lens, 1024, cache_lens, 2, 0, ctx)
+        ](seq_lens, cache_lens, 2, 0, ctx)
 
     # Sequences shorter than the dispatched width, the real risk: the fold
     # dispatches at S = max(seq_lens) and pads THAT, so a short sequence's rows
@@ -540,31 +536,31 @@ def test_decode_fold_padded_tile_fp8(ctx: DeviceContext) raises:
     var mixed_seq_lens: List[Int] = [4, 1, 2, 4, 3]
     execute_ragged_flash_attention[
         fold_num_q_heads, fp8, kv_params_single_kv, DType.bfloat16
-    ](mixed_seq_lens, 1024, mixed_cache_lens, 2, 0, ctx)
+    ](mixed_seq_lens, mixed_cache_lens, 2, 0, ctx)
 
     # At the widest arm a short sequence's dead rows span whole warps.
     var wide_mixed_seq_lens: List[Int] = [8, 1, 6, 3, 7]
     execute_ragged_flash_attention[
         fold_num_q_heads, fp8, kv_params_single_kv, DType.bfloat16
-    ](wide_mixed_seq_lens, 1024, mixed_cache_lens, 2, 0, ctx)
+    ](wide_mixed_seq_lens, mixed_cache_lens, 2, 0, ctx)
 
     # Every sequence below the pad floor, so the tile is mostly dead rows.
     var narrow_mixed_seq_lens: List[Int] = [3, 1, 3, 2, 1]
     execute_ragged_flash_attention[
         fold_num_q_heads, fp8, kv_params_single_kv, DType.bfloat16
-    ](narrow_mixed_seq_lens, 1024, mixed_cache_lens, 2, 0, ctx)
+    ](narrow_mixed_seq_lens, mixed_cache_lens, 2, 0, ctx)
 
     # One sequence whose cache falls far short of the BN=128 key tile.
     var one_seq: List[Int] = [4]
     var one_cache: List[Int] = [29]
     execute_ragged_flash_attention[
         fold_num_q_heads, fp8, kv_params_single_kv, DType.bfloat16
-    ](one_seq, 1024, one_cache, 2, 0, ctx)
+    ](one_seq, one_cache, 2, 0, ctx)
 
     var wide_seq: List[Int] = [8]
     execute_ragged_flash_attention[
         fold_num_q_heads, fp8, kv_params_single_kv, DType.bfloat16
-    ](wide_seq, 1024, one_cache, 2, 0, ctx)
+    ](wide_seq, one_cache, 2, 0, ctx)
 
 
 def main() raises:

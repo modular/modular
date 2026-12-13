@@ -2788,7 +2788,7 @@ def _matmul_kv_cache_ragged_impl[
     var v_cache_reg = rebind[cache_t](v_cache)
 
     @inline(.always)
-    def write_to_cache_continuous[
+    def write_to_cache[
         dtype: DType, width: SIMDLength, *, alignment: Int
     ](idx: Coord, val: SIMD[dtype, width]) {
         var k_cache_reg, var v_cache_reg, var input_row_offsets, var k_offset
@@ -2807,7 +2807,7 @@ def _matmul_kv_cache_ragged_impl[
                 val,
             )
 
-    _matmul_common(hidden_state, weight, ctx, write_to_cache_continuous)
+    _matmul_common(hidden_state, weight, ctx, write_to_cache)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -3194,7 +3194,7 @@ def unfused_qkv_matmul_ragged_paged_gguf_quantized[
 ) raises:
     """Performs a quantized matmul, writing the output into a mutable PagedKVCacheCollection object.
 
-    Unlike the un-quantized version (kv_matmul_ragged_continuous_batching), this
+    Unlike the un-quantized version (`_fused_qkv_matmul_kv_cache_ragged_impl`), this
     implementation does not concat the q, k, and v weights together. Instead, it
     performs three matmuls. This allows the q, k, and v weights to have different
     quantization encodings.

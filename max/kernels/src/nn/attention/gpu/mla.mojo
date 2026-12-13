@@ -6274,7 +6274,6 @@ def mla_prefill_plan_kernel[
 
     comptime MAX_CHUNKS = buffer_lengths.static_shape[0]
     comptime page_size = cache_t.page_size_
-    comptime assert page_size != 0, "Only PagedKVCache is supported."
 
     if seq_idx >= batch_size:
         return

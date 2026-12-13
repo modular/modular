@@ -19,10 +19,7 @@ bf16 rounding of the output comes from accumulating in bf16.
 from std.math import isclose, rsqrt
 from std.random import randn_float64, seed
 
-from kv_cache.types import (
-    ContinuousBatchingKVCacheCollection,
-    KVCacheStaticParams,
-)
+from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import Coord, Idx, TileTensor, row_major
 from nn.attention.cpu.mha import flash_attention_kv_cache
 from nn.attention.mha_mask import CausalMask
@@ -41,13 +38,17 @@ def run_attention[
 ](
     q_values: List[Float32], kv_values: List[Float32], seq_len: Int
 ) raises -> List[Float32]:
-    comptime BlocksLayout = ContinuousBatchingKVCacheCollection[
+    # One page per sequence holds the whole context.
+    comptime Collection = PagedKVCacheCollection[
         dtype,
         kv_params,
+        context_len,
         MutUntrackedOrigin,
         ImmUntrackedOrigin,
         ImmUntrackedOrigin,
-    ].blocks_tt_layout
+        MutUntrackedOrigin,
+    ]
+    comptime BlocksLayout = Collection.blocks_tt_layout
 
     var cache_len = context_len - seq_len
 
@@ -82,13 +83,10 @@ def run_attention[
     )
     var blocks_shape = Coord[*BlocksLayout.shape_types]()
     blocks_shape[0] = Int64(num_blocks)
-    blocks_shape[1] = Int64(2)
     blocks_shape[2] = Int64(num_layers)
-    blocks_shape[3] = Int64(context_len)
     var blocks_strides = Coord[*BlocksLayout.stride_types]()
-    blocks_strides[2] = blocks_shape[3] * Int64(blocks_strides[3].value())
-    blocks_strides[1] = blocks_shape[2] * blocks_strides[2]
-    blocks_strides[0] = blocks_shape[1] * blocks_strides[1]
+    blocks_strides[1] = blocks_shape[2] * Int64(blocks_strides[2].value())
+    blocks_strides[0] = Int64(blocks_shape[1].value()) * blocks_strides[1]
     var kv_block = TileTensor(
         Span(kv_block_buf), row_major(len(kv_block_buf))
     ).reshape(BlocksLayout(blocks_shape, blocks_strides))
@@ -99,10 +97,12 @@ def run_attention[
     ).reshape(Coord(Int64(1)))
     var lookup_table_buf: List[UInt32] = [UInt32(0)]
     var lookup_table = TileTensor(Span(lookup_table_buf), row_major(1)).reshape(
-        Coord(Int64(1))
+        Coord(Int64(1), Int64(1))
     )
 
-    var kv_collection = ContinuousBatchingKVCacheCollection[dtype, kv_params](
+    var kv_collection = PagedKVCacheCollection[
+        dtype, kv_params, context_len, scales_origin=MutUntrackedOrigin
+    ](
         kv_block,
         cache_lengths.as_imm(),
         lookup_table.as_imm(),
