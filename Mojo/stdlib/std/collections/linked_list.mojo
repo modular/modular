@@ -585,16 +585,16 @@ struct LinkedList[ElementType: Movable](
 
     @__unsafe_nested_origins_read_only
     @inline(.always)
-    def insert[I: Indexer](mut self, idx: I, var elem: Self.ElementType, /):
-        """Insert an element `elem` into the list at index `idx`.
+    def insert[I: Indexer](mut self, idx: I, var value: Self.ElementType, /):
+        """Inserts a value to the list at the given index.
 
         Parameters:
             I: The type of index to use.
 
         Args:
-            idx: The index to insert `elem` at. Must be in the range
+            idx: The index for the value. Must be in the range
                 `[0, len(self)]`.
-            elem: The item to insert into the list.
+            value: The value to insert.
 
         Notes:
             Time Complexity: O(n) in len(self).
@@ -610,7 +610,7 @@ struct LinkedList[ElementType: Movable](
             ] = alloc(Layout[Node[Self.ElementType]].single()).unsafe_leak()
             node.unsafe_write(
                 _make_node[Self.ElementType](
-                    elem^, Self._NodePointer(), Self._NodePointer()
+                    value^, Self._NodePointer(), Self._NodePointer()
                 )
             )
 
@@ -636,7 +636,7 @@ struct LinkedList[ElementType: Movable](
             Layout[Node[Self.ElementType]].single()
         ).unsafe_leak()
         var data = Pointer(to=node[].value)
-        data.unsafe_write(elem^)
+        data.unsafe_write(value^)
         node[].next() = next
         node[].prev() = current
         if case .some(next) = next:
@@ -671,15 +671,15 @@ struct LinkedList[ElementType: Movable](
             self._size = other._size
 
     def count(
-        self, imm elem: Self.ElementType, /
+        self, value: Self.ElementType, /
     ) -> Int where conforms_to(Self.ElementType, Equatable):
-        """Count the occurrences of `elem` in the list.
+        """Count the occurrences of `value` in the list.
 
         Args:
-            elem: The element to search for.
+            value: The element to search for.
 
         Returns:
-            The number of occurrences of `elem` in the list.
+            The number of occurrences of `value` in the list.
 
         Notes:
             Time Complexity: O(n) in len(self) compares.
@@ -687,7 +687,7 @@ struct LinkedList[ElementType: Movable](
         var current = self._head
         var count = 0
         while case .some(nn) = current:
-            if nn[].value == elem:
+            if nn[].value == value:
                 count += 1
 
             current = nn[].next()

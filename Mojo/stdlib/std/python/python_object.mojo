@@ -1171,23 +1171,23 @@ struct PythonObject(
         """
         return _unary_op[CPython.PyNumber_Invert](self)
 
-    def __contains__(self, rhs: PythonObject) raises -> Bool:
+    def __contains__(self, value: PythonObject) raises -> Bool:
         """Contains dunder.
 
         Calls the underlying object's `__contains__` method, falling back to a
         search by iteration if it is not implemented.
 
         Args:
-            rhs: Right hand value.
+            value: The value to check for membership.
 
         Returns:
-            True if rhs is in self.
+            True if `value` is in the object.
 
         Raises:
             If the operation fails.
         """
         ref cpy = Python().cpython()
-        var result = cpy.PySequence_Contains(self._obj_ptr, rhs._obj_ptr)
+        var result = cpy.PySequence_Contains(self._obj_ptr, value._obj_ptr)
         if result == -1:
             raise cpy.unsafe_get_error()
         return result == 1

@@ -138,7 +138,7 @@ struct Set[
         self._data = Dict[Self.T, NoneType, Self.S](state=state^)
 
     def __init__(
-        out self, *ts: Self.T, __set_literal__: NoneType = None
+        out self, *values: Self.T, __set_literal__: NoneType = None
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
@@ -147,31 +147,31 @@ struct Set[
         """Construct a set from initial elements.
 
         Args:
-            ts: Variadic of elements to add to the set.
+            values: The initial elements of the set.
             __set_literal__: Tell Mojo to use this method for set literals.
         """
         # TODO: Reserve space in this set. Also, take the elements as 'owned'
         # and transfer them into the set to eliminate copyability.
         self._data = Dict[Self.T, NoneType, Self.S]()
-        for t in ts:
-            self.add(t.copy())
+        for value in values:
+            self.add(value.copy())
 
     # TODO: Should take the list owned so we can transfer the elements out.
     def __init__(
-        out self, elements: List[Self.T]
+        out self, values: List[Self.T]
     ) where (
         conforms_to(Self.T, Copyable)
         and conforms_to(Self.T, Deinitable)
         and conforms_to(Self.S, Defaultable)
     ):
-        """Construct a set from a List of elements.
+        """Construct a set from a List of values.
 
         Args:
-            elements: A vector of elements to add to the set.
+            values: A list of values to add to the set.
         """
         self = Self()
-        for e in elements:
-            self.add(e.copy())
+        for value in values:
+            self.add(value.copy())
 
     def deinit_with(
         deinit self, deinit_func: Some[def(var Self.T)], /
@@ -196,16 +196,16 @@ struct Set[
     # Operator dunders
     # ===-------------------------------------------------------------------===#
 
-    def __contains__(self, t: Self.T) -> Bool:
-        """Whether or not the set contains an element.
+    def __contains__(self, value: Self.T, /) -> Bool:
+        """Checks whether the set contains an element equal to `value`.
 
         Args:
-            t: The element to check membership in the set.
+            value: The value to look for.
 
         Returns:
-            Whether or not the set contains the element.
+            True if an equal element is present, False otherwise.
         """
-        return t in self._data
+        return value in self._data
 
     def __eq__(
         self, other: Self
@@ -563,27 +563,29 @@ struct Set[
             )
         )
 
-    def add(mut self, var t: Self.T, /) where conforms_to(Self.T, Deinitable):
-        """Add an element to the set.
+    def add(
+        mut self, var value: Self.T, /
+    ) where conforms_to(Self.T, Deinitable):
+        """Adds an element to the set.
 
         Constraints:
-            `T` must be `Deinitable`; adding a duplicate discards the
-            incoming element in place.
+            `T` must be `Deinitable`. Adding a value equal to an existing element
+            replaces that element, destroying it in place.
 
         Args:
-            t: The element to add to the set.
+            value: The element to add to the set.
         """
-        self._data[t^] = None
+        self._data[value^] = None
 
-    def insert(mut self, var t: Self.T) -> Optional[Self.T]:
-        """Insert an element, returning any displaced equal element.
+    def insert(mut self, var value: Self.T, /) -> Optional[Self.T]:
+        """Inserts an element and returns any displaced equal element.
 
         Unlike `add`, a displaced equal element is moved out and returned
         rather than destroyed in place, so this works when `T` is not
         `Deinitable`. The caller owns the returned element.
 
         Args:
-            t: The element to insert into the set.
+            value: The element to insert into the set.
 
         Returns:
             The previously-present equal element if one was displaced,
@@ -593,22 +595,21 @@ struct Set[
         def reap(var entry: DictEntry[Self.T, NoneType]) -> Self.T:
             return entry^.reap_key()
 
-        return self._data.insert(t^, None).map(reap)
+        return self._data.insert(value^, None).map(reap)
 
     def remove(
-        mut self, t: Self.T, /
+        mut self, value: Self.T, /
     ) raises where conforms_to(Self.T, Deinitable):
-        """Remove an element from the set.
+        """Removes an element from the set.
 
         Constraints:
-            `T` must be `Deinitable`; the removed element is destroyed
-            in place.
+            `T` must be `Deinitable`; the removed element is destroyed in place.
 
         Args:
-            t: The element to remove from the set.
+            value: The value to look for and remove.
 
         Raises:
-            If the element isn't in the set to remove.
+            If the set contains no element equal to `value`.
         """
         # TODO(MOCO-4295): the `where` clause narrows `Self.T` to a deletable
         # subtype that no longer unifies with the backing dict's
@@ -621,7 +622,7 @@ struct Set[
                 ],
                 origin_of(self._data),
             ]
-        ](Pointer(to=self._data))[].pop(t)
+        ](Pointer(to=self._data))[].pop(value)
 
     def pop(mut self) raises -> Self.T:
         """Remove any one item from the set, and return it.
@@ -867,14 +868,14 @@ struct Set[
     def discard(
         mut self, value: Self.T, /
     ) where conforms_to(Self.T, Deinitable):
-        """Remove a value from the set if it exists. Pass otherwise.
+        """Removes an element from the set if present.
 
         Constraints:
             `T` must be `Deinitable`; a removed element is destroyed
             in place.
 
         Args:
-            value: The element to remove from the set.
+            value: The value to look for and remove.
         """
         try:
             self._data.pop(value)

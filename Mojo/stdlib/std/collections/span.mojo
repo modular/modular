@@ -839,40 +839,46 @@ struct Span[
     @__unsafe_nested_origins_read_only
     @inline(.always)
     def __eq__(
-        self, rhs_same: Self
+        self, rhs_same_origin: Self
     ) -> Bool where (
         conforms_to(Self.T, Equatable) and Self.address_space == .generic
     ):
         """Verify if span is equal to another span with the same origin.
 
         Args:
-            rhs_same: The span to compare against.
+            rhs_same_origin: The span to compare against.
 
         Returns:
             True if the spans are equal in length and contain the same
             elements, False otherwise.
         """
         comptime Generic = Span[Self.T, Self.origin]
-        return rebind[Generic](self).__eq__(rhs=rebind[Generic](rhs_same))
+        # The `other=` keyword argument selects the cross-origin overload.
+        return rebind[Generic](self).__eq__(
+            other=rebind[Generic](rhs_same_origin)
+        )
 
     @__unsafe_nested_origins_read_only
     @inline(.always)
     def __ne__(
-        self, rhs_same: Self
+        self, rhs_same_origin: Self
     ) -> Bool where (
         conforms_to(Self.T, Equatable) and Self.address_space == .generic
     ):
         """Verify if span is not equal to another span with the same origin.
 
         Args:
-            rhs_same: The span to compare against.
+            rhs_same_origin: The span to compare against.
 
         Returns:
             True if the spans are not equal in length or contents, False
             otherwise.
         """
         comptime Generic = Span[Self.T, Self.origin]
-        return rebind[Generic](self).__ne__(rhs=rebind[Generic](rhs_same))
+        # The `other=` keyword argument selects the cross-origin overload.
+        return rebind[Generic](self).__ne__(
+            other=rebind[Generic](rhs_same_origin)
+        )
 
     # TODO: These follow two overloads of `__eq/ne__` are required so that we
     # can compare `Span`s with different origins. Ideally we'd only need a
@@ -881,26 +887,27 @@ struct Span[
     @__unsafe_nested_origins_read_only
     @__allow_legacy_custom_self_type
     def __eq__(
-        self: Span[Self.T, _], rhs: Span[Self.T, _]
+        self: Span[Self.T, _],
+        other: Span[Self.T, _],
     ) -> Bool where conforms_to(Self.T, Equatable):
         """Verify if span is equal to another span.
 
         Args:
-            rhs: The span to compare against.
+            other: The span to compare against.
 
         Returns:
             True if the spans are equal in length and contain the same elements, False otherwise.
         """
         # both empty
-        if not self and not rhs:
+        if not self and not other:
             return True
-        if len(self) != len(rhs):
+        if len(self) != len(other):
             return False
         # same pointer and length, so equal
-        if self.unsafe_ptr() == rhs.unsafe_ptr():
+        if self.unsafe_ptr() == other.unsafe_ptr():
             return True
         for i in range(len(self)):
-            if self[i] != rhs[i]:
+            if self[i] != other[i]:
                 return False
         return True
 
@@ -908,17 +915,18 @@ struct Span[
     @__allow_legacy_custom_self_type
     @__unsafe_nested_origins_read_only
     def __ne__(
-        self: Span[Self.T, _], rhs: Span[Self.T, _]
+        self: Span[Self.T, _],
+        other: Span[Self.T, _],
     ) -> Bool where conforms_to(Self.T, Equatable):
         """Verify if span is not equal to another span.
 
         Args:
-            rhs: The span to compare against.
+            other: The span to compare against.
 
         Returns:
             True if the spans are not equal in length or contents, False otherwise.
         """
-        return not self == rhs
+        return not self == other
 
     def fill(
         self, value: Self.T

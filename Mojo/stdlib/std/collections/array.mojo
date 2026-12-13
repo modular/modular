@@ -893,19 +893,19 @@ struct Array[T: AnyType, length: Int](
 
     @inline(.always)
     def __getitem__(
-        ref self, slc: ContiguousSlice, /
+        ref self, slice: ContiguousSlice, /
     ) -> Span[Self.T, origin_of(self)]:
         """Gets a span over the elements at the specified slice positions.
 
         Subscripting calls this method: `arr[1:5]` is `arr.__getitem__()`.
 
-        Aborts if `slc`'s start or end index is out of bounds (valid range is
+        Aborts if `slice`'s start or end index is out of bounds (valid range is
         `0` to `len(self)`, inclusive). Negative indices are not supported:
         they abort when bounds checking is enabled (the default on CPU) and
         cause undefined behavior otherwise.
 
         Args:
-            slc: The slice specifying the range of elements.
+            slice: The slice specifying the range of elements.
 
         Returns:
             A span over the specified slice of the array.
@@ -918,7 +918,7 @@ struct Array[T: AnyType, length: Int](
         print(middle[0], middle[1])  # Prints 2 3
         ```
         """
-        var start, end = check_slice_bounds(slc, len(self))
+        var start, end = check_slice_bounds(slice, len(self))
         return {
             unsafe_ptr = self.unsafe_ptr().unsafe_offset(start),
             length = end - start,
