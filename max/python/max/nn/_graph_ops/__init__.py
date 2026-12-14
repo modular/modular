@@ -25,7 +25,7 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass
-from typing import Any, Literal, NamedTuple, ParamSpec, TypeVar, cast
+from typing import Any, Literal, NamedTuple, ParamSpec, TypeVar, cast, overload
 
 import numpy as np
 from max._core.dialects import builtin, kgen, mo
@@ -21724,9 +21724,33 @@ def gumbel_argmax_from_residual(
     )[0].tensor
 
 
+@overload
 def argmax_with_bias(
-    logits: TensorValue, bias: TensorValue, *, position: int
-) -> TensorValue:
+    logits: TensorValue,
+    bias: TensorValue,
+    *,
+    position: int,
+    with_score: Literal[False] = False,
+) -> TensorValue: ...
+
+
+@overload
+def argmax_with_bias(
+    logits: TensorValue,
+    bias: TensorValue,
+    *,
+    position: int,
+    with_score: Literal[True],
+) -> tuple[TensorValue, TensorValue]: ...
+
+
+def argmax_with_bias(
+    logits: TensorValue,
+    bias: TensorValue,
+    *,
+    position: int,
+    with_score: bool = False,
+) -> TensorValue | tuple[TensorValue, TensorValue]:
     """Takes each row's argmax of one position's logits plus a bias.
 
     Computes ``argmax(logits[:, position, :].cast(float32) +
@@ -21737,13 +21761,22 @@ def argmax_with_bias(
     caller that walks the positions of a ``[rows, positions, vocab]`` tensor
     never relays it out. GPU-only.
 
+    With ``with_score``, returns ``(ids, scores)``, the scores fused into the
+    same scan. For a row whose float32 sum has a finite maximum the score is
+    the one ``top_token_logit`` gives for that sum; a row whose sum holds
+    ``+inf`` or has no finite element scores ``+inf``, a rule of this op's
+    own, since ``top_token_logit`` skips ``+inf`` elements. Without it,
+    returns the ids alone and the kernel never touches the score output.
+
     Args:
         logits: ``[rows, positions, vocab_size]`` logits.
         bias: ``[rows, vocab_size]`` bias.
         position: The position of ``logits`` to read.
+        with_score: Also return the per-row score.
 
     Returns:
-        The argmax per row, ``int64 [rows]``.
+        The argmax per row, ``int64 [rows]``, or with ``with_score`` the
+        pair ``(ids, scores)`` with the scores ``float32 [rows]``.
 
     Raises:
         ValueError: If the ranks are wrong, the position is out of range, or
@@ -21762,7 +21795,7 @@ def argmax_with_bias(
             f"position {position} is outside the {int(positions)} positions"
         )
 
-    return ops.custom(
+    results = ops.custom(
         "sampler.argmax_with_bias",
         device=logits.device,
         values=[
@@ -21775,9 +21808,20 @@ def argmax_with_bias(
                 dtype=DType.int64,
                 shape=[logits.shape[0]],
                 device=logits.device,
-            )
+            ),
+            # Without the score the kernel never touches this output, so
+            # it has no rows.
+            TensorType(
+                dtype=DType.float32,
+                shape=[logits.shape[0] if with_score else 0],
+                device=logits.device,
+            ),
         ],
-    )[0].tensor
+        parameters={"with_score": with_score},
+    )
+    if with_score:
+        return results[0].tensor, results[1].tensor
+    return results[0].tensor
 
 
 def top_token_logit(logits: TensorValue) -> TensorValue:

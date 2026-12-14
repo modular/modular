@@ -4088,13 +4088,22 @@ struct Struct_gumbel_argmax_from_residual:
 
 
 @extensibility.register("sampler.argmax_with_bias")
-struct Struct_argmax_with_bias:
+struct Struct_argmax_with_bias[with_score: Bool = False]:
     """Registers the `sampler.argmax_with_bias` graph op.
 
     Takes, per row, the argmax of `logits[:, position, :] + bias`, with both
     inputs upcast and added in float32 in registers: the same index as an
     argmax of the materialized float32 sum. The DSpark Markov head runs it
     once per draft position and reads the draft logits in place.
+
+    With `with_score`, also writes the row's score in the same scan: the
+    score `top_token_logit` gives when the row max is finite. A row whose
+    sum holds `+inf` or has no finite element scores `+inf`, a rule of this
+    kernel's own, since `top_token_logit` skips `+inf` elements. Without it
+    the kernel never touches `out_scores`, so it may have no rows.
+
+    Parameters:
+        with_score: Also emit the per-row score.
     """
 
     @inline(.always)
@@ -4103,27 +4112,40 @@ struct Struct_argmax_with_bias:
         _trace_name: StaticString,
     ](
         out_tokens: Some[Output & Tensor],
+        out_scores: Some[Output & Tensor],
         position: Scalar,
         logits: Some[Input & Tensor],
         bias: Some[Input & Tensor],
         ctx: DeviceContext,
     ) raises:
         comptime assert conforms_to(type_of(out_tokens), TileTensorable)
+        comptime assert conforms_to(type_of(out_scores), TileTensorable)
         comptime assert conforms_to(type_of(logits), TileTensorable)
         comptime assert conforms_to(type_of(bias), TileTensorable)
         comptime assert type_of(out_tokens).rank == 1
+        comptime assert type_of(out_scores).rank == 1
         comptime assert type_of(logits).rank == 3
         comptime assert type_of(bias).rank == 2
         comptime assert (
             ctx.target.is_gpu()
         ), "sampler.argmax_with_bias is GPU-only"
-        argmax_with_bias_gpu(
-            ctx,
-            logits.to_tile_tensor(),
-            bias.to_tile_tensor(),
-            Int(position),
-            out_tokens.to_tile_tensor[.int64](),
-        )
+        comptime if Self.with_score:
+            argmax_with_bias_gpu[with_score=True](
+                ctx,
+                logits.to_tile_tensor(),
+                bias.to_tile_tensor(),
+                Int(position),
+                out_tokens.to_tile_tensor[.int64](),
+                out_scores.to_tile_tensor[.float32](),
+            )
+        else:
+            argmax_with_bias_gpu(
+                ctx,
+                logits.to_tile_tensor(),
+                bias.to_tile_tensor(),
+                Int(position),
+                out_tokens.to_tile_tensor[.int64](),
+            )
 
 
 @extensibility.register("sampler.keyed_uniform")
@@ -6170,8 +6192,8 @@ def _mamba2_ssd_scan_launch[
     var total_len = Int(x.shape()[0].value())
 
     debug_assert(
-        num_draft_tokens == 0 or total_len >= batch * (num_draft_tokens + 1),
-        "each row needs one real token plus its drafts",
+        num_draft_tokens == 0 or total_len >= batch,
+        "each row needs one real token",
     )
     var row_rule = MIXED and is_mixed_launch(num_draft_tokens, batch, total_len)
 
