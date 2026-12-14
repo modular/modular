@@ -788,6 +788,7 @@ modular_py_test(
         "test_buffer_in_place_cpu.py",
     ],
     deps = [
+        ":fusion_utils",
         "//max/python/max/driver",
         "//max/python/max/dtype",
         "//max/python/max/engine",
