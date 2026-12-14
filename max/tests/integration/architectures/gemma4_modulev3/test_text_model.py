@@ -803,7 +803,9 @@ def _to_torch(t: Tensor) -> torch.Tensor:
     return torch.from_dlpack(t).cpu()
 
 
-@pytest.mark.compile_on_gpu("the interpreter has no bfloat16 cast on CPU")
+@pytest.mark.compile_on_gpu(
+    "gather_scatter.scatter_nd.skip_oob_indices has no custom.declare"
+)
 @pytest.mark.parametrize(
     "seq_len",
     [1],
