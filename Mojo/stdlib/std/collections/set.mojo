@@ -152,7 +152,7 @@ struct Set[
         """
         # TODO: Take the elements as 'owned' and transfer them into the set
         # to eliminate copyability.
-        self._data = Dict[Self.T, NoneType, Self.S](capacity=len(ts))
+        self._data = {capacity = len(ts)}
         for t in ts:
             self.add(t.copy())
 
@@ -169,7 +169,7 @@ struct Set[
         Args:
             elements: A vector of elements to add to the set.
         """
-        self._data = Dict[Self.T, NoneType, Self.S](capacity=len(elements))
+        self._data = {capacity = len(elements)}
         for e in elements:
             self.add(e.copy())
 
