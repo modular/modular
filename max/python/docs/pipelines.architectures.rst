@@ -43,6 +43,7 @@ family.
    pipelines.architectures.gemma4
    pipelines.architectures.gemma4_assistant
    pipelines.architectures.glm5_next
+   pipelines.architectures.glm5_next.dfly_arch
    pipelines.architectures.gpt_oss
    pipelines.architectures.granite
    pipelines.architectures.hy_v3
@@ -118,6 +119,7 @@ Text generation
    ~max.pipelines.architectures.gemma4
    ~max.pipelines.architectures.gemma4_assistant
    ~max.pipelines.architectures.glm5_next
+   ~max.pipelines.architectures.glm5_next.dfly_arch
    ~max.pipelines.architectures.gpt_oss
    ~max.pipelines.architectures.granite
    ~max.pipelines.architectures.hy_v3

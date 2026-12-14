@@ -38,6 +38,7 @@ from .attention import (
 from .hyper_connection import (
     hyper_connection_gates,
     mega_mhc,
+    mega_mhc_shifted,
     mhc_post,
     mhc_pre,
 )
@@ -205,6 +206,7 @@ __all__ = [
     "kv_cache_unpack_prefix_rows",
     "layer_norm_quantize_dynamic_scaled_float8",
     "mega_mhc",
+    "mega_mhc_shifted",
     "mhc_post",
     "mhc_pre",
     "mixed_gemv_epilogue",

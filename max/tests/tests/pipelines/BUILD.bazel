@@ -320,9 +320,7 @@ modular_py_test(
     srcs = ["test_dfly_shared.py"],
     deps = [
         "//max/python/max:tensor",
-        "//max/python/max/driver",
         "//max/python/max/dtype",
-        "//max/python/max/engine",
         "//max/python/max/graph",
         "//max/python/max/nn",
         "//max/python/max/nn:core",
@@ -330,6 +328,7 @@ modular_py_test(
         "//max/python/max/pipelines/lib",
         "//max/python/max/pipelines/modeling",
         "//max/python/max/pipelines/speculative",
+        "//max/tests/tests/pipelines/lib/speculative_test_utils:dfly_test_helpers",
         requirement("numpy"),
         requirement("transformers"),
     ],

@@ -21,3 +21,32 @@ modular_py_library(
         requirement("numpy"),
     ],
 )
+
+modular_py_library(
+    name = "dfly_contract_cases",
+    testonly = True,
+    srcs = ["dfly_contract_cases.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        "//max/python/max/nn/_graph_ops",
+        requirement("numpy"),
+    ],
+)
+
+modular_py_library(
+    name = "dfly_test_helpers",
+    testonly = True,
+    srcs = ["dfly_test_helpers.py"],
+    imports = ["."],
+    deps = [
+        "//max/python/max/driver",
+        "//max/python/max/dtype",
+        "//max/python/max/engine",
+        "//max/python/max/graph",
+        requirement("numpy"),
+    ],
+)

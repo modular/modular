@@ -12,16 +12,24 @@
 # ===----------------------------------------------------------------------=== #
 """Checks Hy4's registered decoder graph contract."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import NonCallableMock
 
 import pytest
+from hy4_dfly_fixtures import (
+    DFLY_LAYERS,
+    NUM_DRAFTS,
+    dfly_hf_config,
+    tiny_config,
+)
 from max import tree
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, TensorType
 from max.nn.legacy.graph_groups import BatchContext
 from max.nn.outputs import ReturnHiddenStates
+from max.nn.quant_config import QuantConfig
 from max.pipelines.architectures.hy_v4.arch import hy_v4_arch
 from max.pipelines.architectures.hy_v4.decoder import HYV4Decoder
 from max.pipelines.architectures.hy_v4.dfly import draft_config
@@ -136,4 +144,25 @@ def test_hy4_vl_refuses_a_dfly_width_past_the_trained_block() -> None:
         quant_config=None,
     )
     with pytest.raises(ValueError, match="trained block is 6"):
-        draft_config(cast("HYV4VLConfig", config), 6)
+        draft_config(cast("HYV4VLConfig", config), 6, dfly_hf_config())
+
+
+def _block_fp8() -> QuantConfig:
+    return QuantConfig.blockscaled_fp8(
+        mlp_quantized_layers=(), attn_quantized_layers=()
+    )
+
+
+def test_hy4_vl_draft_config_quantizes_every_drafter_attention_layer() -> None:
+    """The block-FP8 drafter quantizes all its attention projections,
+    unlike the target's coverage; an unquantized config stays so."""
+    target = tiny_config([DeviceRef.GPU(0)])
+    drafted = draft_config(
+        replace(target, quant_config=_block_fp8()), NUM_DRAFTS, dfly_hf_config()
+    )
+    assert drafted.quant_config is not None
+    assert drafted.quant_config.attn_quantized_layers == set(range(DFLY_LAYERS))
+    unquantized = draft_config(
+        replace(target, quant_config=None), NUM_DRAFTS, dfly_hf_config()
+    )
+    assert unquantized.quant_config is None

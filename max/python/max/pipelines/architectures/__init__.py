@@ -149,6 +149,11 @@ def register_all_models() -> None:
             "dspine_modulev3_draft_arch",
         ),
         _LazyArch(
+            "DFlyGlm53DraftModel_ModuleV3",
+            ".glm5_next.dfly_arch",
+            "glm5_next_dfly_draft_arch",
+        ),
+        _LazyArch(
             "DFlashKimiK25DraftModel",
             ".dflash_kimi_k25",
             "dflash_kimi_k25_draft_arch",

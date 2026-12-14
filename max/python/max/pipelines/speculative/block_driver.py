@@ -32,6 +32,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any, Generic, Literal, Protocol, TypeVar
 
+from max import functional as F
 from max import tree
 from max.dtype import DType
 from max.graph import (
@@ -53,6 +54,9 @@ from max.nn._graph_ops import (
     gumbel_argmax_from_probs,
 )
 from max.nn._graph_ops.sampling import AcceptanceSampler, _draft_step_seed
+from max.nn.common_layers.kv_cache import (
+    PagedCacheValues as UpstreamPagedCacheValues,
+)
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     PagedCacheValues,
@@ -61,6 +65,7 @@ from max.nn.kv_cache import (
 from max.nn.legacy.layer import Module
 from max.tensor import Tensor
 from max.tensor.realization_context import current_realization_context
+from max.tensor.sharding import DeviceMapping, DeviceMesh
 from typing_extensions import override
 
 from ._tensor_compat import as_graph_values, as_tensors
@@ -71,7 +76,9 @@ from .driver import (
     _T,
     _V,
     BufferLike,
+    DraftCache,
     SequentialBatch,
+    TensorAdapter,
     TensorLike,
     _for_adapter,
     _from_adapter,
@@ -112,15 +119,18 @@ __all__ = [
     "BlockCaches",
     "BlockDriver",
     "BlockProposer",
+    "BlockState",
+    "BlockTarget",
     "DraftSampler",
     "SampledDraftSampler",
+    "TargetHeadBlockProposer",
     "block_dispatch_metadata",
     "block_kv_with_dispatch",
     "block_mla_dispatch_metadata",
     "local_row_offsets",
     "replica_samplers",
+    "select_candidate_path",
 ]
-
 
 _MLA_DISPATCH_WIDTHS = (3, 6)
 """An MLA dispatch record before and after its mixed-step decode view."""
@@ -518,6 +528,12 @@ class BlockCaches:
     block: list[PagedCacheValues]
 
 
+BlockState = object
+"""What a proposer's ``materialize`` hands its own ``forward_block`` and
+``head``, opaque to the driver. A proposer of the old shape returns
+``None``."""
+
+
 class BlockProposer(Protocol[_TargetHiddenT, _BlockHiddenT, _T, _B, _V]):
     """A draft that emits all ``K - 1`` proposals from one parallel forward.
 
@@ -551,8 +567,19 @@ class BlockProposer(Protocol[_TargetHiddenT, _BlockHiddenT, _T, _B, _V]):
         batch: BlockBatch[_T, _B, _V],
         target_hidden: _TargetHiddenT,
         ctx_kv: list[KVCacheInputsPerDevice[_T, _B]],
-    ) -> None:
-        """Writes the target's context KV into the draft's cache."""
+    ) -> BlockState | None:
+        """Writes the target's context KV into the draft's cache.
+
+        May instead return a :class:`BlockState`, which the driver passes
+        as an extra trailing argument to :meth:`forward_block` and
+        :meth:`head`, so the draft keeps no per-step state on itself. A
+        draft that returns ``None`` is called without that argument.
+
+        A draft that reads only the target's cache may define an optional
+        ``draft_cache`` attribute set to :attr:`DraftCache.TARGET`; the
+        driver reads it with ``getattr``, and its block cache is then the
+        target's.
+        """
         ...
 
     def embed_block(
@@ -574,7 +601,12 @@ class BlockProposer(Protocol[_TargetHiddenT, _BlockHiddenT, _T, _B, _V]):
         offsets: list[_T],
         block_kv: list[KVCacheInputsPerDevice[_T, _B]],
     ) -> _BlockHiddenT:
-        """Runs the draft over the whole block; returns its hidden states."""
+        """Runs the draft over the whole block; returns its hidden states.
+
+        A draft whose :meth:`materialize` returned a :class:`BlockState`
+        takes it as one more trailing argument; the driver passes none
+        otherwise.
+        """
         ...
 
     def head(
@@ -601,6 +633,10 @@ class BlockProposer(Protocol[_TargetHiddenT, _BlockHiddenT, _T, _B, _V]):
         beside one head-free score per position; the driver unpacks and
         pads each beside the drafts. Every other proposer returns the
         drafts alone.
+
+        A draft whose :meth:`materialize` returned a :class:`BlockState`
+        takes it as one more trailing argument; the driver passes none
+        otherwise.
         """
         ...
 
@@ -969,6 +1005,209 @@ def _scatter_to_vocab(
     return ops.scatter(
         zeros, dist.cast(DType.float32), token_ids.cast(DType.int64), axis=1
     )
+
+
+class BlockTarget(Protocol):
+    """What a target-head block proposer reads of its target's model."""
+
+    @property
+    def embed_tokens(self) -> Callable[[Tensor], Tensor]:
+        """Embeds token ids placed on :attr:`mesh`."""
+        ...
+
+    @property
+    def mesh(self) -> DeviceMesh:
+        """The devices the target runs on."""
+        ...
+
+    def head(self, x: Tensor) -> Tensor:
+        """Returns the head's logits of ``x`` on the first device."""
+        ...
+
+
+def _sample_next(
+    row: TensorValue,
+    token_ids: TensorValue,
+    *,
+    sampler: DraftSampler,
+    step: int,
+) -> TensorValue:
+    return sampler.sample_next(row, step, token_ids=token_ids)
+
+
+class _BlockDrafter(Protocol):
+    @property
+    def mesh(self) -> DeviceMesh: ...
+
+    def materialize(
+        self,
+        hidden: Tensor,
+        offsets: Tensor,
+        cache: UpstreamPagedCacheValues,
+        /,
+    ) -> None: ...
+
+
+_DrafterT = TypeVar("_DrafterT", bound=_BlockDrafter)
+
+
+def select_candidate_path(
+    scores: Tensor,
+    candidate_ids: Tensor,
+    sample: Callable[[Tensor, int, Tensor], Tensor],
+) -> Tensor:
+    """Walks the candidate scores left to right, following the pick.
+
+    A single pass, unrolled over the static slot axis. Slot 0's predecessor
+    row is the anchor broadcast over ``top_k``, so seeding the walk at index
+    0 reads the same row as any other index.
+
+    Args:
+        scores: ``[batch, steps, top_k, top_k]`` edge scores.
+        candidate_ids: ``[batch, steps, top_k]``.
+        sample: Draws step ``l``'s ``[batch]`` candidate index from its
+            ``[batch, top_k]`` successor scores and the candidates' ids.
+
+    Returns:
+        ``[batch, steps]`` chosen token ids.
+    """
+    steps = int(scores.shape[1])
+    previous = F.broadcast_to(
+        F.constant(0, DType.int64, device=scores.device),
+        [scores.shape[0], 1],
+    )
+    tokens: list[Tensor] = []
+    for step in range(steps):
+        row = F.gather_nd(scores[:, step], previous, batch_dims=1)
+        previous = (
+            sample(row, step, candidate_ids[:, step])
+            .cast(DType.int64)
+            .unsqueeze(-1)
+        )
+        tokens.append(
+            F.gather_nd(candidate_ids[:, step], previous, batch_dims=1)
+        )
+    return F.stack(tokens, axis=1)
+
+
+class TargetHeadBlockProposer(TensorAdapter, Generic[_DrafterT]):
+    """Embeds and scores draft blocks through the target's shared layers.
+
+    Args:
+        drafter: Module that materializes the target context.
+        target: Owner of the embedding and vocabulary projection.
+        block_size: Trained block width including the anchor.
+        num_drafts: Number of proposals the driver requests.
+        mask_token_id: Token used to embed uncommitted slots.
+        hidden_size: Width of each embedded row.
+    """
+
+    samples_from_anchor = False
+    supports_zero_draft_rows = False
+    ctx_at_draft_cache_length = False
+
+    def __init__(
+        self,
+        drafter: _DrafterT,
+        target: BlockTarget,
+        *,
+        block_size: int,
+        num_drafts: int,
+        mask_token_id: int,
+        hidden_size: int,
+    ) -> None:
+        self.drafter = drafter
+        self.target = target
+        self.block_size = block_size
+        self.num_drafts = num_drafts
+        self.mask_token_id = mask_token_id
+        self.hidden_size = hidden_size
+
+    def _cache(
+        self, per_device: Sequence[KVCacheInputsPerDevice[Tensor, Tensor]]
+    ) -> UpstreamPagedCacheValues:
+        """Returns the drafter's one-device cache, from its graph inputs."""
+        (cache,) = per_device
+        return UpstreamPagedCacheValues.from_upstream(
+            [cache], DeviceMapping.replicated(self.drafter.mesh)
+        )
+
+    def materialize(
+        self,
+        batch: BlockBatch[Tensor, Tensor, Tensor],
+        target_hidden: list[Tensor],
+        ctx_kv: list[KVCacheInputsPerDevice[Tensor, Tensor]],
+    ) -> None:
+        """Writes the target's context K/V into the drafter's cache."""
+        (hidden,), (offsets,) = target_hidden, batch.merged_offsets_per_dev
+        self.drafter.materialize(hidden, offsets, self._cache(ctx_kv))
+
+    def embed_block(
+        self, batch: BlockBatch[Tensor, Tensor, Tensor], block_ids: Tensor
+    ) -> list[Tensor]:
+        """Embeds each anchor, then fills its mask slots with the mask's row.
+
+        The mask token and the anchors embed in one call.
+        """
+        k, hidden = self.block_size, self.hidden_size
+        mask_id = F.constant(
+            self.mask_token_id, DType.int64, device=block_ids.device
+        ).reshape([1])
+        ids = F.concat([mask_id, block_ids.reshape([-1, k])[:, 0]])
+        (embeds,) = self.target.embed_tokens(
+            ids.to(self.target.mesh)
+        ).local_shards
+        mask = F.slice_tensor(embeds, [(slice(0, 1), 1)])
+        anchors = F.slice_tensor(embeds, [(slice(1, None), "dflash_anchors")])
+        tail = F.broadcast_to(
+            mask.reshape([1, 1, hidden]), [anchors.shape[0], k - 1, hidden]
+        )
+        block = F.concat([anchors.unsqueeze(1), tail], axis=1)
+        return [block.reshape([-1, hidden])]
+
+    def _block_cache(
+        self, block_kv: list[KVCacheInputsPerDevice[Tensor, Tensor]]
+    ) -> UpstreamPagedCacheValues:
+        (cache,) = block_kv_with_dispatch(
+            [self._cache(block_kv).to_graph_values()], self.block_size
+        )
+        return UpstreamPagedCacheValues.from_upstream(
+            [cache], DeviceMapping.replicated(self.drafter.mesh)
+        )
+
+    def _drafted_slots(
+        self, batch: BlockBatch[Tensor, Tensor, Tensor], hs: Tensor
+    ) -> Tensor:
+        k, n, hidden = self.block_size, self.num_drafts, hs.shape[-1]
+        rows = hs.shape[0] // k
+        blocks = F.rebind(hs, [rows * k, hidden]).reshape([rows, k, hidden])
+        return F.rebind(
+            blocks[:, 1 : 1 + n, :], [batch.num_draft_seqs, n, hidden]
+        )
+
+    def _select_path(
+        self, scores: Tensor, candidate_ids: Tensor, sampler: DraftSampler
+    ) -> Tensor:
+        sample = F.functional(_sample_next)
+        tokens = select_candidate_path(
+            scores,
+            candidate_ids,
+            lambda row, step, ids: sample(row, ids, sampler=sampler, step=step),
+        )
+        return F.rebind(tokens, ["batch_size", self.num_drafts])
+
+    def _logits(
+        self, batch: BlockBatch[Tensor, Tensor, Tensor], drafted: Tensor
+    ) -> Tensor:
+        """Returns the target head's float32 logits at each drafted slot."""
+        seqs, n = drafted.shape[0], drafted.shape[1]
+        # The quantized head takes rank-2 rows.
+        flat = drafted.reshape([Dim(1) * seqs * n, drafted.shape[-1]])
+        logits = self.target.head(flat.to(self.target.mesh))
+        logits = logits.reshape([seqs, n, logits.shape[-1]]).cast(DType.float32)
+        return F.rebind(
+            logits, [batch.num_draft_seqs, self.num_drafts, logits.shape[-1]]
+        )
 
 
 class BlockDriver(
@@ -1549,10 +1788,15 @@ class BlockDriver(
         caches = self._block_caches(
             batch, pre_cache_lengths, accepted.commit_lengths
         )
-        self._proposer.materialize(
+        state = self._proposer.materialize(
             _for_adapter(self._proposer, batch),
             _for_adapter(self._proposer, target_hidden),
             _for_adapter(self._proposer, caches.ctx),
+        )
+        # An old-shape proposer takes no state argument; the driver calls
+        # it exactly as before.
+        state_args: tuple[BlockState, ...] = (
+            (state,) if state is not None else ()
         )
 
         block_ids, block_offsets = self._build_block(batch, accepted)
@@ -1570,6 +1814,7 @@ class BlockDriver(
                 _for_adapter(self._proposer, embeds),
                 _for_adapter(self._proposer, block_offsets),
                 _for_adapter(self._proposer, caches.block),
+                *state_args,
             ),
         )
         if not self._sampled:
@@ -1580,6 +1825,7 @@ class BlockDriver(
                     _for_adapter(self._proposer, block_hs),
                     _for_adapter(self._proposer, accepted),
                     ArgmaxDraftSampler(),
+                    *state_args,
                 ),
             )
             if not getattr(self._proposer, "confidence_outputs", False):
@@ -1627,6 +1873,7 @@ class BlockDriver(
                 _for_adapter(self._proposer, block_hs),
                 _for_adapter(self._proposer, accepted),
                 sampler,
+                *state_args,
             ),
         )
         n = self.num_speculative_tokens
@@ -1851,18 +2098,27 @@ class BlockDriver(
         pre_cache_lengths: list[TensorValue],
         commit_lengths: TensorValue,
     ) -> BlockCaches:
-        """The draft cache at the context position and at the block position."""
+        """The draft cache at the context position and at the block position.
+
+        A draft that reads only the target's cache gets the target's own
+        collection, so its rows name the target's cache.
+        """
+        # ``draft_cache`` is optional on a proposer, so it is read with a
+        # default rather than required by the protocol.
+        source = (
+            batch.kv_collections
+            if getattr(self._proposer, "draft_cache", None) is DraftCache.TARGET
+            else batch.draft_kv_collections
+        )
         commit_per_dev = self._commit_lengths_per_device(batch, commit_lengths)
         ctx = [
             replace(kv, cache_lengths=pre)
-            for kv, pre in zip(
-                batch.draft_kv_collections, pre_cache_lengths, strict=True
-            )
+            for kv, pre in zip(source, pre_cache_lengths, strict=True)
         ]
         block = [
             replace(kv, cache_lengths=pre + commit)
             for kv, pre, commit in zip(
-                batch.draft_kv_collections,
+                source,
                 pre_cache_lengths,
                 commit_per_dev,
                 strict=True,

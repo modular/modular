@@ -71,9 +71,15 @@ glm5_next_arch = SupportedArchitecture(
     # The KDA state checkpoints only at a page boundary, which a step's
     # accepted drafts move past.
     prefix_caching_under_spec=False,
-    checkpoint_drafts={"mtp": "MTPGlm5NextDraftModel"},
+    checkpoint_drafts={
+        "mtp": "MTPGlm5NextDraftModel",
+        "dfly": "DFlyGlm53DraftModel_ModuleV3",
+    },
     # Keeps the fused graph's name stable, the graph-API pairing's.
-    spec_decode_graph_names={"mtp": "glm5_next_with_mtp_graph"},
+    spec_decode_graph_names={
+        "mtp": "glm5_next_with_mtp_graph",
+        "dfly": "glm5_next_with_dfly",
+    },
     multi_gpu_supported=True,
     supports_empty_batches=True,
     requires_max_batch_context_length=True,

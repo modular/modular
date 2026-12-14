@@ -37,6 +37,7 @@ from max.nn.common_layers.lm_head import gather_replica_rows
 from max.nn.ep import EPBuffers
 from max.nn.ep import init as ep_init
 from max.nn.ep_config import EPConfig
+from max.nn.hyper_connection import mhc_final_collapse
 from max.nn.kv_cache import (
     KVCacheInputsPerDevice,
     MultiKVCacheParams,
@@ -82,7 +83,7 @@ from .layers.attention import (
 )
 from .layers.block import DecoderLayer, leaf_values, slot_constants
 from .layers.engram import Engram, join_engram_side_stream
-from .layers.mhc import mhc_final_collapse, mhc_identity_writeback, mhc_post
+from .layers.mhc import mhc_identity_writeback, mhc_post
 from .layers.norm import RMSNorm
 from .layers.rope import RopeParams
 from .model_config import (

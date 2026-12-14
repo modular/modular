@@ -49,6 +49,7 @@ from ..driver import SequentialBatch, SequentialProposer
 from ..spec_target import Verified
 from .target_adapter import (
     STAGE_BOUNDARY,
+    LazyByMethod,
     SpecGraphTrace,
     TargetAdapter,
     TracedSpecGraph,
@@ -65,6 +66,7 @@ does, because its latent and indexer stay fully resident."""
 __all__ = [
     "HISPARSE_INPUTS",
     "STAGE_BOUNDARY",
+    "LazyByMethod",
     "SpecGraphTrace",
     "TracedSpecGraph",
     "VerifyFn",
@@ -94,6 +96,7 @@ __all__ = [
     "replay_extra",
     "replay_input_types",
     "sequential_proposer",
+    "served_spec_methods",
     "signal_buffer_index",
     "speculates_on_last_stage",
     "successor_replay",
@@ -222,12 +225,24 @@ def has_adapter(target_arch: str) -> bool:
     return _adapter_module(target_arch) is not None
 
 
-def _adapter_if_any(target_arch: str) -> TargetAdapter | None:
-    """Returns the target's adapter, or ``None`` if neither name has one."""
+def served_spec_methods(target_arch: str) -> frozenset[str]:
+    """Returns the speculative methods this target serves.
+
+    Read by a target's own config when it sizes caches or refuses a
+    method, so the answer comes from the adapter the registry holds.
+    """
+    adapter = _adapter_if_any(target_arch)
+    return adapter.served_spec_methods if adapter is not None else frozenset()
+
+
+def _adapter_if_any(
+    target_arch: str, method: str | None = None
+) -> TargetAdapter | None:
+    """Returns the method's adapter, or ``None`` if neither name has one."""
     if has_adapter(target_arch) or has_adapter(
         target_arch.removesuffix("_ModuleV3")
     ):
-        return _target_adapter(target_arch)
+        return _adapter(target_arch, method)
     return None
 
 
@@ -426,14 +441,16 @@ def verifies_per_row(
 
     The layout arguments are the export's; an adapter that declares no
     layout rule serves every layout its method does. A target with no
-    spec adapter wires none.
+    spec adapter wires none. The answer comes from the method's own
+    adapter, not the trunk's.
     """
-    adapter = _adapter_if_any(target_arch)
+    adapter = _adapter_if_any(target_arch, method)
     return (
         adapter is not None
         and method in adapter.per_row_verify_methods
         and per_row_verify_layout_error(
             target_arch,
+            method,
             data_parallel_degree=data_parallel_degree,
             hisparse=hisparse,
             decode_context_parallel_degree=decode_context_parallel_degree,
@@ -467,6 +484,7 @@ def merged_rows_marker(target_arch: str, method: str) -> bool:
 
 def per_row_verify_layout_error(
     target_arch: str,
+    method: str,
     *,
     data_parallel_degree: int,
     hisparse: bool,
@@ -476,9 +494,10 @@ def per_row_verify_layout_error(
     """Returns why the target cannot serve per-row verify on this layout.
 
     An adapter with no layout rule serves every layout, so only an
-    adapter that checked layouts apart refuses any.
+    adapter that checked layouts apart refuses any. The answer comes
+    from the method's own adapter, not the trunk's.
     """
-    adapter = _adapter_if_any(target_arch)
+    adapter = _adapter_if_any(target_arch, method)
     if adapter is None or adapter.per_row_verify_layout_error is None:
         return None
     return adapter.per_row_verify_layout_error(
@@ -522,9 +541,10 @@ def wires_head_score(target_arch: str, method: str) -> bool:
 
     A target with no spec adapter wires none. This is a route capability,
     not a model name: the ``head`` score source is exported only where the
-    drafter mounts the head.
+    drafter mounts the head. The answer comes from the method's own
+    adapter, not the trunk's.
     """
-    adapter = _adapter_if_any(target_arch)
+    adapter = _adapter_if_any(target_arch, method)
     return adapter is not None and method in adapter.head_score_methods
 
 

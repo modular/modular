@@ -42,6 +42,7 @@ from max.nn._graph_ops import (
     mhc_post_supports,
 )
 from max.nn._graph_ops import mhc_post as _mhc_post_kernel
+from max.nn.hyper_connection import collapse_streams, identity_collapse
 from max.nn.kernels import hyper_connection_gates
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping
@@ -136,43 +137,6 @@ def _hc_gates(
     return pre, post, comb.reshape([rows, hc_mult, hc_mult])
 
 
-def _collapse(stream: Tensor, pre_mix: Tensor) -> Tensor:
-    """Weighted-sums the streams down to one copy, accumulating float32.
-
-    ``sum`` keeps the reduced axis at size 1 (max reduction semantics),
-    so the ``[rows, 1, hidden]`` result is squeezed back to a 2-D copy.
-    """
-    return (
-        (pre_mix.unsqueeze(-1) * stream.cast(DType.float32))
-        .sum(axis=1)
-        .squeeze(1)
-    )
-
-
-def _identity_pre_mix(rows: int | Dim, hc_mult: int, ref: Tensor) -> Tensor:
-    """The one-hot mix: ``[rows, 1, 0, 0]``, float32 on ``ref``'s mapping.
-
-    Built from the mapping, never ``ref.device``: a multi-device mesh has
-    no single device, and the mix's rows must follow the stream's
-    placement (per-rank rows under data parallelism).
-    """
-    return F.concat(
-        [
-            F.ones([rows, 1], dtype=DType.float32, device=ref.mapping),
-            F.zeros(
-                [rows, hc_mult - 1], dtype=DType.float32, device=ref.mapping
-            ),
-        ],
-        axis=1,
-    )
-
-
-def _identity_collapse(stream: Tensor, hc_mult: int) -> Tensor:
-    """Collapses by copying stream 0 unweighted (the one-hot ``pre_mix``)."""
-    identity = _identity_pre_mix(stream.shape[0], hc_mult, stream)
-    return _collapse(stream, identity).cast(stream.dtype)
-
-
 def mhc_pre(
     stream: Tensor,
     hc_fn: Tensor,
@@ -242,10 +206,10 @@ def mhc_pre(
         sinkhorn_iters,
     )
     if pre_mix is None:
-        collapsed = _identity_collapse(stream, hc_mult)
+        collapsed = identity_collapse(stream, hc_mult)
     else:
         mix = pre_mix if isinstance(pre_mix, Tensor) else pre
-        collapsed = _collapse(stream, mix).cast(stream.dtype)
+        collapsed = collapse_streams(stream, mix).cast(stream.dtype)
     return post, comb, pre, collapsed
 
 
@@ -463,30 +427,6 @@ def mhc_initial(
         hc_eps,
         sinkhorn_iters,
     )
-
-
-def mhc_final_collapse(stream: Tensor, last_ffn_pre: Tensor) -> Tensor:
-    """Collapses the final stream with the last FFN's ``pre`` -- no ``hc_head``.
-
-    V4.1 has no ``hc_head`` weights: the trunk's last FFN ``hc_post``
-    write-back produces the full un-collapsed stream, and the model output is
-    the plain weighted sum over the stream axis using that same layer's own
-    freshly computed FFN ``pre``, followed by the final ``norm`` (HF
-    the reference). Collapsing the bare FFN output instead would
-    silently skip that layer's write-back.
-
-    Args:
-        stream: The full stream after the last layer's FFN ``post``,
-            ``[rows, hc_mult, hidden]``.
-        last_ffn_pre: The last layer's FFN ``pre`` (the fourth value of the
-            last :func:`mhc_shifted_post_pre` call), float32 ``[rows,
-            hc_mult]``.
-
-    Returns:
-        ``[rows, hidden]``, in ``stream``'s dtype. The caller applies the
-        final RMSNorm.
-    """
-    return _collapse(stream, last_ffn_pre).cast(stream.dtype)
 
 
 def mhc_identity_writeback(

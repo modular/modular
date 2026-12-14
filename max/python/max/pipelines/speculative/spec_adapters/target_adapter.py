@@ -14,10 +14,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
 
 from max.driver import Buffer, Device
 from max.graph import BufferType, TensorType, Value
@@ -497,3 +497,37 @@ class TargetAdapter:
     adapter under the method, through ``_adapter(target_arch, method)``.
     Every other field comes from the trunk adapter, even where its
     accessor takes the method."""
+    served_spec_methods: frozenset[str] = frozenset()
+    """The speculative methods this target serves. Read by a target's
+    own config when it sizes caches or refuses a method, so the answer
+    comes from the adapter the registry holds, not a second list."""
+
+
+_AdapterT = TypeVar("_AdapterT")
+
+
+class LazyByMethod(Mapping[str, _AdapterT]):
+    """One method's adapter, loaded on first lookup.
+
+    A model registers the class with a loader that imports its own
+    method adapter, which imports the registering module back, so the
+    import waits for a pairing to ask for the method.
+    """
+
+    def __init__(self, method: str, load: Callable[[], _AdapterT]) -> None:
+        self._method = method
+        self._load = load
+        self._adapter: _AdapterT | None = None
+
+    def __getitem__(self, key: str) -> _AdapterT:
+        if key != self._method:
+            raise KeyError(key)
+        if self._adapter is None:
+            self._adapter = self._load()
+        return self._adapter
+
+    def __iter__(self) -> Iterator[str]:
+        yield self._method
+
+    def __len__(self) -> int:
+        return 1

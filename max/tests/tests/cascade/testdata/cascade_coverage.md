@@ -20,6 +20,7 @@ it. `--legacy` serves every model on the legacy server.
 | DFlashKimiK25DraftModel                        | text_generation       | python | standard server handling | DFlashKimiK25DraftModel registers no decoder graph by role, which max export needs                |
 | DFlashLagunaForCausalLM                        | text_generation       | python | standard server handling | DFlashLagunaForCausalLM registers no decoder graph by role, which max export needs                |
 | DFlashMiMoV2DraftModel                         | text_generation       | python | standard server handling | DFlashMiMoV2DraftModel registers no decoder graph by role, which max export needs                 |
+| DFlyGlm53DraftModel_ModuleV3                   | text_generation       | python | standard server handling | DFlyGlm53DraftModel_ModuleV3 registers no decoder graph by role, which max export needs           |
 | DFlyHYV4FlashDraftModel                        | text_generation       | python | standard server handling | DFlyHYV4FlashDraftModel registers no decoder graph by role, which max export needs                |
 | DFlyHYV4VLDraftModel                           | text_generation       | python | standard server handling | DFlyHYV4VLDraftModel registers no decoder graph by role, which max export needs                   |
 | DSparkDeepseekV41DraftModel                    | text_generation       | python | standard server handling | DSparkDeepseekV41DraftModel registers no decoder graph by role, which max export needs            |

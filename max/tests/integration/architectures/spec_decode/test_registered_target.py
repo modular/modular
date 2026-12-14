@@ -230,6 +230,78 @@ def test_a_target_with_two_methods_picks_its_adapter_by_method(
         )
 
 
+def test_method_aware_accessors_answer_from_the_methods_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A target whose dfly adapter differs from its trunk answers
+    per-row and head-score questions from the method's own adapter.
+
+    The trunk serves per-row verify and wires a head; the dfly adapter
+    does neither. A method-blind accessor would answer dfly questions
+    from the trunk and export capabilities dfly does not serve.
+    """
+
+    def _layout_error(
+        data_parallel_degree: int, hisparse: bool, dcp: int, n_devices: int
+    ) -> str | None:
+        del hisparse, dcp, n_devices
+        return "no per-row layout" if data_parallel_degree > 1 else None
+
+    def _verify(name: str) -> Any:
+        return lambda *args: name
+
+    trunk = TargetAdapter(
+        verify=_verify("trunk"),
+        per_row_verify_methods=frozenset({"dspark"}),
+        per_row_verify_layout_error=_layout_error,
+        head_score_methods=frozenset({"dspark"}),
+        served_spec_methods=frozenset({"dspark", "dfly"}),
+    )
+    dfly = TargetAdapter(
+        verify=_verify("dfly"),
+        served_spec_methods=frozenset({"dspark", "dfly"}),
+    )
+    _calls(monkeypatch, _NAME)
+    monkeypatch.setattr(
+        spec_adapters,
+        "_target_adapter",
+        lambda arch: replace(trunk, by_method={"dfly": dfly}),
+    )
+    # The trunk's dspark wires per-row verify and a head; dfly does not.
+    assert spec_adapters.verifies_per_row(
+        _NAME, "dspark", data_parallel_degree=1
+    )
+    assert not spec_adapters.verifies_per_row(_NAME, "dfly")
+    assert spec_adapters.wires_head_score(_NAME, "dspark")
+    assert not spec_adapters.wires_head_score(_NAME, "dfly")
+    # The layout rule answers for the method's adapter: the trunk's rule
+    # refuses data parallelism for dspark, and dfly has no rule at all.
+    assert (
+        spec_adapters.per_row_verify_layout_error(
+            _NAME,
+            "dspark",
+            data_parallel_degree=2,
+            hisparse=False,
+            decode_context_parallel_degree=1,
+            n_devices=1,
+        )
+        == "no per-row layout"
+    )
+    assert (
+        spec_adapters.per_row_verify_layout_error(
+            _NAME,
+            "dfly",
+            data_parallel_degree=2,
+            hisparse=False,
+            decode_context_parallel_degree=1,
+            n_devices=1,
+        )
+        is None
+    )
+    # The served-methods accessor reads the adapter the registry holds.
+    assert spec_adapters.served_spec_methods(_NAME) == {"dspark", "dfly"}
+
+
 def test_a_registered_decoder_targets_only_where_spec_decoding_calls_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -149,6 +149,7 @@ from ..module_registration import (
 )
 from ..pipeline_parallel import PipelinedModel
 from ..pipeline_stage import PipelineStage
+from ..registration_dfly import NoOwnKvDraftConfig
 from ..registration_draft import (
     DraftRegistration,
     RegisteredDraftBuilder,
@@ -840,12 +841,14 @@ def route_per_row_verify_layout_error(
 
     It answers before the pipeline is built, from the target variant the
     build would pick; a route with no adapter, or whose adapter declares
-    no layout rule, serves every layout.
+    no layout rule, serves every layout. The answer comes from the
+    method's own adapter, not the trunk's.
     """
     return spec_adapters.per_row_verify_layout_error(
         _route_adapter_arch(
             target_arch, method, draft_arch, prefer_module_v3=prefer_module_v3
         ),
+        method,
         data_parallel_degree=data_parallel_degree,
         hisparse=hisparse,
         decode_context_parallel_degree=decode_context_parallel_degree,
@@ -1016,19 +1019,24 @@ def _kv_tree(
     manager shares every window.
     """
     pool = _first_leaf(target_kv)
-    draft_kv = _config_cls(pairing.draft).construct_kv_params(
-        _draft_checkpoint(pipeline_config).huggingface_config,
-        pipeline_config,
-        list(pool.devices),
-        # Only the target's latent offloads to a HiSparse host mirror; the
-        # draft's cache stays resident.
-        pipeline_config.model.kv_cache.model_copy(
-            update={
-                "kv_cache_page_size": pool.page_size,
-                "hisparse_offload": False,
-            }
-        ),
-        pool.dtype,
+    config_cls = _config_cls(pairing.draft)
+    draft_kv = (
+        None
+        if issubclass(config_cls, NoOwnKvDraftConfig)
+        else config_cls.construct_kv_params(
+            _draft_checkpoint(pipeline_config).huggingface_config,
+            pipeline_config,
+            list(pool.devices),
+            # Only the target's latent offloads to a HiSparse host mirror; the
+            # draft's cache stays resident.
+            pipeline_config.model.kv_cache.model_copy(
+                update={
+                    "kv_cache_page_size": pool.page_size,
+                    "hisparse_offload": False,
+                }
+            ),
+            pool.dtype,
+        )
     )
     # Every leaf is stamped with the draft width; the pool adds a block
     # draft's extra slot itself. A draft whose block outgrows the width it

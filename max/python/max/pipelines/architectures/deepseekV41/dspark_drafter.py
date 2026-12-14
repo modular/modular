@@ -39,6 +39,7 @@ from max import functional as F
 from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
+from max.nn.hyper_connection import mhc_final_collapse
 from max.nn.sequential import ModuleList
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh, Sharded
@@ -53,7 +54,6 @@ from .layers.dspark import (
 )
 from .layers.dspark_moe import DSparkMoE
 from .layers.mhc import (
-    mhc_final_collapse,
     mhc_fused_post_pre,
     mhc_identity_writeback,
     mhc_post,
