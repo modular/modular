@@ -272,7 +272,7 @@ struct Span[
     @inline(.nodebug)
     @stable(since="1.0")
     def __init__(out self):
-        """Create an empty / zero-length span."""
+        """Creates an empty / zero-length span."""
         self._data = Self._PointerType.unsafe_dangling()
         self._len = 0
 
@@ -323,7 +323,7 @@ struct Span[
         /,
         out self: Span[Self.T, List[Self.T]._InteriorOrigin[list_origin]],
     ):
-        """Construct a `Span` from a `List`.
+        """Constructs a `Span` from a `List`.
 
         The span carries the list's interior origin. Mutating or reassigning
         the list can move its storage, so the compiler rejects any use of the
@@ -345,7 +345,7 @@ struct Span[
         ref[Self.origin, Self.address_space] array: Array[Self.T, _],
         /,
     ):
-        """Construct a `Span` from an `Array`.
+        """Constructs a `Span` from an `Array`.
 
         Args:
             array: The array to which the span refers.
@@ -439,7 +439,7 @@ struct Span[
     def __getitem__(
         self, slice: ContiguousSlice
     ) -> Self __accesses(none Self.origin):
-        """Get a new span from a slice of the current span.
+        """Gets a new span from a slice of the current span.
 
         Aborts if `slice`'s start or end index is out of bounds (valid range is
         `0` to `len(self)`, inclusive), or if start is greater than end.
@@ -479,7 +479,7 @@ struct Span[
     ) -> Self.IteratorType[origin_of(self)] where (
         Self.address_space == .generic
     ):
-        """Get an iterator over the elements of the `Span`.
+        """Gets an iterator over the elements of the `Span`.
 
         Returns:
             An iterator over the elements of the `Span`.
@@ -497,7 +497,7 @@ struct Span[
     ) -> _SpanIter[
         downcast[Self.T, Copyable], Self.origin, forward=False
     ] where (Self.address_space == .generic) __accesses(none Self.origin):
-        """Iterate backwards over the `Span`.
+        """Iterates backwards over the `Span`.
 
         Returns:
             A reversed iterator of the `Span` elements.
@@ -532,7 +532,7 @@ struct Span[
         self: Span[Scalar[dtype], _, address_space=_],
         value: Scalar[dtype],
     ) -> Bool __accesses(imm self.origin):
-        """Verify if a given value is present in the Span.
+        """Verifies if a given value is present in the Span.
 
         Parameters:
             dtype: The DType of the scalars stored in the Span.
@@ -573,7 +573,7 @@ struct Span[
     def __contains__(
         self: Span[Self.T, _], value: Self.T
     ) -> Bool where conforms_to(Self.T, Equatable):
-        """Verify if a given value is present in the span.
+        """Verifies if a given value is present in the span.
 
         Performs a linear scan over all elements comparing with `==`.
 
@@ -604,7 +604,7 @@ struct Span[
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable) and Self.address_space == .generic:
-        """Write this span to a `Writer`.
+        """Writes this span to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -615,7 +615,7 @@ struct Span[
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable) and Self.address_space == .generic:
-        """Write this span to a `Writer`.
+        """Writes this span to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -678,7 +678,7 @@ struct Span[
 
     @inline(.always)
     def as_imm(self) -> Self.Immutable __accesses(none Self.origin):
-        """Return an immutable version of this `Span`.
+        """Returns an immutable version of this `Span`.
 
         Returns:
             An immutable version of the same `Span`.
@@ -744,7 +744,7 @@ struct Span[
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
         none Self.origin
     ):
-        """Get a reference to the element at `index` without bounds checking.
+        """Gets a reference to the element at `index` without bounds checking.
 
         Args:
             idx: The index of the element to get.
@@ -823,7 +823,7 @@ struct Span[
                 self[i] = other[i].copy()
 
     def __bool__(self) -> Bool __accesses(none Self.origin):
-        """Check if a span is non-empty.
+        """Checks if a span is non-empty.
 
         Returns:
            True if a span is non-empty, False otherwise.
@@ -843,7 +843,7 @@ struct Span[
     ) -> Bool where (
         conforms_to(Self.T, Equatable) and Self.address_space == .generic
     ):
-        """Verify if span is equal to another span with the same origin.
+        """Verifies if span is equal to another span with the same origin.
 
         Args:
             rhs_same_origin: The span to compare against.
@@ -865,7 +865,7 @@ struct Span[
     ) -> Bool where (
         conforms_to(Self.T, Equatable) and Self.address_space == .generic
     ):
-        """Verify if span is not equal to another span with the same origin.
+        """Verifies if span is not equal to another span with the same origin.
 
         Args:
             rhs_same_origin: The span to compare against.
@@ -890,7 +890,7 @@ struct Span[
         self: Span[Self.T, _],
         other: Span[Self.T, _],
     ) -> Bool where conforms_to(Self.T, Equatable):
-        """Verify if span is equal to another span.
+        """Verifies if span is equal to another span.
 
         Args:
             other: The span to compare against.
@@ -918,7 +918,7 @@ struct Span[
         self: Span[Self.T, _],
         other: Span[Self.T, _],
     ) -> Bool where conforms_to(Self.T, Equatable):
-        """Verify if span is not equal to another span.
+        """Verifies if span is not equal to another span.
 
         Args:
             other: The span to compare against.
@@ -938,7 +938,7 @@ struct Span[
         or conforms_to(Self.T, TrivialRegisterPassable)
     ):
         """
-        Fill the memory that a span references with a given value.
+        Fills the memory that a span references with a given value.
 
         Args:
             value: The value to assign to each element.
@@ -968,7 +968,7 @@ struct Span[
     def unsafe_swap_elements(
         self: MutSpan[Self.T, _], a: Int, b: Int
     ) where conforms_to(Self.T, Movable):
-        """Swap the values at indices `a` and `b` without performing bounds checking.
+        """Swaps the values at indices `a` and `b` without performing bounds checking.
 
         Args:
             a: The first element's index.
@@ -1000,7 +1000,7 @@ struct Span[
         self: MutSpan[Self.T, _], a: Int, b: Int
     ) raises where conforms_to(Self.T, Movable):
         """
-        Swap the values at indices `a` and `b`.
+        Swaps the values at indices `a` and `b`.
 
         Args:
             a: The first argument index.
@@ -1051,7 +1051,7 @@ struct Span[
 
     @__allow_legacy_custom_self_type
     def reverse[dtype: DType, //](self: MutSpan[Scalar[dtype], _]):
-        """Reverse the elements of the `Span` inplace.
+        """Reverses the elements of the `Span` inplace.
 
         Parameters:
             dtype: The DType of the scalars the `Span` stores.
@@ -1091,7 +1091,7 @@ struct Span[
         self: MutSpan[Scalar[dtype], _],
         func: Some[def[w: SIMDLength](SIMD[dtype, w]) -> SIMD[dtype, w]],
     ):
-        """Apply the function to the `Span` inplace.
+        """Applies the function to the `Span` inplace.
 
         Parameters:
             dtype: The DType.
@@ -1129,7 +1129,7 @@ struct Span[
         *,
         cond: Some[def[w: SIMDLength](SIMD[dtype, w]) -> SIMD[.bool, w]],
     ):
-        """Apply the function to the `Span` inplace where the condition is
+        """Applies the function to the `Span` inplace where the condition is
         `True`.
 
         Parameters:
@@ -1234,7 +1234,7 @@ struct Span[
         //,
         F: def[w: SIMDLength](v: SIMD[dtype, w]) -> SIMD[.bool, w],
     ](self: Span[Scalar[dtype], _, address_space=_], func: F) -> Int:
-        """Count the amount of times the function returns `True`.
+        """Counts the amount of times the function returns `True`.
 
         Parameters:
             dtype: The DType.

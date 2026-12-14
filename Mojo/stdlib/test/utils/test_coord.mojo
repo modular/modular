@@ -124,7 +124,7 @@ def test_construction_from_array_narrow_dtype() raises:
 
 
 def to_int[T: CoordLike](c: T) -> Int:
-    """Convert any scalar coordinate value to an `Int`.
+    """Converts any scalar coordinate value to an `Int`.
 
     Exercising the conversion through a `CoordLike` bound, rather than on a
     concrete type, is what `CoordLike` deriving from `Intable` enables.

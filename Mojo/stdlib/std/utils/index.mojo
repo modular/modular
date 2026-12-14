@@ -643,7 +643,7 @@ struct IndexList[size: Int, *, element_type: DType = .int64](
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `IndexList` to a writer.
+        """Writes the repr of this `IndexList` to a writer.
 
         Args:
             writer: The object to write to.

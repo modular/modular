@@ -25,7 +25,7 @@ from std.benchmark import Bench, BenchConfig, Bencher, BenchId, black_box, keep
 # Benchmark Data
 # ===-----------------------------------------------------------------------===#
 def make_string(length: Int, filename: String) -> String:
-    """Make a `String` made of items in the `./data` directory.
+    """Makes a `String` made of items in the `./data` directory.
 
     Args:
         length: The length in bytes of the resulting `String`. If == 0 -> the

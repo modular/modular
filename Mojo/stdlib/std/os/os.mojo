@@ -93,7 +93,7 @@ struct _DirHandle:
     var _handle: OpaquePointer[MutUntrackedOrigin]
 
     def __init__(out self, var path: String) raises IOError:
-        """Construct the _DirHandle using the path provided.
+        """Constructs the _DirHandle using the path provided.
 
         Args:
           path: The path to open.
@@ -179,7 +179,7 @@ struct _DirHandle:
 # getuid
 # ===----------------------------------------------------------------------=== #
 def getuid() -> Int:
-    """Retrieve the user ID of the calling process.
+    """Retrieves the user ID of the calling process.
 
     Returns:
         The user ID of the calling process.

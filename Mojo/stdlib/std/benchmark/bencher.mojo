@@ -402,7 +402,7 @@ struct BenchConfig(Copyable):
 
         # TODO: This function should move out of BenchConfig and be part of update_bench_config_args.
         def argparse() raises {mut self}:
-            """Parse cmd line args to define benchmark configuration."""
+            """Parses cmd line args to define benchmark configuration."""
 
             var args = argv()
             var i = 1
@@ -643,7 +643,7 @@ struct Bench(Writable):
         self.info_vec = List[BenchmarkInfo]()
 
         def argparse() {mut self}:
-            """Parse cmd line args to define benchmark configuration."""
+            """Parses cmd line args to define benchmark configuration."""
 
             var args = argv()
             for i in range(len(args)):
@@ -674,7 +674,7 @@ struct Bench(Writable):
 
     def append_output_suffix(mut self, suffix: String):
         """
-        Append a suffix string to output file name.
+        Appends a suffix string to output file name.
 
         Args:
             suffix: Suffix string to append to output file name.
@@ -1272,7 +1272,7 @@ struct Bencher(RegisterPassable):
     def _iter_setup[
         T: Movable
     ](mut self, *, setup: Some[def() -> T], benchmark: Some[def(var T)]):
-        """Run the benchmark function using the output from setup."""
+        """Runs the benchmark function using the output from setup."""
         for _ in range(self.num_iters):
             var setup = black_box(take=setup())
             var start = std.time.perf_counter_ns()

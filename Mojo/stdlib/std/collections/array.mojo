@@ -407,7 +407,7 @@ struct Array[T: AnyType, length: Int](
     def __init__[
         address_space: AddressSpace, //
     ](out[address_space] self, *, uninitialized: Bool):
-        """Create an Array with uninitialized memory.
+        """Creates an Array with uninitialized memory.
 
         Parameters:
             address_space: The address space of the array.
@@ -1407,7 +1407,7 @@ struct Array[T: AnyType, length: Int](
         return Self.IteratorOwnedType(self^)
 
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over elements of the array, returning immutable references.
+        """Iterates over elements of the array, returning immutable references.
 
         Returns:
             An iterator of immutable references to the array elements.
@@ -1427,7 +1427,7 @@ struct Array[T: AnyType, length: Int](
         origin_of(self),
         False,
     ] where conforms_to(Self.T, Copyable):
-        """Iterate over elements of the array in reverse order, returning
+        """Iterates over elements of the array in reverse order, returning
         immutable references.
 
         Returns:

@@ -330,7 +330,7 @@ def _memcpy_impl(
 def unsafe_memcpy[
     T: AnyType
 ](*, dest: MutPointer[T, _], src: Pointer[T, _], count: Int,):
-    """Copy `count * size_of[T]()` bytes from src to dest.
+    """Copies `count * size_of[T]()` bytes from src to dest.
 
     The dest and src memory must **not** overlap. For potentially
     overlapping memory regions, use `unsafe_memmove`.
@@ -372,7 +372,7 @@ def unsafe_memcpy[
 def unsafe_memmove[
     T: AnyType
 ](*, dest: MutPointer[T, _], src: ImmPointer[T, _], count: Int,):
-    """Copy `count * size_of[T]()` bytes from src to dest.
+    """Copies `count * size_of[T]()` bytes from src to dest.
 
     Unlike `unsafe_memcpy`, the memory regions are allowed to overlap.
 
@@ -581,7 +581,7 @@ def unsafe_uninit_move_n[
     *,
     overlapping: Bool,
 ](*, dest: MutPointer[T, _], src: MutPointer[T, _], count: Int,):
-    """Move `count` values from `src` into memory at `dest`.
+    """Moves `count` values from `src` into memory at `dest`.
 
     This function transfers ownership of `count` values from the source memory
     to the destination memory. After this call, the source values should be
@@ -648,7 +648,7 @@ def unsafe_uninit_copy_n[
     *,
     overlapping: Bool,
 ](*, dest: MutPointer[T, _], src: ImmPointer[T, _], count: Int,):
-    """Copy `count` values from `src` into memory at `dest`.
+    """Copies `count` values from `src` into memory at `dest`.
 
     This function creates copies of `count` values from the source memory in the
     destination memory. After this call, both source and destination values are
@@ -705,7 +705,7 @@ def unsafe_uninit_copy_n[
 
 @inline(.always)
 def unsafe_destroy_n[T: Deinitable](pointer: MutPointer[T, _], count: Int):
-    """Destroy `count` initialized values at `pointer`.
+    """Destroys `count` initialized values at `pointer`.
 
     This function runs the destructor for each of the `count` values, leaving
     the memory uninitialized.

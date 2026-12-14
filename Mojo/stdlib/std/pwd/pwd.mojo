@@ -67,7 +67,7 @@ struct Passwd(Copyable, Writable):
 
 
 def getpwuid(uid: Int) raises -> Passwd:
-    """Retrieve the password database entry for a given user ID.
+    """Retrieves the password database entry for a given user ID.
 
     Args:
         uid: The user ID for which to retrieve the password database entry.

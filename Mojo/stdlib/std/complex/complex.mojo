@@ -288,7 +288,7 @@ struct ComplexSIMD[dtype: DType, length: SIMDLength](
 
     @inline(.always)
     def conj(self) -> Self:
-        """Return the complex conjugate of self.
+        """Returns the complex conjugate of self.
 
         Returns:
             The complex conjugate of self.

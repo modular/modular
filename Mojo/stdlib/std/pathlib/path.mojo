@@ -210,7 +210,7 @@ struct Path(
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `Path` to a writer.
+        """Writes the repr of this `Path` to a writer.
 
         Writes the path in the format `Path('...')`.
 

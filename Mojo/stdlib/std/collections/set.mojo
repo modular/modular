@@ -118,7 +118,7 @@ struct Set[
     # ===-------------------------------------------------------------------===#
 
     def __init__(out self) where conforms_to(Self.S, Defaultable):
-        """Construct an empty set."""
+        """Constructs an empty set."""
         self._data = Dict[Self.T, NoneType, Self.S]()
 
     def __init__(
@@ -144,7 +144,7 @@ struct Set[
         and conforms_to(Self.T, Deinitable)
         and conforms_to(Self.S, Defaultable)
     ):
-        """Construct a set from initial elements.
+        """Constructs a set from initial elements.
 
         Args:
             values: The initial elements of the set.
@@ -164,7 +164,7 @@ struct Set[
         and conforms_to(Self.T, Deinitable)
         and conforms_to(Self.S, Defaultable)
     ):
-        """Construct a set from a List of values.
+        """Constructs a set from a List of values.
 
         Args:
             values: A list of values to add to the set.
@@ -176,7 +176,7 @@ struct Set[
     def deinit_with(
         deinit self, deinit_func: Some[def(var Self.T)], /
     ) where conforms_to(Self.S, Deinitable):
-        """Consume the set, deinitializing each element with a closure.
+        """Consumes the set, deinitializing each element with a closure.
 
         Use this to tear down a `Set` whose element type is not
         `Deinitable`.
@@ -477,7 +477,7 @@ struct Set[
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Writable):
-        """Write this set to a `Writer`.
+        """Writes this set to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -488,7 +488,7 @@ struct Set[
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Copyable) and conforms_to(Self.T, Writable):
-        """Write this set to a `Writer`.
+        """Writes this set to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -538,7 +538,7 @@ struct Set[
     def __iter__(
         ref self,
     ) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over elements of the set, returning immutable references.
+        """Iterates over elements of the set, returning immutable references.
 
         Returns:
             An iterator of immutable references to the set elements.
@@ -770,7 +770,7 @@ struct Set[
     def issubset(
         self, other: Self, /
     ) -> Bool where conforms_to(Self.T, Copyable):
-        """Check if this set is a subset of another set.
+        """Checks if this set is a subset of another set.
 
         Args:
             other: Another Set instance to check against.
@@ -790,7 +790,7 @@ struct Set[
     def isdisjoint(
         self, other: Self, /
     ) -> Bool where conforms_to(Self.T, Copyable):
-        """Check if this set is disjoint with another set.
+        """Checks if this set is disjoint with another set.
 
         Args:
             other: Another Set instance to check against.
@@ -807,7 +807,7 @@ struct Set[
     def issuperset(
         self, other: Self, /
     ) -> Bool where conforms_to(Self.T, Copyable):
-        """Check if this set is a superset of another set.
+        """Checks if this set is a superset of another set.
 
         Args:
             other: Another Set instance to check against.
@@ -895,7 +895,7 @@ struct Set[
         self._data.clear()
 
     def clear_with(mut self, destroy_func: Some[def(var Self.T)], /):
-        """Remove all elements, disposing each with a closure.
+        """Removes all elements, disposing each with a closure.
 
         The closure counterpart of `clear`: instead of destroying each element
         in place, it hands each element to `destroy_func`. Use this to clear a

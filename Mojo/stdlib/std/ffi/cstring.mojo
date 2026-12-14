@@ -58,7 +58,7 @@ struct CStringSpan[origin: ImmOrigin](
         *,
         unsafe_from_ptr: Pointer[c_char, Self.origin],
     ):
-        """Construct a `CStringSpan` from a `Pointer`.
+        """Constructs a `CStringSpan` from a `Pointer`.
 
         Args:
             unsafe_from_ptr: The `Pointer` to construct the `CStringSpan` from.
@@ -94,7 +94,7 @@ struct CStringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __init__(out self, span: StringSpan[Self.origin]) raises:
-        """Construct a `CStringSpan` from a `StringSpan`.
+        """Constructs a `CStringSpan` from a `StringSpan`.
 
         Args:
             span: The `StringSpan` to construct the `CStringSpan` from.
@@ -122,7 +122,7 @@ struct CStringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __init__(out self, span: Span[Byte, Self.origin]) raises:
-        """Construct a `CStringSpan` from a `Span[Byte]`.
+        """Constructs a `CStringSpan` from a `Span[Byte]`.
 
         Args:
             span: The `Span[Byte]` to construct the `CStringSpan` from.
@@ -137,7 +137,7 @@ struct CStringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __eq__(self, rhs_same: Self) -> Bool:
-        """Compare two `CStringSpan`s for equality.
+        """Compares two `CStringSpan`s for equality.
 
         Args:
             rhs_same: The `CStringSpan` to compare against.
@@ -149,7 +149,7 @@ struct CStringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __eq__(self, rhs: CStringSpan) -> Bool:
-        """Compare two `CStringSpan`s for equality.
+        """Compares two `CStringSpan`s for equality.
 
         Args:
             rhs: The `CStringSpan` to compare against.
@@ -171,7 +171,7 @@ struct CStringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __ne__(self, rhs: CStringSpan) -> Bool:
-        """Compare two `CStringSpan`s for inequality.
+        """Compares two `CStringSpan`s for inequality.
 
         Args:
             rhs: The `CStringSpan` to compare against.
@@ -183,7 +183,7 @@ struct CStringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def __len__(self) -> Int:
-        """Get the length of the C string. Like C's strlen this does not include
+        """Gets the length of the C string. Like C's strlen this does not include
         the nul terminator.
 
         Returns:
@@ -192,7 +192,7 @@ struct CStringSpan[origin: ImmOrigin](
         return Int(_unsafe_strlen(self._data.unsafe_bitcast[Byte]()))
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the `CStringSpan` to a `Writer`, the nul terminator is
+        """Writes the `CStringSpan` to a `Writer`, the nul terminator is
         omitted.
 
         Args:
@@ -202,7 +202,7 @@ struct CStringSpan[origin: ImmOrigin](
         writer.write_string(StringSpan(unsafe_from_utf8=self.as_bytes()))
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of this `CStringSpan` to a `Writer`.
+        """Writes the string representation of this `CStringSpan` to a `Writer`.
 
         Args:
             writer: The `Writer` to write the `CStringSpan` to.
@@ -211,7 +211,7 @@ struct CStringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def ptr(self) -> Pointer[c_char, Self.origin]:
-        """Get a pointer to the underlying `CStringSpan`.
+        """Gets a pointer to the underlying `CStringSpan`.
 
         Returns:
             A pointer to the underlying `CStringSpan`.
@@ -220,7 +220,7 @@ struct CStringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def as_bytes(self) -> Span[Byte, Self.origin]:
-        """Get a span of the underlying `CStringSpan` as bytes.
+        """Gets a span of the underlying `CStringSpan` as bytes.
 
         The returned span does not include the nul terminator.
         If you want a byte span including the nul terminator, use
@@ -236,7 +236,7 @@ struct CStringSpan[origin: ImmOrigin](
 
     @inline(.always)
     def as_bytes_with_nul(self) -> Span[Byte, Self.origin]:
-        """Get a span of the underlying `CStringSpan` as bytes including the
+        """Gets a span of the underlying `CStringSpan` as bytes including the
         nul terminator.
 
         If you want a byte span not including the nul terminator, use

@@ -24,7 +24,7 @@ trait PathLike:
     """A trait representing file system paths."""
 
     def __fspath__(self) -> String:
-        """Return the file system path representation of the object.
+        """Returns the file system path representation of the object.
 
         Returns:
           The file system path representation as a string.

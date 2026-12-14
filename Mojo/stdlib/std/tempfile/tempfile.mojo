@@ -50,7 +50,7 @@ def _get_random_name(size: Int = 8) -> String:
 
 
 def _candidate_tempdir_list() -> List[String]:
-    """Generate a list of candidate temporary directories which
+    """Generates a list of candidate temporary directories which
     _get_default_tempdir will try."""
 
     var dirlist = List[String]()
@@ -76,7 +76,7 @@ def _candidate_tempdir_list() -> List[String]:
 
 
 def _get_default_tempdir() raises -> String:
-    """Calculate the default directory to use for temporary files.
+    """Calculates the default directory to use for temporary files.
 
     We determine whether or not a candidate temp dir is usable by
     trying to create and write to a file in that directory.  If this
@@ -122,7 +122,7 @@ def _try_to_create_file(dir: StringSpan) -> Bool:
 
 
 def gettempdir() -> Optional[String]:
-    """Return the default directory to use for temporary files.
+    """Returns the default directory to use for temporary files.
 
     Returns:
         The name of the default temporary directory.
@@ -147,7 +147,7 @@ def gettempdir() -> Optional[String]:
 def mkdtemp(
     suffix: String = "", prefix: String = "tmp", dir: Optional[String] = None
 ) raises -> String:
-    """Create a temporary directory.
+    """Creates a temporary directory.
 
     Caller is responsible for deleting the directory when done with it.
 
@@ -297,7 +297,7 @@ struct TemporaryDirectory:
         dir: Optional[String] = None,
         ignore_cleanup_errors: Bool = False,
     ) raises:
-        """Create a temporary directory.
+        """Creates a temporary directory.
 
         Can be used as a context manager. When used as a context manager,
         the directory is removed when the context manager exits.
@@ -386,7 +386,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         dir: Optional[String] = None,
         delete: Bool = True,
     ) raises:
-        """Create a named temporary file.
+        """Creates a named temporary file.
 
         This is a wrapper around a `FileHandle`,
         `os.remove()` is called in the `close()` method if `delete` is True.
@@ -516,8 +516,8 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         return self._file_handle.read(size)
 
     def read_bytes(self, size: Int = -1) raises -> List[UInt8]:
-        """Read from file buffer until we have `size` characters or we hit EOF.
-        If `size` is negative or omitted, read until EOF.
+        """Reads from file buffer until we have `size` characters or we hit EOF.
+        If `size` is negative or omitted, reads until EOF.
 
         Args:
             size: Requested number of bytes to read.
@@ -595,7 +595,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
         return self._file_handle.seek(offset, whence)
 
     def write[*Ts: Writable](mut self, *args: *Ts):
-        """Write a sequence of Writable arguments to the provided Writer.
+        """Writes a sequence of Writable arguments to the provided Writer.
 
         Parameters:
             Ts: Types of the provided argument sequence.
@@ -629,7 +629,7 @@ struct NamedTemporaryFile(Movable, _FieldNicheable):
     @inline(.always)
     def write_bytes(mut self, bytes: Span[Byte, _]):
         """
-        Write a span of bytes to the file.
+        Writes a span of bytes to the file.
 
         Args:
             bytes: The byte span to write to this file.

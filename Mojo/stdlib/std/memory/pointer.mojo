@@ -537,7 +537,7 @@ struct Pointer[
     @doc_hidden
     @inline(.always)
     def __init__(out self, *, kgen_pointer: Self._mlir_kgen_pointer_type):
-        """Create a pointer from a low-level KGEN pointer.
+        """Creates a pointer from a low-level KGEN pointer.
 
         Args:
             kgen_pointer: The raw pointer to wrap.
@@ -556,7 +556,7 @@ struct Pointer[
     @inline(.always)
     @stable(since="1.3")
     def __init__(out self, *, unsafe_from_address: Int):
-        """Create a pointer from a raw address.
+        """Creates a pointer from a raw address.
 
         On a CPU, aborts if `unsafe_from_address` is `0`: `Pointer` is
         non-nullable. Use `Optional[Pointer]` to model an absent address. An
@@ -603,7 +603,7 @@ struct Pointer[
     @inline(.always)
     @doc_hidden
     def __init__(out self, *, unsafe_from_address: IntLiteral):
-        """Create a pointer from a raw address.
+        """Creates a pointer from a raw address.
 
         This checks at compile time if the address is invalid and emits a compilation error.
         """
@@ -652,7 +652,7 @@ struct Pointer[
         *,
         ref[Self.origin] unchecked_downcast_value: PythonObject,
     ):
-        """Downcast a `PythonObject` known to contain a Mojo object to a pointer.
+        """Downcasts a `PythonObject` known to contain a Mojo object to a pointer.
 
         This operation is only valid if the provided Python object contains
         an initialized Mojo object of matching type.
@@ -702,7 +702,7 @@ struct Pointer[
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
         none Self.origin
     ):
-        """Return a reference to the underlying data.
+        """Returns a reference to the underlying data.
 
         Returns:
             A reference to the value.
@@ -715,7 +715,7 @@ struct Pointer[
     ) -> ref[Self.origin, Self.address_space] Self.T __accesses(
         none Self.origin
     ):
-        """Return a reference to the underlying data, offset by the given index.
+        """Returns a reference to the underlying data, offset by the given index.
 
         Args:
             unsafe_offset: The number of elements of `T` to offset by.
@@ -739,7 +739,7 @@ struct Pointer[
     ](self, *, unsafe_offset: I) -> ref[
         Self.origin, Self.address_space
     ] Self.T __accesses(none Self.origin):
-        """Return a reference to the underlying data, offset by the given index.
+        """Returns a reference to the underlying data, offset by the given index.
 
         Parameters:
             I: A type that can be used as an index.
@@ -770,7 +770,7 @@ struct Pointer[
     ](self, offset: I) -> ref[
         Self.origin, Self.address_space
     ] Self.T __accesses(none Self.origin):
-        """Return a reference to the underlying data, offset by the given index.
+        """Returns a reference to the underlying data, offset by the given index.
 
         Parameters:
             I: A type that can be used as an index.
@@ -854,7 +854,7 @@ struct Pointer[
     @inline(.nodebug)
     @deprecated(use=unsafe_offset)
     def __add__[I: Indexer, //](self, offset: I) -> Self:
-        """Return a pointer at an offset from the current one.
+        """Returns a pointer at an offset from the current one.
 
         Parameters:
             I: A type that can be used as an index.
@@ -1191,7 +1191,7 @@ struct Pointer[
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of the Pointer.
+        """Writes the string representation of the Pointer.
 
         Args:
             writer: The object to write to.
@@ -1433,7 +1433,7 @@ struct Pointer[
     def swap_pointees[
         U: Movable
     ](self: MutPointer[U, _], other: MutPointer[U, _],):
-        """Swap the values at the pointers.
+        """Swaps the values at the pointers.
 
         This function assumes that `self` and `other` _may_ overlap in memory.
         If that is not the case, or when references are available, you should
@@ -1488,7 +1488,7 @@ struct Pointer[
 
     @inline(.nodebug)
     def unsafe_as_noalias(self) -> Self:
-        """Cast the pointer to a new pointer that is known not to locally alias
+        """Casts the pointer to a new pointer that is known not to locally alias
         any other pointer. In other words, the pointer transitively does not
         comptime any other memory value declared in the local function context.
 
@@ -2450,7 +2450,7 @@ struct Pointer[
         and Self.address_space == .generic
         and conforms_to(Self.T, Movable)
     ):
-        """Move the value at the pointer out, leaving it uninitialized.
+        """Moves the value at the pointer out, leaving it uninitialized.
 
         This performs a _consuming_ move, ending the origin of the value stored
         in this pointer memory location. Subsequent reads of this pointer are
@@ -2541,7 +2541,7 @@ struct Pointer[
         and conforms_to(Self.T, Movable)
         and is_trivially_deinitable[Self.T]
     ):
-        """Write `value` into the pointer location, moving from `value`.
+        """Writes `value` into the pointer location, moving from `value`.
 
         Unlike `unsafe_write()`, this is safe to call even when the pointee
         already holds a live value: `Self.T` is constrained to be trivially
@@ -2588,7 +2588,7 @@ struct Pointer[
         )
         and conforms_to(Self.T, Movable)
     ):
-        """Write `value` into the pointer location, moving from `value`.
+        """Writes `value` into the pointer location, moving from `value`.
 
         The pointer memory location is assumed to contain uninitialized data,
         and consequently the current contents of this pointer are not
@@ -2645,7 +2645,7 @@ struct Pointer[
         )
         and conforms_to(Self.T, Copyable)
     ):
-        """Write a copy of `copy` into the pointer location.
+        """Writes a copy of `copy` into the pointer location.
 
         The pointer memory location is assumed to contain uninitialized data,
         and consequently the current contents of this pointer are not deinitialized

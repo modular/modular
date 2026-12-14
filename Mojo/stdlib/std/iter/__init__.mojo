@@ -1201,7 +1201,7 @@ def chain[
     *iterables: *Ts,
     out res: _ChainedIterator[*_iterable_to_iterator[iterables.origin, *Ts]],
 ) where _all_yield_same_ref[iterables.origin, *Ts]:
-    """Chain multiple iterables that return the same type.
+    """Chains multiple iterables that return the same type.
 
     Parameters:
         Ts: The iterator types.
@@ -1227,7 +1227,7 @@ def chain[
     var *iterables: *Ts,
     out res: _ChainedIterator[*_iterable_owned_to_iterator[*Ts]],
 ) where _all_yield_same_owned[*Ts]:
-    """Chain multiple iterables that return the same type.
+    """Chains multiple iterables that return the same type.
 
     Parameters:
         Ts: The iterator types.

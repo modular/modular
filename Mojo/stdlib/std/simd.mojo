@@ -811,7 +811,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     def __init__[
         T: Intable, target_dtype: DType = DType.int
     ](out self: Scalar[target_dtype], value: T):
-        """Initialize an integer scalar from an intable value.
+        """Initializes an integer scalar from an intable value.
 
         Parameters:
             T: The Intable type.
@@ -838,7 +838,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def __init__[T: IntableRaising](out self: Int, value: T) raises:
-        """Initialize from a raising intable value.
+        """Initializes from a raising intable value.
 
         Parameters:
             T: The IntableRaising type.
@@ -855,7 +855,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     def __init__[
         other_dtype: DType, //
     ](out self, value: SIMD[other_dtype, Self.length], /):
-        """Initialize from another SIMD of the same size. If the value
+        """Initializes from another SIMD of the same size. If the value
         passed is a scalar, you can initialize a SIMD vector with more elements.
 
         Parameters:
@@ -931,7 +931,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.always)
     def __init__[T: Floatable, //](out self: Float64, value: T, /):
-        """Initialize a Float64 from a type conforming to Floatable.
+        """Initializes a Float64 from a type conforming to Floatable.
 
         Parameters:
             T: The Floatable type.
@@ -945,7 +945,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     def __init__[
         T: FloatableRaising, //
     ](out self: Float64, value: T, /) raises:
-        """Initialize a Float64 from a type conforming to FloatableRaising.
+        """Initializes a Float64 from a type conforming to FloatableRaising.
 
         Parameters:
             T: The FloatableRaising type.
@@ -1163,7 +1163,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.always)
     def __init__(out self: Self, *, py: PythonObject) raises:
-        """Initialize a SIMD value from a PythonObject.
+        """Initializes a SIMD value from a PythonObject.
 
         Args:
             py: The PythonObject to convert.
@@ -2254,7 +2254,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     @doc_hidden
     @always_inline("builtin")
     def __mlir_index__(self) -> __mlir_type.index:
-        """Convert to index.
+        """Converts to index.
 
         Returns:
             The corresponding __mlir_type.index value.
@@ -2412,7 +2412,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.always)
     def __ceildiv__(self, denominator: Self) -> Self:
-        """Return the rounded-up result of dividing self by denominator.
+        """Returns the rounded-up result of dividing self by denominator.
 
 
         Args:
@@ -2710,7 +2710,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the string representation of the SIMD value.
+        """Writes the string representation of the SIMD value.
 
         Args:
             writer: The value to write to.
@@ -2739,7 +2739,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     def write_padded[
         W: Writer
     ](self, mut writer: W, width: Int) where self.dtype.is_integral():
-        """Write the integral SIMD with each element right-aligned to a set
+        """Writes the integral SIMD with each element right-aligned to a set
         padding. No additional space between elements is inserted.
 
         Parameters:
@@ -3913,7 +3913,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
     @staticmethod
     @inline(.nodebug)
     def __len__() -> Int:
-        """Get the length (always 1 for scalar types).
+        """Gets the length (always 1 for scalar types).
 
         Returns:
             Always returns 1.
@@ -3926,7 +3926,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def product(self) -> Scalar[Self.dtype]:
-        """Calculate the product (returns the value for scalar types).
+        """Calculates the product (returns the value for scalar types).
 
         Returns:
             The integer value.
@@ -3939,7 +3939,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def sum(self) -> Scalar[Self.dtype]:
-        """Calculate the sum (returns the value for scalar types).
+        """Calculates the sum (returns the value for scalar types).
 
         Returns:
             The integer value.
@@ -3952,7 +3952,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def value(self) -> Scalar[Self.dtype]:
-        """Get the scalar value.
+        """Gets the scalar value.
 
         Returns:
             The runtime integer value.
@@ -3966,7 +3966,7 @@ struct SIMD[dtype: DType, length: SIMDLength](
 
     @inline(.nodebug)
     def tuple(var self) -> Coord[*Self.ParamListType]:
-        """Get as a tuple (not valid for `Scalar` CoordLike).
+        """Returns this value as a tuple (not valid for `Scalar` CoordLike).
 
         Returns:
             Never returns; aborts at compile time.
@@ -4155,7 +4155,7 @@ def _convert_f32_to_float8_ue8m0[
     //,
     target: DType,
 ](val: SIMD[dtype, size],) -> SIMD[target, size]:
-    """Convert float32 to float8_e8m0fnu (UE8M0).
+    """Converts float32 to float8_e8m0fnu (UE8M0).
 
     Rounds toward +infinity, matching CUTLASS.
     """
@@ -4184,7 +4184,7 @@ def _convert_float8_ue8m0_to_f32[
     //,
     target: DType,
 ](val: SIMD[dtype, size]) -> SIMD[target, size]:
-    """Convert float8_e8m0fnu to float32.
+    """Converts float8_e8m0fnu to float32.
 
     float8_e8m0fnu stores an 8-bit biased exponent (bias=127). For values
     0x01..0xFE, the float32 representation is `exp << 23` (sign=0, mantissa=0).

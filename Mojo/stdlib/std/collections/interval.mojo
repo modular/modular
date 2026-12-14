@@ -96,7 +96,7 @@ struct Interval[T: IntervalElement](
     """The exclusive end of the interval."""
 
     def __init__(out self, start: Self.T, end: Self.T):
-        """Initialize an interval with start and end values.
+        """Initializes an interval with start and end values.
 
         Args:
             start: The starting value of the interval.
@@ -110,7 +110,7 @@ struct Interval[T: IntervalElement](
         self.end = end.copy()
 
     def __init__(out self, interval: Tuple[Self.T, Self.T], /):
-        """Initialize an interval with a tuple of start and end values.
+        """Initializes an interval with a tuple of start and end values.
 
         Args:
             interval: A tuple containing the start and end values.
@@ -119,7 +119,7 @@ struct Interval[T: IntervalElement](
         self.end = interval[1].copy()
 
     def __init__(out self, *, copy: Self):
-        """Create a new instance of the interval by copying the values
+        """Creates a new instance of the interval by copying the values
         from an existing one.
 
         Args:
@@ -637,7 +637,7 @@ struct IntervalTree[
             )
 
     def insert(mut self, interval: Tuple[Self.T, Self.T], data: Self.U):
-        """Insert a new interval into the tree using a tuple representation.
+        """Inserts a new interval into the tree using a tuple representation.
 
         Args:
             interval: A tuple containing the start and end values of the interval.
@@ -646,7 +646,7 @@ struct IntervalTree[
         self.insert(Interval(interval[0], interval[1]), data)
 
     def insert(mut self, interval: Interval[Self.T], data: Self.U):
-        """Insert a new interval into the tree.
+        """Inserts a new interval into the tree.
 
         This method inserts a new interval and its associated data into the interval tree.
         It maintains the binary search tree property based on interval start times and
@@ -776,7 +776,7 @@ struct IntervalTree[
 
     @inline(.never)
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `IntervalTree` to a writer.
+        """Writes the repr of this `IntervalTree` to a writer.
 
         Args:
             writer: The object to write to.

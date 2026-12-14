@@ -410,7 +410,7 @@ struct Deque[ElementType: Movable](
     def __contains__(
         self, value: Self.ElementType
     ) -> Bool where conforms_to(Self.ElementType, Equatable):
-        """Verify if a given value is present in the deque.
+        """Verifies if a given value is present in the deque.
 
         Args:
             value: The value to find.
@@ -463,7 +463,7 @@ struct Deque[ElementType: Movable](
         origin_of(self),
         False,
     ] where conforms_to(Self.ElementType, Copyable & Deinitable):
-        """Iterate backwards over the deque, returning the references.
+        """Iterates backwards over the deque, returning the references.
 
         Returns:
             A reversed iterator of the references to the deque elements.
@@ -862,7 +862,7 @@ struct Deque[ElementType: Movable](
     def peek(
         self,
     ) raises -> Self.ElementType where conforms_to(Self.ElementType, Copyable):
-        """Inspect the last (rightmost) element of the deque without removing it.
+        """Inspects the last (rightmost) element of the deque without removing it.
 
         Returns:
             The last (rightmost) element of the deque.
@@ -880,7 +880,7 @@ struct Deque[ElementType: Movable](
     def peekleft(
         self,
     ) raises -> Self.ElementType where conforms_to(Self.ElementType, Copyable):
-        """Inspect the first (leftmost) element of the deque without removing it.
+        """Inspects the first (leftmost) element of the deque without removing it.
 
         Returns:
             The first (leftmost) element of the deque.

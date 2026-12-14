@@ -147,7 +147,7 @@ enum Ordering(
                 return "Ordering.sequential"
 
     def write_to(self, mut writer: Some[Writer]):
-        """Write the string representation of this `Ordering` to a writer.
+        """Writes the string representation of this `Ordering` to a writer.
 
         Args:
             writer: The object to write to.
@@ -156,7 +156,7 @@ enum Ordering(
         writer.write_string(self.as_string_slice()[byte=prefix_len:])
 
     def write_repr_to(self, mut writer: Some[Writer]):
-        """Write the repr of this `Ordering` to a writer.
+        """Writes the repr of this `Ordering` to a writer.
 
         Args:
             writer: The object to write to.

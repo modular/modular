@@ -49,7 +49,7 @@ struct _SequenceWriter[W: Writer, origin: MutOrigin](Movable, Writer):
 
     @inline(.always)
     def next_element(mut self):
-        """Mark the start of the next element in the sequence."""
+        """Marks the start of the next element in the sequence."""
         self.at_element_start = True
 
     @inline(.always)
@@ -539,7 +539,7 @@ comptime _hex_table = SIMD[.uint8, 16](
 def _hex_digits_to_hex_chars(
     decimal: Scalar,
 ) -> SIMD[.uint8, size_of[decimal.dtype]() * 2]:
-    """Return a fixed width hexadecimal value according to the scalar dtype.
+    """Returns a fixed width hexadecimal value according to the scalar dtype.
 
     Examples:
 
@@ -572,7 +572,7 @@ def _hex_digits_to_hex_chars(
 def _write_hex[
     *, amnt_hex_bytes: Int
 ](mut writer: Some[Writer], decimal: Scalar):
-    """Write a python compliant hexadecimal value into a writer.
+    """Writes a python compliant hexadecimal value into a writer.
 
     Examples:
 

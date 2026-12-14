@@ -115,7 +115,7 @@ struct StaticTuple[T: _StaticTupleTraits, size: Int](
 
     @staticmethod
     def get_type_name() -> String:
-        """Get the human-readable type name for this `StaticTuple`.
+        """Gets the human-readable type name for this `StaticTuple`.
 
         Returns:
             A string representation of the type, e.g. "StaticTuple[Int, 3]".

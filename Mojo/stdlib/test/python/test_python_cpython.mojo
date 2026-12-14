@@ -168,8 +168,8 @@ def _test_type_object_api(cpy: CPython) raises:
 def _helper_instantiate_derived_class(
     base_class: String, cpy: CPython
 ) raises -> PyObjectPtr:
-    """Create a derived class from one of the basic types and
-    then instantiate it.
+    """Creates a derived class from one of the basic types and
+    then instantiates it.
     """
     # Setup the environment for PyRun_String.
     var test_mod = cpy.PyModule_Create("test_mod")

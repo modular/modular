@@ -566,7 +566,7 @@ struct List[T: AnyType, /](
 
     @inline(.always)
     def __init__(out self, *, unsafe_uninit_length: Int):
-        """Construct a list with the specified length, with uninitialized
+        """Constructs a list with the specified length, with uninitialized
         memory. This is unsafe, as it relies on the caller initializing the
         elements with unsafe operations, not assigning over the uninitialized
         data.
@@ -675,7 +675,7 @@ struct List[T: AnyType, /](
     def __contains__(
         self, value: Self.T, /
     ) -> Bool where conforms_to(Self.T, Equatable):
-        """Verify if a given value is present in the list.
+        """Verifies if a given value is present in the list.
 
         Args:
             value: The value to find.
@@ -767,7 +767,7 @@ struct List[T: AnyType, /](
     def __iter__(
         var self,
     ) -> Self.IteratorOwnedType where conforms_to(Self.T, Deinitable & Movable):
-        """Consume `self`, returning an owned iterator over its elements.
+        """Consumes `self`, returning an owned iterator over its elements.
 
         Returns:
             An iterator of owned elements.
@@ -778,7 +778,7 @@ struct List[T: AnyType, /](
     # the list and invalidates its existing pointers and views. This is safe
     # because creating an iterator does not change the list or its elements.
     def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        """Iterate over elements of the list, returning immutable references.
+        """Iterates over elements of the list, returning immutable references.
 
         Returns:
             An iterator of immutable references to the list elements.
@@ -798,7 +798,7 @@ struct List[T: AnyType, /](
     ) -> _ListIter[
         Self.T, Self._InteriorOrigin[origin_of(self)], False
     ] where conforms_to(Self.T, Copyable):
-        """Iterate backwards over the list, returning immutable references.
+        """Iterates backwards over the list, returning immutable references.
 
         Returns:
             A reversed iterator of immutable references to the list elements.
@@ -842,7 +842,7 @@ struct List[T: AnyType, /](
     def write_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write this list to a `Writer`.
+        """Writes this list to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -853,7 +853,7 @@ struct List[T: AnyType, /](
     def write_repr_to(
         self, mut writer: Some[Writer]
     ) where conforms_to(Self.T, Writable):
-        """Write this list to a `Writer`.
+        """Writes this list to a `Writer`.
 
         Args:
             writer: The object to write to.
@@ -1045,7 +1045,7 @@ struct List[T: AnyType, /](
     def extend(
         mut self, elements: Span[Self.T, _]
     ) where conforms_to(Self.T, Copyable):
-        """Extend this list by copying elements from a `Span`.
+        """Extends this list by copying elements from a `Span`.
 
         The resulting list will have the length `len(self) + len(elements)`.
 
@@ -1456,7 +1456,7 @@ struct List[T: AnyType, /](
         self._annotate_shrink(old_size)
 
     def unsafe_take_allocation(mut self) -> Allocation[Self.T]:
-        """Take ownership of the underlying storage from the list.
+        """Takes ownership of the underlying storage from the list.
 
         Returns:
             The `Allocation` that owns the list's backing storage, carrying the
@@ -1640,7 +1640,7 @@ struct List[T: AnyType, /](
     def unsafe_get(
         ref self, idx: Int
     ) -> ref[Self._InteriorOrigin[origin_of(self)]] Self.T:
-        """Get a reference to an element of self without checking index bounds.
+        """Gets a reference to an element of self without checking index bounds.
 
         Args:
             idx: The index of the element to get.
@@ -1665,7 +1665,7 @@ struct List[T: AnyType, /](
     def unsafe_set(
         mut self, idx: Int, var value: Self.T
     ) where conforms_to(Self.T, Deinitable & Movable):
-        """Write a value to a given location without checking index bounds.
+        """Writes a value to a given location without checking index bounds.
 
         Args:
             idx: The index of the element to set.

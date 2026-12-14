@@ -232,14 +232,14 @@ struct MaybeUninit[T: AnyType](
 
     @inline(.always)
     def __init__(out self):
-        """Construct a `MaybeUninit` in an uninitialized state."""
+        """Constructs a `MaybeUninit` in an uninitialized state."""
         __mlir_op.`lit.ownership.mark_initialized`(__get_mvalue_as_litref(self))
 
     @inline(.always)
     def __init__(
         out self, var value: Self.T, /
     ) where conforms_to(Self.T, Movable):
-        """Construct a `MaybeUninit` in an initialized state.
+        """Constructs a `MaybeUninit` in an initialized state.
 
         Args:
             value: The value to initialize the memory with.
@@ -250,7 +250,7 @@ struct MaybeUninit[T: AnyType](
     @staticmethod
     @inline(.always)
     def zeroed(out result: Self):
-        """Construct a `MaybeUninit` in an uninitialized state, with the memory
+        """Constructs a `MaybeUninit` in an uninitialized state, with the memory
         set to all 0 bytes.
 
         It depends on `T` whether zeroed memory makes for proper initialization.
@@ -269,7 +269,7 @@ struct MaybeUninit[T: AnyType](
         var value: Self.T,
         /,
     ) where conforms_to(Self.T, Movable) and is_trivially_deinitable[Self.T]:
-        """Initialize this memory with the given `value`.
+        """Initializes this memory with the given `value`.
 
         This overwrites any previous value in the memory. Unlike
         `unsafe_write()`, this is safe to call even when the memory is
@@ -286,7 +286,7 @@ struct MaybeUninit[T: AnyType](
     def unsafe_write(
         mut self, var value: Self.T, /
     ) where conforms_to(Self.T, Movable):
-        """Initialize this memory with the given `value`.
+        """Initializes this memory with the given `value`.
 
         This overwrites any previous value without destroying it.
         This means, if a previous `T` existed in the memory, that old instance
@@ -309,7 +309,7 @@ struct MaybeUninit[T: AnyType](
 
     @inline(.always)
     def unsafe_write(mut self, *, var init_with: Some[def() -> Self.T]):
-        """Initialize this memory with the value returned by `init_with`.
+        """Initializes this memory with the value returned by `init_with`.
 
         The value returned by `init_with` is constructed directly into this
         memory rather than being constructed elsewhere and then moved, so `T`
@@ -414,7 +414,7 @@ struct MaybeUninit[T: AnyType](
     def unsafe_ptr(
         ref self,
     ) -> Pointer[Self.T, origin_of(self)]:
-        """Get a pointer to the underlying element.
+        """Gets a pointer to the underlying element.
 
         Note that this method does not assumes that the memory is initialized
         or not. It can always be called.
