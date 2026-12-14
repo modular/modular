@@ -29,7 +29,6 @@ from extensibility import StaticTensorSpec
 from extensibility import (
     ComputeOutputFusion,
     ComputeOutputFusionTile,
-    ElementwiseFusionTile,
     InputFusion,
     OutputFusion,
     OutputFusionTile,
@@ -62,13 +61,23 @@ from layout import (
     row_major,
     coord_to_index_list,
 )
+from extensibility.tile_compute import (
+    TileCompute,
+    TileOperand,
+)
+from layout._plugin import (
+    DeviceGlobalAddressSpace,
+    DeviceTensorEngine,
+    LayoutPluginForTarget,
+    LayoutPluginHooks,
+)
 from layout.coord import ComptimeInt, DynamicCoord
+from layout.owned_tensor import OwnedTensor as _OwnedTile
 from layout.tile_io import (
     GenericToLocalTileCopier,
     LocalToGenericTileCopier,
 )
-from layout.tile_tensor import stack_allocation
-from std.memory import unsafe_memcpy
+from std.memory import AddressSpace, unsafe_memcpy
 
 from nn.concat import concat
 from nn.reshape import reshape
@@ -3360,190 +3369,317 @@ def mogg_tensor_create_transpose[
     return {input.unsafe_ptr(), new_shape, new_strides}
 
 
-@fieldwise_init
-struct _ElementwiseFusionTileAdapter[
-    dtype: DType,
-    rank: Int,
-    InFusion: InputFusion,
-    OutFusion: OutputFusion,
-    ComputeFusion: ComputeOutputFusion,
-    io_spec: IOSpec[True, _],
-    static_spec: StaticTensorSpec[
-        dtype,
-        rank,
-        _,
-        InFusion,
-        OutFusion,
-        ComputeFusion,
-    ],
-    //,
-    E: ElementwiseFusionTile,
-    tile_shape: IndexList[2],
-](ImplicitlyCopyable, RegisterPassable, def() -> None):
-    """Per-tile body for `foreach_fusion_tile`, holding the fusion struct and
-    output tensor by value.
+comptime _StageLayout[shape: Tuple[Int, Int]] = type_of(
+    row_major[shape[0], shape[1]]()
+)
 
-    A named, register-passable struct (not a closure) for tile-based fusion, so
-    `elem` and the tensor's
-    decomposed ptr/shape/strides cross into the GPU kernel by value. Its
-    `__call__` drives one output *tile*, handing the fusion struct a load copier
-    (used by `compute` to pull its inputs into `Copier.dst_address_space`) and
-    storing the manufactured result tile via a store copier.
+comptime _slot_dtype[
+    dtype: DType,
+    Ops: TypeList[Trait=TileOperand, ...],
+    scratch_dtypes: ParameterList[T=DType, ...],
+    slot: Int,
+]: DType = dtype if slot == 0 else (
+    Ops[slot - 1]._dtype if (slot <= Ops.length) else scratch_dtypes[
+        slot - 1 - Ops.length
+    ]
+)
+"""The dtype of `slot`. Slot 0 is `dst`, in the output dtype. Slots 1 to N
+hold the operands, each in its own dtype. Later slots are scratch tiles, each in
+its dtype from `scratch_dtypes`."""
+
+comptime _StageEngine[
+    Plugin: LayoutPluginHooks, shape: Tuple[Int, Int], space: AddressSpace
+] = Plugin.OwnedEngineFor[_StageLayout[shape], space]
+
+comptime _StageOwnedTile[
+    Plugin: LayoutPluginHooks,
+    dtype: DType,
+    space: AddressSpace,
+    shape: Tuple[Int, Int],
+] = _OwnedTile[
+    dtype, space, _StageLayout[shape], Engine=_StageEngine[Plugin, shape, space]
+]
+
+comptime _StageTile[
+    Plugin: LayoutPluginHooks,
+    dtype: DType,
+    space: AddressSpace,
+    shape: Tuple[Int, Int],
+] = TileTensor[
+    dtype,
+    _StageLayout[shape],
+    MutAnyOrigin,
+    Engine=_StageEngine[Plugin, shape, space].ViewEngine,
+    address_space=space,
+]
+
+comptime _StageOwnedTileAt[
+    Plugin: LayoutPluginHooks,
+    dtype: DType,
+    Ops: TypeList[Trait=TileOperand, ...],
+    scratch_dtypes: ParameterList[T=DType, ...],
+    space: AddressSpace,
+    shape: Tuple[Int, Int],
+    slot: Int,
+]: Defaultable & Deinitable = _StageOwnedTile[
+    Plugin, _slot_dtype[dtype, Ops, scratch_dtypes, slot], space, shape
+]
+"""The owner type of the stage tile in `slot`, for `TypeList.Tabulate`."""
+
+comptime _StageTileAt[
+    Plugin: LayoutPluginHooks,
+    dtype: DType,
+    Ops: TypeList[Trait=TileOperand, ...],
+    scratch_dtypes: ParameterList[T=DType, ...],
+    space: AddressSpace,
+    shape: Tuple[Int, Int],
+    staged_index: Int,
+]: TileOperand = _StageTile[
+    Plugin,
+    _slot_dtype[dtype, Ops, scratch_dtypes, staged_index + 1],
+    space,
+    shape,
+]
+"""The view type of the stage tile in slot `staged_index + 1`, for
+`TypeList.Tabulate`: the staged operands and scratch tiles, without `dst`."""
+
+
+comptime _DeviceTile[
+    dtype: DType, LayoutType: TensorLayout, address_space: AddressSpace
+] = TileTensor[
+    dtype,
+    LayoutType,
+    MutUntrackedOrigin,
+    Engine=DeviceTensorEngine[LayoutType, DeviceGlobalAddressSpace],
+    address_space=address_space,
+]
+"""How a fusion kernel sees a view of layout `LayoutType` in device global
+memory, typed in the `address_space` that its copier reads or writes."""
+
+comptime _KernelArg[
+    dtype: DType,
+    LayoutType: TensorLayout,
+    Ops: TypeList[Trait=TileOperand, ...],
+    out_space: AddressSpace,
+    in_space: AddressSpace,
+    arg_index: Int,
+]: AnyType = _DeviceTile[
+    dtype, LayoutType, out_space
+] if arg_index == 0 else _DeviceTile[
+    Ops[arg_index - 1]._dtype, Ops[arg_index - 1]._LayoutType, in_space
+]
+
+comptime _KernelArgTypes[
+    dtype: DType,
+    LayoutType: TensorLayout,
+    Ops: TypeList[Trait=TileOperand, ...],
+    out_space: AddressSpace,
+    in_space: AddressSpace,
+] = TypeList.Tabulate[
+    1 + Ops.length,
+    _KernelArg[dtype, LayoutType, Ops, out_space, in_space, _],
+]()
+"""A fusion kernel's argument types: the output view in `out_space`, then one
+view per operand in `in_space`, as the kernel sees them."""
+
+
+def _tile_compute_kernel[
+    Plugin: LayoutPluginHooks,
+    compute: TileCompute,
+    dtype: DType,
+    OutLayout: TensorLayout,
+    HostOps: TypeList[Trait=TileOperand, ...],
+    scratch_dtypes: ParameterList[T=DType, ...],
+    result_slot: Int,
+    tile_shape: Tuple[Int, Int],
+    ArgTypes: TypeList[Trait=AnyType, ...],
+](*args: *ArgTypes):
+    """The kernel of `foreach_fusion_tile`.
+
+    It allocates one stage for `dst`, one for each operand and one for each
+    scratch tile. For the tile at its block index, it loads each operand's
+    tile into its stage, calls `compute`, and stores the stage in slot
+    `result_slot` to the output.
 
     Parameters:
-        dtype: The data type of the tensor elements.
-        rank: The rank of the tensor.
-        InFusion: The tensor's input-fusion type.
-        OutFusion: The tensor's output-fusion type.
-        ComputeFusion: The tensor's compute-output-fusion type.
-        io_spec: The tensor's IO spec.
-        static_spec: The tensor's static spec.
-        E: The tile elementwise fusion struct type.
+        Plugin: The layout plugin of the target.
+        compute: The generated expression.
+        dtype: The output's dtype.
+        OutLayout: The output's layout.
+        HostOps: The operand views' types, in capture order.
+        scratch_dtypes: The dtype of each scratch tile `compute` needs.
+        result_slot: The slot that holds the result after `compute`.
         tile_shape: The `(rows, cols)` shape of one output tile.
+        ArgTypes: The kernel's argument types.
+
+    Args:
+        args: The output view, then one view per operand.
     """
-
-    # SM100 (B200): one thread-block processes one output tile. `thread_layout`
-    # equals `tile_shape`, so each of the `tile_shape[0] * tile_shape[1]`
-    # threads owns a 1x1 fragment (`frag_layout`). This is the simplest
-    # tile-divisible mapping; a coarser thread layout (bigger per-thread
-    # fragments, fewer threads) is a tuning follow-up.
-    comptime thread_layout = row_major(
-        Idx[Self.tile_shape[0]], Idx[Self.tile_shape[1]]
-    )
-    comptime frag_layout = type_of(row_major[1, 1]())
-
-    var elem: Self.E
-    var tensor: ManagedTensorSlice[
-        io_spec=Self.io_spec, static_spec=Self.static_spec
+    comptime tile_rows = tile_shape[0]
+    comptime tile_cols = tile_shape[1]
+    # The part of the tile that one thread stages and computes. By default it
+    # is (1, 1): one block computes one tile, with one thread for each element.
+    comptime stage = Plugin.stage_shape[tile_shape]
+    comptime thread_layout = row_major(Idx[tile_rows], Idx[tile_cols])
+    comptime space = AddressSpace.local
+    comptime num_operands = HostOps.length
+    comptime num_slots = 1 + num_operands + scratch_dtypes.length
+    comptime assert (
+        result_slot < num_slots
+        and _slot_dtype[dtype, HostOps, scratch_dtypes, result_slot] == dtype
+    ), "`result_slot` must name a slot in the output's dtype"
+    comptime StageOwnedTiles = Tuple[
+        *TypeList.Tabulate[
+            num_slots,
+            _StageOwnedTileAt[
+                Plugin, dtype, HostOps, scratch_dtypes, space, stage, _
+            ],
+        ]()
     ]
+    comptime StagedTypes = TypeList.Tabulate[
+        num_slots - 1,
+        _StageTileAt[Plugin, dtype, HostOps, scratch_dtypes, space, stage, _],
+    ]()
 
-    @inline(.always)
-    def __call__(self):
-        # One block per output tile: `block_idx.(y, x)` selects the tile row and
-        # column. Carried into the kernel as a closure (the adapter is not
-        # `DevicePassable`, so its captures cross via the same mechanism
-        # `functional.elementwise` uses for its body closure).
-        comptime assert (
-            Self.rank == 2
-        ), "a tile is addressed by its block's (row, column)"
-        var tile_coords = rebind[DynamicCoord[DType.int, Self.rank]](
-            Coord(Int(block_idx.y), Int(block_idx.x))
+    var idx = Coord(block_idx.y, block_idx.x)
+    var stage_owned_tiles = StageOwnedTiles()
+
+    # `staged_at[i]` returns a view of `stage_owned_tiles[i + 1]`, which
+    # `compute` gets as `operands[i]`. `stage_owned_tiles[0]` holds `dst`.
+    # `StageOwnedTiles` holds each owner as `Defaultable & Deinitable`, so
+    # the owner is cast back to its concrete type first.
+    def staged_at[
+        staged_index: Int
+    ]() {mut stage_owned_tiles} -> StagedTypes[staged_index]:
+        comptime stage_dtype = _slot_dtype[
+            dtype, HostOps, scratch_dtypes, staged_index + 1
+        ]
+        comptime Owner = _StageOwnedTile[Plugin, stage_dtype, space, stage]
+        ref owner = Pointer(
+            to=stage_owned_tiles[staged_index + 1]
+        ).unsafe_bitcast[Owner]()[]
+        return rebind[StagedTypes[staged_index]](TileTensor(owner))
+
+    comptime for operand_index in range(num_operands):
+        comptime HostOp = HostOps[operand_index]
+        comptime stage_dtype = _slot_dtype[
+            dtype, HostOps, scratch_dtypes, operand_index + 1
+        ]
+        var operand = rebind[
+            _DeviceTile[HostOp._dtype, HostOp._LayoutType, AddressSpace.generic]
+        ](args[operand_index + 1])
+        GenericToLocalTileCopier[thread_layout]().copy(
+            rebind[_StageTile[Plugin, stage_dtype, space, stage]](
+                staged_at[operand_index]()
+            ),
+            operand.tile[tile_rows, tile_cols](idx),
         )
-        # NOTE(GEX-3913): we likely want to replace the adapter defining the
-        # load copier here with a `functional.tile_elementwise` primitive, so
-        # the load / tiling policy is reusable.
-        var load_copier = GenericToLocalTileCopier[Self.thread_layout]()
 
-        # Driver-owned per-thread output fragment. It is allocated in LOCAL (so
-        # the store copier's src address space lines up) and handed to `compute`
-        # as `dst`, typed GENERIC / `MutAnyOrigin` to match the trait; `dst`
-        # carries the concrete `frag_layout` so `compute` can size its own
-        # staging from `dst.layout` (no `rebind` needed on either side).
-        # TODO(GEX-3912): the LOCAL->GENERIC cast here (and GENERIC->LOCAL on
-        # the result below) is a temporary "dance" because the fusion trait
-        # pins its tile to GENERIC and returns it.
-        # TODO(GEX-3912): generalizes the trait's tile address space and makes
-        # `dst` an inout to remove this.
-        var dst_local = stack_allocation[
-            dtype=Self.dtype, address_space=.local
-        ](row_major[1, 1]())
-        var dst = TileTensor(
-            dst_local._storage.unsafe_address_space_cast[
-                .generic
-            ]().unsafe_origin_cast[MutAnyOrigin](),
-            row_major[1, 1](),
+    comptime DstOwner = _StageOwnedTile[Plugin, dtype, space, stage]
+    ref dst_owner = Pointer(to=stage_owned_tiles[0]).unsafe_bitcast[
+        DstOwner
+    ]()[]
+    var dst = TileTensor(dst_owner)
+    compute(idx, dst, Tuple[*StagedTypes](init_with=staged_at))
+    var out = rebind[_DeviceTile[dtype, OutLayout, AddressSpace.generic]](
+        args[0]
+    )
+    # The stage that holds the result, in the output's dtype.
+    var result = rebind[_StageTile[Plugin, dtype, space, stage]](dst)
+    comptime if result_slot != 0:
+        result = rebind[_StageTile[Plugin, dtype, space, stage]](
+            staged_at[result_slot - 1]()
         )
-
-        # `compute` manufactures the result tile: it loads its own inputs via
-        # `load_copier` (global -> local), fills `dst`, and returns it.
-        var res = self.elem.compute[
-            Self.dtype, Self.rank, Self.frag_layout, type_of(load_copier)
-        ](tile_coords, load_copier, dst)
-
-        # Store the result fragment into the output tile at `tile_coords`. The
-        # returned tile is typed GENERIC through the trait, so cast it back to
-        # LOCAL for the store copier.
-        var tc = Coord(Int(tile_coords[0]), Int(tile_coords[1]))
-        var out_tile = self.tensor.to_tile_tensor().tile[
-            Self.tile_shape[0], Self.tile_shape[1]
-        ](tc)
-        var res_local = res.address_space_cast[.local]()
-        LocalToGenericTileCopier[Self.thread_layout]().copy(out_tile, res_local)
+    LocalToGenericTileCopier[thread_layout]().copy(
+        out.tile[tile_rows, tile_cols](idx), result
+    )
 
 
 @register_internal("mogg.call.foreach.tile")
 @inline(.never)
 def foreach_fusion_tile[
-    dtype: DType,
-    rank: Int,
     ctx_target: CompilationTarget,
+    dtype: DType,
+    OutLayout: TensorLayout,
     //,
-    E: ElementwiseFusionTile,
-    *,
-    tile_shape: IndexList[2] = get_kernel_tile_shape[
-        dtype, ctx_target.device_kind_label()
-    ](),
+    compute: TileCompute,
+    *Ops: TileOperand,
+    scratch_dtypes: ParameterList[T=DType, ...] = ParameterList.Of[T=DType](),
+    result_slot: Int = 0,
     _trace_name: StaticString = "mogg.for_each_tile",
 ](
-    tensor: ManagedTensorSlice[mut=True, dtype=dtype, rank=rank, ...],
-    var elem: E,
+    output: TileTensor[mut=True, dtype, OutLayout, _],
+    *operands: *Ops,
     ctx: DeviceContext[ctx_target],
 ) raises:
-    """Apply a tile-based pure elementwise fusion to each tile of the tensor.
-
-    Analogous to `foreach_fusion`, but for tile-based fusion: instead of driving
-    a per-element SIMD loop
-    via `max.algorithm.functional.elementwise`, this launches one GPU block per
-    output tile and drives the fusion struct's tile `compute` over the output.
-    The fusion struct manufactures each tile (loading its own inputs through a
-    copier the driver supplies) and the driver stores the result via a store
-    copier.
+    """Runs a standalone tile fusion: stages one tile of each operand, calls
+    `compute`, and stores the result into the output.
 
     Parameters:
-        dtype: The data type of the elements in the tensor slice.
-        rank: The rank of the tensor slice.
         ctx_target: The compilation target of `ctx` (inferred).
-        E: The tile elementwise fusion struct type.
-        tile_shape: The `(rows, cols)` shape of one output tile.
+        dtype: The output's dtype (inferred).
+        OutLayout: The output's layout (inferred).
+        compute: The generated expression.
+        Ops: The operand views' types, in capture order (inferred).
+        scratch_dtypes: The dtype of each scratch tile `compute` needs.
+        result_slot: The slot that holds the result after `compute`: 0 for
+            `dst`, `i + 1` for its staged tile `operands[i]`. The slot must
+            have the output's dtype.
         _trace_name: Name of the executed operation displayed in the trace.
 
     Args:
-        tensor: The output tensor slice which receives the computed values.
-        elem: The tile elementwise fusion struct.
+        output: The output view.
+        operands: The operand views, in capture order.
         ctx: The call context (forward this from the custom operation).
 
     Constraints:
-        Requires a GPU target and a rank-2 tensor whose shape divides evenly
-        into `tile_shape`. Partial-tile / remainder handling and a CPU path are
-        documented follow-ups.
+        Requires a GPU target and a rank-2 output whose shape divides evenly
+        into the target's `get_kernel_tile_shape`.
     """
+    comptime Plugin = LayoutPluginForTarget[ctx_target._mlir_value]
+    comptime kernel_tile_shape = get_kernel_tile_shape[
+        dtype, ctx_target.device_kind_label()
+    ]()
+    comptime tile_shape = (kernel_tile_shape[0], kernel_tile_shape[1])
     comptime assert (
         ctx.target.is_accelerator()
     ), "foreach_fusion_tile currently supports GPU targets only"
     comptime assert (
-        rank == 2
-    ), "foreach_fusion_tile currently supports rank-2 tensors only"
+        OutLayout.rank == 2
+    ), "foreach_fusion_tile currently supports rank-2 outputs only"
 
-    # Capture `elem` and the output tensor by value through a named adapter
-    # struct rather than a closure, mirroring `foreach_fusion`: passing the
-    # concrete register-passable adapter by value to `enqueue_function` carries
-    # `elem`'s decomposed ptr/shape/strides through to the device.
-    var adapter = _ElementwiseFusionTileAdapter[E, tile_shape](elem, tensor)
-
-    comptime TM = tile_shape[0]
-    comptime TN = tile_shape[1]
-    var shape = tensor.shape()
+    comptime tile_rows = tile_shape[0]
+    comptime tile_cols = tile_shape[1]
+    var rows = Int(output.dim[0]())
+    var cols = Int(output.dim[1]())
     debug_assert(
-        shape[0] % TM == 0 and shape[1] % TN == 0,
+        rows % tile_rows == 0 and cols % tile_cols == 0,
         "foreach_fusion_tile requires tile-divisible shapes",
     )
-    var grid_m = shape[0] // TM
-    var grid_n = shape[1] // TN
 
-    ctx.enqueue_closure(
-        adapter,
-        grid_dim=(grid_n, grid_m),
-        block_dim=(TM * TN),
+    ctx.enqueue_function[
+        _tile_compute_kernel[
+            Plugin,
+            compute,
+            dtype,
+            OutLayout,
+            Ops,
+            scratch_dtypes,
+            result_slot,
+            tile_shape,
+            _KernelArgTypes[
+                dtype,
+                OutLayout,
+                Ops,
+                AddressSpace.generic,
+                AddressSpace.generic,
+            ],
+        ]
+    ](
+        output,
+        *operands,
+        grid_dim=(cols // tile_cols, rows // tile_rows),
+        block_dim=(tile_rows * tile_cols),
     )
 
 

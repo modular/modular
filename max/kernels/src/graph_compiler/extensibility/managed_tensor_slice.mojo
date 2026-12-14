@@ -410,28 +410,6 @@ trait OutputFusionTile(TrivialRegisterPassable):
         ...
 
 
-trait ElementwiseFusionTile(TrivialRegisterPassable):
-    """The `TileTensor` variant of `ElementwiseFusion`: a tile-based pure
-    elementwise fusion struct emitted by the graph compiler.
-
-    `compute` fills the driver-provided `dst` tile (which carries the tile
-    layout) and returns it.
-    """
-
-    def compute[
-        dtype: DType,
-        rank: Int,
-        LayoutType: TensorLayout,
-        Copier: TileCopier,
-    ](
-        self,
-        tile_coords: DynamicCoord[DType.int, rank],
-        copier: Copier,
-        dst: TileTensor[dtype, LayoutType, MutAnyOrigin],
-    ) -> TileTensor[dtype, LayoutType, MutAnyOrigin]:
-        ...
-
-
 def _coord_sentinel_value[*element_types: CoordLike]() -> Coord[*element_types]:
     """A `Coord` of these types with each dynamic component set to -1.
 

@@ -85,7 +85,7 @@ struct _NaiveMatmulTileAdapter[
     """Naive per-tile matmul driver for the tile programming model (GPU).
 
     SM100 (B200) / correctness-only. Structurally the tile twin of
-    `_ElementwiseFusionTileAdapter` in `builtin_primitives/primitives.mojo`:
+    `_tile_compute_kernel` in `builtin_primitives/primitives.mojo`:
     one thread-block computes one `tile_shape` output tile, `thread_layout ==
     tile_shape` so each of the `TM * TN` threads owns a `1x1` fragment and
     computes exactly one output element `C[row, col] = sum_k A[row, k] *
@@ -138,7 +138,6 @@ struct _NaiveMatmulTileAdapter[
         # Driver-owned per-thread output fragment, allocated in LOCAL (so the
         # store copier's src space lines up) and viewed in the epilogue op's
         # declared `src_address_space` / `MutAnyOrigin` to match its tile type.
-        # Mirrors the `dst` pattern in `_ElementwiseFusionTileAdapter`.
         #
         # TODO(GEX-3912): this LOCAL->GENERIC staging + the `address_space_cast`
         # back to LOCAL at the store below is a known limitation of the current
