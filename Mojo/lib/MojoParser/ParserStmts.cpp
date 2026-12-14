@@ -461,8 +461,7 @@ struct StmtParser : public ParserBase {
   ParseResult checkImportScope(SMLoc kwLoc);
   ParseResult parseImportModuleName(SharedState::ImportPath &parsedName,
                                     bool allowRelativeImport);
-  ParseResult parseDefFnStmt(LexerCursor startCursor, size_t curIndent,
-                             bool mayHaveImplicitDecorator);
+  ParseResult parseDefFnStmt(LexerCursor startCursor, size_t curIndent);
   ParseResult parseStructStmt(LexerCursor startCursor, size_t curIndent);
   ParseResult parseEnumCaseStmt(size_t stmtIndent);
   ParseResult parseTraitStmt(LexerCursor startCursor, size_t curIndent);
@@ -988,12 +987,7 @@ ParseResult StmtParser::parseStmt(bool onlySimpleStmt, bool &parsedCompound,
 
   // Skip over any decorators that are present.  These will be reparsed during
   // signature resolution phase of a declaration.
-  bool mayHaveImplicitDecorator = false;
   while (consumeIf(Token::at)) {
-    // Leave unfamiliar decorator syntax for signature resolution. Only rule
-    // out `@implicit` when the decorator starts with a different name.
-    mayHaveImplicitDecorator |= !getToken().isIdentifier() ||
-                                getTokenSpelling().trim('`') == "implicit";
     auto stopOnStatement = [&]() -> bool {
       return isStatementThatMightHaveDecorators(getToken().getKind());
     };
@@ -1097,7 +1091,7 @@ ParseResult StmtParser::parseStmt(bool onlySimpleStmt, bool &parsedCompound,
   case Token::kw_def:
   case Token::kw_fn:
     rejectSimpleStmt(); // Not a simple_stmt.
-    return parseDefFnStmt(startCursor, stmtIndent, mayHaveImplicitDecorator);
+    return parseDefFnStmt(startCursor, stmtIndent);
   case Token::kw_struct:
   case Token::kw_enum:
   case Token::kw___enum:
@@ -5606,8 +5600,7 @@ static bool scanOrdinaryInitializer(ParserBase &p, size_t indent) {
 }
 
 ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
-                                       size_t curIndent,
-                                       bool mayHaveImplicitDecorator) {
+                                       size_t curIndent) {
   warnIfUnprefixedAsyncSpelling(getToken());
   if (consumeIf(Token::kw___async) && rejectTokenAtStartOfLine("'def' keyword"))
     return failure();
@@ -5704,8 +5697,6 @@ ParseResult StmtParser::parseDefFnStmt(LexerCursor startCursor,
                                 getLexer().getCursor(), curIndent);
   if (ordinaryInitializer)
     cast<DefASTDecl>(funcDecl).markOrdinaryInitializer();
-  if (baseName == "__init__" && !mayHaveImplicitDecorator)
-    cast<DefASTDecl>(funcDecl).markExplicitInitializer();
 
   // Add an EndFnOp to the end of the body. This makes the function able to
   // verify clean, even if we don't body or signature resolve it.  We may end up

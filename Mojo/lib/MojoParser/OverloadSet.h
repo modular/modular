@@ -136,8 +136,7 @@ public:
   static OverloadSet lookup(ASTDecl &declScope, ASTType type,
                             StringRef methodName, const ExprNode *callExpr,
                             CallSyntax syntax,
-                            function_ref<void()> errorHandler = {},
-                            bool skipExplicitInitializers = false);
+                            function_ref<void()> errorHandler = {});
 
   /// Lookup of a named method on the specified type, filtered to match a
   /// concrete operand set. If successful, this provides a non-null PValue for a

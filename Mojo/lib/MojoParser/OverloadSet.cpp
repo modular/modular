@@ -1303,8 +1303,7 @@ TypedAttr OverloadSet::getBoundConstantAttr() const {
 OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
                                 StringRef methodName, const ExprNode *expr,
                                 CallSyntax syntax,
-                                function_ref<void()> errorHandler,
-                                bool skipExplicitInitializers) {
+                                function_ref<void()> errorHandler) {
   SharedState &shared = declScope.getShared();
 
   OverloadSet result(declScope, expr, syntax, /*isErroneous=*/false, type);
@@ -1329,32 +1328,16 @@ OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
     SmallVector<ASTDecl *, 4> structAndExtensions =
         declScope.collectTypeAndExtensions(type, callLoc);
     for (ASTDecl *containerDecl : structAndExtensions) {
-      LookupResult lookup = shared.lookupAndResolveDecl(
-          methodName, callLoc, *containerDecl, /*searchParentScopes=*/false,
-          /*resolveTarget=*/!skipExplicitInitializers);
+      LookupResult lookup =
+          shared.lookupAndResolveDecl(methodName, callLoc, *containerDecl,
+                                      /*searchParentScopes=*/false);
       if (lookup.isErroneous()) {
         result.erroneous = true;
         return result;
       }
       if (lookup.isSuccess()) {
         ArrayRef<ASTDecl *> foundDecls = lookup.getIfSuccess();
-        SmallVector<ASTDecl *> unresolvedDecls;
-        if (skipExplicitInitializers) {
-          // Resolving a signature can invalidate the entries in the scope map.
-          unresolvedDecls.append(foundDecls.begin(), foundDecls.end());
-          foundDecls = unresolvedDecls;
-        }
         for (ASTDecl *decl : foundDecls) {
-          if (skipExplicitInitializers) {
-            if (auto *fn = dyn_cast<DefASTDecl>(decl);
-                fn && !fn->mayBeImplicitInitializer())
-              continue;
-            if (failed(shared.getDeclResolver().resolve(
-                    *decl, DeclResolvedness::signature, callLoc))) {
-              result.erroneous = true;
-              return result;
-            }
-          }
           if (!decl->isCallableDecl())
             continue;
           result.fnDecls.push_back(decl);
@@ -1863,14 +1846,11 @@ FailureOr<CalleeResult> OverloadSet::canConstructType(
   // Check to see if we can do an implicit conversion by invoking a `__init__`
   // method on the expected type.
   requiredType = getConstructorLookupType(requiredType, declScope);
-  // Only a speculative implicit conversion can ignore explicit initializers.
-  bool skipExplicitInitializers =
-      operands.syntax == CallSyntax::kImplicitConvert;
   // Bind the Self type parameters from the contextual type, since they cannot
   // be inferred from the result.
   OverloadSet callee = OverloadSet::lookup(
       declScope, requiredType, "__init__", operands.getExpr(), operands.syntax,
-      /*errorHandler=*/{}, skipExplicitInitializers);
+      /*no error emission on failure */ {});
 
   // If there are no viable candidates for the construction, we fail.
   if (!callee)
