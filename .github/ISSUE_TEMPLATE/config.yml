@@ -12,3 +12,10 @@
 ##===----------------------------------------------------------------------===##
 
 blank_issues_enabled: false
+contact_links:
+  - name: Questions and discussion
+    url: https://forum.modular.com/
+    about: Ask how to do something, or discuss an idea before filing it.
+  - name: Discord
+    url: https://discord.gg/modular
+    about: Chat with the community and the Modular team.
