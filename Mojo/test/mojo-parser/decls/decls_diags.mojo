@@ -865,6 +865,14 @@ struct OtherInMemStruct(Movable where False):
   var y: InMemStruct # ok
 
 
+struct TrivialLifecycle(RegisterPassable, ImplicitlyCopyable, Deinitable):
+  var x: Int
+
+# expected-error @+1 {{all members of 'TrivialRegisterPassable' struct must themselves be 'TrivialRegisterPassable'}}
+struct RequiresTrivialRegisterPassable(TrivialRegisterPassable):
+  var value: TrivialLifecycle # expected-note {{'value' declared with type 'TrivialLifecycle'}}
+
+
 struct InvalidMember(TrivialRegisterPassable):
   var x: __mlir_type.index
   # expected-error @+1 {{'RegisterPassable' types must not declare explicit move constructors; values of these types have no identity, and the compiler can freely move them between registers}}

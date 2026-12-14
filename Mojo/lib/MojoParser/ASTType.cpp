@@ -667,35 +667,25 @@ ASTType ASTType::getNonmaterializableTarget(SharedState &shared) const {
   return {};
 }
 
-/// Classify register passability, distinguishing the legacy trivial convention
-/// only for callers that still need it. Use genericDefault if unknown.
-static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
-                                             SharedState &shared,
-                                             TypeConvention genericDefault,
-                                             bool distinguishTrivial) {
-  assert(type.mlirType && "getRegisterPassability called with null mlirType");
+static bool conformsToRegisterTrait(ASTType type, ASTDecl *decl,
+                                    StringRef traitName, llvm::SMLoc loc,
+                                    SharedState &shared) {
+  auto trait = shared.lookupBuiltinTraitType(traitName, loc);
+  // Tests without builtins still treat raw MLIR types as register-passable.
+  if (!trait)
+    return !decl;
 
-  auto conforms = [&](ASTDecl *decl, StringRef traitName) {
-    auto trait = shared.lookupBuiltinTraitType(traitName, loc);
-    // If builtin is not enabled (let's kill this!), we just assume __mlir_type
-    // to be register-passable (by no means this is correct, but just to pass
-    // some existing tests).
-    if (!trait)
-      return !decl;
+  FailureOr<TriBool> upCast = IREmitter::canMetaTypeUpCastTo(
+      shared, loc, type.extractMetaType(), trait, decl);
+  return succeeded(upCast) && upCast->isTrue();
+}
 
-    FailureOr<TriBool> upCast = IREmitter::canMetaTypeUpCastTo(
-        shared, loc, type.extractMetaType(), trait, decl);
-    return succeeded(upCast) && upCast->isTrue();
-  };
-
-  auto classify = [&](ASTDecl *decl) {
-    if (distinguishTrivial && conforms(decl, "TrivialRegisterPassable"))
-      return TypeConvention::RegisterPassableTrivial;
-    if (conforms(decl, "RegisterPassable"))
-      return TypeConvention::RegisterPassable;
-    return TypeConvention::MemoryOnly;
-  };
-
+/// Classify the type and any bounds it was refined from, using the generic
+/// default when the type's representation is not known.
+static TypeConvention classifyRegisterType(
+    ASTType type, SharedState &shared, TypeConvention genericDefault,
+    llvm::function_ref<TypeConvention(ASTType, ASTDecl *)> classify) {
+  assert(type.mlirType && "cannot classify a null type");
   // A type refinement (e.g. from
   // `comptime assert conforms_to(T, TrivialRegisterPassable)`) wraps the
   // parameter reference in a DowncastAttr whose bound records the refined
@@ -703,21 +693,15 @@ static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
   // declared bound cannot, so consult it directly.
   if (auto paramRefTy = sugarDynCast<ParamType>(type.mlirType))
     if (auto downcast = dyn_cast<DowncastAttr>(paramRefTy.getParam())) {
-      TypeConvention refinedConvention = classify(type.getDecl(shared));
+      TypeConvention refinedConvention = classify(type, type.getDecl(shared));
 
       // Explicit trait downcasts can add a trait without merging the input
       // type's full bound into the result. A downcast preserves the input value
       // representation, so use the stronger convention proved by either side.
       TypeConvention inputConvention =
-          getRegisterPassability(ASTType(DowncastAttr::strip(downcast)), loc,
-                                 shared, genericDefault, distinguishTrivial);
-      if (refinedConvention == TypeConvention::RegisterPassableTrivial ||
-          inputConvention == TypeConvention::RegisterPassableTrivial)
-        return TypeConvention::RegisterPassableTrivial;
-      if (refinedConvention == TypeConvention::RegisterPassable ||
-          inputConvention == TypeConvention::RegisterPassable)
-        return TypeConvention::RegisterPassable;
-      return inputConvention;
+          classifyRegisterType(ASTType(DowncastAttr::strip(downcast)), shared,
+                               genericDefault, classify);
+      return std::max(refinedConvention, inputConvention);
     }
 
   ASTDecl *decl = type.getDecl(shared);
@@ -735,7 +719,7 @@ static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
   if (isa_and_nonnull<FileModuleASTDecl, PackageASTDecl, ImportASTDecl>(decl))
     return TypeConvention::MemoryOnly;
 
-  TypeConvention convention = classify(decl);
+  TypeConvention convention = classify(type, decl);
   if (convention != TypeConvention::MemoryOnly)
     return convention;
 
@@ -754,6 +738,23 @@ static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
       return genericDefault;
 
   return TypeConvention::MemoryOnly;
+}
+
+static TypeConvention getRegisterPassability(ASTType type, llvm::SMLoc loc,
+                                             SharedState &shared,
+                                             TypeConvention genericDefault,
+                                             bool distinguishTrivial) {
+  return classifyRegisterType(
+      type, shared, genericDefault, [&](ASTType candidate, ASTDecl *decl) {
+        if (distinguishTrivial &&
+            conformsToRegisterTrait(candidate, decl, "TrivialRegisterPassable",
+                                    loc, shared))
+          return TypeConvention::RegisterPassableTrivial;
+        if (conformsToRegisterTrait(candidate, decl, "RegisterPassable", loc,
+                                    shared))
+          return TypeConvention::RegisterPassable;
+        return TypeConvention::MemoryOnly;
+      });
 }
 
 /// Return the StructDeclOp::RegisterPassable enum for this type.
@@ -989,8 +990,15 @@ bool ASTType::provenConformsToBuiltinTrait(StringRef traitName, llvm::SMLoc loc,
 
 bool ASTType::isTrivialRegisterType(llvm::SMLoc loc,
                                     SharedState &shared) const {
-  return getRegisterPassability(loc, shared) ==
-         TypeConvention::RegisterPassableTrivial;
+  return classifyRegisterType(*this, shared, TypeConvention::MemoryOnly,
+                              [&](ASTType candidate, ASTDecl *decl) {
+                                return conformsToRegisterTrait(
+                                           candidate, decl,
+                                           "TrivialRegisterPassable", loc,
+                                           shared)
+                                           ? TypeConvention::RegisterPassable
+                                           : TypeConvention::MemoryOnly;
+                              }) == TypeConvention::RegisterPassable;
 }
 
 /// Given a reference, return the element as an ASTType.  This aborts

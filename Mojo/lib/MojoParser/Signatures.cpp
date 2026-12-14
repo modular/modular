@@ -2392,21 +2392,11 @@ static void typeCheckOneArgument(size_t idx, DefASTDecl *fnDecl,
   }
   case ParsedArgument::kConventionImm: {
     arg.kgenConvention = ArgConvention::ImmMem;
-    TypeConvention conv = type.getRegisterPassability(arg.loc, shared);
-    // FIXME(MOCO-725): Borrows of non-trivial register-passable values don't
-    // have origins and can't be correctly tracked if captured in an async
-    // function. Emit an error to avoid a footgun.
-    if (arg.variadicKind != VariadicKind::PackVarArg &&
-        conv == TypeConvention::RegisterPassable &&
-        tcSignature.argList.effects.isAsync()) {
-      shared.emitError(
-          arg.loc, "TODO: read-only non-trivial register-passable arguments "
-                   "are not yet supported in async functions");
-    }
     // A register borrow does not copy ownership. It only needs source storage
     // through the call if destroying the source could invalidate the value.
     if (arg.variadicKind == VariadicKind::None &&
-        conv != TypeConvention::MemoryOnly &&
+        type.getRegisterPassability(arg.loc, shared) !=
+            TypeConvention::MemoryOnly &&
         type.isSpecialFunctionTrivial(arg.loc, SpecialFunctionKind::kDeinit,
                                       shared, tcSignature.paramList.declScope)
             .isTrue())
@@ -3223,9 +3213,11 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
       return failure();
     }
 
-    // Trivial types are copyable with memcpy so they can't define copy ctor.
+    // TrivialRegisterPassable guarantees a compiler-synthesized copy.
     if (fnInfo.kind == SpecialFunctionKind::kCopyCtor &&
-        selfType.isTrivial(fnDecl->getLoc(), shared)) {
+        selfType.provenConformsToBuiltinTrait("TrivialRegisterPassable",
+                                              fnDecl->getLoc(), shared,
+                                              shared.noAssumptions)) {
       shared.emitError(fnDecl->getLoc())
           << "trivial types must not declare explicit copy constructors; "
              "they are trivially copyable";
@@ -3255,9 +3247,11 @@ TypeCheckedFnSignature::TypeCheckedFnSignature(TypeCheckedParamList &paramList,
     fnInfo = SpecialFunctionInfo();
   }
 
-  // Trivial types are copyable with memcpy so they can't define a dtor.
+  // TrivialRegisterPassable guarantees a compiler-synthesized destructor.
   if (fnInfo.kind == SpecialFunctionKind::kDeinit &&
-      selfType.isTrivial(fnDecl->getLoc(), shared)) {
+      selfType.provenConformsToBuiltinTrait("TrivialRegisterPassable",
+                                            fnDecl->getLoc(), shared,
+                                            shared.noAssumptions)) {
     fnDecl->setErroneous();
     auto diag =
         shared.emitError(fnDecl->getLoc(), "trivial types must not declare '");

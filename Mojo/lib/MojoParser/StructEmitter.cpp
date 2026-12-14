@@ -711,21 +711,25 @@ void StructEmitter::diagnoseNonDeinitableFields(
                        structDecl.getContext()));
   for (StructFieldOp fieldOp : structDeclOp.getFieldDecls()) {
     ASTType fieldType = fieldOp.getType();
+    // Raw MLIR fields have no destructor to call.
+    if (sugarIsa<NonStructTypeType>(fieldType.extractMetaType()))
+      continue;
+
     TriBool confResult =
         fieldType
             .conformsToBuiltinTrait("Deinitable", structDecl.getLoc(), shared,
                                     assumptions)
             .first;
-    if (!confResult.isTrue() &&
-        !fieldConditionallyConformsToBuiltin(fieldType, "Deinitable", shared,
-                                             structDecl, assumptions) &&
-        !fieldType.isTrivialRegisterType(structDecl.getLoc(), shared)) {
-      emitError(fieldOp.getLoc())
-          << "field '" << fieldOp.getName() << "' has non-'Deinitable' type "
-          << fieldType;
-      dtorDecl.setErroneous();
-      break;
-    }
+    if (confResult.isTrue())
+      continue; // Yes, obviously conforms.
+    if (fieldConditionallyConformsToBuiltin(fieldType, "Deinitable", shared,
+                                            structDecl, assumptions))
+      continue;
+
+    emitError(fieldOp.getLoc()) << "field '" << fieldOp.getName()
+                                << "' has non-'Deinitable' type " << fieldType;
+    dtorDecl.setErroneous();
+    break;
   }
 }
 

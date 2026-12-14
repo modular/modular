@@ -4559,12 +4559,10 @@ LogicalResult StructDecorators::processBodyDecorator(ExprNode *decorator) {
   return failure();
 }
 
-/// Process the RegisterPassable decorator on structs.  This finalizes
-/// semantic checks.
+/// Check the field requirements of a register-passable struct.
 static void
-processRegisterPassableDecorator(StructASTDecl &structDecl,
-                                 ArrayRef<StructFieldASTDecl *> structFields,
-                                 TypeConvention structPassability) {
+checkRegisterPassableFields(StructASTDecl &structDecl,
+                            ArrayRef<StructFieldASTDecl *> structFields) {
   StructDeclOp structOp = structDecl.getOp();
   SharedState &shared = structDecl.getShared();
   // A union has one field, its `__UnionStorage`. That struct conforms to
@@ -4573,10 +4571,9 @@ processRegisterPassableDecorator(StructASTDecl &structDecl,
   // So for a TrivialRegisterPassable union, the check below asks only that the
   // field is RegisterPassable. `EnumCaseASTDecl::resolveSignature` checks each
   // payload type against TrivialRegisterPassable instead.
-  if (structOp.isUnion() &&
-      structPassability == TypeConvention::RegisterPassableTrivial)
-    structPassability = TypeConvention::RegisterPassable;
-  bool isTrivial = structPassability == TypeConvention::RegisterPassableTrivial;
+  bool requiresTrivial =
+      !structOp.isUnion() &&
+      structOp.getConformanceCondition("TrivialRegisterPassable");
   for (StructFieldASTDecl *fieldDecl : structFields) {
     StructFieldOp fieldOp = fieldDecl->getOp();
     ASTType fieldType = fieldOp.getType();
@@ -4587,20 +4584,17 @@ processRegisterPassableDecorator(StructASTDecl &structDecl,
     // register-only types to support things like this correctly:
     //  struct P[T: mlirtype]:
     //    var storage : T
-
-    // If the field is at least as register-passable as the container then
-    // we're happy.
-    if (fieldType.getRegisterPassability(fieldDecl->getLoc(), shared) <
-        structPassability) {
-      StringRef trivialPrefix;
-      if (isTrivial) {
-        trivialPrefix = "Trivial";
-      }
+    bool conforms =
+        requiresTrivial
+            ? fieldType.isTrivialRegisterType(fieldDecl->getLoc(), shared)
+            : fieldType.isRegisterPassable(fieldDecl->getLoc(), shared);
+    if (!conforms) {
+      StringRef requiredTrait =
+          requiresTrivial ? "TrivialRegisterPassable" : "RegisterPassable";
 
       auto diag = shared.emitError(structOp.getLoc())
-                  << "all members of '" << trivialPrefix
-                  << "RegisterPassable' struct must themselves be '"
-                  << trivialPrefix << "RegisterPassable'";
+                  << "all members of '" << requiredTrait
+                  << "' struct must themselves be '" << requiredTrait << "'";
       diag.attachNote(fieldDecl->getLoc())
           << fieldOp.getNameAttr() << " declared with type " << fieldType;
 
@@ -4643,7 +4637,8 @@ static SmallVector<StringRef, 4>
 getTraitsRequiredOfUnionPayloads(StructASTDecl &unionDecl) {
   SmallVector<StringRef, 4> traits;
   StructDeclOp unionOp = unionDecl.getOp();
-  if (!unionOp.isUnion() || unionOp.isRegisterPassableTrivial())
+  if (!unionOp.isUnion() ||
+      unionOp.getConformanceCondition("TrivialRegisterPassable"))
     return traits;
   SharedState &shared = unionDecl.getShared();
   if (!shared.typeHasMember(unionDecl, "__deinit__", unionDecl.getLoc()))
@@ -4847,8 +4842,7 @@ LogicalResult StructASTDecl::resolveBody(Lexer &lexer) {
   // checking other decorators.  This ensures that we reject invalid
   // RegisterPassable types before processing them.
   if (structOp.isRegisterPassable())
-    processRegisterPassableDecorator(*this, structFields,
-                                     structOp.getConvention());
+    checkRegisterPassableFields(*this, structFields);
 
   // With a bad member, body resolution ends here: for a struct with body
   // decorators, which assume a valid body; for an enum or union, whose
@@ -5267,7 +5261,9 @@ LogicalResult EnumCaseASTDecl::resolveSignature(Lexer &lexer) {
   // type must be TrivialRegisterPassable. A non-trivial union's payload types
   // are checked against its lifecycle traits by
   // `checkUnionPayloadConformances`, once the union's conformance tables exist.
-  bool isTrivial = enumDecl.getOp().isRegisterPassableTrivial();
+  bool isTrivial = enumDecl.getOp()
+                       .getConformanceCondition("TrivialRegisterPassable")
+                       .has_value();
 
   // A RegisterPassable union is passed in registers, payload included, so each
   // payload type must be RegisterPassable too.
