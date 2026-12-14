@@ -459,8 +459,11 @@ struct TypeDeclInfo {
   /// move, or destructor members.
   bool isRegisterPassableTrivial(Type type) const;
 
+  /// Return the destructor for `type` in `fnContext`. When `block` is
+  /// non-null, the conditions of enclosing `comptime if` arms count as
+  /// assumptions alongside the function's `where` clauses.
   SpecialMemberInfo getDestructorForType(Type type, FnOp fnContext,
-                                         Location loc) const;
+                                         Block *block, Location loc) const;
   TypedAttr getMoveInitForType(Type type, Location loc) const;
 
   /// Return the function for a given symbol name if known.
@@ -564,19 +567,24 @@ appendNamedBodyConstraints(ArrayRef<ParamDeclAttr> params,
 
 /// Given a function context, return the constraints known from the context,
 /// including trailing `where` clauses on enclosing struct/trait declarations.
-static SmallVector<ConstraintAttr> getConstraintsFromContext(FnOp fnContext) {
+/// When `block` is non-null, also include the conditions of the `comptime if`
+/// arms that enclose it.
+static SmallVector<ConstraintAttr> getConstraintsFromContext(FnOp fnContext,
+                                                             Block *block) {
   SmallVector<ConstraintAttr> assumptions;
   FnTypeGeneratorType fullSig = fnContext.getFullSignature();
   appendNamedBodyConstraints(
       fnContext.collectAllParams(/*includeImplOrigins=*/false),
       fullSig.getParamListAttrs().getBodyConstraints(), assumptions);
+  if (block)
+    appendComptimeBranchAssumptions(block, fnContext, assumptions);
   return assumptions;
 }
 
 /// Refine a generic trait-bound type parameter using where-clause constraints
-/// from the enclosing function signature.
+/// from the enclosing function signature and enclosing `comptime if` arms.
 static TraitType refineWithContextualWhereClauses(
-    ParamType genericOfTraitType, FnOp fnContext,
+    ParamType genericOfTraitType, FnOp fnContext, Block *block,
     llvm::function_ref<TraitDeclOp(SymbolRefAttr)> traitDeclResolver) {
   // We know this is a parameter of trait type. If we can't refine it, then that
   // will be the default result:
@@ -589,7 +597,7 @@ static TraitType refineWithContextualWhereClauses(
 
   // Collect assumptions from signature metadata (see StructEmitter.cpp).
   SmallVector<ConstraintAttr> constraints =
-      getConstraintsFromContext(fnContext);
+      getConstraintsFromContext(fnContext, block);
   if (constraints.empty())
     return curTrait;
   TypedAttr assumptions =
@@ -618,7 +626,8 @@ static TraitType refineWithContextualWhereClauses(
 
 /// Prove destructor elision from the witness, without changing ownership
 /// tracking for the value.
-static bool isTrivialDestructorWitness(TypedAttr witness, FnOp fnContext) {
+static bool isTrivialDestructorWitness(TypedAttr witness, FnOp fnContext,
+                                       Block *block) {
   auto *ctx = witness.getContext();
   TypedAttr proposition =
       LIT::StructExtractAttr::get(witness, StringAttr::get(ctx, "_mlir_value"),
@@ -626,7 +635,7 @@ static bool isTrivialDestructorWitness(TypedAttr witness, FnOp fnContext) {
   if (auto folded = sugarDynCast<SIMDAttr>(proposition))
     return folded.getAsBool();
 
-  auto constraints = getConstraintsFromContext(fnContext);
+  auto constraints = getConstraintsFromContext(fnContext, block);
   return !constraints.empty() &&
          isPropositionImplied(proposition, buildAssumptions(constraints, ctx))
              .isTrue();
@@ -635,6 +644,7 @@ static bool isTrivialDestructorWitness(TypedAttr witness, FnOp fnContext) {
 /// Given the RValue type for a value that needs to be destroyed, return the
 /// destructor to invoke, or null if there is none.
 SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
+                                                     Block *block,
                                                      Location loc) const {
   StringRef trivialFlagName =
       SpecialFunctionInfo::getIsTrivialFlagName(SpecialFunctionKind::kDeinit);
@@ -668,7 +678,7 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
   if (auto generic = sugarDynCast<ParamType>(type)) {
     if (auto trait = sugarDynCast<TraitType>(generic.getParam().getType())) {
       TraitType refinedTrait = refineWithContextualWhereClauses(
-          generic, fnContext, [&](SymbolRefAttr symbol) -> TraitDeclOp {
+          generic, fnContext, block, [&](SymbolRefAttr symbol) -> TraitDeclOp {
             return shared->traitMap.at(symbol);
           });
 
@@ -707,7 +717,7 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
           continue;
         auto witness = GetWitnessAttr::get(selfParam, traitSymbol, witnessName,
                                            alias.getType());
-        if (isTrivialDestructorWitness(witness, fnContext))
+        if (isTrivialDestructorWitness(witness, fnContext, block))
           return SpecialMemberInfo::available({});
         break;
       }
@@ -740,7 +750,7 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
       conformanceCondition = getCanonicalAttr(conformanceCondition);
 
       TypedAttr assumptions = buildAssumptions(
-          getConstraintsFromContext(fnContext), structType.getContext());
+          getConstraintsFromContext(fnContext, block), structType.getContext());
       return isPropositionImplied(conformanceCondition, assumptions);
     }
     return TriBool::no();
@@ -807,7 +817,7 @@ SpecialMemberInfo TypeDeclInfo::getDestructorForType(Type type, FnOp fnContext,
         info.decl.getParams(), actualStructType.getParamValues());
     isTrivialAttr = evaluator.getReboundAttribute(isTrivialAttr);
 
-    if (isTrivialDestructorWitness(isTrivialAttr, fnContext))
+    if (isTrivialDestructorWitness(isTrivialAttr, fnContext, block))
       return SpecialMemberInfo::available({});
 
     // We will likely have a rebind to get rid of keyword argument and
@@ -1373,8 +1383,9 @@ struct ValueSet {
       eltType = info.value.getType();
     }
     SpecialMemberInfo dtorInfo =
-        perThreadCache.typeDeclInfo.getDestructorForType(eltType, func,
-                                                         info.value.getLoc());
+        perThreadCache.typeDeclInfo.getDestructorForType(
+            eltType, func, Value(info.value).getParentBlock(),
+            info.value.getLoc());
     // Suppress kill when no non-trivial destructor will be emitted.
     return dtorInfo.isUnavailable() || !dtorInfo.getMember();
   }
@@ -4192,7 +4203,8 @@ void DestructorInserter::emitDestructorCall(Value value, ValueRef valueRef,
       ValueRef::getDereferencedType(value.getType(), valueRef.isIndirect);
 
   SpecialMemberInfo dtorInfo = valueSet.getTypeDeclInfo().getDestructorForType(
-      destroyedType, valueSet.getFunc(), builder.getLoc());
+      destroyedType, valueSet.getFunc(), builder.getInsertionBlock(),
+      builder.getLoc());
 
   // If there is no destructor, then this is either a trivial type or a
   // linear type.  If linear, emit the error message.
@@ -4400,7 +4412,7 @@ DestructorInserter::optimizeCopyDestroys(Operation *opWithUse) {
   // what we're processing in this code) is needed.
   auto dtorInfo = valueSet.getTypeDeclInfo().getDestructorForType(
       cast<RefType>(copySrcMem.getType()).getElementType(), valueSet.getFunc(),
-      opWithUse->getLoc());
+      opWithUse->getBlock(), opWithUse->getLoc());
   if (dtorInfo.isUnavailable())
     return DtorEmissionResult::KeepOp;
 

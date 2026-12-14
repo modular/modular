@@ -89,38 +89,6 @@ void LIT::emitConstraintInconclusive(DeclResolver &resolver,
   });
 }
 
-namespace {
-struct BooleanConditional {
-  TypedAttr condition, thenValue, elseValue;
-};
-} // namespace
-
-/// Recover a boolean conditional even when the scalar proposition is extracted
-/// from a conditional returning the builtin `Bool` struct.
-static std::optional<BooleanConditional>
-getBooleanConditional(TypedAttr value) {
-  LIT::StructExtractAttr extract;
-  TypedAttr inner = getCanonicalAttr(value);
-  if ((extract = dyn_cast<LIT::StructExtractAttr>(inner)))
-    inner = extract.getStructValue();
-
-  auto op = dyn_cast<ParamOperatorAttr>(inner);
-  if (!op || op.getOpcode() != POC::Cond)
-    return std::nullopt;
-
-  ArrayRef<TypedAttr> operands = op.getOperands();
-  assert(operands.size() == 3 && "cond should have 3 operands");
-  auto [condition, thenValue, elseValue] =
-      BooleanConditional{operands[0], operands[1], operands[2]};
-  if (extract) {
-    thenValue = LIT::StructExtractAttr::get(thenValue, extract.getField(),
-                                            extract.getType());
-    elseValue = LIT::StructExtractAttr::get(elseValue, extract.getField(),
-                                            extract.getType());
-  }
-  return BooleanConditional{condition, thenValue, elseValue};
-}
-
 static TriBool proveConstraint(TypedAttr proposition, TypedAttr assumptions) {
   TriBool result = isPropositionImplied(proposition, assumptions);
   if (result.isDefinite())
@@ -231,54 +199,6 @@ TriBool LIT::canDischargeConstraintsInScope(
   }
 
   return TriBool::yes();
-}
-
-/// Rewrite cond(a, b, a) patterns to and(a, b) for constraint propositions.
-/// This handles patterns from "and"/"or" operators to make constraints
-/// decomposable:
-///   cond(a, b, a) -> and(a, b)  // from "a and b"
-///   cond(a, a, b) -> or(a, b)   // from "a or b"
-/// Also distributes struct field extraction through cond operations:
-///   struct.extract(cond(a, b, c), field) ->
-///     and/or(struct.extract(b, field), struct.extract(c, field))
-/// Recursively processes nested cond operations to handle "a and b and c".
-TypedAttr LIT::deShortCircuitCond(TypedAttr value) {
-  assert(isScalarOf<KGENDType::kBool>(value.getType()) &&
-         "expected scalar<bool>");
-
-  auto cond = getBooleanConditional(value);
-  if (!cond)
-    return value;
-  auto [condOrig, trueVal, falseVal] = *cond;
-
-  POC opcode;
-  if (condOrig == falseVal) {
-    opcode = POC::And;
-  } else if (condOrig == trueVal) {
-    opcode = POC::Or;
-  } else {
-    // Not a pattern we recognize. Return unchanged.
-    return value;
-  }
-
-  // Recursively rewrite nested conds in all operands.
-  trueVal = deShortCircuitCond(trueVal);
-  falseVal = deShortCircuitCond(falseVal);
-
-  TypedAttr logicalOp = ParamOperatorAttr::get(opcode, {trueVal, falseVal});
-  // Use Preserved sugar to indicate this is an internal transformation for
-  // preserving nested sugar.
-  TypedAttr sugarOp = SugarAttr::getPreserved(value, logicalOp);
-  return sugarOp;
-}
-
-ConstraintAttr LIT::buildBranchAssumption(TypedAttr cond, bool invertCondition,
-                                          Location loc) {
-  // Convert `x and y` to `x & y` so we get better canonicalization.
-  TypedAttr branchCondition = deShortCircuitCond(cond);
-  if (invertCondition)
-    branchCondition = ParamOperatorAttr::getNot(branchCondition);
-  return ConstraintAttr::get(branchCondition, loc, /*message=*/StringAttr());
 }
 
 bool LIT::attrConformsToTraitUnderAssumptions(TypedAttr actualAttr,
