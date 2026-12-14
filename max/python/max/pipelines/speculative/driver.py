@@ -138,6 +138,7 @@ __all__ = [
     "TensorAdapter",
     "gather_prefix_rows",
     "gather_variable_rows",
+    "gather_verify_or_tail",
     "gather_verify_prefix",
     "mesh_verify_lengths",
     "replica_size",
@@ -939,6 +940,27 @@ def replica_verify_prefix(
         return_n_logits,
         mesh,
         live_ends=live_ends,
+    )
+
+
+def gather_verify_or_tail(
+    h: Tensor,
+    input_row_offsets: Tensor,
+    return_n_logits: Tensor,
+    mesh: DeviceMesh,
+    verify_lengths: Tensor | None = None,
+) -> tuple[Tensor, Tensor]:
+    """Gathers each row's verify rows: its own prefix, or its tail.
+
+    A per-row window holds only the row's first ``k_r`` drafts, so with
+    lengths the gather reads each row's own prefix, not its tail; without
+    them every row keeps its last ``return_n_logits`` rows. Under data
+    parallelism a route gathers with :func:`replica_verify_prefix` instead.
+    """
+    if verify_lengths is None:
+        return gather_variable_rows(h, input_row_offsets, return_n_logits, mesh)
+    return gather_verify_prefix(
+        h, input_row_offsets, verify_lengths, return_n_logits, mesh
     )
 
 

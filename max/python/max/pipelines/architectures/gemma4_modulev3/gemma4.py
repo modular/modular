@@ -36,7 +36,7 @@ from max.nn.kv_cache import (
 from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.nn.sequential import ModuleList
 from max.pipelines.lib.vlm_utils import F_merge_multimodal_embeddings
-from max.pipelines.speculative.driver import gather_variable_rows
+from max.pipelines.speculative.driver import gather_verify_or_tail
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMapping, DeviceMesh
 
@@ -253,10 +253,14 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
         input_row_offsets: Tensor,
         image_embeddings: Tensor | None,
         image_token_indices: Tensor | None,
+        verify_lengths: Tensor | None = None,
     ) -> tuple[Tensor, ...]:
         """Runs the text model over the tokens and image embeddings.
 
         The image inputs are ``None`` in a graph that takes none.
+        ``verify_lengths`` holds each row's verified draft count under a
+        per-row verify. Only the verify outputs (``ALL_NORMALIZED``) read
+        it; every other return mode ignores it.
         """
         # Stage on every device with one collective each. A plain transfer
         # per device lowers to mgp.buffer.device_to_device wrapped in
@@ -301,7 +305,9 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
             )
 
         if self.return_hidden_states == ReturnHiddenStates.ALL_NORMALIZED:
-            return self._verify_outputs(h, input_row_offsets, return_n_logits)
+            return self._verify_outputs(
+                h, input_row_offsets, return_n_logits, verify_lengths
+            )
 
         last_h = F.gather(h, input_row_offsets[1:] - 1, axis=0)
         last_logits = self._compute_logits(self.norm(last_h))
@@ -342,7 +348,11 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
         return ret_val
 
     def _verify_outputs(
-        self, h: Tensor, input_row_offsets: Tensor, return_n_logits: Tensor
+        self,
+        h: Tensor,
+        input_row_offsets: Tensor,
+        return_n_logits: Tensor,
+        verify_lengths: Tensor | None = None,
     ) -> tuple[Tensor, ...]:
         """Returns the outputs a spec-decode verify reads.
 
@@ -354,8 +364,12 @@ class Gemma4TextModel(Module[..., tuple[Tensor, ...]]):
         last_logits = self._compute_logits(
             F.gather(norm_h, input_row_offsets[1:] - 1, axis=0)
         )
-        var_h, offsets = gather_variable_rows(
-            norm_h, input_row_offsets, return_n_logits, self.mesh
+        var_h, offsets = gather_verify_or_tail(
+            norm_h,
+            input_row_offsets,
+            return_n_logits,
+            self.mesh,
+            verify_lengths,
         )
         logits = self._compute_logits(var_h)
         return (last_logits, logits, offsets, *norm_h.local_shards)

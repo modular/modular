@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any
 
 from max.nn.common_layers.kv_cache import PagedCacheValues
 from max.nn.outputs import ReturnHiddenStates
+from max.pipelines.speculative._tensor_compat import as_tensors
 from max.pipelines.speculative.block_driver import BlockBatch
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.driver import (
@@ -101,6 +102,11 @@ def _verify(
             if batch.vision_scatter_indices
             else None
         ),
+        verify_lengths=(
+            as_tensors(batch.verify_lengths)
+            if batch.verify_lengths is not None
+            else None
+        ),
     )
     # (last_logits, logits, offsets, hs_0..hs_{n-1}). The logits are
     # replicated after the vocab allgather, so the first device's serves.
@@ -129,9 +135,36 @@ def _check(speculative: SpeculativeConfig, structured_output: bool) -> None:
         )
 
 
+def _per_row_layout_error(
+    data_parallel_degree: int,
+    hisparse: bool,
+    decode_context_parallel_degree: int,
+    n_devices: int,
+) -> str | None:
+    """Returns why a layout cannot serve the per-row MTP verify.
+
+    The prefix gather reads span ends, which DP>1 would part from live
+    ends, so only a TP-only layout serves it.
+    """
+    del n_devices
+    if (
+        data_parallel_degree == 1
+        and not hisparse
+        and decode_context_parallel_degree <= 1
+    ):
+        return None
+    return (
+        "per-row verify is checked on the TP-only layout alone: "
+        "--data-parallel-degree 1, no --hisparse, "
+        "--decode-context-parallel-degree 1"
+    )
+
+
 ADAPTER = TargetAdapter(
     primary_kv=_SLIDING_KV,
     verify=verify,
     check=_check,
     takes_vision_inputs=_takes_vision_inputs,
+    per_row_verify_methods=frozenset({"mtp"}),
+    per_row_verify_layout_error=_per_row_layout_error,
 )

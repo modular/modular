@@ -77,6 +77,7 @@ Functions
 
    gather_prefix_rows
    gather_variable_rows
+   gather_verify_or_tail
    gather_verify_prefix
    mesh_verify_lengths
    replica_size
