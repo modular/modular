@@ -170,6 +170,31 @@ void stampFusion(IterRowwiseOp dst, IterOpInterface src, bool isProducer) {
   dst.setHasWriteEffect(src.getHasWriteEffect() || dst.getHasWriteEffect());
 }
 
+// spliceProducer merges loads at the same index in the same block. Any
+// other load, even in another phase of this kernel, repeats the computation.
+bool readsOnceThroughReshape(BlockArgument arg) {
+  LoadOp load;
+  for (Operation *user : arg.getUsers()) {
+    auto next = dyn_cast<LoadOp>(user);
+    if (!next || (load && (next->getBlock() != load->getBlock() ||
+                           next.getIndex() != load.getIndex())))
+      return false;
+    load = next;
+  }
+  if (!load)
+    return false;
+  auto phase = dyn_cast<RowwisePhaseOpInterface>(load->getParentOp());
+  if (!phase)
+    return false;
+  Value index = load.getIndex();
+  while (auto view = index.getDefiningOp<IndexTransformOpInterface>()) {
+    if (!view.preservesLinearIndex())
+      return false;
+    index = view.getIndex();
+  }
+  return index == phase.getIndexArg();
+}
+
 // TODO(GEX-3348): a producer other kernels also read stays materialized;
 // duplicate it once shared reduction inputs are common.
 bool canFuseProducer(IterRowwiseOp dst, IterElementwiseOp src) {
@@ -180,11 +205,18 @@ bool canFuseProducer(IterRowwiseOp dst, IterElementwiseOp src) {
   if (!llvm::all_of(result.getUsers(),
                     [&](Operation *user) { return user == dst; }))
     return false;
-  for (auto [input, arg] : llvm::zip(dst.getInputs(), dst.getInputBlockArgs()))
-    if (input == result &&
-        (!llvm::all_of(arg.getUsers(), llvm::IsaPred<LoadOp>) ||
-         crossesFusionBarrier(arg)))
+  for (auto [input, arg] :
+       llvm::zip(dst.getInputs(), dst.getInputBlockArgs())) {
+    if (input != result)
+      continue;
+    // Fusion must not repeat the producer's computation or move an
+    // index transform across the reshape.
+    if (crossesFusionBarrier(arg))
+      return result.hasOneUse() && !isViewForeach(src) &&
+             readsOnceThroughReshape(arg);
+    if (!llvm::all_of(arg.getUsers(), llvm::IsaPred<LoadOp>))
       return false;
+  }
   // A concat select fuses only into a phase reading it at the phase's own
   // index: a transformed index would break the vector it picks its input for.
   //

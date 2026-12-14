@@ -349,6 +349,12 @@ def MAP_IndexTransformOpInterface : OpInterface<"IndexTransformOpInterface"> {
       "return false;"
     >,
     InterfaceMethod<
+      "Returns whether the transform preserves the linear index of every "
+      "element and the number of elements.",
+      "bool", "preservesLinearIndex", (ins), [{}],
+      "return false;"
+    >,
+    InterfaceMethod<
       [{Tracks which loop dimension each coordinate of an index is.
 
         `dims[k]` is the loop dimension coordinate `k` of `getIndex()` equals,
