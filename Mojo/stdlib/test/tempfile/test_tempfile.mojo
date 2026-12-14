@@ -256,8 +256,7 @@ def test_symlinks_are_cleaned_up_on_exit() raises:
 
 def test_raised_error_within_context_manager_is_not_discarded() raises:
     with assert_raises(contains="this error should reach the caller"):
-        with TemporaryDirectory() as tmp:
-            print("in the block:", tmp != "")
+        with TemporaryDirectory():
             raise Error("this error should reach the caller")
 
 
