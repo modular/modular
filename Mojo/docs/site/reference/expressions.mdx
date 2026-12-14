@@ -61,7 +61,20 @@ not parentheses:
 ```mojo
 var a = 2, 3       # tuple without parentheses
 var b = (2, 3)     # same tuple with parentheses
+```
+
+You can destructure a tuple into individual variables:
+
+```mojo
 var x, y = b       # x is 2, y is 3
+```
+
+You can also destructure without copying the values:
+
+```mojo
+var c = "four"
+var d = "five"
+var (x, y) = (c^, d^)  # no-copy transfer
 ```
 
 Use a trailing comma to create a one-element tuple. Without it,
