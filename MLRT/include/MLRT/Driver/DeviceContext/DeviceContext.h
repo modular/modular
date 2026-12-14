@@ -229,9 +229,6 @@ public:
 
   virtual int deviceCount() const = 0;
 
-  MemoryManager &memoryManager() const;
-  MemoryManager &hostMemoryManager() const;
-
   // Exact byte extent of the device allocation whose base pointer is `ptr`, or
   // 0 if `ptr` is not a current allocation base from this device's
   // MemoryManager. Lets a device backend map only a tensor's own bytes instead
@@ -395,6 +392,13 @@ protected:
   void clearMemoryManager();
 
 private:
+  friend class DeviceContext;
+  friend class DeviceGraphMemoryPool;
+  friend struct DeviceContextInternal;
+
+  MemoryManager &memoryManager() const;
+  MemoryManager &hostMemoryManager() const;
+
   std::string name_;
   int id_;
   API api_;

@@ -30,6 +30,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "TestUtils.h"
 
@@ -125,8 +126,8 @@ TEST_F(MemoryManagerOomSideChannelTest, UntrackedAllocationExhaustsDevice) {
 
   // The MM's own accounting shows ample headroom (nothing in use), yet the
   // allocation failed -- the shortfall is outside the manager.
-  VmmOomSnapshot snap =
-      ctx->device().memoryManager().oomSnapshotForTesting(request);
+  VmmOomSnapshot snap = DeviceContextInternal::memoryManager(ctx->device())
+                            .oomSnapshotForTesting(request);
   EXPECT_GE(snap.available(), request);
   EXPECT_EQ(snap.usedBytes, 0u);
 

@@ -1131,7 +1131,8 @@ beginCaptureAndExecute(ArrayRef<DeviceStreamRef> streams,
   // slack is reclaimed on demand by later eager allocations.
   for (const DeviceStreamRef &stream : streams) {
     if (ErrorOrSuccess err =
-            stream->device().memoryManager().preBackForCapture())
+            DeviceContextInternal::memoryManager(stream->device())
+                .preBackForCapture())
       return err.takeError();
   }
 
@@ -1398,7 +1399,8 @@ ErrorOrSuccess DeviceStream::releaseFreedMemory() {
   const bool flushed = ctx.flushIdleStreamViews();
   if (DeviceContextInternal::releaseCachedFrees(ctx) || flushed)
     RETURN_IF_ERROR(ctx.synchronize());
-  return ctx.device().memoryManager().drainCompletedFrees();
+  return DeviceContextInternal::memoryManager(ctx.device())
+      .drainCompletedFrees();
 }
 
 void DeviceStream::beginLaunchTrace() const {}
@@ -2040,6 +2042,10 @@ ErrorOr<DeviceEventRef> DeviceContext::enqueueBaseStreamEvent() {
 }
 
 bool DeviceContext::isBaseStreamCapturing() const { return false; }
+
+MemoryManager &DeviceContextInternal::memoryManager(const Device &device) {
+  return device.memoryManager();
+}
 
 bool DeviceContextInternal::releaseCachedFrees(DeviceContext &ctx) {
   return ctx.freeList_->deferCachedToParent();

@@ -279,7 +279,7 @@ TEST_F(GraphCaptureTest, CaptureOnDefaultStream) {
 TEST_F(GraphCaptureTest, CaptureReleasesMemoryFreedBeforeIt) {
   ASSIGN_NO_ERR(DeviceContextRef, ctx,
                 DeviceContext::create(Device::gpuAPI, /*id=*/0));
-  if (!ctx->device().memoryManager().isEnabled())
+  if (!DeviceContextInternal::memoryManager(ctx->device()).isEnabled())
     GTEST_SKIP() << "the memory manager is disabled";
   ASSIGN_NO_ERR(DeviceStreamRef, stream, ctx->stream());
   {

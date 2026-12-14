@@ -97,7 +97,7 @@ TEST_F(SelectStreamSiblingFreeListTest, SelectStreamSideStreamAllocates) {
 TEST_F(SelectStreamSiblingFreeListTest, BaseMissRecoversIdleViewFrees) {
   ASSIGN_NO_ERR(DeviceContextRef, base, baseContext());
   ensureSideStream(*base);
-  if (!base->device().memoryManager().isVmmEnabled())
+  if (!DeviceContextInternal::memoryManager(base->device()).isVmmEnabled())
     GTEST_SKIP() << "the sibling-recovery path runs only on a VMM allocation "
                     "miss; enable VMM in this test target's env";
 
@@ -158,7 +158,7 @@ TEST_F(SelectStreamSiblingFreeListTest,
        ConcurrentViewChurnUnderSiblingFlushPressure) {
   ASSIGN_NO_ERR(DeviceContextRef, base, baseContext());
   ensureSideStream(*base);
-  if (!base->device().memoryManager().isVmmEnabled())
+  if (!DeviceContextInternal::memoryManager(base->device()).isVmmEnabled())
     GTEST_SKIP() << "the sibling-recovery path runs only on a VMM allocation "
                     "miss; enable VMM in this test target's env";
 

@@ -11,8 +11,8 @@
 // limitations under the License.
 //===----------------------------------------------------------------------===//
 //
-// MLRT-internal access to a DeviceContext's free lists. Code outside MLRT
-// allocates and frees through the DeviceContext buffer API.
+// MLRT-internal access to the memory managers behind Device and DeviceContext.
+// Code outside MLRT allocates and frees through the DeviceContext buffer API.
 //
 //===----------------------------------------------------------------------===//
 
@@ -23,10 +23,14 @@
 
 namespace M::Driver {
 
+class Device;
 class DeviceContext;
+class MemoryManager;
 class MemoryManagerFreeList;
 
 struct MODULAR_CXX_EXPORT DeviceContextInternal {
+  static MemoryManager &memoryManager(const Device &device);
+
   // Hands `ctx`'s own cached frees to the device memory pool once its stream
   // work completes. Returns whether anything was queued. Only the ordinary
   // list: graph-capture pools keep their blocks for replay. The caller must
