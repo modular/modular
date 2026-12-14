@@ -21,7 +21,7 @@ import pytest
 from max import tree
 from max.driver import Buffer
 from max.dtype import DType
-from max.graph import DeviceRef, Graph, TensorValue
+from max.graph import DeviceRef, TensorType
 from max.graph.weights import WeightData
 from max.nn.legacy.graph_groups import VisionRows
 from max.nn.legacy.image_preprocess import image_preprocess_input_types
@@ -123,18 +123,13 @@ def test_rules_preserve_stored_projection_shapes_and_buffers() -> None:
 
 
 def test_preprocess_returns_named_raw_patch_rows() -> None:
-    with Graph(
-        "inkling_preprocess_contract",
-        input_types=image_preprocess_input_types(),
-    ) as graph:
-        result = InklingImagePreprocess(40, DType.int16)(
-            graph.inputs[0].tensor, graph.inputs[1].tensor
-        )
-        patches = result["patches"]
-        assert isinstance(patches, VisionRows)
-        pixels = patches["pixels"]
-        assert isinstance(pixels, TensorValue)
-        assert pixels.dtype == DType.int16
-        assert tuple(pixels.shape[1:]) == (40, 40, 3)
-        assert pixels.device == DeviceRef.CPU()
-        graph.output(pixels)
+    module = InklingImagePreprocess(40, DType.int16)
+    staged, _ = module.stage(*image_preprocess_input_types(), weights={})
+    result = tree.unflatten(staged.out_tree, staged.graph.output_types)
+    patches = result["patches"]
+    assert isinstance(patches, VisionRows)
+    pixels = patches["pixels"]
+    assert isinstance(pixels, TensorType)
+    assert pixels.dtype == DType.int16
+    assert tuple(pixels.shape[1:]) == (40, 40, 3)
+    assert pixels.device == DeviceRef.CPU()
