@@ -67,31 +67,26 @@ struct SliceToSplitPattern
 
     auto inputType = llvm::cast<TensorType>(input.getType());
     int64_t sliceDimension = -1;
-    const auto sliceHasStaticRankKnownShapeAndSlicesOneDimension =
-        [&](SliceOp sliceOp) {
-          auto type = sliceOp.getResult().getType();
-          if (!type.hasRank())
-            return false;
+    const auto sliceHasKnownShapeAndSlicesOneDimension = [&](SliceOp sliceOp) {
+      auto type = sliceOp.getResult().getType();
+      int64_t differentDimensions = 0;
+      int64_t i = 0;
+      for (auto [before, after] :
+           llvm::zip(inputType.getDims(), type.getDims())) {
+        if (before != after) {
+          sliceDimension = i;
+          ++differentDimensions;
+        }
+        ++i;
+      }
 
-          int64_t differentDimensions = 0;
-          int64_t i = 0;
-          for (auto [before, after] :
-               llvm::zip(inputType.getDims(), type.getDims())) {
-            if (before != after) {
-              sliceDimension = i;
-              ++differentDimensions;
-            }
-            ++i;
-          }
+      return differentDimensions == 1;
+    };
 
-          return differentDimensions == 1;
-        };
-
-    if (!llvm::all_of(sliceOps,
-                      sliceHasStaticRankKnownShapeAndSlicesOneDimension)) {
+    if (!llvm::all_of(sliceOps, sliceHasKnownShapeAndSlicesOneDimension)) {
       return rewriter.notifyMatchFailure(
-          op, "All slices must have a static rank, a known shape and slice "
-              "through only one dimension");
+          op, "All slices must have a known shape and slice through only "
+              "one dimension");
     }
 
     if (llvm::any_of(sliceOps, [&](SliceOp sliceOp) {
@@ -212,15 +207,13 @@ struct SplitToSlicePattern
                                          "Op needs a shape function first.");
 
     TensorType inTy = cast<TensorType>(in.getType());
-    if (!inTy.hasRank())
-      return rewriter.notifyMatchFailure(op, "Pattern needs known input shape");
     size_t rank = inTy.getRank();
 
     if (llvm::any_of(op.getResultTypes(), [&](Type type) {
           auto tensor = cast<TensorType>(type);
-          return !tensor.hasRank() || tensor.getRank() != rank;
+          return tensor.getRank() != rank;
         }))
-      return rewriter.notifyMatchFailure(op, "Output shape is unknown.");
+      return rewriter.notifyMatchFailure(op, "Output rank differs from input.");
 
     int64_t axis = M::normalizeAxis(op.getAxisAttr().getInt(), rank);
 

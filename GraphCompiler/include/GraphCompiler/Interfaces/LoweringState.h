@@ -344,11 +344,6 @@ public:
 
   size_t getExecuteNextConstId() { return execute.nextConstId++; }
 
-  /// Returns the shape of a lowered tensor which is on the given device.
-  TypedValue<MGP::TensorSpecType> getShape(Location loc, Value loweredTensor,
-                                           DeviceRefAttr device);
-
-  /// Assumes the rank is known.
   SmallVector<Value> getDynamicDims(Location loc, Value loweredTensor,
                                     DeviceRefAttr device);
 

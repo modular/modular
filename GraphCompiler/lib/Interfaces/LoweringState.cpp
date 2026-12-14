@@ -100,14 +100,6 @@ MOGraphLoweringState::lowerElementsAttr(ElementsAttr elementsAttr) {
       "missing case for implementation of HasAlignedBytesInterface");
 }
 
-TypedValue<MGP::TensorSpecType>
-MOGraphLoweringState::getShape(Location loc, Value loweredTensor,
-                               DeviceRefAttr device) {
-  OpBuilder &builder = getExecuteOpBuilder();
-  return getBufferBuilder(device).tensorExtractTensorSpec(builder, loc,
-                                                          loweredTensor);
-}
-
 Value MOGraphLoweringState::joinControlFlowChains(Location loc) {
   if (execute.controlFlowChains.empty())
     return execute.currentChain;
@@ -197,14 +189,6 @@ MOGraphLoweringState::lowerArg(Region *parentRegion, BlockArgument inArg,
     DeviceRefAttr argDevice = MO::getDeviceOrDefault(argType);
     if (argType.hasStaticShape()) {
       // No parameters to deal with.
-    } else if (auto inShapeParam =
-                   dyn_cast<KGEN::ParamDeclRefAttr>(argType.getShape())) {
-      // A whole-shape parameter maps to the runtime MGP shape (a tensor_spec
-      // of unknown dtype), on its first occurrence only.
-      hasParams = true;
-      if (!params.lookupLowered(parentRegion, inShapeParam))
-        params.emplaceLowered(parentRegion, inShapeParam,
-                              getShape(loc, outArg, argDevice));
     } else {
       // Map each dim parameter to its runtime dimension on first occurrence.
       // Dims are extracted as a group regardless; DCE cleans up if all were

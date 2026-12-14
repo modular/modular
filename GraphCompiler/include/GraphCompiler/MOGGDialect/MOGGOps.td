@@ -144,8 +144,8 @@ def MOGG_SliceOp : MOGG_Op<"slice", [
 
   let arguments = (ins
     MO_Tensor:$input,
-    MO_IndexScalarIfRanked:$start,
-    MO_IndexScalarIfRanked:$stop
+    MO_RankedScalarIndexTensor:$start,
+    MO_RankedScalarIndexTensor:$stop
   );
   let results = (outs MO_Tensor:$result);
 

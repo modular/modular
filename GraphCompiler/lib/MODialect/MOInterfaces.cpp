@@ -119,8 +119,7 @@ LogicalResult Impl::verifyMatmulLike(MatmulLike op) {
 LogicalResult Impl::verifyReduction(Reduction op) {
   // TODO: test
   if (failed(verifyMatchingRanks({op.getInput(), op.getResult()})))
-    return op.emitOpError("input and output must either both have dynamic "
-                          "ranks or both have the same size static ranks");
+    return op.emitOpError("input and output ranks must match");
 
   TensorType inputTy = op.getInput().getType();
   int64_t rank = inputTy.getRank();
@@ -173,29 +172,10 @@ LogicalResult Impl::verifyScatterLike(ScatterLike op) {
            << ", result shape = " << MOSH::shapeTypedAttrToStr(resShapeAttr);
   }
 
-  uint64_t expectedRank;
-  auto getOptionalRankAndSetExpectedRank =
-      [&](TensorValue tensor) -> std::optional<uint64_t> {
-    TensorType tensorTy = tensor.getType();
-    if (!tensorTy.hasRank()) {
-      return std::nullopt;
-    }
-    expectedRank = tensorTy.getRank();
-
-    return expectedRank;
-  };
-
-  auto rankIsSameAsExpected = [&](std::optional<uint64_t> rank) -> bool {
-    return rank.value_or(expectedRank) == expectedRank;
-  };
-
-  auto inputRank = getOptionalRankAndSetExpectedRank(op.getInput());
-  auto updatesRank = getOptionalRankAndSetExpectedRank(op.getUpdates());
-  auto indicesRank = getOptionalRankAndSetExpectedRank(op.getIndices());
-  auto outputRank = getOptionalRankAndSetExpectedRank(op.getResult());
-
-  if (!rankIsSameAsExpected(inputRank) || !rankIsSameAsExpected(updatesRank) ||
-      !rankIsSameAsExpected(indicesRank) || !rankIsSameAsExpected(outputRank)) {
+  uint64_t outputRank = op.getResult().getType().getRank();
+  if (op.getInput().getType().getRank() != outputRank ||
+      op.getUpdates().getType().getRank() != outputRank ||
+      op.getIndices().getType().getRank() != outputRank) {
     return op->emitError() << "Output and inputs (except axis) of a "
                               "scatter-like op must have the same rank";
   }
@@ -281,19 +261,18 @@ LogicalResult SlidingWindow::verifyWindowParamShape(TensorValue windowParam,
                                                     StringRef name) {
   auto input =
       cast<MOTensorOpInterface>(this->getOperation()).getInputTensor(0);
-  if (TensorType inputTy = input.getType(); inputTy.hasRank()) {
-    if (TensorType windowParamTy = windowParam.getType();
-        windowParamTy.hasStaticShape()) {
-      if (name == "paddings") {
-        if (static_cast<size_t>(windowParamTy.getIntDim(0)) !=
-            2 * (inputTy.getRank() - 2)) {
-          return emitError(name)
-                 << " with static size must match 2 * (input rank - 2)";
-        }
-      } else if (static_cast<size_t>(windowParamTy.getIntDim(0)) !=
-                 inputTy.getRank() - 2) {
-        return emitError(name) << " with static size must match input rank - 2";
+  TensorType inputTy = input.getType();
+  if (TensorType windowParamTy = windowParam.getType();
+      windowParamTy.hasStaticShape()) {
+    if (name == "paddings") {
+      if (static_cast<size_t>(windowParamTy.getIntDim(0)) !=
+          2 * (inputTy.getRank() - 2)) {
+        return emitError(name)
+               << " with static size must match 2 * (input rank - 2)";
       }
+    } else if (static_cast<size_t>(windowParamTy.getIntDim(0)) !=
+               inputTy.getRank() - 2) {
+      return emitError(name) << " with static size must match input rank - 2";
     }
   }
   return success();
@@ -303,8 +282,7 @@ LogicalResult
 SlidingWindow::verifyWindowParamSizes(ArrayRef<TensorValue> values) {
   SmallPtrSet<Attribute, 4> sizes;
   for (auto v : values)
-    if (TensorType t = v.getType(); t.hasRank())
-      sizes.insert(t.getDim(0));
+    sizes.insert(v.getType().getDim(0));
 
   if (sizes.size() > 1)
     return emitError("window parameter sizes must match if static");
@@ -323,8 +301,7 @@ LogicalResult Impl::verifySlidingWindow(SlidingWindow op) {
   auto moOp = cast<MOTensorOpInterface>(op.getOperation());
   if (failed(verifyMatchingRanks(
           {moOp.getInputTensor(0), moOp.getOutputTensor(0)}))) {
-    return op.emitError(
-        "input and output ranks must be all dynamic, or all static and match");
+    return op.emitError("input and output ranks must match");
   }
 
   return success();

@@ -279,9 +279,8 @@ struct DecomposeSmallReduceAddPattern
           op, "reduce.add result does not feed an rms_norm");
 
     auto inputType = dyn_cast<MO::TensorType>(input.getType());
-    if (!inputType || !inputType.hasRank())
-      return rewriter.notifyMatchFailure(op,
-                                         "reduce input not statically ranked");
+    if (!inputType)
+      return rewriter.notifyMatchFailure(op, "reduce input is not a tensor");
 
     std::optional<int64_t> axisOr = op.getReductionAxis();
     if (!axisOr)
@@ -1157,7 +1156,7 @@ matchQuantizeOp(Value val,
 static bool normMatchesInputDtype(MO::Composite::ReduceRMSNormOp rmsNormOp,
                                   TensorType inputTy) {
   auto normTy = dyn_cast<TensorType>(rmsNormOp.getResult().getType());
-  return normTy && normTy.hasRank() && normTy.getDtype() == inputTy.getDtype();
+  return normTy && normTy.getDtype() == inputTy.getDtype();
 }
 
 /// Validates the fused `allreduce + add + rms_norm [+ quantize_fp8]` chain.
@@ -1171,8 +1170,6 @@ verifyFusedAllReducePath(TensorType inputTy, MO::AddOp residualOp,
                          MO::Composite::QuantizeDynamicScaledFP8Op quantizeOp,
                          const MOGG::MojoRegistry &registry,
                          StringRef compositeName) {
-  if (!inputTy.hasRank())
-    return false;
   DeviceRefAttr device = inputTy.getDeviceRef();
   if (!device || !registry.resolvesKernel(compositeName, device))
     return false;
@@ -1229,7 +1226,7 @@ static Value getBroadcastScalarSource(Value v) {
     v = next;
   }
   auto ty = dyn_cast<MO::TensorType>(v.getType());
-  if (!ty || !ty.hasRank())
+  if (!ty)
     return nullptr;
   int64_t elems = 1;
   for (int64_t d : ty.getIntDims()) {
