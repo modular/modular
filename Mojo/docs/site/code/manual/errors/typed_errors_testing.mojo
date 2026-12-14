@@ -59,7 +59,7 @@ struct ConfigError(Copyable, Writable):
 
 
 def validate_username(name: String) raises ValidationError:
-    """Validate a username."""
+    """Validates a username."""
     if not name:
         raise ValidationError(field="username", reason="cannot be empty")
     if name.count_codepoints() < 3:
@@ -69,7 +69,7 @@ def validate_username(name: String) raises ValidationError:
 
 
 def validate_age(age: Int) raises ValidationError:
-    """Validate an age value."""
+    """Validates an age value."""
     if age < 0:
         raise ValidationError(field="age", reason="cannot be negative")
     if age > 150:
@@ -77,7 +77,7 @@ def validate_age(age: Int) raises ValidationError:
 
 
 def load_config(key: String) raises ConfigError -> String:
-    """Load a configuration value."""
+    """Loads a configuration value."""
     if key == "missing":
         raise ConfigError(key=key, message="key not found")
     if key == "invalid":

@@ -254,6 +254,7 @@ to its signature:
 
 ```mojo
 def validate_username(username: String) raises ValidationError -> String:
+    """Validates a username."""
     if username.byte_length() == 0:
         raise ValidationError(field="username", reason="cannot be empty")
     if username.count_codepoints() < 3:

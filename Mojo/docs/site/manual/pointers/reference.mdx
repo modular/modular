@@ -234,7 +234,7 @@ struct LinkedList[T: ImplicitlyCopyable & Writable & Deinitable]:
     var _head: Optional[Self._Node.NodePointer]
 
     def __deinit__(deinit self):
-        """Clean up the list by freeing all nodes.
+        """Cleans up the list by freeing all nodes.
 
         See Also:
             "Choose the form of the Destructor!"

@@ -62,12 +62,12 @@ struct ApplicationError(Copyable, Writable):
 
     @staticmethod
     def from_network(e: NetworkError) -> Self:
-        """Convert a NetworkError to ApplicationError."""
+        """Converts a NetworkError to ApplicationError."""
         return Self(source="network", details=String(e))
 
     @staticmethod
     def from_parse(e: ParseError) -> Self:
-        """Convert a ParseError to ApplicationError."""
+        """Converts a ParseError to ApplicationError."""
         return Self(source="parse", details=String(e))
 
 
@@ -87,7 +87,7 @@ def parse_data(data: String) raises ParseError -> Int:
 
 
 def fetch_and_parse() raises ApplicationError -> Int:
-    """Handle different error types using nested try blocks.
+    """Handles different error types using nested try blocks.
 
     Since Mojo only supports one except clause per try block,
     use nested blocks to handle different error types.
