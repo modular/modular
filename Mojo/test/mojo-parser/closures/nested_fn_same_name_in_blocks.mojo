@@ -68,6 +68,18 @@ def no_capture_list_in_if_else(flag: Bool) -> Int:
         return g()
 
 
+def inner_block_shadows_outer(flag: Bool) -> Int:
+    def g() -> Int:
+        return 1
+
+    if flag:
+        def g() -> Int:
+            return 2
+
+        return g()
+    return g()
+
+
 def redefinition_in_one_block():
     # expected-note @below {{previous definition here}}
     def g() -> Int:
