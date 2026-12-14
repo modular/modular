@@ -45,7 +45,7 @@ ErrorOrSuccess LLVMModuleAndContext::create(
     function_ref<ErrorOr<std::unique_ptr<llvm::Module>>(llvm::LLVMContext &)>
         createModule) {
   assert(!module && "already have a module");
-  ctx->getLibraryOptions().assign(getEmissionLibraryOptions());
+  ctx->setLibraryOptions(getEmissionLibraryOptions());
   auto moduleOr = createModule(*ctx);
   if (moduleOr.isError())
     return moduleOr.takeError();

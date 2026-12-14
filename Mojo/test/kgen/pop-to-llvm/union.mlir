@@ -201,7 +201,7 @@ kgen.func @union_constant_0() -> !pop.union<i32> {
   // CHECK:      %[[VAL_3:.*]] = llvm.lshr %[[VAL_1]], %[[VAL_2]] : i32
   // CHECK:      %[[VAL_4:.*]] = llvm.trunc %[[VAL_3]] : i32 to i32
   // CHECK:      %[[VAL_5:.*]] = llvm.shl %[[VAL_4]], %[[VAL_2]] : i32
-  // CHECK:      %[[VAL_6:.*]] = llvm.or %[[VAL_2]], %[[VAL_5]] : i32
+  // CHECK:      %[[VAL_6:.*]] = llvm.or %[[VAL_5]], %[[VAL_2]] : i32
   // CHECK:      %[[VAL_7:.*]] = llvm.insertvalue %[[VAL_6]], %[[VAL_0]][0] : !llvm.struct<(i32)>
   %0 = kgen.param.constant: union<i32> = <{:i32 1}>
   hlcf.return %0 : !pop.union<i32>
@@ -221,7 +221,7 @@ kgen.func @union_constant_1() -> !pop.union<struct<(i32, i64, i32)>, struct<(f64
   // CHECK: %[[VAL_8:.*]] = llvm.lshr %[[VAL_7]], %[[VAL_3]] : i32
   // CHECK: %[[VAL_9:.*]] = llvm.zext %[[VAL_8]] : i32 to i64
   // CHECK: %[[VAL_10:.*]] = llvm.shl %[[VAL_9]], %[[VAL_4]] : i64
-  // CHECK: %[[VAL_11:.*]] = llvm.or %[[VAL_4]], %[[VAL_10]] : i64
+  // CHECK: %[[VAL_11:.*]] = llvm.or %[[VAL_10]], %[[VAL_4]] : i64
   // CHECK: %[[VAL_12:.*]] = llvm.lshr %[[VAL_6]], %[[VAL_4]] : i64
   // CHECK: %[[VAL_13:.*]] = llvm.trunc %[[VAL_12]] : i64 to i64
   // CHECK: %[[VAL_14:.*]] = llvm.shl %[[VAL_13]], %[[VAL_2]] : i64
@@ -229,11 +229,11 @@ kgen.func @union_constant_1() -> !pop.union<struct<(i32, i64, i32)>, struct<(f64
   // CHECK: %[[VAL_16:.*]] = llvm.lshr %[[VAL_6]], %[[VAL_2]] : i64
   // CHECK: %[[VAL_17:.*]] = llvm.trunc %[[VAL_16]] : i64 to i32
   // CHECK: %[[VAL_18:.*]] = llvm.shl %[[VAL_17]], %[[VAL_3]] : i32
-  // CHECK: %[[VAL_19:.*]] = llvm.or %[[VAL_3]], %[[VAL_18]] : i32
+  // CHECK: %[[VAL_19:.*]] = llvm.or %[[VAL_18]], %[[VAL_3]] : i32
   // CHECK: %[[VAL_20:.*]] = llvm.lshr %[[VAL_5]], %[[VAL_3]] : i32
   // CHECK: %[[VAL_21:.*]] = llvm.trunc %[[VAL_20]] : i32 to i32
   // CHECK: %[[VAL_22:.*]] = llvm.shl %[[VAL_21]], %[[VAL_3]] : i32
-  // CHECK: %[[VAL_23:.*]] = llvm.or %[[VAL_3]], %[[VAL_22]] : i32
+  // CHECK: %[[VAL_23:.*]] = llvm.or %[[VAL_22]], %[[VAL_3]] : i32
   // CHECK: %[[VAL_24:.*]] = llvm.bitcast %[[VAL_15]] : i64 to f64
   // CHECK: %[[VAL_25:.*]] = llvm.insertvalue %[[VAL_24]], %[[VAL_1]][0] : !llvm.struct<(f64, i32, i32)>
   // CHECK: %[[VAL_26:.*]] = llvm.insertvalue %[[VAL_19]], %[[VAL_25]][1] : !llvm.struct<(f64, i32, i32)>
@@ -254,7 +254,7 @@ kgen.func @union_constant_2() -> !pop.union<i1, i2, i3, i4, i5, i6> {
   // CHECK:      %[[VAL_4:.*]] = llvm.lshr %[[VAL_1]], %[[VAL_3]] : i4
   // CHECK:      %[[VAL_5:.*]] = llvm.zext %[[VAL_4]] : i4 to i8
   // CHECK:      %[[VAL_6:.*]] = llvm.shl %[[VAL_5]], %[[VAL_2]] : i8
-  // CHECK:      %[[VAL_7:.*]] = llvm.or %[[VAL_2]], %[[VAL_6]] : i8
+  // CHECK:      %[[VAL_7:.*]] = llvm.or %[[VAL_6]], %[[VAL_2]] : i8
   // CHECK:      %[[VAL_8:.*]] = llvm.insertvalue %[[VAL_7]], %[[VAL_0]][0] : !llvm.struct<(i8)>
   %0 = kgen.param.constant: union<i1, i2, i3, i4, i5, i6> = <{:i4 1}>
   hlcf.return %0 : !pop.union<i1, i2, i3, i4, i5, i6>

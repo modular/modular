@@ -21,7 +21,7 @@
 # Build at O3 (default) where step_b is inlined into main.
 # RUN: %mojo-build --sanitize address %s -o %t
 # RUN: export ASAN_OPTIONS=abort_on_error=1
-# RUN: not not %t 2>&1 | FileCheck %s
+# RUN: not --crash %t 2>&1 | FileCheck %s
 
 from std.memory import alloc
 from std.sys import argv

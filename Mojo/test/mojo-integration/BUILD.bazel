@@ -65,7 +65,10 @@ _TEST_SRCS = glob(
 lit_tests(
     name = "test",
     srcs = [src for src in _TEST_SRCS if src not in _SKIP_EXTERNAL_CI],
-    data = [":fixtures"],
+    data = [
+        "name-mangling/max_license/check_ptx_entry_names.py",
+        ":fixtures",
+    ],
     mojo_deps = _TEST_MOJO_DEPS,
     tags = ["gpu"],
     target_compatible_with = select({

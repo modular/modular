@@ -17,7 +17,7 @@ exclusion. Drop this patch once upstream supports optional targets, or once
 no target is optional.
 
 diff --git a/utils/bazel/configure.bzl b/utils/bazel/configure.bzl
-index f3bd939..1204efa 100644
+index ede303b8b15b..ab47410a626f 100644
 --- a/utils/bazel/configure.bzl
 +++ b/utils/bazel/configure.bzl
 @@ -190,11 +190,15 @@ def _llvm_configure_impl(repository_ctx):
@@ -38,7 +38,7 @@ index f3bd939..1204efa 100644
          executable = False,
      )
  
-@@ -214,5 +218,6 @@ llvm_configure = repository_rule(
+@@ -220,5 +224,6 @@ llvm_configure = repository_rule(
      implementation = _llvm_configure_impl,
      attrs = {
          "targets": attr.string_list(default = DEFAULT_TARGETS),
@@ -46,7 +46,7 @@ index f3bd939..1204efa 100644
      },
  )
 diff --git a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
-index 51da292..2e8c01c 100644
+index e15bc5afe12d..dd4651a981dd 100644
 --- a/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
 +++ b/utils/bazel/llvm-project-overlay/llvm/BUILD.bazel
 @@ -18,7 +18,7 @@ load(":driver.bzl", "generate_driver_selects", "generate_driver_tools_def", "llv
@@ -58,7 +58,7 @@ index 51da292..2e8c01c 100644
  
  package(
      default_visibility = ["//visibility:public"],
-@@ -2778,7 +2778,7 @@ cc_library(
+@@ -2836,7 +2836,7 @@ cc_library(
      ],
  )
  
@@ -67,7 +67,7 @@ index 51da292..2e8c01c 100644
      {
          "name": "AArch64",
          "short_name": "AArch64",
-@@ -4163,7 +4163,12 @@ llvm_target_lib_list = [lib for lib in [
+@@ -4230,7 +4230,12 @@ llvm_target_lib_list = [lib for lib in [
              ),
          ],
      },
@@ -81,7 +81,7 @@ index 51da292..2e8c01c 100644
  
  cc_library(
      name = "x86_target_layering_problem_hdrs",
-@@ -4596,6 +4601,12 @@ gentbl_cc_library(
+@@ -4704,6 +4709,12 @@ gentbl_cc_library(
                  "lib/Target/" + target["name"] + "/*.cpp",
                  "lib/Target/" + target["name"] + "/*.h",
              ],
@@ -94,12 +94,12 @@ index 51da292..2e8c01c 100644
              allow_empty = True,
          ),
          hdrs = ["lib/Target/" + target["name"] + "/" + target["short_name"] + ".h"],
-@@ -4749,7 +4760,7 @@ gentbl_cc_library(
+@@ -4857,7 +4868,7 @@ gentbl_cc_library(
              ":" + target["name"] + "UtilsAndDesc",
          ],
      )],
 -] for target in llvm_target_lib_list]
 +] for target in llvm_all_target_lib_list]
  
- cc_library(
-     name = "AllTargetsCodeGens",
+ # Standalone relocation-application helpers used by RuntimeDyldELF without
+ # pulling in Hexagon's MCTargetDesc, TargetInfo, or TableGen targets.

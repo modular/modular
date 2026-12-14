@@ -14,7 +14,7 @@
 # UNSUPPORTED: asan
 # RUN: %mojo-build -O0 --sanitize address %s -o %t
 # RUN: export ASAN_OPTIONS=abort_on_error=1
-# RUN: not not %t 2>&1 | FileCheck %s
+# RUN: not --crash %t 2>&1 | FileCheck %s
 
 from std.compile import compile_info
 from std.memory import alloc

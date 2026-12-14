@@ -43,7 +43,7 @@
 # COM:   takes a literal path, so the extension is cosmetic.
 # RUN: mkdir -p %t.dir
 # RUN: %mojo-build %s -o %t.dir/libexports.dylib --emit shared-lib
-# RUN: $(dirname %s)/c_host %t.dir/libexports.dylib | FileCheck %s
+# RUN: %S/c_host %t.dir/libexports.dylib | FileCheck %s
 
 # CHECK: stats mean = 3.0000
 # CHECK-NEXT: distance = 5.0000

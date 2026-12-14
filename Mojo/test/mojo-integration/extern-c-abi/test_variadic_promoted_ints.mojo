@@ -11,7 +11,7 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 # RUN: mkdir -p %t.dir
-# RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_variadic_promoted_ints
+# RUN: mojo build -Xlinker %S/libc_abi_reference.lo %s -o %t.dir/test_variadic_promoted_ints
 # RUN: %t.dir/test_variadic_promoted_ints | FileCheck %s
 
 # A variadic integer narrower than C `int` is promoted to `int`, as in C. The

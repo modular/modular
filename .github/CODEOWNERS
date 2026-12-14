@@ -23,7 +23,6 @@
 /bazel/public-patches/llvm-elf-extractor-local-copy.patch @modular/sdlc
 /bazel/public-patches/llvm-machinefunction-sti-ref-to-ptr.patch @modular/sdlc
 /bazel/public-patches/llvm-revert-lldb-elf-section-name-string.patch @modular/sdlc
-/bazel/public-patches/llvm-softpromote-scalar-to-vector.patch @modular/sdlc
 /bazel/public-patches/llvm-optional-targets.patch @modular/hwenablement
 /bazel/public-patches/llvm-llc-driver.patch @modular/hwenablement
 /bazel/public-patches/mistral-evals-0001-Check-health-endpoint-with-and-without-v1.patch @modular/sdlc
@@ -39,7 +38,6 @@
 /bazel/public-patches/grpc-loads.patch @modular/sdlc
 /bazel/public-patches/grpc-no-macos-x86.patch @modular/sdlc
 /bazel/public-patches/grpc-warnings.patch @modular/sdlc
-/bazel/public-patches/llvm-avx2-bf16-broadcast.patch @modular/sdlc
 /bazel/public-patches/llvm-flag-defaults.patch @modular/sdlc
 /bazel/public-patches/llvm-libxml2-config-setting-visibility.patch @modular/sdlc
 /bazel/public-patches/llvm-shared.patch @modular/sdlc
@@ -67,7 +65,6 @@
 /bazel/public-patches/nixl-libfabric-reestablish-reply.patch @modular/runtime
 /bazel/public-patches/nixl-libfabric-parked-posts.patch @modular/runtime
 /bazel/public-patches/llvm-lldb-exports.patch @modular/mojo-tooling
-/bazel/public-patches/llvm-hexagon-fp-const-illegal-scalar.patch @modular/mojo-compiler
 /bazel/public-patches/llvm-hexagon-hvx-trunc-bool.patch @modular/mojo-compiler
 /bazel/public-patches/llvm-hexagon-qfp-phi-spill.patch @modular/mojo-compiler
 /bazel/public-patches/llvm-hexagon-store-merge-no-autohvx.patch @modular/mojo-compiler

@@ -2039,6 +2039,7 @@ modular_shared_library(
     hdrs = glob(["lib/MojoLLDB/**/*.h"]),
     dynamic_deps = [
         "@llvm-project//clang:clangBasic",
+        "@llvm-project//lldb:lldb24.0.0git",
         "@llvm-project//llvm:LLVM",
         "//AsyncRT:RuntimeGlobals",
         "//MLRT:Driver/Compilation",
@@ -2087,8 +2088,8 @@ modular_shared_library(
         "//Support:Context",
         "//Support:CrashReporting",
         "//Support:Globals.static",
-        "@llvm-project//lldb:liblldb.wrapper",
-        "@llvm-project//lldb:lldb24.0.0git",
+        "@llvm-project//lldb:API",
+        "@llvm-project//lldb:Interpreter",
         "@llvm-project//llvm:ExecutionEngine",
         "@llvm-project//llvm:MCJIT",
     ],
@@ -2138,7 +2139,9 @@ modular_shared_library(
     hdrs = glob(["include/Mojo/MojoJupyter/*.h"]),
     dynamic_deps = [
         ":MojoLLDB",
+        "@llvm-project//lldb:lldb24.0.0git",
         "@llvm-project//llvm:LLVM",
+        "//bazel/internal:LLVMSupport",
         "//bazel/internal:MLIR",
     ],
     deps = [
@@ -2147,8 +2150,8 @@ modular_shared_library(
         ":MojoLLDBPublicHeaders",
         ":MojoTooling",
         "//Support:Context",
-        "@llvm-project//lldb:liblldb.wrapper",
-        "@llvm-project//lldb:lldb24.0.0git",
+        "@llvm-project//lldb:API",
+        "@llvm-project//lldb:Interpreter",
     ],
 )
 

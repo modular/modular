@@ -46,10 +46,9 @@
 # RUN:   --target-accelerator nvidia:sm_90a \
 # RUN:   -o %t/out_ptx.ll %s
 # RUN: test -e %t/out_ptx.ll
-# RUN: test $(ls %t/out_ptx_add_one_kernel_*.nvptx.ll | wc -l) -eq 2
-# RUN: for f in %t/out_ptx_add_one_kernel_*.nvptx.ll; do \
-# RUN:   FileCheck %s --check-prefix=CHECK-PTX --input-file="$f"; \
-# RUN: done
+# RUN: ls %t/out_ptx_add_one_kernel_*.nvptx.ll | count 2
+# RUN: ls %t/out_ptx_add_one_kernel_*.nvptx.ll | \
+# RUN:   xargs -n1 FileCheck %s --check-prefix=CHECK-PTX --input-file
 
 # --- Apple / Metal (LLVM IR) ---
 # RUN: %mojo-build --emit llvm \
@@ -57,10 +56,9 @@
 # RUN:   --target-accelerator metal:4 \
 # RUN:   -o %t/out_metal.ll %s
 # RUN: test -e %t/out_metal.ll
-# RUN: test $(ls %t/out_metal_add_one_kernel_*.metal.ll | wc -l) -eq 2
-# RUN: for f in %t/out_metal_add_one_kernel_*.metal.ll; do \
-# RUN:   FileCheck %s --check-prefix=CHECK-METAL --input-file="$f"; \
-# RUN: done
+# RUN: ls %t/out_metal_add_one_kernel_*.metal.ll | count 2
+# RUN: ls %t/out_metal_add_one_kernel_*.metal.ll | \
+# RUN:   xargs -n1 FileCheck %s --check-prefix=CHECK-METAL --input-file
 
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
