@@ -239,9 +239,9 @@ modular_py_test(
     ],
 )
 
-# Guards layers/kv_prologue.py's gate by tracing one attention block on the
-# host: with INKLING2_FUSED_KV_PROLOGUE unset the graph is the composed K/V
-# path, node for node; with it set every local layer takes the fused op.
+# Traces one attention block on the host: a local layer takes the fused K/V
+# op when it supports the config, otherwise the composed path, as does every
+# global layer.
 modular_py_test(
     name = "test_kv_prologue_graph",
     srcs = ["test_kv_prologue_graph.py"],

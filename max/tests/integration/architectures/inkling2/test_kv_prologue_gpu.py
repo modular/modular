@@ -12,8 +12,8 @@
 # ===----------------------------------------------------------------------=== #
 """The fused K/V prologue matches MAX's composed ops on a real paged cache.
 
-The composed path is the one ``Inkling2Attention`` runs without the flag:
-``short_conv_ring`` on K and on V, ``l2_clip`` on K's heads,
+The composed path is the one ``Inkling2Attention`` runs when ``can_fuse``
+declines: ``short_conv_ring`` on K and on V, ``l2_clip`` on K's heads,
 ``unweighted_rms_norm`` on V's heads, then ``store_k_cache_ragged`` and
 ``store_v_cache_ragged``. One compiled graph runs both paths, each on its own
 copy of the cache and the rings, and every block of the cache and every ring

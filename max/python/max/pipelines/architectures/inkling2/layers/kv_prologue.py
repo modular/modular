@@ -21,8 +21,6 @@ verify, with ``short_conv_ring``'s chunk semantics.
 
 from __future__ import annotations
 
-import os
-
 from max import functional as F
 from max.dtype import DType
 from max.graph import BufferValue, Dim, TensorValue, ops
@@ -32,14 +30,6 @@ from max.tensor import Tensor
 from max.tensor.sharding.per_shard_dim import is_static, local_dim_at
 
 from .short_convolution import SiteState
-
-_ENV_FLAG = "INKLING2_FUSED_KV_PROLOGUE"
-"""Read when the graph is built; default off, so the composed path stays."""
-
-
-def enabled() -> bool:
-    """Whether ``INKLING2_FUSED_KV_PROLOGUE=1`` asks for the fused op."""
-    return os.environ.get(_ENV_FLAG, "0") == "1"
 
 
 def _kv_prologue(
@@ -117,7 +107,7 @@ def can_fuse(
     kernel: int,
     head_dim: int,
 ) -> bool:
-    """Whether the flag is on and the op supports these dtypes and layout.
+    """Whether the op supports this layer's dtypes and cache layout.
 
     Only static properties: the op handles any ragged batch, so the
     token and sequence counts never matter. The widths are one rank's, as the
@@ -131,8 +121,6 @@ def can_fuse(
         kernel: The conv's tap count.
         head_dim: The layer's head width, from the config.
     """
-    if not enabled():
-        return False
     blocks = kv_collection.kv_blocks
     if (
         k_in.dtype != DType.bfloat16

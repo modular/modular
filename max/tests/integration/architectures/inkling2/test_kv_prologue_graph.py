@@ -12,9 +12,9 @@
 # ===----------------------------------------------------------------------=== #
 """Which K/V path a traced Inkling 2 attention block takes, tracing only.
 
-With ``INKLING2_FUSED_KV_PROLOGUE`` unset the block must trace exactly as it
-does without the fused op existing; with it set, a local layer's K/V path is
-the one fused op, whatever the batch's shape, and a global layer is untouched.
+A local layer's K/V path is the one fused op, whatever the batch's shape,
+when the op supports its configuration; otherwise, and on every global layer,
+the block keeps the composed path.
 
 The trace runs on the host, where ``flash_attention_ragged`` refuses the
 block's token sink, so every trace here replaces it with the query itself:
@@ -46,8 +46,6 @@ from max.pipelines.architectures.inkling2.model_config import (
     Inkling2TextConfig,
 )
 from max.tensor import Tensor, default_device, default_dtype
-
-_FLAG = "INKLING2_FUSED_KV_PROLOGUE"
 
 
 @pytest.fixture(autouse=True)
@@ -101,9 +99,11 @@ _TEXT = Inkling2TextConfig(
 )
 
 
-def _kv_params(kv_heads: int, head_dim: int) -> MHAKVCacheParams:
+def _kv_params(
+    kv_heads: int, head_dim: int, cache_dtype: DType
+) -> MHAKVCacheParams:
     return MHAKVCacheParams(
-        dtype=DType.bfloat16,
+        dtype=cache_dtype,
         n_kv_heads=kv_heads,
         head_dim=head_dim,
         num_layers=1,
@@ -164,6 +164,7 @@ def _trace(
     *,
     kv_heads: int = KV_HEADS,
     head_dim: int = HEAD_DIM,
+    cache_dtype: DType = DType.bfloat16,
 ) -> str:
     cpu = DeviceRef.CPU()
     ring = BufferType(
@@ -180,7 +181,9 @@ def _trace(
         swa_num_key_value_heads=kv_heads,
     )
     with default_device(CPU()), default_dtype(DType.bfloat16):
-        block = _Block(layer_idx, text_config, _kv_params(kv_heads, head_dim))
+        block = _Block(
+            layer_idx, text_config, _kv_params(kv_heads, head_dim, cache_dtype)
+        )
         types = [
             TensorType(DType.bfloat16, [rows, HIDDEN], device=cpu),
             TensorType(DType.uint32, ["offsets"], device=cpu),
@@ -204,48 +207,33 @@ _CONV = "conv.short_conv_ring"
 _STORE = "kv_cache.store.paged.ragged"
 
 
-def test_flag_off_traces_as_without_the_op(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Off, the local block's graph is the composed path, node for node.
-
-    The reference trace replaces the gate with one that declines without
-    looking at any tensor, which is the block as it was before the op.
-    """
-    monkeypatch.delenv(_FLAG, raising=False)
-    off = _trace(0)
-    monkeypatch.setattr(
-        attn_mod, "can_fuse_kv_prologue", lambda *args, **kwargs: False
-    )
-    assert _trace(0) == off
-    assert _count(off, _FUSED) == 0
-    assert _count(off, _CONV) == 2
-    assert _count(off, _STORE) == 2
-
-
 @pytest.mark.parametrize(
     ("rows", "kv_heads", "head_dim"),
     [("rows", 2, 128), (1, 2, 128), (7, 2, 128), (1, 8, 128), (1, 2, 80)],
 )
-def test_flag_on_fuses_local_layers(
-    monkeypatch: pytest.MonkeyPatch,
-    rows: int | str,
-    kv_heads: int,
-    head_dim: int,
+def test_local_layers_fuse(
+    rows: int | str, kv_heads: int, head_dim: int
 ) -> None:
-    """On, a local layer fuses for any row count and head shape."""
-    monkeypatch.setenv(_FLAG, "1")
-    on = _trace(0, rows, kv_heads=kv_heads, head_dim=head_dim)
-    assert _count(on, _FUSED) == 1
-    assert _count(on, _CONV) == 0
-    assert _count(on, _STORE) == 0
+    """A local layer fuses for any row count and head shape."""
+    traced = _trace(0, rows, kv_heads=kv_heads, head_dim=head_dim)
+    assert _count(traced, _FUSED) == 1
+    assert _count(traced, _CONV) == 0
+    assert _count(traced, _STORE) == 0
 
 
-def test_flag_on_leaves_global_layers(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_global_layers_stay_composed() -> None:
     """A global layer's dynamic conv is not the op's, so it stays composed."""
-    monkeypatch.setenv(_FLAG, "1")
-    on = _trace(1)
-    monkeypatch.delenv(_FLAG)
-    assert on == _trace(1)
-    assert _count(on, _FUSED) == 0
-    assert _count(on, _STORE) == 2
+    traced = _trace(1)
+    assert _count(traced, _FUSED) == 0
+    assert _count(traced, _STORE) == 2
+
+
+def _assert_composed(traced: str) -> None:
+    assert _count(traced, _FUSED) == 0
+    assert _count(traced, _CONV) == 2
+    assert _count(traced, _STORE) == 2
+
+
+def test_local_layers_compose_with_an_fp8_cache() -> None:
+    """The op stores bfloat16 only, so an fp8 cache takes the composed path."""
+    _assert_composed(_trace(0, cache_dtype=DType.float8_e4m3fn))
