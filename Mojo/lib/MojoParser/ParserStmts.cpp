@@ -115,7 +115,6 @@ static bool isStatementThatMightHaveDecorators(Token::Kind tokenKind) {
   case Token::kw_match:
   case Token::kw___match:
   case Token::kw_guard:
-  case Token::kw___guard:
   case Token::kw___async:
   case Token::kw_def:
   case Token::kw_fn:
@@ -1075,7 +1074,6 @@ ParseResult StmtParser::parseStmt(bool onlySimpleStmt, bool &parsedCompound,
       return success();
     return parseMatchStmt(stmtIndent, /*isComptime=*/false);
   case Token::kw_guard:
-  case Token::kw___guard:
     rejectDecorator();  // Decorators not allowed.
     rejectSimpleStmt(); // Not a simple_stmt.
     if (rejectInNonFunctionScope())
@@ -1300,7 +1298,6 @@ ParseResult StmtParser::parseComptimeCompoundStmt(LexerCursor startCursor,
       return success();
     return parseMatchStmt(curIndent, /*isComptime=*/true);
   case Token::kw_guard:
-  case Token::kw___guard:
     rejectDecorator();
     if (rejectInNonFunctionScope("guard"))
       return success();
@@ -1947,14 +1944,7 @@ FailureOr<TypedAttr> StmtParser::emitComptimeConditionalClauses(
 /// remain visible in the continuation. The failure path ends in a fallthrough
 /// assertion because a guard's `else` suite must exit its enclosing scope.
 ParseResult StmtParser::parseGuardStmt(size_t curIndent, bool isComptime) {
-  Token guardToken = consumeToken();
-  assert((guardToken.is(Token::kw_guard) || guardToken.is(Token::kw___guard)) &&
-         "expected guard keyword");
-  SMLoc guardLoc = guardToken.getLoc();
-  if (guardToken.is(Token::kw___guard)) {
-    shared.emitWarning(guardLoc, "'__guard' is deprecated; use 'guard'")
-        << FixIt::replaceToken(guardLoc, "guard");
-  }
+  SMLoc guardLoc = consumeToken(Token::kw_guard).getLoc();
 
   SmallVector<ConditionalClause, 2> clauses;
   if (failed(parseConditionalClauseList(clauses, curIndent)))

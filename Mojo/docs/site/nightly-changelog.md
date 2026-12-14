@@ -41,6 +41,9 @@ This version is still a work in progress.
 
 ## Removed
 
+- The experimental `__guard` spelling is no longer supported. Use `guard`
+  instead.
+
 ## Fixed
 
 - Fixed `List` iteration to diagnose use of an iterator or its element
