@@ -261,7 +261,7 @@ def badCalls(arg: Int):
   TestTuple[Int, Bool]().test[1]()
 
 def badError(a: ParameterizedStruct[Int]):
-  # expected-error @+1 {{cannot implicitly convert 'ParameterizedStruct[Int]' value to 'ParameterizedStruct[Bool]'}}
+  # expected-error @+1 {{cannot implicitly convert 'ParameterizedStruct[Int]' value to 'ParameterizedStruct[Bool]': no implicit constructor found}}
   var b: ParameterizedStruct[Bool] = a
 
 # expected-note @below {{candidate declared here}}
@@ -1272,7 +1272,7 @@ struct HasBoolParam[a: Bool](Movable where False):
    pass
 
 def test(arg: HasBoolParam[True]):
-  # expected-error @+1 {{cannot implicitly convert 'HasBoolParam[True]' value to 'HasBoolParam[False]'}}
+  # expected-error @+1 {{cannot implicitly convert 'HasBoolParam[True]' value to 'HasBoolParam[False]': no implicit constructor found}}
   var bad : HasBoolParam[False] = arg
 
 
@@ -1288,27 +1288,27 @@ struct ContainsFoo(Movable where False):
 def take_foo(x: Foo): pass
 
 def return_foo(x: Int) -> Foo:
-    return x # expected-error {{cannot implicitly convert 'Int' value to 'Foo'}}
+    return x # expected-error {{cannot implicitly convert 'Int' value to 'Foo': no implicit constructor found}}
 
-    return 1.2 # expected-error {{cannot implicitly convert 'FloatLiteral[1.2]' value to 'Foo'}}
+    return 1.2 # expected-error {{cannot implicitly convert 'FloatLiteral[1.2]' value to 'Foo': no implicit constructor found}}
 
 # When attempting to do implicit conversions without an @implicit decorator
 def implicit_conversions():
     # assigning to expected type
     var x = 42
-    var a: Foo = x # expected-error {{cannot implicitly convert 'Int' value to 'Foo'}}
+    var a: Foo = x # expected-error {{cannot implicitly convert 'Int' value to 'Foo': no implicit constructor found}}
 
     # # reassigning
     var b = Foo(42)
-    b = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo'}}
+    b = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo': no implicit constructor found}}
 
     # # assigning to uninitialized
     var c: Foo
-    c = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo'}}
+    c = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo': no implicit constructor found}}
 
     # # assigning to member
     var d = ContainsFoo(Foo(24))
-    d.foo = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo'}}
+    d.foo = 42 # expected-error {{cannot implicitly convert 'IntLiteral[42]' value to 'Foo': no implicit constructor found}}
 
     # # returning conversions
     var e = return_foo(42)

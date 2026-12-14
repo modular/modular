@@ -104,12 +104,12 @@ def bad_inline_1():
 def bad_inline_2():
     pass
 
-@inline(99)  # expected-error {{cannot implicitly convert 'IntLiteral[99]' value to 'InlineLevel'}}
+@inline(99)  # expected-error {{cannot implicitly convert 'IntLiteral[99]' value to 'InlineLevel': no implicit constructor found}}
 def bad_inline_3():
     pass
 
 # COM: 3 is the compiler's AlwaysBuiltin, which needs @always_inline("builtin").
-@inline(3)  # expected-error {{cannot implicitly convert 'IntLiteral[3]' value to 'InlineLevel'}}
+@inline(3)  # expected-error {{cannot implicitly convert 'IntLiteral[3]' value to 'InlineLevel': no implicit constructor found}}
 def bad_inline_4():
     pass
 

@@ -1297,10 +1297,6 @@ TypedAttr OverloadSet::getBoundConstantAttr() const {
 /// Get a OverloadSet for a lookup of a named method on the specified type.
 /// If successful, this provides a non-null OverloadSet.
 ///
-/// When skipExplicitInitializers is true, this ignores any ASTDecl candidates
-/// that aren't marked as @implicit. This is used when checking implicit
-/// conversions, allowing us to avoid signature resolving extra initializers
-/// only to filter them out later.
 ///
 /// On failure, this returns a null OverloadSet and invokes errorHandler if
 /// the problem hasn't already been diagnosed. This does not emit an error on
@@ -1308,9 +1304,9 @@ TypedAttr OverloadSet::getBoundConstantAttr() const {
 OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
                                 StringRef methodName, const ExprNode *expr,
                                 CallSyntax syntax,
-                                function_ref<void()> errorHandler,
-                                bool skipExplicitInitializers) {
+                                function_ref<void()> errorHandler) {
   SharedState &shared = declScope.getShared();
+  bool skipExplicitInitializers = syntax == CallSyntax::kImplicitConvert;
 
   OverloadSet result(declScope, expr, syntax, /*isErroneous=*/false, type);
   result.baseName = methodName;
@@ -1329,12 +1325,21 @@ OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
     // type it encodes.
     type = ASTType(genAttr.getBody());
 
+  auto shouldSkip = [&](ASTDecl *decl) {
+    if (!skipExplicitInitializers)
+      return false;
+
+    if (decl->resolvedness >= DeclResolvedness::signature)
+      return decl->getDeclImplicitConversionKind() ==
+             ImplicitConversionKind::None;
+
+    // The parser's hint needs no signature resolution.
+    auto *fn = dyn_cast<DefASTDecl>(decl);
+    return fn && !fn->mayBeImplicitInitializer();
+  };
+
   // For struct types, we need to look in both the struct and its extensions.
   if (sugarIsa<LIT::StructType>(type)) {
-    auto shouldSkip = [&](ASTDecl *decl) {
-      auto *fn = dyn_cast<DefASTDecl>(decl);
-      return skipExplicitInitializers && fn && !fn->mayBeImplicitInitializer();
-    };
     SmallVector<ASTDecl *, 4> structAndExtensions =
         declScope.collectTypeAndExtensions(type, callLoc);
     for (ASTDecl *containerDecl : structAndExtensions) {
@@ -1391,7 +1396,8 @@ OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
           // FIXME: This seems wrong. why aren't we emitting an error??
           return result;
         }
-        result.fnDecls.push_back(decl);
+        if (!shouldSkip(decl))
+          result.fnDecls.push_back(decl);
       }
     }
   }
@@ -1817,16 +1823,21 @@ CValue IREmitter::emitConstructorCall(ASTType type,
       if (auto cValue = callOperands[0].ir.getIfCValue())
         singleOperandType = cValue.getRValueType();
 
+      // This is true if passing Int type to Int instead of Int() to Int.
+      bool isConvertingTypeValue = type.extractMetaType() == singleOperandType;
+
       auto diag = emitError(expr->getLoc());
-      if (sugarIsa<StructType>(type)) {
-        diag << "invalid implicit conversion to " << type
-             << ": no constructors found";
+      if (sugarIsa<StructType>(type) && !isConvertingTypeValue) {
+        if (singleOperandType)
+          diag << "cannot implicitly convert " << singleOperandType
+               << " value to " << type << ": no implicit constructor found";
+        else
+          diag << "invalid implicit conversion to " << type
+               << ": no implicit constructor found";
         callOperands.dest.resetForError(*this);
         return {};
       }
 
-      // This is true if passing Int type to Int instead of Int() to Int.
-      bool isConvertingTypeValue = type.extractMetaType() == singleOperandType;
       bool isImplConvert =
           callOperands.dest.getContext() != EC_CallParamValue &&
           callOperands.dest.getContext() != EC_CallArgValue;
@@ -1869,16 +1880,11 @@ FailureOr<CalleeResult> OverloadSet::canConstructType(
   // Check to see if we can do an implicit conversion by invoking a `__init__`
   // method on the expected type.
   requiredType = getConstructorLookupType(requiredType, declScope);
-  // If we're looking for an implicit conversion, we can early-filter out
-  // non-@implicit initializers, eliminating the need to signature resolve
-  // random things that can cause dependency cycles.
-  bool skipExplicitInitializers =
-      operands.syntax == CallSyntax::kImplicitConvert;
   // Bind the Self type parameters from the contextual type, since they cannot
   // be inferred from the result.
-  OverloadSet callee = OverloadSet::lookup(
-      declScope, requiredType, "__init__", operands.getExpr(), operands.syntax,
-      /*errorHandler=*/{}, skipExplicitInitializers);
+  OverloadSet callee = OverloadSet::lookup(declScope, requiredType, "__init__",
+                                           operands.getExpr(), operands.syntax,
+                                           /*errorHandler=*/{});
 
   // If there are no viable candidates for the construction, we fail.
   if (!callee)

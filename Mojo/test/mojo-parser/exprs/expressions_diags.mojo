@@ -1379,7 +1379,7 @@ struct MemberAliasSugarCrash(TrivialRegisterPassable):
         self._value = v
 
     def method(self) -> Self:
-      # expected-error @below {{cannot implicitly convert 'MemberAliasSugarCrash.ValueType' value to 'MemberAliasSugarCrash'}}
+      # expected-error @below {{cannot implicitly convert 'MemberAliasSugarCrash.ValueType' value to 'MemberAliasSugarCrash': no implicit constructor found}}
       # expected-note @below {{'MemberAliasSugarCrash.ValueType' is aka 'Int'}}
         return self._value
 
@@ -1483,10 +1483,10 @@ def test_inferred_attribute_ref():
   var palette: List[Color] = [.red, .hsb_to_rgb(120, 100, 50)]
 
   # The member resolves on Color, but its type is Int rather than Color.
-  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color'}}
+  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color': no implicit constructor found}}
   var wrong: Color = .size
 
-  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color'}}
+  # expected-error @below {{cannot implicitly convert 'Int' value to 'Color': no implicit constructor found}}
   takes_color(.size)
 
 def test_dtype_error_message():

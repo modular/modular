@@ -40,7 +40,7 @@ def test_type_instead_of_instance() -> Foo:
     take_instance_param[Foo]
     # expected-error @+1 {{invalid call to 'takes_instance_arg': value passed to 'a' cannot be converted from type value 'Foo' to an instance of 'Foo'; did you mean to instantiate 'Foo'?}}
     takes_instance_arg(Foo)
-    # expected-error @+1 {{cannot implicitly convert 'Foo' type as a value to an instance of 'Foo'; did you mean to instantiate 'Foo'?}}
+    # expected-error @+1 {{cannot implicitly convert 'Foo' type as a value to an instance of 'Foo' in return value; did you mean to instantiate 'Foo'?}}
     return Foo
 
 
@@ -128,7 +128,7 @@ struct MyBool(Movable where False):
 
 
 def test_bad_conversion(a: MySIMD[0]):
-    # expected-error @+1 {{cannot implicitly convert 'MySIMD[Int(0)]' value to 'MySIMD[Int(1)]'}}
+    # expected-error @+1 {{cannot implicitly convert 'MySIMD[Int(0)]' value to 'MySIMD[Int(1)]': no implicit constructor found}}
     var b: MySIMD[1] = a
 
 

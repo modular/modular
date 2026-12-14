@@ -177,7 +177,7 @@ def ref_result_invalid3(mut a: MemoryType, mut b: MemoryType)
     return b
 
 def ref_result_invalid4(mut a: MemoryType, b: Int) -> ref [a] MemoryType:
-    # expected-error @+1 {{cannot implicitly convert 'Int' value to 'MemoryType'}}
+    # expected-error @+1 {{cannot implicitly convert 'Int' value to 'MemoryType': no implicit constructor found}}
     return b
 
 # expected-error @+1 {{cannot return 'a's origin, because it might expand to a RegisterPassable type; use a 'ref' argument with an ImmOrigin instead}}
