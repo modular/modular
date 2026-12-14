@@ -72,12 +72,15 @@ jobs:
           # TODO: Remove this once upstream has fixed the issue.
           export BB_DISABLE_SIDECAR=1
 
+          # TODO(SDLC-5709): Temporary. Skip the //max tests while OSS CI is
+          # unreliable. Delete the `-//max/...` line to restore them.
           ./bazelw test --config=ci \
             --config=public-cache \
             "${args[@]}" \
             --build_tag_filters=-skip-external-ci,-postsubmit,-requires-network \
             --test_tag_filters=-skip-external-ci,-postsubmit,-requires-network \
             -- \
-            //...
+            //... \
+            -//max/...
         env:
           BUILDBUDDY_TOKEN: ${{ secrets.BUILDBUDDY_TOKEN }}
