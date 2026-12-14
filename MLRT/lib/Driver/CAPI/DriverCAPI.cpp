@@ -31,6 +31,7 @@
 #include "MLRT/Driver/CAPI/DriverCAPIHandles.h"
 #include "MLRT/Driver/DeviceContext/ChunkedStagingRegion.h"
 #include "MLRT/Driver/DeviceContext/DeviceContext.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "Support/ErrorOr.h"
 
@@ -58,6 +59,7 @@ using M::Driver::Device;
 using M::Driver::DeviceBuffer;
 using M::Driver::DeviceBufferRef;
 using M::Driver::DeviceContext;
+using M::Driver::DeviceContextInternal;
 using M::Driver::DeviceContextRef;
 using M::Driver::DeviceEvent;
 using M::Driver::DeviceEventRef;
@@ -1426,7 +1428,7 @@ M_DriverStatus takeBudget(DeviceContext &ctx, size_t bytes, const char *what) {
   // free lists, not the manager's root, so the manager could not hand it
   // back. Return it and wait for the work that last used it.
   const bool flushed = ctx.flushIdleStreamViews();
-  if (ctx.freeList().deferCachedToParent() || flushed)
+  if (DeviceContextInternal::releaseCachedFrees(ctx) || flushed)
     if (M::ErrorOrSuccess synced = ctx.synchronize(); synced.isError())
       return fail(what, synced.getError());
   if (M::ErrorOrSuccess carved = ctx.device().memoryManager().carveOut(bytes);

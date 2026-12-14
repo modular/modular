@@ -12,6 +12,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "MLRT/lib/Driver/DeviceContext/DeviceAllocator.h"
+#include "MLRT/lib/Driver/DeviceContext/DeviceContextInternal.h"
 #include "MLRT/lib/Driver/MemoryManager/MemoryManager.h"
 #include "ScopedEnvVar.h"
 #include "TestUtils.h"
@@ -502,11 +503,11 @@ TEST_F(GPUMemoryManagerTest, BufferUnderflowTest) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
 
   ASSIGN_NO_ERR(DeviceContextRef, ctx, createTestDeviceContext());
-  ctx->freeList().enableRedzones();
+  DeviceContextInternal::freeList(*ctx).enableRedzones();
 
-  ASSIGN_NO_ERR(
-      void *, vptr,
-      ctx->freeList().allocate(1024, AllocatorContext::AllocMode::SYNC));
+  ASSIGN_NO_ERR(void *, vptr,
+                DeviceContextInternal::freeList(*ctx).allocate(
+                    1024, AllocatorContext::AllocMode::SYNC));
   ASSERT_NE(vptr, nullptr);
 
   uint8_t *ptr = static_cast<uint8_t *>(vptr);
@@ -517,19 +518,20 @@ TEST_F(GPUMemoryManagerTest, BufferUnderflowTest) {
   EXPECT_NO_ERR(ctx->synchronize());
 
   // Free the pointer which results in a std::abort() on buffer underflow
-  ASSERT_DEATH(EXPECT_NO_ERR(ctx->freeList().free(vptr));, ".*");
+  ASSERT_DEATH(EXPECT_NO_ERR(DeviceContextInternal::freeList(*ctx).free(vptr));
+               , ".*");
 }
 
 TEST_F(GPUMemoryManagerTest, BufferOverflowTest) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
 
   ASSIGN_NO_ERR(DeviceContextRef, ctx, createTestDeviceContext());
-  ctx->freeList().enableRedzones();
+  DeviceContextInternal::freeList(*ctx).enableRedzones();
 
   constexpr size_t size = 1024;
-  ASSIGN_NO_ERR(
-      void *, vptr,
-      ctx->freeList().allocate(size, AllocatorContext::AllocMode::SYNC));
+  ASSIGN_NO_ERR(void *, vptr,
+                DeviceContextInternal::freeList(*ctx).allocate(
+                    size, AllocatorContext::AllocMode::SYNC));
   ASSERT_NE(vptr, nullptr);
 
   uint8_t *ptr = static_cast<uint8_t *>(vptr);
@@ -540,18 +542,19 @@ TEST_F(GPUMemoryManagerTest, BufferOverflowTest) {
   EXPECT_NO_ERR(ctx->synchronize());
 
   // Free the pointer which results in a std::abort() on buffer overflow
-  ASSERT_DEATH(EXPECT_NO_ERR(ctx->freeList().free(vptr));, ".*");
+  ASSERT_DEATH(EXPECT_NO_ERR(DeviceContextInternal::freeList(*ctx).free(vptr));
+               , ".*");
 }
 
 TEST_F(GPUMemoryManagerTest, HostBufferUnderflowTest) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
 
   ASSIGN_NO_ERR(DeviceContextRef, ctx, createTestDeviceContext());
-  ctx->hostFreeList().enableRedzones();
+  DeviceContextInternal::hostFreeList(*ctx).enableRedzones();
 
-  ASSIGN_NO_ERR(
-      void *, vptr,
-      ctx->hostFreeList().allocate(1024, AllocatorContext::AllocMode::HOST));
+  ASSIGN_NO_ERR(void *, vptr,
+                DeviceContextInternal::hostFreeList(*ctx).allocate(
+                    1024, AllocatorContext::AllocMode::HOST));
   ASSERT_NE(vptr, nullptr);
 
   uint8_t *ptr = static_cast<uint8_t *>(vptr);
@@ -561,19 +564,21 @@ TEST_F(GPUMemoryManagerTest, HostBufferUnderflowTest) {
   *(ptr - 9) = 0xAD;
 
   // Free the pointer which results in a std::abort() on buffer underflow
-  ASSERT_DEATH(EXPECT_NO_ERR(ctx->hostFreeList().free(vptr)), ".*");
+  ASSERT_DEATH(
+      EXPECT_NO_ERR(DeviceContextInternal::hostFreeList(*ctx).free(vptr)),
+      ".*");
 }
 
 TEST_F(GPUMemoryManagerTest, HostBufferOverflowTest) {
   GTEST_FLAG_SET(death_test_style, "threadsafe");
 
   ASSIGN_NO_ERR(DeviceContextRef, ctx, createTestDeviceContext());
-  ctx->hostFreeList().enableRedzones();
+  DeviceContextInternal::hostFreeList(*ctx).enableRedzones();
 
   constexpr size_t size = 1024;
-  ASSIGN_NO_ERR(
-      void *, vptr,
-      ctx->hostFreeList().allocate(size, AllocatorContext::AllocMode::HOST));
+  ASSIGN_NO_ERR(void *, vptr,
+                DeviceContextInternal::hostFreeList(*ctx).allocate(
+                    size, AllocatorContext::AllocMode::HOST));
   ASSERT_NE(vptr, nullptr);
 
   uint8_t *ptr = static_cast<uint8_t *>(vptr);
@@ -583,7 +588,9 @@ TEST_F(GPUMemoryManagerTest, HostBufferOverflowTest) {
   *(ptr + size + 10) = 0xAD;
 
   // Free the pointer which results in a std::abort() on buffer overflow
-  ASSERT_DEATH(EXPECT_NO_ERR(ctx->hostFreeList().free(vptr)), ".*");
+  ASSERT_DEATH(
+      EXPECT_NO_ERR(DeviceContextInternal::hostFreeList(*ctx).free(vptr)),
+      ".*");
 }
 
 } // namespace

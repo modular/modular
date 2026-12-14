@@ -982,6 +982,15 @@ modular_cc_library(
     ],
 )
 
+# Access to a DeviceContext's free lists for MLRT's own code: the C interface,
+# the backends and the driver tests. DeviceContext.h does not expose them.
+modular_cc_library(
+    name = "Driver/DeviceContextInternal",
+    hdrs = ["lib/Driver/DeviceContext/DeviceContextInternal.h"],
+    visibility = ["//MLRT:__subpackages__"],
+    deps = ["//Support:SymbolExport"],
+)
+
 modular_cc_library(
     name = "Driver/DeviceContextImplCpp",
     srcs = [
@@ -1053,6 +1062,7 @@ modular_cc_library(
         ":Driver/CompilationDeviceImpl",
         ":Driver/DeviceAffinity",
         ":Driver/DeviceContextAPI",
+        ":Driver/DeviceContextInternal",
         ":Driver/KernelLoadGate",
         ":Driver/LaunchTraceRegistry",
         ":Driver/MemoryManager",
@@ -1265,6 +1275,7 @@ modular_cc_library(
         ":Driver/CAPIHandles",
         ":Driver/ChunkedStagingRegion",
         ":Driver/DeviceContextAPI",
+        ":Driver/DeviceContextInternal",
         ":Driver/MemoryManager",
         "//Support:Base",
         "//Support:SymbolExport",

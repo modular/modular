@@ -93,6 +93,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -127,6 +128,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -547,6 +549,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -578,6 +581,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@llvm-project//llvm:Support",
@@ -1121,6 +1125,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
@@ -1136,6 +1141,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
@@ -1172,6 +1178,7 @@ modular_cc_test(
     deps = [
         ":TestUtils",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
     ],
@@ -1391,6 +1398,7 @@ modular_cc_test(
         ":TestUtils",
         "//AsyncRT:Runtime",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@bazel_tools//tools/cpp/runfiles",
@@ -1417,6 +1425,7 @@ modular_cc_test(
         ":TestUtils",
         "//AsyncRT:Runtime",
         "//MLRT:Driver/DeviceContextImpl",
+        "//MLRT:Driver/DeviceContextInternal",
         "//MLRT:Driver/MemoryManager",
         "//Support:Base",
         "@bazel_tools//tools/cpp/runfiles",

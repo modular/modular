@@ -1317,10 +1317,6 @@ public:
   // Clears the bound context for the current thread.
   static void unbindFromCurrentThread();
 
-  MemoryManagerFreeList &freeList() const;
-  MemoryManagerFreeList &hostFreeList() const;
-  MemoryManagerFreeList &graphFreeList() const;
-
   static ErrorOr<DeviceContextRef> create(StringRef api, int id = 0);
 
   static ErrorOr<DeviceContextRef> getOrCreate(StringRef api, int id = 0);
@@ -1438,6 +1434,7 @@ protected:
 private:
   friend class PinnedCompletionFlag;
   friend class DeviceAllocatorContext;
+  friend struct DeviceContextInternal;
   friend class DeviceBuffer;
   // Frees run from a `DeviceBuffer` destructor, so a failure can only be
   // recorded as a pending error on the context.
