@@ -16,6 +16,7 @@ These are Mojo built-ins, so you don't need to import them.
 """
 
 from std._plugin import CurrentPlugin
+from std.ffi import c_int, c_ssize_t, external_call
 from std.format._utils import _FixedWriteBuffer
 from std.io.io import _printf
 from std.os import abort
@@ -556,7 +557,20 @@ def _debug_assert_msg(
         return
     else:
         if __is_run_in_comptime_interpreter:
-            print("At: ", loc, ": Assert Error: ", message, sep="")
+            # Note: code that `print` depends on can assert at compile
+            # time, so reporting through `print` here triggers a cycle
+            var report = _FixedWriteBuffer()
+            report.write("At: ", loc, ": Assert Error: ")
+            report.write_string(
+                StringSpan(
+                    unsafe_from_utf8=Span(unsafe_ptr=message, length=length - 1)
+                )
+            )
+            report.write_string("\n")
+            var report_bytes = report.nul_terminate().as_bytes()
+            _ = external_call["write", c_ssize_t](
+                c_int(1), report_bytes.unsafe_ptr(), len(report_bytes)
+            )
 
             comptime if ASSERT_MODE != "warn":
                 abort()
