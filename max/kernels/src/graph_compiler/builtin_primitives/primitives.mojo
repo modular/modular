@@ -32,7 +32,6 @@ from extensibility import (
     InputFusion,
     OutputFusion,
     OutputFusionTile,
-    get_kernel_tile_shape,
 )
 from std.collections import Array
 from max.gpu import block_idx
@@ -3444,6 +3443,21 @@ comptime _StageTileAt[
 `TypeList.Tabulate`: the staged operands and scratch tiles, without `dst`."""
 
 
+def _widest_bytes[
+    dtype: DType,
+    Ops: TypeList[Trait=TileOperand, ...],
+    scratch_dtypes: ParameterList[T=DType, ...],
+]() -> Int:
+    """The element size of the widest tile: the output, an operand or a
+    scratch tile."""
+    var widest = size_of[dtype]()
+    comptime for operand_index in range(Ops.length):
+        widest = max(widest, size_of[Ops[operand_index]._dtype]())
+    comptime for scratch_index in range(scratch_dtypes.length):
+        widest = max(widest, size_of[scratch_dtypes[scratch_index]]())
+    return widest
+
+
 comptime _DeviceTile[
     dtype: DType, LayoutType: TensorLayout, address_space: AddressSpace
 ] = TileTensor[
@@ -3634,13 +3648,12 @@ def foreach_fusion_tile[
 
     Constraints:
         Requires a GPU target and a rank-2 output whose shape divides evenly
-        into the target's `get_kernel_tile_shape`.
+        into the layout plugin's `tile_shape`.
     """
     comptime Plugin = LayoutPluginForTarget[ctx_target._mlir_value]
-    comptime kernel_tile_shape = get_kernel_tile_shape[
-        dtype, ctx_target.device_kind_label()
+    comptime tile_shape = Plugin.tile_shape[
+        OutLayout, _widest_bytes[dtype, Ops, scratch_dtypes]()
     ]()
-    comptime tile_shape = (kernel_tile_shape[0], kernel_tile_shape[1])
     comptime assert (
         ctx.target.is_accelerator()
     ), "foreach_fusion_tile currently supports GPU targets only"

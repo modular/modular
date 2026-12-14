@@ -261,7 +261,7 @@ struct MatmulTileSM100:
         comptime assert type_of(b).rank == 2
         comptime dtype = type_of(c).dtype
 
-        # TODO(GEX-3905): a real matmul must own its own tile shape (tensor-core
+        # TODO(GEX-4467): a real matmul must own its own tile shape (tensor-core
         # tiling) rather than inheriting this shared elementwise
         # `get_kernel_tile_shape` default, and that shape must be threaded into
         # the fusion emitter so the epilogue conforms to it — instead of the

@@ -217,7 +217,7 @@ struct RMSNormTileSM100:
         comptime assert type_of(input).dtype == dtype
         comptime assert type_of(gamma).dtype == dtype
 
-        # TODO(GEX-3905): a real rms_norm must own its own tile shape rather
+        # TODO(GEX-4467): a real rms_norm must own its own tile shape rather
         # than inheriting this shared elementwise `get_kernel_tile_shape`
         # default, and that shape must be threaded into the fusion emitter so
         # the epilogue conforms to it -- instead of the driver and emitter

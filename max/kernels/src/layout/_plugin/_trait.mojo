@@ -50,6 +50,15 @@ trait LayoutPluginHooks(Plugin):
     """The `OwnedTensorEngine` that allocates a tile of layout `LayoutType` that
     a kernel owns, in address space `address_space`."""
 
+    @staticmethod
+    def tile_shape[
+        OutLayout: TensorLayout, elem_bytes: Int
+    ]() -> Tuple[Int, Int]:
+        """The `(rows, cols)` of one tile, for an output of layout `OutLayout`
+        whose widest tile element has `elem_bytes` bytes. The tile must divide
+        the output's extents."""
+        return (16, 16)
+
     comptime stage_shape[tile_shape: Tuple[Int, Int]]: Tuple[Int, Int] = (1, 1)
     """The shape of the part of a `tile_shape` tile that one thread stages.
 

@@ -2227,7 +2227,7 @@ static FailureOr<TileCapture> makeTileCapture(Operation *op, Value tensor,
 }
 
 /// The tile of `field` at `tile_coords`, `get_kernel_tile_shape` big. The
-/// kernel must use the same shape (TODO(GEX-3905)).
+/// kernel must use the same shape (TODO(GEX-4467)).
 static MojoValue emitCaptureTileAt(MojoBuilder &declarations,
                                    const MojoValue &field, unsigned rank,
                                    StringRef device) {
