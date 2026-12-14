@@ -41,20 +41,8 @@ namespace {
 
 /// Offsets the slot index attributes of MGP ops nested in `op`.
 void offsetRuntimeSlot(Operation *op, uint64_t slotOffset) {
-  op->walk([&](Operation *op) {
-    if (auto bufferCacheOp = dyn_cast<BufferCacheOp>(op)) {
-      uint64_t oldSlot = bufferCacheOp.getBBufferSlot();
-      bufferCacheOp.setBBufferSlot(oldSlot + slotOffset);
-    } else if (auto runtimeCreateOp = dyn_cast<RuntimeCreateOp>(op)) {
-      uint64_t oldSlot = runtimeCreateOp.getARuntimeSlot();
-      runtimeCreateOp.setARuntimeSlot(oldSlot + slotOffset);
-    } else if (auto moduleLoadOp = dyn_cast<ModuleLoadOp>(op)) {
-      uint64_t oldSlot = moduleLoadOp.getARuntimeSlot();
-      moduleLoadOp.setARuntimeSlot(oldSlot + slotOffset);
-    } else if (auto executeGenericOp = dyn_cast<ExecuteGenericOp>(op)) {
-      uint64_t oldSlot = executeGenericOp.getARuntimeSlot();
-      executeGenericOp.setARuntimeSlot(oldSlot + slotOffset);
-    }
+  op->walk([&](MGPHasStateSlotOpInterface slotOp) {
+    slotOp.setSlot(slotOp.getSlot() + slotOffset);
   });
 }
 

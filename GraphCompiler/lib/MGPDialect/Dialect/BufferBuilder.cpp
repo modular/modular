@@ -75,7 +75,7 @@ void MGPBufferBuilder::recoverFromModel(ModelOp modelOp,
 }
 
 TypedValue<ContextType> MGPBufferBuilder::getContextForOp(Operation *op) {
-  if (auto hasSlotOp = dyn_cast<MGPHasRuntimeSlotOpInterface>(op))
+  if (auto hasSlotOp = dyn_cast<MGPHasStateSlotOpInterface>(op))
     return hasSlotOp.getTheContext();
   return getContextForBlock(op->getBlock());
 }

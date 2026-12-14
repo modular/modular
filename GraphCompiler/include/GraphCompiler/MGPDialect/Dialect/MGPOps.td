@@ -432,7 +432,9 @@ def AssertOp : MGP_Op<"assert", [
 // ExecuteGenericOp
 //===----------------------------------------------------------------------===//
 
-def ExecuteGenericOp : MGP_Op<"generic.execute"> {
+def ExecuteGenericOp : MGP_Op<"generic.execute", [
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
+]> {
   let summary = "Executes a function loaded into the CPU Runtime";
   let description = [{
     Executes a function already loaded into the compiled kernel context at the
@@ -454,6 +456,11 @@ def ExecuteGenericOp : MGP_Op<"generic.execute"> {
     ArrayAttr:$fConstantResource  // 5
   );
   let results = (outs Variadic<AnyType>:$outResults);
+
+  let extraClassDefinition = [{
+    uint64_t ExecuteGenericOp::getSlot() { return getARuntimeSlot(); }
+    void ExecuteGenericOp::setSlot(uint64_t slot) { setARuntimeSlot(slot); }
+  }];
 }
 
 //===----------------------------------------------------------------------===//
@@ -677,7 +684,7 @@ def ModelOp : MGP_Op<"model", [
 //===----------------------------------------------------------------------===//
 
 def RuntimeCreateOp : MGP_Op<"runtime.create", [
-  DeclareOpInterfaceMethods<MGP_HasRuntimeSlotOpInterface>,
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
 ]> {
   let summary = "Creates a runtime to coordinate execution.";
   let description = [{
@@ -710,6 +717,7 @@ def RuntimeCreateOp : MGP_Op<"runtime.create", [
 
   let extraClassDefinition = [{
     uint64_t RuntimeCreateOp::getSlot() { return getARuntimeSlot(); }
+    void RuntimeCreateOp::setSlot(uint64_t slot) { setARuntimeSlot(slot); }
 
   }];
 }
@@ -768,6 +776,7 @@ def BufferGetCachedOp : MGP_Op<"buffer.get_cached", [
 
 def IntCacheOp : MGP_Op<"int.cache", [
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
 ]> {
   let summary = "Stores an integer value into a dedicated state slot.";
   let description = [{
@@ -793,6 +802,11 @@ def IntCacheOp : MGP_Op<"int.cache", [
   let results = (outs ChainType:$outChain);
   let assemblyFormat = [{
     $inChain `,` $theContext `[` $bIntSlot `]` `,` $value attr-dict
+  }];
+
+  let extraClassDefinition = [{
+    uint64_t IntCacheOp::getSlot() { return getBIntSlot(); }
+    void IntCacheOp::setSlot(uint64_t slot) { setBIntSlot(slot); }
   }];
 }
 
@@ -1154,7 +1168,7 @@ def DeviceContextProfileEndOp : MGP_DeviceOp<"device.context.profile.end"> {
 //===----------------------------------------------------------------------===//
 
 def ModuleLoadOp : MGP_DeviceOp<"module.load", [
-  DeclareOpInterfaceMethods<MGP_HasRuntimeSlotOpInterface>,
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
 ]> {
   let summary = "Loads functions and constants for device from compiled module.";
   let description = [{
@@ -1210,6 +1224,7 @@ def ModuleLoadOp : MGP_DeviceOp<"module.load", [
 
   let extraClassDefinition = [{
     uint64_t ModuleLoadOp::getSlot() { return getARuntimeSlot(); }
+    void ModuleLoadOp::setSlot(uint64_t slot) { setARuntimeSlot(slot); }
 
     M::DeviceRefAttr ModuleLoadOp::getDevice() { return getEDevice(); }
   }];
@@ -1370,7 +1385,9 @@ def BufferAllocOp : MGP_DeviceOp<"buffer.alloc", [
 // BufferCacheOp
 //===----------------------------------------------------------------------===//
 
-def BufferCacheOp : MGP_Op<"buffer.cache"> {
+def BufferCacheOp : MGP_Op<"buffer.cache", [
+  DeclareOpInterfaceMethods<MGP_HasStateSlotOpInterface>,
+]> {
   let summary = "Moves an `!mgp.buffer` into a dedicated state slot.";
   let description = [{
     Stores the given `!mgp.buffer` into the state slot at the given index.
@@ -1409,6 +1426,11 @@ def BufferCacheOp : MGP_Op<"buffer.cache"> {
   let assemblyFormat = [{
     $inChain `,` $theContext `[` $bBufferSlot `]` `,`
     $buffer attr-dict `:` functional-type(operands, results)
+  }];
+
+  let extraClassDefinition = [{
+    uint64_t BufferCacheOp::getSlot() { return getBBufferSlot(); }
+    void BufferCacheOp::setSlot(uint64_t slot) { setBBufferSlot(slot); }
   }];
 }
 
