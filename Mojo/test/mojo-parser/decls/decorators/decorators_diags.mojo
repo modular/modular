@@ -186,9 +186,13 @@ struct CheckImplicit(Movable where False):
     @implicit
     def __init__(out self, *, z: Int): pass
 
-    # expected-error @+1 {{'@implicit' may only be applied to '__init__' methods}}
+    # expected-error @+1 {{'@implicit' cannot be applied to copy or move initializers}}
     @implicit
     def __init__(out self, *, copy: Self): pass
+
+    # expected-error @+1 {{'@implicit' cannot be applied to copy or move initializers}}
+    @implicit
+    def __init__(out self, *, var move: Self): pass
 
     # expected-error @+1 {{'@implicit' decorator takes 0 or 1 arguments, found 2}}
     @implicit(123, "abc")

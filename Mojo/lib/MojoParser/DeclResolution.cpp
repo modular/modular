@@ -1053,6 +1053,12 @@ void FnSigDecorators::applyImplicitDecorator(SMLoc decoratorLoc,
       conversionKind = ImplicitConversionKind::Deprecated;
   }
 
+  if (tcSignature.fnInfo.kind == SpecialFunctionKind::kCopyCtor ||
+      tcSignature.fnInfo.kind == SpecialFunctionKind::kMoveCtor) {
+    emitError(decoratorLoc)
+        << "'@implicit' cannot be applied to copy or move initializers";
+    return;
+  }
   if (tcSignature.fnInfo.kind != SpecialFunctionKind::kInit) {
     emitError(decoratorLoc)
         << "'@implicit' may only be applied to '__init__' methods";

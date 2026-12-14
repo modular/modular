@@ -1297,13 +1297,19 @@ TypedAttr OverloadSet::getBoundConstantAttr() const {
 /// Get a OverloadSet for a lookup of a named method on the specified type.
 /// If successful, this provides a non-null OverloadSet.
 ///
+/// When skipExplicitInitializers is true, this ignores any ASTDecl candidates
+/// that aren't marked as @implicit. This is used when checking implicit
+/// conversions, allowing us to avoid signature resolving extra initializers
+/// only to filter them out later.
+///
 /// On failure, this returns a null OverloadSet and invokes errorHandler if
 /// the problem hasn't already been diagnosed. This does not emit an error on
 /// failure.
 OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
                                 StringRef methodName, const ExprNode *expr,
                                 CallSyntax syntax,
-                                function_ref<void()> errorHandler) {
+                                function_ref<void()> errorHandler,
+                                bool skipExplicitInitializers) {
   SharedState &shared = declScope.getShared();
 
   OverloadSet result(declScope, expr, syntax, /*isErroneous=*/false, type);
@@ -1325,24 +1331,41 @@ OverloadSet OverloadSet::lookup(ASTDecl &declScope, ASTType type,
 
   // For struct types, we need to look in both the struct and its extensions.
   if (sugarIsa<LIT::StructType>(type)) {
+    auto shouldSkip = [&](ASTDecl *decl) {
+      auto *fn = dyn_cast<DefASTDecl>(decl);
+      return skipExplicitInitializers && fn && !fn->mayBeImplicitInitializer();
+    };
     SmallVector<ASTDecl *, 4> structAndExtensions =
         declScope.collectTypeAndExtensions(type, callLoc);
     for (ASTDecl *containerDecl : structAndExtensions) {
-      LookupResult lookup =
-          shared.lookupAndResolveDecl(methodName, callLoc, *containerDecl,
-                                      /*searchParentScopes=*/false);
+      LookupResult lookup = shared.lookupAndResolveDecl(
+          methodName, callLoc, *containerDecl, /*searchParentScopes=*/false,
+          /*resolveTarget=*/false);
       if (lookup.isErroneous()) {
         result.erroneous = true;
         return result;
       }
-      if (lookup.isSuccess()) {
-        ArrayRef<ASTDecl *> foundDecls = lookup.getIfSuccess();
-        for (ASTDecl *decl : foundDecls) {
-          if (!decl->isCallableDecl())
-            continue;
-          result.fnDecls.push_back(decl);
+      if (lookup.isFailure())
+        continue;
+
+      // Resolving a signature can invalidate the entries in the scope map, so
+      // we make a local copy of the decl list here.
+      SmallVector<ASTDecl *> foundDecls(lookup.getIfSuccess());
+      for (ASTDecl *decl : foundDecls) {
+        if (shouldSkip(decl))
+          continue;
+        if (failed(shared.getDeclResolver().resolve(
+                *decl, DeclResolvedness::signature, callLoc))) {
+          result.erroneous = true;
+          return result;
         }
       }
+
+      // Resolving an inherited default can remove its placeholder when the
+      // struct provides an override. Only rank candidates still in scope.
+      for (ASTDecl *decl : containerDecl->lookupInCurrentScope(methodName))
+        if (!shouldSkip(decl) && decl->isCallableDecl())
+          result.fnDecls.push_back(decl);
     }
   } else {
     // For non-struct types, we can just look up in the target's ASTDecl.
@@ -1846,11 +1869,16 @@ FailureOr<CalleeResult> OverloadSet::canConstructType(
   // Check to see if we can do an implicit conversion by invoking a `__init__`
   // method on the expected type.
   requiredType = getConstructorLookupType(requiredType, declScope);
+  // If we're looking for an implicit conversion, we can early-filter out
+  // non-@implicit initializers, eliminating the need to signature resolve
+  // random things that can cause dependency cycles.
+  bool skipExplicitInitializers =
+      operands.syntax == CallSyntax::kImplicitConvert;
   // Bind the Self type parameters from the contextual type, since they cannot
   // be inferred from the result.
   OverloadSet callee = OverloadSet::lookup(
       declScope, requiredType, "__init__", operands.getExpr(), operands.syntax,
-      /*no error emission on failure */ {});
+      /*errorHandler=*/{}, skipExplicitInitializers);
 
   // If there are no viable candidates for the construction, we fail.
   if (!callee)

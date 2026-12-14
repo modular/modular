@@ -128,6 +128,11 @@ public:
   /// but without the candidate set filtered with operands.   If successful,
   /// this provides a non-null OverloadSet.
   ///
+  /// When skipExplicitInitializers is true, this ignores any ASTDecl candidates
+  /// that aren't marked as @implicit. This is used when checking implicit
+  /// conversions, allowing us to avoid signature resolving extra initializers
+  /// only to filter them out later.
+  ///
   /// On failure, this returns a null OverloadSet and invokes errorHandler if
   /// the problem hasn't already been diagnosed and it is non-null. This does
   /// not emit an error on failure.
@@ -136,7 +141,8 @@ public:
   static OverloadSet lookup(ASTDecl &declScope, ASTType type,
                             StringRef methodName, const ExprNode *callExpr,
                             CallSyntax syntax,
-                            function_ref<void()> errorHandler = {});
+                            function_ref<void()> errorHandler = {},
+                            bool skipExplicitInitializers = false);
 
   /// Lookup of a named method on the specified type, filtered to match a
   /// concrete operand set. If successful, this provides a non-null PValue for a

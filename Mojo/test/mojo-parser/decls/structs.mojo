@@ -343,3 +343,27 @@ def useNonmaterializable(p: Bool):
     # CHECK-NEXT: [[TMP2:%.*]] = lit.call {{.*}}NmTarget::@"__init__{{.*}}([[TMP]])
     # CHECK-NEXT: lit.ref.store [[TMP2]], %nmResult
     var nmResult = nmResult()
+
+
+# Looking up InputType requires resolving Box's body. Copy and move synthesis
+# must not resolve the ordinary initializer, which depends on InputType.
+comptime InputType = Box.Element
+
+
+struct Box(Copyable, Movable):
+    comptime Element = Int
+    var value: Int
+
+    def __init__(out self, value: InputType):
+        self.value = value
+
+    def __init__(out self, *, `copy`: Self):
+        self.value = `copy`.value + 1
+
+
+# CHECK: kgen.witness "__init__(copy:$0)" {{.*}}@Box::@"__init__(copy:
+# CHECK-LABEL: lit.fn @"make_box(
+# CHECK: lit.call {{.*}}__init__{{.*}}value
+# CHECK: lit.call {{.*}}@"copy(
+def make_box() -> Box:
+    return Box(7).copy()
