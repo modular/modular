@@ -34,6 +34,7 @@ ALL_ARCHITECTURES = [
     "//max/python/max/pipelines/architectures/dspark_muse_spark",
     "//max/python/max/pipelines/architectures/dspark_qwen3",
     "//max/python/max/pipelines/architectures/eagle3_deepseekV3",
+    "//max/python/max/pipelines/architectures/eagle3_modulev3",
     "//max/python/max/pipelines/architectures/eagle_llama3",
     "//max/python/max/pipelines/architectures/ergo_modulev3",
     "//max/python/max/pipelines/architectures/flint",

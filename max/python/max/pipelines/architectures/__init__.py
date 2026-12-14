@@ -217,6 +217,11 @@ def register_all_models() -> None:
             "eagle3_mha_deepseekV3_draft_arch",
         ),
         _LazyArch(
+            "Eagle3DraftModel_ModuleV3",
+            ".eagle3_modulev3",
+            "eagle3_draft_arch",
+        ),
+        _LazyArch(
             "LlamaForCausalLMEagle3", ".eagle_llama3", "eagle3_llama_arch"
         ),
         _LazyArch("LlamaForCausalLMEagle", ".eagle_llama3", "eagle_llama_arch"),
