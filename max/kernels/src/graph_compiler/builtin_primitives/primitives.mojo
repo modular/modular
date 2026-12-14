@@ -3511,9 +3511,9 @@ def _tile_compute_kernel[
     """The kernel of `foreach_fusion_tile`.
 
     It allocates one stage for `dst`, one for each operand and one for each
-    scratch tile. For the tile at its block index, it loads each operand's
-    tile into its stage, calls `compute`, and stores the stage in slot
-    `result_slot` to the output.
+    scratch tile, for each tile that `Plugin.iterate_tiles` gives it. For each
+    such tile, it loads each operand's tile into its stage, calls `compute`,
+    and stores the stage in slot `result_slot` to the output.
 
     Parameters:
         Plugin: The layout plugin of the target.
@@ -3555,58 +3555,68 @@ def _tile_compute_kernel[
         _StageTileAt[Plugin, dtype, HostOps, scratch_dtypes, space, stage, _],
     ]()
 
-    var idx = Coord(block_idx.y, block_idx.x)
-    var stage_owned_tiles = StageOwnedTiles()
+    # Computes the output tile at `idx`: loads each operand's tile into
+    # its stage, calls `compute`, and stores the result's stage to the output.
+    # `Plugin.iterate_tiles` calls it for each tile of this launch.
+    @always_inline
+    def compute_tile(idx: Coord[...]) {imm}:
+        # Each tile gets its own stages, so a plugin that computes more
+        # than one tile in a block can overlap them.
+        var stage_owned_tiles = StageOwnedTiles()
 
-    # `staged_at[i]` returns a view of `stage_owned_tiles[i + 1]`, which
-    # `compute` gets as `operands[i]`. `stage_owned_tiles[0]` holds `dst`.
-    # `StageOwnedTiles` holds each owner as `Defaultable & Deinitable`, so
-    # the owner is cast back to its concrete type first.
-    def staged_at[
-        staged_index: Int
-    ]() {mut stage_owned_tiles} -> StagedTypes[staged_index]:
-        comptime stage_dtype = _slot_dtype[
-            dtype, HostOps, scratch_dtypes, staged_index + 1
-        ]
-        comptime Owner = _StageOwnedTile[Plugin, stage_dtype, space, stage]
-        ref owner = Pointer(
-            to=stage_owned_tiles[staged_index + 1]
-        ).unsafe_bitcast[Owner]()[]
-        return rebind[StagedTypes[staged_index]](TileTensor(owner))
+        # `staged_at[i]` returns a view of `stage_owned_tiles[i + 1]`, which
+        # `compute` gets as `operands[i]`. `stage_owned_tiles[0]` holds `dst`.
+        # `StageOwnedTiles` holds each owner as `Defaultable & Deinitable`, so
+        # the owner is cast back to its concrete type first.
+        def staged_at[
+            staged_index: Int
+        ]() {mut stage_owned_tiles} -> StagedTypes[staged_index]:
+            comptime stage_dtype = _slot_dtype[
+                dtype, HostOps, scratch_dtypes, staged_index + 1
+            ]
+            comptime Owner = _StageOwnedTile[Plugin, stage_dtype, space, stage]
+            ref owner = Pointer(
+                to=stage_owned_tiles[staged_index + 1]
+            ).unsafe_bitcast[Owner]()[]
+            return rebind[StagedTypes[staged_index]](TileTensor(owner))
 
-    comptime for operand_index in range(num_operands):
-        comptime HostOp = HostOps[operand_index]
-        comptime stage_dtype = _slot_dtype[
-            dtype, HostOps, scratch_dtypes, operand_index + 1
-        ]
-        var operand = rebind[
-            _DeviceTile[HostOp._dtype, HostOp._LayoutType, AddressSpace.generic]
-        ](args[operand_index + 1])
-        GenericToLocalTileCopier[thread_layout]().copy(
-            rebind[_StageTile[Plugin, stage_dtype, space, stage]](
-                staged_at[operand_index]()
-            ),
-            operand.tile[tile_rows, tile_cols](idx),
+        comptime for operand_index in range(num_operands):
+            comptime HostOp = HostOps[operand_index]
+            comptime stage_dtype = _slot_dtype[
+                dtype, HostOps, scratch_dtypes, operand_index + 1
+            ]
+            var operand = rebind[
+                _DeviceTile[
+                    HostOp._dtype, HostOp._LayoutType, AddressSpace.generic
+                ]
+            ](args[operand_index + 1])
+            GenericToLocalTileCopier[thread_layout]().copy(
+                rebind[_StageTile[Plugin, stage_dtype, space, stage]](
+                    staged_at[operand_index]()
+                ),
+                operand.tile[tile_rows, tile_cols](idx),
+            )
+
+        comptime DstOwner = _StageOwnedTile[Plugin, dtype, space, stage]
+        ref dst_owner = Pointer(to=stage_owned_tiles[0]).unsafe_bitcast[
+            DstOwner
+        ]()[]
+        var dst = TileTensor(dst_owner)
+        compute(idx, dst, Tuple[*StagedTypes](init_with=staged_at))
+        var out = rebind[_DeviceTile[dtype, OutLayout, AddressSpace.generic]](
+            args[0]
+        )
+        # The stage that holds the result, in the output's dtype.
+        var result = rebind[_StageTile[Plugin, dtype, space, stage]](dst)
+        comptime if result_slot != 0:
+            result = rebind[_StageTile[Plugin, dtype, space, stage]](
+                staged_at[result_slot - 1]()
+            )
+        LocalToGenericTileCopier[thread_layout]().copy(
+            out.tile[tile_rows, tile_cols](idx), result
         )
 
-    comptime DstOwner = _StageOwnedTile[Plugin, dtype, space, stage]
-    ref dst_owner = Pointer(to=stage_owned_tiles[0]).unsafe_bitcast[
-        DstOwner
-    ]()[]
-    var dst = TileTensor(dst_owner)
-    compute(idx, dst, Tuple[*StagedTypes](init_with=staged_at))
-    var out = rebind[_DeviceTile[dtype, OutLayout, AddressSpace.generic]](
-        args[0]
-    )
-    # The stage that holds the result, in the output's dtype.
-    var result = rebind[_StageTile[Plugin, dtype, space, stage]](dst)
-    comptime if result_slot != 0:
-        result = rebind[_StageTile[Plugin, dtype, space, stage]](
-            staged_at[result_slot - 1]()
-        )
-    LocalToGenericTileCopier[thread_layout]().copy(
-        out.tile[tile_rows, tile_cols](idx), result
-    )
+    Plugin.iterate_tiles[OutLayout, tile_shape](compute_tile)
 
 
 @register_internal("mogg.call.foreach.tile")

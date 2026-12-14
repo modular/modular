@@ -17,8 +17,10 @@ from std._plugin.selector import Plugin
 from std.collections.string.string_span import _get_kgen_string
 from std.memory import AddressSpace
 
+from max.gpu import block_idx
 from max.gpu.host import Dim, GridBlockLaunchConfig
 
+from ..coord import Coord
 from ..layout import TensorLayout
 from ..owned_tensor import OwnedGPUEngine, OwnedTensorEngine
 from ..tensor_engine import DefaultEngine, TensorEngine
@@ -76,6 +78,16 @@ trait LayoutPluginHooks(Plugin):
             grid_dim=Dim(num_tiles_n, num_tiles_m),
             block_dim=Dim(tile_shape[0] * tile_shape[1]),
         )
+
+    @staticmethod
+    @always_inline
+    def iterate_tiles[
+        OutLayout: TensorLayout, tile_shape: Tuple[Int, Int]
+    ](func: Some[def(Coord[...])]):
+        """Calls `func` once for each output tile that this block computes,
+        with the tile's coordinate in tiles. By default, one tile, at the
+        block's index."""
+        func(Coord(block_idx.y, block_idx.x))
 
     comptime stage_shape[tile_shape: Tuple[Int, Int]]: Tuple[Int, Int] = (1, 1)
     """The shape of the part of a `tile_shape` tile that one thread stages.
