@@ -152,3 +152,19 @@ def copy_out_disjunction[
     # FIXME: MOCO-5482.
     # expected-error @+1 {{non-implicitly trivially copyable value cannot be copied from a non-default address space}}
     take(x)
+
+
+# MOCO-5730: Only a proven trivial move may consume the source.
+def move_out[
+    T: Movable, o: MutOrigin
+](p: Pointer[T, o, address_space=.shared]) -> T where downcast[
+    T, Movable
+].__unsafe_is_trivially_movable:
+    return __get_address_as_owned_value(p._get_kgen_pointer())
+
+
+def move_out_unproven[T: Movable, o: MutOrigin](
+    p: Pointer[T, o, address_space=.shared],
+) -> T:
+    # expected-error @+1 {{non-trivially movable value cannot be moved from a non-default address space}}
+    return __get_address_as_owned_value(p._get_kgen_pointer())
