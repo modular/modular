@@ -1361,14 +1361,32 @@ std::optional<BooleanConditional> LIT::getBooleanConditional(TypedAttr value) {
 /// Also distributes struct field extraction through cond operations:
 ///   struct.extract(cond(a, b, c), field) ->
 ///     and/or(struct.extract(b, field), struct.extract(c, field))
-/// Recursively processes nested cond operations to handle "a and b and c".
+/// Recursively processes nested cond operations to handle "a and b and c", and
+/// conds under logical operators to handle "not (a and b)".
 TypedAttr LIT::deShortCircuitCond(TypedAttr value) {
   assert(isScalarOf<KGENDType::kBool>(value.getType()) &&
          "expected scalar<bool>");
 
   auto cond = getBooleanConditional(value);
-  if (!cond)
-    return value;
+  if (!cond) {
+    auto op = dyn_cast<ParamOperatorAttr>(getCanonicalAttr(value));
+    if (!op || (op.getOpcode() != POC::And && op.getOpcode() != POC::Or &&
+                op.getOpcode() != POC::Xor))
+      return value;
+    bool changed = false;
+    SmallVector<TypedAttr> operands;
+    for (TypedAttr operand : op.getOperands()) {
+      TypedAttr rewritten = operand;
+      if (isScalarOf<KGENDType::kBool>(operand.getType()))
+        rewritten = deShortCircuitCond(operand);
+      changed |= rewritten != operand;
+      operands.push_back(rewritten);
+    }
+    if (!changed)
+      return value;
+    return SugarAttr::getPreserved(
+        value, ParamOperatorAttr::get(op.getOpcode(), operands));
+  }
   auto [condOrig, trueVal, falseVal] = *cond;
 
   POC opcode;
@@ -1424,10 +1442,18 @@ void LIT::appendComptimeBranchAssumptions(
   }
 }
 
+/// Read short-circuit `and`/`or` conditionals in `prop` as logical operators,
+/// which is sound for implication even though evaluation must short-circuit.
+static TypedAttr getImplicationForm(TypedAttr prop) {
+  if (!isScalarOf<KGENDType::kBool>(prop.getType()))
+    return getCanonicalAttr(prop);
+  return getCanonicalAttr(deShortCircuitCond(prop));
+}
+
 TriBool LIT::isPropositionImplied(TypedAttr proposition, TypedAttr assumption) {
   assert(assumption && "an assumption set is never null");
-  switch (
-      testClause(getCanonicalAttr(assumption), getCanonicalAttr(proposition))) {
+  switch (testClause(getImplicationForm(assumption),
+                     getImplicationForm(proposition))) {
   case ClauseInsertResult::Redundant:
     return TriBool::yes();
   case ClauseInsertResult::Contradiction:

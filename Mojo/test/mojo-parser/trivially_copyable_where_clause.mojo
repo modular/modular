@@ -75,6 +75,33 @@ def copy_out_pair_unproven[
     take(x)
 
 
+comptime _Trivial[T: ImplicitlyCopyable & Deinitable] = (
+    T.__unsafe_is_trivially_copyable and T.__unsafe_is_trivially_deinitable
+)
+
+
+# A short-circuit `and` under `not` is still a conjunction for the prover, so
+# the else arm knows both operands.
+def copy_in_else_of_negated_conjunction[
+    T: ImplicitlyCopyable & Deinitable, o: MutOrigin
+](p: Pointer[T, o, address_space=.shared], value: T):
+    comptime if not (
+        T.__unsafe_is_trivially_copyable and T.__unsafe_is_trivially_deinitable
+    ):
+        pass
+    else:
+        p[] = value
+
+
+def copy_in_else_of_negated_alias[
+    T: ImplicitlyCopyable & Deinitable, o: MutOrigin
+](p: Pointer[T, o, address_space=.shared], value: T):
+    comptime if not _Trivial[T]:
+        pass
+    else:
+        p[] = value
+
+
 def copy_out_unproven[T: ImplicitlyCopyable, AS: AddressSpace](ref[AS] x: T):
     # expected-error @+1 {{non-implicitly trivially copyable value cannot be copied from a non-default address space}}
     take(x)
