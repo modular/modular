@@ -29,6 +29,16 @@ _LIT_TESTS = [
     "test_two_level_layout_bad_box_fail.mojo",
 ]
 
+# Tests that compile kernels for an NVIDIA GPU on every host. The host compiler
+# has no NVIDIA target, so their builds load the NVPTX compiler plugin.
+_NVIDIA_CODEGEN_TESTS = [
+    "test_cp_async_atom.mojo",
+    "test_owned_tensor_local_codegen.mojo",
+    "test_sync_free_layers.mojo",
+    "test_tile_tensor_load_store.mojo",
+    "test_tileops.mojo",
+]
+
 _EXTRA_DEPS = {
     "test_tiled_matmul.mojo": ["//max:max_mojo"],
 }
@@ -63,6 +73,7 @@ mojo_filecheck_test(
         name = src + ".test",
         srcs = [src],
         copts = IGNORED_POINTER_DEPRECATIONS_COPTS,
+        override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin" if src in _NVIDIA_CODEGEN_TESTS else None,
         deps = [
             "//max:layout",
             "@mojo//:std",

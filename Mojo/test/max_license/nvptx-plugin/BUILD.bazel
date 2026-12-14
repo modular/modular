@@ -2,12 +2,11 @@ load("//bazel:api.bzl", "lit_tests")
 
 package(default_visibility = ["//visibility:private"])
 
-# Runs with libmojo-compiler-nvptx-plugin loaded. The compiler prefers a
-# plugin's target over its built-in one. NVPTX compiles therefore go through
-# the plugin while the host still links the NVPTX target.
+# Runs with libmojo-compiler-nvptx-plugin loaded. The host compiler links no
+# NVPTX target, so every NVPTX compile goes through the plugin.
 #
-# A test that clears MODULAR_COMPILER_PLUGINS reaches the same file through the
-# compiler plugin directory in the driver's runfiles.
+# A test that points MODULAR_COMPILER_PLUGINS at a missing file reaches the same
+# plugin through the compiler plugin directory in the test's runfiles.
 lit_tests(
     name = "test",
     srcs = glob(["*.mojo"]),

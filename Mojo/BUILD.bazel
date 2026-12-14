@@ -1384,19 +1384,14 @@ modular_shared_library(
     ],
 )
 
-# NVPTX is built outside the per-target globs so a compiler plugin can link it
-# too. :ObjectCompiler links :NVPTXLowering, :NVPTXBackend and
-# :NVPTXTraitsRegistration, so every binary with a codegen stack keeps NVPTX.
+# NVPTX is built outside the per-target globs because only
+# :mojo-compiler-nvptx-plugin links it.
 modular_cc_library(
     name = "NVPTXTraits",
     srcs = glob(
         ["lib/Target/max_license/NVPTX/*.cpp"],
-        exclude = [
-            # Owned by :mojo-compiler-nvptx-plugin.
-            "lib/Target/max_license/NVPTX/NVPTXPlugin.cpp",
-            # Owned by :NVPTXTraitsRegistration.
-            "lib/Target/max_license/NVPTX/RegisterNVPTXTraits.cpp",
-        ],
+        # Owned by :mojo-compiler-nvptx-plugin.
+        exclude = ["lib/Target/max_license/NVPTX/NVPTXPlugin.cpp"],
     ),
     hdrs = glob(["lib/Target/max_license/NVPTX/*.h"]),
     strip_include_prefix = "lib",
@@ -1405,20 +1400,6 @@ modular_cc_library(
         "@llvm-project//llvm:Support",
         "@llvm-project//llvm:TargetParser",
     ],
-)
-
-# Registers the NVPTX target that the compiler links. The NVPTX compiler plugin
-# links :NVPTXTraits but not this, because the plugin loader registers the
-# traits a plugin hands back.
-modular_cc_library(
-    name = "NVPTXTraitsRegistration",
-    srcs = ["lib/Target/max_license/NVPTX/RegisterNVPTXTraits.cpp"],
-    deps = [
-        ":NVPTXTraits",
-        ":TargetTraits",
-    ],
-    # Self-registered via static initializer, never referenced directly.
-    alwayslink = True,
 )
 
 modular_cc_library(
@@ -1673,8 +1654,8 @@ modular_cc_library(
     alwayslink = True,
 )
 
-# Split out to break the :ObjectCompiler -> :NVPTXBackend -> :ObjectCompiler
-# cycle.
+# Split out so :NVPTXBackend, which only the NVPTX plugin links, does not
+# depend on :ObjectCompiler.
 modular_cc_library(
     name = "ObjectCompiler.SetFunctionAttributes",
     srcs = ["lib/Compiler/ObjectCompiler/LLVM/Transforms/SetFunctionAttributes.cpp"],
@@ -1739,9 +1720,6 @@ modular_cc_library(
         ":Compiler",
         ":HostBackend",
         ":KGENToLLVM",
-        ":NVPTXBackend",
-        ":NVPTXLowering",
-        ":NVPTXTraitsRegistration",
         ":ObjectCompiler.BitcodeWriter",
         ":ObjectCompiler.SetFunctionAttributes",
         ":Pipeline",

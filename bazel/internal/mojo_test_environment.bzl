@@ -84,13 +84,28 @@ def _mojo_test_environment_implementation(ctx):
     driver_plugins = resolve_env(mojo_toolchain.preprocessed_runtime_env, is_runtime = True).get("MODULAR_DRIVER_PLUGINS", "")
     driver_plugin_runfiles = ctx.runfiles(files = mojo_toolchain.extra_runfiles)
 
+    # A test that compiles Mojo while it runs gets the environment that the
+    # toolchain gives Mojo build actions. Test macros name
+    # MODULAR_COMPILER_PLUGINS on every target, so it needs a value even when
+    # the toolchain sets none.
+    build_env = {"MODULAR_COMPILER_PLUGINS": ""} | resolve_env(mojo_toolchain.preprocessed_build_env, is_runtime = True)
+
     dep_import_paths, transitive_mojodeps, data_ccdeps = collect_mojoinfo(ctx.attr.data)
     if not transitive_mojodeps:
+        # A test without Mojo deps gets only the files that `build_env` names.
+        # The toolchain's build tools would add the Mojo compiler to every
+        # Python test.
+        build_env_runfiles = ctx.runfiles(files = [
+            piece
+            for pieces in mojo_toolchain.preprocessed_build_env.values()
+            for piece in pieces
+            if type(piece) == "File"
+        ])
         return [
             CcInfo(),  # Requirement of py_test
             PyInfo(transitive_sources = depset()),  # Requirement of py_test
-            DefaultInfo(runfiles = driver_plugin_runfiles),
-            platform_common.TemplateVariableInfo({
+            DefaultInfo(runfiles = driver_plugin_runfiles.merge(build_env_runfiles)),
+            platform_common.TemplateVariableInfo(build_env | {
                 "COMPILER_RT_PATH": "",
                 "COMPUTED_IMPORT_PATH": "",
                 "COMPUTED_LIBS": "",
@@ -190,7 +205,7 @@ def _mojo_test_environment_implementation(ctx):
                                                        [_runtime_link_files(ctx, cc_toolchain)]),
             ).merge_all(transitive_runfiles + [driver_plugin_runfiles]),
         ),
-        platform_common.TemplateVariableInfo({
+        platform_common.TemplateVariableInfo(build_env | {
             # CompilerRT is no longer an implicit dep, so it is only present for
             # targets that actually reach it. Always define the variable --
             # consumers expand $(COMPILER_RT_PATH) unconditionally, and an

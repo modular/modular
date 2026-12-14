@@ -16,6 +16,7 @@
 #include "Support/Context.h"
 #include "Support/RCRef.h"
 #include "gtest/gtest.h"
+#include <cstdlib>
 
 using namespace M;
 using namespace M::KGEN;
@@ -68,4 +69,25 @@ TEST(MojoConfigTest, GetPluginPathsSkipsEmptyEntries) {
   ASSERT_EQ(paths.size(), 2u);
   EXPECT_EQ(paths[0], "/usr/lib/plugin_a.so");
   EXPECT_EQ(paths[1], "/usr/lib/plugin_b.so");
+}
+
+// An empty MODULAR_COMPILER_PLUGINS counts as unset, so `mojo_plugin_paths`
+// still applies.
+TEST(MojoConfigTest, GetPluginPathsEnvOverridesConfig) {
+  auto ctx = RCRef<Context>::take(new Context());
+  auto config = std::make_unique<Config>();
+  config->setValue("mojo-max.mojo_plugin_paths", "/usr/lib/plugin_a.so");
+  ctx->set(std::move(config));
+  MojoConfig cfg = MojoConfig::fromContext(ctx);
+
+  ASSERT_EQ(setenv("MODULAR_COMPILER_PLUGINS", "/usr/lib/plugin_b.so", 1), 0);
+  SmallVector<std::string> selected = cfg.getPluginPaths();
+  ASSERT_EQ(setenv("MODULAR_COMPILER_PLUGINS", "", 1), 0);
+  SmallVector<std::string> empty = cfg.getPluginPaths();
+  ASSERT_EQ(unsetenv("MODULAR_COMPILER_PLUGINS"), 0);
+
+  ASSERT_EQ(selected.size(), 1u);
+  EXPECT_EQ(selected[0], "/usr/lib/plugin_b.so");
+  ASSERT_EQ(empty.size(), 1u);
+  EXPECT_EQ(empty[0], "/usr/lib/plugin_a.so");
 }

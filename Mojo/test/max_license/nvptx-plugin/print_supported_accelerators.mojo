@@ -11,8 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# The plugin is named twice here, and the host links NVPTX besides. The target
-# still gets one section.
+# MODULAR_COMPILER_PLUGINS and the compiler plugin directory name the same file
+# here. The target still gets one section.
 # RUN: %mojo-build --print-supported-accelerators | FileCheck %s
 
 # CHECK-COUNT-1: NVIDIA (CUDA):

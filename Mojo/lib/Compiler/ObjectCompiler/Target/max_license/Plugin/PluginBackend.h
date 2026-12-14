@@ -38,6 +38,8 @@ public:
 
   const TargetBackend *resolve(const llvm::Triple &triple) const override;
 
+  void registerPipelinePasses(llvm::PassBuilder &passBuilder) const override;
+
   // This is max only target
   bool isBaseTarget() const override { return false; }
 };

@@ -158,6 +158,7 @@ def py_repl(
         extra_toolchains.append(env_name)
         extra_data.append(env_name)
         extra_env |= {
+            "MODULAR_COMPILER_PLUGINS": "$(MODULAR_COMPILER_PLUGINS)",
             "MODULAR_MOJO_MAX_COMPILERRT_PATH": "$(COMPILER_RT_PATH)",
             "MODULAR_MOJO_MAX_DRIVER_PATH": "$(MOJO_BINARY_PATH)",
             "MODULAR_MOJO_MAX_IMPORT_PATH": "$(COMPUTED_IMPORT_PATH)",

@@ -11,14 +11,10 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-# With MODULAR_COMPILER_PLUGINS cleared, the plugin is reached only through
-# the compiler plugin directory.
-#
-# The host still links NVPTX and describes the target identically, so a table
-# that reads right here does not prove the shipped path found anything. It
-# rules out the table breaking or listing the target twice when nothing
-# selects a plugin. Step 5 drops the host's copy and makes it proof.
-# RUN: env MODULAR_COMPILER_PLUGINS= \
+# MODULAR_COMPILER_PLUGINS names a file that does not exist, so only the
+# compiler plugin directory can supply the plugin. The host links no NVPTX, so
+# the section below appears only when that directory holds the plugin.
+# RUN: env MODULAR_COMPILER_PLUGINS=%t.no-such-plugin \
 # RUN:   %mojo-build --print-supported-accelerators | FileCheck %s
 
 # CHECK-COUNT-1: NVIDIA (CUDA):

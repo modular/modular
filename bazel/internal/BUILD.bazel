@@ -276,6 +276,22 @@ toolchain(
     toolchain_type = "@rules_mojo//:toolchain_type",
 )
 
+# A target that compiles for an NVIDIA GPU on any host passes this as
+# `override_toolchain`.
+mojo_toolchain(
+    name = "mojo_toolchain_with_nvptx_plugin",
+    compiler_plugin = "//Mojo:mojo-compiler-nvptx-plugin",
+    lld = "@llvm-project//lld",
+    mojo = "//Mojo/tools/mojo",
+)
+
+# A lit suite outside Mojo/ that compiles for an NVIDIA GPU on every host names
+# this plugin in MODULAR_COMPILER_PLUGINS.
+alias(
+    name = "mojo_compiler_nvptx_plugin",
+    actual = "//Mojo:mojo-compiler-nvptx-plugin",
+)
+
 # A toolchain with a prebuilt compiler and prebuilt `std`, for
 # `mojo_library(override_toolchain = ...)`. Targets using it must not depend on
 # anything compiled against the source-built `std`.

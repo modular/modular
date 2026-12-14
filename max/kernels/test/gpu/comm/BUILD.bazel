@@ -351,6 +351,7 @@ mojo_test(
 mojo_test(
     name = "test_lamport_arrive_codegen.mojo.test",
     srcs = ["test_lamport_arrive_codegen.mojo"],
+    override_toolchain = "//bazel/internal:mojo_toolchain_with_nvptx_plugin",
     deps = [
         "//max:comm",
         "//max:max_mojo",
