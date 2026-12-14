@@ -111,6 +111,7 @@ from max.serve.pipelines.preprocess_cache_stats import (
     PreprocessedImageMask,
     preprocessed_image_probe,
 )
+from max.serve.router._cache_salt import get_cache_salt
 from max.serve.router._disconnect import raise_on_disconnect
 from max.serve.router._image_resolution import (
     MediaRef,
@@ -2133,52 +2134,6 @@ def _convert_stop(stop: str | list[str] | None) -> list[str] | None:
     return stop
 
 
-_CACHE_SALT_MAX_LEN = 512
-
-
-def _get_cache_salt(
-    request: Request,
-    body_cache_salt: str | None,
-    use_client_cache_salt: bool,
-) -> str | None:
-    """Extract cache_salt from header or body.
-
-    Header takes precedence over body parameter.
-    Uses the header name 'X-Cache-Salt'. Not authenticated by MAX Serve --
-    a trusted gateway must set it from session identity, not raw clients.
-    Ignored entirely unless use_client_cache_salt is True.
-
-    Args:
-        request: FastAPI Request object
-        body_cache_salt: cache_salt from the request body
-        use_client_cache_salt: whether to honor cache_salt at all
-
-    Returns:
-        cache_salt value from header if present, otherwise from body,
-        or None if use_client_cache_salt is False
-
-    Raises:
-        HTTPException: if the header value exceeds _CACHE_SALT_MAX_LEN
-            (the body field enforces the same cap via its pydantic schema).
-    """
-    if not use_client_cache_salt:
-        return None
-
-    header_cache_salt = request.headers.get("X-Cache-Salt")
-    if header_cache_salt:
-        if len(header_cache_salt) > _CACHE_SALT_MAX_LEN:
-            raise HTTPException(
-                status_code=400,
-                detail=(
-                    f"X-Cache-Salt header exceeds {_CACHE_SALT_MAX_LEN} "
-                    "characters."
-                ),
-            )
-        return header_cache_salt
-
-    return body_cache_salt
-
-
 _BOUNDED_TOOL_CHOICES = frozenset({"auto", "required", "none"})
 
 
@@ -2620,7 +2575,7 @@ async def openai_create_chat_completion(
             sampling_params=sampling_params,
             logprobs=logprobs_count,
             dkv_cache_hint=completion_request.dkv_cache_hint,
-            cache_salt=_get_cache_salt(
+            cache_salt=get_cache_salt(
                 request,
                 completion_request.cache_salt,
                 request.app.state.settings.use_client_cache_salt,
@@ -3816,7 +3771,7 @@ async def openai_create_completion(
                 echo=echo,
                 sampling_params=sampling_params,
                 dkv_cache_hint=completion_request.dkv_cache_hint,
-                cache_salt=_get_cache_salt(
+                cache_salt=get_cache_salt(
                     request,
                     completion_request.cache_salt,
                     request.app.state.settings.use_client_cache_salt,
