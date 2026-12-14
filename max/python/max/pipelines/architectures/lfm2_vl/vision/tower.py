@@ -58,6 +58,7 @@ from __future__ import annotations
 from collections import OrderedDict
 
 from max import functional as F
+from max._artifact.vision import VisionMetadata
 from max.dtype import DType
 from max.graph import DeviceRef, TensorType
 from max.nn import Module, as_subgraph
@@ -71,9 +72,15 @@ from max.nn.legacy.graph_groups import (
 from max.nn.linear import Linear
 from max.nn.norm import LayerNorm
 from max.nn.sequential import ModuleList
+from max.pipelines.lib import PipelineConfig
+from max.pipelines.lib.graph_specs import GraphSpec
 from max.tensor import Tensor
 
 from ..model_config import Lfm2VlConfig
+from ..vision_preprocess import (
+    checkpoint_vision_metadata,
+    checkpoint_vision_preprocess_spec,
+)
 from .attention import Lfm2VlVisionAttention
 from .projector import Lfm2VlMultiModalProjector
 
@@ -241,6 +248,26 @@ class Lfm2VlVision(Lfm2VlVisionModel):
     def is_enabled(cls, config: Lfm2VlConfig) -> bool:
         """Builds the tower unless the image cap of 0 serves text only."""
         return config.vision is not None
+
+    @classmethod
+    def vision_metadata(
+        cls, pipeline_config: PipelineConfig, config: Lfm2VlConfig
+    ) -> VisionMetadata:
+        """Returns the image layout the checkpoint is served with."""
+        del cls
+        return checkpoint_vision_metadata(pipeline_config, config)
+
+    @classmethod
+    def vision_preprocess_spec(
+        cls, pipeline_config: PipelineConfig, config: Lfm2VlConfig
+    ) -> GraphSpec:
+        """Returns the CPU graph that prepares one image's tower inputs.
+
+        ``max export`` ships it beside the layout, so a serving engine lays
+        out and preprocesses each image from the artifact alone.
+        """
+        del cls
+        return checkpoint_vision_preprocess_spec(pipeline_config, config)
 
     def __init__(self, config: Lfm2VlConfig) -> None:
         super().__init__(config)

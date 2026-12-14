@@ -23,8 +23,9 @@ count, and the 2x2 fold indices.
 Everything the tower needs is a function of the per-tile grids the
 stock tokenizer forwards from the processor (``extra_model_args
 ["spatial_shapes"]``, see ``tokenizer.py``), so the tables are built
-here in numpy and are exact integers/floats, not a second
-implementation to drift.
+here in numpy and are exact integers/floats. The exported preprocessing
+graph shares this module's position weights and the 2x2 fold from
+``position_tables.py``.
 """
 
 from __future__ import annotations
@@ -42,6 +43,7 @@ from max.pipelines.lib.vision_encoder_cache import VisionEncodeResult
 from max.tensor.compilation import CompiledCallable
 
 from .model_config import Lfm2VlConfig
+from .position_tables import fold_blocks
 from .tokenizer import TILE_GRIDS_KEY
 
 
@@ -186,20 +188,7 @@ class Lfm2VlBatchProcessor(DecoderBatchProcessor):
                         "partial block"
                     )
                 pos_rows.append(tile_position_weights(ph, pw, source))
-                # The 2x2 fold: block (bh, bw) gathers its four patches
-                # in (jh, jw) order — top-left, top-right, bottom-left,
-                # bottom-right (see vision/projector.py).
-                index = np.arange(ph * pw).reshape(ph, pw)
-                blocks = np.stack(
-                    [
-                        index[0::2, 0::2].reshape(-1),
-                        index[0::2, 1::2].reshape(-1),
-                        index[1::2, 0::2].reshape(-1),
-                        index[1::2, 1::2].reshape(-1),
-                    ],
-                    axis=-1,
-                )
-                fold_rows.append(blocks + base)
+                fold_rows.append(fold_blocks(ph, pw) + base)
                 tile_lengths.append(ph * pw)
                 base += ph * pw
 
