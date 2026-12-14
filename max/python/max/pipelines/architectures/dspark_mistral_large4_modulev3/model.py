@@ -224,6 +224,11 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
         claims per device; a leaf built without them is two slots short and the
         engine refuses the export's arity.
 
+        Its window is what
+        :func:`~max.pipelines.speculative.artifact_draft_window` returns for
+        the drafter's window, which the checkpoint's ``mtp.ragged_attention``
+        declares.
+
         Args:
             huggingface_config: The target's config, unread: the drafter's
                 geometry is the checkpoint's ``params.json``.
@@ -245,6 +250,7 @@ class DSparkMistralLarge4DraftArchConfig(ArchConfigWithBoundedMaxSeqLen):
             config=draft,
             speculative=speculative,
             data_parallel_degree=(pipeline_config.model.data_parallel_degree),
+            artifact_export=pipeline_config.artifact_export,
         )
         if leaf.speculative_method is None:
             raise ValueError(

@@ -36,6 +36,7 @@ from max.pipelines.lib.config import (
     PipelineConfig,
     SpeculativeConfig,
 )
+from max.pipelines.speculative import artifact_draft_window
 from transformers import AutoConfig
 from typing_extensions import Self
 
@@ -59,9 +60,14 @@ def construct_draft_kv_params(
     n_kv_heads: int,
     head_dim: int,
     num_layers: int,
+    window: int | None,
     num_draft_tokens: int = 0,
 ) -> KVCacheParams:
     """Builds a DSpark draft's KV leaf from its own geometry.
+
+    ``window`` is the draft's attention window, ``None`` when its layers
+    read the whole context; the leaf keeps what
+    :func:`~max.pipelines.speculative.artifact_draft_window` returns for it.
 
     A draft served by the unified spec-decode model leaves
     ``num_draft_tokens`` unset: the model stamps it on the whole KV tree.
@@ -82,6 +88,9 @@ def construct_draft_kv_params(
         data_parallel_degree=pipeline_config.model.data_parallel_degree,
         speculative_method=pipeline_config.speculative.speculative_method,
         num_draft_tokens=num_draft_tokens,
+        window_size=artifact_draft_window(
+            window, artifact_export=pipeline_config.artifact_export
+        ),
     )
 
 
@@ -112,6 +121,9 @@ class DSparkSpeculatorsDraftConfig:
     max_seq_len: int
     """From the NESTED ``transformer_layer_config.max_position_embeddings``."""
     sliding_window: int
+    sliding: bool
+    """Whether ``layer_types`` declares every layer ``sliding_attention``,
+    which reads only the last :attr:`sliding_window` positions."""
     causal: bool
     """Per-layer causality, homogeneous across layers (guarded at parse).
 
@@ -138,6 +150,14 @@ class DSparkSpeculatorsDraftConfig:
         The anchor slot never predicts unless ``sample_from_anchor`` is set.
         """
         return self.block_size - (0 if self.sample_from_anchor else 1)
+
+    @property
+    def cache_window(self) -> int | None:
+        """Returns the window the draft's KV cache needs.
+
+        That is ``None`` when the draft's layers read the whole context.
+        """
+        return self.sliding_window if self.sliding else None
 
     def checkpoint_draft_width(
         self, speculative_config: SpeculativeConfig
@@ -301,13 +321,12 @@ class DSparkSpeculatorsDraftConfig:
                 "DSpark draft with mixed layer_types is not supported yet."
                 f" Got {layer_types}."
             )
+        sliding = layer_types[0] == _SLIDING
         # The vLLM _dflash_layer_causal rule: an explicit `causal` field
         # overrides, else causal iff sliding_attention.
         causal_override = _get(cfg, "causal", None)
         causal = (
-            bool(causal_override)
-            if causal_override is not None
-            else layer_types[0] == _SLIDING
+            bool(causal_override) if causal_override is not None else sliding
         )
         if bool(_get(cfg, "sliding_window_non_causal", False)):
             raise ValueError(
@@ -315,7 +334,7 @@ class DSparkSpeculatorsDraftConfig:
             )
 
         sliding_window = int(_get(layer_cfg, "sliding_window") or 0)
-        if layer_types[0] == _SLIDING and sliding_window <= 0:
+        if sliding and sliding_window <= 0:
             raise ValueError(
                 "DSpark sliding_attention layers require sliding_window > 0."
                 f" Got {sliding_window}."
@@ -392,6 +411,7 @@ class DSparkSpeculatorsDraftConfig:
                 else int(max_position_embeddings)
             ),
             sliding_window=sliding_window,
+            sliding=sliding,
             causal=causal,
             block_size=block_size,
             sample_from_anchor=sample_from_anchor,
@@ -489,6 +509,7 @@ class DSparkSpeculatorsDraftArchConfig:
             n_kv_heads=draft.num_key_value_heads,
             head_dim=draft.head_dim,
             num_layers=draft.num_hidden_layers,
+            window=draft.cache_window,
         )
 
 

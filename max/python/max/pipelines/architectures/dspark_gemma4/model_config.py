@@ -152,6 +152,7 @@ class Gemma4DSparkDraftArchConfig:
             n_kv_heads=draft.num_key_value_heads,
             head_dim=draft.head_dim,
             num_layers=draft.num_hidden_layers,
+            window=None,
         )
 
     @classmethod

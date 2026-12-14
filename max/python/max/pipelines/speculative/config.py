@@ -41,6 +41,7 @@ __all__ = [
     "SpeculativeConfig",
     "SpeculativeMethod",
     "VerifyWidthRange",
+    "artifact_draft_window",
 ]
 
 MAGIC_DRAFT_TOKEN_ID = 42
@@ -52,6 +53,28 @@ out acceptance during prefill, and the overlap pipeline writes it when seeding
 draft slots before any real draft exists. Defined here so the graph side
 (``architectures``) and the runtime side (``lib``) agree on a single value.
 """
+
+
+def artifact_draft_window(
+    window: int | None, *, artifact_export: bool
+) -> int | None:
+    """Returns the window a block drafter's KV cache keeps.
+
+    A pipeline artifact's cache keeps only ``window``, the drafter's attention
+    window, or ``None`` when its layers read the whole context. MAX Serve keeps
+    the whole cache, because its disaggregated transfer moves only full
+    caches.
+
+    Args:
+        window: The drafter's attention window from its checkpoint config.
+        artifact_export: Whether the pipeline is built for a pipeline
+            artifact (``PipelineConfig.artifact_export``).
+
+    Returns:
+        The window the cache keeps, or ``None`` for the whole context.
+    """
+    return window if artifact_export else None
+
 
 SpeculativeMethod = Literal[
     "eagle", "mtp", "dflash", "dflash2", "dspark", "dfly", "dspine"

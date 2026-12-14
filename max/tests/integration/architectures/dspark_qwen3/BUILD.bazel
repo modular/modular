@@ -31,7 +31,11 @@ modular_py_test(
     size = "medium",
     srcs = ["test_draft_config.py"],
     deps = [
+        "//max/python/max/dtype",
+        "//max/python/max/graph",
         "//max/python/max/pipelines/architectures/dspark_qwen3",
+        "//max/python/max/pipelines/lib",
+        "//max/python/max/pipelines/speculative",
     ],
 )
 

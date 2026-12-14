@@ -17,6 +17,7 @@ from .config import (
     SpeculativeConfig,
     SpeculativeMethod,
     VerifyWidthRange,
+    artifact_draft_window,
 )
 from .draft_weights import (
     NO_ALIASES,
@@ -43,6 +44,7 @@ __all__ = [
     "SpeculativeConfig",
     "SpeculativeMethod",
     "VerifyWidthRange",
+    "artifact_draft_window",
     "build_spec_decode_input_types",
     "decode_spec_decode_input_values",
     "ragged_token_merger",
