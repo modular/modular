@@ -437,7 +437,7 @@ constexpr MojoStaticValue kParameterLayoutType = "LayoutType";
 constexpr MojoStaticValue kParameterOrigin = "origin";
 constexpr MojoStaticValue kParameterAddressSpace = "address_space";
 constexpr MojoStaticValue kParameterLinearIdxType = "linear_idx_type";
-constexpr MojoStaticValue kParameterStorage = "Storage";
+constexpr MojoStaticValue kParameterEngine = "Engine";
 constexpr MojoStaticValue kParameterTaskId = "task_id";
 constexpr MojoStaticValue kParameterOutput = "output";
 constexpr MojoStaticValue kParameterElementType = "element_type";
@@ -780,7 +780,7 @@ public:
 
   /// Stack storage for a local tile in the copier's staging address space:
   ///   `stack_allocation[LayoutType.static_product, dtype,
-  ///   address_space = copier.dst_address_space]()`
+  ///   address_space = Copier.dst_address_space]()`
   static MojoValue makeStorage() {
     MojoValue layoutProduct = kParameterLayoutType.get(kStaticProduct);
     // A comptime field, so read it from `Copier`, not `copier`.
