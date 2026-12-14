@@ -270,16 +270,33 @@ Consider using the `Some[]` utility if a named (and inferred) type parameter
 is not reused in a function signature or body.
 
 ```mojo
-def foo[Str: Writable, //](arg: Str): ... # 🔴 Avoid
-def foo(arg: Some[Writable]): ...         # 🟢 Preferred
+def foo[Str: Writable, //](arg: Str): ...  # 🔴 Avoid
+def foo(arg: Some[Writable]): ...          # 🟢 Preferred
 ```
 
 Avoid using the `Some[]` utility if a named type parameter is reused in a
 function signature or body.
 
 ```mojo
-def foo(arg0: Some[Writable], arg1: type_of(arg0)): ... # 🔴 Avoid
-def foo[Str: Writable, //](arg0: Str, arg1: Str): ...     # 🟢 Preferred
+def foo(arg0: Some[Writable], arg1: type_of(arg0)): ...  # 🔴 Avoid
+def foo[Str: Writable, //](arg0: Str, arg1: Str): ...    # 🟢 Preferred
+```
+
+#### Use the `SomeTypeList[]` utility when appropriate
+
+Consider using `SomeTypeList[]` if a named (and inferred) variadic type
+parameter pack is not reused in a function signature or body.
+
+```mojo
+def foo[*Ts: Writable](*args: *Ts): ...       # 🔴 Avoid
+def foo(*args: *SomeTypeList[Writable]): ...  # 🟢 Preferred
+```
+
+Avoid using the `SomeTypeList[]` utility if you need to reuse the exact types
+from the argument pack elsewhere in the signature or body.
+
+```mojo
+def foo[*Ts: Writable](*args: *Ts) -> Tuple[*Ts]: ...  # 🟢 Preferred
 ```
 
 ### Container lifecycle semantics

@@ -1818,7 +1818,7 @@ struct StringSpan[origin: ImmOrigin](
         return self
 
     @inline(.always)
-    def format[*Ts: Writable](self, *args: *Ts) raises -> String:
+    def format(self, *args: *SomeTypeList[Writable]) raises -> String:
         """Produce a formatted string using the current string as a template.
 
         The template, or "format string" can contain literal text and/or
@@ -1831,9 +1831,6 @@ struct StringSpan[origin: ImmOrigin](
 
         Args:
             args: The substitution values.
-
-        Parameters:
-            Ts: The types of substitution values that implement `Writable`.
 
         Returns:
             The template with the given values substituted.
