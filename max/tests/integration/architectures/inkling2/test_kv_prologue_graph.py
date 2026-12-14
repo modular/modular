@@ -23,7 +23,7 @@ the K/V path under test comes before it and is traced in full.
 
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 from typing import Any
 
 import pytest
@@ -101,11 +101,11 @@ _TEXT = Inkling2TextConfig(
 )
 
 
-def _kv_params() -> MHAKVCacheParams:
+def _kv_params(kv_heads: int, head_dim: int) -> MHAKVCacheParams:
     return MHAKVCacheParams(
         dtype=DType.bfloat16,
-        n_kv_heads=KV_HEADS,
-        head_dim=HEAD_DIM,
+        n_kv_heads=kv_heads,
+        head_dim=head_dim,
         num_layers=1,
         page_size=128,
         devices=[DeviceRef.CPU()],
@@ -115,10 +115,15 @@ def _kv_params() -> MHAKVCacheParams:
 class _Block(Module[..., Tensor]):
     """One attention block over graph inputs, as the decoder calls it."""
 
-    def __init__(self, layer_idx: int) -> None:
-        self.kv_params = _kv_params()
+    def __init__(
+        self,
+        layer_idx: int,
+        text_config: Inkling2TextConfig,
+        kv_params: MHAKVCacheParams,
+    ) -> None:
+        self.kv_params = kv_params
         self.attention = Inkling2Attention(
-            text_config=_TEXT,
+            text_config=text_config,
             layer_idx=layer_idx,
             kv_params=self.kv_params,
             num_devices=1,
@@ -153,14 +158,29 @@ class _Block(Module[..., Tensor]):
         )
 
 
-def _trace(layer_idx: int, rows: int | str = "rows") -> str:
+def _trace(
+    layer_idx: int,
+    rows: int | str = "rows",
+    *,
+    kv_heads: int = KV_HEADS,
+    head_dim: int = HEAD_DIM,
+) -> str:
     cpu = DeviceRef.CPU()
     ring = BufferType(
-        DType.float32, [SLOTS, RING_LEN, KV_HEADS * HEAD_DIM], cpu
+        DType.float32, [SLOTS, RING_LEN, kv_heads * head_dim], cpu
     )
     table = TensorType(DType.uint32, [1, "batch"], device=cpu)
+    text_config = replace(
+        _TEXT,
+        head_dim=head_dim,
+        num_attention_heads=max(HEADS, kv_heads),
+        num_key_value_heads=kv_heads,
+        swa_head_dim=head_dim,
+        swa_num_attention_heads=max(HEADS, kv_heads),
+        swa_num_key_value_heads=kv_heads,
+    )
     with default_device(CPU()), default_dtype(DType.bfloat16):
-        block = _Block(layer_idx)
+        block = _Block(layer_idx, text_config, _kv_params(kv_heads, head_dim))
         types = [
             TensorType(DType.bfloat16, [rows, HIDDEN], device=cpu),
             TensorType(DType.uint32, ["offsets"], device=cpu),
@@ -203,13 +223,19 @@ def test_flag_off_traces_as_without_the_op(
     assert _count(off, _STORE) == 2
 
 
-@pytest.mark.parametrize("rows", ["rows", 1, 7])
+@pytest.mark.parametrize(
+    ("rows", "kv_heads", "head_dim"),
+    [("rows", 2, 128), (1, 2, 128), (7, 2, 128), (1, 8, 128), (1, 2, 80)],
+)
 def test_flag_on_fuses_local_layers(
-    monkeypatch: pytest.MonkeyPatch, rows: int | str
+    monkeypatch: pytest.MonkeyPatch,
+    rows: int | str,
+    kv_heads: int,
+    head_dim: int,
 ) -> None:
-    """On, a local layer fuses for symbolic, decode and multi-token rows."""
+    """On, a local layer fuses for any row count and head shape."""
     monkeypatch.setenv(_FLAG, "1")
-    on = _trace(0, rows)
+    on = _trace(0, rows, kv_heads=kv_heads, head_dim=head_dim)
     assert _count(on, _FUSED) == 1
     assert _count(on, _CONV) == 0
     assert _count(on, _STORE) == 0
