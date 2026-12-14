@@ -44,7 +44,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
-from typing import Any
+from typing import Any, Generic, TypeVar
 
 from max import functional as F
 from max import tree
@@ -74,6 +74,7 @@ from max.pipelines.speculative.block_driver import (
     Accepted,
     ArgmaxDraftSampler,
     BlockBatch,
+    BlockState,
     DraftSampler,
     SampledDraftSampler,
     replica_samplers,
@@ -81,16 +82,22 @@ from max.pipelines.speculative.block_driver import (
 from max.pipelines.speculative.config import SpeculativeConfig
 from max.pipelines.speculative.draft_scores import top_token_logit
 from max.pipelines.speculative.driver import (
-    SequentialBatch,
+    DraftCache,
     gather_variable_rows,
     gather_verify_prefix,
     replica_variable_rows,
     replica_verify_prefix,
     slice_requests,
 )
-from max.pipelines.speculative.spec_adapters.target_adapter import TargetAdapter
+from max.pipelines.speculative.spec_adapters.target_adapter import (
+    TargetAdapter,
+)
 from max.pipelines.speculative.spec_input_types import draft_probs_rows_name
-from max.pipelines.speculative.spec_target import Verified
+from max.pipelines.speculative.spec_target import (
+    TapBlockTarget,
+    TrunkRun,
+    Verified,
+)
 from max.pipelines.speculative.unified_graph_ops import join_replica_rows
 from max.tensor import Tensor
 from max.tensor.sharding import (
@@ -101,7 +108,7 @@ from max.tensor.sharding import (
     Unknown,
 )
 
-from .deepseekV41 import DeepseekV41
+from .deepseekV41 import Batch, DeepseekV41
 from .dspark_drafter import DSparkDrafter
 from .engram_lookback import (
     read_engram_lookback,
@@ -122,6 +129,7 @@ __all__ = [
     "WINDOW_LEAF",
     "DSparkDeepseekV41Proposer",
     "DeepseekV41BlockTarget",
+    "TrunkBlockTarget",
     "TrunkTaps",
     "block_row_positions",
     "context_store_origins",
@@ -357,7 +365,13 @@ def _sample_next(
     return sample
 
 
-class DeepseekV41BlockTarget:
+_HiddenT = TypeVar("_HiddenT")
+"""A block verify's hidden payload, opaque to the driver."""
+
+
+class TrunkBlockTarget(
+    TapBlockTarget[_HiddenT, Batch, Tensor], Generic[_HiddenT]
+):
     """Verifies the previous drafts with the trunk over the merged window.
 
     Every prompt and draft token of the merged window runs through the
@@ -368,6 +382,9 @@ class DeepseekV41BlockTarget:
     ``num_speculative_tokens + 1`` rows of each request -- the recovered,
     the drafted, and the bonus positions -- and the taps ride to the
     proposer with the rows and positions that produced them.
+
+    The hidden payload is the model's: the trunk run and the payload it
+    builds are the two hooks a block draft overrides.
     """
 
     def __init__(
@@ -377,9 +394,7 @@ class DeepseekV41BlockTarget:
         self.kv_params = kv_params
         self.takes_distributed_inputs = target.dp > 1
 
-    def __call__(
-        self, batch: SequentialBatch | BlockBatch
-    ) -> Verified[TrunkTaps]:
+    def __call__(self, batch: object) -> Verified[_HiddenT]:
         """Runs the trunk over the merged window and returns its taps."""
         assert isinstance(batch, BlockBatch)
         target = self.target
@@ -452,8 +467,11 @@ class DeepseekV41BlockTarget:
                 else None
             ),
         )
-        stream, pre = target.embed_stream(b)
-        stream, pre, taps = target.run_trunk_with_taps(b, stream, pre)
+        run = self.run_trunk(b)
+        stream = run.stream
+        pre = run.pre
+        assert isinstance(stream, Tensor)
+        assert isinstance(pre, Tensor)
         hidden = target.hidden_states(stream, pre)
         # The sampler reads a fixed block of logit rows per request, which the
         # last-K+1 gather produces; a per-row verify gathers each row's prefix.
@@ -509,7 +527,7 @@ class DeepseekV41BlockTarget:
                 else as_graph_values(target.logits_all_rows(var_h))
             ),
             replica_logits=per_replica,
-            hidden=(taps, b.row_offsets, b.positions),
+            hidden=self.hidden_payload(hidden, run),
             roll_forward=(
                 self._record_lookback
                 if "lookback_history" in batch.passthrough_kv
@@ -518,6 +536,22 @@ class DeepseekV41BlockTarget:
                 else None
             ),
         )
+
+    def run_trunk(self, batch: Batch) -> TrunkRun:
+        """Runs the trunk once and returns its stream, ``pre`` and taps."""
+        target = self.target
+        stream, pre = target.embed_stream(batch)
+        stream, pre, taps = target.run_trunk_with_taps(batch, stream, pre)
+        return TrunkRun(
+            stream=stream,
+            pre=pre,
+            taps=(taps, batch.row_offsets, batch.positions),
+        )
+
+    def hidden_payload(self, hidden: Tensor, run: TrunkRun) -> _HiddenT:
+        """Names the hidden states this verify hands its proposer."""
+        del hidden
+        raise NotImplementedError
 
     def _record_lookback(self, batch: BlockBatch) -> None:
         """Records each row's lookback window for the next step to read.
@@ -581,6 +615,17 @@ class DeepseekV41BlockTarget:
         )
 
 
+class DeepseekV41BlockTarget(TrunkBlockTarget[TrunkTaps]):
+    """The DSpark pairing's verify: the trunk's taps, rows and positions."""
+
+    def hidden_payload(self, hidden: Tensor, run: TrunkRun) -> TrunkTaps:
+        """Names the trunk's taps, rows and positions for the proposer."""
+        del hidden
+        taps = run.taps
+        assert isinstance(taps, tuple)
+        return taps
+
+
 def _record_lookback_buffer(batch: BlockBatch) -> None:
     """Records each row's window in a bare MEF's history buffer input.
 
@@ -615,6 +660,7 @@ class DSparkDeepseekV41Proposer:
 
     samples_from_anchor = True
     supports_zero_draft_rows = False
+    draft_cache = DraftCache.OWN
 
     def __init__(
         self,
@@ -737,6 +783,7 @@ class DSparkDeepseekV41Proposer:
         embeds: list[TensorValue],
         offsets: list[TensorValue],
         block_kv: list[UpstreamPagedCacheValues],
+        state: BlockState | None = None,
     ) -> Tensor:
         """Runs the DSpark stages over each request's draft block.
 
@@ -747,7 +794,10 @@ class DSparkDeepseekV41Proposer:
         the ids, offsets and windows carry per-rank rows, and the embed
         runs on the full replicated batch first (the vocab-sharded gather
         all-reduces while every rank still holds the same rows).
+        ``state`` is unused: this proposer's ``materialize`` returns
+        ``None``.
         """
+        del state
         if self.dp == 1:
             ids = F.distributed_broadcast(as_tensors(embeds[0]), self.mesh)
             block_offsets = F.distributed_broadcast(
@@ -813,6 +863,7 @@ class DSparkDeepseekV41Proposer:
         block_hs: Tensor,
         accepted: Accepted,
         sampler: DraftSampler,
+        state: BlockState | None = None,
     ) -> TensorValue | tuple[TensorValue, ...]:
         """Turns the block's hidden states into draft tokens, one at a time.
 
@@ -821,6 +872,7 @@ class DSparkDeepseekV41Proposer:
         ``logit(q_max)`` read off the drafter's own biased logits. The
         driver unpacks and pads each beside the drafts.
         """
+        del state
         block_hs = as_tensors(block_hs)
         if self.dp > 1:
             return self._replica_head(batch, block_hs, accepted, sampler)
@@ -1061,4 +1113,7 @@ ADAPTER = TargetAdapter(
     verify_commits_long_rows=True,
     per_row_verify_methods=frozenset({"dspark"}),
     head_score_methods=frozenset({"dspark"}),
+    # The trunk serves both of its block pairings; its config reads this
+    # answer when it sizes the draft rows.
+    served_spec_methods=frozenset({"dspark", "dfly"}),
 )

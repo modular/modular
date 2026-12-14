@@ -187,7 +187,7 @@ def test_trunk_tap_captures_the_layer_entry_stream(
 
     run_trunk = cast(
         Callable[..., tuple[Tensor, Tensor, dict[int, Tensor] | None]],
-        DeepseekV41._run_trunk,
+        DeepseekV41.run_trunk,
     )
     _, _, taps = run_trunk(model, batch, carried, pre, (tap_layer_id,))
 

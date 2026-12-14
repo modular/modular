@@ -45,6 +45,7 @@ PREFILL_ROW_PAIRS = {
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "mtp"),
     ("Qwen3_5ForConditionalGeneration_ModuleV3", "dflash2"),
     ("DeepseekV41ForCausalLM", "dspark"),
+    ("DeepseekV41ForCausalLM", "dfly"),
     ("GlmMoeDsaForCausalLM", "mtp"),
     ("NemotronHForCausalLM_ModuleV3", "dspark"),
     ("MiMoV2ForCausalLM", "dflash"),

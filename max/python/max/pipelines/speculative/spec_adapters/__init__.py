@@ -118,7 +118,9 @@ _TARGET_ADAPTERS: Mapping[str, str] = {
     "BeamForCausalLM_ModuleV3": ".beam_modulev3.spec_adapters",
     "DeepseekV3ForCausalLM": ".deepseekV3.spec_adapters",
     "DeepseekV4ForCausalLM": ".deepseekV4.spec_adapters",
-    "DeepseekV41ForCausalLM": ".deepseekV41.spec_adapters",
+    # DFly2's adapter module holds the call, since it depends on the
+    # DSpark trunk's.
+    "DeepseekV41ForCausalLM": ".deepseekV41.dfly_spec_adapters",
     "Gemma4ForConditionalGeneration": ".gemma4.spec_adapters",
     "Gemma4ForConditionalGeneration_ModuleV3": ".gemma4_modulev3.spec_adapters",
     "Gemma4UnifiedForConditionalGeneration": ".gemma4.spec_adapters",

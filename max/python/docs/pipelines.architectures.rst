@@ -26,6 +26,7 @@ family.
    pipelines.architectures.deepseekV3_nextn
    pipelines.architectures.deepseekV4
    pipelines.architectures.deepseekV41
+   pipelines.architectures.deepseekV41.dfly_arch
    pipelines.architectures.dflash2_qwen3_5
    pipelines.architectures.dflash_kimi_k25
    pipelines.architectures.dflash_llama3
@@ -103,6 +104,7 @@ Text generation
    ~max.pipelines.architectures.deepseekV3_nextn
    ~max.pipelines.architectures.deepseekV4
    ~max.pipelines.architectures.deepseekV41
+   ~max.pipelines.architectures.deepseekV41.dfly_arch
    ~max.pipelines.architectures.dflash2_qwen3_5
    ~max.pipelines.architectures.dflash_kimi_k25
    ~max.pipelines.architectures.dflash_llama3

@@ -39,7 +39,6 @@ from max import functional as F
 from max.dtype import DType
 from max.nn import Module
 from max.nn.common_layers.kv_cache import PagedCacheValues
-from max.nn.hyper_connection import mhc_final_collapse
 from max.nn.sequential import ModuleList
 from max.tensor import Tensor
 from max.tensor.sharding import DeviceMesh, Sharded
@@ -53,11 +52,7 @@ from .layers.dspark import (
     DSparkWindow,
 )
 from .layers.dspark_moe import DSparkMoE
-from .layers.mhc import (
-    mhc_fused_post_pre,
-    mhc_identity_writeback,
-    mhc_post,
-)
+from .layers.mhc import MHCDrafterStage, run_mhc_stages
 from .layers.mxfp8_linear import MXFP8Linear
 from .layers.norm import RMSNorm
 from .layers.rope import RopeParams
@@ -100,7 +95,7 @@ def _greedy(logits: Tensor, step: int) -> Tensor:
     return F.squeeze(F.argmax(logits, axis=-1), axis=-1)
 
 
-class DSparkStage(Module[..., tuple[Tensor, Tensor, Tensor, Tensor, Tensor]]):
+class DSparkStage(MHCDrafterStage[DSparkWindow]):
     """One drafter stage: window attention and the drafter MoE.
 
     Each sublayer sits between one fused mHC boundary, the trunk layer body's
@@ -111,12 +106,8 @@ class DSparkStage(Module[..., tuple[Tensor, Tensor, Tensor, Tensor, Tensor]]):
     so the caller materializes only ahead of the final collapse.
     """
 
-    hc_attn_fn: Tensor
-    hc_attn_base: Tensor
-    hc_attn_scale: Tensor
-    hc_ffn_fn: Tensor
-    hc_ffn_base: Tensor
-    hc_ffn_scale: Tensor
+    attn: DSparkAttention
+    ffn: DSparkMoE
 
     def __init__(
         self,
@@ -127,33 +118,7 @@ class DSparkStage(Module[..., tuple[Tensor, Tensor, Tensor, Tensor, Tensor]]):
         rope: RopeParams,
         data_parallel: bool = False,
     ) -> None:
-        super().__init__()
-        self.layer_id = info.layer_id
-        self.hc_mult = config.hc_mult
-        h = config.hidden_size
-        self.attn_norm = RMSNorm(h, config.rms_norm_eps)
-        self.ffn_norm = RMSNorm(h, config.rms_norm_eps)
-        mix = (2 + config.hc_mult) * config.hc_mult
-        for role in ("attn", "ffn"):
-            setattr(
-                self,
-                f"hc_{role}_fn",
-                Tensor.zeros(
-                    [mix, config.hc_mult * h],
-                    dtype=DType.float32,
-                    device=mesh,
-                ),
-            )
-            setattr(
-                self,
-                f"hc_{role}_base",
-                Tensor.zeros([mix], dtype=DType.float32, device=mesh),
-            )
-            setattr(
-                self,
-                f"hc_{role}_scale",
-                Tensor.zeros([3], dtype=DType.float32, device=mesh),
-            )
+        super().__init__(config, info, mesh)
         self.attn = DSparkAttention(
             config,
             info,
@@ -167,60 +132,12 @@ class DSparkStage(Module[..., tuple[Tensor, Tensor, Tensor, Tensor, Tensor]]):
         )
         self.ffn = DSparkMoE(config, mesh, data_parallel=data_parallel)
 
-    def forward(
-        self,
-        y: Tensor,
-        stream: Tensor,
-        post: Tensor,
-        comb: Tensor,
-        pre: Tensor,
-        window: DSparkWindow,
-        positions: Tensor,
-    ) -> tuple[Tensor, Tensor, Tensor, Tensor, Tensor]:
-        """One stage on the deferred stream, returning its own deferred tail.
-
-        Args:
-            y: The previous stage's feed-forward output, unwritten.
-            stream: The stream *before* that write-back, ``[t, hc, hidden]``.
-            post: The previous stage's FFN ``post``, float32 ``[t, hc]``.
-            comb: The previous stage's FFN ``comb``, row-major float32
-                ``[t, hc * hc]``.
-            pre: The carried collapse weights (the one-hot mix for the first
-                stage), float32 ``[t, hc]``.
-            window: This stage's :class:`DSparkWindow`.
-            positions: ``[t]`` int32, each block row's absolute position.
-
-        Returns:
-            ``(stream, pre, y, post, comb)``: the stream before this stage's
-            feed-forward write-back, this stage's FFN ``pre`` (the next
-            stage's carried ``pre``), and the unwritten feed-forward output
-            with its gates.
-        """
-        stream, post, comb, pre, x, _ = mhc_fused_post_pre(
-            stream,
-            y,
-            post,
-            comb,
-            pre,
-            self.hc_attn_fn,
-            self.hc_attn_scale,
-            self.hc_attn_base,
-            self.attn_norm,
-        )
-        y = self.attn(x, window, positions)
-        stream, post, comb, pre, x, _ = mhc_fused_post_pre(
-            stream,
-            y,
-            post,
-            comb,
-            pre,
-            self.hc_ffn_fn,
-            self.hc_ffn_scale,
-            self.hc_ffn_base,
-            self.ffn_norm,
-        )
-        y = self.ffn(x)
-        return stream, pre, y, post, comb
+    def attend(
+        self, x: Tensor, window: DSparkWindow, positions: Tensor | None = None
+    ) -> Tensor:
+        """Runs the window attention at the block rows' positions."""
+        assert positions is not None
+        return self.attn(x, window, positions)
 
 
 class DSparkDrafter(Module[..., Tensor]):
@@ -426,40 +343,7 @@ class DSparkDrafter(Module[..., Tensor]):
         windows: list[DSparkWindow],
     ) -> Tensor:
         """The stage stack over one device's already-embedded rows."""
-        hc = self.config.hc_mult
-        stream = F.stack([h] * hc, axis=1)
-        pre = F.concat(
-            [
-                F.full(
-                    [h.shape[0], 1], 1.0, dtype=DType.float32, device=h.mapping
-                ),
-                F.full(
-                    [h.shape[0], hc - 1],
-                    0.0,
-                    dtype=DType.float32,
-                    device=h.mapping,
-                ),
-            ],
-            axis=1,
-        )
-        # The embedding is finite, so it stands in for the identity's
-        # ``y`` instead of a zero fill.
-        y, post, comb = mhc_identity_writeback(stream, h)
-        for stage, window in zip(stages, windows, strict=True):
-            stream, pre, y, post, comb = stage(
-                y, stream, post, comb, pre, window, positions
-            )
-        # Materialize the last stage's feed-forward write-back, then collapse
-        # with that stage's FFN ``pre`` -- the trunk's final-collapse
-        # schedule (no ``hc_head``).
-        stream = mhc_post(
-            y,
-            stream,
-            post,
-            comb.reshape([stream.shape[0], hc, hc]),
-            hc,
-        )
-        return mhc_final_collapse(stream, pre)
+        return run_mhc_stages(stages, h, windows, positions=positions)
 
     def logits(self, hidden: Tensor, head_weight: Tensor) -> Tensor:
         """Computes the draft logits before the Markov bias.

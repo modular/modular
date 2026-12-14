@@ -303,7 +303,7 @@ def build_ep_config(
     returns bf16, as vLLM's does.
 
     Raises:
-        ValueError: If DSpark is on without ``max_batch_size``, which
+        ValueError: If a block draft is on without ``max_batch_size``, which
             bounds the draft rows the dispatch buffers must also hold
             (:func:`..model_config.draft_rows` refuses it on every path).
     """

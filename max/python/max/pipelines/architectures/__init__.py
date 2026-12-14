@@ -184,6 +184,11 @@ def register_all_models() -> None:
             "dspark_deepseekV41_draft_arch",
         ),
         _LazyArch(
+            "DFlyDeepseekV41DraftModel_ModuleV3",
+            ".deepseekV41.dfly_arch",
+            "deepseekV41_dfly_draft_arch",
+        ),
+        _LazyArch(
             "DSparkMistralLarge4DraftModel_ModuleV3",
             ".dspark_mistral_large4_modulev3",
             "dspark_mistral_large4_modulev3_draft_arch",
