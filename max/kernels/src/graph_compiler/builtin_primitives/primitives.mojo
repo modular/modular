@@ -3691,8 +3691,9 @@ def foreach_fusion_tile[
     ](
         output,
         *operands,
-        grid_dim=(cols // tile_cols, rows // tile_rows),
-        block_dim=(tile_rows * tile_cols),
+        execution_config=Plugin.launch_config[tile_shape](
+            rows // tile_rows, cols // tile_cols
+        ),
     )
 
 
