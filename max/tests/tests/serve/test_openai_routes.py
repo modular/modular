@@ -88,6 +88,7 @@ from max.serve.pipelines.echo_gen import (
 from max.serve.pipelines.llm import TokenGeneratorOutput, TokenGeneratorPipeline
 from max.serve.request import register_request
 from max.serve.router import _image_resolution
+from max.serve.router._cache_salt import get_cache_salt
 from max.serve.router._disconnect import (
     ClientDisconnected,
     raise_on_disconnect,
@@ -107,7 +108,6 @@ from max.serve.router.openai_routes import (
     _conversation_turn,
     _convert_chat_completion_tools_to_token_generator_tools,
     _create_response_format,
-    _get_cache_salt,
     _process_chat_log_probabilities,
     _record_request_feature_metrics,
     _resolve_grammar_constraints,
@@ -1172,7 +1172,7 @@ def _make_request(headers: dict[str, str]) -> Request:
 def test_get_cache_salt_header_takes_precedence_over_body() -> None:
     request = _make_request({"X-Cache-Salt": "from-header"})
     assert (
-        _get_cache_salt(request, "from-body", use_client_cache_salt=True)
+        get_cache_salt(request, "from-body", use_client_cache_salt=True)
         == "from-header"
     )
 
@@ -1180,20 +1180,20 @@ def test_get_cache_salt_header_takes_precedence_over_body() -> None:
 def test_get_cache_salt_falls_back_to_body_without_header() -> None:
     request = _make_request({})
     assert (
-        _get_cache_salt(request, "from-body", use_client_cache_salt=True)
+        get_cache_salt(request, "from-body", use_client_cache_salt=True)
         == "from-body"
     )
 
 
 def test_get_cache_salt_returns_none_when_neither_present() -> None:
     request = _make_request({})
-    assert _get_cache_salt(request, None, use_client_cache_salt=True) is None
+    assert get_cache_salt(request, None, use_client_cache_salt=True) is None
 
 
 def test_get_cache_salt_ignored_when_not_trusted() -> None:
     request = _make_request({"X-Cache-Salt": "from-header"})
     assert (
-        _get_cache_salt(request, "from-body", use_client_cache_salt=False)
+        get_cache_salt(request, "from-body", use_client_cache_salt=False)
         is None
     )
 

@@ -376,6 +376,11 @@ class TextGenOptions(BaseModel):
     connector parses.
     """
 
+    cache_salt: str | None = None
+    """The client's prefix-cache salt, which the route reads only when the
+    server honors salts. Requests share cached prefixes only with requests
+    that carry the same salt."""
+
 
 class ImageGenOptions(BaseModel):
     """Generation parameters for the image output of a single request."""
