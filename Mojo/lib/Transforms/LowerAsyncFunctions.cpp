@@ -13,7 +13,6 @@
 
 #include "FrameData.h"
 #include "FrameEvaluation.h"
-#include "LegacyFrameEvaluation.h"
 #include "Mojo/CODialect/CODialect.h"
 #include "Mojo/CODialect/COOps.h"
 #include "Mojo/HLCFDialect/HLCFOps.h"
@@ -36,6 +35,7 @@
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/IR/Threading.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/STLExtras.h"
 
 using namespace M;
 using namespace KGEN;
@@ -96,30 +96,23 @@ struct LowerAsyncBuildContext {
         targetInfoAttr(targetInfoAttr), dominanceInfo(domInfo),
         evaluateFrame(evaluateFrame) {}
 
-  void
-  preprocessAsyncFunction(FuncOp funcOp, mlir::DominanceInfo &domInfo,
-                          DenseMap<SymbolConstantAttr, Temp> &temperatures);
+  void preprocessAsyncFunction(FuncOp funcOp, mlir::DominanceInfo &domInfo,
+                               DenseMap<SymbolRefAttr, Temp> &temperatures);
 
   /// Given an async function and its frame types, create a ramp function and a
   /// resume function.
   Coroutine createCoroutine(FuncOp originalFunction, Temp temperature);
 
 private:
-  /// Given a function, calculate the full coroutine type. If include args is
-  /// true, the arguments are assumed to be in state -1. Otherwise they are
-  /// considered to be in state 0. In the former case they are always added to
-  /// the frame.
-  COTypes calculateFrame(FuncOp original, bool includeArgs);
+  /// Given a function, calculate the full coroutine type. When `isHot` is
+  /// false, every function argument stays in the frame.
+  COTypes calculateFrame(FuncOp original, bool isHot);
 
   FuncOp createColdRamp(StringRef prefix, FuncType originalSignature,
                         COTypes &coTypes, FuncOp resumeFunction);
   /// Given an async function (a:A...) -> B, create a resume function
   /// (continuation:C) -> ()
   FuncOp createColdResume(StringRef prefix, FuncOp funcOp, COTypes &coTypes);
-  /// Given an async function and cold and hot coroutine types, create a resume
-  /// function that can be shared by hot and cold ramps.
-  FuncOp createSharedResume(StringRef prefix, FuncOp funcOp,
-                            COTypes &coldCoTypes, Type hotCoroType);
   void populateHotResumeFrom(FuncOp original, FuncOp target,
                              COTypes &coTypesOfOriginal);
 
@@ -174,7 +167,6 @@ private:
                               SmallVector<Operation *> &opsToDelete);
 
   Shared<SymbolTable &> &sharedTable;
-  DenseMap<SymbolConstantAttr, SymbolConstantAttr> fromOriginalToHotRamp;
   ImplicitLocOpBuilder &builder;
   TargetInfoAttr targetInfoAttr;
   mlir::DominanceInfo &dominanceInfo;
@@ -186,6 +178,12 @@ private:
 //===----------------------------------------------------------------------===//
 
 enum class VisitedState { SUS, NOSUS, SUS_AND_NOSUS };
+
+static int32_t getSuspensionState(SuspendOp suspend) {
+  assert(suspend.getStateAttr() &&
+         "suspension point was not numbered by preprocessing");
+  return static_cast<int32_t>(*suspend.getState());
+}
 
 static Operation *insertCoroutineEnd(ImplicitLocOpBuilder &builder,
                                      Value callback, Value closure) {
@@ -365,12 +363,64 @@ struct CopyContext {
   Block *target;
 };
 
+namespace {
+/// Answers the frame queries for clones of the original function's ops by
+/// asking the original frame about the ops they were cloned from. A clone has
+/// the operands of its original, so a use maps to the same operand number.
+class ClonedFrame final : public FrameInterface {
+public:
+  explicit ClonedFrame(FrameInterface &originalFrame)
+      : originalFrame(originalFrame) {}
+
+  void mapClone(Operation *clone, Operation *original) {
+    cloneToOriginal[clone] = original;
+  }
+
+  bool isTracked(Operation *op) override {
+    return cloneToOriginal.contains(op);
+  }
+
+  bool crossesSuspend(OpOperand &use) override {
+    Operation *original = cloneToOriginal.at(use.getOwner());
+    return originalFrame.crossesSuspend(
+        original->getOpOperand(use.getOperandNumber()));
+  }
+
+  bool suspendBetween(Operation *from, Operation *to) override {
+    return originalFrame.suspendBetween(cloneToOriginal.at(from),
+                                        cloneToOriginal.at(to));
+  }
+
+  bool isAfterSuspend(Operation *op) override {
+    return originalFrame.isAfterSuspend(cloneToOriginal.at(op));
+  }
+
+  ArrayRef<VirtualBlock> firstStateVirtualBlocks() override {
+    llvm_unreachable("a hot ramp has no first state to remove");
+  }
+
+  const DenseSet<CO::SuspendOp> &firstSuspends() override {
+    llvm_unreachable("a hot ramp has no first state to remove");
+  }
+
+  void registerClone(Operation *clone, Operation *original,
+                     Operation *user) override {
+    llvm_unreachable("frame arguments are cloned before the hot ramp");
+  }
+
+private:
+  FrameInterface &originalFrame;
+  DenseMap<Operation *, Operation *> cloneToOriginal;
+};
+} // namespace
+
 FrameData LowerAsyncBuildContext::cloneFrameAndFirstStateTo(
     FuncOp hotRamp, FuncOp fromFuncOp, FrameData *originalFrameData) {
   FrameData emptyFrame;
   COTypes opaqueCoTypes(builder.getContext(), std::move(emptyFrame),
                         /*promiseType=*/{});
   FrameData frameData;
+  auto clonedFrame = std::make_unique<ClonedFrame>(*originalFrameData->frame);
   /// Augment the hot ramp function signature. We will clone ops from the funcOp
   /// into the hot ramp function.
   SmallVector<Type> inputs;
@@ -391,8 +441,12 @@ FrameData LowerAsyncBuildContext::cloneFrameAndFirstStateTo(
   for (BlockArgument oldArg : fromFuncOp.getArguments()) {
     Value newArg = block.addArgument(oldArg.getType(), oldArg.getLoc());
     mapping.map(oldArg, newArg);
-    frameData.valueToIndexInFrame[newArg] =
-        originalFrameData->valueToIndexInFrame[oldArg];
+    // Only values the original frame holds get a slot. Default-inserting here
+    // would hand an absent argument the slot `operator[]` fabricates, which
+    // the ramp would then store over a live frame value.
+    auto entry = originalFrameData->valueToIndexInFrame.find(oldArg);
+    if (entry != originalFrameData->valueToIndexInFrame.end())
+      frameData.valueToIndexInFrame[newArg] = entry->second;
   }
 
   FuncType signature = FuncType::get(
@@ -423,8 +477,9 @@ FrameData LowerAsyncBuildContext::cloneFrameAndFirstStateTo(
           for (Value arg : sourceBlock.getArguments()) {
             Value newArg = block.addArgument(arg.getType(), arg.getLoc());
             mapping.map(arg, newArg);
-            frameData.valueToIndexInFrame[newArg] =
-                originalFrameData->valueToIndexInFrame[arg];
+            auto entry = originalFrameData->valueToIndexInFrame.find(arg);
+            if (entry != originalFrameData->valueToIndexInFrame.end())
+              frameData.valueToIndexInFrame[newArg] = entry->second;
           }
         }
         paths.push_back({&*sourceBlock.begin(), &cloneRegion->front()});
@@ -447,17 +502,13 @@ FrameData LowerAsyncBuildContext::cloneFrameAndFirstStateTo(
       /// Clone.
       Operation *clone = builder.cloneWithoutRegions(*operation, mapping);
       mapping.map(operation, clone);
-      frameData.opToState[clone] = originalFrameData->opToState[operation];
+      clonedFrame->mapClone(clone, operation);
       for (auto [result, image] :
            llvm::zip(operation->getResults(), clone->getResults())) {
         auto indexMaybe = originalFrameData->valueToIndexInFrame.find(result);
         if (indexMaybe != originalFrameData->valueToIndexInFrame.end())
           frameData.valueToIndexInFrame[image] = indexMaybe->second;
       }
-      auto maybeIndex =
-          originalFrameData->operationToIndexInFrame.find(operation);
-      if (maybeIndex != originalFrameData->operationToIndexInFrame.end())
-        frameData.operationToIndexInFrame[clone] = maybeIndex->second;
 
       /// Traverse.
       if (auto suspendOp = dyn_cast<SuspendOp>(operation)) {
@@ -498,6 +549,7 @@ FrameData LowerAsyncBuildContext::cloneFrameAndFirstStateTo(
   }
   for (Type frameType : originalFrameData->frameTypes)
     frameData.frameTypes.push_back(frameType);
+  frameData.frame = std::move(clonedFrame);
   return frameData;
 }
 
@@ -523,12 +575,11 @@ FuncOp LowerAsyncBuildContext::createColdResume(StringRef prefix, FuncOp funcOp,
                          /*loadFromFrame=*/true);
 
   // Insert state updates.
-  int susId = 0;
   Value continuation = resumeFunction.getBodyRegion().getArgument(0);
   resumeFunction.walk([&](SuspendOp suspendOp) {
     builder.setInsertionPoint(suspendOp);
-    Value newState =
-        ParamConstantOp::create(builder, builder.getI32IntegerAttr(++susId));
+    Value newState = ParamConstantOp::create(
+        builder, builder.getI32IntegerAttr(getSuspensionState(suspendOp)));
     Value stateSlot = StructGEPOp::create(builder, continuation, State);
     StoreOp::create(builder, newState, stateSlot);
   });
@@ -567,22 +618,22 @@ void LowerAsyncBuildContext::populateHotResumeFrom(FuncOp original,
   insertFrameLoadsStores(resumeFunction, coTypes, errorValue, memoryResultValue,
                          Temp::Hot, /*loadFromFrame=*/true);
   // (1) Collect ops to remove.
+  FrameInterface &frame = *coTypes.getFrameData()->frame;
   SmallVector<Operation *> opsToRemove;
-  walkVirtualBlocks(
-      coTypes.getFrameData()->virtualBlocksFirstState, [&](Operation *op) {
-        if (isa<HLCF::ControlFlowTerminator>(op)) {
-          builder.setInsertionPoint(op);
-          for (auto [index, type] : llvm::enumerate(op->getOperandTypes()))
-            op->setOperand(index, ParamConstantOp::create(
-                                      builder, UninitMemAttr::get(type)));
-        } else if (!isa<SuspendOp, SuspendEndOp>(op)) {
-          opsToRemove.push_back(op);
-        }
-      });
+  walkVirtualBlocks(frame.firstStateVirtualBlocks(), [&](Operation *op) {
+    if (isa<HLCF::ControlFlowTerminator>(op)) {
+      builder.setInsertionPoint(op);
+      for (auto [index, type] : llvm::enumerate(op->getOperandTypes()))
+        op->setOperand(
+            index, ParamConstantOp::create(builder, UninitMemAttr::get(type)));
+    } else if (!isa<SuspendOp, SuspendEndOp>(op)) {
+      opsToRemove.push_back(op);
+    }
+  });
 
   // (2) Replace arguments in parent control flow with constants.
   DenseSet<Operation *> parents;
-  for (SuspendOp suspendOp : coTypes.getFrameData()->firstSuspends) {
+  for (SuspendOp suspendOp : frame.firstSuspends()) {
     Operation *current = suspendOp->getParentOp();
     while (current) {
       Operation *parent = current;
@@ -592,9 +643,7 @@ void LowerAsyncBuildContext::populateHotResumeFrom(FuncOp original,
       if (parents.contains(parent))
         break;
       parents.insert(parent);
-      assert(coTypes.getFrameData()->opToState.contains(parent) &&
-             "The function should not be augmented with control flow ops");
-      if (coTypes.getFrameData()->opToState[parent] > 0)
+      if (frame.isAfterSuspend(parent))
         continue;
 
       builder.setInsertionPoint(parent);
@@ -612,6 +661,18 @@ void LowerAsyncBuildContext::populateHotResumeFrom(FuncOp original,
     op->erase();
   }
 
+  // (4) Insert state updates.
+  Value continuation = resumeFunction.getBodyRegion().getArgument(0);
+  resumeFunction.walk([&](SuspendOp suspendOp) {
+    if (frame.firstSuspends().contains(suspendOp))
+      return;
+    builder.setInsertionPoint(suspendOp);
+    Value newState = ParamConstantOp::create(
+        builder, builder.getI32IntegerAttr(getSuspensionState(suspendOp)));
+    Value stateSlot = StructGEPOp::create(builder, continuation, State);
+    StoreOp::create(builder, newState, stateSlot);
+  });
+
   llvm::BitVector args(resumeFunction.getBodyRegion().front().getNumArguments(),
                        true);
   args.reset(0);
@@ -623,61 +684,6 @@ void LowerAsyncBuildContext::populateHotResumeFrom(FuncOp original,
                     resumeFunction.getResultTypes())));
 }
 
-FuncOp LowerAsyncBuildContext::createSharedResume(StringRef prefix,
-                                                  FuncOp originalAsyncFunc,
-                                                  COTypes &coldcoTypes,
-                                                  Type hotCoroType) {
-  // (1) Create the cold resume.
-  FuncOp resumeFunction =
-      createColdResume(prefix, originalAsyncFunc, coldcoTypes);
-
-  // (2) Replace coldContType with hotContType.
-  mlir::AttrTypeReplacer walker;
-  Type coldContType = resumeFunction.getCoroutineType().value();
-  walker.addReplacement([coldContType, hotCoroType](Type type) {
-    if (type == coldContType)
-      return hotCoroType;
-    return type;
-  });
-  walker.recursivelyReplaceElementsIn(resumeFunction, true, true, true);
-
-  // (3) Bitcast the continuation to the cold type in the first state.
-  builder.setInsertionPointToStart(&resumeFunction.getBodyRegion().front());
-  Value hotStartContinuation = resumeFunction.getArgument(0);
-  size_t hotContSize =
-      cast<StructType>(
-          cast<PointerType>(hotStartContinuation.getType()).getElementType())
-          .getElementTypes()
-          ->size();
-  auto pointerBitcast = PointerBitcastOp::create(
-      builder, PointerType::get(coldContType), hotStartContinuation);
-  Value coldStartContinuation = pointerBitcast.getResult();
-  for (VirtualBlock virtualBlock :
-       coldcoTypes.getFrameData()->virtualBlocksFirstState) {
-    Operation *current = virtualBlock;
-    while (current->getPrevNode()) {
-      Operation *prev = current->getPrevNode();
-      if (isa<SuspendOp, HLCF::ControlFlowNode>(prev))
-        break;
-      current = prev;
-    }
-
-    while (current) {
-      auto gep = dyn_cast<StructGEPOp>(current);
-      if (gep && gep.getContainer() == hotStartContinuation) {
-        auto indexAttr = cast<IntegerAttr>(gep.getIndex());
-        if (static_cast<size_t>(indexAttr.getInt()) >= hotContSize)
-          current->setOperand(0, coldStartContinuation);
-      }
-      Operation *next = current->getNextNode();
-      if (next && isa<HLCF::ControlFlowNode, HLCF::ControlFlowTerminator,
-                      CO::SuspendOp>(next))
-        break;
-      current = next;
-    }
-  }
-  return resumeFunction;
-}
 FuncOp LowerAsyncBuildContext::createHotRamp(StringRef prefix, FuncOp original,
                                              COTypes &coTypes,
                                              FuncOp resumeFunction,
@@ -765,15 +771,14 @@ FuncOp LowerAsyncBuildContext::createHotRamp(StringRef prefix, FuncOp original,
   // Return the continuation.
   Value bitcast = PointerBitcastOp::create(
       builder, PointerType::get(coTypes.getHeaderType()), continuation);
-  int susId = 0;
   hotRamp.walk([&](Operation *op) {
     if (auto returnOp = dyn_cast<ReturnOp>(op)) {
       returnOp->insertOperands(0, bitcast);
     } else if (auto suspend = dyn_cast<SuspendOp>(op)) {
       // Insert state change
       builder.setInsertionPoint(suspend);
-      Value newState =
-          ParamConstantOp::create(builder, builder.getI32IntegerAttr(++susId));
+      Value newState = ParamConstantOp::create(
+          builder, builder.getI32IntegerAttr(getSuspensionState(suspend)));
       Value stateSlot = StructGEPOp::create(builder, continuation, State);
       StoreOp::create(builder, newState, stateSlot);
 
@@ -834,16 +839,15 @@ FuncOp LowerAsyncBuildContext::createColdRamp(StringRef prefix,
   return rampFunction;
 }
 
-COTypes LowerAsyncBuildContext::calculateFrame(FuncOp original,
-                                               bool includeArgs) {
+COTypes LowerAsyncBuildContext::calculateFrame(FuncOp original, bool isHot) {
   auto [errorValue, memoryResultValue] = getErrorAndMemoryValues(original);
-  // The transform function clones ops whose values should not be stored in
-  // the frame. This includes constants and pointer offsets.
-  auto transform = [&](FuncOp, DenseMap<Operation *, int> &opToState) {
-    cloneFrameArgs(original, builder, dominanceInfo, opToState);
+  // Clones ops whose values should not be stored in the frame before each use
+  // that crosses a suspend. This includes constants and pointer offsets.
+  auto rematerializeFrameValues = [&](FuncOp, FrameInterface &frame) {
+    cloneFrameArgs(original, builder, dominanceInfo, frame);
   };
-  FrameData frameData(original, dominanceInfo, errorValue, memoryResultValue,
-                      transform, /*isHot=*/!includeArgs, evaluateFrame);
+  FrameData frameData(original, errorValue, memoryResultValue,
+                      rematerializeFrameValues, /*isHot=*/isHot, evaluateFrame);
   COTypes coTypes(
       builder.getContext(), std::move(frameData),
       StructType::get(original.getContext(), original.getResultTypes()));
@@ -856,7 +860,7 @@ Coroutine LowerAsyncBuildContext::createCoroutine(FuncOp originalAsyncFunc,
   if (temperature == Temp::Cold) {
     FuncType originalSignature =
         originalAsyncFunc.getFuncTypeGenerator().getBody();
-    COTypes coTypes(calculateFrame(originalAsyncFunc, /*includeArgs=*/true));
+    COTypes coTypes(calculateFrame(originalAsyncFunc, /*isHot=*/false));
     FuncOp resumeFunction =
         createColdResume(prefix, originalAsyncFunc, coTypes);
     FuncOp coldRamp =
@@ -865,8 +869,7 @@ Coroutine LowerAsyncBuildContext::createCoroutine(FuncOp originalAsyncFunc,
     originalAsyncFunc->erase();
     return coro;
   } else if (temperature == Temp::Hot) {
-    COTypes hotCoTypes(
-        calculateFrame(originalAsyncFunc, /*includeArgs=*/false));
+    COTypes hotCoTypes(calculateFrame(originalAsyncFunc, /*isHot=*/true));
     builder.setInsertionPoint(originalAsyncFunc);
     StringAttr resumeName = builder.getStringAttr(prefix + "_resume");
     auto resumeSignature =
@@ -892,10 +895,23 @@ Coroutine LowerAsyncBuildContext::createCoroutine(FuncOp originalAsyncFunc,
     FuncType originalSignature =
         originalAsyncFunc.getFuncTypeGenerator().getBody();
     FuncOp clone = originalAsyncFunc.clone();
-    COTypes hotCoTypes(calculateFrame(clone, /*includeArgs=*/false));
-    COTypes coTypes(calculateFrame(originalAsyncFunc, /*includeArgs=*/true));
-    FuncOp sharedResume = createSharedResume(prefix, originalAsyncFunc, coTypes,
-                                             hotCoTypes.getContinuationType());
+    // Both starts share one resume, so they must share one frame.
+    COTypes hotCoTypes(calculateFrame(clone, /*isHot=*/false));
+    COTypes coTypes(calculateFrame(originalAsyncFunc, /*isHot=*/false));
+    assert(coTypes.getFrameData()->frameTypes ==
+               hotCoTypes.getFrameData()->frameTypes &&
+           "hot and cold starts must compute the same frame layout");
+    assert(llvm::equal(coTypes.getFrameData()->argsInFrame,
+                       hotCoTypes.getFrameData()->argsInFrame,
+                       [](const FrameData::ArgInFrame &a,
+                          const FrameData::ArgInFrame &b) {
+                         return a.argIndex == b.argIndex &&
+                                a.frameIndex == b.frameIndex;
+                       }) &&
+           "hot and cold starts must give each argument the same frame slot");
+    assert(hotCoTypes.getContinuationType() == coTypes.getContinuationType() &&
+           "hot and cold starts must compute the same continuation type");
+    FuncOp sharedResume = createColdResume(prefix, originalAsyncFunc, coTypes);
     FuncOp hotRamp = createHotRamp(prefix, clone, hotCoTypes, sharedResume,
                                    /*takeOriginal=*/true);
     FuncOp coldRamp =
@@ -913,6 +929,7 @@ void LowerAsyncBuildContext::insertFrameLoadsStores(
     FuncOp resumeFunction, COTypes &coTypes, Value errorValue,
     Value memoryResultValue, Temp temp, bool loadFromFrame) {
   const FrameData *frameData = coTypes.getFrameData();
+  FrameInterface &frame = *frameData->frame;
   builder.setInsertionPointToStart(&resumeFunction.getBodyRegion().front());
   resumeFunction.getBodyRegion().insertArgument(
       (unsigned)0, PointerType::get(coTypes.getContinuationType()),
@@ -940,37 +957,31 @@ void LowerAsyncBuildContext::insertFrameLoadsStores(
       storeOpInFrameIfNeeded(frameData, op, continuation, opsToDelete);
 
       // Extract arguments from operands if needed.
-      auto useStateMaybe = frameData->opToState.find(op);
-      if (useStateMaybe == frameData->opToState.end())
+      if (!frame.isTracked(op))
         continue;
-      int useState = useStateMaybe->second;
-      for (auto [index, operand] : llvm::enumerate(op->getOperands())) {
+      for (OpOperand &use : op->getOpOperands()) {
+        Value operand = use.get();
         auto entry = frameData->valueToIndexInFrame.find(operand);
         if (entry != frameData->valueToIndexInFrame.end() ||
             operand == errorValue || operand == memoryResultValue) {
-          // Only extract the value out of the frame if the def was in another
-          // state. Block arguments have been cached in frameVariables because
+          // Only extract the value out of the frame if the use crosses a
+          // suspend. Block arguments have been cached in frameVariables because
           // region block arguments are processed before body ops.
-          int defState = temp == Temp::Hot ? 0 : -1;
-          bool isStackAlloc = false;
           Operation *definingOp = operand.getDefiningOp();
-          if (definingOp) {
-            defState = frameData->opToState.at(definingOp);
-            isStackAlloc = isa<StackAllocationOp>(definingOp);
-          }
+          bool isStackAlloc = isa_and_nonnull<StackAllocationOp>(definingOp);
 
           // Stack allocated variables are an exception. They are pulled from
           // the frame regardless of state status because the stack allocation
           // is replaced with a frame allocation.
           if (!isStackAlloc) {
-            if (defState == useState)
+            if (!frame.crossesSuspend(use))
               continue;
             if (!loadFromFrame)
               continue;
           }
-          Value image = frameVariables.getFrameValueForOperand(
-              continuation, operand, op, useState);
-          op->setOperand(index, image);
+          Value image =
+              frameVariables.getFrameValueForOperand(continuation, operand, op);
+          use.set(image);
         }
       }
 
@@ -1033,8 +1044,11 @@ Value LowerAsyncBuildContext::initializeContinuation(FuncOp rampFunction,
       DataLayoutInterface::getTypeStoreSize(targetInfoAttr, continuationType);
   std::optional<int64_t> align =
       DataLayoutInterface::getTypeABIAlign(targetInfoAttr, continuationType);
-  Value sizeOf = mlir::index::ConstantOp::create(builder, size.value());
-  Value alignOf = mlir::index::ConstantOp::create(builder, align.value());
+  auto indexTy = SIMDType::getScalarIndexType(builder.getContext());
+  Value sizeOf = ParamConstantOp::create(
+      builder, SIMDAttr::get(uint64_t(size.value()), indexTy));
+  Value alignOf = ParamConstantOp::create(
+      builder, SIMDAttr::get(uint64_t(align.value()), indexTy));
 
   Value continuation = AlignedAllocOp::create(
       builder, PointerType::get(continuationType), ValueRange{alignOf, sizeOf});
@@ -1047,8 +1061,8 @@ Value LowerAsyncBuildContext::initializeContinuation(FuncOp rampFunction,
   // Store resume function.
   Value resumeFunctionSlot =
       StructGEPOp::create(builder, continuation, ResumeFunction);
-  Value functionPointer =
-      CreateClosureOp::create(builder, SymbolConstantAttr::get(resumeFunction));
+  Value functionPointer = CreateFuncPtrOp::create(
+      builder, FuncSymbolGenerator::get(resumeFunction));
   functionPointer = PointerBitcastOp::create(
       builder, coTypes.typeForField(ResumeFunction), functionPointer);
   StoreOp::create(builder, functionPointer, resumeFunctionSlot);
@@ -1065,9 +1079,8 @@ ReturnOp LowerAsyncBuildContext::lowerReturn(ReturnOp returnOp,
       StoreOp::create(builder, value,
                       StructGEPOp::create(builder, promiseSlot, idx));
     }
-    auto result = ReturnOp::create(builder);
-    returnOp->erase();
-    return result;
+    returnOp->setOperands({});
+    return returnOp;
   }
   return returnOp;
 }
@@ -1094,7 +1107,6 @@ void LowerAsyncBuildContext::storeBlockArgumentsInFrame(
   if (block.getNumArguments() == 0)
     return;
   builder.setInsertionPointToStart(&block);
-  int frameValueState = frameData->opToState.at(key);
   for (BlockArgument argument : block.getArguments()) {
     auto entry = frameData->valueToIndexInFrame.find(
         key->getParentRegion()->getArgument(argument.getArgNumber()));
@@ -1103,7 +1115,7 @@ void LowerAsyncBuildContext::storeBlockArgumentsInFrame(
     Value dataSlot =
         StructGEPOp::create(builder, continuation, Frame + entry->getSecond());
     StoreOp::create(builder, argument, dataSlot);
-    frameVariables.overwriteValue(frameValueState, argument);
+    frameVariables.overwriteValue(key, argument);
   }
 }
 
@@ -1111,34 +1123,34 @@ void LowerAsyncBuildContext::storeOpInFrameIfNeeded(
     const FrameData *frameData, Operation *op, Value continuation,
     SmallVector<Operation *> &opsToDelete) {
   if (isa<StackAllocLifetimeEndOp, StackAllocLifetimeStartOp>(op)) {
-    int index = 0;
-    for (Value value : op->getOperands()) {
-      auto entry =
-          frameData->operationToIndexInFrame.find(value.getDefiningOp());
-      if (entry != frameData->operationToIndexInFrame.end())
-        op->eraseOperand(index);
-      else
-        ++index;
-    }
+    // Decide every erasure before making any, since erasing shifts the
+    // remaining operands down and would skip the one that moves into the slot.
+    llvm::BitVector toErase(op->getNumOperands());
+    for (auto [index, value] : llvm::enumerate(op->getOperands()))
+      if (frameData->valueToIndexInFrame.contains(value))
+        toErase.set(index);
+    op->eraseOperands(toErase);
     if (op->getNumOperands() == 0)
       opsToDelete.push_back(op);
     return;
   }
-  auto entry = frameData->operationToIndexInFrame.find(op);
-  if (entry != frameData->operationToIndexInFrame.end()) {
-    if (isa<StackAllocationOp>(op)) {
-      opsToDelete.push_back(op);
-      return;
-    }
+  // A stack allocation is replaced by the frame slot itself, which its uses
+  // read directly, so there is nothing to store.
+  if (isa<StackAllocationOp>(op) &&
+      frameData->valueToIndexInFrame.contains(op->getResult(0))) {
+    opsToDelete.push_back(op);
+    return;
+  }
+  for (OpResult result : op->getResults()) {
+    auto entry = frameData->valueToIndexInFrame.find(result);
+    if (entry == frameData->valueToIndexInFrame.end())
+      continue;
     builder.setInsertionPointAfter(op);
-    [[maybe_unused]] Type frameEntryType =
-        frameData->frameTypes[entry->getSecond()];
-    assert(frameEntryType == op->getResultTypes().front() &&
+    assert(frameData->frameTypes[entry->getSecond()] == result.getType() &&
            "The frame type slot does not match the value");
-    assert(op->getNumResults() == 1 && "TODO: support multiple results");
     Value dataSlot =
         StructGEPOp::create(builder, continuation, Frame + entry->getSecond());
-    StoreOp::create(builder, op->getResult(0), dataSlot);
+    StoreOp::create(builder, result, dataSlot);
   }
 }
 
@@ -1161,12 +1173,13 @@ static Operation *findNearestCommonAncestor(mlir::DominanceInfo &domInfo,
 
 void LowerAsyncBuildContext::preprocessAsyncFunction(
     FuncOp funcOp, mlir::DominanceInfo &domInfo,
-    DenseMap<SymbolConstantAttr, Temp> &temperatures) {
+    DenseMap<SymbolRefAttr, Temp> &temperatures) {
 
   // Preprocess the function to
   // (1) move stack allocation ops as close to their first use as possible.
   // (2) insert suspension points around hot invokes
   // (3) update the temperatures of calls to async functions
+  // (4) number the suspension points
   SmallVector<StackAllocationOp> allocs;
   funcOp.walk([&](Operation *op) {
     if (auto alloc = dyn_cast<StackAllocationOp>(op))
@@ -1191,16 +1204,14 @@ void LowerAsyncBuildContext::preprocessAsyncFunction(
            llvm::zip(hotInvoke.getResults(), results.getResults()))
         result.replaceAllUsesWith(image);
       hotInvoke->erase();
-      SymbolConstantAttr callee =
-          cast<SymbolConstantAttr>(partiallyLoweredHotInvoke.getCallee());
+      SymbolRefAttr callee = partiallyLoweredHotInvoke.getCalleeSymbol();
       auto maybe = temperatures.find(callee);
       if (maybe == temperatures.end())
         temperatures[callee] = Temp::Hot;
       else if (maybe->getSecond() == Temp::Cold)
         temperatures[callee] = Temp::Both;
     } else if (auto coldInvoke = dyn_cast<InvokeOp>(op)) {
-      SymbolConstantAttr callee =
-          cast<SymbolConstantAttr>(coldInvoke.getCallee());
+      SymbolRefAttr callee = coldInvoke.getCalleeSymbol();
       auto maybe = temperatures.find(callee);
       if (maybe == temperatures.end())
         temperatures[callee] = Temp::Cold;
@@ -1225,6 +1236,12 @@ void LowerAsyncBuildContext::preprocessAsyncFunction(
     }
     alloc->moveBefore(ancestor);
   }
+
+  // Number the suspension points.
+  int32_t nextState = 0;
+  funcOp.walk([&](SuspendOp suspend) {
+    suspend.setState(static_cast<uint32_t>(++nextState));
+  });
 }
 
 void LowerAsyncFunctionsPass::runOnOperation() {
@@ -1246,13 +1263,10 @@ void LowerAsyncFunctionsPass::runOnOperation() {
   // look it up.
   ImplicitLocOpBuilder b(module->getLoc(), module);
   auto &domInfo = getAnalysis<mlir::DominanceInfo>();
-  FrameEvaluator evaluateFrame = useLivenessFrameEvaluation
-                                     ? evaluateFrameByLiveness
-                                     : evaluateFrameByStateNumbering;
   LowerAsyncBuildContext buildContext(sharedTable, b, domInfo, targetInfo,
-                                      evaluateFrame);
+                                      evaluateFrameByLiveness);
 
-  DenseMap<SymbolConstantAttr, Temp> temperatures;
+  DenseMap<SymbolRefAttr, Temp> temperatures;
   SmallVector<FuncOp> asyncFunctions;
   FrameData empty;
   COTypes opaqueCoroutineTypes(module.getContext(), std::move(empty),
@@ -1268,8 +1282,7 @@ void LowerAsyncFunctionsPass::runOnOperation() {
                                             /*replaceLocs=*/true,
                                             /*replaceTypes=*/true);
       funcOp.walk([&](InvokeOp coldInvoke) {
-        SymbolConstantAttr callee =
-            cast<SymbolConstantAttr>(coldInvoke.getCallee());
+        SymbolRefAttr callee = coldInvoke.getCalleeSymbol();
         auto maybe = temperatures.find(callee);
         if (maybe == temperatures.end())
           temperatures[callee] = Temp::Cold;
@@ -1286,13 +1299,13 @@ void LowerAsyncFunctionsPass::runOnOperation() {
                                           /*replaceTypes=*/true);
     asyncFunctions.push_back(funcOp);
   }
-  DenseMap<SymbolConstantAttr, std::pair<SymbolConstantAttr, Type>>
+  DenseMap<SymbolRefAttr, std::pair<FuncSymbolGenerator, Type>>
       asyncFuncToColdRampFunctions;
-  DenseMap<SymbolConstantAttr, std::pair<SymbolConstantAttr, Type>>
+  DenseMap<SymbolRefAttr, std::pair<FuncSymbolGenerator, Type>>
       asyncFuncToHotRampFunctions;
   for (FuncOp funcOp : asyncFunctions) {
     // Store a clone of the function so we can generate the hot ramp/resume.
-    SymbolConstantAttr key = SymbolConstantAttr::get(funcOp);
+    SymbolRefAttr key = FlatSymbolRefAttr::get(funcOp.getSymNameAttr());
     auto temperatureMaybe = temperatures.find(key);
 
     // TODO: DCE should have eliminated this function. It's useful for unit
@@ -1305,23 +1318,23 @@ void LowerAsyncFunctionsPass::runOnOperation() {
     Coroutine coroutine = buildContext.createCoroutine(funcOp, temperature);
     switch (temperature) {
     case Temp::Hot: {
-      SymbolConstantAttr value = SymbolConstantAttr::get(coroutine.hotRamp);
+      FuncSymbolGenerator value = FuncSymbolGenerator::get(coroutine.hotRamp);
       asyncFuncToHotRampFunctions[key] = {value, coroutine.coroutineType};
 
       break;
     }
     case Temp::Cold: {
-      SymbolConstantAttr coldvalue =
-          SymbolConstantAttr::get(coroutine.coldRamp);
+      FuncSymbolGenerator coldvalue =
+          FuncSymbolGenerator::get(coroutine.coldRamp);
       asyncFuncToColdRampFunctions[key] = {coldvalue, coroutine.coroutineType};
       break;
     }
     case Temp::Both: {
-      SymbolConstantAttr value = SymbolConstantAttr::get(coroutine.hotRamp);
+      FuncSymbolGenerator value = FuncSymbolGenerator::get(coroutine.hotRamp);
       asyncFuncToHotRampFunctions[key] = {value, coroutine.coroutineType};
 
-      SymbolConstantAttr coldvalue =
-          SymbolConstantAttr::get(coroutine.coldRamp);
+      FuncSymbolGenerator coldvalue =
+          FuncSymbolGenerator::get(coroutine.coldRamp);
       asyncFuncToColdRampFunctions[key] = {coldvalue, coroutine.coroutineType};
       break;
     }
@@ -1332,7 +1345,7 @@ void LowerAsyncFunctionsPass::runOnOperation() {
   IRRewriter rewriter(b);
   module.walk([&](Operation *op) {
     if (auto invokeOp = dyn_cast<InvokeOp>(op)) {
-      auto symbol = cast<SymbolConstantAttr>(invokeOp.getCallee());
+      SymbolRefAttr symbol = invokeOp.getCalleeSymbol();
       auto newSymbolPtr = asyncFuncToColdRampFunctions.find(symbol);
       if (newSymbolPtr != asyncFuncToColdRampFunctions.end()) {
         auto [newSymbol, continuationType] = newSymbolPtr->getSecond();
@@ -1345,7 +1358,7 @@ void LowerAsyncFunctionsPass::runOnOperation() {
             "every callee of an invoke operation should have been lowered");
       }
     } else if (auto hotInvokeOp = dyn_cast<HotInvokeOp>(op)) {
-      auto symbol = cast<SymbolConstantAttr>(hotInvokeOp.getCallee());
+      SymbolRefAttr symbol = hotInvokeOp.getCalleeSymbol();
       auto newSymbolPtr = asyncFuncToHotRampFunctions.find(symbol);
       if (newSymbolPtr != asyncFuncToHotRampFunctions.end()) {
         auto [newSymbol, continuationType] = newSymbolPtr->getSecond();

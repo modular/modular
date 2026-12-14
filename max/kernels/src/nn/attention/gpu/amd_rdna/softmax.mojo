@@ -23,7 +23,7 @@ from std.math.uutils import umod
 from max.gpu import lane_id, warp_id as get_warp_id
 from max.gpu.sync import barrier
 from layout import TileTensor
-from layout.tile_layout import col_major, row_major
+from layout.layout import col_major, row_major
 from layout.tile_tensor import stack_allocation as tt_stack_allocation
 from nn.softmax import _exp2_concrete, _exp_concrete
 
@@ -85,7 +85,7 @@ struct SoftmaxRDNA[
         Self.dtype,
         type_of(Self.row_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
     comptime RowSumTensorType = Self.RowMaxTensorType
 
@@ -99,7 +99,7 @@ struct SoftmaxRDNA[
         Self.dtype,
         type_of(Self.score_frag_layout),
         MutUntrackedOrigin,
-        address_space=.LOCAL,
+        address_space=.local,
     ]
 
     var score_frag_rowmax: Self.ScoreFragTensorType
@@ -109,19 +109,19 @@ struct SoftmaxRDNA[
     @inline(.always)
     def __init__(out self):
         self.rowmax_tensor = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.row_layout)
         self.rowsum_tensor = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.row_layout)
         self.score_frag_rowmax = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.score_frag_layout)
         self.score_frag_rowsum = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.score_frag_layout).fill(0)
         self.correction = tt_stack_allocation[
-            dtype=Self.dtype, address_space=.LOCAL
+            dtype=Self.dtype, address_space=.local
         ](Self.score_frag_layout).fill(1)
 
     @inline(.always)
@@ -166,8 +166,8 @@ struct SoftmaxRDNA[
 
         var warp_x = umod(get_warp_id[broadcast=True](), Self.num_rowwise_warps)
         var lane_coord = Self.WarpLayoutT().idx2crd(Int(lane_id()))
-        var lane_row = Int(lane_coord[0].value())
-        var lane_col = Int(lane_coord[1].value())
+        var lane_row = Int(lane_coord[0])
+        var lane_col = Int(lane_coord[1])
         var lane_contains_first_column = lane_col == 0
 
         # Per-thread fragment reduction + warp lane shuffle.
@@ -232,7 +232,7 @@ struct SoftmaxRDNA[
                                         self.score_frag_rowmax[col_tile, row]
                                     ),
                                     rebind[Scalar[Self.dtype]](
-                                        warp_scratch[Int(rw), Int(sri)]
+                                        warp_scratch[rw, Int(sri)]
                                     ),
                                 )
                         else:
@@ -240,11 +240,7 @@ struct SoftmaxRDNA[
                             comptime for rw in range(Self.num_rowwise_warps):
                                 self.score_frag_rowsum[col_tile, row] += rebind[
                                     Scalar[Self.dtype]
-                                ](
-                                    warp_scratch[
-                                        Int(rw) + smem_row_offset, Int(sri)
-                                    ]
-                                )
+                                ](warp_scratch[rw + smem_row_offset, Int(sri)])
 
             # Broadcast reduced value to all lanes in the row.
             comptime for col_tile in range(Self.num_colwise_tiles):

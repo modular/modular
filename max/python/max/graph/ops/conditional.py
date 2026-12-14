@@ -14,9 +14,11 @@
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Callable, Iterable
 from typing import Any
 
+from max.dtype import DType
 from max.mlir.dialects import mo
 
 from ..graph import Graph, GraphBlock
@@ -88,16 +90,17 @@ def cond(
     Args:
         pred: A boolean scalar tensor of type :attr:`~max.dtype.DType.bool`
             determining which branch to execute.
-        out_types: The expected output types for both branches. Use :obj:`None`
-            for branches that do not return values (such as buffer mutations).
+        out_types: The expected output types for both branches. :obj:`None`
+            takes them from the values ``then_fn`` returns, which also
+            covers branches that return no values (such as buffer mutations).
         then_fn: A callable executed when ``pred`` is ``True``. Must return
             values matching ``out_types`` if ``out_types`` is not :obj:`None`.
         else_fn: A callable executed when ``pred`` is ``False``. Must return
-            values matching ``out_types`` if ``out_types`` is not :obj:`None`.
+            values matching the types of the values ``then_fn`` returns.
 
     Returns:
         The output values from the executed branch, or an empty list when
-        ``out_types`` is :obj:`None`.
+        the branches return no values.
 
     Raises:
         ValueError: If the branches return different numbers of results or if
@@ -110,38 +113,58 @@ def cond(
             f" tensor on {pred.device}. Transfer it explicitly with"
             " `ops.transfer_to(pred, CPU())`."
         )
+    if pred.dtype != DType.bool or pred.rank != 0:
+        raise ValueError(
+            "The predicate for `ops.cond` must be a scalar bool tensor, but"
+            f" got {pred.type}."
+        )
 
-    out_types_list = list(out_types) if out_types is not None else []
+    out_types_list = list(out_types) if out_types is not None else None
 
     graph = Graph.current
 
-    def _build_branch(block: GraphBlock, fn: Callable[..., Any]) -> None:
+    def _build_branch(
+        block: GraphBlock,
+        fn: Callable[..., Any],
+        expected_types: list[Type[Any]] | None,
+    ) -> list[Type[Any]]:
         # Snapshot the device set on entry so we can detect new device
         # chains introduced inside the branch and fold them into the host
         # chain before yielding — otherwise the yield's chain count would
         # exceed what the surrounding scope expects.
         live_on_entry = set(graph.device_chains)
-        results = as_values(as_iterable(fn()), out_types_list)
-        new_devices = set(graph.device_chains) - live_on_entry
+        results = as_values(as_iterable(fn()), expected_types)
+        # A list in the map's sorted order, not a set difference: set order
+        # follows the per-process string hash and would reach the IR.
+        new_devices = [
+            device
+            for device in graph.device_chains
+            if device not in live_on_entry
+        ]
         graph.device_chains.merge_for(new_devices)
         for device in new_devices:
             del graph.device_chains[device]
         block.output(*graph.device_chains.pack(results))
+        return [result.type for result in results]
 
     with GraphBlock() as then_block:
-        _build_branch(then_block, then_fn)
+        then_types = _build_branch(then_block, then_fn, out_types_list)
     with GraphBlock() as else_block:
-        _build_branch(else_block, else_fn)
+        _build_branch(else_block, else_fn, then_types)
 
     # Both blocks are fully populated. Now create the mo.if op with them
     # attached; verification runs normally and recursively re-verifies the
-    # yields against the real parent.
-    results = graph._add_op(
-        mo.if_,
-        pred,
-        then_block.output_types,
-        then_block=then_block.mlir_block,
-        else_block=else_block.mlir_block,
-    )
+    # yields against the real parent. A cond in another cond's branch is built
+    # while that branch is still parked in scratch, where values from outside
+    # the branch look undefined, so the enclosing mo.if verifies it instead.
+    nested = graph._current_block != graph._graph_body
+    with graph._pause_verification() if nested else contextlib.nullcontext():
+        results = graph._add_op(
+            mo.if_,
+            pred,
+            then_block.output_types,
+            then_block=then_block.mlir_block,
+            else_block=else_block.mlir_block,
+        )
 
     return graph.device_chains.unpack(results)

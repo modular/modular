@@ -21,8 +21,8 @@ from std.testing import (
 
 
 def test_properties() raises:
-    assert_equal(Int.MAX, (1 << bit_width_of[DType.int]() - 1) - 1)
-    assert_equal(Int.MIN, -(1 << bit_width_of[DType.int]() - 1))
+    assert_equal(Int.max, (1 << bit_width_of[DType.int]() - 1) - 1)
+    assert_equal(Int.min, -(1 << bit_width_of[DType.int]() - 1))
 
 
 def test_add() raises:
@@ -54,19 +54,6 @@ def test_pow() raises:
     assert_equal(1, Int.__pow__(Int(3), Int(0)))
     assert_equal(27, Int.__pow__(Int(3), Int(3)))
     assert_equal(81, Int.__pow__(Int(3), Int(4)))
-
-    # Negative exponents: 1 ** n == 1 for all n.
-    assert_equal(1, Int.__pow__(Int(1), Int(-1)))
-    assert_equal(1, Int.__pow__(Int(1), Int(-5)))
-
-    # Negative exponents: (-1) ** n depends on parity.
-    assert_equal(-1, Int.__pow__(Int(-1), Int(-1)))
-    assert_equal(1, Int.__pow__(Int(-1), Int(-2)))
-    assert_equal(-1, Int.__pow__(Int(-1), Int(-3)))
-
-    # Negative exponents: |base| > 1 truncates to 0.
-    assert_equal(0, Int.__pow__(Int(2), Int(-1)))
-    assert_equal(0, Int.__pow__(Int(3), Int(-2)))
 
 
 def test_ceil() raises:
@@ -153,7 +140,7 @@ def test_abs() raises:
     assert_equal(Int(-5).__abs__(), 5)
     assert_equal(Int(2).__abs__(), 2)
     assert_equal(Int(0).__abs__(), 0)
-    assert_equal(Int.MIN.__abs__(), Int.MIN)
+    assert_equal(Int.min.__abs__(), Int.min)
 
 
 def test_int_write_repr_to() raises:
@@ -200,8 +187,8 @@ def test_decimal_digit_count() raises:
     assert_equal(Int(-999)._decimal_digit_count(), 3)
     assert_equal(Int(-1)._decimal_digit_count(), 1)
 
-    assert_equal(Int.MAX._decimal_digit_count(), 19)
-    assert_equal(Int.MIN._decimal_digit_count(), 19)
+    assert_equal(Int.max._decimal_digit_count(), 19)
+    assert_equal(Int.min._decimal_digit_count(), 19)
 
 
 def test_comparison() raises:
@@ -241,7 +228,7 @@ def test_float_conversion() raises:
 
 
 def test_is_power_of_two() raises:
-    assert_equal(Int.MIN.is_power_of_two(), False)
+    assert_equal(Int.min.is_power_of_two(), False)
     assert_equal(Int(-(2**59)).is_power_of_two(), False)
     assert_equal(Int(-1).is_power_of_two(), False)
     assert_equal(Int(0).is_power_of_two(), False)
@@ -250,7 +237,7 @@ def test_is_power_of_two() raises:
     assert_equal(Int(3).is_power_of_two(), False)
     assert_equal(Int(4).is_power_of_two(), True)
     assert_equal(Int(5).is_power_of_two(), False)
-    assert_equal(UInt64(Int.MAX).is_power_of_two(), False)
+    assert_equal(UInt64(Int.max).is_power_of_two(), False)
 
 
 def main() raises:

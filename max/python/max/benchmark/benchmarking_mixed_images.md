@@ -24,7 +24,7 @@ Mix images into 50% of a `sonnet` benchmark's requests:
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --backend modular \
   --endpoint /v1/chat/completions \
   --dataset-name sonnet \
@@ -60,7 +60,7 @@ image:
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --backend modular-chat \
   --endpoint /v1/chat/completions \
   --dataset-name sharegpt \
@@ -74,13 +74,17 @@ attach an image to every user turn instead of just one.
 
 ### What the fraction counts
 
-In a multi-turn run `--image-fraction` selects *sessions*, not requests: exactly
-that share of them, rounded at random when it isn't whole, or fewer if too few
-sessions can carry images (no user turn, or over the max chat length). That
-matters when you
-are calibrating against a per-request production figure, because the chat driver
-resends a session's history: once a turn carries an image, every later turn of
-that session carries it again.
+In a multi-turn run `--image-fraction` selects *sessions*, not requests. That
+matters when you are calibrating against a per-request production figure,
+because the chat driver resends a session's history: once a turn carries an
+image, every later turn of that session carries it again.
+
+The first `n` sessions hold the fraction's share of `n` to within about two for
+every `n`, so each concurrency in a sweep gets its share, and the picked
+sessions are spread through the run rather than bunched. A session that can't
+carry images (no user turn, or over the max chat length) passes its place to
+the next one that can, so the share falls short only when too few sessions can
+carry images.
 
 With `--image-turn every` and `--image-count 1` the two coincide — newly encoded
 images per request and the share of requests carrying one are equal, and match
@@ -119,15 +123,15 @@ compensate. The run's log reports both, over the turns it sampled.
 ### `--image-turn first` on a warmed session
 
 `first` is the default, and it is safe on sessions that start mid-conversation
-(`--warmup-to-steady-state`, on by default). Those sessions build their opening
+(`--warmup-multiturn`, on by default). Those sessions build their opening
 turns locally, but the driver splices the images into the history it sends, so
 an image on a replayed turn still reaches the server on the first measured
 request.
 
-This is where images and `--response-format-turn first` differ: a
-`response_format` is a per-request field the prefix loop never sets, so a
-constraint on a replayed turn is genuinely lost (CENG-1086). An image is part
-of the message history, so it is not.
+`--response-format-turn first` needs an extra step: a `response_format` is a
+per-request field the prefix loop never sets, so the benchmark moves the
+constraint from the opening turn to the first turn the session sends. An image
+is part of the message history, so it needs no such move.
 
 ## Matching a real image-size distribution
 
@@ -144,7 +148,7 @@ For example, to draw 70% of images at 1024px, 20% at 512px, and 10% at
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --dataset-name sonnet \
   --num-prompts 100 \
   --image-fraction 0.1 \
@@ -171,7 +175,7 @@ image-long-side-pixel table when the images are data URIs:
 
 ```bash
 max benchmark \
-  --model google/gemma-3-27b-it \
+  --model google/gemma-4-31B-it \
   --dataset-name sonnet \
   --num-prompts 100 \
   --image-fraction 0.5 \
@@ -187,12 +191,12 @@ max benchmark \
   ...
 
   Image count (per request):
-    min       max       mean      std       p5        p25       p50       p75       p95       p99
-    0.00      1.00      0.48      0.50      0.00      0.00      0.00      1.00      1.00      1.00
+    count     min       mean      std       p5        p25       p50       p75       p90       p95       p99       max
+    100       0.00      0.48      0.50      0.00      0.00      0.00      1.00      1.00      1.00      1.00      1.00
 
   Image long side (px):
-    min       max       mean      std       p5        p25       p50       p75       p95       p99
-    512.00    512.00    512.00    0.00      512.00    512.00    512.00    512.00    512.00    512.00
+    count     min       mean      std       p5        p25       p50       p75       p90       p95       p99       max
+    48        512.00    512.00    0.00      512.00    512.00    512.00    512.00    512.00    512.00    512.00    512.00
 =======================================================
 ```
 

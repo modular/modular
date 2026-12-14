@@ -56,6 +56,9 @@ def redundant_literal_patterns(value: Int, pair: Tuple[Int, String]):
         # CHECK: case 0:
         case == 0:
             pass
+        # CHECK: case -1:
+        case == -1:
+            pass
         case _:
             pass
 
@@ -105,3 +108,16 @@ def main() raises:
     # Note: there are two nested fixits we're testing here.
     # CHECK: var _: Bar = Bar(take_bar(Bar(10 + 5)))
     var _: Bar = take_bar(10 + 5)
+
+
+# CHECK: {{^}}enum Level:
+__enum Level:
+    case low
+    case high
+
+
+# The anchor keeps the check from matching the unfixed `__union Shape:`.
+# CHECK: {{^}}union Shape:
+__union Shape:
+    case empty()
+    case rect(Int, Int)

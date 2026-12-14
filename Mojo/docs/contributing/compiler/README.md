@@ -9,9 +9,11 @@ page.
 
 ## Style Guide
 
-There's no compiler-specific style guide yet. Please match the conventions of
-the code you're changing, and run `./bazelw run //:format` before you open a
-PR. Otherwise, follow the rest of the [Mojo contributor guide](../README.md).
+Changes to the compiler follow the [compiler style guide](./code-style.md). C++
+code in the compiler also follows the
+[C++ coding standard](./cpp-coding-standard.md). Run `./bazelw run //:format`
+before you open a PR. Otherwise, follow the rest of the
+[Mojo contributor guide](../README.md).
 
 ## Onboarding
 

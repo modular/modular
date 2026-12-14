@@ -178,17 +178,6 @@ DIType KGEN::DebugInfoTypeConverter::buildDebugType(IndexType type) {
                               tc.getIndexTypeBitwidth());
 }
 
-DIType KGEN::DebugInfoTypeConverter::buildDebugType(StringType type) {
-  MLIRContext *ctx = type.getContext();
-  Builder b(ctx);
-  // This must be kept in sync with `getLLVMTYpeForKGENStringType`.
-  return DIStructType::get(
-      b.getStringAttr("!kgen.string"),
-      {DIMemberType::get("data", buildPointerType(buildDebugTypeFromDType(
-                                     ctx, targetInfo, KGENDType::si8, 0))),
-       DIMemberType::get("size", convertDebugType(IndexType::get(ctx)))});
-}
-
 DIType KGEN::DebugInfoTypeConverter::buildDebugType(GeneratorType type) {
   // TODO(MOCO-1513): Remove generator type case from type lowerer.
   return convertDebugType(type.getBody());
@@ -329,7 +318,6 @@ KGEN::DebugInfoTypeConverter::DebugInfoTypeConverter(POPToLLVMTypeConverter &tc,
   addConversion([&](GeneratorType type) { return buildDebugType(type); });
   addConversion([&](IndexType type) { return buildDebugType(type); });
   addConversion([&](ParamType type) { return buildDebugType(type); });
-  addConversion([&](StringType type) { return buildDebugType(type); });
   addConversion([&](FuncType type) { return buildDebugType(type); });
   addConversion([&](POP::UnionType type) { return buildDebugType(type); });
   addConversion([&](KGEN::NoneType type) { return buildDebugType(type); });

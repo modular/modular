@@ -24,8 +24,8 @@ comptime BLOCK_DIM = 256
 
 # ========================== KERNEL CODE ==========================
 def shared_memory_sum_reduction_kernel(
-    input: UnsafePointer[Float32, ImmutAnyOrigin],
-    output: UnsafePointer[Float32, MutAnyOrigin],
+    input: ImmPointer[Float32, ImmUntrackedOrigin],
+    output: MutPointer[Float32, MutUntrackedOrigin],
 ):
     """Shared memory sum reduction kernel.
 
@@ -37,12 +37,12 @@ def shared_memory_sum_reduction_kernel(
     var input_s = unsafe_stack_allocation[
         BLOCK_DIM,
         Float32,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
-    var t = UInt32(thread_idx.x)
+    var t = thread_idx.x
     # Load data into shared memory with initial reduction
-    input_s[Int(t)] = input[Int(t)] + input[Int(t + BLOCK_DIM)]
+    input_s[t] = input[t] + input[t + BLOCK_DIM]
 
     # Unrolled reduction: strides 128, 64, 32, 16, 8, 4, 2, 1
     comptime NUM_ITERATIONS = log2_floor(BLOCK_DIM)  # log2(256) = 8
@@ -50,8 +50,8 @@ def shared_memory_sum_reduction_kernel(
     comptime for s in range(NUM_ITERATIONS):
         comptime stride = BLOCK_DIM >> (s + 1)
         barrier()
-        if UInt32(thread_idx.x) < UInt32(stride):
-            input_s[Int(t)] += input_s[Int(t + UInt32(stride))]
+        if thread_idx.x < stride:
+            input_s[t] += input_s[t + stride]
 
     if thread_idx.x == 0:
         output[0] = input_s[0]
@@ -59,8 +59,8 @@ def shared_memory_sum_reduction_kernel(
 
 # ========================== TEST CODE ==========================
 def cpu_sum(
-    input: UnsafePointer[mut=False, Float32, _],
-    output: UnsafePointer[mut=True, Float32, _],
+    input: ImmPointer[Float32, _],
+    output: MutPointer[Float32, _],
     N: Int,
 ):
     """CPU reference sum implementation.
@@ -81,9 +81,9 @@ def main() raises:
     comptime N = BLOCK_DIM * 2
 
     # Host memory allocation
-    var h_input = alloc[Float32](N)
-    var h_output = alloc[Float32](1)
-    var h_ref = alloc[Float32](1)
+    var h_input = List(length=N, fill=Float32(0))
+    var h_output = List(length=1, fill=Float32(0))
+    var h_ref = List(length=1, fill=Float32(0))
 
     # Initialize input with random values
     for i in range(N):
@@ -120,7 +120,7 @@ def main() raises:
         ctx.synchronize()
 
     # Run CPU reference
-    cpu_sum(h_input, h_ref, N)
+    cpu_sum(h_input.unsafe_ptr(), h_ref.unsafe_ptr(), N)
 
     # Verify results
     var diff = abs(h_ref[0] - h_output[0])
@@ -139,8 +139,3 @@ def main() raises:
         )
     else:
         print("SUCCESS: CPU=", h_ref[0], ", GPU=", h_output[0], "match!")
-
-    # Cleanup
-    h_input.free()
-    h_output.free()
-    h_ref.free()

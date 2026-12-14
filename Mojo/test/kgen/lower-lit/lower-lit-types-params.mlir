@@ -2,7 +2,7 @@
 
 lit.struct.decl @Coro<T: type> register_passable {
   lit.struct.field coro : !kgen.struct<(T)>
-}
+} <transparentWrapper>
 
 // CHECK-LABEL: kgen.generator @get_promise
 // CHECK-SAME: %arg0: !kgen.struct<(T)>

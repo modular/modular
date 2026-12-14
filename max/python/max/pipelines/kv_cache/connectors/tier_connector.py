@@ -13,13 +13,11 @@
 
 """KVConnector shim over a native host/disk tiered connector extension.
 
-The only host/disk tiered connector: it backs the ``rust_tiered`` and
-``mojo_tiered`` connector types, as well as the retired ``tiered`` alias for
-``rust_tiered``, whose Python implementation it replaced. The type picks the
-extension, the Rust ``kv_tier_connector`` or the Mojo ``kv_tier_mojo``, which
-take the same arguments and implement the same tiers. Either way the host
-block pool, disk tier, and copy engine run on native OS threads with the GIL
-released, so the connector never contends for the GIL on the hot path (the
+The only host/disk tiered connector: it backs the ``rust_tiered`` connector
+type, as well as the retired ``tiered`` alias for ``rust_tiered``, whose Python
+implementation it replaced. The host block pool, disk tier, and copy engine run
+on native OS threads inside the Rust ``kv_tier_connector`` extension with the
+GIL released, so the connector never contends for the GIL on the hot path (the
 Python lanes' GIL contention was starving GPU utilization).
 
 How it works:
@@ -51,6 +49,7 @@ device buffer pointers and compute queues to the native connector.
 
 from __future__ import annotations
 
+import functools
 import glob
 import importlib
 import logging
@@ -62,7 +61,6 @@ from typing import NamedTuple, Protocol
 import psutil
 from max.driver import (
     Device,
-    DeviceQueue,
     _ChunkedStagingRegion,
     accelerator_api,
 )
@@ -82,9 +80,11 @@ from max.support.human_readable_formatter import to_human_readable_bytes
 
 from ..kv_connector import (
     ByteCount,
+    CompletedProbe,
     KVConnector,
     KVConnectorTransfer,
     KVLoadRefused,
+    KVProbe,
     KVTransfer,
 )
 from ..paged_kv_cache._common import (
@@ -103,35 +103,68 @@ _HOST_OFFLOAD_MAX_FRACTION_OF_AVAILABLE = 0.9
 _DRIVER_STAGING_CHUNK_BYTES = 4 * 1024**3
 
 # O_DIRECT requires the buffer address and length aligned to the device's
-# logical block size; 4 KiB covers the devices MAX runs on and matches the
-# native connectors' DIRECT_IO_ALIGN.
+# logical block size. Host rows are padded to 4 KiB, the ext4/XFS block size,
+# rather than to the 512 bytes many devices accept: a direct write that is not
+# block-aligned serializes on the file's inode lock, and an unaligned hole
+# punch zeroes its edges through the page cache. Matches `DIRECT_IO_ALIGN` in
+# rust_kv/kv-tier-connector/src/disk_tier.rs.
 _DIRECT_IO_ALIGN_BYTES = 1 << 12
 
 
-# The extension module behind each connector type. Both are runtime-provided
-# rather than build deps, so OSS MAX imports this module without either.
-_NATIVE_MODULES = {
-    KVConnectorType.tiered: "kv_tier_connector",
-    KVConnectorType.rust_tiered: "kv_tier_connector",
-    KVConnectorType.mojo_tiered: "kv_tier_mojo",
-}
+def _host_row_bytes(block_bytes: int, direct_io: bool) -> int:
+    """The host row (and disk slot) a block of ``block_bytes`` occupies."""
+    if not direct_io:
+        return block_bytes
+    return -(-block_bytes // _DIRECT_IO_ALIGN_BYTES) * _DIRECT_IO_ALIGN_BYTES
 
 
-def _native_connector_class(connector_type: KVConnectorType) -> type:
-    """Imports the native ``TierConnector`` class behind ``connector_type``.
+def _log_padded_rows(
+    leaf_memory: Mapping[str, KVCacheMemory], row_bytes: Mapping[str, int]
+) -> None:
+    """Logs the leaves whose host rows direct I/O pads, and what it costs."""
+    padded = {
+        leaf_id: (mem.host_bytes_per_page, row_bytes[leaf_id])
+        for leaf_id, mem in leaf_memory.items()
+        if row_bytes[leaf_id] != mem.host_bytes_per_page
+    }
+    if not padded:
+        return
+    total_block = sum(mem.host_bytes_per_page for mem in leaf_memory.values())
+    total_row = sum(row_bytes.values())
+    logger.info(
+        "TierConnector: direct I/O pads host rows and disk slots to "
+        f"{_DIRECT_IO_ALIGN_BYTES} bytes: "
+        + ", ".join(
+            f"{leaf_id} {block}->{row} (+{(row - block) / block:.1%})"
+            for leaf_id, (block, row) in padded.items()
+        )
+        + f"; {(total_row - total_block) / total_block:.1%} more bytes per "
+        "page across all leaves"
+    )
 
-    Called from :meth:`TierConnector.create` before it acquires anything, so a
-    build that lacks the extension fails before pinning the host staging
-    region or claiming the offload directory.
+
+@functools.cache
+def _native_connector_class() -> type:
+    """Returns the native ``TierConnector`` class from the Rust extension.
+
+    The extension is a private, optional module that is not on mypy's path,
+    so it is imported lazily and dynamically: OSS MAX imports this module
+    without it, and importing this module never loads it.
+
+    Raises:
+        ValueError: If this build does not ship the ``kv_tier_connector``
+            extension. Any other import failure, such as a broken extension,
+            propagates unchanged.
     """
-    module_name = _NATIVE_MODULES[connector_type]
     try:
-        module = importlib.import_module(module_name)
-    except ModuleNotFoundError as error:
+        module = importlib.import_module("kv_tier_connector")
+    except ModuleNotFoundError as e:
+        if e.name != "kv_tier_connector":
+            raise
         raise ValueError(
-            f"kv_connector '{connector_type.value}' needs the {module_name} "
-            "extension, which this build does not ship"
-        ) from error
+            "the tiered KV connector needs the kv_tier_connector extension, "
+            "which this build does not ship"
+        ) from e
     native_class = module.TierConnector
     assert isinstance(native_class, type)
     return native_class
@@ -219,10 +252,12 @@ _GTT_SHARED_LIMIT_NOTE = (
 
 
 def _check_gtt_capacity(requested_bytes: int) -> None:
-    """Raises when a driver-allocated host staging region exceeds the node's
-    free GTT (GPU driver pinned memory) -- the limit that binds for
-    ``host_staging_alloc='driver'`` on HIP, where the allocation is NOT
-    charged to this process's memory cgroup."""
+    """Raises when driver-allocated host staging exceeds free GTT.
+
+    GTT is the GPU driver's pinned memory, and it is the limit that binds
+    for ``host_staging_alloc='driver'`` on HIP, where the allocation is NOT
+    charged to this process's memory cgroup.
+    """
     usage = _read_gtt_usage()
     if usage is None:
         logger.warning(
@@ -407,13 +442,16 @@ class _TierTransfer:
 
 def _compact_unevictable_allowed(
     path: str = "/proc/sys/vm/compact_unevictable_allowed",
-) -> bool | None:
-    """Whether kernel compaction may migrate mlocked pages, if readable."""
+) -> bool:
+    """Whether the sysctl reads as letting compaction migrate mlocked pages.
+
+    False when it reads 0 or can't be read.
+    """
     try:
         with open(path) as f:
             return f.read().strip() != "0"
     except OSError:
-        return None
+        return False
 
 
 def _alloc_chunked_staging_region(
@@ -468,6 +506,18 @@ def _alloc_chunked_staging_region(
     return region
 
 
+def _leaf_recency(group_id: KVCacheGroupId, page_size: int) -> tuple[str, int]:
+    """Returns how the native ``touch`` orders a leaf's blocks.
+
+    The kind, and for a sliding window its width in blocks.
+    """
+    if group_id.is_sliding_window():
+        return ("sliding_window", group_id.blocks_in_window(page_size))
+    if group_id.is_recurrent():
+        return ("recurrent", 0)
+    return ("full_sequence", 0)
+
+
 class TierConnector(KVConnector):
     """KVConnector backed by a native host/disk tiered connector."""
 
@@ -484,18 +534,19 @@ class TierConnector(KVConnector):
         disk_offload_max_bytes: int,
         num_disk_workers: int = 32,
         num_h2d_onload_lanes: int = 1,
-        connector_type: KVConnectorType = KVConnectorType.rust_tiered,
         host_staging_alloc: HostStagingAlloc = "registered",
         use_disk_direct_io: bool = False,
         host_staging_mlock: bool = False,
+        *,
+        native_class: type,
     ) -> None:
         """Initializes the connector over ``replica_kv_memory``'s device buffers.
 
         Takes ownership of ``disk_dir``, releasing it in :py:meth:`shutdown`.
         It is ``None`` for a host-only connector with no disk last level.
+        ``native_class`` is the extension's ``TierConnector``, which
+        :meth:`create` has already resolved.
         """
-        native_class = _native_connector_class(connector_type)
-
         leaf0 = next(iter(leaves.keys()))
         gpu0 = replica_kv_memory[0][leaf0].buffers[0].device
         self._host_region = _alloc_chunked_staging_region(
@@ -523,15 +574,16 @@ class TierConnector(KVConnector):
             ]
             replica_memories.append(replica_leaves)
 
-        # The queue the model runs on, which every copy orders against. Both
-        # backends take it from here so they cannot disagree about it.
-        devices: dict[int, Device] = {}
-        for memories in replica_kv_memory:
-            for mem in memories.values():
-                for b in mem.buffers:
-                    devices[b.device.id] = b.device
-        compute_queues: dict[int, DeviceQueue] = {
-            device_id: device.default_queue
+        # The queue the model runs on, which every copy orders against.
+        # Rust records its gate events on the raw driver stream.
+        devices = {
+            b.device.id: b.device
+            for memories in replica_kv_memory
+            for mem in memories.values()
+            for b in mem.buffers
+        }
+        compute_stream_handles = {
+            device_id: device.default_queue.native_stream_handle
             for device_id, device in devices.items()
         }
 
@@ -557,45 +609,25 @@ class TierConnector(KVConnector):
             )
 
         disk_path = disk_dir.path if disk_dir is not None else None
-        # The two extensions take the same positional arguments except for the
-        # compute stream: Rust records its gate events on the raw driver
-        # stream, while the Mojo copy engine needs the queue itself and the
-        # devices to create its own copy queues on.
-        if connector_type == KVConnectorType.mojo_tiered:
-            self._native = native_class(
-                bytes_per_leaf,
-                host_offload_num_huge_blocks,
-                cache_ratios,
-                host_chunk_bases,
-                host_rows_per_chunk,
-                replica_memories,
-                compute_queues,
-                only_last_level,
-                disk_path,
-                disk_offload_max_bytes,
-                num_disk_workers,
-                use_disk_direct_io,
-                devices=devices,
-            )
-        else:
-            self._native = native_class(
-                bytes_per_leaf,
-                host_offload_num_huge_blocks,
-                cache_ratios,
-                host_chunk_bases,
-                host_rows_per_chunk,
-                replica_memories,
-                {
-                    device_id: queue.native_stream_handle
-                    for device_id, queue in compute_queues.items()
-                },
-                only_last_level,
-                disk_path,
-                disk_offload_max_bytes,
-                num_disk_workers,
-                num_h2d_onload_lanes,
-                use_disk_direct_io,
-            )
+        self._native = native_class(
+            bytes_per_leaf,
+            host_offload_num_huge_blocks,
+            cache_ratios,
+            host_chunk_bases,
+            host_rows_per_chunk,
+            replica_memories,
+            compute_stream_handles,
+            only_last_level,
+            disk_path,
+            disk_offload_max_bytes,
+            num_disk_workers,
+            num_h2d_onload_lanes,
+            use_disk_direct_io,
+            leaf_recency=[
+                _leaf_recency(group_id, page_size)
+                for group_id in leaves.values()
+            ],
+        )
         # Set only once the native connector exists, so `__del__` on a
         # half-built instance has nothing to stop.
         self._shutdown = False
@@ -615,9 +647,14 @@ class TierConnector(KVConnector):
         params: KVCacheParamInterface,
         device_memory_bytes: int,
     ) -> TierConnector:
+        """Builds a tiered connector for the given leaves and replicas."""
         _validate_leaves(leaves)
         leaf0 = next(iter(leaves.keys()))
         cfg = params.kv_connector_config
+        connector = cfg.type
+        # Resolve the extension before anything is checked or acquired, so a
+        # build without it fails before the offload directory is taken.
+        native_class = _native_connector_class()
 
         # Check the KV memory's own device before the build's accelerator API,
         # so a CPU-device pipeline fails the same way on every host rather than
@@ -633,13 +670,9 @@ class TierConnector(KVConnector):
         api = accelerator_api()
         if api not in ("cuda", "hip"):
             raise ValueError(
-                f"kv_connector '{cfg.type.value}' requires a CUDA or HIP GPU, "
+                f"kv_connector '{connector.value}' requires a CUDA or HIP GPU, "
                 f"found incompatible accelerator API: '{api}'."
             )
-
-        # After the device checks, so a CPU pipeline reports its device
-        # rather than the missing extension, and before anything is acquired.
-        _native_connector_class(cfg.type)
 
         if (
             cfg.host_staging_alloc == "driver"
@@ -669,7 +702,7 @@ class TierConnector(KVConnector):
                     "host_staging_alloc='registered'; driver-allocated "
                     "staging memory is already owned by the driver."
                 )
-            if _compact_unevictable_allowed() is True:
+            if _compact_unevictable_allowed():
                 logger.warning(
                     "host_staging_mlock locks the staging pages, but with "
                     "vm.compact_unevictable_allowed=1 (the kernel default) "
@@ -715,13 +748,13 @@ class TierConnector(KVConnector):
                 "I/O should work. The startup probe will confirm it."
             )
 
-        if cfg.type == KVConnectorType.tiered:
+        if connector == KVConnectorType.tiered:
             logger.warning(
                 "kv_connector '%s' is deprecated: its Python implementation "
                 "was removed and it now runs the Rust 'rust_tiered' connector. "
                 'Pass --kv-connector-config \'{"type": "rust_tiered"}\' '
                 "instead.",
-                cfg.type.value,
+                connector.value,
             )
 
         # A driver allocation draws from the node's shared GTT pool, not this
@@ -741,25 +774,18 @@ class TierConnector(KVConnector):
         else:
             _check_host_memory_capacity(host_offload_max_bytes)
 
+        # Each leaf's host row: its block's bytes, padded under direct I/O to a
+        # whole number of 4 KiB so the disk tier reads and writes the row in
+        # place. Only the host row and its disk slot grow; the device block
+        # does not, and the copies move only its bytes.
         leaf_cache_sizes = {
-            leaf_id: leaf_buffers.host_bytes_per_page
+            leaf_id: _host_row_bytes(
+                leaf_buffers.host_bytes_per_page, use_disk_direct_io
+            )
             for leaf_id, leaf_buffers in replica_kv_memory[0].items()
         }
         if use_disk_direct_io:
-            # O_DIRECT needs every block length aligned to 4096 bytes. Check
-            # all leaves before allocating anything, so one error names every
-            # offender.
-            unaligned = {
-                leaf_id: size
-                for leaf_id, size in leaf_cache_sizes.items()
-                if size % _DIRECT_IO_ALIGN_BYTES != 0
-            }
-            if unaligned:
-                raise ValueError(
-                    "use_disk_direct_io requires every leaf's block size to "
-                    f"be a multiple of 4096 bytes; offending leaves: {unaligned}. "
-                    "Disable the flag."
-                )
+            _log_padded_rows(replica_kv_memory[0], leaf_cache_sizes)
         # The host pool is built without a null block -- unlike the device
         # pool -- so it hands out every huge block, and one is enough.
         num_huge_blocks, huge_page_bytes, cache_ratios = compute_jenga_ratios(
@@ -785,7 +811,7 @@ class TierConnector(KVConnector):
                 _check_disk_capacity(disk_dir.path, disk_offload_max_bytes)
             logger.info(
                 "Creating TierConnector: "
-                f"type={cfg.type.value}, "
+                f"type={connector.value}, "
                 f"host_offload_max_bytes={to_human_readable_bytes(host_offload_max_bytes)}, "
                 f"disk_cache_dir={disk_dir.path if disk_dir else 'disabled (host-only)'}, "
                 f"disk_offload_max_bytes={to_human_readable_bytes(disk_offload_max_bytes)}, "
@@ -799,9 +825,8 @@ class TierConnector(KVConnector):
             max_leaf_id_len = max(len(leaf_id) for leaf_id in leaves)
             for leaf_id in leaves:
                 ratio = cache_ratios[leaf_id]
-                mem = replica_kv_memory[0][leaf_id]
                 logger.info(
-                    f"\t{leaf_id:<{max_leaf_id_len}}: {ratio * num_huge_blocks} pages of {mem.host_bytes_per_page}  ({ratio} per huge page)"
+                    f"\t{leaf_id:<{max_leaf_id_len}}: {ratio * num_huge_blocks} pages of {leaf_cache_sizes[leaf_id]}  ({ratio} per huge page)"
                 )
 
             return cls(
@@ -816,10 +841,10 @@ class TierConnector(KVConnector):
                 disk_offload_max_bytes=disk_offload_max_bytes,
                 num_disk_workers=cfg.num_disk_workers,
                 num_h2d_onload_lanes=cfg.num_h2d_onload_lanes,
-                connector_type=cfg.type,
                 host_staging_alloc=cfg.host_staging_alloc,
                 use_disk_direct_io=use_disk_direct_io,
                 host_staging_mlock=cfg.host_staging_mlock,
+                native_class=native_class,
             )
         except BaseException:
             if disk_dir is not None:
@@ -828,10 +853,12 @@ class TierConnector(KVConnector):
 
     @property
     def leaves(self) -> Mapping[str, KVCacheGroupId]:
+        """Returns the leaf IDs this connector services."""
         return self._leaves
 
     @property
     def name(self) -> str:
+        """Reports the name ``TieredConnector`` in logs and metrics."""
         return "TieredConnector"
 
     def lookup(
@@ -839,12 +866,13 @@ class TierConnector(KVConnector):
         block_hashes: Sequence[bytes],
         replica_idx: int = 0,
         hint: bytes | None = None,
+        chain_start: int | None = None,
     ) -> Mapping[str, Sequence[bool]]:
         """Which of ``block_hashes`` the host and disk tiers hold, per leaf.
 
-        ``hint`` is ignored for the same reason :meth:`load` ignores it. The
-        Rust side knows leaves only by index, so the answer comes back in
-        ``leaves()`` order and is keyed here.
+        ``hint`` is ignored for the same reason :meth:`load` ignores it, and
+        ``chain_start`` with it. The Rust side knows leaves only by index, so
+        the answer comes back in ``leaves()`` order and is keyed here.
 
         Takes no pin, and the disk index is not this thread's alone: an
         offload's write-through LRU-evicts from it on the disk-write lane. A
@@ -876,6 +904,36 @@ class TierConnector(KVConnector):
                 f"{len(leaf_ids)}-leaf tree over {width} blocks"
             )
         return dict(zip(leaf_ids, resident, strict=True))
+
+    def probe(
+        self,
+        block_hashes: Sequence[bytes],
+        replica_idxs: Sequence[int],
+        hint: bytes | None = None,
+    ) -> Sequence[Mapping[str, Sequence[bool]]]:
+        """Answers every replica with one :meth:`lookup`.
+
+        The tiers are keyed by hash alone, so every replica can load the same
+        blocks.
+        """
+        return [self.lookup(block_hashes, hint=hint)] * len(replica_idxs)
+
+    def start_probe(
+        self,
+        block_hashes: Sequence[bytes],
+        replica_idxs: Sequence[int],
+        hint: bytes | None = None,
+    ) -> KVProbe:
+        """Answers :meth:`probe` at once, as a handle the manager keeps.
+
+        The manager reads it again at the request's first allocation, which
+        then loads from it rather than looking up again.
+        """
+        return CompletedProbe(self.probe(block_hashes, replica_idxs, hint))
+
+    def probe_is_lookup(self) -> bool:
+        """Returns ``True``, since :meth:`probe` is one :meth:`lookup`."""
+        return True
 
     def load(
         self,
@@ -943,8 +1001,12 @@ class TierConnector(KVConnector):
         block_ids: Mapping[str, Sequence[int]],
         block_hashes: Mapping[str, Sequence[bytes]],
         replica_idx: int = 0,
+        *,
+        placement_key: int,
     ) -> KVConnectorTransfer:
         """Offloads each leaf's blocks under that leaf's hashes.
+
+        The host pool has no regions, so ``placement_key`` changes nothing.
 
         Raises:
             ValueError: If the keys do not match the connector's leaves.
@@ -988,9 +1050,25 @@ class TierConnector(KVConnector):
     def touch(
         self, block_hashes: Sequence[bytes], replica_idx: int = 0
     ) -> None:
-        return None
+        """Refreshes each leaf's recency in the tiers.
+
+        The host tier is refreshed before this returns. The disk tier is
+        refreshed on the connector's disk-write lane, so the scheduler thread
+        does not wait on the disk index.
+
+        Does not raise. A missed touch costs a later refetch.
+        """
+        del replica_idx
+        try:
+            self._native.reclaim()
+            self._native.touch(list(block_hashes))
+        except (KeyboardInterrupt, SystemExit):
+            raise
+        except BaseException:
+            logger.exception("Tier touch skipped")
 
     def shutdown(self) -> None:
+        """Stops the native lanes and releases the host and disk regions."""
         if self._shutdown:
             return
         self._shutdown = True
@@ -1005,6 +1083,7 @@ class TierConnector(KVConnector):
 
     @property
     def host_byte_count(self) -> ByteCount:
+        """Reports free and total pinned host bytes."""
         return ByteCount(
             free=self._native.free_host_bytes(),
             total=self._native.host_bytes(),
@@ -1012,12 +1091,14 @@ class TierConnector(KVConnector):
 
     @property
     def disk_byte_count(self) -> ByteCount:
+        """Reports free and total offload directory bytes."""
         return ByteCount(
             free=self._native.free_disk_bytes(),
             total=self._native.disk_bytes(),
         )
 
     def reset_prefix_cache(self) -> None:
+        """Clears the native prefix cache."""
         self._native.reset_prefix_cache()
 
     def _wrap_native_metrics(
@@ -1035,9 +1116,11 @@ class TierConnector(KVConnector):
 
     @property
     def metrics(self) -> KVCacheMetrics:
+        """Reports transfer counters without resetting them."""
         return self._wrap_native_metrics(*self._native.metrics())
 
     def take_metrics(self) -> KVCacheMetrics:
+        """Reports transfer counters and resets the refusal counters."""
         metrics = self._wrap_native_metrics(*self._native.take_metrics())
         self._loads_refused = 0
         self._offload_blocks_dropped = 0

@@ -26,7 +26,6 @@ from linalg.matmul.gpu.sm100_structured.structured_kernels.config import (
 )
 from std.math import ceildiv, align_up
 from std.utils.index import Index, IndexList
-from std.utils.static_tuple import StaticTuple
 from linalg.fp4_utils import (
     MXFP8_SF_DTYPE,
     SF_MN_GROUP_SIZE,
@@ -37,7 +36,7 @@ from linalg.fp4_utils import (
 )
 from std.random import random_ui64, seed, rand
 from std.simd import _convert_f32_to_float8_ue8m0
-from layout import Idx, TileTensor, row_major
+from layout import Coord, Idx, TileTensor, row_major
 from max.gpu.compute.arch.mma_nvidia_sm100 import UMMAKind
 
 
@@ -53,9 +52,9 @@ def _test_kernel_impl[
     b_type: DType,
     c_type: DType,
     scales_dtype: DType,
-    block_tile_shape: IndexList[3],
-    mma_shape: IndexList[3],
-    cluster_shape: StaticTuple[Int32, 3],
+    block_tile_shape: Tuple[Int, Int, Int],
+    mma_shape: Tuple[Int, Int, Int],
+    cluster_shape: Tuple[Int, Int, Int],
     cta_group: Int,
     num_experts: Int,
     expert_shape: IndexList[2],
@@ -88,8 +87,9 @@ def _test_kernel_impl[
     print(
         t"in/out dtypes=({a_type}, {b_type}, {c_type},"
         t" {scales_dtype})  problem shape=({M}, {N}, {K})"
-        t" mma_shape={mma_shape} block_tile_shape={block_tile_shape} cta_group={cta_group} cluster_shape=({cluster_shape[0]},"
-        t" {cluster_shape[1]}, {cluster_shape[2]})"
+        t" mma_shape={mma_shape} block_tile_shape={block_tile_shape} cta_group={cta_group} cluster_shape=(Int({cluster_shape[0]}),"
+        t" Int("
+        t" {cluster_shape[1]}), Int({cluster_shape[2]}))"
         t" swapAB={swapAB} k_group_size={k_group_size} SF_VECTOR_SIZE={SF_VECTOR_SIZE}"
     )
 
@@ -142,10 +142,6 @@ def _test_kernel_impl[
     var c_device_ref = ctx.enqueue_create_buffer[c_type](c_size)
     var c_ref_tensor = TileTensor(c_device_ref, c_shape)
     var expert_scales_device = ctx.enqueue_create_buffer[.float32](num_experts)
-    var expert_scales_tensor = TileTensor(
-        expert_scales_device,
-        row_major(Idx[num_experts]),
-    )
 
     var a_offsets_host_ptr = ctx.enqueue_create_host_buffer[.uint32](
         num_active_experts + 1
@@ -225,7 +221,6 @@ def _test_kernel_impl[
         rand(b_host.as_span())
 
     var a_scales_tensor_host = TileTensor(a_scales_host_ptr, a_scales_shape)
-    var b_scales_tensor_host = TileTensor(b_scales_host_ptr, b_scales_shape)
 
     for i in range(a_scales_host.num_elements()):
         a_scales_host._storage[i] = Scalar[scales_dtype](0.0)
@@ -266,7 +261,7 @@ def _test_kernel_impl[
             * Int(b_scales_host.dim(5))
         )
         var b_scales_tensor_expert_slice = TileTensor(
-            b_scales_host_ptr.unsafe_ptr() + e * expert_slice_size,
+            b_scales_host_ptr.unsafe_ptr().unsafe_offset(e * expert_slice_size),
             row_major(
                 Idx[n_groups],
                 Idx[k_groups],
@@ -306,15 +301,15 @@ def _test_kernel_impl[
     ctx.enqueue_copy(b_scales_device, b_scales_host_ptr)
     ctx.enqueue_copy(expert_scales_device, expert_scales_host_ptr)
 
-    # expert_scales_tensor already created above
-
     # New structured kernel using grouped_matmul_block_scaled
     comptime new_matmul_config = StructuredBlockScaledMatmulConfig[
         a_type, b_type, c_type, scales_dtype, scales_dtype, transpose_b
     ](
         scaling_kind=UMMAKind.KIND_MXF8F6F4,
-        cluster_shape=Index(
-            cluster_shape[0], cluster_shape[1], cluster_shape[2]
+        cluster_shape=(
+            Int(cluster_shape[0]),
+            Int(cluster_shape[1]),
+            Int(cluster_shape[2]),
         ),
         mma_shape=mma_shape,
         block_swizzle_size=block_swizzle_size,
@@ -336,7 +331,7 @@ def _test_kernel_impl[
             Idx[SF_ATOM_M[1]],
             Idx[SF_ATOM_K],
         ),
-    ).as_unsafe_any_origin()
+    )
     var b_scales_tt = TileTensor(
         b_scales_device,
         row_major(
@@ -347,11 +342,11 @@ def _test_kernel_impl[
             Idx[SF_ATOM_M[1]],
             Idx[SF_ATOM_K],
         ),
-    ).as_unsafe_any_origin()
+    )
     var expert_scales_tt = TileTensor(
         expert_scales_device,
         row_major(Int64(num_experts)),
-    ).as_unsafe_any_origin()
+    )
 
     grouped_matmul_block_scaled[
         transpose_b=transpose_b,
@@ -375,38 +370,28 @@ def _test_kernel_impl[
         " a_type==float8_e4m3fn. Add the non-transposed case if needed."
     )
 
-    var c_row_stride = expert_shape[0]
-    var a_row_stride = expert_shape[1]
-    comptime b_expert_stride = expert_shape[0] * expert_shape[1]
-    comptime b_scales_expert_stride = n_groups * k_groups * SF_ATOM_M[
-        0
-    ] * SF_ATOM_M[1] * SF_ATOM_K
-    comptime a_scales_row_stride = k_groups * SF_ATOM_M[0] * SF_ATOM_M[
-        1
-    ] * SF_ATOM_K
-
     for i in range(num_active_experts):
         var start = Int(a_offsets_host_ptr[i])
         var end = Int(a_offsets_host_ptr[i + 1])
         var expert_id = expert_ids_host_ptr[i]
 
         var c_slice = TileTensor(
-            c_ref_tensor.ptr + start * c_row_stride,
+            c_ref_tensor.ptr_at_offset(Coord(start, 0)),
             row_major((end - start, Idx[expert_shape[0]])),
         )
 
         var new_a_tensor = TileTensor(
-            a_tensor.ptr + start * a_row_stride,
+            a_tensor.ptr_at_offset(Coord(start, 0)),
             row_major((end - start, Idx[expert_shape[1]])),
         )
 
         var new_b_tensor = TileTensor(
-            b_tensor.ptr + Int(expert_id) * b_expert_stride,
+            b_tensor.ptr_at_offset(Coord(Int(expert_id), 0, 0)),
             row_major((Idx[expert_shape[0]], Idx[expert_shape[1]])),
         )
 
         var new_b_scales_tensor = TileTensor(
-            b_scales_tensor.ptr + Int(expert_id) * b_scales_expert_stride,
+            b_scales_tensor.ptr_at_offset(Coord(Int(expert_id), 0, 0, 0, 0, 0)),
             row_major(
                 Idx[n_groups],
                 Idx[k_groups],
@@ -420,7 +405,7 @@ def _test_kernel_impl[
             a_scale_offsets_ptr[i]
         )
         var new_a_scales_tensor = TileTensor(
-            a_scales_tensor.ptr + a_scales_start * a_scales_row_stride,
+            a_scales_tensor.ptr_at_offset(Coord(a_scales_start, 0, 0, 0, 0)),
             row_major(
                 ceildiv(end - start, SF_MN_GROUP_SIZE),
                 Idx[k_groups],
@@ -482,8 +467,8 @@ def main() raises:
         comptime MMA_K = 32
         comptime bm = 128
         comptime bn = 128
-        comptime block_tile_shape = Index(bm, bn, BK)
-        comptime umma_shape = Index(bm, bn, MMA_K)
+        comptime block_tile_shape = (bm, bn, BK)
+        comptime umma_shape = (bm, bn, MMA_K)
 
         print("\n========================================")
         print("Testing NEW kernel (grouped_matmul_block_scaled with MXFP8)")
@@ -497,13 +482,13 @@ def main() raises:
                 scale_dtype,
                 block_tile_shape,
                 umma_shape,
-                cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+                cluster_shape=(1, 1, 1),
                 cta_group=1,
                 a_swizzle=swizzle,
                 b_swizzle=swizzle,
                 block_swizzle_size=8,
                 num_experts=4,
-                expert_shape=Index(2048, 1024),
+                expert_shape=(2048, 1024),
                 swapAB=swapAB,
             ](
                 3,
@@ -519,13 +504,13 @@ def main() raises:
                 scale_dtype,
                 block_tile_shape,
                 umma_shape,
-                cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+                cluster_shape=(1, 1, 1),
                 cta_group=1,
                 a_swizzle=swizzle,
                 b_swizzle=swizzle,
                 block_swizzle_size=8,
                 num_experts=4,
-                expert_shape=Index(2048, 1024),
+                expert_shape=(2048, 1024),
                 swapAB=swapAB,
             ](
                 3,
@@ -541,13 +526,13 @@ def main() raises:
                 scale_dtype,
                 block_tile_shape,
                 umma_shape,
-                cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+                cluster_shape=(1, 1, 1),
                 cta_group=1,
                 a_swizzle=swizzle,
                 b_swizzle=swizzle,
                 block_swizzle_size=8,
                 num_experts=6,
-                expert_shape=Index(2048, 1024),
+                expert_shape=(2048, 1024),
                 swapAB=swapAB,
             ](
                 4,
@@ -557,7 +542,7 @@ def main() raises:
             )
 
         # 2SM tests (new structured kernel only, swapAB=True required)
-        comptime umma_shape_2sm = Index(2 * bm, 2 * bn, MMA_K)
+        comptime umma_shape_2sm = (2 * bm, 2 * bn, MMA_K)
 
         # 2SM: Aligned token counts
         _test_kernel_impl[
@@ -567,13 +552,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape,
             umma_shape_2sm,
-            cluster_shape=StaticTuple[Int32, 3](2, 1, 1),
+            cluster_shape=(2, 1, 1),
             cta_group=2,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             3,
@@ -590,13 +575,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape,
             umma_shape_2sm,
-            cluster_shape=StaticTuple[Int32, 3](2, 1, 1),
+            cluster_shape=(2, 1, 1),
             cta_group=2,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             3,
@@ -613,13 +598,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape,
             umma_shape_2sm,
-            cluster_shape=StaticTuple[Int32, 3](2, 1, 1),
+            cluster_shape=(2, 1, 1),
             cta_group=2,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=6,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             4,
@@ -633,8 +618,8 @@ def main() raises:
         print("Testing NEW kernel with MMA_N=64 (MXFP8)")
         print("========================================\n")
 
-        comptime umma_shape_n64 = Index(bm, 64, MMA_K)
-        comptime block_tile_shape_n64 = Index(bm, 64, BK)
+        comptime umma_shape_n64 = (bm, 64, MMA_K)
+        comptime block_tile_shape_n64 = (bm, 64, BK)
 
         # MMA_N=64 1SM non-swapped: Aligned token counts
         _test_kernel_impl[
@@ -644,13 +629,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n64,
             umma_shape_n64,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=2,
-            expert_shape=Index(128, 1024),
+            expert_shape=(128, 1024),
             swapAB=False,
         ](
             1,
@@ -667,13 +652,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n64,
             umma_shape_n64,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             3,
@@ -690,13 +675,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n64,
             umma_shape_n64,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
         ](
             3,
             [64 + 1, 1024 + 3, 128 * 3 + 2],
@@ -712,13 +697,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n64,
             umma_shape_n64,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
         ](
             3,
             [31, 97, 63],
@@ -732,8 +717,8 @@ def main() raises:
         print("========================================\n")
 
         # mma_n=64, cta_group=2: block_tile_shape auto-derived by config
-        comptime umma_shape_2sm_n64 = Index(2 * bm, 64, MMA_K)
-        comptime block_tile_shape_2sm_n64 = Index(bm, 64 // 2, BK)
+        comptime umma_shape_2sm_n64 = (2 * bm, 64, MMA_K)
+        comptime block_tile_shape_2sm_n64 = (bm, 64 // 2, BK)
 
         _test_kernel_impl[
             dtype,
@@ -742,13 +727,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_2sm_n64,
             umma_shape_2sm_n64,
-            cluster_shape=StaticTuple[Int32, 3](2, 1, 1),
+            cluster_shape=(2, 1, 1),
             cta_group=2,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=6,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             4,
@@ -764,13 +749,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_2sm_n64,
             umma_shape_2sm_n64,
-            cluster_shape=StaticTuple[Int32, 3](2, 1, 1),
+            cluster_shape=(2, 1, 1),
             cta_group=2,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             3,
@@ -784,8 +769,8 @@ def main() raises:
         print("Testing NEW kernel with MMA_N=8 (MXFP8)")
         print("========================================\n")
 
-        comptime umma_shape_n8 = Index(bm, 8, MMA_K)
-        comptime block_tile_shape_n8 = Index(bm, 8, BK)
+        comptime umma_shape_n8 = (bm, 8, MMA_K)
+        comptime block_tile_shape_n8 = (bm, 8, BK)
 
         # MMA_N=8: Aligned token counts
         _test_kernel_impl[
@@ -795,13 +780,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             # MMA_N=8 produces slightly different rounding than cuBLAS
             # due to smaller tile accumulation; allow wider tolerance.
             test_rtol=0.08,
@@ -820,13 +805,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             test_rtol=0.08,
         ](
             3,
@@ -843,13 +828,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             test_rtol=0.08,
         ](
             3,
@@ -867,13 +852,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             test_rtol=0.08,
         ](
             4,
@@ -890,13 +875,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             test_rtol=0.08,
         ](
             4,
@@ -913,13 +898,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             test_rtol=0.08,
         ](
             4,
@@ -933,8 +918,8 @@ def main() raises:
         print("Testing NEW kernel with MMA_N=16 (MXFP8)")
         print("========================================\n")
 
-        comptime umma_shape_n16 = Index(bm, 16, MMA_K)
-        comptime block_tile_shape_n16 = Index(bm, 16, BK)
+        comptime umma_shape_n16 = (bm, 16, MMA_K)
+        comptime block_tile_shape_n16 = (bm, 16, BK)
 
         # MMA_N=16: Large token counts
         _test_kernel_impl[
@@ -944,13 +929,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n16,
             umma_shape_n16,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=6,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
         ](
             4,
             [512, 1000, 2000, 3000],
@@ -966,13 +951,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n16,
             umma_shape_n16,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
         ](
             3,
             [64 + 1, 1024 + 3, 128 * 3 + 2],
@@ -988,13 +973,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n16,
             umma_shape_n16,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
         ](
             4,
             [1, 64, 4, 256],
@@ -1007,8 +992,8 @@ def main() raises:
         print("Testing NEW kernel with MMA_N=32 (MXFP8)")
         print("========================================\n")
 
-        comptime umma_shape_n32 = Index(bm, 32, MMA_K)
-        comptime block_tile_shape_n32 = Index(bm, 32, BK)
+        comptime umma_shape_n32 = (bm, 32, MMA_K)
+        comptime block_tile_shape_n32 = (bm, 32, BK)
 
         # MMA_N=32: Large token counts
         _test_kernel_impl[
@@ -1018,13 +1003,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n32,
             umma_shape_n32,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=6,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
         ](
             4,
             [512, 1000, 2000, 3000],
@@ -1040,13 +1025,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n32,
             umma_shape_n32,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
         ](
             3,
             [64 + 1, 1024 + 3, 128 * 3 + 2],
@@ -1062,13 +1047,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n32,
             umma_shape_n32,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
         ](
             4,
             [1, 64, 32, 256],
@@ -1089,13 +1074,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
             test_rtol=0.08,
         ](
@@ -1113,13 +1098,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
             test_rtol=0.08,
         ](
@@ -1137,13 +1122,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=6,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
             test_rtol=0.08,
         ](
@@ -1161,13 +1146,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n8,
             umma_shape_n8,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
             test_rtol=0.08,
         ](
@@ -1185,13 +1170,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n16,
             umma_shape_n16,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=6,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             4,
@@ -1208,13 +1193,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n16,
             umma_shape_n16,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             3,
@@ -1231,13 +1216,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n32,
             umma_shape_n32,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=6,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             4,
@@ -1254,13 +1239,13 @@ def main() raises:
             scale_dtype,
             block_tile_shape_n32,
             umma_shape_n32,
-            cluster_shape=StaticTuple[Int32, 3](1, 1, 1),
+            cluster_shape=(1, 1, 1),
             cta_group=1,
             a_swizzle=swizzle,
             b_swizzle=swizzle,
             block_swizzle_size=8,
             num_experts=4,
-            expert_shape=Index(2048, 1024),
+            expert_shape=(2048, 1024),
             swapAB=True,
         ](
             3,

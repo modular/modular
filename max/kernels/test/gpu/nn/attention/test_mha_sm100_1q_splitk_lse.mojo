@@ -191,19 +191,8 @@ def execute_combine_test[
     var window_len = win_end - win_begin
 
     print(
-        "test_mha_sm100_1q_splitk_combine: mask=",
-        mask_t.name(),
-        " depth=",
-        head_size,
-        " P=",
-        P,
-        " num_keys=",
-        num_keys,
-        " T=",
-        T,
-        " sink=",
-        USE_SINK,
-        sep="",
+        t"test_mha_sm100_1q_splitk_combine:"
+        t" mask={mask_t.name()} depth={head_size} P={P} num_keys={num_keys} T={T} sink={USE_SINK}"
     )
     if not (T >= P):
         raise Error("test misconfigured: need T >= P (no empty partitions)")
@@ -215,8 +204,8 @@ def execute_combine_test[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
 
@@ -465,14 +454,8 @@ def execute_combine_test[
                 else:
                     blk1_max = max(blk1_max, diff)
     print(
-        "  max-abs diff(split combined O, full naive) =",
-        max_abs_diff,
-        " at flat idx",
-        argmax_idx,
-        " block0=",
-        blk0_max,
-        " block1=",
-        blk1_max,
+        t"  max-abs diff(split combined O, full naive) = {max_abs_diff}  at"
+        t" flat idx {argmax_idx}  block0= {blk0_max}  block1= {blk1_max}"
     )
 
     _ = q_dev^
@@ -528,14 +511,21 @@ def execute_combine_test[
     print("test_mha_sm100_1q_splitk_combine: PASSED")
 
 
-def _auto_p[sm_count: Int](by_cache: Int, raw_grid: Int) -> Int:
+def _auto_p[
+    sm_count: Int, oversubscribe: Bool = True
+](by_cache: Int, raw_grid: Int) -> Int:
     """Buckets `by_cache` at `raw_grid` with that grid's real ceiling.
 
     Every `raw_grid` asserted below has a ceiling of 2 or more. A result of 1
     thus shows the saturation guard, not the ceiling.
+
+    `oversubscribe` mirrors the mask gate in `mha_sm100_dispatch`: `True` is
+    an unbounded mask, `False` a sliding window.
     """
     return _bucket_ws[sm_count](
-        by_cache, Int(ws_p_ceiling[sm_count](UInt32(raw_grid))), raw_grid
+        by_cache,
+        Int(ws_p_ceiling[sm_count, oversubscribe](UInt32(raw_grid))),
+        raw_grid,
     )
 
 
@@ -543,17 +533,26 @@ def main() raises:
     comptime MASK = get_defined_int["FA4_1Q_SPLITK_MASK", 0]()
     comptime DEPTH = get_defined_int["FA4_1Q_SPLITK_DEPTH", 64]()
 
-    assert_equal(ws_p_ceiling[148](24), UInt32(37))
-    assert_equal(ws_p_ceiling[148](25), UInt32(35))
+    assert_equal(ws_p_ceiling[148, True](24), UInt32(37))
+    assert_equal(ws_p_ceiling[148, True](25), UInt32(35))
+
+    # A sliding-window mask drops the over-subscription, so the ceiling
+    # targets `sm_count` CTAs rather than `6 * sm_count`.
+    assert_equal(ws_p_ceiling[148, False](1), UInt32(148))
+    assert_equal(ws_p_ceiling[148, False](12), UInt32(12))
+    assert_equal(ws_p_ceiling[148, False](24), UInt32(6))
+    assert_equal(ws_p_ceiling[148, False](48), UInt32(3))
+    assert_equal(ws_p_ceiling[148, False](96), UInt32(1))
+    assert_equal(ws_p_ceiling[148, False](149), UInt32(1))
 
     # The WS-G ceiling matches `ws_p_ceiling` inside the one-wave sweep and
     # follows the one-wave split past it. Raw grids 128 and 256 are Inkling
     # decode at batch 32 and 64 with 4 KV heads.
-    assert_equal(_ws_g_p_ceiling[148](24), UInt32(37))
-    assert_equal(_ws_g_p_ceiling[148](32), UInt32(4))
-    assert_equal(_ws_g_p_ceiling[148](64), UInt32(2))
-    assert_equal(_ws_g_p_ceiling[148](128), UInt32(1))
-    assert_equal(_ws_g_p_ceiling[148](256), UInt32(1))
+    assert_equal(_ws_g_p_ceiling[148, True](24), UInt32(37))
+    assert_equal(_ws_g_p_ceiling[148, True](32), UInt32(4))
+    assert_equal(_ws_g_p_ceiling[148, True](64), UInt32(2))
+    assert_equal(_ws_g_p_ceiling[148, True](128), UInt32(1))
+    assert_equal(_ws_g_p_ceiling[148, True](256), UInt32(1))
 
     # The `_bucket_ws` saturation guard. A `by_cache` of 0 is a cache too short
     # for a rung, which is the only cache the guard applies to.
@@ -573,20 +572,33 @@ def main() raises:
     # an exact multiple: rung 4, capped by the ceiling.
     assert_equal(_auto_p[SM_COUNT](4, 2 * SM_COUNT), 3)
 
+    # Without over-subscription the ceiling binds where the key-count ramp
+    # used to win. `by_cache` is 8 throughout: the 4096 visible keys of the
+    # measured sliding-window model over the 1Q 512-key divisor, which is what
+    # split every one of these shapes into 8 partitions before the mask gate.
+    assert_equal(_auto_p[SM_COUNT, False](8, 12), 8)
+    assert_equal(_auto_p[SM_COUNT, False](8, 24), 6)
+    assert_equal(_auto_p[SM_COUNT, False](8, 48), 3)
+    assert_equal(_auto_p[SM_COUNT, False](8, 96), 1)
+    # An unbounded mask keeps the 8 the ramp asks for at every one of them.
+    for rg in [12, 24, 48, 96]:
+        assert_equal(_auto_p[SM_COUNT, True](8, rg), 8)
+
     with DeviceContext() as ctx:
-        comptime if MASK == 0:
-            execute_combine_test[NullMask, DEPTH](NullMask(), ctx)
-        elif MASK == 1:
-            execute_combine_test[CausalMask, DEPTH](CausalMask(), ctx)
-        elif MASK == 2:
-            execute_combine_test[ChunkedMask[CHUNK], DEPTH](
-                ChunkedMask[CHUNK](), ctx
-            )
-        elif MASK == 3:
-            execute_combine_test[SlidingWindowCausalMask[SW_WINDOW], DEPTH](
-                SlidingWindowCausalMask[SW_WINDOW](), ctx
-            )
-        else:
-            execute_combine_test[SlidingWindowNonCausalMask[SW_WINDOW], DEPTH](
-                SlidingWindowNonCausalMask[SW_WINDOW](), ctx
-            )
+        comptime match MASK:
+            case 0:
+                execute_combine_test[NullMask, DEPTH](NullMask(), ctx)
+            case 1:
+                execute_combine_test[CausalMask, DEPTH](CausalMask(), ctx)
+            case 2:
+                execute_combine_test[ChunkedMask[CHUNK], DEPTH](
+                    ChunkedMask[CHUNK](), ctx
+                )
+            case 3:
+                execute_combine_test[SlidingWindowCausalMask[SW_WINDOW], DEPTH](
+                    SlidingWindowCausalMask[SW_WINDOW](), ctx
+                )
+            case _:
+                execute_combine_test[
+                    SlidingWindowNonCausalMask[SW_WINDOW], DEPTH
+                ](SlidingWindowNonCausalMask[SW_WINDOW](), ctx)

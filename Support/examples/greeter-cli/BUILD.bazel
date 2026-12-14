@@ -49,6 +49,13 @@ modular_cc_binary(
         "**/*.cpp",
         "**/*.h",
     ]),
+    # OptTable.inc includes these through DRIVER_OPTIONS_PATH.
+    additional_compiler_inputs = [
+        "Bye/ByeOptions.inc",
+        "DriverOptions.inc",
+        "Hi/HiOptions.inc",
+    ],
+    local_includes = ["."],
     deps = [
         ":Bye.inc_files",
         ":Hi.inc_files",

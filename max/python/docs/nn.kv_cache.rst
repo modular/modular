@@ -20,16 +20,25 @@ Cache configuration
    :template: autosummary/class.rst
 
    CacheLeafParamInterface
+   HostStagingAlloc
+   KVCacheAssignments
    KVCacheBuffer
+   KVCacheBufferInterface
+   KVCacheContextParallel
    KVCacheParamInterface
    KVCacheParams
+   KVCacheGroupId
    MHAKVCacheParams
    MLAKVCacheParams
    MSAKVCacheParams
    KVCacheQuantizationConfig
    KVConnectorType
+   KVConnectorConfigInterface
+   NullKVConnectorConfig
    KVCacheMemory
+   MultiKVCacheBuffer
    MultiKVCacheParams
+   StaticKVPages
 
 Cache inputs
 ------------
@@ -52,6 +61,8 @@ Recurrent state
    :toctree: generated
    :template: autosummary/class.rst
 
+   CacheLeafKind
+   KVLeafRegion
    PagedKVLeafRegion
    RecurrentKVLeafRegion
    RecurrentLeafInputs
@@ -59,6 +70,7 @@ Recurrent state
    RecurrentStateInputsPerDevice
    RecurrentStateParams
    RecurrentStateRegion
+   ScratchRecurrentKVLeafRegion
 
 Attention dispatch
 ------------------
@@ -92,7 +104,8 @@ Constants
    :toctree: generated
    :template: autosummary/data.rst
 
-   PACKED_PAGE_STRIDE
+   KVHashAlgo
+   MIXED_STEP_SPLIT_SIZE
 
 Functions
 ---------
@@ -106,6 +119,9 @@ Functions
    compute_max_seq_len_fitting_in_cache
    compute_num_device_blocks
    estimated_memory_size
+   max_pages_per_request
+   packed_page_stride
    padded_lut_cols
    recurrent_leaf
+   recurrent_leaves
    spec_decode_cache_slack

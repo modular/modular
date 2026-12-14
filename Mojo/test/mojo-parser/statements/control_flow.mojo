@@ -102,6 +102,50 @@ def test_if_case_or(a: Int, b: Int):
         var miss: Int
 
 
+# CHECK-LABEL: lit.fn @"test_if_multiple_clauses
+# CHECK:       hlcf.if
+# CHECK:         hlcf.match {
+# CHECK:           %{{.*}} = lit.var.decl "value"
+# CHECK:           hlcf.match.complete
+# CHECK:         } else {
+# CHECK:           %miss = lit.var.decl "miss"
+def test_if_multiple_clauses(enabled: Bool, opt: Optional[Int]):
+    if enabled;
+        case .some(value) = opt;
+        value > 0:
+        _ = value
+    else:
+        var miss: Int
+
+
+# CHECK-LABEL: lit.fn @"test_if_multiple_clauses_elif
+# CHECK:       hlcf.if
+# CHECK:         hlcf.match {
+# CHECK:           hlcf.match.complete
+# CHECK:         } else {
+# CHECK:           hlcf.if
+# CHECK:             %elif_arm = lit.var.decl "elif_arm"
+def test_if_multiple_clauses_elif(
+    enabled: Bool, value: Optional[Int], fallback: Bool, also_fallback: Bool
+):
+    if enabled;
+      case .some(value) = value:
+        _ = value
+    elif fallback;
+      also_fallback:
+        var elif_arm: Int
+    else:
+        var else_arm: Int
+
+
+# CHECK-LABEL: lit.fn @"test_comptime_if_multiple_clauses
+# CHECK:       hlcf.comptime.if
+def test_comptime_if_multiple_clauses[T: AnyType, enabled: Bool]():
+    comptime if enabled;
+      case == Int = T:
+        pass
+
+
 # CHECK-LABEL: lit.fn @"test_constant
 def test_constant(a: Bool) -> Bool:
     # CHECK: [[FOUR:%.*]] = kgen.param.constant{{.*}}4
@@ -165,7 +209,7 @@ def if_try(p: Bool):
     # CHECK:      [[TEST_P_SB:%.*]] = lit.call {{.*}}@"__mlir_bool__{{.*}}"(%p)
     # CHECK-NEXT: hlcf.if [[TEST_P_SB]] {
     # CHECK-NEXT:   %e = lit.var.decl {{.*}} !lit.ref<!Error,
-    # CHECK-NEXT:   lit.try %e : {{.*}} {
+    # CHECK-NEXT:   lit.try {
     # CHECK-NEXT:     %b = lit.var.decl "b"  var
     # CHECK-NEXT:     kgen.param.constant: !alias_Int1 = <rebind(:!Int {:scalar<index> 1})>
     # CHECK-NEXT:     lit.ref.store
@@ -457,20 +501,17 @@ def for_range_loop():
     # CHECK-NEXT: [[IMMREF:%.*]] = lit.ref.immut %value_iter_list
     # CHECK-NEXT: [[ITER:%.*]] = lit.call {{.*}}__iter__{{.*}}([[IMMREF]], %$ITER)
     for item in value_iter_list:
-        # CHECK: lit.loop {
-        # CHECK-NEXT:  [[ANON:%.*]] = lit.var.decl "anonymous*"
-        # CHECK-NEXT:   %__call_error_tmp__ = lit.var.decl
-        # CHECK-NEXT:   lit.try %__call_error_tmp__
-        # CHECK-NEXT:    lit.call {{.*}}__next__{{.*}}(%$ITER, %__call_error_tmp__, [[ANON]])
-        # CHECK-NEXT:    lit.try.yield
-        # CHECK-NEXT:        } except {
-        # CHECK-NEXT:  lit.loop.break.else
-        # CHECK: } {suppressWarnings = true}
+        # CHECK-NEXT: lit.loop {
+        # CHECK-NEXT:  %__try_error__ = lit.var.decl
         # CHECK-NEXT:  %item = lit.var.decl
-        # CHECK: [[TMP:%.*]] = lit.ref.load %item
-        # CHECK-NEXT: [[TMPR:%.*]] = kgen.rebind [[TMP]]
-        # CHECK-NEXT: [[TMPREF:%.*]] = lit.ref.load [[TMPR]]
-        # CHECK-NEXT: lit.call{{.*}}use{{.*}}([[TMPREF]])
+        # CHECK-NEXT:  %__call_result_tmp__ = lit.var.decl
+        # CHECK-NEXT:  lit.call {{.*}}__next__{{.*}}(%$ITER, %__try_error__, %__call_result_tmp__)
+        # CHECK-NEXT:  hlcf.if
+        # CHECK-NEXT:  lit.ownership.mark_consumed %__call_result_tmp__
+        # CHECK-NEXT:  lit.loop.break.else
+        # CHECK: [[TMPR:%.*]] = kgen.rebind %item
+        # CHECK-NEXT: [[TMP:%.*]] = lit.ref.load [[TMPR]]
+        # CHECK-NEXT: lit.call{{.*}}use{{.*}}([[TMP]])
         # CHECK-NEXT: lit.loop.continue
         use(item)
     else:
@@ -499,10 +540,10 @@ def for_range_ref_loop(imm_list_ref_iter: ListWithRefIter,
     # CHECK-NEXT: %$ITER = lit.var.decl "$ITER" synth
     # CHECK-NEXT: [[ITER:%.*]] = lit.call {{.*}}__iter__{{.*}}(%mut_list_ref_iter, %$ITER)
     for ref item in mut_list_ref_iter:
-        # CHECK: lit.loop {
-        # CHECK-NEXT: %__ref_result_tmp__ = lit.var.decl
-        # CHECK-NEXT: %__call_error_tmp__ = lit.var.decl
-        # CHECK:   lit.call {{.*}}RefIter::@"__next__{{.*}}(%$ITER, %__call_error_tmp__, %__ref_result_tmp__)
+        # CHECK-NEXT: lit.loop {
+        # CHECK-NEXT: %__try_error__ = lit.var.decl
+        # CHECK-NEXT: %__call_result_tmp__ = lit.var.decl
+        # CHECK:   lit.call {{.*}}RefIter::@"__next__{{.*}}(%$ITER, %__try_error__, %__call_result_tmp__)
 
         # CHECK:   %item = lit.var.decl "item" ref
 
@@ -544,16 +585,16 @@ struct IterRange(Iterator, ImplicitlyCopyable):
 def induction_var_scope():
     # CHECK: lit.loop {
     for item in IterRange(0):
-        # CHECK: __next__
         # CHECK: %item = lit.var.decl "item"
+        # CHECK: __next__
         # CHECK: lit.ref.load %item
         # CHECK: lit.ref.store %{{.*}}, %g
         var g = item
 
     # CHECK: lit.loop {
     for (var item) in IterRange(0):
-        # CHECK: __next__
         # CHECK: %item = lit.var.decl "item"
+        # CHECK: __next__
         # CHECK: lit.ref.load %item
         var g = item
 
@@ -561,16 +602,16 @@ def induction_var_scope():
 def induction_var_scope_def() raises:
     # CHECK: lit.loop {
     for item in IterRange(0):
-        # CHECK: __next__
         # CHECK: %item = lit.var.decl "item"
+        # CHECK: __next__
         # CHECK: lit.ref.load %item
         # CHECK: lit.ref.store {{.*}}, %g
         var g = item
 
     # CHECK: lit.loop {
     for item in IterRange(0):
-        # CHECK: __next__
         # CHECK: %item = lit.var.decl "item"
+        # CHECK: __next__
         # CHECK: lit.ref.load %item
         var g = item
 
@@ -592,4 +633,3 @@ def weird_llvm_dialect_op():
 #  var result = 0
 #  for i in iterable:
 #    result += i
-

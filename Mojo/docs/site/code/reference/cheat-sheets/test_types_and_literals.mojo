@@ -10,6 +10,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
+# DOC: Mojo/docs/site/reference/cheat-sheets/types-and-literals.mdx
 # test_types_and_literals.mojo
 # Tests for the Mojo "Types & Literals" cheat-sheet card.
 #
@@ -52,10 +53,10 @@ def test_float_to_int_truncates() raises:
 
 
 def test_bounds() raises:
-    assert_equal(UInt8.MAX, UInt8(255))
-    assert_equal(Int8.MIN, Int8(-128))
-    assert_equal(Float32.MAX, inf[DType.float32]())  # MAX is inf for floats
-    assert_true(Float32.MAX_FINITE < Float32.MAX)
+    assert_equal(UInt8.max, UInt8(255))
+    assert_equal(Int8.min, Int8(-128))
+    assert_equal(Float32.max, inf[DType.float32]())  # max is inf for floats
+    assert_true(Float32.max_finite < Float32.max)
     var n = nan[DType.float64]()
     assert_false(n == n)  # nan never equals itself
 
@@ -207,9 +208,12 @@ def test_optionals() raises:
     var bar: Optional[Int] = 42
     assert_equal(foo.or_else(0), 0)  # default fallback
     assert_equal(bar.or_else(0), 42)
-    assert_false(Bool(foo))  # check then access
-    assert_true(Bool(bar))
-    assert_equal(bar.value(), 42)
+    if case .some(_) = foo:  # check then access
+        raise Error("foo should be empty")
+    if case .some(value) = bar:
+        assert_equal(value, 42)
+    else:
+        raise Error("bar should hold a value")
 
 
 def test_empty_collections() raises:

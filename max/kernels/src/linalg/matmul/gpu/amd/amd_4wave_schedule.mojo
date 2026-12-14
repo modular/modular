@@ -59,6 +59,7 @@ calling kernel inserts an explicit bootstrap pair after the framework
 prologue to overwrite those quadrants with same-stage sub=0 data.
 """
 
+from std.builtin._enum import EnumLike
 from std.collections import List
 
 from .pipeline_body import PipelineBody
@@ -105,12 +106,11 @@ struct FourWaveOps(EnumLike, ScheduleOps):
     comptime MMA = Self(5)
     """MFMA quadrant compute op."""
 
-    # Op tags are open-ended Ints (`OpDesc.tag` interchange): schedules can
-    # carry tags this struct does not name, so the enum is not exhaustive
-    # and unknown tags map to discriminant -1 (never a valid case index).
+    # Op tags are open-ended Ints (`OpDesc.tag` interchange), so the enum is
+    # not exhaustive. An unknown tag maps past the case indices.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "LOAD_A".value,
         "LOAD_B".value,
         "COMPUTE".value,
@@ -124,8 +124,8 @@ struct FourWaveOps(EnumLike, ScheduleOps):
         "SCHEDULE_BARRIER".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].size, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -154,7 +154,7 @@ struct FourWaveOps(EnumLike, ScheduleOps):
             case Self.SCHEDULE_BARRIER.value:
                 return 10
             case _:
-                return -1
+                return self.value + ParameterList[Self._enum_case_names].length
 
     @inline(.always)
     def _unsafe_get_enum_payload[

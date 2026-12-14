@@ -38,9 +38,9 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, GridBlockLaunchConfig
 from std.math import align_up, ceildiv
-from std.sys import simd_width_of
+from std.sys import align_of, simd_width_of
 from std.utils import StaticTuple
 
 from layout import (
@@ -51,7 +51,7 @@ from layout import (
 )
 from layout._utils import make_amd_buffer_resource
 from layout.tile_tensor import stack_allocation
-from layout.tile_layout import col_major, row_major
+from layout.layout import col_major, row_major
 
 from linalg.arch.amd.block_scaled_mma import (
     CDNA4F8F6F4MatrixFormat,
@@ -247,7 +247,7 @@ struct MXFP4MoERoutedMatmul[
         var warp_m, warp_n = divmod(wid, Self.num_warps_n)
 
         # ---- Decode expert_id, build per-expert / per-block TileTensors ----
-        var expert_id_i32 = expert_ids[Coord(bx)]
+        var expert_id_i32 = expert_ids[bx]
 
         # TODO: confirm no production routing producer emits -1; if not,
         # drop the predicate and update the test fixtures to express
@@ -283,7 +283,7 @@ struct MXFP4MoERoutedMatmul[
         var a_bc = make_amd_buffer_resource(a_tt)
 
         # ---- SMEM for A ----
-        var a_smem = stack_allocation[DType.uint8, address_space=.SHARED](
+        var a_smem = stack_allocation[DType.uint8, address_space=.shared](
             row_major[Self.BM, Self.BK_BYTES]()
         )
 
@@ -304,7 +304,7 @@ struct MXFP4MoERoutedMatmul[
         comptime for i in range(a_loads_per_tile):
             var local_row = row_thread + i * load_thread_rows
             var sorted_row_idx = bx_m + local_row
-            var fused = sorted_token_ids[Coord(sorted_row_idx)]
+            var fused = sorted_token_ids[sorted_row_idx]
             var t = Int(fused & UInt32(0xFFFFFF))
             comptime if (
                 Self.INPUT_ROW_MODE._value == InputRowMode.TOKEN_ID._value
@@ -340,10 +340,9 @@ struct MXFP4MoERoutedMatmul[
                 )
                 var data = a_bc.load[.uint8, simd_width](Int32(a_byte_off))
                 var local_row = row_thread + i * load_thread_rows
-                var smem_byte_off = (
-                    local_row * Self.BK_BYTES + col_thread * simd_width
+                a_smem.store[alignment=align_of[DType.uint8]()](
+                    Coord(local_row, col_thread * simd_width), data
                 )
-                a_smem.raw_store[width=simd_width](smem_byte_off, data)
             barrier()
 
             # 2. Per-warp inner: scale-pack loop, ds_read A, load B + scales, MFMA.
@@ -371,9 +370,10 @@ struct MXFP4MoERoutedMatmul[
                             .vectorize[1, Self.FRAG_W_BYTES]()
                             .distribute[lane_layout](lane_id())
                         )
-                        a_frags[ikxdl * Self.num_m_mmas + m] = a_frag.raw_load[
-                            width=Self.FRAG_W_BYTES
-                        ](0)
+                        a_frags[ikxdl * Self.num_m_mmas + m] = a_frag.load[
+                            width=Self.FRAG_W_BYTES,
+                            alignment=align_of[DType.uint8](),
+                        ](Coord(0, 0))
 
                 var b_frags = StaticTuple[
                     SIMD[.uint8, Self.FRAG_W_BYTES],
@@ -439,7 +439,7 @@ struct MXFP4MoERoutedMatmul[
                     + i
                 )
                 var sorted_row_idx = bx_m + local_row
-                var fused = sorted_token_ids[Coord(sorted_row_idx)]
+                var fused = sorted_token_ids[sorted_row_idx]
                 var t = Int(fused & UInt32(0xFFFFFF))
                 var s = Int(fused >> UInt32(24))
                 c_dst_rows[i] = t * Self.topk + s
@@ -455,9 +455,7 @@ struct MXFP4MoERoutedMatmul[
                 var acc = c_acc[m_mma * Self.num_n_mmas + n_mma]
                 comptime for i in range(Self.C_FRAG_SIZE):
                     if row_valids[i]:
-                        c[Coord(c_dst_rows[i], c_col)] = acc[i].cast[
-                            out_dtype
-                        ]()
+                        c[c_dst_rows[i], c_col] = acc[i].cast[out_dtype]()
 
 
 # Thin host-launchable wrapper around `MXFP4MoERoutedMatmul.run`.
@@ -504,14 +502,14 @@ def _mxfp4_moe_matmul_routed_kernel[
     EIEngine: TensorEngine,
 ](
     c: TileTensor[mut=True, out_dtype, CLayout, MutAnyOrigin, Engine=CEngine],
-    a: TileTensor[.uint8, ALayout, ImmutAnyOrigin, Engine=AEngine],
-    b_pre: TileTensor[.uint8, BLayout, ImmutAnyOrigin, Engine=BEngine],
-    sfa_pre: TileTensor[.uint8, SFALayout, ImmutAnyOrigin, Engine=SFAEngine],
-    sfb_pre: TileTensor[.uint8, SFBLayout, ImmutAnyOrigin, Engine=SFBEngine],
+    a: TileTensor[.uint8, ALayout, ImmAnyOrigin, Engine=AEngine],
+    b_pre: TileTensor[.uint8, BLayout, ImmAnyOrigin, Engine=BEngine],
+    sfa_pre: TileTensor[.uint8, SFALayout, ImmAnyOrigin, Engine=SFAEngine],
+    sfb_pre: TileTensor[.uint8, SFBLayout, ImmAnyOrigin, Engine=SFBEngine],
     sorted_token_ids: TileTensor[
-        .uint32, STILayout, ImmutAnyOrigin, Engine=STIEngine
+        .uint32, STILayout, ImmAnyOrigin, Engine=STIEngine
     ],
-    expert_ids: TileTensor[.int32, EILayout, ImmutAnyOrigin, Engine=EIEngine],
+    expert_ids: TileTensor[.int32, EILayout, ImmAnyOrigin, Engine=EIEngine],
     num_tokens: Int32,
     size_expert_ids: Int32,
 ):
@@ -649,8 +647,10 @@ def mxfp4_moe_matmul_amd_routed[
         expert_ids,
         Int32(num_tokens),
         Int32(size_expert_ids),
-        grid_dim=(ceildiv(N, Kernel.BN), size_expert_ids),
-        block_dim=Kernel.num_threads,
+        execution_config=GridBlockLaunchConfig(
+            grid_dim=(ceildiv(N, Kernel.BN), size_expert_ids),
+            block_dim=Kernel.num_threads,
+        ),
     )
 
 

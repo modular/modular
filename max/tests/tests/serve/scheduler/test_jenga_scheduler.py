@@ -386,15 +386,22 @@ def test_jenga_sliding_leaf_holds_only_its_window() -> None:
     )
 
     # Both leaves cover the whole sequence in the lookup table the kernel
-    # reads; only the sliding one repeats the null page (block 0) across the
-    # positions that have fallen out of its window.
+    # reads; only the sliding one repeats its null page across the positions
+    # that have fallen out of its window.
     prompt_pages = ceildiv(isl, PAGE_SIZE)
+    null = next(
+        block.bid
+        for leaf_id, block in kv_cache.pools[0].null_little_blocks.items()
+        if leaf_id.startswith("sliding")
+    )
     assert len(sliding) == len(full) == prompt_pages
-    assert len(set(sliding) - {0}) == ceildiv(WINDOW_SIZE, PAGE_SIZE)
+    assert len(set(sliding) - {null}) == ceildiv(WINDOW_SIZE, PAGE_SIZE)
     assert len(set(full)) == prompt_pages
 
     # Huge blocks charge for what each leaf actually holds: the sliding leaf's
-    # page fills a whole huge block, the full leaf's is a fraction of one.
+    # page fills a whole huge block, the full leaf's is a fraction of one. The
+    # count leaves out each leaf's pinned huge block, whose first page is its
+    # null page and whose rest the full leaf fills first.
     huge = kv_cache.block_count()
     full_pages_per_huge = (
         kv_cache.little_block_count()[
@@ -402,8 +409,8 @@ def test_jenga_sliding_leaf_holds_only_its_window() -> None:
         ].total
         // huge.total
     )
-    assert huge.total - huge.free == ceildiv(WINDOW_SIZE, PAGE_SIZE) + ceildiv(
-        prompt_pages, full_pages_per_huge
+    assert huge.total - huge.free == ceildiv(WINDOW_SIZE, PAGE_SIZE) + (
+        ceildiv(prompt_pages + 1, full_pages_per_huge) - 1
     )
 
 
@@ -418,11 +425,11 @@ def test_jenga_rejects_a_max_seq_len_that_cannot_fit() -> None:
     with pytest.raises(RuntimeError) as e:
         create_scheduler(True, num_huge_pages=8, max_seq_len=1000)
 
-    # 7 allocatable huge blocks: 4 go to the sliding leaf (its 25-token
+    # 8 huge blocks: 5 go to the sliding leaf (its null page, and its 25-token
     # window spans 4 pages of 10 once it starts mid-page), leaving 3 for the
-    # full leaf at 16 pages of 10 tokens each.
+    # full leaf at 16 pages of 10 tokens each, one of them its null page.
     assert "Insufficient cache memory" in str(e.value)
-    assert "Reduce --max-length to at most 480" in str(e.value)
+    assert "Reduce --max-length to at most 470" in str(e.value)
 
 
 def _three_leaf_params() -> MultiKVCacheParams:
@@ -461,7 +468,7 @@ def test_jenga_keeps_admitting_while_touched_huge_blocks_hold_free_pages() -> (
     )
     kv_cache = scheduler.batch_constructor.kv_cache
     assert isinstance(kv_cache, JengaKVCacheManager)
-    assert kv_cache.block_count().total == 11
+    assert kv_cache.block_count().total == 9
 
     for pass_idx in range(4):
         for i in range(48):

@@ -21,8 +21,8 @@ from max.algorithm import sync_parallelize
 from max.algorithm.functional import _get_num_workers
 from std.math.math import min as _min
 
-from std.utils.index import IndexList, StaticTuple
-from std.utils.coord import Coord, coord_to_index_list
+from std.utils.index import StaticTuple
+from std.utils.coord import Coord
 
 from max.algorithm.reduction import _get_nd_indices_from_flat_index
 
@@ -36,19 +36,29 @@ from max.algorithm.reduction import _get_nd_indices_from_flat_index
 def _reduce_generator_cpu[
     num_reductions: Int,
     init_type: DType,
-    input_0_fn: def[dtype: DType, width: Int](Coord) capturing[_] -> SIMD[
-        dtype, width
-    ],
-    output_0_fn: def[dtype: DType, width: SIMDLength](
+    InputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[dtype: DType, width: Int](Coord) -> SIMD[dtype, width],
+    OutputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[dtype: DType, width: SIMDLength](
         Coord, StaticTuple[SIMD[dtype, width], num_reductions]
-    ) capturing[_] -> None,
-    reduce_function: def[ty: DType, width: SIMDLength, reduction_idx: Int](
+    ) -> None,
+    ReduceFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[ty: DType, width: SIMDLength, reduction_idx: Int](
         SIMD[ty, width], SIMD[ty, width]
-    ) capturing[_] -> SIMD[ty, width],
-    /,
+    ) -> SIMD[ty, width],
+    //,
     *,
     reduce_dim: Int,
-](shape_coord: Coord, init: StaticTuple[Scalar[init_type], num_reductions],):
+](
+    shape: Coord,
+    init: StaticTuple[Scalar[init_type], num_reductions],
+    input_0_fn: InputFnType,
+    output_0_fn: OutputFnType,
+    reduce_function: ReduceFnType,
+):
     """Reduce the given tensor using the given reduction function on CPU. The
     num_reductions parameter enables callers to execute fused reductions. The
     reduce_0_fn and output_0_fn should be implemented in a way which routes
@@ -57,75 +67,71 @@ def _reduce_generator_cpu[
     Parameters:
         num_reductions: The number of fused reductions to perform.
         init_type: The initial accumulator value for each reduction.
-        input_0_fn: The lambda to use to access the incoming tensor.
-        output_0_fn: The lambda to use to storing to the output tensor.
-        reduce_function: The lambda implementing the reduction.
+        InputFnType: The type of `input_0_fn` (inferred).
+        OutputFnType: The type of `output_0_fn` (inferred).
+        ReduceFnType: The type of `reduce_function` (inferred).
         reduce_dim: The dimension we are reducing.
 
     Args:
-        shape_coord: The shape of the tensor we are reducing.
+        shape: The shape of the tensor we are reducing.
         init: The value to start the reduction from.
+        input_0_fn: The lambda to use to access the incoming tensor.
+        output_0_fn: The lambda to use to store to the output tensor.
+        reduce_function: The lambda implementing the reduction.
+
+    Constraints:
+        The shape `Coord` must be flat (no nested `Coord` elements).
     """
+    comptime assert type_of(
+        shape
+    ).is_flat, "`_reduce_generator_cpu` requires a flat `Coord` shape"
 
-    # The inner/outer reduction helpers index the shape by a runtime
-    # `reduce_dim`, which a `Coord` does not support, so convert to an
-    # `IndexList` at the boundary.
-    var shape = coord_to_index_list(shape_coord)
-
-    comptime rank = shape.size
+    comptime rank = type_of(shape).rank
 
     comptime reduce_dim_normalized = (
         rank + reduce_dim
     ) if reduce_dim < 0 else reduce_dim
 
-    comptime if shape.size == 1:
-        _reduce_along_inner_dimension[
-            num_reductions,
-            init_type,
-            input_0_fn,
-            output_0_fn,
-            reduce_function,
-            reduce_dim=reduce_dim_normalized,
-        ](shape, init)
+    comptime if rank == 1:
+        _reduce_along_inner_dimension[reduce_dim=reduce_dim_normalized](
+            shape, init, input_0_fn, output_0_fn, reduce_function
+        )
     else:
         comptime if rank - 1 == reduce_dim_normalized:
-            _reduce_along_inner_dimension[
-                num_reductions,
-                init_type,
-                input_0_fn,
-                output_0_fn,
-                reduce_function,
-                reduce_dim=reduce_dim_normalized,
-            ](shape, init)
+            _reduce_along_inner_dimension[reduce_dim=reduce_dim_normalized](
+                shape, init, input_0_fn, output_0_fn, reduce_function
+            )
         else:
-            _reduce_along_outer_dimension[
-                num_reductions,
-                init_type,
-                input_0_fn,
-                output_0_fn,
-                reduce_function,
-                reduce_dim=reduce_dim_normalized,
-            ](shape, init)
+            _reduce_along_outer_dimension[reduce_dim=reduce_dim_normalized](
+                shape, init, input_0_fn, output_0_fn, reduce_function
+            )
 
 
 def _reduce_along_inner_dimension[
     num_reductions: Int,
     init_type: DType,
-    input_0_fn: def[dtype: DType, width: Int](Coord) capturing[_] -> SIMD[
-        dtype, width
-    ],
-    output_0_fn: def[dtype: DType, width: SIMDLength](
+    InputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[dtype: DType, width: Int](Coord) -> SIMD[dtype, width],
+    OutputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[dtype: DType, width: SIMDLength](
         Coord, StaticTuple[SIMD[dtype, width], num_reductions]
-    ) capturing[_] -> None,
-    reduce_function: def[ty: DType, width: SIMDLength, reduction_idx: Int](
+    ) -> None,
+    ReduceFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[ty: DType, width: SIMDLength, reduction_idx: Int](
         SIMD[ty, width], SIMD[ty, width]
-    ) capturing[_] -> SIMD[ty, width],
-    /,
+    ) -> SIMD[ty, width],
+    //,
     *,
     reduce_dim: Int,
 ](
-    shape: IndexList[_, element_type=.int64],
+    shape: Coord,
     init_value: StaticTuple[Scalar[init_type], num_reductions],
+    input_0_fn: InputFnType,
+    output_0_fn: OutputFnType,
+    reduce_function: ReduceFnType,
 ):
     """Reduces the innermost (or specified) dimension of a tensor using SIMD-
     vectorized accumulation with optional parallelism across rows.
@@ -133,20 +139,23 @@ def _reduce_along_inner_dimension[
     Parameters:
         num_reductions: The number of fused reductions to perform.
         init_type: The dtype of the initial accumulator value.
-        input_0_fn: The lambda to use to access the incoming tensor.
-        output_0_fn: The lambda to use to store to the output tensor.
-        reduce_function: The lambda implementing the reduction.
+        InputFnType: The type of `input_0_fn` (inferred).
+        OutputFnType: The type of `output_0_fn` (inferred).
+        ReduceFnType: The type of `reduce_function` (inferred).
         reduce_dim: The dimension being reduced.
 
     Args:
         shape: The shape of the tensor being reduced.
         init_value: The initial accumulator value for each reduction.
+        input_0_fn: The lambda to use to access the incoming tensor.
+        output_0_fn: The lambda to use to store to the output tensor.
+        reduce_function: The lambda implementing the reduction.
     """
-    var total_size: Int = shape.flattened_length()
+    var total_size = Int(shape.product())
     if total_size == 0:
         return
 
-    var reduce_dim_size = shape[reduce_dim]
+    var reduce_dim_size = Int(shape[reduce_dim])
 
     var parallelism_size: Int = total_size // reduce_dim_size
 
@@ -167,9 +176,9 @@ def _reduce_along_inner_dimension[
     def simd_reduce_helper_fn[
         in_width: SIMDLength,
         out_width: Int,
-    ](
-        in_acc_tup: StaticTuple[SIMD[init_type, in_width], num_reductions]
-    ) -> StaticTuple[SIMD[init_type, out_width], num_reductions]:
+    ](in_acc_tup: StaticTuple[SIMD[init_type, in_width], num_reductions]) {
+        imm
+    } -> StaticTuple[SIMD[init_type, out_width], num_reductions]:
         var out_acc_tup = StaticTuple[
             SIMD[init_type, out_width], num_reductions
         ]()
@@ -179,9 +188,9 @@ def _reduce_along_inner_dimension[
             @inline(.always)
             def reduce_wrapper[
                 width: SIMDLength
-            ](lhs: SIMD[init_type, width], rhs: SIMD[init_type, width]) -> SIMD[
-                init_type, width
-            ]:
+            ](lhs: SIMD[init_type, width], rhs: SIMD[init_type, width]) {
+                imm
+            } -> SIMD[init_type, width]:
                 return reduce_function[init_type, width, i](lhs, rhs)
 
             out_acc_tup[i] = in_acc_tup[i].reduce[out_width](reduce_wrapper)
@@ -196,7 +205,7 @@ def _reduce_along_inner_dimension[
             # it is the dimension being iterated over. In our case we don't know
             # this yet so we do have to calculate the extra one.
             var indices = _get_nd_indices_from_flat_index(
-                flat_index, Coord(shape), reduce_dim
+                flat_index, shape, reduce_dim
             )
 
             @inline(.always)
@@ -291,21 +300,28 @@ def _reduce_along_inner_dimension[
 def _reduce_along_outer_dimension[
     num_reductions: Int,
     init_type: DType,
-    input_0_fn: def[dtype: DType, width: Int](Coord) capturing[_] -> SIMD[
-        dtype, width
-    ],
-    output_0_fn: def[dtype: DType, width: SIMDLength](
+    InputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[dtype: DType, width: Int](Coord) -> SIMD[dtype, width],
+    OutputFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[dtype: DType, width: SIMDLength](
         Coord, StaticTuple[SIMD[dtype, width], num_reductions]
-    ) capturing[_] -> None,
-    reduce_function: def[ty: DType, width: SIMDLength, reduction_idx: Int](
+    ) -> None,
+    ReduceFnType: ImplicitlyCopyable
+    & RegisterPassable
+    & def[ty: DType, width: SIMDLength, reduction_idx: Int](
         SIMD[ty, width], SIMD[ty, width]
-    ) capturing[_] -> SIMD[ty, width],
-    /,
+    ) -> SIMD[ty, width],
+    //,
     *,
     reduce_dim: Int,
 ](
-    shape: IndexList[_, element_type=.int64],
+    shape: Coord,
     init: StaticTuple[Scalar[init_type], num_reductions],
+    input_0_fn: InputFnType,
+    output_0_fn: OutputFnType,
+    reduce_function: ReduceFnType,
 ):
     """Reduce the given tensor using the given reduction function. The
     num_reductions parameter enables callers to execute fused reductions. The
@@ -315,28 +331,31 @@ def _reduce_along_outer_dimension[
     Parameters:
         num_reductions: The number of fused reductions to execute in parallel.
         init_type: The initial accumulator value for each reduction.
-        input_0_fn: The lambda to use to access the incoming tensor.
-        output_0_fn: The lambda to use to storing to the output tensor.
-        reduce_function: The lambda implementing the reduction.
+        InputFnType: The type of `input_0_fn` (inferred).
+        OutputFnType: The type of `output_0_fn` (inferred).
+        ReduceFnType: The type of `reduce_function` (inferred).
         reduce_dim: The dimension we are reducing.
 
     Args:
         shape: The shape of the tensor we are reducing
         init: The value to start the reduction from.
+        input_0_fn: The lambda to use to access the incoming tensor.
+        output_0_fn: The lambda to use to store to the output tensor.
+        reduce_function: The lambda implementing the reduction.
     """
-    comptime rank = shape.size
-    comptime dtype = init.element_type
+    comptime rank = type_of(shape).rank
+    comptime dtype = init.T
 
     # Compute the number of workers to allocate based on ALL work, not just
     # the dimensions we split across.
     comptime simd_width = simd_width_of[dtype]()
 
-    var total_size: Int = shape.flattened_length()
+    var total_size = Int(shape.product())
     if total_size == 0:
         return
 
-    var reduce_dim_size = shape[reduce_dim]
-    var inner_dim = shape[rank - 1]
+    var reduce_dim_size = Int(shape[reduce_dim])
+    var inner_dim = Int(shape[rank - 1])
 
     # parallelize across slices of the input, where a slice is [reduce_dim, inner_dim]
     # the slice is composed of [reduce_dim, simd_width] chunks
@@ -370,7 +389,7 @@ def _reduce_along_outer_dimension[
 
                 var reduce_vector_idx = slice_idx * inner_dim + inner_dim_idx
                 var indices = _get_nd_indices_from_flat_index(
-                    reduce_vector_idx, Coord(shape), reduce_dim
+                    reduce_vector_idx, shape, reduce_dim
                 )
                 for reduce_dim_idx in range(reduce_dim_size):
                     indices.replace_dynamic[reduce_dim](reduce_dim_idx)

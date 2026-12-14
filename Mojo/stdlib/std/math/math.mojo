@@ -22,27 +22,30 @@ from std.math import floor
 from std.sys import (
     CompilationTarget,
     bit_width_of,
-    is_amd_gpu,
-    is_apple_gpu,
     is_gpu,
-    is_nvidia_gpu,
     llvm_intrinsic,
     simd_width_of,
     size_of,
 )
-from std.sys._assembly import inlined_assembly
 from std.ffi import _external_call_const
-from std.sys.info import _is_sm_9x_or_newer, is_32bit
+from std.sys.info import is_32bit
 
 from std.algorithm import vectorize
 from std.bit import count_leading_zeros, count_trailing_zeros
-from std.builtin.dtype import _integral_type_of
+from std.builtin.dtype import (
+    _int_type_of_width,
+    _integral_type_of,
+    _uint_type_of_width,
+)
+from std.os import abort
 from std.simd import _modf, _simd_apply
 from std.collections import Span
+from std.complex import ComplexSIMD
 from . import pi, inf, isfinite, isinf, isnan, nan, nextafter
 
 from std.utils.numerics import FPUtils, isnan, nan
 from std.memory import bitcast
+from std.utils.fast_div import FastDiv
 from std.utils.static_tuple import StaticTuple
 
 from std._plugin import CurrentPlugin
@@ -114,28 +117,6 @@ def ceildiv[T: CeilDivable, //](numerator: T, denominator: T) -> T:
     return numerator.__ceildiv__(denominator)
 
 
-@inline(.always)
-def ceildiv[
-    T: CeilDivableRaising, //
-](numerator: T, denominator: T) raises -> T:
-    """Return the rounded-up result of dividing numerator by denominator, potentially raising.
-
-    Parameters:
-        T: A type that support floor division.
-
-    Args:
-        numerator: The numerator.
-        denominator: The denominator.
-
-    Returns:
-        The ceiling of dividing numerator by denominator.
-
-    Raises:
-        If the operation fails.
-    """
-    return numerator.__ceildiv__(denominator)
-
-
 # NOTE: this overload is needed because IntLiteral promotes to a runtime type
 # before overload resolution.
 @always_inline("builtin")
@@ -197,13 +178,37 @@ def _sqrt_int(x: Int) -> Int:
     return r
 
 
-@inline(.always)
-def _sqrt_nvvm(x: SIMD, out res: type_of(x)):
-    comptime assert x.dtype == .float32, "must be DType.float32"
-    res = {}
+comptime _UnaryMathPluginHookFnType = def[dtype: DType, width: SIMDLength, //](
+    SIMD[dtype, width]
+) thin -> SIMD[dtype, width]
+"""Plugin-hook signature for `PluginHooks.unary_math_fn`."""
 
-    comptime for i in range(x.length):
-        res[i] = _llvm_unary_fn["llvm.nvvm.sqrt.approx.ftz.f"](x[i])
+comptime _BinaryMathPluginHookFnType = def[dtype: DType, width: SIMDLength, //](
+    SIMD[dtype, width], SIMD[dtype, width]
+) thin -> SIMD[dtype, width]
+"""Plugin-hook signature for `PluginHooks.binary_math_fn`."""
+
+
+enum _UnaryMathOp(ImplicitlyCopyable):
+    """A `std.math` function that `PluginHooks.unary_math_fn` can lower."""
+
+    case exp
+    case exp2
+    case log
+    case log2
+    case sqrt
+    case rsqrt
+    case recip
+    case sin
+    case cos
+    case tanh
+    case round
+
+
+enum _BinaryMathOp(ImplicitlyCopyable):
+    """A two-argument function that `PluginHooks.binary_math_fn` can lower."""
+
+    case pow
 
 
 @inline(.always)
@@ -234,24 +239,13 @@ def sqrt[
         comptime for i in range(width):
             res[i] = Scalar[dtype](_sqrt_int(Int(x[i])))
         return res
-    elif is_nvidia_gpu():
-        comptime if dtype in (DType.float16, DType.bfloat16):
-            return _sqrt_nvvm(x.cast[.float32]()).cast[dtype]()
-        comptime if dtype == .float64:
-            # NVIDIA has no approximate f64 sqrt (`sqrt.approx.d` does not
-            # exist); use the IEEE correctly-rounded hardware sqrt via the
-            # generic intrinsic, which lowers to `sqrt.rn.f64`.
-            return _llvm_unary_fn["llvm.sqrt"](x)
-        return _sqrt_nvvm(x)
-    elif is_apple_gpu():
-        # AIR has no bf16 overload of `air.sqrt`; Metal rejects it outright,
-        # so round-trip through f32. The other `air.*` math intrinsics in this
-        # file need the same treatment for the same reason.
-        comptime if dtype == .bfloat16:
-            return _llvm_unary_fn["llvm.air.sqrt"](x.cast[.float32]()).cast[
-                dtype
-            ]()
-        return _llvm_unary_fn["llvm.air.sqrt"](x)
+
+    if __is_run_in_comptime_interpreter:
+        return _llvm_unary_fn["llvm.sqrt"](x)
+
+    comptime hook = CurrentPlugin.unary_math_fn[.sqrt, dtype, width]
+    comptime if hook:
+        return comptime (hook.value())(x)
 
     return _llvm_unary_fn["llvm.sqrt"](x)
 
@@ -259,20 +253,6 @@ def sqrt[
 # ===----------------------------------------------------------------------=== #
 # rsqrt
 # ===----------------------------------------------------------------------=== #
-
-
-@inline(.always)
-def _rsqrt_nvvm(x: SIMD, out res: type_of(x)):
-    comptime assert x.dtype in (
-        DType.float32,
-        DType.float64,
-    ), "must be f32 or f64 type"
-
-    comptime instruction = "llvm.nvvm.rsqrt.approx.ftz.f" if x.dtype == .float32 else "llvm.nvvm.rsqrt.approx.d"
-    res = {}
-
-    comptime for i in range(x.length):
-        res[i] = _llvm_unary_fn[instruction](x[i])
 
 
 @inline(.always)
@@ -295,24 +275,12 @@ def rsqrt[
         dtype.is_floating_point()
     ), "rsqrt requires floating point type"
 
-    comptime if is_nvidia_gpu():
-        comptime if dtype in (DType.float16, DType.bfloat16):
-            return _rsqrt_nvvm(x.cast[.float32]()).cast[dtype]()
+    if __is_run_in_comptime_interpreter:
+        return 1.0 / sqrt(x)
 
-        return _rsqrt_nvvm(x)
-    elif is_amd_gpu():
-        comptime if dtype in (DType.float16, DType.float32, DType.float64):
-            return _call_amdgcn_intrinsic[
-                String("llvm.amdgcn.rsq.", _get_amdgcn_type_suffix[dtype]())
-            ](x)
-
-        return rsqrt(x.cast[.float32]()).cast[dtype]()
-    elif is_apple_gpu():
-        comptime if dtype == .bfloat16:
-            return _llvm_unary_fn["llvm.air.rsqrt"](x.cast[.float32]()).cast[
-                dtype
-            ]()
-        return _llvm_unary_fn["llvm.air.rsqrt"](x)
+    comptime hook = CurrentPlugin.unary_math_fn[.rsqrt, dtype, width]
+    comptime if hook:
+        return comptime (hook.value())(x)
 
     return 1.0 / sqrt(x)
 
@@ -320,20 +288,6 @@ def rsqrt[
 # ===----------------------------------------------------------------------=== #
 # recip
 # ===----------------------------------------------------------------------=== #
-
-
-@inline(.always)
-def _recip_nvvm(x: SIMD, out res: type_of(x)):
-    comptime assert x.dtype in (
-        DType.float32,
-        DType.float64,
-    ), "must be f32 or f64 type"
-
-    comptime instruction = "llvm.nvvm.rcp.approx.ftz.f" if x.dtype == .float32 else "llvm.nvvm.rcp.approx.ftz.d"
-    res = {}
-
-    comptime for i in range(x.length):
-        res[i] = _llvm_unary_fn[instruction](x[i])
 
 
 @inline(.always)
@@ -356,18 +310,12 @@ def recip[
         dtype.is_floating_point()
     ), "recip requires floating point type"
 
-    comptime if is_nvidia_gpu():
-        comptime if dtype in (DType.float16, DType.bfloat16):
-            return _recip_nvvm(x.cast[.float32]()).cast[dtype]()
+    if __is_run_in_comptime_interpreter:
+        return 1.0 / x
 
-        return _recip_nvvm(x)
-    elif is_amd_gpu():
-        comptime if dtype in (DType.float16, DType.float32, DType.float64):
-            return _call_amdgcn_intrinsic[
-                String("llvm.amdgcn.rcp.", _get_amdgcn_type_suffix[dtype]())
-            ](x)
-
-        return recip(x.cast[.float32]()).cast[dtype]()
+    comptime hook = CurrentPlugin.unary_math_fn[.recip, dtype, width]
+    comptime if hook:
+        return comptime (hook.value())(x)
 
     return 1.0 / x
 
@@ -396,39 +344,20 @@ def exp2[
         the input SIMD vector.
     """
 
-    comptime if is_nvidia_gpu():
-        comptime if dtype == .float16:
-            comptime if _is_sm_9x_or_newer():
-                return _call_ptx_intrinsic[
-                    scalar_instruction="ex2.approx.f16",
-                    vector2_instruction="ex2.approx.f16x2",
-                    scalar_constraints="=h,h",
-                    vector_constraints="=r,r",
-                ](x)
-            else:
-                return _call_ptx_intrinsic[
-                    instruction="ex2.approx.f16", constraints="=h,h"
-                ](x)
-        elif dtype == .bfloat16 and _is_sm_9x_or_newer():
-            return _call_ptx_intrinsic[
-                scalar_instruction="ex2.approx.ftz.bf16",
-                vector2_instruction="ex2.approx.ftz.bf16x2",
-                scalar_constraints="=h,h",
-                vector_constraints="=r,r",
-            ](x)
-        elif dtype == .float32:
-            return _call_ptx_intrinsic[
-                instruction="ex2.approx.ftz.f32", constraints="=f,f"
-            ](x)
+    if __is_run_in_comptime_interpreter:
+        return _exp2_impl(x)
 
-    comptime if is_amd_gpu() and dtype in (DType.float16, DType.float32):
-        return _call_amdgcn_intrinsic[
-            String("llvm.amdgcn.exp2.", _get_amdgcn_type_suffix[dtype]())
-        ](x)
+    comptime hook = CurrentPlugin.unary_math_fn[.exp2, dtype, width]
+    comptime if hook:
+        return comptime (hook.value())(x)
 
-    comptime if is_apple_gpu() and dtype in (DType.float16, DType.float32):
-        return _llvm_unary_fn["llvm.air.exp2"](x)
+    return _exp2_impl(x)
 
+
+@inline(.always)
+def _exp2_impl[
+    dtype: DType, width: SIMDLength, //
+](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
     comptime if dtype == .float32:
         return _exp2_float32(x._refine[.float32]())._refine[dtype]()
     elif dtype == .float64:
@@ -470,17 +399,18 @@ def _exp2_float32(x: SIMD[.float32, _]) -> type_of(x):
 
 @inline(.always)
 def _ldexp_impl[
-    dtype: DType, width: SIMDLength, //
+    dtype: DType, width: SIMDLength, //, exp_offset: Int = 0
 ](x: SIMD[dtype, width], exp: SIMD[dtype, width]) -> SIMD[dtype, width]:
     """Computes elementwise ldexp function.
 
     The ldexp function multiplies a floating point value x by the number 2
-    raised to the exp power. I.e. $ldexp(x,exp)$ calculate the value of $x *
-    2^{exp}$ and is used within the $erf$ function.
+    raised to the exp + exp_offset power. I.e. $ldexp(x,exp)$ calculate the
+    value of $x * 2^{exp + exp_offset}$ and is used within the $erf$ function.
 
     Parameters:
         dtype: The `dtype` of the input and output SIMD vector.
         width: The width of the input and output SIMD vector.
+        exp_offset: Compile-time offset added to the exponent.
 
     Args:
         x: SIMD vector of floating point values.
@@ -499,6 +429,9 @@ def _ldexp_impl[
     ):
         var res: SIMD[dtype, width] = 0
         var zero: SIMD[dtype, hardware_width] = 0
+        var adjusted_exp = exp
+        comptime if exp_offset != 0:
+            adjusted_exp += Scalar[dtype](exp_offset)
 
         comptime for idx in range(width // hardware_width):
             comptime i = idx * hardware_width
@@ -510,7 +443,7 @@ def _ldexp_impl[
                 has_side_effect=False,
             ](
                 x.slice[hardware_width, offset=i](),
-                exp.slice[hardware_width, offset=i](),
+                adjusted_exp.slice[hardware_width, offset=i](),
                 zero,
                 Int16(-1),
                 Int32(4),
@@ -521,7 +454,7 @@ def _ldexp_impl[
 
     comptime integral_type = FPUtils[dtype].integral_type
     var m = exp.cast[integral_type]() + SIMD[integral_type, width](
-        FPUtils[dtype].exponent_bias()
+        FPUtils[dtype].exponent_bias() + exp_offset
     )
 
     return x * type_of(x)(
@@ -561,48 +494,29 @@ def ldexp[
 # ===----------------------------------------------------------------------=== #
 
 
-trait _Expable:
-    """Trait for types that support the exp function."""
-
-    def __exp__(self) -> Self:
-        """Computes the exponential of the input value.
-
-        Returns:
-            The exponential of the input value.
-        """
-        ...
-
-
 @inline(.always)
 def _exp_taylor[
     dtype: DType, width: SIMDLength, //
 ](x: SIMD[dtype, width]) -> SIMD[dtype, width]:
-    comptime coefficients = List(
-        [
-            Scalar[dtype](1.0),
-            1.0,
-            0.5,
-            0.16666666666666666667,
-            0.041666666666666666667,
-            0.0083333333333333333333,
-            0.0013888888888888888889,
-            0.00019841269841269841270,
-            0.000024801587301587301587,
-            2.7557319223985890653e-6,
-            2.7557319223985890653e-7,
-            2.5052108385441718775e-8,
-            2.0876756987868098979e-9,
-        ]
-    )
+    comptime coefficients = [
+        Scalar[dtype](1.0),
+        1.0,
+        0.5,
+        0.16666666666666666667,
+        0.041666666666666666667,
+        0.0083333333333333333333,
+        0.0013888888888888888889,
+        0.00019841269841269841270,
+        0.000024801587301587301587,
+        2.7557319223985890653e-6,
+        2.7557319223985890653e-7,
+        2.5052108385441718775e-8,
+        2.0876756987868098979e-9,
+        1.6059043836821614599e-10,
+    ]
     return polynomial_evaluate[
         coefficients[:] if dtype == .float64 else coefficients[:8],
     ](x)
-
-
-comptime _ExpPluginHookFnType = def[dtype: DType, width: SIMDLength, //](
-    SIMD[dtype, width]
-) thin -> SIMD[dtype, width]
-"""Plugin-hook signature for `PluginHooks.exp_fn`; keep in sync with `exp`."""
 
 
 @inline(.always)
@@ -630,15 +544,24 @@ def exp[
         element in the input SIMD vector.
     """
 
-    comptime neg_ln2 = -0.69314718055966295651160180568695068359375
+    if __is_run_in_comptime_interpreter:
+        return _exp_impl(x)
 
-    comptime if CurrentPlugin.exp_fn:
-        return comptime (CurrentPlugin.exp_fn.value())(x)
+    comptime hook = CurrentPlugin.unary_math_fn[.exp, dtype, width]
+    comptime if hook:
+        return comptime (hook.value())(x)
 
     comptime if is_gpu():
         comptime if dtype in (DType.float16, DType.float32):
             return exp2(x * log2e)
 
+    return _exp_impl(x)
+
+
+@inline(.always)
+def _exp_impl[
+    dtype: DType, width: SIMDLength, //
+](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
     comptime if dtype not in (DType.float32, DType.float64):
         return exp(x.cast[.float32]()).cast[dtype]()
 
@@ -654,19 +577,18 @@ def exp[
 
     var xc = x.clamp(min_val, max_val)
     var k = floor(xc.fma(log2e, 0.5))
-    var r = k.fma(neg_ln2, xc)
+    var r = k.fma(-_ln2_hi_f64, xc)
+    comptime if dtype == .float64:
+        r = k.fma(-_ln2_lo_f64, r)
     return max(_ldexp_impl(_exp_taylor(r), k), xc)
 
 
 @inline(.always)
-def exp[T: _Expable](x: T) -> T:
-    """Computes the exponential of the input value.
-
-    Parameters:
-        T: The type of the input value.
+def exp(x: ComplexSIMD[...]) -> type_of(x):
+    """Computes the elementwise exponential of a complex value.
 
     Args:
-        x: The input value.
+        x: The input complex value.
 
     Returns:
         The exponential of the input value.
@@ -675,7 +597,9 @@ def exp[T: _Expable](x: T) -> T:
 
 
 @inline(.always)
-def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
+def _exp2_approx_f32[
+    width: Int
+](x: SIMD[.float32, width]) -> SIMD[.float32, width]:
     """Computes a fast approximation of 2^x using a fused analytic (FA-4)
         exponential method, using Polynomial (Horner form):
         p(r) = c0 + r*(c1 + r*(c2 + r*c3))
@@ -702,7 +626,7 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
         The input must be a SIMD vector of 32-bit floating-point values.
 
     Parameters:
-        W: The width of the SIMD vector.
+        width: The width of the SIMD vector.
 
     Args:
         x: The input SIMD vector representing the exponent.
@@ -731,19 +655,19 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
     # --- Kernel ---------------------------------------------------------------
 
     # 1) clamp in float
-    var x_min = max(x, SIMD[.float32, W](EXP2_MIN_INPUT))
+    var x_min = max(x, SIMD[.float32, width](EXP2_MIN_INPUT))
 
     # 2) bias trick: vi = round(x_min) in float via +bias then −bias
     # (works for |x| < 2^23; we use 1.5*2^23 to behave well around 0 and negatives)
-    var vb = x_min + SIMD[.float32, W](ROUND_BIAS_F32)
-    var vi = vb + SIMD[.float32, W](NEG_ROUND_BIAS_F32)
+    var vb = x_min + SIMD[.float32, width](ROUND_BIAS_F32)
+    var vi = vb + SIMD[.float32, width](NEG_ROUND_BIAS_F32)
 
     # 3) fractional part in [−0.5, 0.5] without extra clamp
     var r = x_min - vi
 
     # 4) cubic (FA-4) poly approximation Degree-3 coefficients for 2^r
     #  A cubic gives the best throughput/accuracy trade-off for softmax on GPU:
-    #  only ~3 FMAs in the hot path, vectorizes cleanly (SIMD W=1/2), and yields
+    #  only ~3 FMAs in the hot path, vectorizes cleanly (width 1/2), and yields
     #  low relative error that remains stable once we subtract max(x) before
     #  exponentiation. Going to degree-4/5 reduces error a bit but costs extra
     #  FMAs, registers, and latency with minimal end-to-end benefit.
@@ -762,7 +686,7 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
     ](r)
 
     # 5) exponent as int lanes (no extra clamp needed due to early float clamp)
-    var n = SIMD[.int32, W](vi)
+    var n = SIMD[.int32, width](vi)
 
     # result: 2^x ≈ 2^n * p
     return ldexp(p, n)
@@ -770,7 +694,9 @@ def _exp2_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
 
 # ---------- e^x helpers ----------
 @inline(.always)
-def exp_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
+def exp_approx_f32[
+    width: Int
+](x: SIMD[.float32, width]) -> SIMD[.float32, width]:
     """Computes a fast approximate e^x for SIMD vectors of 32-bit floats
     using the base-2 approximation as a backend.
 
@@ -784,7 +710,7 @@ def exp_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
         The input must be a SIMD vector of 32-bit floating-point values.
 
     Parameters:
-        W: The width of the SIMD vector.
+        width: The width of the SIMD vector.
 
     Args:
         x: The input SIMD vector representing the exponent.
@@ -792,7 +718,7 @@ def exp_approx_f32[W: Int](x: SIMD[.float32, W]) -> SIMD[.float32, W]:
     Returns:
         A SIMD vector containing the approximate value of e^x.
     """
-    return _exp2_approx_f32[W](x * SIMD[.float32, W](log2e))
+    return _exp2_approx_f32[width](x * SIMD[.float32, width](log2e))
 
 
 # ===----------------------------------------------------------------------=== #
@@ -958,7 +884,7 @@ def _log_base[
     else:
         y = y.fma(log2e, exp)
     y = x.eq(inf[dtype]()).select(x, y)
-    return x.eq(0).select(Scalar[dtype].MIN, x.gt(0).select(y, nan[dtype]()))
+    return x.eq(0).select(Scalar[dtype].min, x.gt(0).select(y, nan[dtype]()))
 
 
 @inline(.always)
@@ -980,6 +906,11 @@ def log[
 
     _assert_float64_supported[dtype, "log"]()
 
+    if not __is_run_in_comptime_interpreter:
+        comptime hook = CurrentPlugin.unary_math_fn[.log, dtype, width]
+        comptime if hook:
+            return comptime (hook.value())(x)
+
     comptime if dtype == .float64:
         var r = _log_accurate(x)
         r = x.eq(inf[dtype]()).select(x, r)
@@ -990,9 +921,9 @@ def log[
     if __is_run_in_comptime_interpreter:
         return _log_base[27](x)
 
-    comptime if is_apple_gpu() and dtype == .float32:
-        # Apple GPUs read float32 subnormals as zero in comparisons and
-        # `frexp`, so reduce from the bits instead.
+    comptime if CurrentPlugin.flushes_subnormals[dtype]:
+        # Subnormals read as zero in comparisons and `frexp`, so reduce from
+        # the bits instead.
         var r = _log_accurate(x)
         r = x.eq(inf[dtype]()).select(x, r)
         var positive = x.gt(0) | (
@@ -1001,10 +932,6 @@ def log[
         return _is_zero_bits(x).select(
             -inf[dtype](), positive.select(r, nan[dtype]())
         )
-
-    comptime if is_nvidia_gpu() and dtype == .float32:
-        comptime ln2 = 0.69314718055966295651160180568695068359375
-        return ln2 * log2(x)
 
     return _log_base[27](x)
 
@@ -1037,15 +964,11 @@ def log2[
 
         return _log_base[2](x)
 
-    comptime if is_nvidia_gpu() and dtype == .float32:
-        return _call_ptx_intrinsic[
-            instruction="lg2.approx.ftz.f32", constraints="=f,f"
-        ](x)
-    elif is_amd_gpu() and dtype in (DType.float32, DType.float16):
-        return _call_amdgcn_intrinsic[
-            String("llvm.amdgcn.log.", _get_amdgcn_type_suffix[dtype]())
-        ](x)
-    elif size_of[dtype]() < size_of[DType.float32]():
+    comptime hook = CurrentPlugin.unary_math_fn[.log2, dtype, width]
+    comptime if hook:
+        return comptime (hook.value())(x)
+
+    comptime if size_of[dtype]() < size_of[DType.float32]():
         return log2(x.cast[.float32]()).cast[dtype]()
 
     return _log_base[2](x)
@@ -1157,12 +1080,6 @@ def erf[
 # ===----------------------------------------------------------------------=== #
 
 
-comptime _TanhPluginHookFnType = def[dtype: DType, width: SIMDLength, //](
-    SIMD[dtype, width]
-) thin -> SIMD[dtype, width]
-"""Plugin-hook signature for `PluginHooks.tanh_fn`; keep in sync with `tanh`."""
-
-
 @inline(.always)
 def tanh[
     dtype: DType, width: SIMDLength, //
@@ -1180,38 +1097,26 @@ def tanh[
         The result of the elementwise tanh operation.
     """
 
-    comptime if CurrentPlugin.tanh_fn[dtype, width]:
-        return comptime (CurrentPlugin.tanh_fn[dtype, width].value())(x)
+    if __is_run_in_comptime_interpreter:
+        comptime if size_of[dtype]() < size_of[DType.float32]():
+            return tanh(x.cast[.float32]()).cast[dtype]()
+        return _tanh_impl(x)
 
-    comptime if is_nvidia_gpu():
-        comptime instruction = "tanh.approx.f32"
+    comptime hook = CurrentPlugin.unary_math_fn[.tanh, dtype, width]
+    comptime if hook:
+        return comptime (hook.value())(x)
 
-        comptime if dtype == .float16:
-            return _call_ptx_intrinsic[
-                scalar_instruction="tanh.approx.f16",
-                vector2_instruction="tanh.approx.f16x2",
-                scalar_constraints="=h,h",
-                vector_constraints="=r,r",
-            ](x)
+    comptime if size_of[dtype]() < size_of[DType.float32]():
+        return _narrow_from_f32[dtype](tanh(x.cast[.float32]()))
 
-        elif dtype == .bfloat16:
-            comptime if _is_sm_9x_or_newer():
-                return _call_ptx_intrinsic[
-                    scalar_instruction="tanh.approx.bf16",
-                    vector2_instruction="tanh.approx.bf16x2",
-                    scalar_constraints="=h,h",
-                    vector_constraints="=r,r",
-                ](x)
-            else:
-                return _call_ptx_intrinsic[
-                    instruction="tanh.approx.f32", constraints="=f,f"
-                ](x.cast[.float32]()).cast[dtype]()
+    return _tanh_impl(x)
 
-        elif dtype == .float32:
-            return _call_ptx_intrinsic[
-                instruction="tanh.approx.f32", constraints="=f,f"
-            ](x)
 
+@inline(.always)
+def _tanh_impl[
+    dtype: DType, width: SIMDLength, //
+](x: SIMD[dtype, width]) -> SIMD[dtype, width] where dtype.is_floating_point():
+    comptime assert dtype in (DType.float32, DType.float64)
     comptime if dtype == .float64 and not is_gpu():
         # For float64 on CPU, use the expm1-based identity for full accuracy:
         #   tanh(x) = -expm1(-2|x|) / (expm1(-2|x|) + 2)
@@ -1224,6 +1129,17 @@ def tanh[
         var e = expm1((-2) * x_abs)
         return copysign((-e) / (e + 2), xc64)
 
+    var pq = _tanh_ratio(x)
+    return pq[0] / pq[1]
+
+
+@inline(.always)
+def _tanh_ratio[
+    dtype: DType, width: SIMDLength, //
+](x: SIMD[dtype, width]) -> Tuple[
+    type_of(x), type_of(x)
+] where dtype.is_floating_point():
+    """Returns `(p, q)` with `tanh(x)` approximated by `p / q`."""
     var xc = x.clamp(-9, 9)
     var x_squared = xc * xc
 
@@ -1248,7 +1164,7 @@ def tanh[
         ],
     ](x_squared)
 
-    return numerator / denominator
+    return (numerator, denominator)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1519,12 +1435,9 @@ def mulhi(a: UInt32, b: UInt32) -> UInt32:
         The high 32 bits of the product a * b
 
     Note:
-        On NVIDIA GPUs, this maps directly to the MULHI.U32 PTX instruction.
-        On others, it performs multiplication using 64-bit arithmetic.
+        The product is computed in 64-bit arithmetic, which NVIDIA GPUs
+        compile to a single `mul.hi.u32` instruction.
     """
-
-    comptime if is_nvidia_gpu():
-        return llvm_intrinsic["llvm.umulh", UInt32, has_side_effect=False](a, b)
 
     var au64 = a.cast[.uint64]()
     var bu64 = b.cast[.uint64]()
@@ -1547,12 +1460,9 @@ def mulhi(a: Int32, b: Int32) -> Int32:
         The high 32 bits of the product a * b
 
     Note:
-        On NVIDIA GPUs, this maps directly to the MULHI.S32 PTX instruction.
-        On others, it performs multiplication using 64-bit arithmetic.
+        The product is computed in 64-bit arithmetic, which NVIDIA GPUs
+        compile to a single `mul.hi.s32` instruction.
     """
-
-    comptime if is_nvidia_gpu():
-        return llvm_intrinsic["llvm.smulh", Int32, has_side_effect=False](a, b)
 
     var ai64 = a.cast[.int64]()
     var bi64 = b.cast[.int64]()
@@ -1575,12 +1485,9 @@ def mulhi(a: UInt64, b: UInt64) -> UInt64:
         The high 64 bits of the product a * b.
 
     Note:
-        On NVIDIA GPUs, this maps directly to the MULHI.U64 PTX instruction.
-        On others, it performs multiplication using 128-bit arithmetic.
+        The product is computed in 128-bit arithmetic, which NVIDIA GPUs
+        compile to a single `mul.hi.u64` instruction.
     """
-
-    comptime if is_nvidia_gpu():
-        return llvm_intrinsic["llvm.umulh", UInt64, has_side_effect=False](a, b)
 
     var au128 = a.cast[.uint128]()
     var bu128 = b.cast[.uint128]()
@@ -1603,12 +1510,9 @@ def mulhi(a: Int64, b: Int64) -> Int64:
         The high 64 bits of the product a * b.
 
     Note:
-        On NVIDIA GPUs, this maps directly to the MULHI.S64 PTX instruction.
-        On others, it performs multiplication using 128-bit arithmetic.
+        The product is computed in 128-bit arithmetic, which NVIDIA GPUs
+        compile to a single `mul.hi.s64` instruction.
     """
-
-    comptime if is_nvidia_gpu():
-        return llvm_intrinsic["llvm.smulh", Int64, has_side_effect=False](a, b)
 
     var ai128 = a.cast[.int128]()
     var bi128 = b.cast[.int128]()
@@ -1635,17 +1539,9 @@ def mulwide(a: UInt32, b: UInt32) -> UInt64:
         The full 64-bit product of a * b
 
     Note:
-        On NVIDIA GPUs, this maps directly to the MUL.WIDE.U32 PTX instruction.
-        On others, it performs multiplication using 64-bit casts.
+        The product is computed in 64-bit arithmetic, which NVIDIA GPUs
+        compile to a single `mul.wide.u32` instruction.
     """
-
-    comptime if is_nvidia_gpu():
-        return inlined_assembly[
-            "mul.wide.u32 $0, $1, $2;",
-            UInt64,
-            constraints="=l,r,r",
-            has_side_effect=False,
-        ](a, b)
 
     var au64 = a.cast[.uint64]()
     var bu64 = b.cast[.uint64]()
@@ -1667,17 +1563,9 @@ def mulwide(a: Int32, b: Int32) -> Int64:
         The full 64-bit signed product of a * b
 
     Note:
-        On NVIDIA GPUs, this maps directly to the MUL.WIDE.S32 PTX instruction.
-        On others, it performs multiplication using 64-bit casts.
+        The product is computed in 64-bit arithmetic, which NVIDIA GPUs
+        compile to a single `mul.wide.s32` instruction.
     """
-
-    comptime if is_nvidia_gpu():
-        return inlined_assembly[
-            "mul.wide.s32 $0, $1, $2;",
-            Int64,
-            constraints="=l,r,r",
-            has_side_effect=False,
-        ](a, b)
 
     var ai64 = a.cast[.int64]()
     var bi64 = b.cast[.int64]()
@@ -1927,27 +1815,17 @@ def cos[
         The `cos` of the input.
     """
 
-    comptime if size_of[dtype]() < size_of[DType.float32]():
-        return cos(x.cast[.float32]()).cast[dtype]()
-
     if __is_run_in_comptime_interpreter:
         return _llvm_unary_fn["llvm.cos"](x)
 
-    comptime if is_nvidia_gpu() and dtype == .float32:
-        return _call_ptx_intrinsic[
-            instruction="cos.approx.ftz.f32", constraints="=f,f"
-        ](x)
-    elif is_apple_gpu():
-        comptime if dtype == .bfloat16:
-            return _llvm_unary_fn["llvm.air.cos"](x.cast[.float32]()).cast[
-                dtype
-            ]()
-        return _llvm_unary_fn["llvm.air.cos"](x)
-    else:
-        comptime assert (
-            not is_nvidia_gpu() or dtype != .float64
-        ), "DType.float64 is not supported for cos on NVIDIA GPU"
-        return _llvm_unary_fn["llvm.cos"](x)
+    comptime hook = CurrentPlugin.unary_math_fn[.cos, dtype, width]
+    comptime if hook:
+        return comptime (hook.value())(x)
+
+    comptime if size_of[dtype]() < size_of[DType.float32]():
+        return cos(x.cast[.float32]()).cast[dtype]()
+
+    return _llvm_unary_fn["llvm.cos"](x)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -1974,27 +1852,17 @@ def sin[
         The `sin` of the input.
     """
 
-    comptime if size_of[dtype]() < size_of[DType.float32]():
-        return sin(x.cast[.float32]()).cast[dtype]()
-
     if __is_run_in_comptime_interpreter:
         return _llvm_unary_fn["llvm.sin"](x)
 
-    comptime if is_nvidia_gpu() and dtype == .float32:
-        return _call_ptx_intrinsic[
-            instruction="sin.approx.ftz.f32", constraints="=f,f"
-        ](x)
-    elif is_apple_gpu():
-        comptime if dtype == .bfloat16:
-            return _llvm_unary_fn["llvm.air.sin"](x.cast[.float32]()).cast[
-                dtype
-            ]()
-        return _llvm_unary_fn["llvm.air.sin"](x)
-    else:
-        comptime assert (
-            not is_nvidia_gpu() or dtype != .float64
-        ), "DType.float64 is not supported for sin on NVIDIA GPU"
-        return _llvm_unary_fn["llvm.sin"](x)
+    comptime hook = CurrentPlugin.unary_math_fn[.sin, dtype, width]
+    comptime if hook:
+        return comptime (hook.value())(x)
+
+    comptime if size_of[dtype]() < size_of[DType.float32]():
+        return sin(x.cast[.float32]()).cast[dtype]()
+
+    return _llvm_unary_fn["llvm.sin"](x)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -2024,13 +1892,8 @@ def tan[
 
     _assert_float64_supported[dtype, "tan"]()
 
-    comptime if dtype == .bfloat16 and is_apple_gpu():
-        # A float32 -> bfloat16 cast flushes subnormal results on Apple GPUs.
-        return rebind[type_of(x)](
-            _narrow_f32_to_bf16_bits(_tan_impl(x.cast[.float32]()))
-        )
-    elif bit_width_of[dtype]() < 32:
-        return _tan_impl(x.cast[.float32]()).cast[dtype]()
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](_tan_impl(x.cast[.float32]()))
     return _tan_impl(x)
 
 
@@ -2092,11 +1955,7 @@ def asinh[
     _assert_float64_supported[dtype, "asinh"]()
 
     comptime if bit_width_of[dtype]() < 32:
-        var r = _asinh_impl(x.cast[.float32]())
-        comptime if dtype == .bfloat16 and is_apple_gpu():
-            # `cast` flushes the subnormal results (asinh(x) == x) here.
-            return rebind[SIMD[dtype, width]](_narrow_f32_to_bf16_bits(r))
-        return r.cast[dtype]()
+        return _narrow_from_f32[dtype](_asinh_impl(x.cast[.float32]()))
     return _asinh_impl(x)
 
 
@@ -2131,11 +1990,7 @@ def atanh[
         # We promote the input to float32 and then cast back to the original
         # type. This is done to avoid precision issues that can occur when
         # using the lower-precision floating-point types.
-        var r = _atanh_impl(x.cast[.float32]())
-        comptime if is_apple_gpu() and dtype == .bfloat16:
-            # The `cast` flushes subnormal results to zero on Apple GPUs.
-            return rebind[type_of(x)](_narrow_f32_to_bf16_bits(r))
-        return r.cast[dtype]()
+        return _narrow_from_f32[dtype](_atanh_impl(x.cast[.float32]()))
     return _atanh_impl(x)
 
 
@@ -2163,14 +2018,50 @@ def cosh[
         The `cosh` of the input.
     """
 
-    # Compute exponential of absolute value: e^|x|
-    # Using |x| exploits the even symmetry of cosh
-    var e = exp(abs(x))
+    _assert_float64_supported[dtype, "cosh"]()
 
-    # Compute cosh(x) = (e^|x| + e^-|x|) / 2
-    # Rearranged as: 0.5 * e^|x| + 0.5 / e^|x|
-    # This form is more efficient than (e + 1/e) / 2
-    return 0.5 * e + 0.5 / e
+    # Computing the whole function in float32 and rounding once is more
+    # accurate than 16-bit arithmetic.
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](cosh(x.cast[.float32]()))
+
+    var q = _quarter_exp(abs(x))
+    return q.fma(2.0, 0.125 / _clamp_quarter_exp(q))
+
+
+@inline(.always)
+def _clamp_quarter_exp[
+    dtype: DType, width: SIMDLength, //
+](q: SIMD[dtype, width]) -> type_of(q):
+    """Returns `q` clamped so that `0.125 / q` is not subnormal.
+
+    A subnormal quotient is slow on x86. At the clamp, `0.125 / q` is already
+    too small to change `2 * q +- 0.125 / q`.
+    """
+    return min(q, Scalar[dtype](1 << 29))
+
+
+@inline(.always)
+def _quarter_exp[
+    dtype: DType, width: SIMDLength, //
+](ax: SIMD[dtype, width]) -> type_of(ax) where dtype.is_floating_point():
+    """Returns `e^ax / 4` for `ax >= 0`.
+
+    Dividing by 4 through the exponent keeps the result finite where `e^ax`
+    itself overflows, so callers can recover `e^ax / 2` via `fma(q, 2, ...)`
+    without branching at the overflow threshold.
+    """
+    comptime f64 = dtype == .float64
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if f64 else _ln2_hi_f32)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if f64 else _ln2_lo_f32)
+    # k must be finite and small for the integer conversion in ldexp; `min`
+    # lowers to `minnum`, which maps both inf and NaN to `k_clamp`, while `r`
+    # keeps them so the result overflows to inf or stays NaN.
+    comptime k_clamp = Scalar[dtype](710.5 if f64 else 89.5)
+    var k = round(min(ax, k_clamp) * log2e)
+    var r = k.fma(-ln2_hi, ax)
+    r = k.fma(-ln2_lo, r)
+    return _ldexp_impl[exp_offset=-2](_exp_taylor(r), k)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -2196,25 +2087,34 @@ def sinh[
     Returns:
         The `sinh` of the input.
     """
+    _assert_float64_supported[dtype, "sinh"]()
 
-    # Compute e = expm1(|x|) = e^|x| - 1
-    # Using |x| since we'll apply sign later (sinh is odd)
-    # expm1 is more accurate than exp(x) - 1 for small x
-    var e = expm1(abs(x))
+    comptime if bit_width_of[dtype]() < 32:
+        return _narrow_from_f32[dtype](sinh(x.cast[.float32]()))
 
-    # Compute sinh(|x|) using the formula: e * (e+2) / (2(e+1))
-    # This is derived from sinh(x) = (e^x - e^-x) / 2
-    # Step 1: Compute (e + 2) / (e + 1)
-    var y = (e + 2.0) / (e + 1.0)
-
-    # Step 2: Multiply by 0.5 * e to complete the formula
-    y = y * 0.5 * e
-
-    # Apply the sign of the original input
-    # sinh is an odd function: sinh(-x) = -sinh(x)
-    y = copysign(y, x)
-
-    return y
+    var ax = abs(x)
+    var q = _quarter_exp(ax)
+    var y = q.fma(2.0, (-0.125) / _clamp_quarter_exp(q))
+    # 2 * q - 0.125 / q cancels for small |x|, where the Taylor series
+    # converges fast instead.
+    var x2 = ax * ax
+    var x3 = x2 * ax
+    # The first term left out is below half an ulp of sinh for |x| <= 1.
+    comptime coefficients = [
+        Scalar[dtype](1.0 / 6.0),
+        1.0 / 120.0,
+        1.0 / 5040.0,
+        1.0 / 362880.0,
+        1.0 / 39916800.0,
+        1.0 / 6227020800.0,
+        1.0 / 1307674368000.0,
+        1.0 / 355687428096000.0,
+    ]
+    var p = polynomial_evaluate[
+        coefficients[:] if dtype == .float64 else coefficients[:4],
+    ](x2)
+    y = ax.le(1).select(p.fma(x3, ax), y)
+    return copysign(y, x)
 
 
 # ===----------------------------------------------------------------------=== #
@@ -2248,10 +2148,7 @@ def expm1[
         # We promote the input to float32 and then cast back to the original
         # type. This is done to avoid precision issues that can occur when
         # using the lower-precision floating-point types.
-        var r = _expm1_accurate(x.cast[.float32]())
-        comptime if is_apple_gpu() and dtype == DType.bfloat16:
-            return rebind[type_of(x)](_narrow_f32_to_bf16_bits(r))
-        return r.cast[dtype]()
+        return _narrow_from_f32[dtype](_expm1_accurate(x.cast[.float32]()))
     return _expm1_accurate(x)
 
 
@@ -2322,16 +2219,11 @@ def log1p[
     _assert_float64_supported[dtype, "log1p"]()
 
     comptime if bit_width_of[dtype]() < 32:
-        var r32 = log1p(x.cast[.float32]())
-        comptime if dtype == .bfloat16 and is_apple_gpu():
-            # The float32 -> bfloat16 cast flushes subnormal results on Apple.
-            return rebind[type_of(x)](_narrow_f32_to_bf16_bits(r32))
-        return r32.cast[dtype]()
+        return _narrow_from_f32[dtype](log1p(x.cast[.float32]()))
     var r = _log1p_accurate(x)
     r = (x.eq(0) | x.eq(inf[dtype]()) | isnan(x)).select(x, r)
-    comptime if is_apple_gpu():
-        # log1p(x) rounds to x for subnormal x; Apple GPUs flush such
-        # operands to zero in arithmetic.
+    comptime if CurrentPlugin.flushes_subnormals[dtype]:
+        # log1p(x) rounds to x for subnormal x, which arithmetic would flush.
         r = _is_subnormal_bits(x).select(x, r)
     r = x.eq(-1).select(-inf[dtype](), r)
     return x.lt(-1).select(nan[dtype](), r)
@@ -2438,10 +2330,9 @@ def hypot[
     _assert_float64_supported[dtype, "hypot"]()
 
     comptime if bit_width_of[dtype]() < 32:
-        var r = _hypot_impl(arg0.cast[.float32](), arg1.cast[.float32]())
-        comptime if is_apple_gpu() and dtype == .bfloat16:
-            return rebind[SIMD[dtype, width]](_narrow_f32_to_bf16_bits(r))
-        return r.cast[dtype]()
+        return _narrow_from_f32[dtype](
+            _hypot_impl(arg0.cast[.float32](), arg1.cast[.float32]())
+        )
     return _hypot_impl(arg0, arg1)
 
 
@@ -2544,12 +2435,7 @@ def gamma[
     _assert_float64_supported[dtype, "gamma"]()
 
     comptime if bit_width_of[dtype]() < 32:
-        comptime if is_apple_gpu() and dtype == .bfloat16:
-            # The float32 -> bfloat16 cast flushes subnormal results there.
-            return rebind[type_of(x)](
-                _narrow_f32_to_bf16_bits(_gamma_impl(x.cast[.float32]()))
-            )
-        return _gamma_impl(x.cast[.float32]()).cast[dtype]()
+        return _narrow_from_f32[dtype](_gamma_impl(x.cast[.float32]()))
     return _gamma_impl(x)
 
 
@@ -2599,12 +2485,8 @@ def remainder[
             from_bits=y._to_bits_signed().cast[.int32]()
             << I32(bf16_to_f32_shift)
         )
-        var r = _remainder_impl(xw, yw)
-        comptime if is_apple_gpu():
-            # The result is exact in bfloat16 but may be subnormal, which the
-            # float32 -> bfloat16 cast flushes to zero on Apple GPUs.
-            return rebind[SIMD[dtype, width]](_narrow_f32_to_bf16_bits(r))
-        return r.cast[dtype]()
+        # The result is exact in bfloat16 but may be subnormal.
+        return _narrow_from_f32[dtype](_remainder_impl(xw, yw))
     elif bit_width_of[dtype]() < 32:
         return _remainder_impl(x.cast[.float32](), y.cast[.float32]()).cast[
             dtype
@@ -2677,14 +2559,10 @@ def j1[
 
     _assert_float64_supported[dtype, "j1"]()
 
-    comptime if is_apple_gpu() and dtype == .bfloat16:
-        return rebind[type_of(x)](
-            _narrow_f32_to_bf16_bits(
-                _j1y1_impl[is_y1=False](x.cast[.float32]())
-            )
-        )
     comptime if bit_width_of[dtype]() < 32:
-        return _j1y1_impl[is_y1=False](x.cast[.float32]()).cast[dtype]()
+        return _narrow_from_f32[dtype](
+            _j1y1_impl[is_y1=False](x.cast[.float32]())
+        )
     return _j1y1_impl[is_y1=False](x)
 
 
@@ -2802,10 +2680,9 @@ def scalb[
     _assert_float64_supported[dtype, "scalb"]()
 
     comptime if bit_width_of[dtype]() < 32:
-        var r = _scalb_impl(arg0.cast[.float32](), arg1.cast[.float32]())
-        comptime if is_apple_gpu() and dtype == .bfloat16:
-            return rebind[SIMD[dtype, width]](_narrow_f32_to_bf16_bits(r))
-        return r.cast[dtype]()
+        return _narrow_from_f32[dtype](
+            _scalb_impl(arg0.cast[.float32](), arg1.cast[.float32]())
+        )
     return _scalb_impl(arg0, arg1)
 
 
@@ -2819,17 +2696,24 @@ def gcd(m: Int, n: Int, /) -> Int:
 
     Args:
         m: The first integer.
-        n: The second integrer.
+        n: The second integer.
 
     Returns:
-        The greatest common divisor of the two integers.
+        The greatest common divisor of the two integers. In the rare case that the result exceeds `Int.max`, it will wrap to `Int.min`.
     """
-    var u = abs(m)
-    var v = abs(n)
+    # Store unsigned magnitudes in `UInt` rather than calling `abs()`:
+    # `abs(Int.min)` overflows to `Int.min`, which makes the GCD loop
+    # below never converge.
+    var u = UInt(m)
+    var v = UInt(n)
+    if m < 0:
+        u = -u
+    if n < 0:
+        v = -v
     if u == 0:
-        return v
+        return Int(v)
     if v == 0:
-        return u
+        return Int(u)
 
     var uz = count_trailing_zeros(u)
     var vz = count_trailing_zeros(v)
@@ -2837,12 +2721,14 @@ def gcd(m: Int, n: Int, /) -> Int:
     u >>= shift
     while True:
         v >>= vz
+        if u > v:
+            u, v = v, u
         var diff = v - u
         if diff == 0:
             break
-        u, v = min(u, v), abs(diff)
+        v = diff
         vz = count_trailing_zeros(diff)
-    return u << shift
+    return Int(u << shift)
 
 
 def gcd(s: Span[Int, _], /) -> Int:
@@ -2917,7 +2803,7 @@ def lcm(s: Span[Int, _], /) -> Int:
     if len(s) == 0:
         return 1
 
-    var result = s[0]
+    var result = abs(s[0])
     for item in s[1:]:
         result = lcm(result, item)
     return result
@@ -2936,7 +2822,7 @@ def lcm(*values: Int) -> Int:
     if len(values) == 0:
         return 1
 
-    var result = values[0]
+    var result = abs(values[0])
     for i in range(1, len(values)):
         result = lcm(result, values[i])
     return result
@@ -3205,139 +3091,6 @@ def _call_libm[
     return res
 
 
-def _call_ptx_intrinsic_scalar[
-    dtype: DType,
-    //,
-    *,
-    instruction: StaticString,
-    constraints: StaticString,
-](arg: Scalar[dtype]) -> Scalar[dtype]:
-    return inlined_assembly[
-        instruction + " $0, $1;",
-        Scalar[dtype],
-        constraints=constraints,
-        has_side_effect=False,
-    ](arg)
-
-
-def _call_ptx_intrinsic_scalar[
-    dtype: DType,
-    //,
-    *,
-    instruction: StaticString,
-    constraints: StaticString,
-](arg0: Scalar[dtype], arg1: Scalar[dtype]) -> Scalar[dtype]:
-    return inlined_assembly[
-        instruction + " $0, $1, $2;",
-        Scalar[dtype],
-        constraints=constraints,
-        has_side_effect=False,
-    ](arg0, arg1)
-
-
-def _call_ptx_intrinsic[
-    dtype: DType,
-    width: SIMDLength,
-    //,
-    *,
-    instruction: StaticString,
-    constraints: StaticString,
-](arg: SIMD[dtype, width]) -> SIMD[dtype, width]:
-    comptime if width == 1:
-        return _call_ptx_intrinsic_scalar[
-            instruction=instruction, constraints=constraints
-        ](arg[0])
-
-    var res = SIMD[dtype, width]()
-
-    comptime for i in range(width):
-        res[i] = _call_ptx_intrinsic_scalar[
-            instruction=instruction, constraints=constraints
-        ](arg[i])
-    return res
-
-
-def _call_ptx_intrinsic[
-    dtype: DType,
-    width: SIMDLength,
-    //,
-    *,
-    scalar_instruction: StaticString,
-    vector2_instruction: StaticString,
-    scalar_constraints: StaticString,
-    vector_constraints: StaticString,
-](arg: SIMD[dtype, width]) -> SIMD[dtype, width]:
-    comptime if width == 1:
-        return _call_ptx_intrinsic_scalar[
-            instruction=scalar_instruction, constraints=scalar_constraints
-        ](arg[0])
-
-    var res = SIMD[dtype, width]()
-
-    comptime for i in range(0, width, 2):
-        res = res.insert[offset=i](
-            inlined_assembly[
-                vector2_instruction + " $0, $1;",
-                SIMD[dtype, 2],
-                constraints=vector_constraints,
-                has_side_effect=False,
-            ](arg.slice[2, offset=i]())
-        )
-
-    return res
-
-
-def _call_ptx_intrinsic[
-    dtype: DType,
-    width: SIMDLength,
-    //,
-    *,
-    scalar_instruction: StaticString,
-    vector2_instruction: StaticString,
-    scalar_constraints: StaticString,
-    vector_constraints: StaticString,
-](arg0: SIMD[dtype, width], arg1: SIMD[dtype, width]) -> SIMD[dtype, width]:
-    comptime if width == 1:
-        return _call_ptx_intrinsic_scalar[
-            instruction=scalar_instruction, constraints=scalar_constraints
-        ](arg0[0], arg1[0])
-
-    var res = SIMD[dtype, width]()
-
-    comptime for i in range(0, width, 2):
-        res = res.insert[offset=i](
-            inlined_assembly[
-                vector2_instruction + " $0, $1; $2;",
-                SIMD[dtype, 2],
-                constraints=vector_constraints,
-                has_side_effect=False,
-            ](arg0.slice[2, offset=i](), arg1.slice[2, offset=i]())
-        )
-
-    return res
-
-
-@inline(.always)
-def _call_amdgcn_intrinsic[intrin: StaticString](x: SIMD, out res: type_of(x)):
-    res = {}
-
-    comptime for i in range(x.length):
-        res[i] = _llvm_unary_fn[intrin](x[i])
-
-
-@inline(.always)
-def _get_amdgcn_type_suffix[dtype: DType]() -> StaticString:
-    comptime match dtype:
-        case .float16:
-            return "f16"
-        case .float32:
-            return "f32"
-        case .float64:
-            return "f64"
-        case _:
-            comptime assert False, "Extend to support additional dtypes."
-
-
 # ===----------------------------------------------------------------------=== #
 # Ceilable
 # ===----------------------------------------------------------------------=== #
@@ -3446,42 +3199,6 @@ trait CeilDivable:
 
         Returns:
             The ceiling of dividing numerator by denominator.
-        """
-        ...
-
-
-trait CeilDivableRaising:
-    """
-    The `CeilDivable` trait describes a type that define a floor division and
-    negation operation that can raise.
-
-    Types that conform to `CeilDivableRaising` will work with the `//` operator
-    as well as the `math.ceildiv` function.
-
-    For example:
-    ```mojo
-    from std.math import CeilDivableRaising
-
-    @fieldwise_init
-    struct Foo(CeilDivableRaising, ImplicitlyCopyable):
-        var x: Float64
-
-        def __ceildiv__(self, denominator: Self) raises -> Self:
-            return Self(self.x // denominator.x)
-    ```
-    """
-
-    def __ceildiv__(self, denominator: Self) raises -> Self:
-        """Return the rounded-up result of dividing self by denominator.
-
-        Args:
-            denominator: The denominator.
-
-        Returns:
-            The ceiling of dividing numerator by denominator.
-
-        Raises:
-            If the operation fails.
         """
         ...
 
@@ -3746,88 +3463,181 @@ def min[T: Copyable & Comparable & Deinitable](x: T, *ys: T) -> T:
 # ===----------------------------------------------------------------------=== #
 
 
-trait Powable:
-    """
-    The `Powable` trait describes a type that defines a power operation (i.e.
-    exponentiation) with the same base and exponent types.
+def pow(base: SIMD, exp: SIMD[_, _]) -> type_of(base):
+    """Computes the `base` raised elementwise to the power of the `exp`.
 
-    Types that conform to `Powable` will work with the builtin `pow` function,
-    which will return the same type as the inputs.
+    For an integral `base`, a negative exponent aborts.
 
-    For example:
-    ```mojo
-    struct Rational(Powable):
-        var numerator: Float64
-        var denominator: Float64
-
-        def __init__(out self, numerator: Float64, denominator: Float64):
-            self.numerator = numerator
-            self.denominator = denominator
-
-        def __pow__(self, exp: Self)  -> Self:
-            var exp_value = exp.numerator / exp.denominator
-            return Self(pow(self.numerator, exp_value), pow(self.denominator, exp_value))
-    ```
-
-    You can now use the ** operator to exponentiate objects
-    inside generic functions:
-
-    ```mojo
-    def exponentiate[T: Powable](base: T, exp: T) -> T:
-        return base ** exp
-
-    var base = Rational(Float64(3.0), 5.0)
-    var exp = Rational(Float64(1.0), 2.0)
-    var res = exponentiate(base, exp)
-    ```
-
-    ```plaintext
-    raising to power
-    ```
-    """
-
-    # TODO(MOCO-333): Reconsider the signature when we have parametric traits or
-    # associated types.
-    def __pow__(self, exp: Self) -> Self:
-        """Return the value raised to the power of the given exponent.
-
-        Args:
-            exp: The exponent value.
-
-        Returns:
-            The value of `self` raised to the power of `exp`.
-        """
-        ...
-
-
-def pow[T: Powable](base: T, exp: T) -> T:
-    """Computes the `base` raised to the power of the `exp`.
-
-    Parameters:
-        T: A type conforming to the `Powable` trait.
+    Constraints:
+        The `exp` must have the same dtype and width as the `base`, or be a
+        scalar. An integral `base` requires an integral `exp`.
 
     Args:
         base: The base of the power operation.
         exp: The exponent of the power operation.
 
     Returns:
-        The `base` raised to the power of the `exp`.
+        The `base` raised elementwise to the power of the `exp`.
     """
     return base.__pow__(exp)
 
 
-def pow(base: SIMD, exp: Int) -> type_of(base):
-    """Computes elementwise value of a SIMD vector raised to the power of the
-    given integer.
+def pow(base: SIMD, exp: FloatLiteral) -> type_of(base):
+    """Computes the `base` raised elementwise to the power of a float literal.
+
+    Constraints:
+        The `base` must be floating point.
 
     Args:
-        base: The first input argument.
-        exp: The second input argument.
+        base: The base of the power operation.
+        exp: The exponent, converted to the dtype of `base`.
 
     Returns:
-        The `base` elementwise raised raised to the power of `exp`.
+        The `base` raised elementwise to the power of the `exp`.
     """
     return base.__pow__(exp)
+
+
+def pow[
+    dtype: DType, width: SIMDLength, //
+](
+    base: SIMD[dtype, width],
+    exp: SIMD[dtype, width],
+    mod: SIMD[dtype, width],
+) -> SIMD[dtype, width] where dtype.is_integral():
+    """Computes `base` raised to the power of `exp`, modulo `mod`, elementwise.
+
+    For example, `pow(3, 4, 5)` is `1`, `pow(2, 3, -5)` is `-2`, and
+    `pow(3, -1, 7)` is `5`, because `3 * 5 % 7 == 1`.
+
+    Constraints:
+        The `dtype` must be an integral type of at most 64 bits.
+
+    Parameters:
+        dtype: The `dtype` of the inputs and the result.
+        width: The width of the inputs and the result.
+
+    Args:
+        base: The base of the power operation.
+        exp: The exponent of the power operation.
+        mod: The modulus.
+
+    Returns:
+        The `base` raised to the power of `exp`, modulo `mod`. Aborts if
+        `mod` is zero, or if `exp` is negative and `base` has no inverse
+        modulo `mod`.
+    """
+    comptime assert (
+        bit_width_of[dtype]() <= 64
+    ), "pow() with a modulus supports integers of at most 64 bits"
+
+    var result = SIMD[dtype, width]()
+    comptime for i in range(width):
+        result[i] = _pow_mod(base[i], exp[i], mod[i])
+    return result
+
+
+def _pow_mod[
+    dtype: DType
+](base: Scalar[dtype], exp: Scalar[dtype], mod: Scalar[dtype]) -> Scalar[dtype]:
+    # Follows CPython's `long_pow` for the semantics and Julia's `powermod` for
+    # the square-and-multiply loop and the sign of the result.
+    #
+    # The signed type twice as wide holds |x| of the most negative input, and
+    # its unsigned twin the extended Euclid coefficients for a 64-bit `mod`.
+    comptime wide = _int_type_of_width[2 * bit_width_of[dtype]()]()
+    comptime uwide = _uint_type_of_width[2 * bit_width_of[dtype]()]()
+
+    if mod == 0:
+        abort("pow() 3rd argument cannot be 0")
+
+    var m_abs = abs(mod.cast[wide]())
+    if m_abs == 1:
+        return 0
+    var m = m_abs.cast[.uint64]()
+
+    var b = abs(base.cast[wide]()).cast[.uint64]() % m
+    if base < 0 and b != 0:
+        b = m - b
+    if exp < 0:
+        b = _inverse_mod(b.cast[uwide](), m.cast[uwide]()).cast[.uint64]()
+    var e = abs(exp.cast[wide]()).cast[.uint64]()
+
+    var r: UInt64
+    # Products of residues below 2^32 fit in 64 bits; larger ones need a
+    # 128-bit `%`, which is a library call.
+    comptime is_64_bit = bit_width_of[dtype]() == 64
+    if is_64_bit and m > UInt32.max.cast[.uint64]():
+        r = _pow_mod_loop(
+            b.cast[.uint128](), e.cast[.uint128](), m.cast[.uint128]()
+        ).cast[.uint64]()
+    elif is_64_bit and not is_32bit() and e >= 1 << 34:
+        r = _pow_mod_reciprocal(b, e, m)
+    else:
+        r = _pow_mod_loop(b, e, m)
+
+    if mod < 0 and r != 0:
+        return (r.cast[wide]() - m_abs).cast[dtype]()
+    return r.cast[dtype]()
+
+
+def _pow_mod_loop[
+    dtype: DType
+](
+    var base: Scalar[dtype], var exp: Scalar[dtype], mod: Scalar[dtype]
+) -> Scalar[dtype]:
+    var result = Scalar[dtype](1)
+    while exp != 0:
+        if (exp & 1) != 0:
+            result = result * base % mod
+        exp >>= 1
+        if exp == 0:
+            break
+        base = base * base % mod
+    return result
+
+
+@inline(.never)
+def _pow_mod_reciprocal(base: UInt64, var exp: UInt64, mod: UInt64) -> UInt64:
+    # `FastDiv` divides by multiplying with a reciprocal of `mod`. Its setup is
+    # one 128-bit division, which exponents below about 2^34 don't repay.
+    comptime U = Scalar[FastDiv[DType.uint64].uint_type]
+    var m = FastDiv[DType.uint64](Int(mod))
+    var b = U(base)
+    var result = U(1)
+    while exp != 0:
+        if (exp & 1) != 0:
+            result = result * b % m
+        exp >>= 1
+        if exp == 0:
+            break
+        b = b * b % m
+    return result.cast[.uint64]()
+
+
+def _inverse_mod[
+    dtype: DType
+](a: Scalar[dtype], m: Scalar[dtype]) -> Scalar[dtype]:
+    # The extended Euclidean algorithm, keeping only the Bezout coefficient of
+    # `a`.
+    comptime signed = _int_type_of_width[bit_width_of[dtype]()]()
+    var t = Scalar[signed](0)
+    var new_t = Scalar[signed](1)
+    var r = m.cast[signed]()
+    var new_r = a.cast[signed]()
+    while new_r != 0:
+        var q = r // new_r
+        var next_t = t - q * new_t
+        t = new_t
+        new_t = next_t
+        var next_r = r - q * new_r
+        r = new_r
+        new_r = next_r
+    if r != 1:
+        abort("base is not invertible for the given modulus")
+    if t < 0:
+        t += m.cast[signed]()
+    return t.cast[dtype]()
 
 
 # ===----------------------------------------------------------------------=== #
@@ -3917,38 +3727,32 @@ def round[T: Roundable, //](number: T, ndigits: Int) -> T:
 # Pure-Mojo libm implementations
 # ===----------------------------------------------------------------------=== #
 # These run unchanged on CPU and GPU, so they avoid the target-dependent
-# approximations above (`sqrt.approx`, `lg2.approx`, `ex2.approx` on NVIDIA)
-# and keep float32 paths free of float64 values, which Apple GPUs reject.
-# Algorithm provenance is documented with each implementation.
-# GPU backends contract a*b + c into fma where CPU code generation does not, so
-# CPU and GPU results may differ in the last ulp outside paths that use
-# explicit fma.
+# approximations the GPU plugins lower to (`sqrt.approx`, `lg2.approx`,
+# `ex2.approx` on NVIDIA) and keep float32 paths free of float64 values, which
+# Apple GPUs reject. Algorithm provenance is documented with each
+# implementation. GPU backends contract a*b + c into fma where CPU code
+# generation does not, so CPU and GPU results may differ in the last ulp
+# outside paths that use explicit fma. Apple GPUs may also flush subnormals and
+# carry no correct-rounding guarantee for sqrt.
 
-comptime _SQRT2 = 1.41421356237309504880168872420969807856967187537694
+comptime _sqrt2 = 1.41421356237309504880168872420969807856967187537694
 
-# approximations (`sqrt.approx`, `lg2.approx`, `ex2.approx` on NVIDIA) and
-# keep float32 paths free of float64 values, which Apple GPUs reject.
-# Sources are cited per function. Compilers may contract a*b + c into an
-# fma depending on target and flags, so results can differ between targets
-# in the last ulp outside paths that use explicit fma. Apple GPUs may flush
-# subnormals and carry no correct-rounding guarantee for sqrt.
-# Sources are cited per function. Compilers may contract a*b + c into an fma
-# depending on target and flags, so results can differ between targets in the
-# last ulp outside paths that use explicit fma. Apple GPUs may flush subnormals
-# and carry no correct-rounding guarantee for sqrt.
+comptime _ln2 = 0.69314718055994530941723212145817656807550013436026
 
-comptime _LN2 = 0.69314718055994530941723212145817656807550013436026
+# ln2 = _ln2_hi_f64 + _ln2_lo_f64, where _ln2_hi_f64 has 32 significant bits
+# (21 trailing zero bits), so k * _ln2_hi_f64 is exact for |k| < 2^21.
+comptime _ln2_hi_f64 = 6.93147180369123816490e-01
+comptime _ln2_lo_f64 = 1.90821492927058770002e-10
+# float32 split: _ln2_hi_f32 has 15 significant bits (9 trailing zero bits),
+# so k * _ln2_hi_f32 is exact for |k| < 512.
+comptime _ln2_hi_f32 = 0.693145751953125
+comptime _ln2_lo_f32 = 1.42860682030941723212e-6
 
-# ln2 = _LN2_HI_F64 + _LN2_LO_F64, where _LN2_HI_F64 has 32 significant bits
-# (21 trailing zero bits), so k * _LN2_HI_F64 is exact for |k| < 2^21.
-comptime _LN2_HI_F64 = 6.93147180369123816490e-01
-comptime _LN2_LO_F64 = 1.90821492927058770002e-10
-
-comptime _F32_ABS_MASK = 0x7FFFFFFF
+comptime _f32_abs_mask = 0x7FFFFFFF
 
 
-comptime _TWO_OVER_PI_BITS: List[UInt64] = [
-    0x0000000000000000,
+comptime _two_over_pi_bits = [
+    UInt64(0x0000000000000000),
     0xA2F9836E4E441529,
     0xFC2757D1F534DDC0,
     0xDB6295993C439041,
@@ -3970,17 +3774,17 @@ comptime _TWO_OVER_PI_BITS: List[UInt64] = [
     0x56033046FC7B6BAB,
 ]
 
-comptime _TWO_OVER_PI = 0.63661977236758134307553505349005744813783858296183
+comptime _two_over_pi = 0.63661977236758134307553505349005744813783858296183
 
-comptime _SQRT_TWO_OVER_PI = 0.79788456080286535587989211986876373695171726232987
+comptime _sqrt_two_over_pi = 0.79788456080286535587989211986876373695171726232987
 
-comptime _PQ_SPLIT_8 = 8.0
+comptime _pq_split_8 = 8.0
 
-comptime _PQ_SPLIT_5 = 4.545452117919922
+comptime _pq_split_5 = 4.545452117919922
 
-comptime _PQ_SPLIT_3 = 2.8571414947509766
+comptime _pq_split_3 = 2.8571414947509766
 
-comptime _BESSEL_ASYMPTOTIC_MIN = 2.0
+comptime _bessel_asymptotic_min = 2.0
 
 
 # ===----------------------------------------------------------------------=== #
@@ -3990,8 +3794,8 @@ comptime _BESSEL_ASYMPTOTIC_MIN = 2.0
 
 @inline(.always)
 def _assert_float64_supported[dtype: DType, name: StaticString]():
-    comptime assert dtype != .float64 or not is_apple_gpu(), (
-        "`" + name + "` does not support float64 on Apple GPU"
+    comptime assert dtype != .float64 or CurrentPlugin.supports_float64, (
+        "`" + name + "` does not support float64 on this target"
     )
 
 
@@ -4202,8 +4006,8 @@ def _erfc_exp[
     # ln2_hi has 21 (float64) or 9 (float32) trailing zero bits, so k * ln2_hi
     # is exact over the clamped range of k.
     comptime is_f64 = dtype == .float64
-    comptime ln2_hi = Scalar[dtype](_LN2_HI_F64 if is_f64 else 6.9314575195e-01)
-    comptime ln2_lo = Scalar[dtype](_LN2_LO_F64 if is_f64 else 1.4286067653e-06)
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if is_f64 else _ln2_hi_f32)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if is_f64 else _ln2_lo_f32)
     # For float32, |k| <= 245 here, within the 2 * 126 that `_scale_pow2`
     # handles.
     comptime bound = Scalar[dtype](1200.0 if is_f64 else 170.0)
@@ -4269,8 +4073,9 @@ def _scale_down_bits[
     dtype: DType, width: SIMDLength, //, shift: Int
 ](y: SIMD[dtype, width]) -> type_of(y) where dtype.is_floating_point():
     """Returns `y * 2^-shift`, correctly rounded (to nearest even) even when
-    the result is subnormal, for finite normal `y`. Uses integer operations
-    only, so flush-to-zero targets keep subnormal results."""
+    the result is subnormal, for finite normal `y`, or for zero `y` when
+    `shift >= mantissa_width`. Uses integer operations only, so flush-to-zero
+    targets keep subnormal results."""
     comptime TInt = SIMD[_integral_type_of[dtype](), width]
     comptime mantissa_width = FPUtils[dtype].mantissa_width()
     comptime bits = bit_width_of[dtype]()
@@ -4286,7 +4091,8 @@ def _scale_down_bits[
     # Subnormal result: shift the full significand right and round to
     # nearest even; a carry into bit mantissa_width encodes the minimum
     # normal correctly. Shifts past mantissa_width + 1 round to zero.
-    var s = min(TInt(1) - new_e, TInt(mantissa_width + 2))
+    # Clamp below too: the compile-time interpreter rejects negative shifts.
+    var s = (TInt(1) - new_e).clamp(TInt(1), TInt(mantissa_width + 2))
     var sig = (mag & mantissa_mask) | TInt(1 << mantissa_width)
     var q = sig >> s
     var rem = sig & ((TInt(1) << s) - 1)
@@ -4304,9 +4110,13 @@ def _narrow_f32_to_bf16_bits[
     """Rounds float32 to bfloat16 (nearest even) from the bits, keeping
     subnormal results that a flush-to-zero `cast` would drop. NaN stays NaN."""
     var b = x.to_bits()
-    var rounded = (b + 0x7FFF + ((b >> 16) & 1)) >> 16
-    var r = isnan(x).select((b >> 16) | 0x40, rounded)
-    return SIMD[DType.bfloat16, width](from_bits=r.cast[DType.uint16]())
+    var rounded = ((b + 0x7FFF + ((b >> 16) & 1)) >> 16).cast[DType.uint16]()
+    var quiet_nan = ((b >> 16) | 0x40).cast[DType.uint16]()
+    # Narrow before selecting: selecting between the 32-bit values and then
+    # truncating drops the `>> 16` on Metal and yields garbage bits.
+    return SIMD[DType.bfloat16, width](
+        from_bits=isnan(x).select(quiet_nan, rounded)
+    )
 
 
 # Fraction bits of 2/pi, 64 per word, after one zero word so that a window may
@@ -4381,9 +4191,9 @@ def _rem_pio2[
     var ac = small.select(x, T(0))
     var kf: T
     comptime if quarter:
-        kf = floor(ac * _TWO_OVER_PI) + 0.5
+        kf = floor(ac * _two_over_pi) + 0.5
     else:
-        kf = floor(ac * _TWO_OVER_PI + 0.5)
+        kf = floor(ac * _two_over_pi + 0.5)
     var s = _two_sum(fma(-kf, c1, ac), -kf * c2)
     var r_hi = s[0]
     var r_lo = s[1]
@@ -4520,7 +4330,7 @@ def _remainder_lifted_impl[
 ](x: SIMD[dtype, width], y: SIMD[dtype, width]) -> SIMD[
     dtype, width
 ] where dtype.is_floating_point():
-    # Apple GPU variant of `_remainder_impl`.
+    # `_remainder_impl` for targets that flush subnormals.
     comptime T = SIMD[dtype, width]
     comptime I = SIMD[FPUtils[dtype].integral_type, width]
     comptime mant = FPUtils[dtype].mantissa_width()
@@ -4531,9 +4341,9 @@ def _remainder_lifted_impl[
     var invalid = isnan(x) | isnan(y) | isinf(x) | p_bits.eq(0)
 
     # The remainder is a multiple of the smaller ulp of |x| and |y|, so for a
-    # small |y| it can be subnormal, and targets that flush subnormals (Apple
-    # GPUs in float32) would lose it. Such a divisor is lifted by 2^(2 mant),
-    # which makes every operand and result of the reduction normal or zero:
+    # small |y| it can be subnormal, and targets that flush subnormals would
+    # lose it. Such a divisor is lifted by 2^(2 mant), which makes every
+    # operand and result of the reduction normal or zero:
     # |x| is reduced modulo the lifted 2|y| (a multiple of 2|y|, so the
     # remainder is unchanged), lifted itself, reduced again, and the result
     # is scaled back with integer operations. A divisor above the limit
@@ -4581,11 +4391,9 @@ def _remainder_lifted_impl[
 def _sqrt_ieee[
     dtype: DType, width: SIMDLength, //
 ](x: SIMD[dtype, width]) -> type_of(x):
-    # `sqrt` is `sqrt.approx.ftz` for float32 on NVIDIA. float64 needs no
-    # special case: its sqrt lowers to the IEEE round-to-nearest instruction.
-    comptime if is_nvidia_gpu() and dtype == .float32:
-        return _llvm_unary_fn["llvm.sqrt"](x)
-    return sqrt(x)
+    # A plugin may lower `sqrt` to an approximation, but `llvm.sqrt` is
+    # correctly rounded on every target.
+    return _llvm_unary_fn["llvm.sqrt"](x)
 
 
 @inline(.always)
@@ -4596,7 +4404,7 @@ def _remainder_impl[
 ] where dtype.is_floating_point():
     # Sun fdlibm e_remainder.c: reduce |x| modulo 2|y| exactly, then pick the
     # nearest multiple of |y| with ties to even.
-    comptime if is_apple_gpu():
+    comptime if CurrentPlugin.flushes_subnormals[dtype]:
         return _remainder_lifted_impl(x, y)
     comptime T = SIMD[dtype, width]
     comptime I = SIMD[FPUtils[dtype].integral_type, width]
@@ -4700,10 +4508,10 @@ def _hypot_impl[
     )
     var s = fma(a, a, b * b)
     var r = _sqrt_ieee(s) * up
-    comptime if is_apple_gpu():
-        # Apple GPUs flush a subnormal product to zero. The result is
-        # subnormal only when the exponent clamp is active, so scale it down
-        # with integer operations instead.
+    comptime if CurrentPlugin.flushes_subnormals[dtype]:
+        # A subnormal product would flush to zero. The result is subnormal
+        # only when the exponent clamp is active, so scale it down with
+        # integer operations instead.
         r = e.eq(I(1 - bias)).select(
             _scale_down_bits[bias - 1](_sqrt_ieee(s)), r
         )
@@ -4806,7 +4614,7 @@ def _scalbn_impl[
         k = hi.select(k - I(emax), lo.select(k - I(down_exp), k))
     k = k.clamp(I(emin), I(emax))
     var r = y * _pow2_impl[dtype, width](k)
-    comptime if is_apple_gpu():
+    comptime if CurrentPlugin.flushes_subnormals[dtype]:
         # The multiply above flushes a subnormal result. Rebuild those lanes
         # from a result scaled into the normal range, which `_scale_down_bits`
         # rounds once from its bits.
@@ -4874,7 +4682,7 @@ def _atan2_impl[
     )
     comptime I = SIMD[FPUtils[dtype].integral_type, width]
     comptime mant = FPUtils[dtype].mantissa_width()
-    comptime abs_mask = I(_F32_ABS_MASK if is_f32 else 0x7FFFFFFFFFFFFFFF)
+    comptime abs_mask = I(_f32_abs_mask if is_f32 else 0x7FFFFFFFFFFFFFFF)
     var ax_bits = x._to_bits_signed() & abs_mask
     var ay_bits = y._to_bits_signed() & abs_mask
     # Integer ordering preserves unequal subnormals under DAZ comparisons.
@@ -4949,8 +4757,8 @@ def _atan2_tiny_f32[
     comptime min_normal_bits = 0x00800000
     comptime mantissa_mask = 0x007FFFFF
     comptime one_bits = 0x3F800000
-    var xb = x._to_bits_signed() & _F32_ABS_MASK
-    var yb = y._to_bits_signed() & _F32_ABS_MASK
+    var xb = x._to_bits_signed() & _f32_abs_mask
+    var yb = y._to_bits_signed() & _f32_abs_mask
     var xs = xb.lt(min_normal_bits)
     var ys = yb.lt(min_normal_bits)
     # Normalize integer significands without consuming a subnormal operand.
@@ -5038,7 +4846,7 @@ def _atan_f32[width: SIMDLength, //](x: SIMD[.float32, width]) -> type_of(x):
     var result = copysign(hi - (xr.fma(p, -lo) - xr), x)
     # For |x| < 2^-12, the cubic correction is below half an ulp.
     # Select the original bits rather than flush a subnormal through arithmetic.
-    return (x._to_bits_signed() & _F32_ABS_MASK).lt(tiny_bits).select(x, result)
+    return (x._to_bits_signed() & _f32_abs_mask).lt(tiny_bits).select(x, result)
 
 
 # Cephes atan: same reduction with a 0.66 split and a [4/5] rational in x^2;
@@ -5046,7 +4854,7 @@ def _atan_f32[width: SIMDLength, //](x: SIMD[.float32, width]) -> type_of(x):
 
 
 def _atan_f64[width: SIMDLength, //](x: SIMD[.float64, width]) -> type_of(x):
-    comptime tan_3pi_8 = _SQRT2 + 1
+    comptime tan_3pi_8 = _sqrt2 + 1
     # Low part of pi/2 (Cephes MOREBITS).
     comptime morebits = 6.123233995736765886130e-17
     # Cephes split between the unreduced and the (x-1)/(x+1) branch.
@@ -5233,7 +5041,7 @@ def _gamma_impl[
     var res = up.select(prod, quot)
     comptime for i in range(max_scalings):
         var apply = nscale.gt(Scalar[dtype](i))
-        comptime if is_apple_gpu():
+        comptime if CurrentPlugin.flushes_subnormals[dtype]:
             # Scaling down may produce a subnormal, which a multiply flushes.
             res = apply.select(
                 up.select(res * scale_up, _scale_down_bits[scale_log2](res)),
@@ -5281,9 +5089,9 @@ def _expm1_accurate[
     comptime mant_bits = Scalar[uint_t](23 if is_f32 else 52)
     comptime bias = Scalar[int_t](127 if is_f32 else 1023)
     # x - k*ln2 = xr + c, with k * ln2_hi exact for every k reached here.
-    comptime ln2_hi = Scalar[dtype](6.9313812256e-01 if is_f32 else _LN2_HI_F64)
-    comptime ln2_lo = Scalar[dtype](9.0580006145e-06 if is_f32 else _LN2_LO_F64)
-    # Largest x with a finite result: log(MAX_FINITE) rounded down.
+    comptime ln2_hi = Scalar[dtype](6.9313812256e-01 if is_f32 else _ln2_hi_f64)
+    comptime ln2_lo = Scalar[dtype](9.0580006145e-06 if is_f32 else _ln2_lo_f64)
+    # Largest x with a finite result: log(max_finite) rounded down.
     comptime o_threshold = Scalar[dtype](
         88.72283172607421875 if is_f32 else 7.09782712893383973096e02
     )
@@ -5366,48 +5174,6 @@ def _expm1_accurate[
     # NaN passes through; tiny inputs (including -0 and subnormals) return x
     # exactly. Apple GPUs compare subnormals as zero, which still selects x.
     return (isnan(x) | abs(x).lt(tiny)).select(x, res)
-
-
-def _atanh_float32(x: SIMD) -> type_of(x) where x.dtype.is_floating_point():
-    """This computes the `atanh` of the inputs for float32. It uses the same
-    approximation used by Eigen library."""
-
-    comptime nan_val = nan[x.dtype]()
-    comptime inf_val = inf[x.dtype]()
-    comptime neg_inf_val = -inf[x.dtype]()
-
-    var is_neg = x.lt(0)
-    var x_abs = abs(x)
-    var x2 = x * x
-    var x3 = x2 * x
-
-    # When x is in the range [0, 0.5], we use a polynomial approximation.
-    # P(x) = x + x^3*(c[4] + x^2 * (c[3] + x^2 * (... x^2 * c[0]) ... )).
-    var p = polynomial_evaluate[
-        [
-            Scalar[x.dtype](0.3333373963832855224609375),
-            0.1997792422771453857421875,
-            0.14672131836414337158203125,
-            8.2311116158962249755859375e-2,
-            0.1819281280040740966796875,
-        ]
-    ](x2)
-    p = x3.fma(p, x)
-
-    # For |x| in the range (0.5, 1), we use the identity:
-    # atanh(x) = 0.5 * log((1 + x) / (1 - x))
-    var r = 0.5 * log((1.0 + x) / (1.0 - x))
-
-    # If x is 1, then the result is +infinity, and -infinity if x is -1.
-    # If |x| > 1, NaN is returned. Otherwise, if |x| > 0.5, we use the r
-    # approximation, otherwise we use the p polynomial approximation.
-    return x_abs.eq(1).select(
-        is_neg.select(neg_inf_val, inf_val),
-        x_abs.ge(1).select(
-            is_neg.select(nan_val, -nan_val),
-            x_abs.gt(0.5).select(r, p),
-        ),
-    )
 
 
 @inline(.never)
@@ -5511,7 +5277,7 @@ def _j0y0_asymptotic[
         amp = pq[0] * sc[0] + pq[1] * sc[1]
     else:
         amp = pq[0] * sc[1] - pq[1] * sc[0]
-    return T(_SQRT_TWO_OVER_PI) * amp / _sqrt_ieee(x)
+    return T(_sqrt_two_over_pi) * amp / _sqrt_ieee(x)
 
 
 @inline(.always)
@@ -5521,11 +5287,11 @@ def _j0y0_impl[
     """Computes `j0` or `y0` in float32 or float64 arithmetic."""
     comptime T = type_of(x)
     var ax = abs(x)
-    var big = ax.ge(_BESSEL_ASYMPTOTIC_MIN) & ax.lt(inf[dtype]())
+    var big = ax.ge(_bessel_asymptotic_min) & ax.lt(inf[dtype]())
     var res = T(0)
 
     if any(big):
-        res = _j0y0_asymptotic[is_y0](big.select(ax, T(_BESSEL_ASYMPTOTIC_MIN)))
+        res = _j0y0_asymptotic[is_y0](big.select(ax, T(_bessel_asymptotic_min)))
 
     if not all(big):
         var xs = big.select(T(1), ax)
@@ -5552,7 +5318,7 @@ def _j0y0_impl[
                     4.41110311332675467403e-10,
                 ]
             ](z)
-            j = u / v + T(_TWO_OVER_PI) * (j * _log_accurate(xs))
+            j = u / v + T(_two_over_pi) * (j * _log_accurate(xs))
         res = big.select(res, j)
 
     comptime if is_y0:
@@ -5576,126 +5342,126 @@ def _j0y0_pq[
     The rational coefficients are from fdlibm e_j0.c; float32 rounds them,
     which reproduces e_j0f.c.
     """
-    # Intervals [8, inf), [_PQ_SPLIT_5, 8), [_PQ_SPLIT_3, _PQ_SPLIT_5),
-    # [2, _PQ_SPLIT_3).
-    comptime PR8: List[Scalar[dtype]] = [
-        0.0,
+    # Intervals [8, inf), [_pq_split_5, 8), [_pq_split_3, _pq_split_5),
+    # [2, _pq_split_3).
+    comptime PR8 = [
+        Scalar[dtype](0.0),
         -7.03124999999900357484e-02,
         -8.08167041275349795626e00,
         -2.57063105679704847262e02,
         -2.48521641009428822144e03,
         -5.25304380490729545272e03,
     ]
-    comptime PR5: List[Scalar[dtype]] = [
-        -1.14125464691894502584e-11,
+    comptime PR5 = [
+        Scalar[dtype](-1.14125464691894502584e-11),
         -7.03124940873599280078e-02,
         -4.15961064470587782438e00,
         -6.76747652265167261021e01,
         -3.31231299649172967747e02,
         -3.46433388365604912451e02,
     ]
-    comptime PR3: List[Scalar[dtype]] = [
-        -2.54704601771951915620e-09,
+    comptime PR3 = [
+        Scalar[dtype](-2.54704601771951915620e-09),
         -7.03119616381481654654e-02,
         -2.40903221549529611423e00,
         -2.19659774734883086467e01,
         -5.80791704701737572236e01,
         -3.14479470594888503854e01,
     ]
-    comptime PR2: List[Scalar[dtype]] = [
-        -8.87534333032526411254e-08,
+    comptime PR2 = [
+        Scalar[dtype](-8.87534333032526411254e-08),
         -7.03030995483624743247e-02,
         -1.45073846780952986357e00,
         -7.63569613823527770791e00,
         -1.11931668860356747786e01,
         -3.23364579351335335033e00,
     ]
-    comptime PS8: List[Scalar[dtype]] = [
-        1.16534364619668181717e02,
+    comptime PS8 = [
+        Scalar[dtype](1.16534364619668181717e02),
         3.83374475364121826715e03,
         4.05978572648472545552e04,
         1.16752972564375915681e05,
         4.76277284146730962675e04,
     ]
-    comptime PS5: List[Scalar[dtype]] = [
-        6.07539382692300335975e01,
+    comptime PS5 = [
+        Scalar[dtype](6.07539382692300335975e01),
         1.05125230595704579173e03,
         5.97897094333855784498e03,
         9.62544514357774460223e03,
         2.40605815922939109441e03,
     ]
-    comptime PS3: List[Scalar[dtype]] = [
-        3.58560338055209726349e01,
+    comptime PS3 = [
+        Scalar[dtype](3.58560338055209726349e01),
         3.61513983050303863820e02,
         1.19360783792111533330e03,
         1.12799679856907414432e03,
         1.73580930813335754692e02,
     ]
-    comptime PS2: List[Scalar[dtype]] = [
-        2.22202997532088808441e01,
+    comptime PS2 = [
+        Scalar[dtype](2.22202997532088808441e01),
         1.36206794218215208048e02,
         2.70470278658083486789e02,
         1.53875394208320329881e02,
         1.46576176948256193810e01,
     ]
-    comptime QR8: List[Scalar[dtype]] = [
-        0.0,
+    comptime QR8 = [
+        Scalar[dtype](0.0),
         7.32421874999935051953e-02,
         1.17682064682252693899e01,
         5.57673380256401856059e02,
         8.85919720756468632317e03,
         3.70146267776887834771e04,
     ]
-    comptime QR5: List[Scalar[dtype]] = [
-        1.84085963594515531381e-11,
+    comptime QR5 = [
+        Scalar[dtype](1.84085963594515531381e-11),
         7.32421766612684765896e-02,
         5.83563508962056953777e00,
         1.35111577286449829671e02,
         1.02724376596164097464e03,
         1.98997785864605384631e03,
     ]
-    comptime QR3: List[Scalar[dtype]] = [
-        4.37741014089738620906e-09,
+    comptime QR3 = [
+        Scalar[dtype](4.37741014089738620906e-09),
         7.32411180042911447163e-02,
         3.34423137516170720929e00,
         4.26218440745412650017e01,
         1.70808091340565596283e02,
         1.66733948696651168575e02,
     ]
-    comptime QR2: List[Scalar[dtype]] = [
-        1.50444444886983272379e-07,
+    comptime QR2 = [
+        Scalar[dtype](1.50444444886983272379e-07),
         7.32234265963079278272e-02,
         1.99819174093815998816e00,
         1.44956029347885735348e01,
         3.16662317504781540833e01,
         1.62527075710929267416e01,
     ]
-    comptime QS8: List[Scalar[dtype]] = [
-        1.63776026895689824414e02,
+    comptime QS8 = [
+        Scalar[dtype](1.63776026895689824414e02),
         8.09834494656449805916e03,
         1.42538291419120476348e05,
         8.03309257119514397345e05,
         8.40501579819060512818e05,
         -3.43899293537866615225e05,
     ]
-    comptime QS5: List[Scalar[dtype]] = [
-        8.27766102236537761883e01,
+    comptime QS5 = [
+        Scalar[dtype](8.27766102236537761883e01),
         2.07781416421392987104e03,
         1.88472887785718085070e04,
         5.67511122894947329769e04,
         3.59767538425114471465e04,
         -5.35434275601944773371e03,
     ]
-    comptime QS3: List[Scalar[dtype]] = [
-        4.87588729724587182091e01,
+    comptime QS3 = [
+        Scalar[dtype](4.87588729724587182091e01),
         7.09689221056606015736e02,
         3.70414822620111362994e03,
         6.46042516752568917582e03,
         2.51633368920368957333e03,
         -1.49247451836156386662e02,
     ]
-    comptime QS2: List[Scalar[dtype]] = [
-        3.03655848355219184498e01,
+    comptime QS2 = [
+        Scalar[dtype](3.03655848355219184498e01),
         2.69348118608049844624e02,
         8.44783757595320139444e02,
         8.82935845112488550512e02,
@@ -5703,9 +5469,9 @@ def _j0y0_pq[
         -5.31095493882666946917e00,
     ]
 
-    var m8 = x.ge(_PQ_SPLIT_8)
-    var m5 = x.ge(_PQ_SPLIT_5)
-    var m3 = x.ge(_PQ_SPLIT_3)
+    var m8 = x.ge(_pq_split_8)
+    var m5 = x.ge(_pq_split_5)
+    var m3 = x.ge(_pq_split_3)
     var z = 1.0 / (x * x)
     var pr = _interval_poly[PR8, PR5, PR3, PR2](m8, m5, m3, z)
     var ps = 1.0 + z * _interval_poly[PS8, PS5, PS3, PS2](m8, m5, m3, z)
@@ -5723,14 +5489,14 @@ def _j1y1_impl[
     comptime is_f64 = dtype == .float64
 
     var ax = abs(x)
-    var asym = ax.ge(_BESSEL_ASYMPTOTIC_MIN) & isfinite(x)
+    var asym = ax.ge(_bessel_asymptotic_min) & isfinite(x)
 
     var res = V(0.0)
     if any(asym):
         # |x| >= 2, with x0 = x - pi/4 and x - 3pi/4 = x0 - pi/2:
         # j1 = sqrt(2/(pi x)) (p1 sin(x0) + q1 cos(x0)),
         # y1 = sqrt(2/(pi x)) (q1 sin(x0) - p1 cos(x0)).
-        var xa = asym.select(ax, V(_BESSEL_ASYMPTOTIC_MIN))
+        var xa = asym.select(ax, V(_bessel_asymptotic_min))
         var sc = _sincos_minus_pio4(xa)
         var pq = _j1y1_pone_qone(xa)
         var amp: V
@@ -5738,7 +5504,7 @@ def _j1y1_impl[
             amp = pq[1] * sc[0] - pq[0] * sc[1]
         else:
             amp = pq[0] * sc[0] + pq[1] * sc[1]
-        var big = V(_SQRT_TWO_OVER_PI) * amp / _sqrt_ieee(xa)
+        var big = V(_sqrt_two_over_pi) * amp / _sqrt_ieee(xa)
         comptime if is_y1:
             res = big
         else:
@@ -5769,11 +5535,13 @@ def _j1y1_impl[
         var j1_small = (0.5 + r / sd) * xs
 
         comptime if not is_y1:
-            comptime if is_apple_gpu():
+            comptime if CurrentPlugin.flushes_subnormals[dtype]:
                 # j1(x) = x/2 to float32 precision for |x| < 2^-125, where
-                # x/2 is subnormal. Apple flushes that, so halve x from its
+                # x/2 is subnormal and would flush, so halve x from its
                 # integer significand and round the result from its bits.
-                comptime assert dtype == .float32, "Apple GPUs lack float64"
+                comptime assert (
+                    dtype == .float32
+                ), "the subnormal-flushing `j1` path supports only float32"
                 comptime abs_mask = 0x7FFFFFFF
                 comptime two_pow_neg_125_bits = 0x01000000
                 comptime min_normal_bits = 0x00800000
@@ -5812,10 +5580,10 @@ def _j1y1_impl[
                     1.66559246207992079114e-11,
                 ]
             ](z)
-            var log_ok = xs.ge(tiny) & xs.lt(_BESSEL_ASYMPTOTIC_MIN)
+            var log_ok = xs.ge(tiny) & xs.lt(_bessel_asymptotic_min)
             var lg = _log_accurate(log_ok.select(xs, V(1.0)))
             var y1_small = xs.fma(
-                u / v, _TWO_OVER_PI * j1_small.fma(lg, -1.0 / xs)
+                u / v, _two_over_pi * j1_small.fma(lg, -1.0 / xs)
             )
             # Below `tiny`, y1(x) = -2/(pi x). A subnormal x = m * 2^(emin - mant)
             # is divided through its integer significand, scaled so that the
@@ -5828,12 +5596,12 @@ def _j1y1_impl[
             comptime exp_mask = (1 << FPUtils[dtype].exponent_width()) - 1
             comptime two_mant = V(from_bits=I(bias + mant) << I(mant))
             comptime two_neg_emin = V(from_bits=I(2 * bias - 1) << I(mant))
-            comptime c_scaled = V(_TWO_OVER_PI) * two_mant
+            comptime c_scaled = V(_two_over_pi) * two_mant
             var bits = x._to_bits_signed()
             var sig = (bits & I((1 << mant) - 1)).cast[dtype]()
             var sub = ((bits >> I(mant)) & I(exp_mask)).eq(0)
             var tiny_y1 = sub.select(
-                -(c_scaled / sig) * two_neg_emin, -_TWO_OVER_PI / xs
+                -(c_scaled / sig) * two_neg_emin, -_two_over_pi / xs
             )
             y1_small = xs.lt(tiny).select(tiny_y1, y1_small)
             res = asym.select(res, y1_small)
@@ -5854,126 +5622,126 @@ def _j1y1_pone_qone[
 ](x: SIMD[dtype, width]) -> Tuple[SIMD[dtype, width], SIMD[dtype, width]]:
     """Returns fdlibm's `(pone(x), qone(x))` for `x >= 2` (FreeBSD msun
     e_j1.c; the float32 path uses the same coefficients rounded to float)."""
-    # Intervals [8, inf), [_PQ_SPLIT_5, 8), [_PQ_SPLIT_3, _PQ_SPLIT_5),
-    # [2, _PQ_SPLIT_3).
-    comptime PR8: List[Scalar[dtype]] = [
-        0.00000000000000000000e00,
+    # Intervals [8, inf), [_pq_split_5, 8), [_pq_split_3, _pq_split_5),
+    # [2, _pq_split_3).
+    comptime PR8 = [
+        Scalar[dtype](0.00000000000000000000e00),
         1.17187499999988647970e-01,
         1.32394806593073575129e01,
         4.12051854307378562225e02,
         3.87474538913960532227e03,
         7.91447954031891731574e03,
     ]
-    comptime PS8: List[Scalar[dtype]] = [
-        1.14207370375678408436e02,
+    comptime PS8 = [
+        Scalar[dtype](1.14207370375678408436e02),
         3.65093083420853463394e03,
         3.69562060269033463555e04,
         9.76027935934950801311e04,
         3.08042720627888811578e04,
     ]
-    comptime PR5: List[Scalar[dtype]] = [
-        1.31990519556243522749e-11,
+    comptime PR5 = [
+        Scalar[dtype](1.31990519556243522749e-11),
         1.17187493190614097638e-01,
         6.80275127868432871736e00,
         1.08308182990189109773e02,
         5.17636139533199752805e02,
         5.28715201363337541807e02,
     ]
-    comptime PS5: List[Scalar[dtype]] = [
-        5.92805987221131331921e01,
+    comptime PS5 = [
+        Scalar[dtype](5.92805987221131331921e01),
         9.91401418733614377743e02,
         5.35326695291487976647e03,
         7.84469031749551231769e03,
         1.50404688810361062679e03,
     ]
-    comptime PR3: List[Scalar[dtype]] = [
-        3.02503916137373618024e-09,
+    comptime PR3 = [
+        Scalar[dtype](3.02503916137373618024e-09),
         1.17186865567253592491e-01,
         3.93297750033315640650e00,
         3.51194035591636932736e01,
         9.10550110750781271918e01,
         4.85590685197364919645e01,
     ]
-    comptime PS3: List[Scalar[dtype]] = [
-        3.47913095001251519989e01,
+    comptime PS3 = [
+        Scalar[dtype](3.47913095001251519989e01),
         3.36762458747825746741e02,
         1.04687139975775130551e03,
         8.90811346398256432622e02,
         1.03787932439639277504e02,
     ]
-    comptime PR2: List[Scalar[dtype]] = [
-        1.07710830106873743082e-07,
+    comptime PR2 = [
+        Scalar[dtype](1.07710830106873743082e-07),
         1.17176219462683348094e-01,
         2.36851496667608785174e00,
         1.22426109148261232917e01,
         1.76939711271687727390e01,
         5.07352312588818499250e00,
     ]
-    comptime PS2: List[Scalar[dtype]] = [
-        2.14364859363821409488e01,
+    comptime PS2 = [
+        Scalar[dtype](2.14364859363821409488e01),
         1.25290227168402751090e02,
         2.32276469057162813669e02,
         1.17679373287147100768e02,
         8.36463893371618283368e00,
     ]
-    comptime QR8: List[Scalar[dtype]] = [
-        0.00000000000000000000e00,
+    comptime QR8 = [
+        Scalar[dtype](0.00000000000000000000e00),
         -1.02539062499992714161e-01,
         -1.62717534544589987888e01,
         -7.59601722513950107896e02,
         -1.18498066702429587167e04,
         -4.84385124285750353010e04,
     ]
-    comptime QS8: List[Scalar[dtype]] = [
-        1.61395369700722909556e02,
+    comptime QS8 = [
+        Scalar[dtype](1.61395369700722909556e02),
         7.82538599923348465381e03,
         1.33875336287249578163e05,
         7.19657723683240939863e05,
         6.66601232617776375264e05,
         -2.94490264303834643215e05,
     ]
-    comptime QR5: List[Scalar[dtype]] = [
-        -2.08979931141764104297e-11,
+    comptime QR5 = [
+        Scalar[dtype](-2.08979931141764104297e-11),
         -1.02539050241375426231e-01,
         -8.05644828123936029840e00,
         -1.83669607474888380239e02,
         -1.37319376065508163265e03,
         -2.61244440453215656817e03,
     ]
-    comptime QS5: List[Scalar[dtype]] = [
-        8.12765501384335777857e01,
+    comptime QS5 = [
+        Scalar[dtype](8.12765501384335777857e01),
         1.99179873460485964642e03,
         1.74684851924908907677e04,
         4.98514270910352279316e04,
         2.79480751638918118260e04,
         -4.71918354795128470869e03,
     ]
-    comptime QR3: List[Scalar[dtype]] = [
-        -5.07831226461766561369e-09,
+    comptime QR3 = [
+        Scalar[dtype](-5.07831226461766561369e-09),
         -1.02537829820837089745e-01,
         -4.61011581139473403113e00,
         -5.78472216562783643212e01,
         -2.28244540737631695038e02,
         -2.19210128478909325622e02,
     ]
-    comptime QS3: List[Scalar[dtype]] = [
-        4.76651550323729509273e01,
+    comptime QS3 = [
+        Scalar[dtype](4.76651550323729509273e01),
         6.73865112676699709482e02,
         3.38015286679526343505e03,
         5.54772909720722782367e03,
         1.90311919338810798763e03,
         -1.35201191444307340817e02,
     ]
-    comptime QR2: List[Scalar[dtype]] = [
-        -1.78381727510958865572e-07,
+    comptime QR2 = [
+        Scalar[dtype](-1.78381727510958865572e-07),
         -1.02517042607985553460e-01,
         -2.75220568278187460720e00,
         -1.96636162643703720221e01,
         -4.23253133372830490089e01,
         -2.13719211703704061733e01,
     ]
-    comptime QS2: List[Scalar[dtype]] = [
-        2.95333629060523854548e01,
+    comptime QS2 = [
+        Scalar[dtype](2.95333629060523854548e01),
         2.52981549982190529136e02,
         7.57502834868645436472e02,
         7.39393205320467245656e02,
@@ -5981,9 +5749,9 @@ def _j1y1_pone_qone[
         -4.95949898822628210127e00,
     ]
 
-    var m8 = x.ge(_PQ_SPLIT_8)
-    var m5 = x.ge(_PQ_SPLIT_5)
-    var m3 = x.ge(_PQ_SPLIT_3)
+    var m8 = x.ge(_pq_split_8)
+    var m5 = x.ge(_pq_split_5)
+    var m3 = x.ge(_pq_split_3)
     var z = 1.0 / (x * x)
     var pr = _interval_poly[PR8, PR5, PR3, PR2](m8, m5, m3, z)
     var ps = 1.0 + z * _interval_poly[PS8, PS5, PS3, PS2](m8, m5, m3, z)
@@ -6039,57 +5807,15 @@ def _log10_impl[
     return ((bits.lt(0) & ~is_zero) | isnan(x)).select(nan[dtype](), result)
 
 
-def _log1p_impl[
-    dtype: DType, width: SIMDLength, //
-](x: SIMD[dtype, width]) -> type_of(x) where dtype.is_floating_point():
-    # This uses the approximation from cephes to compute log1p via the approximation
-    # log(1+x) = x - x**2/2 + x**3 P(x)/Q(x)
-    # in the domain 1/sqrt(2) <= x < sqrt(2)
-
-    comptime P: List[Scalar[dtype]] = [
-        2.0039553499201281259648e1,
-        5.7112963590585538103336e1,
-        6.0949667980987787057556e1,
-        2.9911919328553073277375e1,
-        6.5787325942061044846969e0,
-        4.9854102823193375972212e-1,
-        4.5270000862445199635215e-5,
-    ]
-    comptime Q: List[Scalar[dtype]] = [
-        6.0118660497603843919306e1,
-        2.1642788614495947685003e2,
-        3.0909872225312059774938e2,
-        2.2176239823732856465394e2,
-        8.3047565967967209469434e1,
-        1.5062909083469192043167e1,
-    ]
-
-    # Sqrt(1/2)
-    comptime sqrt2_div_2 = 0.70710678118654752440
-    # Sqrt(2)
-    comptime sqrt2 = 1.41421356237309504880
-
-    var z = 1.0 + x
-    var log1x = log(z)
-
-    var in_domain_mask = z.lt(sqrt2_div_2) | z.gt(sqrt2)
-    if all(in_domain_mask):
-        return log1x
-
-    z = x * x
-    z = -0.5 * z + x * (
-        z * polynomial_evaluate[P](x) / polynomial_evaluate[Q](x)
-    )
-
-    return in_domain_mask.select(log1x, x + z)
-
-
 def _narrow_from_f32[
     width: SIMDLength, //, dtype: DType
 ](x: SIMD[.float32, width]) -> SIMD[dtype, width]:
     """Narrows a float32 result to a 16-bit `dtype`, keeping bfloat16
-    subnormals that Apple GPUs flush in a plain `cast`."""
-    comptime if is_apple_gpu() and dtype == .bfloat16:
+    subnormals that a plain `cast` flushes on targets that flush float32
+    subnormals (every bfloat16 subnormal is a float32 subnormal)."""
+    comptime if dtype == .bfloat16 and CurrentPlugin.flushes_subnormals[
+        .float32
+    ]:
         return _narrow_f32_to_bf16_bits(x)._refine[dtype]()
     return x.cast[dtype]()
 
@@ -6133,7 +5859,7 @@ def _rem_pio2_large[
     comptime for k in range(max_q + 1):
         var hit = q.eq(U(k))
         comptime for j in range(4):
-            comptime word = _TWO_OVER_PI_BITS[k + j]
+            comptime word = _two_over_pi_bits[k + j]
             w[j] = hit.select(U(word), w[j])
     # Shift in two steps so that r == 0 never shifts by 64.
     var v0 = (w[0] << r) | ((w[1] >> 1) >> (63 - r))
@@ -6402,7 +6128,7 @@ def _log_reduce[
     """Returns `(k, f)` with `x = 2^k (1 + f)`, `1 + f` in `[sqrt(2)/2, sqrt(2))`,
     for positive finite `x` (subnormals included)."""
     var fr = _frexp_bits(x)
-    var below = fr[0].lt(_SQRT2 / 2)
+    var below = fr[0].lt(_sqrt2 / 2)
     return (
         below.select(fr[1] - 1.0, fr[1]),
         below.select(fr[0] + fr[0], fr[0]) - 1.0,
@@ -6416,8 +6142,8 @@ def _log_combine[
     """Returns `k*ln2 + log(1 + f) + c` for small `c`; ln2 is split so that
     `k * ln2_hi` is exact."""
     comptime is_f64 = dtype == .float64
-    comptime ln2_hi = Scalar[dtype](_LN2_HI_F64 if is_f64 else 6.9313812256e-01)
-    comptime ln2_lo = Scalar[dtype](_LN2_LO_F64 if is_f64 else 9.0580006145e-06)
+    comptime ln2_hi = Scalar[dtype](_ln2_hi_f64 if is_f64 else 6.9313812256e-01)
+    comptime ln2_lo = Scalar[dtype](_ln2_lo_f64 if is_f64 else 9.0580006145e-06)
     var hfsq = 0.5 * f * f
     return k.fma(ln2_hi, -((hfsq - (_log_kernel(f) + k.fma(ln2_lo, c))) - f))
 
@@ -6429,96 +6155,6 @@ def _log_accurate[
     """Computes the natural log of positive finite `x` to within about 1 ulp."""
     var exponent, fraction = _log_reduce(x)
     return _log_combine(exponent, fraction, 0)
-
-
-def _cbrtf(x: Float32) -> Float32:
-    """Compute the cube root of a 32-bit floating-point number.
-
-    This function implements an efficient algorithm for computing the cube root (∛x)
-    of a single-precision floating-point value. The algorithm works by:
-
-    1. Extracting the binary exponent `e` from the input `x` such that x = 2^e * mantissa.
-    2. Normalizing the input by scaling `x` by 2^(-e) to obtain a mantissa in [0.5, 1).
-    3. Dividing the exponent `e` by 3 to obtain the cube root exponent, and computing the remainder.
-    4. Applying a correction factor based on the remainder to improve accuracy.
-    5. Reconstructing the result by scaling the cube root of the mantissa by 2^(e/3) and the correction factor.
-
-    Args:
-        x: Input value (Float32) for which to compute the cube root.
-
-    Returns:
-        The cube root of `x` as a Float32.
-    """
-    # Initialize correction factor q (may be adjusted based on exponent remainder)
-    var q = Float32(1.0)
-
-    # Extract exponent e such that x = 2^e * mantissa
-    # Add 1 to exponent for normalization purposes
-    var e = _ilogb(abs(x)) + 1  # Get binary exponent
-
-    # Normalize input: scale x by 2^(-e) to get mantissa in [0.5, 1)
-    var d = ldexp(x, -e)
-
-    # Compute exponent division by 3 with remainder
-    # We need to split e into: e = 3*qu + re where re ∈ {0, 1, 2}
-    # Add offset 6144 to ensure positive values for easier integer division
-    var t = Float32(e) + 6144.0
-    var qu = Int(t / 3.0)  # Quotient: e // 3
-    var re = Int(t - Float32(qu) * 3.0)  # Remainder: e % 3
-
-    comptime CBRT_2 = 1.2599210498948731647672106
-    comptime CBRT_4 = 1.5874010519681994747517056
-
-    # Apply correction factors based on remainder
-    # If e % 3 == 1: need to multiply by 2^(1/3) = cbrt(2)
-    if re == 1:
-        q = CBRT_2
-    # If e % 3 == 2: need to multiply by 2^(2/3) = cbrt(4)
-    elif re == 2:
-        q = CBRT_4
-
-    # Scale q by 2^(qu - 2048) to reconstruct proper exponent
-    # Subtract 2048 to compensate for the 6144 offset used earlier
-    q = ldexp(q, Int32(qu - 2048))
-
-    # Apply sign to correction factor (cube root preserves sign)
-    q = copysign(q, x)
-
-    # Work with absolute value for polynomial approximation
-    d = abs(d)
-
-    # Polynomial approximation for cbrt(d) where d ∈ [0.5, 1)
-    # Using Horner's method for efficient evaluation
-    var poly = polynomial_evaluate[
-        [
-            Scalar[x.dtype](2.2241256237030029296875),
-            -3.8095417022705078125,
-            5.898262500762939453125,
-            -5.532182216644287109375,
-            2.8208892345428466796875,
-            -0.601564466953277587890625,
-        ]
-    ](d)
-
-    # Newton-Raphson refinement step
-    # Formula: y_new = y - (y³ - d) / (3y²)
-    # Rearranged as: y_new = (2y³ + d) / (3y²)
-    var y = d * poly * poly  # d * (poly ** 2), where poly ≈ cbrt(d)
-
-    # Apply Newton iteration: y = y - (2/3) * y * (y*x - 1)
-    # This refines the approximation
-    y = y - (2.0 / 3.0) * y * (y * poly - 1.0)
-
-    # Multiply by the correction factor q to get final result
-    y = y * q
-
-    # Handle special cases
-    if isinf(x):
-        y = copysign(Float32.MAX, x)  # cbrt(±∞) = ±∞
-    if x == 0.0:
-        y = copysign(Float32(0.0), x)  # cbrt(±0) = ±0
-
-    return y
 
 
 @inline(.always)
@@ -6636,75 +6272,6 @@ def _dd_mul[
     var cross = ah * bl + al * bh
     var hi = fma(ah, bh, cross)
     return (hi, fma(ah, bh, -hi) + cross)
-
-
-def _ilogb[width: SIMDLength](x: SIMD[.float32, width]) -> SIMD[.int32, width]:
-    """Extract binary exponent from floating-point number.
-
-    Args:
-        x: Input floating-point value.
-
-    Returns:
-        Integer binary exponent of x.
-    """
-
-    @inline(.always)
-    def extract(x: SIMD[.float32, width]) -> SIMD[.int32, width]:
-        """Internal helper function to extract binary exponent from float.
-
-        Args:
-            x: Input floating-point value (assumed positive).
-
-        Returns:
-            Unbiased binary exponent as integer.
-        """
-        # Check if d is subnormal (very small, < 2^-64 ≈ 5.421010862427522e-20)
-        var is_subnormal_mask = x.lt(5.421010862427522e-20)
-        var d = is_subnormal_mask.select(
-            x * 1.8446744073709552e19,  # Scale by 2^64
-            x,
-        )
-
-        # Extract exponent bits from IEEE 754 representation
-        # Step 1: Reinterpret float as 32-bit integer
-        var bits = rebind[SIMD[.int32, width]](d._to_bits_signed())
-
-        # Step 2: Right shift by 23 to move exponent to lower bits
-        # This moves bits [30:23] to positions [7:0]
-        var exponent_bits = (bits >> 23) & 0xFF  # Mask to get 8 bits
-
-        # Step 3: Remove bias to get true exponent
-        # IEEE 754 bias for single precision is 127 (0x7f)
-        # If subnormal path was taken, also subtract 64 to compensate for scaling
-
-        return is_subnormal_mask.select(
-            exponent_bits - (64 + 0x7F),  # Remove bias and scaling offset
-            exponent_bits - 0x7F,  # Remove bias only
-        )
-
-    comptime FP_ILOGB0 = (-2147483647 - 1)
-    comptime FP_ILOGBNAN = 2147483647
-
-    # Extract the binary exponent from |x|
-    # For x = m × 2^e where m ∈ [1, 2), this returns e
-    var e = extract(abs(x))
-
-    comptime for i in range(width):
-        var d = x[i]
-
-        # Special case: ilogb(±0) returns FP_ILOGB0
-        if d == 0.0:
-            e[i] = FP_ILOGB0
-
-        # Special case: ilogb(NaN) returns FP_ILOGBNAN
-        if isnan(d):
-            e[i] = FP_ILOGBNAN
-
-        # Special case: ilogb(±∞) returns Int32.MAX
-        if isinf(d):
-            e[i] = Int32.MAX
-
-    return e
 
 
 @inline(.always)
@@ -7638,7 +7205,7 @@ def _log1p_accurate[
     var u = 1.0 + x
     var kf = _log_reduce(u)
     var c = kf[0].ge(2.0).select(1.0 - (u - x), x - (u - 1.0)) / u
-    var near = x.gt(_SQRT2 / 2 - 1) & x.lt(_SQRT2 - 1)
+    var near = x.gt(_sqrt2 / 2 - 1) & x.lt(_sqrt2 - 1)
     return _log_combine(
         near.select(T(0), kf[0]),
         near.select(x, kf[1]),
@@ -7779,10 +7346,10 @@ def _erfc_f64[width: SIMDLength, //](x: SIMD[.float64, width]) -> type_of(x):
     var zz = zh * zh
     var a = _two_sum(ax.lt(split).select(ra, rb), (zh - ax) * (zh + ax))
     var k = floor((a[0] - zz - 0.5625).clamp(-1200.0, 1200.0) * log2e + 0.5)
-    var b = _two_sum(-zz - k * _LN2_HI_F64, type_of(x)(-0.5625))
+    var b = _two_sum(-zz - k * _ln2_hi_f64, type_of(x)(-0.5625))
     var c = _two_sum(b[0], a[0])
     var e_hi = c[0]
-    var e_lo = k * _LN2_LO_F64 - ((b[1] + c[1]) + a[1])
+    var e_lo = k * _ln2_lo_f64 - ((b[1] + c[1]) + a[1])
     # fdlibm e_exp.c kernel: exp(e_hi - e_lo) = 1 - q.
     var r = e_hi - e_lo
     var t = r * r
@@ -7927,7 +7494,7 @@ def _log1p_dw[
     var u = 1.0 + x
     var kf = _log_reduce(u)
     var c = (kf[0].ge(2.0).select(1.0 - (u - x), x - (u - 1.0)) + xl) / u
-    var near = x.gt(_SQRT2 / 2 - 1) & x.lt(_SQRT2 - 1)
+    var near = x.gt(_sqrt2 / 2 - 1) & x.lt(_sqrt2 - 1)
     return _log_combine(
         near.select(T(0), kf[0]),
         near.select(x, kf[1]),
@@ -7936,8 +7503,8 @@ def _log1p_dw[
 
 
 # Above these, acosh(x) and asinh(x) round to log(x) + ln2.
-comptime _ACOSH_ASINH_HUGE_F64 = 268435456.0  # 2^28
-comptime _ACOSH_ASINH_HUGE_F32 = 4096.0  # 2^12
+comptime _acosh_asinh_huge_f64 = 268435456.0  # 2^28
+comptime _acosh_asinh_huge_f32 = 4096.0  # 2^12
 
 
 @inline(.always)
@@ -7947,7 +7514,7 @@ def _acosh_impl[
     # fdlibm e_acosh.c / musl acoshf.c, with the near-one argument
     # t + sqrt(t^2 + 2t) carried in double-word.
     comptime huge = Scalar[dtype](
-        _ACOSH_ASINH_HUGE_F64 if dtype == .float64 else _ACOSH_ASINH_HUGE_F32
+        _acosh_asinh_huge_f64 if dtype == .float64 else _acosh_asinh_huge_f32
     )
     comptime T = type_of(x)
     var t = x - 1.0
@@ -7962,7 +7529,7 @@ def _acosh_impl[
     # One log serves both ranges; above `huge` it is log(x) + ln2.
     var is_huge = x.ge(huge)
     var r_far = _log_accurate(is_huge.select(x, mid_arg)) + is_huge.select(
-        T(_LN2), T(0)
+        T(_ln2), T(0)
     )
     var r = x.lt(2.0).select(r_near_one, r_far)
     r = x.lt(inf[dtype]()).select(r, x)
@@ -7979,7 +7546,7 @@ def _asinh_impl[
     comptime tiny_f32 = 2.44140625e-04  # 2^-12
     comptime tiny = Scalar[dtype](tiny_f64 if dtype == .float64 else tiny_f32)
     comptime huge = Scalar[dtype](
-        _ACOSH_ASINH_HUGE_F64 if dtype == .float64 else _ACOSH_ASINH_HUGE_F32
+        _acosh_asinh_huge_f64 if dtype == .float64 else _acosh_asinh_huge_f32
     )
     comptime T = type_of(x)
     var a = abs(x)
@@ -7989,7 +7556,7 @@ def _asinh_impl[
     var mid_arg = 2.0 * a + 1.0 / (_sqrt_ieee(a2 + 1.0) + a)
     var is_huge = a.ge(huge)
     var r_far = _log_accurate(is_huge.select(a, mid_arg)) + is_huge.select(
-        T(_LN2), T(0)
+        T(_ln2), T(0)
     )
     var r = a.lt(2.0).select(r_small, r_far)
     r = x.lt(0.0).select(-r, r)

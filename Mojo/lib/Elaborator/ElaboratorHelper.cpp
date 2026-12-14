@@ -13,9 +13,11 @@
 
 #include "ElaboratorHelper.h"
 #include "IREvaluatorContext.h"
+#include "Mojo/Interpreter/InterpreterAttrs.h"
 #include "Mojo/KGENDialect/KGENAttrs.h"
 #include "Mojo/KGENDialect/KGENOps.h"
 #include "Mojo/Support/NameMangling.h"
+#include "Mojo/ToolCommon/CompilationOptions.h"
 #include "Mojo/TransformUtils/ManglingUtils.h"
 #include "Support/DebugInfoDialect/IR/DebugInfoAttrs.h"
 #include "mlir/IR/BuiltinAttributes.h"
@@ -26,6 +28,42 @@
 using namespace M;
 using namespace KGEN;
 
+ErrorTreeOrSuccess KGEN::materializeOffloadResult(CompileOffloadOp op,
+                                                  StringAttr content,
+                                                  StringAttr moduleName) {
+  auto *ctx = op.getContext();
+  if (isa<NoneType>(op.getType()) && op.getResult().use_empty()) {
+    op.erase();
+    return success();
+  }
+
+  auto pointerType = PointerType::get(NoneType::get(ctx));
+  auto lengthType = SIMDType::getScalarIndexType(ctx);
+  auto resultType =
+      StructType::get(ctx, {pointerType, lengthType, pointerType, lengthType});
+  if (op.getType() != resultType) {
+    std::string message;
+    llvm::raw_string_ostream os(message);
+    os << "invalid compile offload result type: expected " << resultType
+       << ", got " << op.getType();
+    return ErrorTree(op.getLoc(), std::move(message));
+  }
+
+  ImplicitLocOpBuilder b(op.getLoc(), OpBuilder(op));
+  SmallVector<Value, 4> values;
+  for (StringAttr bytes : {content, moduleName}) {
+    values.push_back(ParamConstantOp::create(
+        b, MemRefAttr::getConstGlobal(
+               MemoryHandleAttr::getNullTerminated(bytes), pointerType)));
+    values.push_back(
+        ParamConstantOp::create(b, SIMDAttr::get(bytes.size(), lengthType)));
+  }
+  auto result = StructCreateOp::create(b, resultType, values);
+  op.replaceAllUsesWith(result.getResult());
+  op.erase();
+  return success();
+}
+
 static void
 replaceSymNames(Operation *op,
                 const DenseMap<SymbolRefAttr, StringAttr> &symToRename) {
@@ -33,11 +71,11 @@ replaceSymNames(Operation *op,
     return;
 
   mlir::AttrTypeReplacer replacer;
-  replacer.addReplacement([&symToRename](SymbolConstantAttr attr) {
+  replacer.addReplacement([&](FuncSymbolAttr attr) {
     auto iter = symToRename.find(attr.getSymbol());
     if (iter != symToRename.end())
-      return SymbolConstantAttr::get(iter->second, attr.getType(),
-                                     attr.getParamValues());
+      return FuncSymbolAttr::get(iter->second, attr.getType(),
+                                 attr.getParamValues());
     return attr;
   });
 
@@ -85,6 +123,10 @@ StringAttr KGEN::applyLinkageName(StringAttr resolved, LinkageNameAttr lna,
   return appendAutoMangledSuffix(resolved, symName, funcTypeStr);
 }
 
+bool KGEN::sanitizesSymbolNames(TargetInfoAttr target) {
+  return target.isGPU() || isGPUTriple(target.getTriple());
+}
+
 void KGEN::renameFunctions(mlir::ModuleOp theModule, bool isGPU, bool &failed) {
   DenseMap<SymbolRefAttr, StringAttr> symToRename;
   DenseMap<StringAttr, FuncOp> renamedTo;
@@ -129,28 +171,6 @@ void KGEN::renameFunctions(mlir::ModuleOp theModule, bool isGPU, bool &failed) {
     symToRename[FlatSymbolRefAttr::get(oldSym)] = newName;
     func.setSymName(newName);
     DebugInfo::updateSubprogram(func, newName);
-
-    // On host targets, also rename the companion populate_captures stub when
-    // a host function carries an explicit linkage name. Offload kernels live
-    // only in standalone offload modules and never have stubs in the host
-    // module, so this is a no-op for offload targets.
-    if (!isGPU) {
-      MLIRContext *ctx = theModule.getContext();
-      SmallString<128> stubOldStr(oldSym.getValue());
-      stubOldStr += "_populate_captures";
-      SmallString<128> stubNewStr(newName.getValue());
-      stubNewStr += "_populate_captures";
-      if (Operation *stubOp = mlir::SymbolTable::lookupSymbolIn(
-              theModule, StringRef(stubOldStr))) {
-        // populate_captures stubs are always FuncOps — created as such in
-        // evaluateCompileOffloadClosureAttr. A non-FuncOp here is a bug.
-        auto stubFunc = cast<FuncOp>(stubOp);
-        StringAttr stubOldAttr = StringAttr::get(ctx, StringRef(stubOldStr));
-        StringAttr stubNewAttr = StringAttr::get(ctx, StringRef(stubNewStr));
-        symToRename[FlatSymbolRefAttr::get(stubOldAttr)] = stubNewAttr;
-        stubFunc.setSymName(stubNewAttr);
-      }
-    }
   }
 
   replaceSymNames(theModule, symToRename);
@@ -186,8 +206,8 @@ ErrorTreeOrSuccess KGEN::sortAndBundleOffloadOps(
       return offloadFuncOr.takeError();
     auto [symbol, func] = offloadFuncOr.takeValue();
 
-    // Use mangleParameterValues for the bundling name so it matches the name
-    // evaluateCompileOffloadClosureAttr uses for the _populate_captures stub.
+    // Bundle by the auto-mangled name rather than the `@__name` linkage name,
+    // which several instantiations may share.
     StringAttr name = StringAttr::get(
         op.getContext(), mangleParameterValues(func, symbol.getParamValues()));
     items.push_back({name, op});
@@ -222,4 +242,10 @@ ErrorTreeOrSuccess KGEN::sortAndBundleOffloadOps(
   }
 
   return success();
+}
+
+int64_t M::KGEN::countOps(Region &region) {
+  int64_t count = 0;
+  region.walk([&](Operation *) { ++count; });
+  return count;
 }

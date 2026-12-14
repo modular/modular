@@ -96,12 +96,13 @@ _SUSPENDED_OUTCOMES = frozenset({_NO_COMPILE, _FAILED, _OPTED_OUT, _SKIPPED})
 
 # A virtual device refuses everything but compiling, and its refusals arrive as
 # plain errors carrying one of these. Torch reports the same absence its own
-# way, since a record action runs with no accelerator visible.
+# ways, since a record action runs the +cpu wheel with no accelerator visible.
 _NEEDS_HARDWARE_MESSAGES = (
     "VirtualDevice does not",
     "No CUDA GPUs are available",
     "Torch not compiled with CUDA enabled",
     "Found no NVIDIA driver",
+    "Cannot get CUDA generator without ATen_cuda",
 )
 
 _MARKER_HINT = (
@@ -681,7 +682,8 @@ def _explain_divergence(
     if call.excinfo is None:
         return
     if not isinstance(
-        call.excinfo.value, (MissingArtifactError, ArtifactBodyMismatch)
+        call.excinfo.value,
+        (MissingArtifactError, ArtifactBodyMismatch),
     ):
         return
 

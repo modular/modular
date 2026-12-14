@@ -14,8 +14,10 @@
 
 from __future__ import annotations
 
+import re
 from abc import ABC, abstractmethod
-from collections.abc import Sequence
+from collections import OrderedDict
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import (
     TYPE_CHECKING,
@@ -27,13 +29,22 @@ from typing import (
 )
 
 import numpy as np
+from max import tree
 from max.driver import Buffer, Device, is_virtual_device_mode
 from max.dtype import DType
 from max.graph import BufferType, DeviceRef, TensorType
-from max.nn.comm import Signals
 from max.nn.kv_cache import KVCacheInputs
-from max.nn.kv_cache.cache_params import KVCacheParamInterface
-from max.nn.transformer import ReturnHiddenStates, ReturnLogits
+from max.nn.kv_cache.cache_params import (
+    KVCacheParamInterface,
+    max_pages_per_request,
+)
+from max.nn.legacy.comm import Signals
+from max.nn.legacy.graph_groups import (
+    RaggedBatch,
+    TPSignals,
+    VisionMerge,
+)
+from max.nn.outputs import ReturnHiddenStates, ReturnLogits
 from max.pipelines.context import BaseContext, TextContext
 from max.pipelines.context.tokens import TokenBuffer
 from max.pipelines.graph_input_stager import (
@@ -48,6 +59,8 @@ from max.pipelines.lib.interfaces.pipeline_model import (
 )
 from max.pipelines.lora import LoRAManagerV3
 from max.pipelines.modeling.dataprocessing import collate_batch
+from max.pipelines.speculative.spec_input_types import draft_probs_rows_name
+from max.support.math import ceildiv
 from typing_extensions import TypeVar
 
 if TYPE_CHECKING:
@@ -114,6 +127,111 @@ class BatchProcessorRuntime:
         """
         return self.max_batch_size * self.data_parallel_degree
 
+    def max_dims(
+        self, dims: Iterable[str], kv_params: KVCacheParamInterface
+    ) -> dict[str, int]:
+        """Returns the largest size each per-step input dim can take.
+
+        A serving engine allocates each per-step input once at these sizes and
+        slices it per batch, so each bound comes from the code that sizes the
+        same input for MAX's own staging.
+
+        Args:
+            dims: Symbolic dims of a graph's per-step inputs.
+            kv_params: The KV cache parameters, which bound a lookup table's
+                pages per context.
+
+        Returns:
+            Each dim's maximum, keyed by name.
+
+        Raises:
+            ValueError: If a dim is not one this runtime bounds, or is an image
+                row dim while the vision cache is off.
+        """
+        tokens = self.max_batch_active_tokens
+        exact = {
+            "total_seq_len": tokens,
+            "input_row_offsets_len": self.max_global_batch_size + 1,
+            "return_n_logits": 1,
+        }
+        image_rows = {
+            "num_image_tokens",
+            "total_image_tokens",
+            "vision_merged_seq_len",
+        }
+        bounds: dict[str, int] = {}
+        for dim in dims:
+            if dim in exact:
+                bounds[dim] = exact[dim]
+            elif dim in image_rows:
+                # The vision encoder cache stages only the rows inside each
+                # context's active window, which replace tokens of the step.
+                # Without it, a context that needs encoding stages every row
+                # of every image, which the step's tokens do not bound.
+                if self.pipeline_config.runtime.vision_cache_utilization == 0:
+                    raise ValueError(
+                        f"input dim {dim!r} has no per-step maximum with the"
+                        " vision cache off: enable it with"
+                        " --vision-cache-utilization"
+                    )
+                bounds[dim] = tokens
+            elif re.fullmatch(r"replica_\d+_batch_size", dim):
+                bounds[dim] = self.max_batch_size
+            elif re.fullmatch(r"replica_\d+_\w*max_num_pages", dim):
+                bounds[dim] = max_pages_per_request(kv_params, self.max_seq_len)
+            else:
+                raise ValueError(f"no maximum is known for input dim {dim!r}")
+        return bounds
+
+    def verify_rows_per_request(self, draft_width: int) -> int:
+        """Includes the logits slot when a per-row verify graph needs it."""
+        speculative = self.pipeline_config.speculative
+        return draft_width + int(
+            speculative is not None and speculative.per_row_verify
+        )
+
+    def spec_decode_max_dims(
+        self, dims: Iterable[str], kv_params: KVCacheParamInterface
+    ) -> dict[str, int]:
+        """Bounds the dims of a decoder's inputs and of the spec-decode tail.
+
+        As :meth:`max_dims` does, for a fused speculative-decoding graph. A
+        step verifies at most ``num_speculative_tokens`` drafts per row,
+        which the merged window adds to the row's tokens, masks one more
+        position than it verifies, over the packed vocabulary, and drafts a
+        row per sequence, or a block draft its whole block.
+        """
+        speculative = self.pipeline_config.speculative
+        assert speculative is not None
+        k = speculative.draft_width
+        vocab_size = self.pipeline_config.model.huggingface_config.get_text_config().vocab_size
+        batch_size = self.max_global_batch_size
+        merged_seq_len = (
+            self.max_batch_active_tokens
+            + batch_size * self.verify_rows_per_request(k)
+        )
+        draft_rows = (
+            1 if speculative.is_eagle() or speculative.is_mtp() else k + 1
+        )
+        tail = {
+            "batch_size": batch_size,
+            "merged_total_seq_len": merged_seq_len,
+            "merged_seq_len": merged_seq_len,
+            "num_steps": k,
+            "num_bitmask_positions": k + 1,
+            "packed_vocab_size": ceildiv(vocab_size, 32),
+            "num_draft_slots": batch_size * draft_rows,
+            "num_draft_offsets": batch_size + 1,
+        }
+        # A replica keeps a draft distribution per sequence it holds.
+        for replica in range(self.pipeline_config.model.data_parallel_degree):
+            tail[draft_probs_rows_name(replica)] = self.max_batch_size
+        dims = list(dims)
+        bounds = self.max_dims(
+            [dim for dim in dims if dim not in tail], kv_params
+        )
+        return {dim: tail[dim] if dim in tail else bounds[dim] for dim in dims}
+
     @property
     def max_batch_active_tokens(self) -> int:
         """Most active tokens one batch's ragged token stream can carry.
@@ -176,6 +294,9 @@ def ragged_token_descriptors(
 class BatchProcessor(ABC, Generic[ContextT, InputsT, ArchConfigT_co]):
     """Batches pipeline contexts into model inputs and parses execution outputs."""
 
+    input_tree: OrderedDict[str, object] | None = None
+    """The graph's named inputs, or ``None`` until the model binds them."""
+
     def __init__(
         self,
         config: ArchConfigT_co,
@@ -196,6 +317,31 @@ class BatchProcessor(ABC, Generic[ContextT, InputsT, ArchConfigT_co]):
         device_refs: list[DeviceRef],
     ) -> list[TensorType | BufferType]:
         """Returns non-KV graph input types in execution order."""
+
+    def bind_input_tree(self, input_tree: OrderedDict[str, object]) -> None:
+        """Receives the named inputs of the graph this processor feeds.
+
+        The model owns the tree and builds its graph from it, so the tree
+        cannot describe a different graph than the one the processor feeds.
+
+        Args:
+            input_tree: The graph's inputs keyed by name, whose leaves are the
+                graph's input types in declaration order.
+        """
+        self.input_tree = input_tree
+
+    def max_dims(
+        self, dims: Iterable[str], kv_params: KVCacheParamInterface
+    ) -> dict[str, int]:
+        """Returns the largest size each per-step input dim can take.
+
+        Defaults to :meth:`BatchProcessorRuntime.max_dims`; a processor that
+        feeds inputs of its own bounds their dims too.
+
+        Raises:
+            ValueError: If no maximum is known for a dim.
+        """
+        return self.runtime.max_dims(dims, kv_params)
 
     @abstractmethod
     def prepare_initial_token_inputs(
@@ -454,6 +600,157 @@ def process_ragged_kv_outputs(
     )
 
 
+def ragged_batch_inputs(
+    device_ref: DeviceRef,
+    fields: Sequence[str] = ("tokens", "row_offsets", "return_n_logits"),
+    *,
+    data_parallel_degree: int = 1,
+    hidden_states: tuple[DType, int] | None = None,
+    row_offsets_devices: Sequence[DeviceRef] | None = None,
+) -> RaggedBatch:
+    """Returns the named per-batch graph inputs, in the order ``fields`` gives.
+
+    Args:
+        device_ref: The device that holds the token and row-offset tensors.
+        fields: The inputs to include, in graph order. Any of ``tokens``,
+            ``row_offsets``, ``host_row_offsets``, ``return_n_logits``,
+            ``data_parallel_splits`` and ``hidden_states``.
+        data_parallel_degree: The number of replicas, which sizes
+            ``data_parallel_splits``.
+        hidden_states: The ``(dtype, hidden_size)`` of the EAGLE draft's
+            hidden-state input. Required when ``fields`` names
+            ``hidden_states``.
+        row_offsets_devices: The devices that each take their own
+            ``row_offsets``, for a graph that does not broadcast them.
+            ``row_offsets`` is then a tuple with one type per device.
+
+    Returns:
+        The input types keyed by field name.
+    """
+    available: dict[str, TensorType | tuple[TensorType, ...]] = {
+        "tokens": TensorType(
+            DType.int64, shape=["total_seq_len"], device=device_ref
+        ),
+        "row_offsets": TensorType(
+            DType.uint32, shape=["input_row_offsets_len"], device=device_ref
+        ),
+        "host_row_offsets": TensorType(
+            DType.uint32,
+            shape=["input_row_offsets_len"],
+            device=DeviceRef.CPU(),
+        ),
+        "return_n_logits": TensorType(
+            DType.int64, shape=["return_n_logits"], device=DeviceRef.CPU()
+        ),
+        "data_parallel_splits": TensorType(
+            DType.int64,
+            shape=[data_parallel_degree + 1],
+            device=DeviceRef.CPU(),
+        ),
+    }
+    if row_offsets_devices is not None:
+        available["row_offsets"] = tuple(
+            TensorType(
+                DType.uint32, shape=["input_row_offsets_len"], device=device
+            )
+            for device in row_offsets_devices
+        )
+    if hidden_states is not None:
+        dtype, hidden_size = hidden_states
+        available["hidden_states"] = TensorType(
+            dtype, shape=["total_seq_len", hidden_size], device=device_ref
+        )
+    return RaggedBatch((name, available[name]) for name in fields)
+
+
+def signal_inputs(
+    device_refs: list[DeviceRef],
+) -> TPSignals:
+    """Returns the named per-device allreduce signal buffers.
+
+    Args:
+        device_refs: The devices that take part in the allreduce.
+
+    Returns:
+        The signal buffer types, one per device, under ``signal``.
+    """
+    return TPSignals(signal=tuple(Signals(devices=device_refs).input_types()))
+
+
+def vision_merge_inputs(
+    device_refs: Sequence[DeviceRef],
+    dtype: DType,
+    hidden_size: int,
+    *,
+    rows_dim: str,
+) -> VisionMerge:
+    """Returns the per-device vision embeddings and where they merge.
+
+    Args:
+        device_refs: The devices that each take a copy of the embeddings.
+        dtype: The dtype of the embeddings.
+        hidden_size: The width of each embedding row.
+        rows_dim: The name of the embeddings' row dimension, which each
+            architecture spells its own way.
+
+    Returns:
+        The embedding types under ``image_embeddings`` and the positions in the
+        token stream that their rows replace under ``image_token_indices``,
+        one of each per device.
+    """
+    return VisionMerge(
+        image_embeddings=tuple(
+            TensorType(dtype, shape=[rows_dim, hidden_size], device=device)
+            for device in device_refs
+        ),
+        image_token_indices=tuple(
+            TensorType(DType.int32, shape=["total_image_tokens"], device=device)
+            for device in device_refs
+        ),
+    )
+
+
+def ragged_kv_symbolic_input_tree(
+    *,
+    kv_params: KVCacheParamInterface,
+    device_refs: list[DeviceRef],
+    include_signal_buffers: bool,
+    batch_order: Sequence[str] = ("tokens", "row_offsets", "return_n_logits"),
+    hidden_states: tuple[DType, int] | None = None,
+) -> OrderedDict[str, object]:
+    """Returns the named graph input types of a standard ragged KV text model.
+
+    The tree's leaves are the inputs in execution order (``batch_order``
+    fields, signal buffers, KV leaves), and its paths name each one, so a
+    consumer that needs to know what a graph slot holds reads the tree rather
+    than re-deriving the order.
+
+    Args:
+        kv_params: The KV cache parameters that supply the ``kv`` subtree.
+        device_refs: The devices the model runs on. The first holds the batch
+            tensors.
+        include_signal_buffers: Whether to add the allreduce ``signals``.
+        batch_order: The per-batch inputs to include, in graph order. See
+            :func:`ragged_batch_inputs`.
+        hidden_states: The ``(dtype, hidden_size)`` of the EAGLE draft's
+            hidden-state input, appended to ``batch_order`` when given.
+
+    Returns:
+        The tree of input types, keyed ``batch``, ``signals`` and ``kv``.
+    """
+    inputs: OrderedDict[str, object] = OrderedDict(
+        batch=ragged_batch_inputs(
+            device_refs[0],
+            (*batch_order, "hidden_states") if hidden_states else batch_order,
+            hidden_states=hidden_states,
+        )
+    )
+    if include_signal_buffers:
+        inputs["signals"] = signal_inputs(device_refs)
+    inputs["kv"] = kv_params.get_symbolic_inputs()
+    return inputs
+
+
 def ragged_kv_symbolic_inputs(
     *,
     kv_params: KVCacheParamInterface,
@@ -461,32 +758,39 @@ def ragged_kv_symbolic_inputs(
     include_signal_buffers: bool,
 ) -> list[TensorType | BufferType]:
     """Returns symbolic graph inputs for a standard ragged KV text model."""
-    device_ref = device_refs[0]
-    return_n_logits_type = TensorType(
-        DType.int64, shape=["return_n_logits"], device=DeviceRef.CPU()
+    return tree.leaves(
+        ragged_kv_symbolic_input_tree(
+            kv_params=kv_params,
+            device_refs=device_refs,
+            include_signal_buffers=include_signal_buffers,
+        )
     )
-    tokens_type = TensorType(
-        DType.int64, shape=["total_seq_len"], device=device_ref
+
+
+def modulev3_ragged_kv_symbolic_input_tree(
+    *,
+    kv_params: KVCacheParamInterface,
+    device_refs: list[DeviceRef],
+) -> OrderedDict[str, object]:
+    """Returns the named inputs of a ModuleV3 ragged KV model.
+
+    ModuleV3 ``forward`` expects ``(tokens, return_n_logits,
+    input_row_offsets, *kv)``, a different order than
+    :func:`ragged_kv_symbolic_input_tree`.
+
+    Args:
+        kv_params: The KV cache parameters that supply the ``kv`` subtree.
+        device_refs: The devices the model runs on.
+
+    Returns:
+        The tree of input types, keyed ``batch`` and ``kv``.
+    """
+    return ragged_kv_symbolic_input_tree(
+        kv_params=kv_params,
+        device_refs=device_refs,
+        include_signal_buffers=False,
+        batch_order=("tokens", "return_n_logits", "row_offsets"),
     )
-    input_row_offsets_type = TensorType(
-        DType.uint32, shape=["input_row_offsets_len"], device=device_ref
-    )
-    kv_inputs = kv_params.flattened_kv_inputs()
-    if include_signal_buffers:
-        signals = Signals(devices=device_refs)
-        return [
-            tokens_type,
-            input_row_offsets_type,
-            return_n_logits_type,
-            *signals.input_types(),
-            *kv_inputs,
-        ]
-    return [
-        tokens_type,
-        input_row_offsets_type,
-        return_n_logits_type,
-        *kv_inputs,
-    ]
 
 
 def modulev3_ragged_kv_symbolic_inputs(
@@ -500,23 +804,11 @@ def modulev3_ragged_kv_symbolic_inputs(
     *kv)`` — a different argument order than the Graph-path
     :func:`ragged_kv_symbolic_inputs`.
     """
-    device_ref = device_refs[0]
-    return_n_logits_type = TensorType(
-        DType.int64, shape=["return_n_logits"], device=DeviceRef.CPU()
+    return tree.leaves(
+        modulev3_ragged_kv_symbolic_input_tree(
+            kv_params=kv_params, device_refs=device_refs
+        )
     )
-    tokens_type = TensorType(
-        DType.int64, shape=["total_seq_len"], device=device_ref
-    )
-    input_row_offsets_type = TensorType(
-        DType.uint32, shape=["input_row_offsets_len"], device=device_ref
-    )
-    kv_inputs = kv_params.flattened_kv_inputs()
-    return [
-        tokens_type,
-        return_n_logits_type,
-        input_row_offsets_type,
-        *kv_inputs,
-    ]
 
 
 class UnifiedSpecDecodeBatchProcessor(
@@ -538,6 +830,12 @@ class UnifiedSpecDecodeBatchProcessor(
         return Buffer.from_numpy(
             np.array([self._seed_counter], dtype=np.uint64)
         ).to(device0)
+
+    def max_dims(
+        self, dims: Iterable[str], kv_params: KVCacheParamInterface
+    ) -> dict[str, int]:
+        """Bounds the dims of a decoder's inputs and of the spec-decode tail."""
+        return self.runtime.spec_decode_max_dims(dims, kv_params)
 
     def get_symbolic_inputs(
         self,
@@ -624,12 +922,13 @@ def embedding_ragged_symbolic_inputs(
 ) -> list[TensorType | BufferType]:
     """Symbolic compile inputs for single-replica ragged embedding models."""
     device_ref = device_refs[0]
+    # The dtypes and devices SingleReplicaEmbeddingBatchProcessor builds.
     return [
-        TensorType(DType.int64, shape=["total_seq_len"], device=device_ref),
+        TensorType(DType.uint32, shape=["total_seq_len"], device=device_ref),
         TensorType(
             DType.uint32,
             shape=["input_row_offsets_len"],
-            device=device_ref,
+            device=DeviceRef.CPU(),
         ),
         TensorType(
             DType.uint32,

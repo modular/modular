@@ -70,9 +70,10 @@ def test_request_handling_parity(
 def test_gemma4_modulev3_default_parsers_are_registered() -> None:
     """Importing the ModuleV3 arch registers the parsers it names.
 
-    Parser registration is an import side effect (the gemma4 package's
-    ``__init__`` imports ``tool_parser``/``reasoning``); a missing import
-    would surface as "Unknown ... parser" per request at serve time.
+    Parser registration is an import side effect (the gemma4_modulev3
+    package's ``__init__`` imports ``tool_parser``/``reasoning``); a
+    missing import would surface as "Unknown ... parser" per request at
+    serve time.
     """
     assert isinstance(gemma4_modulev3_arch.tool_parser, str)
     assert (

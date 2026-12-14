@@ -35,6 +35,72 @@ def use(a: Inner):
     pass
 
 
+struct RefinedDtor(Movable):
+    var value: Int
+
+    def __init__(out self, value: Int):
+        self.value = value
+
+    def __deinit__(deinit self):
+        pass
+
+
+@fieldwise_init
+struct RefinedContainer[n: Int](Movable):
+    var field: Int
+    var payload: RefinedDtor
+
+
+# A field access through the selected arm represents a use of the whole
+# conditional value. Its destructor must use the tracked root, not the
+# rebound field reference.
+# CHECK-LABEL: lit.fn @"use_refined_arg
+# CHECK: hlcf.comptime.if
+# CHECK: kgen.rebind %value
+# CHECK: lit.ref.struct.ger
+# CHECK: lit.ref.load
+# CHECK: lit.call{{.*}}__deinit__{{.*}}(%value)
+# CHECK: hlcf.return
+def use_refined_arg[n: Int](
+    var value: RefinedContainer[n] if n > 0 else RefinedDtor,
+) -> Int:
+    comptime if n > 0:
+        return value.field
+    else:
+        return 0
+
+
+# CHECK-LABEL: lit.fn @"use_refined_local
+# CHECK: %local = lit.var.decl "local"
+# CHECK: hlcf.comptime.if
+# CHECK: kgen.rebind %local
+# CHECK: lit.ref.struct.ger
+# CHECK: lit.ref.load
+# CHECK: lit.call{{.*}}__deinit__{{.*}}(%local)
+# CHECK: hlcf.return
+def use_refined_local[n: Int](
+    var value: RefinedContainer[n] if n > 0 else RefinedDtor,
+) -> Int:
+    var local: RefinedContainer[n] if n > 0 else RefinedDtor = value^
+    comptime if n > 0:
+        return local.field
+    else:
+        return 0
+
+
+# CHECK-LABEL: lit.fn @"use_assert_refined_arg
+# CHECK: kgen.rebind %value
+# CHECK: lit.ref.struct.ger
+# CHECK: lit.ref.load
+# CHECK: lit.call{{.*}}__deinit__{{.*}}(%value)
+# CHECK: hlcf.return
+def use_assert_refined_arg[n: Int](
+    var value: RefinedContainer[n] if n > 0 else RefinedDtor,
+) -> Int:
+    comptime assert n > 0
+    return value.field
+
+
 # CHECK-LABEL: lit.fn @"main()"
 def main() raises:
     # CHECK: %v = lit.var.decl "v"
@@ -47,6 +113,12 @@ def main() raises:
     use(v)
 
     # CHECK: lit.var.lifetime.end %v
+
+    _ = use_refined_arg[1](RefinedContainer[1](7, RefinedDtor(1)))
+    _ = use_refined_arg[0](RefinedDtor(2))
+    _ = use_refined_local[1](RefinedContainer[1](7, RefinedDtor(3)))
+    _ = use_refined_local[0](RefinedDtor(4))
+    _ = use_assert_refined_arg[1](RefinedContainer[1](7, RefinedDtor(5)))
 
     # The reassignment's def goes through a `kgen.rebind` too. This is the
     # start marker that used to be dropped.

@@ -14,8 +14,8 @@
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .max import MaxProviderOptions
 from .modality import (
+    MAX_NUM_IMAGES,
     AudioProviderOptions,
     GeneratedMediaResponseFormat,
     ImageProviderOptions,
@@ -27,25 +27,19 @@ from .modality import (
 class ProviderOptions(BaseModel):
     """Container for all provider-specific options.
 
-    Includes both universal MAX options and modality-specific options.
-    All options are validated at the API layer.
+    Holds the modality-specific options. All options are validated at the
+    API layer.
 
     Example:
 
     .. code-block:: json
 
         {
-            "max": {"target_endpoint": "instance-123"},
             "image": {"width": 1024, "height": 768}
         }
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
-
-    max: MaxProviderOptions | None = Field(
-        None,
-        description="Universal MAX platform options.",
-    )
 
     image: ImageProviderOptions | None = Field(
         None,
@@ -67,10 +61,10 @@ class ProviderOptions(BaseModel):
 
 
 __all__ = [
+    "MAX_NUM_IMAGES",
     "AudioProviderOptions",
     "GeneratedMediaResponseFormat",
     "ImageProviderOptions",
-    "MaxProviderOptions",
     "PixelProviderOptionsBase",
     "ProviderOptions",
     "VideoProviderOptions",

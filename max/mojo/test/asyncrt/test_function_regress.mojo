@@ -15,10 +15,10 @@ from std.sys import is_gpu
 
 from asyncrt_test_utils import create_test_device_context
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from max.gpu import global_idx
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, default_accelerator
 from std.testing import TestSuite, assert_equal
-from std.sys import default_accelerator
 
 comptime T = DType.float32 if default_accelerator().is_apple_gpu() else DType.float64
 comptime S = Scalar[T]
@@ -39,10 +39,6 @@ struct ZeroSized(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode(self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return "ZeroSized"
 
     @inline(.always)
     def value(self) -> S:
@@ -88,8 +84,8 @@ struct NotZeroSized(
 
 def _vec_func_zero(
     zs: ZeroSized,
-    in0: Pointer[S, ImmutAnyOrigin],
-    in1: Pointer[S, ImmutAnyOrigin],
+    in0: Pointer[S, ImmAnyOrigin],
+    in1: Pointer[S, ImmAnyOrigin],
     output: Pointer[S, MutAnyOrigin],
     len_dev: Int32,
 ):
@@ -105,8 +101,8 @@ def _vec_func_zero(
 
 def _vec_func_not_zero(
     zs: NotZeroSized,
-    in0: Pointer[S, ImmutAnyOrigin],
-    in1: Pointer[S, ImmutAnyOrigin],
+    in0: Pointer[S, ImmAnyOrigin],
+    in1: Pointer[S, ImmAnyOrigin],
     output: Pointer[S, MutAnyOrigin],
     len_dev: Int32,
 ):
@@ -124,8 +120,8 @@ def _vec_func[
     zero_sized_t: MaybeZeroSized
 ](
     zs: zero_sized_t,
-    in0: Pointer[S, ImmutAnyOrigin],
-    in1: Pointer[S, ImmutAnyOrigin],
+    in0: Pointer[S, ImmAnyOrigin],
+    in1: Pointer[S, ImmAnyOrigin],
     output: Pointer[S, MutAnyOrigin],
     len_dev: Int32,
 ):

@@ -277,6 +277,25 @@ const M::Telemetry::LocalIDs &M::Telemetry::createLocalIDs() {
   return ids;
 }
 
+bool M::Telemetry::isModularEndpoint(StringRef endpoint) {
+  // Find the host the export goes to. opentelemetry-cpp's UrlParser skips
+  // userinfo whose '@' precedes the first '/', and the exporter rebuilds the
+  // URL from the host it finds; curl then ends that authority at "/?#" and
+  // splits off userinfo at its first '@'.
+  StringRef host = endpoint;
+  if (size_t pos = host.find("://"); pos != StringRef::npos)
+    host = host.drop_front(pos + 3);
+  if (size_t at = host.find('@'); at < host.find('/'))
+    host = host.drop_front(at + 1);
+  host = host.take_front(host.find_first_of("/?#"));
+  if (size_t at = host.find('@'); at != StringRef::npos)
+    host = host.drop_front(at + 1);
+  host = host.take_until([](char c) { return c == ':'; });
+  host.consume_back(".");
+  return host.equals_insensitive("modular.com") ||
+         host.ends_with_insensitive(".modular.com");
+}
+
 bool M::Telemetry::isTelemetryEnabled(Config &settings) {
   return settings.getValueAsBool("telemetry.enabled",
 #ifdef MODULAR_PRODUCTION
@@ -285,6 +304,18 @@ bool M::Telemetry::isTelemetryEnabled(Config &settings) {
                                  false
 #endif // MODULAR_PRODUCTION
   );
+}
+
+StringRef M::Telemetry::getLogsEndpoint(Config &settings) {
+  return settings.getValueOr("telemetry.exporters.logs.http_endpoint",
+                             MODULAR_TELEMETRY_URL);
+}
+
+std::vector<std::pair<std::string, std::string>>
+M::Telemetry::getLogsHeaders(StringRef endpoint) {
+  opentelemetry::exporter::otlp::OtlpHttpLogRecordExporterOptions options;
+  dropHeadersForModular(options, endpoint);
+  return {options.http_headers.begin(), options.http_headers.end()};
 }
 
 bool M::Telemetry::isCrashReportingEnabled(Config &settings) {
@@ -407,6 +438,11 @@ TelemetryContext::TelemetryContext(Config &settings, StringRef programName,
     attrs.SetAttribute("machineid", localIDs.machine);
     attrs.SetAttribute("sessionid", localIDs.session);
     attrs.SetAttribute("machineid.source", localIDs.machineSource);
+    // A run id has the install id's format; anything else is dropped so a
+    // free-form value can't leave the machine.
+    if (auto runId = llvm::sys::Process::GetEnv(kRunIdEnvVar);
+        runId && isValidInstallId(*runId))
+      attrs.SetAttribute("telemetry.run_id", *runId);
   }
 
   auto webId = settings.getValue("web.id");
@@ -517,6 +553,7 @@ TelemetryContext::TelemetryContext(Config &settings, StringRef programName,
 
     otlpOptions.url = (httpEndpoint + "/v1/metrics").str();
     otlpOptions.timeout = kOtlpRequestTimeout;
+    dropHeadersForModular(otlpOptions, httpEndpoint);
     auto exporter =
         opentelemetry::exporter::otlp::OtlpHttpMetricExporterFactory::Create(
             otlpOptions);
@@ -540,9 +577,7 @@ TelemetryContext::TelemetryContext(Config &settings, StringRef programName,
 
   // -------- Logs --------
   // Get logs exporter config.
-  httpEndpoint = settings.getValue("telemetry.exporters.logs.http_endpoint");
-  if (httpEndpoint.empty())
-    httpEndpoint = MODULAR_TELEMETRY_URL;
+  httpEndpoint = getLogsEndpoint(settings);
   filePath = settings.getValue("telemetry.exporters.logs.file_path").str();
 
   // Create log processors for each exporter.
@@ -568,6 +603,7 @@ TelemetryContext::TelemetryContext(Config &settings, StringRef programName,
 
     otlpLogOptions.url = (httpEndpoint + "/v1/logs").str();
     otlpLogOptions.timeout = kOtlpRequestTimeout;
+    dropHeadersForModular(otlpLogOptions, httpEndpoint);
     auto logExporter =
         opentelemetry::exporter::otlp::OtlpHttpLogRecordExporterFactory::Create(
             otlpLogOptions);

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Sequence
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
 
@@ -42,6 +43,7 @@ from max.pipelines.lib.pipeline_variants.utils import (
     CommittedSpanSnapshot,
     StructuredOutputHelper,
     build_response,
+    get_rope_theta,
     update_spec_decode_context_and_prepare_responses,
 )
 from max.pipelines.lib.tool_parsing import StructuralTagToolParser, register
@@ -191,6 +193,20 @@ class _ToEosParser(_SectionParser):
     ENFORCE_TOOL_REGION_TO_EOS = True
 
 
+# Deliberately not a ToolParser: these model a standalone parser class.
+@register("_test_standalone_flat_parser")  # type: ignore[arg-type]
+class _StandaloneFlatParser:
+    """Not a ``StructuralTagToolParser``; declares only a flat ``CALL_BEGIN``."""
+
+    CALL_BEGIN = "<call>"
+
+
+# Deliberately not a ToolParser: these model a standalone parser class.
+@register("_test_standalone_no_markers_parser")  # type: ignore[arg-type]
+class _StandaloneNoMarkersParser:
+    """Not a ``StructuralTagToolParser`` and declares no markers at all."""
+
+
 class TestGetToolRegionTags:
     """``StructuredOutputHelper._get_tool_region_tags``."""
 
@@ -208,6 +224,30 @@ class TestGetToolRegionTags:
             "_test_to_eos_parser"
         )
         assert tags == ("<sec>", None)
+
+    def test_standalone_parser_with_flat_call_begin_is_a_start_tag(
+        self,
+    ) -> None:
+        """A parser that is not a ``StructuralTagToolParser`` but declares a
+        flat ``CALL_BEGIN`` still gets a start tag. Without one, a
+        ``tool_choice=auto`` grammar is never enforced (Qwen 3.5)."""
+        tags = StructuredOutputHelper._get_tool_region_tags(
+            "_test_standalone_flat_parser"
+        )
+        assert tags == ("<call>", None)
+
+    def test_qwen3_5_parser_is_enforced_in_auto_mode(self) -> None:
+        # Importing the module registers the parser.
+        import max.pipelines.architectures.qwen3_5.tool_parser  # noqa: F401
+
+        tags = StructuredOutputHelper._get_tool_region_tags("qwen3_5")
+        assert tags == ("<tool_call>", None)
+
+    def test_standalone_parser_without_call_begin_has_no_tags(self) -> None:
+        tags = StructuredOutputHelper._get_tool_region_tags(
+            "_test_standalone_no_markers_parser"
+        )
+        assert tags == (None, None)
 
 
 class TestBuildResponse:
@@ -888,15 +928,12 @@ class TestDeadMatcherLeavesSlotUnconstrained:
     def _run(
         helper: StructuredOutputHelper, ctx: TextContext
     ) -> npt.NDArray[np.int32]:
-        bitmask_out = np.zeros((1, 2, 1), dtype=np.int32)
-        helper.advance_fsm_and_compute_bitmasks(
-            context_batch=[ctx],
-            accepted_draft_tokens=np.zeros((1, 1), dtype=np.int64),
-            num_accepted=np.zeros((1,), dtype=np.int64),
-            bonus_tokens=np.full((1,), 5, dtype=np.int64),
-            next_draft_tokens=np.zeros((1, 1), dtype=np.int64),
-            bitmask_out=bitmask_out,
-            output_context_batch=[ctx],
+        # Fills the speculative window without committing a token: a token
+        # committed past a stopped matcher turns enforcement off (see
+        # TestTokensPastACompletedGrammar), which would skip the guard.
+        bitmask_out = np.full((1, 1), -1, dtype=np.int32)
+        helper._speculatively_fill_bitmask_window(
+            ctx, np.zeros((0,), dtype=np.int64), bitmask_out
         )
         return bitmask_out
 
@@ -1559,3 +1596,165 @@ class TestCommittedSpanSnapshot:
             self._matcher(backend, [_OBJ_OPEN, *committed[:eos_offset]]),
         )
         assert (self._mask(backend, ctx.matcher) == expected).all()
+
+
+_EOS = _VOCAB_SIZE - 1
+_COMPLETE_OBJECT = [ord(c) - 32 for c in '{"ab":1}']
+
+
+class TestTokensPastACompletedGrammar:
+    """A request that ignores EOS keeps generating after its grammar ends.
+
+    The grammar's stop token is the tokenizer's EOS, but an ``ignore_eos``
+    request has no EOS ids, so nothing ends generation there: the matcher
+    accepts EOS and stops, and more tokens follow. Those tokens are outside
+    the grammar. Feeding them to the stopped matcher used to be logged as a
+    rejection, and a later tool-call start turned enforcement back on
+    against the stopped matcher.
+    """
+
+    @staticmethod
+    def _ignore_eos_ctx(backend: XgrammarBackend) -> TextContext:
+        ctx = create_text_context(prompt_len=4, max_length=128)
+        ctx.update(new_token=99)
+        matcher = backend.create_matcher(
+            backend.compile_json_schema(_SINGLE_KEY_SCHEMA)
+        )
+        assert matcher.try_consume_tokens(_COMPLETE_OBJECT) == len(
+            _COMPLETE_OBJECT
+        )
+        ctx.set_matcher(matcher)
+        ctx.grammar_enforced = True
+        assert not ctx.eos_tracker.eos_token_ids
+        return ctx
+
+    def test_async_advance_stops_at_the_completed_grammar(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        backend = _xgrammar_backend()
+        helper = StructuredOutputHelper(
+            enabled=True, vocab_size=_VOCAB_SIZE, backend=backend
+        )
+        ctx = self._ignore_eos_ctx(backend)
+        bitmask_out = np.zeros((1, 2, 3), dtype=np.int32)
+
+        with caplog.at_level(logging.ERROR, logger="max.pipelines"):
+            helper.advance_fsm_and_compute_bitmasks(
+                context_batch=[ctx],
+                accepted_draft_tokens=np.array([[_EOS]], dtype=np.int64),
+                num_accepted=np.array([1], dtype=np.int64),
+                bonus_tokens=np.array([_A], dtype=np.int64),
+                next_draft_tokens=np.zeros((1, 1), dtype=np.int64),
+                bitmask_out=bitmask_out,
+                output_context_batch=[ctx],
+            )
+
+        assert "rejected" not in caplog.text
+        assert ctx.matcher is not None and ctx.matcher.is_stopped()
+        assert not ctx.grammar_enforced
+        assert (bitmask_out == -1).all()
+
+    def test_speculation_leaves_slots_after_the_stop_token_unconstrained(
+        self,
+    ) -> None:
+        backend = _xgrammar_backend()
+        helper = StructuredOutputHelper(
+            enabled=True, vocab_size=_VOCAB_SIZE, backend=backend
+        )
+        ctx = create_text_context(prompt_len=4, max_length=128)
+        ctx.update(new_token=99)
+        matcher = backend.create_matcher(
+            backend.compile_json_schema(_SINGLE_KEY_SCHEMA)
+        )
+        open_object = _COMPLETE_OBJECT[:-1]
+        assert matcher.try_consume_tokens(open_object) == len(open_object)
+        ctx.set_matcher(matcher)
+        ctx.grammar_enforced = True
+        bitmask_out = np.zeros((1, 3, 3), dtype=np.int32)
+
+        helper.advance_fsm_and_compute_bitmasks(
+            context_batch=[ctx],
+            accepted_draft_tokens=np.zeros((1, 2), dtype=np.int64),
+            num_accepted=np.array([0], dtype=np.int64),
+            bonus_tokens=np.array([_COMPLETE_OBJECT[-1]], dtype=np.int64),
+            next_draft_tokens=np.array([[_EOS, _A]], dtype=np.int64),
+            bitmask_out=bitmask_out,
+            output_context_batch=[ctx],
+        )
+
+        assert not (bitmask_out[0, 0] == -1).all()
+        assert (bitmask_out[0, 1:] == -1).all()
+        assert ctx.grammar_enforced
+        assert ctx.matcher is not None and not ctx.matcher.is_stopped()
+
+    def test_sync_advance_stops_at_the_completed_grammar(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        ctx = self._ignore_eos_ctx(_xgrammar_backend())
+
+        with caplog.at_level(logging.ERROR, logger="max.pipelines"):
+            ctx.advance_fsm(_EOS)
+            assert not ctx.grammar_enforced
+            ctx.advance_fsm(_A)
+
+        assert "rejected" not in caplog.text
+        assert not ctx.grammar_enforced
+
+    def test_a_dead_matcher_still_reports_the_rejection(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        class _RejectingDeadMatcher(_DeadMatcher):
+            def try_consume_tokens(self, tokens: list[int]) -> int:
+                return 0
+
+        ctx = create_text_context(prompt_len=4, max_length=128)
+        ctx.update(new_token=99)
+        ctx.set_matcher(_RejectingDeadMatcher())
+        ctx.grammar_enforced = True
+
+        with caplog.at_level(logging.ERROR, logger="max.pipelines"):
+            ctx.advance_fsm(_A)
+
+        assert "Matcher rejected" in caplog.text
+        assert not ctx.grammar_enforced
+
+    def test_tool_call_start_does_not_reenable_a_stopped_matcher(
+        self,
+    ) -> None:
+        helper = StructuredOutputHelper(
+            enabled=True, vocab_size=16, backend=_FillRecordingBackend()
+        )
+        ctx = create_text_context(prompt_len=4, max_length=128)
+        ctx.update(new_token=99)
+        matcher = _CompletedMatcher()
+        ctx.set_matcher(matcher)
+        ctx.set_tool_region(start_token_ids=[5], end_token_ids=None)
+        bitmask_out = np.zeros((1, 2, 1), dtype=np.int32)
+
+        helper.advance_fsm_and_compute_bitmasks(
+            context_batch=[ctx],
+            accepted_draft_tokens=np.array([[5]], dtype=np.int64),
+            num_accepted=np.array([1], dtype=np.int64),
+            bonus_tokens=np.array([6], dtype=np.int64),
+            next_draft_tokens=np.zeros((1, 1), dtype=np.int64),
+            bitmask_out=bitmask_out,
+            output_context_batch=[ctx],
+        )
+
+        assert matcher.consumed == []
+        assert not ctx.grammar_enforced
+        assert (bitmask_out == -1).all()
+
+
+def test_get_rope_theta_reads_transformers_4_attribute() -> None:
+    """Transformers 4 configs store ``rope_theta`` as a top-level attribute."""
+    config = SimpleNamespace(rope_theta=1_000_000.0)
+    assert get_rope_theta(config) == 1_000_000.0
+
+
+def test_get_rope_theta_reads_transformers_5_rope_parameters() -> None:
+    """Transformers 5 configs store ``rope_theta`` in ``rope_parameters``."""
+    config = SimpleNamespace(
+        rope_parameters={"rope_type": "default", "rope_theta": 1_000_000.0}
+    )
+    assert get_rope_theta(config) == 1_000_000.0

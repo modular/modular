@@ -32,8 +32,8 @@ def test_zip2() raises:
     elem = next(it)
     assert_equal(elem[0], "hello")
     assert_equal(elem[1], 30)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_zip_destructure() raises:
@@ -63,8 +63,8 @@ def test_zip3() raises:
     assert_equal(elem[0], "hello")
     assert_equal(elem[1], 30)
     assert_equal(elem[2], 300)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_zip4() raises:
@@ -87,8 +87,8 @@ def test_zip4() raises:
     assert_equal(elem[0], "hello")
     assert_equal(elem[1], 30)
     assert_equal(elem[2], 300)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_zip_unequal_lengths() raises:
@@ -101,8 +101,8 @@ def test_zip_unequal_lengths() raises:
     elem = next(it)
     assert_equal(elem[0], "hi")
     assert_equal(elem[1], 20)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_zip5() raises:
@@ -124,8 +124,8 @@ def test_zip5() raises:
     assert_equal(elem[2], 6)
     assert_equal(elem[3], 8)
     assert_equal(elem[4], 10)
-    with assert_raises():
-        _ = it.__next__()  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = it.__next__()
 
 
 def test_zip6_destructure() raises:
@@ -220,7 +220,7 @@ def test_zip2_owned() raises:
     elem = next(it)
     assert_equal(elem[0], "b")
     assert_equal(elem[1], 2)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -237,7 +237,7 @@ def test_zip3_owned() raises:
     assert_equal(elem[0], 2)
     assert_equal(elem[1], 4)
     assert_equal(elem[2], 6)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -257,7 +257,7 @@ def test_zip4_owned() raises:
     assert_equal(elem[1], 4)
     assert_equal(elem[2], 6)
     assert_equal(elem[3], 8)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 

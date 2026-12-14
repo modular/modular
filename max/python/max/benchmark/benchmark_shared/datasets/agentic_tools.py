@@ -59,6 +59,7 @@ class ToolConfig(BaseModel):
     _profile: TurnProfile = PrivateAttr()
 
     def model_post_init(self, context: object, /) -> None:
+        """Builds the turn profile from the configured lengths and delay."""
         self._profile = TurnProfile.from_parameters(
             input_len=self.input_len,
             output_len=self.output_len,
@@ -118,7 +119,8 @@ def tool_profiles_from_mapping(
         )
 
     tools = [ToolConfig.model_validate(tool) for tool in raw]
-    # Rounds pick with random.choices, which cannot draw from all-zero weights.
+    # Rounds pick a tool with rng.choice, which cannot draw from all-zero
+    # weights.
     if not any(tool.weight > 0 for tool in tools):
         raise ValueError(
             "--agentic-tool-profiles: at least one tool must have weight > 0,"

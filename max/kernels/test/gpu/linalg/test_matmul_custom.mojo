@@ -26,12 +26,12 @@ from std.testing import assert_almost_equal
 def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
     print("== run_matmul naive kernel")
 
-    var a_host = alloc[BFloat16](M * K)
-    var b_host = alloc[BFloat16](K * N)
-    var c_host = alloc[BFloat16](M * N)
-    var a_host_n = alloc[Float32](M * K)
-    var b_host_n = alloc[Float32](K * N)
-    var c_host_n = alloc[Float32](M * N)
+    var a_host = List(length=M * K, fill=BFloat16(0))
+    var b_host = List(length=K * N, fill=BFloat16(0))
+    var c_host = List(length=M * N, fill=BFloat16(0))
+    var a_host_n = List(length=M * K, fill=Float32(0))
+    var b_host_n = List(length=K * N, fill=Float32(0))
+    var c_host_n = List(length=M * N, fill=Float32(0))
 
     var rand_min = -1.0
     var rand_max = 1.0
@@ -46,10 +46,6 @@ def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
         b_host[i] = val.cast[.bfloat16]()
         b_host_n[i] = b_host[i].cast[.float32]()
 
-    for i in range(M * N):
-        c_host[i] = 0
-        c_host_n[i] = 0
-
     var a_device = ctx.enqueue_create_buffer[.bfloat16](M * K)
     var b_device = ctx.enqueue_create_buffer[.bfloat16](K * N)
     var c_device = ctx.enqueue_create_buffer[.bfloat16](M * N)
@@ -63,25 +59,12 @@ def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
     comptime BLOCK_DIM = 16
 
     # Create TileTensors for bf16 kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects.
-
     var c_tt_bf16 = TileTensor(
         c_device,
         row_major(M, N),
     )
-    var a_tt_bf16 = TileTensor(
-        ImmPointer[BFloat16, ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt_bf16 = TileTensor(
-        ImmPointer[BFloat16, ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt_bf16 = TileTensor(a_device, row_major(M, K)).as_imm()
+    var b_tt_bf16 = TileTensor(b_device, row_major(K, N)).as_imm()
 
     @inline(.always)
     def run_func_bf16() raises {imm}:
@@ -93,6 +76,9 @@ def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
             type_of(a_tt_bf16).LayoutType,
             type_of(b_tt_bf16).LayoutType,
             BLOCK_DIM,
+            c_engine=type_of(c_tt_bf16).Engine,
+            a_engine=type_of(a_tt_bf16).Engine,
+            b_engine=type_of(b_tt_bf16).Engine,
         ]
         ctx.enqueue_function[kernel](
             c_tt_bf16,
@@ -118,18 +104,8 @@ def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
         c_device_n,
         row_major(M, N),
     )
-    var a_tt_fp32 = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_n.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt_fp32 = TileTensor(
-        ImmPointer[Float32, ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_n.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt_fp32 = TileTensor(a_device_n, row_major(M, K)).as_imm()
+    var b_tt_fp32 = TileTensor(b_device_n, row_major(K, N)).as_imm()
 
     @inline(.always)
     def run_func_fp32() raises {imm}:
@@ -141,6 +117,9 @@ def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
             type_of(a_tt_fp32).LayoutType,
             type_of(b_tt_fp32).LayoutType,
             BLOCK_DIM,
+            c_engine=type_of(c_tt_fp32).Engine,
+            a_engine=type_of(a_tt_fp32).Engine,
+            b_engine=type_of(b_tt_fp32).Engine,
         ]
         ctx.enqueue_function[kernel](
             c_tt_fp32,
@@ -171,13 +150,11 @@ def run_matmul_naive(ctx: DeviceContext, M: Int, N: Int, K: Int) raises:
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
+    _ = a_host^
+    _ = b_host^
 
-    _ = a_host_n
-    _ = b_host_n
-    _ = c_host_n
+    _ = a_host_n^
+    _ = b_host_n^
 
 
 def run_matmul[
@@ -194,12 +171,12 @@ def run_matmul[
 ) raises:
     print("== run_matmul kernel => ", dtype, M, N, K)
 
-    var a_host = alloc[Scalar[dtype]](M * K)
-    var b_host = alloc[Scalar[dtype]](K * N)
-    var c_host = alloc[Scalar[dtype]](M * N)
-    var a_host_n = alloc[Scalar[dtype]](M * K)
-    var b_host_n = alloc[Scalar[dtype]](K * N)
-    var c_host_n = alloc[Scalar[dtype]](M * N)
+    var a_host = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host = List(length=M * N, fill=Scalar[dtype](0))
+    var a_host_n = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host_n = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host_n = List(length=M * N, fill=Scalar[dtype](0))
 
     var rand_min = -1 * rng_width
     var rand_max = rng_width
@@ -213,11 +190,6 @@ def run_matmul[
         var val = random_float64(rand_min, rand_max).cast[.float32]()
         b_host[i] = val.cast[dtype]()
         b_host_n[i] = b_host[i]
-
-    for i in range(M * N):
-        var val = Float32(0)
-        c_host[i] = val.cast[dtype]()
-        c_host_n[i] = c_host[i]
 
     var a_device = ctx.enqueue_create_buffer[dtype](M * K)
     var b_device = ctx.enqueue_create_buffer[dtype](K * N)
@@ -243,25 +215,12 @@ def run_matmul[
     comptime BLOCK_DIM = 16
 
     # Create TileTensors for naive kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects.
-
     var c_tt = TileTensor(
         c_device_n,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_n.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_n.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt = TileTensor(a_device_n, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_n, row_major(K, N)).as_imm()
 
     @inline(.always)
     def run_func_naive() raises {imm}:
@@ -273,6 +232,9 @@ def run_matmul[
             type_of(a_tt).LayoutType,
             type_of(b_tt).LayoutType,
             BLOCK_DIM,
+            c_engine=type_of(c_tt).Engine,
+            a_engine=type_of(a_tt).Engine,
+            b_engine=type_of(b_tt).Engine,
         ]
         ctx.enqueue_function[kernel](
             c_tt,
@@ -306,13 +268,11 @@ def run_matmul[
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
+    _ = a_host^
+    _ = b_host^
 
-    _ = a_host_n
-    _ = b_host_n
-    _ = c_host_n
+    _ = a_host_n^
+    _ = b_host_n^
 
 
 def run_matmul_split_k[
@@ -336,10 +296,10 @@ def run_matmul_split_k[
         K,
     )
 
-    var a_host = alloc[Scalar[dtype]](M * K)
-    var b_host = alloc[Scalar[dtype]](K * N)
-    var c_host = alloc[Scalar[dtype]](M * N)
-    var c_host_n = alloc[Scalar[dtype]](M * N)
+    var a_host = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host = List(length=M * N, fill=Scalar[dtype](0))
+    var c_host_n = List(length=M * N, fill=Scalar[dtype](0))
 
     var rand_min = -1 * rng_width
     var rand_max = rng_width
@@ -351,11 +311,6 @@ def run_matmul_split_k[
     for i in range(K * N):
         var val = random_float64(rand_min, rand_max).cast[.float32]()
         b_host[i] = val.cast[dtype]()
-
-    for i in range(M * N):
-        var val = Float32(0)
-        c_host[i] = val.cast[dtype]()
-        c_host_n[i] = c_host[i]
 
     var a_device = ctx.enqueue_create_buffer[dtype](M * K)
     var b_device = ctx.enqueue_create_buffer[dtype](K * N)
@@ -391,25 +346,12 @@ def run_matmul_split_k[
     comptime BLOCK_DIM = 16
 
     # Create TileTensors for naive kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects.
-
     var c_tt = TileTensor(
         c_device_n,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_n.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_n.unsafe_ptr())
-        ),
-        row_major(K, N),
-    )
+    var a_tt = TileTensor(a_device_n, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_n, row_major(K, N)).as_imm()
 
     comptime kernel = matmul_kernel_naive[
         dtype,
@@ -419,6 +361,9 @@ def run_matmul_split_k[
         type_of(a_tt).LayoutType,
         type_of(b_tt).LayoutType,
         BLOCK_DIM,
+        c_engine=type_of(c_tt).Engine,
+        a_engine=type_of(a_tt).Engine,
+        b_engine=type_of(b_tt).Engine,
     ]
 
     ctx.enqueue_function[kernel](
@@ -451,10 +396,8 @@ def run_matmul_split_k[
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
-    _ = c_host_n
+    _ = a_host^
+    _ = b_host^
 
 
 def run_matmul_transpose[
@@ -472,12 +415,12 @@ def run_matmul_transpose[
     print("== run_matmul kernel transpose => ", String(dtype), M, N, K)
 
     comptime transpose_b = True
-    var a_host = alloc[Scalar[dtype]](M * K)
-    var b_host = alloc[Scalar[dtype]](K * N)
-    var c_host = alloc[Scalar[dtype]](M * N)
-    var a_host_n = alloc[Scalar[dtype]](M * K)
-    var b_host_n = alloc[Scalar[dtype]](K * N)
-    var c_host_n = alloc[Scalar[dtype]](M * N)
+    var a_host = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host = List(length=M * N, fill=Scalar[dtype](0))
+    var a_host_n = List(length=M * K, fill=Scalar[dtype](0))
+    var b_host_n = List(length=K * N, fill=Scalar[dtype](0))
+    var c_host_n = List(length=M * N, fill=Scalar[dtype](0))
 
     var rand_min = -1 * rng_width
     var rand_max = rng_width
@@ -491,11 +434,6 @@ def run_matmul_transpose[
         var val = random_float64(rand_min, rand_max).cast[.float32]()
         b_host[i] = val.cast[dtype]()
         b_host_n[i] = b_host[i]
-
-    for i in range(M * N):
-        var val = Float32(0)
-        c_host[i] = val.cast[dtype]()
-        c_host_n[i] = c_host[i]
 
     var a_device = ctx.enqueue_create_buffer[dtype](M * K)
     var b_device = ctx.enqueue_create_buffer[dtype](N * K)
@@ -523,25 +461,12 @@ def run_matmul_transpose[
     comptime BLOCK_DIM = 16
 
     # Create TileTensors for naive kernel.
-    # a/b are constructed as immutable to match the ImmutAnyOrigin
-    # parameters that matmul_kernel_naive expects.
-
     var c_tt = TileTensor(
         c_device_n,
         row_major(M, N),
     )
-    var a_tt = TileTensor(
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin](
-            unsafe_from_address=Int(a_device_n.unsafe_ptr())
-        ),
-        row_major(M, K),
-    )
-    var b_tt = TileTensor(
-        ImmPointer[Scalar[dtype], ImmutAnyOrigin](
-            unsafe_from_address=Int(b_device_n.unsafe_ptr())
-        ),
-        row_major(N, K),
-    )
+    var a_tt = TileTensor(a_device_n, row_major(M, K)).as_imm()
+    var b_tt = TileTensor(b_device_n, row_major(N, K)).as_imm()
 
     @inline(.always)
     def run_func_naive() raises {imm}:
@@ -554,6 +479,9 @@ def run_matmul_transpose[
             type_of(b_tt).LayoutType,
             BLOCK_DIM,
             transpose_b,
+            c_engine=type_of(c_tt).Engine,
+            a_engine=type_of(a_tt).Engine,
+            b_engine=type_of(b_tt).Engine,
         ]
         ctx.enqueue_function[kernel](
             c_tt,
@@ -587,13 +515,11 @@ def run_matmul_transpose[
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
+    _ = a_host^
+    _ = b_host^
 
-    _ = a_host_n
-    _ = b_host_n
-    _ = c_host_n
+    _ = a_host_n^
+    _ = b_host_n^
 
 
 def run_batched_matmul(
@@ -601,12 +527,12 @@ def run_batched_matmul(
 ) raises:
     print("== test_batched_matmul")
 
-    var a_host = alloc[BFloat16](B * M * K)
-    var b_host = alloc[BFloat16](B * K * N)
-    var c_host = alloc[BFloat16](B * M * N)
-    var a_host_n = alloc[Float32](B * M * K)
-    var b_host_n = alloc[Float32](B * K * N)
-    var c_host_n = alloc[Float32](B * M * N)
+    var a_host = List(length=B * M * K, fill=BFloat16(0))
+    var b_host = List(length=B * K * N, fill=BFloat16(0))
+    var c_host = List(length=B * M * N, fill=BFloat16(0))
+    var a_host_n = List(length=B * M * K, fill=Float32(0))
+    var b_host_n = List(length=B * K * N, fill=Float32(0))
+    var c_host_n = List(length=B * M * N, fill=Float32(0))
 
     var rand_min = -100.0
     var rand_max = 100.0
@@ -620,10 +546,6 @@ def run_batched_matmul(
         var val = random_float64(rand_min, rand_max)
         b_host[i] = val.cast[.bfloat16]()
         b_host_n[i] = b_host[i].cast[.float32]()
-
-    for i in range(B * M * N):
-        c_host[i] = 0
-        c_host_n[i] = 0
 
     var a_device = ctx.enqueue_create_buffer[.bfloat16](B * M * K)
     var b_device = ctx.enqueue_create_buffer[.bfloat16](B * K * N)
@@ -662,18 +584,16 @@ def run_batched_matmul(
     ctx.enqueue_copy(b_device, b_host)
 
     @inline(.always)
-    @__copy_capture(c_tensor)
-    @__parameter
-    def elementwise_epilogue_fn1[
+    def add_two[
         c_type: DType,
         width: SIMDLength,
         *,
-        alignment: Int = 1,
-    ](coord: Coord, val: SIMD[c_type, width]) -> None:
-        c_tensor.store(coord, val.cast[c_tensor.dtype]() + 2)
+        alignment: Int,
+    ](coord: Coord, val: SIMD[c_type, width]) -> SIMD[c_type, width]:
+        return val + 2
 
-    _batched_matmul_gpu[elementwise_epilogue_fn=elementwise_epilogue_fn1](
-        c_tensor, a_tensor.as_imm(), b_tensor.as_imm(), ctx
+    _batched_matmul_gpu(
+        c_tensor, a_tensor.as_imm(), b_tensor.as_imm(), add_two, ctx
     )
 
     ctx.enqueue_copy(c_host, c_device)
@@ -681,19 +601,8 @@ def run_batched_matmul(
     ctx.enqueue_copy(a_device_n, a_host_n)
     ctx.enqueue_copy(b_device_n, b_host_n)
 
-    @inline(.always)
-    @__copy_capture(c_tensor_n)
-    @__parameter
-    def elementwise_epilogue_fn2[
-        c_type: DType,
-        width: SIMDLength,
-        *,
-        alignment: Int = 1,
-    ](coord: Coord, val: SIMD[c_type, width]) -> None:
-        c_tensor_n.store(coord, val.cast[c_tensor_n.dtype]() + 2)
-
-    _batched_matmul_gpu[elementwise_epilogue_fn=elementwise_epilogue_fn2](
-        c_tensor_n, a_tensor_n.as_imm(), b_tensor_n.as_imm(), ctx
+    _batched_matmul_gpu(
+        c_tensor_n, a_tensor_n.as_imm(), b_tensor_n.as_imm(), add_two, ctx
     )
 
     ctx.enqueue_copy(c_host_n, c_device_n)
@@ -712,13 +621,11 @@ def run_batched_matmul(
     _ = b_device_n
     _ = c_device_n
 
-    _ = a_host
-    _ = b_host
-    _ = c_host
+    _ = a_host^
+    _ = b_host^
 
-    _ = a_host_n
-    _ = b_host_n
-    _ = c_host_n
+    _ = a_host_n^
+    _ = b_host_n^
 
 
 def main() raises:

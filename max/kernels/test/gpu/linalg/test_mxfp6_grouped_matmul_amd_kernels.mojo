@@ -123,14 +123,20 @@ def _build_routing(
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(256))
 )
 def _mxfp6_matmul_ref[
-    fmt: FP6Format
+    fmt: FP6Format,
+    a_origin: ImmOrigin,
+    b_origin: ImmOrigin,
+    a_sf_origin: ImmOrigin,
+    b_sf_origin: ImmOrigin,
+    c_origin: MutOrigin,
+    mag_origin: MutOrigin,
 ](
-    a_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    b_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    a_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    b_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    c_ptr: MutPointer[Float32, MutAnyOrigin],
-    mag_ptr: MutPointer[Float32, MutAnyOrigin],
+    a_ptr: ImmPointer[UInt8, a_origin],
+    b_ptr: ImmPointer[UInt8, b_origin],
+    a_sf_ptr: ImmPointer[Float8_e8m0fnu, a_sf_origin],
+    b_sf_ptr: ImmPointer[Float8_e8m0fnu, b_sf_origin],
+    c_ptr: MutPointer[Float32, c_origin],
+    mag_ptr: MutPointer[Float32, mag_origin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,
@@ -166,10 +172,10 @@ def _mxfp6_matmul_ref[
         var fb = SIMD[.uint8, 32](0)
         comptime for chunk in range(3):
             fa = fa.insert[offset=chunk * 8](
-                a_ptr.load[width=8](a_base + chunk * 8)
+                a_ptr.unsafe_load[width=8](a_base + chunk * 8)
             )
             fb = fb.insert[offset=chunk * 8](
-                b_ptr.load[width=8](b_base + chunk * 8)
+                b_ptr.unsafe_load[width=8](b_base + chunk * 8)
             )
 
         var av = decode_fp6_to_f32[fmt](unpack_fp6_x32(fa)) * a_scale
@@ -208,13 +214,23 @@ def _per_expert_reference[
         if num_tokens <= 0 or expert_id < 0:
             continue
 
-        ctx.enqueue_function[_mxfp6_matmul_ref[fmt]](
-            a_dev.unsafe_ptr() + token_start * K_BYTES,
-            b_dev.unsafe_ptr() + expert_id * N * K_BYTES,
-            a_scales_dev.unsafe_ptr() + token_start * scale_K,
-            b_scales_dev.unsafe_ptr() + expert_id * N * scale_K,
-            c_ref_dev.unsafe_ptr() + token_start * N,
-            mag_dev.unsafe_ptr() + token_start * N,
+        ctx.enqueue_function[
+            _mxfp6_matmul_ref[
+                fmt,
+                ImmOrigin(origin_of(a_dev)),
+                ImmOrigin(origin_of(b_dev)),
+                ImmOrigin(origin_of(a_scales_dev)),
+                ImmOrigin(origin_of(b_scales_dev)),
+                origin_of(c_ref_dev),
+                origin_of(mag_dev),
+            ]
+        ](
+            a_dev.unsafe_ptr().unsafe_offset(token_start * K_BYTES),
+            b_dev.unsafe_ptr().unsafe_offset(expert_id * N * K_BYTES),
+            a_scales_dev.unsafe_ptr().unsafe_offset(token_start * scale_K),
+            b_scales_dev.unsafe_ptr().unsafe_offset(expert_id * N * scale_K),
+            c_ref_dev.unsafe_ptr().unsafe_offset(token_start * N),
+            mag_dev.unsafe_ptr().unsafe_offset(token_start * N),
             Int32(num_tokens),
             Int32(N),
             Int32(K),
@@ -272,28 +288,9 @@ def _run_preb[
     comptime label = "[persistent]" if persistent else "[direct]    "
     comptime fmt_name = "E2M3" if fmt == FP6Format.E2M3 else "E3M2"
     print(
-        "  ",
-        label,
-        fmt_name,
-        name,
-        " E=",
-        num_experts,
-        " N=",
-        N,
-        " K=",
-        K,
-        " active=",
-        num_active,
-        " total_tokens=",
-        total_tokens,
-        " BM=",
-        BM,
-        " BN=",
-        BN,
-        " BK_ELEMS=",
-        BK_ELEMS,
-        " WN=",
-        WN,
+        t"   {label} {fmt_name} {name}  E= {num_experts}  N= {N}  K= {K} "
+        t" active= {num_active}  total_tokens= {total_tokens}  BM= {BM}  BN="
+        t" {BN}  BK_ELEMS= {BK_ELEMS}  WN= {WN}"
     )
 
     # Host buffers + random init.
@@ -370,7 +367,7 @@ def _run_preb[
     # path is format-independent: one E8M0 byte per 32 elements per lane, for
     # every f8f6f4 format.
     var a_sc_raw_u8_tt = TileTensor(
-        a_sc_d.unsafe_ptr().bitcast[Scalar[.uint8]](),
+        a_sc_d.unsafe_ptr().unsafe_bitcast[Scalar[.uint8]](),
         row_major(total_tokens, Idx[scale_K]),
     ).as_imm()
     # A fresh test buffer reads as zeros, which is a *valid* E8M0 exponent --
@@ -406,7 +403,7 @@ def _run_preb[
     )
     ctx.synchronize()
     var b_sc_raw_u8_tt = TileTensor(
-        b_sc_h.unsafe_ptr().bitcast[UInt8](),
+        b_sc_h.unsafe_ptr().unsafe_bitcast[UInt8](),
         row_major(Idx[num_experts], Idx[N], Idx[scale_K]),
     )
     Shuffler[num_experts].preshuffle_scale_4d[MN=N, K_SCALES=scale_K](
@@ -436,11 +433,11 @@ def _run_preb[
         b_pre_d, row_major[num_experts, N * K_BYTES]()
     ).as_imm()
     var a_sc_tt = TileTensor(
-        a_sc_pre_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
+        a_sc_pre_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu](),
         row_major(num_experts * max_padded_M, Idx[scale_K]),
     ).as_imm()
     var b_sc_tt = TileTensor(
-        b_sc_pre_d.unsafe_ptr().bitcast[Float8_e8m0fnu](),
+        b_sc_pre_d.unsafe_ptr().unsafe_bitcast[Float8_e8m0fnu](),
         row_major[num_experts, N, scale_K](),
     ).as_imm()
     var a_off_tt = TileTensor(a_off_d, row_major(num_active + 1))
@@ -522,16 +519,8 @@ def _run_preb[
         if abs(got - want) > rel_tol * Float64(mag_h[i]):
             if mismatches < 3:
                 print(
-                    "      [",
-                    i // N,
-                    ",",
-                    i % N,
-                    "] got=",
-                    got,
-                    " want=",
-                    want,
-                    " mag=",
-                    Float64(mag_h[i]),
+                    t"      [ {i // N} , {i % N} ] got= {got}  want= {want} "
+                    t" mag= {Float64(mag_h[i])}"
                 )
             mismatches += 1
 

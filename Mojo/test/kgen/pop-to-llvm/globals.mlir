@@ -2,17 +2,17 @@
 
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
   // CHECK-LABEL: @external_call
-  kgen.func @external_call(%a: !kgen.simd<1, ui32>, %b: !kgen.pointer<i32>) -> !kgen.simd<4, f64> {
+  kgen.func @external_call(%a: !kgen.simd<1, ui32>, %b: !kgen.pointer<scalar<si32>>) -> !kgen.simd<4, f64> {
     // CHECK: llvm.call @foo
-    %0 = pop.external_call @foo(%a) attributes {
+    %0 = pop.external_call @foo(%a) : (!kgen.simd<1, ui32>) -> !kgen.simd<4, f64> <
       funcAttrs = ["noinline", "noreturn"],
       memory = #llvm.memory_effects<other = read, argMem = read, inaccessibleMem = read, errnoMem = none, targetMem0 = none, targetMem1 = none>
-    } : (!kgen.simd<1, ui32>) -> !kgen.simd<4, f64>
+    >
     // CHECK: llvm.call @bar
-    %1 = pop.external_call @bar(%b) attributes {argAttrs = [{llvm.noalias}], resAttrs = {llvm.signext}} : (!kgen.pointer<i32>) -> i32
+    %1 = pop.external_call @bar(%b) : (!kgen.pointer<scalar<si32>>) -> !kgen.scalar<si32> <argAttrs = [{llvm.noalias}], resAttrs = {llvm.signext}>
 
     // CHECK: llvm.call @bar
-    %2 = pop.external_call @bar(%b) attributes {argAttrs = [{llvm.noalias}], resAttrs = {llvm.signext}} : (!kgen.pointer<i32>) -> i32
+    %2 = pop.external_call @bar(%b) : (!kgen.pointer<scalar<si32>>) -> !kgen.scalar<si32> <argAttrs = [{llvm.noalias}], resAttrs = {llvm.signext}>
     hlcf.return %0 : !kgen.simd<4, f64>
   }
   // CHECK: llvm.func @foo(i32) -> vector<4xf64>
@@ -27,9 +27,9 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
   // CHECK-LABEL: @external_call_variadic
   kgen.func @external_call_variadic(%a: !kgen.simd<1, ui32>) {
     // CHECK: llvm.call @foo
-    pop.external_call @foo (%a) attributes {numFixedArgs = 1 : index} : (!kgen.simd<1, ui32>) -> ()
+    pop.external_call @foo (%a) : (!kgen.simd<1, ui32>) -> () <numFixedArgs = 1 : index>
     // CHECK: llvm.call @foo
-    pop.external_call @foo (%a, %a) attributes {numFixedArgs = 1 : index} : (!kgen.simd<1, ui32>, !kgen.simd<1, ui32>) -> ()
+    pop.external_call @foo (%a, %a) : (!kgen.simd<1, ui32>, !kgen.simd<1, ui32>) -> () <numFixedArgs = 1 : index>
     hlcf.return
   }
   // CHECK: llvm.func @foo(i32, ...)
@@ -58,6 +58,34 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
   }
 
   // CHECK-LABEL: llvm.mlir.global internal @my_alloc() {addr_space = 3 : i32, alignment = 4 : i64} : !llvm.array<2 x f32>
+}
+
+// -----
+
+// The alignment is a minimum: a global is at least as aligned as its element
+// type in memory, with or without an explicit alignment.
+module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
+  // CHECK-LABEL: kgen.func @global_alloc_struct_natural_alignment
+  kgen.func @global_alloc_struct_natural_alignment() -> !kgen.pointer<struct<(array<8, scalar<f32>>)>, 3> {
+    %0 = pop.global_alloc "my_struct" 1 x !kgen.struct<(array<8, scalar<f32>>)> address_space 3
+    hlcf.return %0 : !kgen.pointer<struct<(array<8, scalar<f32>>)>, 3>
+  }
+
+  // CHECK-LABEL: kgen.func @global_alloc_struct_low_alignment
+  kgen.func @global_alloc_struct_low_alignment() -> !kgen.pointer<struct<(array<8, scalar<f32>>)>, 3> {
+    %0 = pop.global_alloc "my_low" 1 x !kgen.struct<(array<8, scalar<f32>>)> address_space 3 align 1
+    hlcf.return %0 : !kgen.pointer<struct<(array<8, scalar<f32>>)>, 3>
+  }
+
+  // CHECK-LABEL: kgen.func @global_alloc_struct_high_alignment
+  kgen.func @global_alloc_struct_high_alignment() -> !kgen.pointer<struct<(array<8, scalar<f32>>)>, 3> {
+    %0 = pop.global_alloc "my_high" 1 x !kgen.struct<(array<8, scalar<f32>>)> address_space 3 align 16
+    hlcf.return %0 : !kgen.pointer<struct<(array<8, scalar<f32>>)>, 3>
+  }
+
+  // CHECK-DAG: llvm.mlir.global internal @my_struct() {addr_space = 3 : i32, alignment = 4 : i64}
+  // CHECK-DAG: llvm.mlir.global internal @my_low() {addr_space = 3 : i32, alignment = 4 : i64}
+  // CHECK-DAG: llvm.mlir.global internal @my_high() {addr_space = 3 : i32, alignment = 16 : i64}
 }
 
 // -----
@@ -128,8 +156,8 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
 module attributes {M.target_info = #M.target<triple="", arch="", features="", data_layout="", simd_bit_width=128>} {
   // CHECK-LABEL: llvm.func @alloc_free
   llvm.func @alloc_free() {
-    %size = index.constant 1
-    %align = index.constant 8
+    %size = kgen.param.constant: scalar<index> = <1>
+    %align = kgen.param.constant: scalar<index> = <8>
     // CHECK: [[RAW_PTR:%.*]] = llvm.call @KGEN_CompilerRT_AlignedAlloc
     // CHECK-NEXT: [[PTR:%.*]] = llvm.bitcast [[RAW_PTR]] : !llvm.ptr to !llvm.ptr
     %0 = pop.aligned_alloc %align, %size : <index>

@@ -66,13 +66,8 @@ def printInt(x: Int):
 
 
 def main():
-    var buffer = __mlir_op.`pop.stack_allocation`[
-        count=Int(3).__mlir_index__(),
-        _type=__mlir_type[`!kgen.pointer<`, Int, `>`],
-    ]()
-    var my_pointer = Pointer[Int, MutAnyOrigin](_mlir_value=buffer)
-
-    var my_list = MyList(my_pointer, 3)
+    var buffer: Array[Int, 3] = [0, 0, 0]
+    var my_list = MyList(buffer.unsafe_ptr(), 3)
     my_list[0] = 25
     my_list[1] = 23
     my_list[2] = 19

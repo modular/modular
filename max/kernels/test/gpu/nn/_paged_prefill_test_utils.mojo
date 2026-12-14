@@ -46,7 +46,7 @@ from std.memory import alloc
 from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import Idx, TileTensor, row_major
 from nn.attention.gpu.mha import mha_gpu_naive
-from nn.attention.gpu.mla import flare_mla_prefill
+from nn.attention.gpu.mla import MLAKernels, flare_mla_prefill
 from nn.attention.mha_mask import CausalMask
 from nn.attention.mha_operand import TileTensorMHAOperand
 
@@ -82,7 +82,7 @@ def paged_block_elems(
 ) -> Int:
     """Number of scalar elements in the paged block array.
 
-    Block shape (matching ``test_mla_decode_paged_variable.mojo``):
+    Block shape (matching ``_mla_paged_variable_shell.mojo``):
     ``[total_pages, kv_dim2=1, NUM_LAYERS=1, page_size, KV_NUM_HEADS=1,
     head_size]``.
     """
@@ -147,16 +147,15 @@ def fill_paged_blocks_uniform[
     var block_elems = paged_block_elems(total_pages, page_size, head_size)
 
     # Random bf16 → cast to kv_type.
-    var blocks_bf16 = alloc[BFloat16](block_elems)
+    var blocks_bf16 = List(length=block_elems, fill=BFloat16(0))
     randn[.bfloat16](
-        blocks_bf16,
+        blocks_bf16.unsafe_ptr(),
         block_elems,
         mean=0.0,
         standard_deviation=standard_deviation,
     )
     for i in range(block_elems):
         blocks_host[i] = blocks_bf16[i].cast[kv_type]()
-    blocks_bf16.free()
 
     # Tail zero-fill in last page of each batch.
     var pstride = page_stride(page_size, head_size)
@@ -310,11 +309,11 @@ def fill_scattered_paged_blocks_and_lut[
 
     var pstride = page_stride(page_size, head_size)
     var tstride = token_stride(head_size)
-    var real_page_bf16 = alloc[BFloat16](page_size * head_size)
+    var real_page_bf16 = List(length=page_size * head_size, fill=BFloat16(0))
     for p in range(num_pages_per_batch):
         var phys = (num_pages_per_batch - 1 - p) * scatter_pool_factor + 1
         randn[.bfloat16](
-            real_page_bf16,
+            real_page_bf16.unsafe_ptr(),
             page_size * head_size,
             mean=0.0,
             standard_deviation=standard_deviation,
@@ -333,7 +332,6 @@ def fill_scattered_paged_blocks_and_lut[
         lookup_table_host[p] = UInt32(phys)
     for p in range(num_pages_per_batch, max_pages_per_batch):
         lookup_table_host[p] = UInt32(0)
-    real_page_bf16.free()
 
 
 def extract_k_rope_for_batch_via_lut[
@@ -395,6 +393,8 @@ def run_test_paged_prefill[
     # parameter existed. >1 = scatter pages across a `scatter_pool_factor`x
     # pool (`fill_scattered_paged_blocks_and_lut`); requires batch_size=1.
     scatter_pool_factor: Int = 1,
+    *,
+    kernels: MLAKernels,
 ](seq_len: Int, num_keys: Int, ctx: DeviceContext) raises:
     """Runs one paged-KV MLA-prefill shape and asserts the output matches
     naive MHA.
@@ -402,7 +402,8 @@ def run_test_paged_prefill[
     Drives the plain bf16 ``flare_mla_prefill`` path (``KVCacheT`` for
     K_rope, dispatched to ``mla_sm100_prefill_generic`` on B200). Shared by
     the generic-paged test (DeepSeek ``v_head_dim == qk_nope_head_dim``) and
-    the CENG-282 vhead test (decoupled ``v_head_dim``).
+    the CENG-282 vhead test (decoupled ``v_head_dim``). ``kernels`` names
+    the vendor's MLA kernels, so each test binary reaches only its own.
 
     ``nope_depth`` is the K-nope / Q@K' contraction width; ``v_depth`` is the
     V / output width. ``v_depth < 0`` (default) means ``v_depth ==
@@ -431,36 +432,15 @@ def run_test_paged_prefill[
 
     comptime if diagnostic_bands:
         print(
-            "  [repro] depth(q):",
-            depth,
-            " nope_depth(Knope):",
-            nope_depth,
-            " v_depth(V/out):",
-            v_dim,
-            " num_heads:",
-            num_heads,
-            " seq_len:",
-            seq_len,
-            " num_keys:",
-            num_keys,
-            " page_size:",
-            page_size,
+            t"  [repro] depth(q): {depth}  nope_depth(Knope): {nope_depth} "
+            t" v_depth(V/out): {v_dim}  num_heads: {num_heads}  seq_len:"
+            t" {seq_len}  num_keys: {num_keys}  page_size: {page_size}"
         )
     else:
         print(
-            "test_mla_prefill_paged",
-            " batch_size:",
-            batch_size,
-            " seq_len:",
-            seq_len,
-            " num_keys:",
-            num_keys,
-            " page_size:",
-            page_size,
-            " qkv_type:",
-            qkv_type,
-            " k_rope_type:",
-            k_rope_type,
+            t"test_mla_prefill_paged  batch_size: {batch_size}  seq_len:"
+            t" {seq_len}  num_keys: {num_keys}  page_size: {page_size} "
+            t" qkv_type: {qkv_type}  k_rope_type: {k_rope_type}"
         )
 
     comptime scale = Float32(0.125)
@@ -477,25 +457,26 @@ def run_test_paged_prefill[
     var v_size = batch_size * num_keys * num_heads * v_dim
     var o_size = batch_size * seq_len * num_heads * v_dim
 
-    var q_ptr = alloc[Scalar[qkv_type]](q_size)
-    var k_ptr = alloc[Scalar[qkv_type]](k_size)
-    var v_ptr = alloc[Scalar[qkv_type]](v_size)
-    var output_ptr = alloc[Scalar[output_type]](o_size)
+    var q_host = List(length=q_size, fill=Scalar[qkv_type](0))
+    var k_host = List(length=k_size, fill=Scalar[qkv_type](0))
+    var v_host = List(length=v_size, fill=Scalar[qkv_type](0))
+    var output_host = List(length=o_size, fill=Scalar[output_type](0))
 
-    randn[qkv_type](q_ptr, q_size)
-    randn[qkv_type](k_ptr, k_size)
-    randn[qkv_type](v_ptr, v_size)
+    randn[qkv_type](q_host.unsafe_ptr(), q_size)
+    randn[qkv_type](k_host.unsafe_ptr(), k_size)
+    randn[qkv_type](v_host.unsafe_ptr(), v_size)
 
     # ------------------------------------------------------------------
     # Step 2: Row-offset tables.
     # ------------------------------------------------------------------
-    var input_row_offsets_host = alloc[UInt32](batch_size + 1)
-    var cache_row_offsets_host = alloc[UInt32](batch_size + 1)
-    for i in range(batch_size):
-        input_row_offsets_host[i] = UInt32(i * seq_len)
-        cache_row_offsets_host[i] = UInt32(i * num_keys)
-    input_row_offsets_host[batch_size] = UInt32(batch_size * seq_len)
-    cache_row_offsets_host[batch_size] = UInt32(batch_size * num_keys)
+    var input_row_offsets_host = List[UInt32](
+        length=batch_size + 1,
+        fill_with=lambda i {imm seq_len}: UInt32(i * seq_len),
+    )
+    var cache_row_offsets_host = List[UInt32](
+        length=batch_size + 1,
+        fill_with=lambda i {imm num_keys}: UInt32(i * num_keys),
+    )
 
     # ------------------------------------------------------------------
     # Step 3: Paged K_rope blocks + LUT.
@@ -527,18 +508,18 @@ def run_test_paged_prefill[
     var lut_size = batch_size * max_pages_per_batch
     var block_elems = paged_block_elems(total_pages, page_size, CACHE_DEPTH)
 
-    var blocks_host = alloc[Scalar[k_rope_type]](block_elems)
-    var cache_lengths_host = alloc[UInt32](batch_size)
-    var lookup_table_host = alloc[UInt32](lut_size)
+    var blocks_host = List(length=block_elems, fill=Scalar[k_rope_type](0))
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(cache_length))
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
 
     comptime if scatter_pool_factor == 1:
         fill_paged_blocks_uniform[k_rope_type](
-            blocks_host, batch_size, num_keys, page_size
+            blocks_host.unsafe_ptr(), batch_size, num_keys, page_size
         )
     else:
         fill_scattered_paged_blocks_and_lut[k_rope_type](
-            blocks_host,
-            lookup_table_host,
+            blocks_host.unsafe_ptr(),
+            lookup_table_host.unsafe_ptr(),
             num_keys,
             page_size,
             max_pages_per_batch,
@@ -566,13 +547,11 @@ def run_test_paged_prefill[
             + String(num_keys)
             + "."
         )
-    for i in range(batch_size):
-        cache_lengths_host[i] = UInt32(cache_length)
     # Scattered mode already filled the LUT above, alongside the pages
     # themselves (the two are computed together there).
     comptime if scatter_pool_factor == 1:
         fill_uniform_lookup_table(
-            lookup_table_host,
+            lookup_table_host.unsafe_ptr(),
             batch_size,
             num_keys,
             page_size,
@@ -592,9 +571,9 @@ def run_test_paged_prefill[
     var cache_lengths_device = ctx.enqueue_create_buffer[.uint32](batch_size)
     var lookup_table_device = ctx.enqueue_create_buffer[.uint32](lut_size)
 
-    ctx.enqueue_copy(q_device_buf, q_ptr)
-    ctx.enqueue_copy(k_device_buf, k_ptr)
-    ctx.enqueue_copy(v_device_buf, v_ptr)
+    ctx.enqueue_copy(q_device_buf, q_host)
+    ctx.enqueue_copy(k_device_buf, k_host)
+    ctx.enqueue_copy(v_device_buf, v_host)
     ctx.enqueue_copy(input_ro_buf, input_row_offsets_host)
     ctx.enqueue_copy(cache_ro_buf, cache_row_offsets_host)
     ctx.enqueue_copy(blocks_device, blocks_host)
@@ -658,8 +637,8 @@ def run_test_paged_prefill[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
     ]
     var kv_collection = Collection(
@@ -677,7 +656,7 @@ def run_test_paged_prefill[
     # ------------------------------------------------------------------
     print("  Launching MLA prefill kernel (paged K_rope)...")
 
-    flare_mla_prefill[rank=3](
+    flare_mla_prefill[rank=3, kernels=kernels](
         output_device,
         q_device,
         k_device,
@@ -694,7 +673,7 @@ def run_test_paged_prefill[
     ctx.synchronize()
     print("  Kernel completed (no crash).")
 
-    ctx.enqueue_copy(output_ptr, output_device_buf)
+    ctx.enqueue_copy(output_host, output_device_buf)
     ctx.synchronize()
 
     # ------------------------------------------------------------------
@@ -702,28 +681,31 @@ def run_test_paged_prefill[
     # K_ref = [nope | rope]; V_ref = [realV (v_dim) | zeros].
     # ------------------------------------------------------------------
     var ref_size = batch_size * num_keys * num_heads * depth
-    var k_ref_host = alloc[Scalar[qkv_type]](ref_size)
-    var v_ref_host = alloc[Scalar[qkv_type]](ref_size)
-    var output_ref_host = alloc[Scalar[output_type]](
-        batch_size * seq_len * num_heads * depth
+    var k_ref_host = List(length=ref_size, fill=Scalar[qkv_type](0))
+    var v_ref_host = List(length=ref_size, fill=Scalar[qkv_type](0))
+    var output_ref_host = List(
+        length=batch_size * seq_len * num_heads * depth,
+        fill=Scalar[output_type](0),
     )
 
-    var k_rope_one_batch = alloc[Scalar[k_rope_type]](num_keys * ROPE_DEPTH)
+    var k_rope_one_batch = List(
+        length=num_keys * ROPE_DEPTH, fill=Scalar[k_rope_type](0)
+    )
 
     for b in range(batch_size):
         comptime if scatter_pool_factor == 1:
             extract_k_rope_for_batch[k_rope_type](
-                blocks_host.as_unsafe_any_origin(),
-                k_rope_one_batch.as_unsafe_any_origin(),
+                blocks_host.unsafe_ptr(),
+                k_rope_one_batch.unsafe_ptr(),
                 b,
                 num_keys,
                 page_size,
             )
         else:
             extract_k_rope_for_batch_via_lut[k_rope_type](
-                blocks_host.as_unsafe_any_origin(),
-                lookup_table_host,
-                k_rope_one_batch.as_unsafe_any_origin(),
+                blocks_host.unsafe_ptr(),
+                lookup_table_host.unsafe_ptr(),
+                k_rope_one_batch.unsafe_ptr(),
                 b,
                 num_keys,
                 page_size,
@@ -739,7 +721,7 @@ def run_test_paged_prefill[
                     b * num_keys + s
                 ) * num_heads * nope_depth + h * nope_depth
                 for d in range(nope_depth):
-                    k_ref_host[dst_base + d] = k_ptr[k_src_off + d]
+                    k_ref_host[dst_base + d] = k_host[k_src_off + d]
                 # K_ref: last ROPE_DEPTH columns from extracted rope
                 # (broadcast across heads).
                 for d in range(ROPE_DEPTH):
@@ -752,7 +734,7 @@ def run_test_paged_prefill[
                     b * num_keys + s
                 ) * num_heads * v_dim + h * v_dim
                 for d in range(v_dim):
-                    v_ref_host[dst_base + d] = v_ptr[v_src_off + d]
+                    v_ref_host[dst_base + d] = v_host[v_src_off + d]
                 for d in range(depth - v_dim):
                     v_ref_host[dst_base + v_dim + d] = 0
 
@@ -838,14 +820,14 @@ def run_test_paged_prefill[
             for s in range(seq_len):
                 for h in range(num_heads):
                     for d in range(v_dim):
-                        var actual = output_ptr.load(
+                        var actual = output_host[
                             (b * seq_len + s) * num_heads * v_dim
                             + h * v_dim
                             + d
-                        ).cast[.float64]()
-                        var expect = output_ref_host.load(
+                        ].cast[.float64]()
+                        var expect = output_ref_host[
                             ((b * seq_len + s) * num_heads + h) * depth + d
-                        ).cast[.float64]()
+                        ].cast[.float64]()
                         var abs_err = abs(actual - expect)
                         if abs_err > max_abs_err:
                             max_abs_err = abs_err
@@ -859,29 +841,13 @@ def run_test_paged_prefill[
                             n_mismatch += 1
                             if n_mismatch <= 8:
                                 print(
-                                    "    mismatch b=",
-                                    b,
-                                    " s=",
-                                    s,
-                                    " h=",
-                                    h,
-                                    " d=",
-                                    d,
-                                    " actual=",
-                                    actual,
-                                    " expect=",
-                                    expect,
+                                    t"    mismatch b= {b}  s= {s}  h= {h}  d="
+                                    t" {d}  actual= {actual}  expect= {expect}"
                                 )
 
         print(
-            "    max_abs_err:",
-            max_abs_err,
-            " max_err[d<nope]:",
-            max_err_lo,
-            " max_err[d>=nope]:",
-            max_err_hi,
-            " n_mismatch(>atol):",
-            n_mismatch,
+            t"    max_abs_err: {max_abs_err}  max_err[d<nope]: {max_err_lo} "
+            t" max_err[d>=nope]: {max_err_hi}  n_mismatch(>atol): {n_mismatch}"
         )
 
         # Second pass: assert (raises -> non-zero exit on failure).
@@ -889,14 +855,14 @@ def run_test_paged_prefill[
             for s in range(seq_len):
                 for h in range(num_heads):
                     for d in range(v_dim):
-                        var actual = output_ptr.load(
+                        var actual = output_host[
                             (b * seq_len + s) * num_heads * v_dim
                             + h * v_dim
                             + d
-                        ).cast[.float64]()
-                        var expect = output_ref_host.load(
+                        ].cast[.float64]()
+                        var expect = output_ref_host[
                             ((b * seq_len + s) * num_heads + h) * depth + d
-                        ).cast[.float64]()
+                        ].cast[.float64]()
                         assert_almost_equal(
                             actual, expect, atol=atol, rtol=rtol
                         )
@@ -907,31 +873,21 @@ def run_test_paged_prefill[
             for s in range(seq_len):
                 for h in range(num_heads):
                     for d in range(v_dim):
-                        var actual = output_ptr.load(
+                        var actual = output_host[
                             (b * seq_len + s) * num_heads * v_dim
                             + h * v_dim
                             + d
-                        ).cast[.float64]()
-                        var expect = output_ref_host.load(
+                        ].cast[.float64]()
+                        var expect = output_ref_host[
                             ((b * seq_len + s) * num_heads + h) * depth + d
-                        ).cast[.float64]()
+                        ].cast[.float64]()
                         var abs_err = abs(actual - expect)
                         if abs_err > max_abs_err:
                             max_abs_err = abs_err
                         if abs_err > atol:
                             print(
-                                "mismatch at b=",
-                                b,
-                                " s=",
-                                s,
-                                " h=",
-                                h,
-                                " d=",
-                                d,
-                                " actual=",
-                                actual,
-                                " expect=",
-                                expect,
+                                t"mismatch at b= {b}  s= {s}  h= {h}  d= {d} "
+                                t" actual= {actual}  expect= {expect}"
                             )
                         assert_almost_equal(
                             actual, expect, atol=atol, rtol=rtol
@@ -942,19 +898,14 @@ def run_test_paged_prefill[
     # ------------------------------------------------------------------
     # Cleanup
     # ------------------------------------------------------------------
-    q_ptr.free()
-    k_ptr.free()
-    v_ptr.free()
-    output_ptr.free()
-    k_ref_host.free()
-    v_ref_host.free()
-    output_ref_host.free()
-    k_rope_one_batch.free()
-    blocks_host.free()
-    cache_lengths_host.free()
-    lookup_table_host.free()
-    input_row_offsets_host.free()
-    cache_row_offsets_host.free()
+    # These lists' last use is an async copy; keep them alive past the sync.
+    _ = q_host^
+    _ = k_ref_host^
+    _ = v_ref_host^
+    _ = cache_lengths_host^
+    _ = lookup_table_host^
+    _ = input_row_offsets_host^
+    _ = cache_row_offsets_host^
 
     _ = q_device_buf
     _ = k_device_buf

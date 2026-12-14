@@ -18,6 +18,7 @@ accumulations with semaphore-ordered or atomic strategies for deterministic
 or nondeterministic numeric behavior.
 """
 
+from std.builtin._enum import EnumLike
 from std.math import ceildiv
 from std.math.uutils import umod, ualign_up
 from std.atomic import Atomic
@@ -30,30 +31,25 @@ from max.gpu import block_idx, grid_dim, thread_idx
 from layout import (
     Coord,
     DefaultEngine,
-    Layout,
     TensorEngine,
     TensorLayout,
     TileTensor,
 )
-from layout.tile_layout import Layout as _StaticLayout, _RowMajor
-from std.utils.coord import _IntToComptimeInt
+from layout.layout import Layout as _StaticLayout, _RowMajor
+from std.utils.coord import Coord, _IntToComptimeInt
 from std.bit import log2_floor
 
-from std.utils.index import Index, IndexList
-
 from .tile_scheduler import RasterOrder, WorkInfo
-
-from ...structuring import RegTile
 
 
 @inline(.nodebug)
 def _check_scheduler_constraints[
-    prob_shape_nk: IndexList[2],
-    tile_shape: IndexList[3],
+    prob_shape_nk: Tuple[Int, Int],
+    tile_shape: Tuple[Int, Int, Int],
     splits: UInt32,
     num_consumer: UInt32,
     num_pipeline_stages: UInt32,
-    cluster_shape: IndexList[2],
+    cluster_shape: Tuple[Int, Int],
     raster_order: RasterOrder,
     reduction_mode: ReductionMode,
 ]():
@@ -82,7 +78,7 @@ def _view_row_major[
     tensor: TileTensor,
     offset: Int,
 ) -> tensor.OffsetViewType[
-    TypeList.of[Scalar[tensor.linear_idx_type]](),
+    TypeList.Of[Scalar[tensor.linear_idx_type]](),
     _StaticLayout[
         shape_types=_IntToComptimeInt[*new_shape],
         stride_types=_RowMajor[*_IntToComptimeInt[*new_shape]],
@@ -156,13 +152,13 @@ struct ReductionMode(EnumLike, TrivialRegisterPassable):
     # CTAs perform reduction atomically but we will have nondeterministic numeric behavior
     comptime Nondeterministic = Self(1)
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "Deterministic".value,
         "Nondeterministic".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].size, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -194,12 +190,12 @@ struct ReductionMode(EnumLike, TrivialRegisterPassable):
 struct SplitKTileScheduler[
     locks_origin: MutOrigin,
     //,
-    problem_shape_nk: IndexList[2],
-    tile_shape: IndexList[3],
+    problem_shape_nk: Tuple[Int, Int],
+    tile_shape: Tuple[Int, Int, Int],
     splits: UInt32,
     num_consumer: UInt32,
     num_pipeline_stages: UInt32,
-    cluster_shape: IndexList[2],
+    cluster_shape: Tuple[Int, Int],
     raster_order: RasterOrder,
     reduction_mode: ReductionMode = ReductionMode.Deterministic,
 ](TrivialRegisterPassable):
@@ -223,8 +219,8 @@ struct SplitKTileScheduler[
         reduction_mode: Whether reduction is deterministic or non-deterministic.
     """
 
-    var prob_shape: IndexList[3]  # M x N x K
-    var block_id_in_cluster: IndexList[2]
+    var prob_shape: Coord[Int, Int, Int]  # M x N x K
+    var block_id_in_cluster: Coord[Int, Int]
     var blocks_per_problem: UInt32
     var current_work_linear_idx: UInt32
 
@@ -238,7 +234,7 @@ struct SplitKTileScheduler[
 
     var cluster_blk_major: UInt32
 
-    var locks_ptr: UnsafePointer[Int32, Self.locks_origin]
+    var locks_ptr: MutPointer[Int32, Self.locks_origin]
 
     comptime k_tiles_per_output_tile = UInt32(
         ceildiv(Self.problem_shape_nk[1], Self.tile_shape[2])
@@ -255,9 +251,9 @@ struct SplitKTileScheduler[
     @inline(.always)
     def __init__(
         out self,
-        prob_shape: IndexList[3],
-        block_id_in_cluster: IndexList[2],
-        locks_ptr: UnsafePointer[UInt8, Self.locks_origin],
+        prob_shape: Coord[Int, Int, Int],
+        block_id_in_cluster: Coord[Int, Int],
+        locks_ptr: MutPointer[UInt8, Self.locks_origin],
     ):
         _check_scheduler_constraints[
             Self.problem_shape_nk,
@@ -272,7 +268,7 @@ struct SplitKTileScheduler[
 
         self.prob_shape = prob_shape
         self.block_id_in_cluster = block_id_in_cluster
-        self.locks_ptr = locks_ptr.bitcast[Int32]()
+        self.locks_ptr = locks_ptr.unsafe_bitcast[Int32]()
 
         var problem_blocks = Self.get_problem_blocks_shape(
             prob_shape, Self.tile_shape, Self.cluster_shape
@@ -332,10 +328,10 @@ struct SplitKTileScheduler[
     @staticmethod
     @inline(.always)
     def get_problem_blocks_shape(
-        problem_shape: IndexList[3],
-        dyn_tile_shape: IndexList[3],
-        dyn_cluster_shape: IndexList[2],
-    ) -> IndexList[2]:
+        problem_shape: Coord[Int, Int, Int],
+        dyn_tile_shape: Tuple[Int, Int, Int],
+        dyn_cluster_shape: Tuple[Int, Int],
+    ) -> Tuple[Int, Int]:
         var num_blocks_m = ceildiv(problem_shape[0], dyn_tile_shape[0])
         var num_blocks_n = ceildiv(problem_shape[1], dyn_tile_shape[1])
 
@@ -346,10 +342,7 @@ struct SplitKTileScheduler[
             ceildiv(num_blocks_n, dyn_cluster_shape[1])
         ) * dyn_cluster_shape[1]
 
-        return IndexList[2](
-            problem_blocks_m,
-            problem_blocks_n,
-        )
+        return (problem_blocks_m, problem_blocks_n)
 
     @inline(.always)
     def initial_work_tile_info(mut self) -> WorkInfo:
@@ -507,10 +500,10 @@ struct SplitKTileScheduler[
     @staticmethod
     @inline(.always)
     def get_grid_shape(
-        dyn_cluster_shape: IndexList[3],
+        dyn_cluster_shape: Tuple[Int, Int, Int],
         dyn_raster_order: RasterOrder = RasterOrder.AlongN,
-    ) raises -> IndexList[3]:
-        var launch_grid_shape = IndexList[3](1, 1, 1)
+    ) raises -> Tuple[Int, Int, Int]:
+        var launch_grid_shape = (1, 1, 1)
 
         if dyn_raster_order == RasterOrder.AlongN:
             launch_grid_shape[0] = dyn_cluster_shape[0]
@@ -535,9 +528,9 @@ struct SplitKTileScheduler[
     @staticmethod
     @inline(.always)
     def get_num_tiles(
-        problem_shape: IndexList[3],
-        dyn_tile_shape: IndexList[3],
-        dyn_cluster_shape: IndexList[2],
+        problem_shape: Coord[Int, Int, Int],
+        dyn_tile_shape: Tuple[Int, Int, Int],
+        dyn_cluster_shape: Tuple[Int, Int],
     ) -> Int:
         var problem_blocks = Self.get_problem_blocks_shape(
             problem_shape, dyn_tile_shape, dyn_cluster_shape
@@ -558,9 +551,9 @@ struct SplitKTileScheduler[
     def get_required_locks_buffer_size_bytes[
         accum_type: DType, dyn_num_consumer: UInt32
     ](
-        problem_shape: IndexList[3],
-        dyn_tile_shape: IndexList[3],
-        dyn_cluster_shape: IndexList[2],
+        problem_shape: Coord[Int, Int, Int],
+        dyn_tile_shape: Tuple[Int, Int, Int],
+        dyn_cluster_shape: Tuple[Int, Int],
     ) -> Int:
         comptime assert (
             accum_type == .float32
@@ -631,7 +624,7 @@ struct SplitKTileScheduler[
     @inline(.always)
     def reduction[
         accum_type: DType,
-        c_reg_layout: Layout,
+        c_reg_layout: TensorLayout,
         workspace_layout: TensorLayout,
         workspace_engine: TensorEngine,
     ](
@@ -639,7 +632,9 @@ struct SplitKTileScheduler[
         reduction_workspace: TileTensor[
             mut=True, accum_type, workspace_layout, _, Engine=workspace_engine
         ],
-        c_reg_tile: RegTile[accum_type, c_reg_layout],
+        c_reg_tile: TileTensor[
+            mut=True, accum_type, c_reg_layout, address_space=.local, ...
+        ],
         work_tile_info: WorkInfo,
         num_barriers: UInt32,
         warp_group_local_idx: UInt32,
@@ -734,7 +729,7 @@ struct SplitKTileScheduler[
     @staticmethod
     @inline(.always)
     def wait_eq(
-        lock_ptr: UnsafePointer[mut=True, Int32, _],
+        lock_ptr: MutPointer[Int32, _],
         barrier_id: Int32,
         barrier_group_thread_idx: Int,
         lock_idx: UInt32,
@@ -742,13 +737,13 @@ struct SplitKTileScheduler[
     ):
         var sema = NamedBarrierSemaphore[
             Int32(WARPGROUP_SIZE), 4, Int32(Self.num_consumer)
-        ](lock_ptr + lock_idx, barrier_group_thread_idx)
+        ](lock_ptr.unsafe_offset(lock_idx), barrier_group_thread_idx)
         sema.wait_eq(barrier_id, Int32(val))
 
     @staticmethod
     @inline(.always)
     def wait_lt(
-        lock_ptr: UnsafePointer[mut=True, Int32, _],
+        lock_ptr: MutPointer[Int32, _],
         barrier_id: Int32,
         barrier_group_thread_idx: Int,
         lock_idx: UInt32,
@@ -756,13 +751,13 @@ struct SplitKTileScheduler[
     ):
         var sema = NamedBarrierSemaphore[
             Int32(WARPGROUP_SIZE), 4, Int32(Self.num_consumer)
-        ](lock_ptr + lock_idx, barrier_group_thread_idx)
+        ](lock_ptr.unsafe_offset(lock_idx), barrier_group_thread_idx)
         sema.wait_lt(barrier_id, Int32(count))
 
     @staticmethod
     @inline(.always)
     def arrive_set(
-        lock_ptr: UnsafePointer[mut=True, Int32, _],
+        lock_ptr: MutPointer[Int32, _],
         barrier_id: Int32,
         barrier_group_thread_idx: Int,
         lock_idx: UInt32,
@@ -770,13 +765,13 @@ struct SplitKTileScheduler[
     ):
         var sema = NamedBarrierSemaphore[
             Int32(WARPGROUP_SIZE), 4, Int32(Self.num_consumer)
-        ](lock_ptr + lock_idx, barrier_group_thread_idx)
+        ](lock_ptr.unsafe_offset(lock_idx), barrier_group_thread_idx)
         sema.arrive_set(barrier_id, Int32(increment))
 
     @inline(.always)
     def store_accumulator[
         accum_type: DType,
-        c_reg_layout: Layout,
+        c_reg_layout: TensorLayout,
         workspace_layout: TensorLayout,
         workspace_origin: MutOrigin,
         workspace_engine: TensorEngine,
@@ -788,7 +783,9 @@ struct SplitKTileScheduler[
             workspace_origin,
             Engine=workspace_engine,
         ],
-        c_reg_tile: RegTile[accum_type, c_reg_layout],
+        c_reg_tile: TileTensor[
+            mut=True, accum_type, c_reg_layout, address_space=.local, ...
+        ],
         reduction_tile_idx: UInt32,
         warp_group_local_idx: UInt32,
         warp_group_thread_idx: UInt32,
@@ -797,8 +794,8 @@ struct SplitKTileScheduler[
             accum_type == .float32
         ), "Only support float32 accumulator type"
 
-        comptime num_mma = c_reg_tile.layout.shape[0].value()
-        comptime c_frag_size = c_reg_tile.layout.shape[1].value()
+        comptime num_mma = c_reg_tile.static_shape[0]
+        comptime c_frag_size = c_reg_tile.static_shape[1]
         comptime slab_scalar_count = (
             Int(UInt32(workspace_layout.static_shape[1]) // Self.num_consumer)
             * workspace_layout.static_shape[2]
@@ -813,15 +810,15 @@ struct SplitKTileScheduler[
 
         comptime for mma_id in range(num_mma):
             comptime for i in range(c_frag_size):
-                work_space_tile_reshaped.store[width=1](
+                work_space_tile_reshaped.store(
                     (mma_id * c_frag_size + i, Int(warp_group_thread_idx)),
-                    rebind[Scalar[accum_type]](c_reg_tile[mma_id, i]),
+                    c_reg_tile.load[width=1]((mma_id, i)),
                 )
 
     @inline(.always)
     def reduce_add[
         accum_type: DType,
-        c_reg_layout: Layout,
+        c_reg_layout: TensorLayout,
         workspace_layout: TensorLayout,
         workspace_origin: MutOrigin,
         workspace_engine: TensorEngine,
@@ -836,7 +833,9 @@ struct SplitKTileScheduler[
             workspace_origin,
             Engine=workspace_engine,
         ],
-        c_reg_tile: RegTile[accum_type, c_reg_layout],
+        c_reg_tile: TileTensor[
+            mut=True, accum_type, c_reg_layout, address_space=.local, ...
+        ],
         reduction_tile_idx: UInt32,
         warp_group_local_idx: UInt32,
         warp_group_thread_idx: UInt32,
@@ -845,8 +844,8 @@ struct SplitKTileScheduler[
             accum_type == .float32
         ), "Only support float32 accumulator type"
 
-        comptime num_mma = c_reg_tile.layout.shape[0].value()
-        comptime c_frag_size = c_reg_tile.layout.shape[1].value()
+        comptime num_mma = c_reg_tile.static_shape[0]
+        comptime c_frag_size = c_reg_tile.static_shape[1]
         comptime slab_scalar_count = (
             Int(UInt32(workspace_layout.static_shape[1]) // Self.num_consumer)
             * workspace_layout.static_shape[2]
@@ -863,7 +862,7 @@ struct SplitKTileScheduler[
             comptime for i in range(c_frag_size):
                 var sum_val = work_space_tile_reshaped.load[width=1](
                     (mma_id * c_frag_size + i, Int(warp_group_thread_idx))
-                ) + rebind[Scalar[accum_type]](c_reg_tile[mma_id, i])
+                ) + c_reg_tile.load[width=1]((mma_id, i))
 
                 comptime if write_back:
                     comptime if Self.reduction_mode == ReductionMode.Nondeterministic:
@@ -872,11 +871,13 @@ struct SplitKTileScheduler[
                             + warp_group_thread_idx
                         )
                         _ = Atomic.fetch_add(
-                            work_space_tile_reshaped.ptr + offset,
-                            rebind[Scalar[accum_type]](c_reg_tile[mma_id, i]),
+                            work_space_tile_reshaped.unsafe_ptr().unsafe_offset(
+                                offset
+                            ),
+                            c_reg_tile.load[width=1]((mma_id, i)),
                         )
                     else:
-                        work_space_tile_reshaped.store[width=1](
+                        work_space_tile_reshaped.store(
                             (
                                 mma_id * c_frag_size + i,
                                 Int(warp_group_thread_idx),

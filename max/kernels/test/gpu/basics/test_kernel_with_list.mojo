@@ -11,10 +11,12 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, dump_kernel
 
 
-def kernel_with_list(res: MutPointer[Float32, MutAnyOrigin]):
+def kernel_with_list[
+    res_origin: MutOrigin
+](res: MutPointer[Float32, res_origin]):
     var list: List[Float32] = [10]
     for i in range(4):
         list.append(Float32(i + 1))
@@ -35,10 +37,9 @@ def test_kernel_with_list(ctx: DeviceContext) raises:
     # CHECK: (
     # CHECK: param0
     # CHECK: );
-    comptime kernel = kernel_with_list
-    ctx.enqueue_function[kernel, dump_asm=True](
-        res_device, block_dim=(1), grid_dim=(1)
-    )
+    comptime kernel = kernel_with_list[origin_of(res_device)]
+    dump_kernel[kernel, asm=True]()
+    ctx.enqueue_function[kernel](res_device, block_dim=(1), grid_dim=(1))
     with res_device.map_to_host() as res_host:
         # CHECK: 16.0
         print("Res=", res_host[0])

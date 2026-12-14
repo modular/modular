@@ -15,6 +15,7 @@
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
 from std.builtin.rebind import downcast
 from std.math import align_up
+from std.memory import MutOpaquePointer
 from std.sys import CompilationTarget, align_of, size_of
 
 from .tensor_arg_traits import UnsafeFusedView, unsafe_fused_view
@@ -53,10 +54,9 @@ struct TensorTuple[*Ts: AnyType](
 
     ```mojo
     def execute[
-        Outs: TypeList[Trait=Output & DenseTensor, ...],
-        Ins: TypeList[Trait=Input & DenseTensor, ...],
+        Outs: TypeList[Trait=Output & TileTensorable, ...],
+        Ins: TypeList[Trait=Input & TileTensorable, ...],
         //,
-        target: StaticString,
     ](outputs: TensorTuple[*Outs], inputs: TensorTuple[*Ins], ctx: DeviceContext):
         comptime for i in range(len(Ins)):
             var x = inputs[i]
@@ -83,12 +83,8 @@ struct TensorTuple[*Ts: AnyType](
         Ts: The element types.
     """
 
-    # A plain aggregate, not a parameter pack: `isParamPack` marks a struct
-    # whose elements the calling convention expands into separate arguments,
-    # which would leave a launch with more device parameters than the host
-    # passed. Without it the tuple crosses as one argument. A plain struct's
-    # element list must be typed by `!kgen.type` rather than by the elements'
-    # trait bound, as `VariadicPack` spells its own.
+    # A plain struct's element list must be typed by `!kgen.type` rather than
+    # by the elements' trait bound, as `VariadicPack` spells its own.
     comptime _element_types = rebind[
         __mlir_type[`!kgen.param_list<`, __mlir_type.`!kgen.type`, `>`]
     ](Self.Ts.values)
@@ -100,7 +96,7 @@ struct TensorTuple[*Ts: AnyType](
     ]
     var _mlir_value: Self._mlir_type
 
-    comptime device_type: AnyType = TensorTuple[*Self.Ts.map[_DeviceTypeOf]()]
+    comptime device_type: AnyType = TensorTuple[*Self.Ts.Map[_DeviceTypeOf]()]
 
     @inline(.always)
     def __init__(out self, *elements: *Self.Ts):
@@ -160,7 +156,7 @@ struct TensorTuple[*Ts: AnyType](
         *ElementTs: AnyType
     ](
         fused: TensorTuple[*ElementTs],
-        out result: TensorTuple[*ElementTs.map[_FusedViewOf]()],
+        out result: TensorTuple[*ElementTs.Map[_FusedViewOf]()],
     ):
         """Projects every element of a fused tuple to its access-enabled view.
 
@@ -228,12 +224,7 @@ struct TensorTuple[*Ts: AnyType](
         Returns:
             A reference to the element.
         """
-        var storage = Pointer(to=self._mlir_value)._get_kgen_pointer()
-        var element = __mlir_op.`kgen.struct.gep`[
-            index=idx.__mlir_index__(),
-            _type=Pointer[Self.Ts[idx]]._mlir_type,
-        ](storage)
-        return Pointer[_, origin_of(self)](_mlir_value=element)[]
+        return rebind[Self.Ts[idx]](__struct_field_ref(idx, self._mlir_value))
 
     @inline(.always)
     def _to_device_type(
@@ -245,7 +236,7 @@ struct TensorTuple[*Ts: AnyType](
         comptime for i in range(Self.Ts.length):
             comptime assert conforms_to(Self.Ts[i], DevicePassable)
             comptime offset = TensorTuple[
-                *Self.Ts.map[_DeviceTypeOf]()
+                *Self.Ts.Map[_DeviceTypeOf]()
             ]._element_offset[i, target=encoder.target()]()
             self[i]._to_device_type(
                 encoder,
@@ -253,15 +244,6 @@ struct TensorTuple[*Ts: AnyType](
                 .unsafe_offset(offset)
                 .unsafe_bitcast[NoneType](),
             )
-
-    @staticmethod
-    def get_type_name() -> String:
-        """Returns the host type's name, for kernel-launch diagnostics.
-
-        Returns:
-            The name `TensorTuple`.
-        """
-        return String("TensorTuple")
 
     @staticmethod
     def _element_offset[idx: Int, *, target: CompilationTarget]() -> Int:

@@ -54,7 +54,7 @@ def mangle_true():
 # CHECK-SAME: linkageName = #kgen.linkage_name<"my_export" : !kgen.string, true>
 @__name("my_export")
 @export
-def name_then_export() abi("Mojo"):
+def name_then_export() abi(.mojo):
     pass
 
 
@@ -73,7 +73,7 @@ def name_then_c_export():
 # CHECK-SAME: linkageName = #kgen.linkage_name<"my_export2" : !kgen.string, true>
 @export
 @__name("my_export2")
-def export_then_name() abi("Mojo"):
+def export_then_name() abi(.mojo):
     pass
 
 

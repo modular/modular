@@ -32,7 +32,7 @@ struct TwoIntParamStruct[a: Int, b: Int](Movable where False):
     pass
 
 
-# expected-note @below {{function declared here}}
+# expected-note @below @times(2) {{function declared here}}
 def take_two_int_dep[x: Int](a: TwoIntParamStruct[x, x + 1]):
     pass
 

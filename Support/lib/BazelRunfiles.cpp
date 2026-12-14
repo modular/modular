@@ -74,7 +74,7 @@ static constexpr RunfileMapping kRunfileMappings[] = {
     {"mojo-max.compilerrt_path", "", "Mojo", true, "KGENCompilerRTShared"},
     {"mojo-max.lldb_plugin_path", "", "Mojo", true, "MojoLLDB"},
 
-    {"max.lib_path", "", "max/lib/mcl", true, "max"},
+    {"max.lib_path", "", "max/lib/max_license", true, "max"},
 
     // Directory paths. The upstream NIXL transport plugins live in per-vendor
     // cpu/, cuda/, cuda-verbs/, rocm/, rocm-verbs/, and rocm-uccl/
@@ -84,6 +84,11 @@ static constexpr RunfileMapping kRunfileMappings[] = {
     // cpu flavor: it is the only one staged unconditionally — the GPU flavors
     // are select()ed per vendor in consumers' data deps.
     {"nixl_plugin_dir", "nixl_upstream", "cpu/libplugin_UCX.so", false, ""},
+
+    // Compiler plugins are dlopened, so no RPATH points at them and a
+    // bazel-built compiler has to locate their directory here.
+    {"mojo-max.compiler_plugin_dir", "", "Mojo/mojo-compiler-plugins", false,
+     ""},
 
     // The NVPTX compiler (PTX->cubin) is dlopened on demand rather than linked,
     // so no RPATH points at it and it has to be located explicitly. Not a

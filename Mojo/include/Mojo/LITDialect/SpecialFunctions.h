@@ -106,6 +106,16 @@ public:
   /// canonical spelling is '__deinit__'), returns the canonical spelling.
   /// Otherwise returns `name` unchanged.
   static llvm::StringRef getCanonicalSpelling(llvm::StringRef name);
+
+  /// Returns the name of the `comptime Bool` trait member that tells whether
+  /// the `kind` special function is trivial, for example
+  /// '__unsafe_is_trivially_deinitable' for `kDeinit`. Only `kDeinit`,
+  /// `kMoveCtor`, and `kCopyCtor` have one.
+  static llvm::StringRef getIsTrivialFlagName(SpecialFunctionKind kind);
+
+  /// Returns the special function kind whose triviality flag is `name`, or
+  /// `kNormal` if `name` is not a triviality flag.
+  static SpecialFunctionKind lookupIsTrivialFlagKind(llvm::StringRef name);
 };
 
 } // namespace M::KGEN::LIT

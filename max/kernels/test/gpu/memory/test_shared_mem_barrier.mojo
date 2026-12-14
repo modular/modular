@@ -24,7 +24,7 @@ def test_shared_mem_barrier():
     var mbar = unsafe_stack_allocation[
         10,
         SharedMemBarrier,
-        address_space=.SHARED,
+        address_space=.shared,
         alignment=8,
     ]()
 

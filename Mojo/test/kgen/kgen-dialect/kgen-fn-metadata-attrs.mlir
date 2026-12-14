@@ -16,15 +16,15 @@
 "fn_metadata.one_effect"() {aux = #kgen.fn_metadata<[], "throws">} : () -> ()
 
 // CHECK-LABEL: "fn_metadata.all_effects"
-// CHECK-SAME: aux = #kgen.fn_metadata<[], "throws|async|capturing|refresult|cabi"> : !kgen.non_struct_type
+// CHECK-SAME: aux = #kgen.fn_metadata<[], "throws|async|refresult|cabi"> : !kgen.non_struct_type
 "fn_metadata.all_effects"() {aux = #kgen.fn_metadata<
-  [], "throws|async|capturing|refresult|cabi">} : () -> ()
+  [], "throws|async|refresult|cabi">} : () -> ()
 
 // The metadata is the only optional component, and is dialect-specific.
 // CHECK-LABEL: "fn_metadata.metadata"
-// CHECK-SAME: aux = #kgen.fn_metadata<[imm, mut], "throws", #lit.fn_meta_origin_data<2>> : !kgen.non_struct_type
+// CHECK-SAME: aux = #kgen.fn_metadata<[imm, mut], "throws", #lit.fn_origin_metadata<2>> : !kgen.non_struct_type
 "fn_metadata.metadata"() {
-  aux = #kgen.fn_metadata<[imm, mut], "throws", #lit.fn_meta_origin_data<2>>
+  aux = #kgen.fn_metadata<[imm, mut], "throws", #lit.fn_origin_metadata<2>>
 } : () -> ()
 
 // An explicitly typed attribute parses to the same attribute as the elided

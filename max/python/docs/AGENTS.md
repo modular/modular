@@ -31,23 +31,42 @@ adjusts them (heading demotion, empty-section removal, sidebar stub population).
 ## RST file organization
 
 Each Python module has one flat RST file (for example, `nn.rst`,
-`nn.attention.rst`, `pipelines.rst`). There are two documentation patterns:
+`nn.legacy.attention.rst`, `pipelines.rst`). There are two documentation
+patterns:
 
 - **Explicit autosummary** (most files): uses `.. automodule::` with
   `:no-members:`, then groups members into semantic sections with
   `.. autosummary::` directives referencing templates in
   `_templates/autosummary/` (`class.rst`, `function.rst`).
 - **Automodule with :members:** (for example, `graph.ops.rst`,
-  `nn.kernels.rst`, `experimental.functional.rst`): documents all public
+  `functional.rst`): documents all public
   members automatically without explicit listing.
 
 `index.rst` lists all module pages in its toctree. Module pages that have
 submodules list them in a "Submodules" toctree at the bottom.
 
-**Deduplication rule**: when a parent module re-exports members from a
-submodule, don't list that member more than once. Decide whether to include
-it in the parent module or submodule RST file based on which file offers the
-best-matching semantic group of members.
+**One entry per API.** Document each API once across `max/python/docs/`. An
+API gets its entry in one of two ways: an `.. automodule::` directive with
+`:members:` renders it, as on `graph.ops.rst`, or one line in an
+`.. autosummary::` block that sets `:toctree: generated` lists it. Never give
+an API both. The rule covers an API under two headings on one page, and a
+parent re-export listed on both the parent's page and the submodule's page.
+When an API fits more than one section, keep it in the section whose members
+it groups with best.
+`check_api_coverage.py` reports only a public name with no entry, so it
+doesn't catch a second entry.
+
+**Model-development APIs only.** Add an entry for a public API when model
+code can use it. Leave out a public API that model code doesn't use, such as
+the serving internals under `max.serve`, which `check_api_coverage.py` skips.
+
+**Canonical names.** Write each entry as the API's shortest public import
+path. An API that the page's module exports takes its bare name under
+`.. currentmodule::`, such as `as_subgraph` on `nn.rst`. An API that only a
+submodule exports takes its full path with a leading `~`, which shows the
+short name on the page, such as `~max.nn.common_layers.mesh_axis.dcp_axis`
+on `nn.rst`. The `max.nn.common_layers` submodules have no pages of their
+own: list their names on `nn.rst` in this form.
 
 **Public source modules only.** A name in `__all__` is not enough to document
 it. Before adding any symbol to an RST autosummary table, trace it to the
@@ -82,25 +101,40 @@ and Sphinx autodoc will render it in the same place on the generated page.
 When you want a new API to appear in the documentation (and it's not
 automatically generated):
 
-1. Open the RST file named after the symbol's module (for `max.nn.Foo`,
+1. Search the whole tree for the symbol's bare name. If an entry exists,
+   leave it where it is (see **One entry per API** above):
+
+   ```bash
+   git grep -n '<name>' -- max/python/docs/
+   ```
+
+   The search misses an API that an `.. automodule::` with `:members:`
+   renders, because that page never names it. Such a page covers the API
+   only when its filters let it through: the page's `:exclude-members:`
+   list must not name it (`graph.ops.rst` excludes `InterpolationMode`), and
+   the `autodoc-skip-member` hook in `conf.py.in` skips members that a plain
+   module imports rather than defines. When in doubt, build the docs and
+   look for the API on the page.
+
+2. Open the RST file named after the symbol's module (for `max.nn.Foo`,
    that's `nn.rst`).
-2. Find the `.. autosummary::` block whose section heading best matches the
-   symbol's role (for example, "Linear layers", "Normalization"). If no
-   section fits, add a new heading and a new `.. autosummary::` block; copy
-   the directives from a neighboring section (`:nosignatures:`,
-   `:toctree: generated`, `:template: autosummary/class.rst` for classes
-   and type aliases, `function.rst` for functions, `data.rst` for
-   module-level data).
-3. Add the symbol's bare name on its own line under the directive. Keep
-   entries alphabetical within a section.
-4. Trace the symbol to its **defining source file** (see **Public source
+3. Find the `.. autosummary::` block whose section heading best matches the
+   symbol's role (for example, "Linear layers", "Normalization"), and whose
+   template matches the symbol's kind: `class.rst` for classes and type
+   aliases, `function.rst` for functions, `data.rst` for module-level data.
+   If no block fits, add a new heading and a new `.. autosummary::` block,
+   and copy the directives (`:nosignatures:`, `:toctree: generated`,
+   `:template:`) from a neighboring section.
+4. Add the symbol's canonical name (see **Canonical names** above) on its
+   own line under the directive. Keep entries alphabetical within a section.
+5. Trace the symbol to its **defining source file** (see **Public source
    modules only** above). Skip the symbol when it is defined in a `_`-prefixed
    `.py` module, even if it appears in `__all__` or is re-exported from a
    public package. Symbols defined in `max._core*` / `max._core_types*` `.pyi`
    stubs are the exception and may be documented.
-5. Confirm the symbol is exported through `__all__` or re-exported by a
+6. Confirm the symbol is exported through `__all__` or re-exported by a
    parent `__init__.py`. Names that aren't publicly scoped won't render.
-6. Rebuild and verify: `./bazelw build //max/python/docs:python-api-docs`.
+7. Rebuild and verify: `./bazelw build //max/python/docs:python-api-docs`.
 
 When an API is removed, delete the matching line from the RST file. If that
 empties a section, remove the heading and the empty `.. autosummary::`
@@ -111,7 +145,7 @@ directive with it.
 1. Create `{module}.rst` with `.. automodule::` and `.. autosummary::` sections
    (copy an existing file like `nn.rst` as a starting point).
 2. Add the filename (without `.rst`) to the toctree in `index.rst`.
-3. Add a sidebar entry in `oss/modular/docs/sidebars.json` with
+3. Add a sidebar entry in `max/docs/site/sidebars.json` with
    `"__AUTOGEN:max.module.name__"` as the items stub.
 4. Run `./bazelw build //max/python/docs:python-api-docs` and verify.
 
@@ -122,10 +156,10 @@ Read these when you need to understand or modify the doc build:
 - `conf.py.in` -- Sphinx config: warning suppression (`SuppressionFilter`),
   autodoc hooks (`skip_imported_for_modules`), monkey-patch for `__all__`
   filtering in autosummary.
-- `oss/modular/docs/post-process-docs.py` -- Runs after Sphinx generates
+- `max/docs/site/scripts/post-process-docs.py` -- Runs after Sphinx generates
   markdown. Demotes headings, removes empty sections, populates
   `__AUTOGEN:prefix__` stubs in `sidebars.json` with generated page paths.
-- `oss/modular/docs/sidebars.json` -- Docusaurus sidebar definition. Each
+- `max/docs/site/sidebars.json` -- Docusaurus sidebar definition. Each
   module's `items` array uses an `__AUTOGEN` stub that `post-process-docs.py`
   fills in.
 - `_templates/autosummary/` -- Jinja2 templates for autosummary stub pages

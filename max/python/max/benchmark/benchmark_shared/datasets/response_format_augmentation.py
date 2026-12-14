@@ -25,15 +25,17 @@ chat-completion `maxserve.request_count`.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
-import random
 from collections.abc import Sequence
 
+from max.benchmark.benchmark_shared.seeds import Seeds
 from typing_extensions import assert_never
 
 from .chat_judge import ChatJudgeChatSamples
 from .types import (
     ChatSamples,
+    ChatSession,
     RequestSamples,
     ResponseFormat,
     Samples,
@@ -50,7 +52,7 @@ def augment_samples_with_response_format(
     response_format: ResponseFormat,
     fraction: float,
     turn: TurnSelector = "every",
-    seed: int | None = None,
+    seeds: Seeds,
 ) -> None:
     """Constrain a fraction of already-sampled requests/turns to a schema.
 
@@ -72,9 +74,11 @@ def augment_samples_with_response_format(
             `response_format`.
         turn: Which user turns of a multi-turn session are eligible: "every"
             (any turn), "first", or "last". Ignored for single-turn requests.
-        seed: Seed for this function's own RNG. Drawing from a private stream
-            rather than the global one keeps the selection reproducible without
-            displacing the draws any later augmentation makes.
+        seeds: Seeds of the benchmark's random draws. Request or session
+            ``i`` draws for itself and its turns from
+            ``seeds.response_format(i)`` alone, so its selection does not
+            depend on how many others were sampled or on another
+            augmentation.
 
     Raises:
         ValueError: If `fraction` is outside [0, 1].
@@ -91,12 +95,10 @@ def augment_samples_with_response_format(
         )
         return
 
-    rng = random.Random(seed)
-
     if isinstance(samples, RequestSamples):
         constrained = 0
-        for request in samples.requests:
-            if rng.random() >= fraction:
+        for index, request in enumerate(samples.requests):
+            if seeds.response_format(index).stream().random() >= fraction:
                 continue
             request.response_format = response_format
             request.ignore_eos = False
@@ -114,19 +116,10 @@ def augment_samples_with_response_format(
             " driver does not send response_format."
         )
     elif isinstance(samples, ChatSamples):
-        if turn == "first":
-            # A session warmed to steady state replays its opening turns
-            # locally, so a constraint on the first one is never sent
-            # (CENG-1086).
-            logger.warning(
-                "Structured-output mixing: --response-format-turn first loses"
-                " the constraint on any session that starts mid-conversation"
-                " (--warmup-to-steady-state, on by default); use 'last' or"
-                " 'every' to constrain a turn the driver is guaranteed to send."
-            )
         constrained = 0
         eligible = 0
-        for session in samples.chat_sessions:
+        for index, session in enumerate(samples.chat_sessions):
+            rng = seeds.response_format(index).stream()
             for message in _eligible_turns(session.messages, turn):
                 eligible += 1
                 if rng.random() >= fraction:
@@ -151,10 +144,9 @@ def _eligible_turns(
     """The user turns `turn` makes eligible, in session order.
 
     Indexes the whole session, prefix turns included. `prefix_turns` is still 0
-    here -- `pick_warmup_population` assigns it after sampling -- so "first" can
-    name a turn that `chat_session_driver` later replays locally and never
-    sends. See CENG-1086; `augment_samples_with_response_format` warns when the
-    combination is reachable.
+    here -- `pick_warmup_population` assigns it after sampling -- so "first"
+    names the opening turn, and `move_first_turn_response_format` later moves
+    the mark to the first turn a warmed session sends.
     """
     user_turns = [m for m in messages if m.source == "user"]
     if not user_turns:
@@ -166,3 +158,40 @@ def _eligible_turns(
     if turn == "last":
         return [user_turns[-1]]
     assert_never(turn)
+
+
+def move_first_turn_response_format(session: ChatSession) -> ChatSession:
+    """Moves a warmed session's first-turn constraint to its first sent turn.
+
+    `chat_session_driver` replays a session's first `prefix_turns` turns
+    locally and never sends their `response_format`. With
+    `--response-format-turn first`, the constraint must go on user turn
+    `prefix_turns`, the first turn the driver sends. Run this after
+    `pick_warmup_population` assigns `prefix_turns`.
+
+    The session shares its messages with the sampled workload, which later
+    runs pick start turns from again, so this copies the messages it changes.
+
+    Args:
+        session: A session whose `prefix_turns` is assigned, below its
+            user-turn count. Only its opening user turn may carry a
+            `response_format`.
+
+    Returns:
+        The session, with its constraint moved if it is warmed.
+    """
+    user_indices = [
+        i for i, m in enumerate(session.messages) if m.source == "user"
+    ]
+    if session.prefix_turns == 0 or not user_indices:
+        return session
+    first = session.messages[user_indices[0]]
+    if first.response_format is None:
+        return session
+    target = user_indices[session.prefix_turns]
+    messages = list(session.messages)
+    messages[user_indices[0]] = dataclasses.replace(first, response_format=None)
+    messages[target] = dataclasses.replace(
+        messages[target], response_format=first.response_format
+    )
+    return dataclasses.replace(session, messages=messages)

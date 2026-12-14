@@ -60,6 +60,8 @@ from std.math.math import (
     _is_zero_bits,
     _log_accurate,
     _narrow_f32_to_bf16_bits,
+    _scale_down_bits,
+    _scale_up_subnormal,
 )
 from std.memory import bitcast
 from std.sys import bit_width_of, CompilationTarget
@@ -81,6 +83,8 @@ from std.utils.numerics import (
     neg_inf,
     nextafter,
 )
+
+from test_utils.math import SplitMix64, libm_call_f64, ulp_distance
 
 
 def test_sin() raises:
@@ -354,7 +358,7 @@ def test_sqrt() raises:
     assert_equal(sqrt(2**34 - 1), 2**17 - 1)
     assert_equal(sqrt(2**34), 2**17)
     assert_equal(sqrt(10**16), 10**8)
-    assert_equal(sqrt(Int.MAX), 3037000499)
+    assert_equal(sqrt(Int.max), 3037000499)
 
     var i = SIMD[.int, 4](0, 1, 2, 3)
     assert_equal(sqrt(i**2), i)
@@ -416,6 +420,40 @@ def test_rsqrt() raises:
     assert_almost_equal(s2_f64[1], 1.15470)
     assert_equal(s2_f64[2], 1.0)
     assert_almost_equal(s2_f64[3], 0.89442)
+
+
+def _test_sqrt_rsqrt_comptime[
+    dtype: DType
+]() raises where dtype.is_floating_point():
+    comptime x = SIMD[dtype, 4](0.5, 2, 3, 100)
+    comptime sqrt_x = sqrt(x)
+    comptime rsqrt_x = rsqrt(x)
+    assert_equal(sqrt_x, sqrt(x))
+    assert_equal(rsqrt_x, rsqrt(x))
+
+
+def test_sqrt_rsqrt_comptime() raises:
+    _test_sqrt_rsqrt_comptime[.float16]()
+    _test_sqrt_rsqrt_comptime[.bfloat16]()
+    _test_sqrt_rsqrt_comptime[.float32]()
+    _test_sqrt_rsqrt_comptime[.float64]()
+
+
+def _test_sin_cos_comptime[
+    dtype: DType
+]() raises where dtype.is_floating_point():
+    # Compile time folds 16-bit inputs directly, while runtime computes them in
+    # float32 and rounds, so the two can differ by an ulp.
+    comptime x = SIMD[dtype, 4](0.5, 2, 3, 100)
+    comptime sin_x = sin(x)
+    comptime cos_x = cos(x)
+    assert_almost_equal(sin_x, sin(x), atol=0, rtol=1e-2)
+    assert_almost_equal(cos_x, cos(x), atol=0, rtol=1e-2)
+
+
+def test_sin_cos_comptime_16bit() raises:
+    _test_sin_cos_comptime[.float16]()
+    _test_sin_cos_comptime[.bfloat16]()
 
 
 def _test_frexp_impl[
@@ -586,26 +624,15 @@ def _test_frexp_bits_impl[
 
 
 def test_narrow_f32_to_bf16_bits() raises:
-    # Must agree with the (round-to-nearest-even) `cast`, ties included.
-    var tops: List[UInt32] = [
-        0x0000,
-        0x0001,
-        0x0003,
-        0x007F,
-        0x0080,
-        0x3F80,
-        0x3F81,
-        0x7F7F,
-        0x7F80,
-        0x8001,
-        0x8040,
-        0xBF80,
-        0xFF7F,
-        0xFF80,
-    ]
+    # Must agree with the (round-to-nearest-even) `cast`. Every high half
+    # covers each sign, exponent, NaN and kept mantissa; the low halves sit
+    # at, just below and just above a rounding tie. NaN payloads differ
+    # between targets' casts, so a NaN only has to stay a quiet NaN with
+    # its sign.
     var lows: List[UInt32] = [
         0x0000,
         0x0001,
+        0x1234,
         0x4000,
         0x7FFF,
         0x8000,
@@ -613,28 +640,112 @@ def test_narrow_f32_to_bf16_bits() raises:
         0xBFFF,
         0xFFFF,
     ]
-    for hi in tops:
+    for hi in range(0x10000):
         for lo in lows:
-            var x = bitcast[.float32]((hi << 16) | lo)
-            assert_equal(
-                _narrow_f32_to_bf16_bits(x).to_bits[.uint16](),
-                x.cast[.bfloat16]().to_bits[.uint16](),
-                String(t"narrow of bits {(hi << 16) | lo}"),
-            )
-    for i in range(300):
-        var x = bitcast[.float32](UInt32(i * 2654435761 % 4294967296))
-        if isnan(x):
-            continue
-        assert_equal(
-            _narrow_f32_to_bf16_bits(x).to_bits[.uint16](),
-            x.cast[.bfloat16]().to_bits[.uint16](),
-        )
-    var nan_bf = _narrow_f32_to_bf16_bits(nan[DType.float32]())
-    assert_true(isnan(nan_bf))
+            var bits = (UInt32(hi) << 16) | lo
+            var x = Float32(from_bits=bits)
+            var got = _narrow_f32_to_bf16_bits(x)
+            var want = x.cast[.bfloat16]()
+            if isnan(x):
+                var got_bits = got.to_bits[.uint16]()
+                if got_bits & 0xFFC0 != UInt16(hi & 0x8000) | 0x7FC0:
+                    raise Error(
+                        t"narrow of NaN bits {bits}: got bits {got_bits}"
+                    )
+            elif got.to_bits() != want.to_bits():
+                raise Error(t"narrow of bits {bits}: got {got}, want {want}")
     var v = SIMD[.float32, 4](
         1.0, bitcast[.float32](UInt32(0x00008001)), -2.5, 0.0
     )
     assert_equal(_narrow_f32_to_bf16_bits(v), v.cast[.bfloat16]())
+
+
+def _check_scale_down[shift: Int]() raises:
+    # Exponents near `1 + shift` give subnormal results, smaller ones round
+    # to zero and larger ones stay normal. Clearing the bits below a set bit
+    # `k` makes some shifts discard exactly half an ULP.
+    comptime scale = Float64(from_bits=UInt64(1023 - shift) << 52)
+    var rng = SplitMix64(UInt64(shift))
+    for e in range(1, 255):
+        var r = (rng.next() & 0x7FFFFF).cast[.uint32]()
+        var mantissas: List[UInt32] = [0, 0x7FFFFF, r]
+        for k in range(1, 24):
+            mantissas.append(
+                (r >> UInt32(k) << UInt32(k)) | (UInt32(1) << UInt32(k - 1))
+            )
+        for m in mantissas:
+            for sign in [UInt32(0), UInt32(0x80000000)]:
+                var y = Float32(from_bits=sign | (UInt32(e) << 23) | m)
+                var got = _scale_down_bits[shift](y)
+                var want = (Float64(y) * scale).cast[.float32]()
+                if got.to_bits() != want.to_bits():
+                    raise Error(
+                        t"_scale_down_bits[{shift}]({y}) = {got}, want {want}"
+                    )
+    comptime if shift >= 23:
+        # Zero stays zero once the shift drops the implicit bit. `hypot(0, 0)`
+        # and `scalb(0, n)` pass it in on targets that flush subnormals.
+        for sign in [UInt32(0), UInt32(0x80000000)]:
+            var z = Float32(from_bits=sign)
+            assert_equal(_scale_down_bits[shift](z).to_bits(), z.to_bits())
+
+
+def test_scale_down_bits() raises:
+    _check_scale_down[1]()
+    _check_scale_down[23]()
+    _check_scale_down[24]()
+    _check_scale_down[25]()
+    _check_scale_down[46]()
+    _check_scale_down[64]()
+    _check_scale_down[100]()
+    _check_scale_down[126]()
+    _check_scale_down[130]()
+
+
+def _check_scale_up[shift: Int]() raises:
+    var mantissas: List[UInt32] = [
+        1,
+        2,
+        3,
+        0x12345,
+        0x35555,
+        0x3FFFFF,
+        0x400000,
+        0x400001,
+        0x7FFFFF,
+    ]
+    var rng = SplitMix64(UInt64(shift))
+    for _ in range(512):
+        var m = (rng.next() & 0x7FFFFF).cast[.uint32]()
+        if m != 0:
+            mantissas.append(m)
+    comptime scale = Float64(2) ** Float64(shift)
+    for m in mantissas:
+        for sign in [UInt32(0), UInt32(0x80000000)]:
+            var x = Float32(from_bits=sign | m)
+            var got = _scale_up_subnormal[shift](x)
+            var want = (Float64(x) * scale).cast[.float32]()
+            if got.to_bits() != want.to_bits():
+                raise Error(
+                    t"_scale_up_subnormal[{shift}]({x}) = {got}, want {want}"
+                )
+
+
+def test_scale_up_subnormal() raises:
+    _check_scale_up[23]()
+    _check_scale_up[24]()
+    _check_scale_up[40]()
+    _check_scale_up[46]()
+    _check_scale_up[100]()
+    for m in range(1, 0x400):
+        for sign in [UInt16(0), UInt16(0x8000)]:
+            var h = Float16(from_bits=sign | UInt16(m))
+            var got = _scale_up_subnormal[10](h)
+            var want = (Float64(h) * 1024).cast[.float16]()
+            if got.to_bits() != want.to_bits():
+                raise Error(
+                    t"_scale_up_subnormal[10]({h}) = {got}, want {want}"
+                )
 
 
 def test_frexp_bits() raises:
@@ -758,86 +869,15 @@ def _scaled[
     return m * p * tail
 
 
-def _log_ulp_diff[
-    dtype: DType
-](
-    got: Scalar[dtype], want: Scalar[dtype]
-) -> Int where dtype.is_floating_point():
-    if isnan(got) or isnan(want):
-        return 0 if isnan(got) and isnan(want) else Int.MAX
-    if got == want:
-        return 0
-    if isinf(got) or isinf(want):
-        return Int.MAX
-    comptime sign_shift = UInt64(bit_width_of[dtype]() - 1)
-    var got_bits = got.to_bits().cast[.uint64]()
-    var want_bits = want.to_bits().cast[.uint64]()
-    if (
-        got != 0
-        and want != 0
-        and ((got_bits >> sign_shift) != (want_bits >> sign_shift))
-    ):
-        return Int.MAX
-    # Same-sign finite magnitudes differ by less than Int.MAX, even for f64.
-    comptime magnitude_mask = (UInt64(1) << sign_shift) - 1
-    var got_magnitude = got_bits & magnitude_mask
-    var want_magnitude = want_bits & magnitude_mask
-    return Int(
-        max(got_magnitude, want_magnitude) - min(got_magnitude, want_magnitude)
-    )
-
-
-def _test_log_ulp_comparator[
-    dtype: DType
-]() raises where dtype.is_floating_point():
-    comptime T = Scalar[dtype]
-    assert_equal(_log_ulp_diff(nan[dtype](), nan[dtype]()), 0)
-    assert_equal(_log_ulp_diff(nan[dtype](), T(1)), Int.MAX)
-    assert_equal(_log_ulp_diff(T(1), nan[dtype]()), Int.MAX)
-    assert_equal(_log_ulp_diff(inf[dtype](), inf[dtype]()), 0)
-    assert_equal(_log_ulp_diff(-inf[dtype](), -inf[dtype]()), 0)
-    assert_equal(_log_ulp_diff(T.MAX_FINITE, inf[dtype]()), Int.MAX)
-    assert_equal(_log_ulp_diff(inf[dtype](), T.MAX_FINITE), Int.MAX)
-    assert_equal(_log_ulp_diff(-T.MAX_FINITE, -inf[dtype]()), Int.MAX)
-    assert_equal(_log_ulp_diff(inf[dtype](), -inf[dtype]()), Int.MAX)
-    assert_equal(_log_ulp_diff(T(-1), T(1)), Int.MAX)
-    assert_equal(_log_ulp_diff(T(0), T(-0.0)), 0)
-    assert_equal(_log_ulp_diff(T(1), T(1)), 0)
-    assert_equal(_log_ulp_diff(T(-1), T(-1)), 0)
-
-
-def test_log_ulp_comparator() raises:
-    _test_log_ulp_comparator[.float64]()
-    _test_log_ulp_comparator[.float32]()
-    _test_log_ulp_comparator[.float16]()
-    _test_log_ulp_comparator[.bfloat16]()
-    var wrong_sign = Float64(from_bits=UInt64(0x3FFF5D4DC0C4548D))
-    var reference = Float64(from_bits=UInt64(0xC000A2B23F3BAB73))
-    assert_equal(_log_ulp_diff(wrong_sign, reference), Int.MAX)
-    assert_equal(_log_ulp_diff(reference, wrong_sign), Int.MAX)
-    var next_positive = Float64(from_bits=UInt64(0x3FF0000000000001))
-    var next_negative = Float64(from_bits=UInt64(0xBFF0000000000001))
-    assert_equal(_log_ulp_diff(next_positive, Float64(1)), 1)
-    assert_equal(_log_ulp_diff(next_negative, Float64(-1)), 1)
-    assert_equal(
-        _log_ulp_diff(Float64(0), Float64.MAX_FINITE), 0x7FEFFFFFFFFFFFFF
-    )
-    var min_subnormal = Float64(from_bits=UInt64(1))
-    assert_equal(_log_ulp_diff(min_subnormal, Float64(-0.0)), 1)
-    assert_equal(_log_ulp_diff(-min_subnormal, Float64(0)), 1)
-
-
 def _assert_ulp_vs_libm[
     dtype: DType, //, name: StaticString
 ](
     x: Scalar[dtype], got: Scalar[dtype], max_ulp: Int
 ) raises where dtype.is_floating_point():
-    var want = _call_libm[name](x)
-    var d = _log_ulp_diff(got, want)
-    assert_true(
-        d <= max_ulp,
-        String(t"{name}({x}) = {got}, libm {want} ({d} ulp)"),
-    )
+    var want = libm_call_f64[name](x)
+    var d = ulp_distance(got, want)
+    if d > max_ulp:
+        raise Error(t"{name}({x}) = {got}, libm {want} ({d} ulp)")
 
 
 def _test_log_special[dtype: DType]() raises where dtype.is_floating_point():
@@ -889,7 +929,7 @@ def _check_bit_classification[
     comptime T = Scalar[dtype]
     comptime TInt = Scalar[_integral_type_of[dtype]()]
     comptime mw = FPUtils[dtype].mantissa_width()
-    comptime sign = TInt.MIN
+    comptime sign = TInt.min
     for neg in range(2):
         var s = sign if neg == 1 else TInt(0)
         assert_true(_is_zero_bits(T(from_bits=s)))
@@ -911,6 +951,27 @@ def test_subnormal_bit_classification() raises:
     _check_bit_classification[.bfloat16]()
     _check_bit_classification[.float32]()
     _check_bit_classification[.float64]()
+    var rng = SplitMix64(7)
+    for _ in range(512):
+        var x = rng.bits[.float32]()
+        var magnitude = x.to_bits() & 0x7FFFFFFF
+        assert_equal(_is_zero_bits(x), magnitude == 0)
+        assert_equal(
+            _is_subnormal_bits(x), magnitude != 0 and magnitude < 0x00800000
+        )
+    var tiny = Float32(from_bits=UInt32(1))
+    var min_normal = Float32(from_bits=UInt32(0x00800000))
+    var x = SIMD[.float32, 8](
+        0, -0.0, tiny, -tiny, 1.1e-38, min_normal, -min_normal, 1
+    )
+    assert_equal(
+        _is_subnormal_bits(x),
+        SIMD[.bool, 8](False, False, True, True, True, False, False, False),
+    )
+    var h = SIMD[.float16, 4](0, 6e-8, 6.2e-5, 1)
+    assert_equal(
+        _is_subnormal_bits(h), SIMD[.bool, 4](False, True, False, False)
+    )
 
 
 def test_log_subnormal() raises:
@@ -947,6 +1008,15 @@ def test_gcd() raises:
     assert_equal(gcd(8), 8)
     assert_equal(gcd(), 0)
     assert_equal(gcd(List[Int]()), 0)
+    # `Int.min` has no positive `Int` representation, so the magnitudes must
+    # be taken without signed overflow (issue #7739).
+    assert_equal(gcd(Int.min, 6), 2)
+    assert_equal(gcd(6, Int.min), 2)
+    assert_equal(gcd(Int.min, Int.min), Int.min)
+    assert_equal(gcd(Int.min, 0), Int.min)
+    assert_equal(gcd(0, Int.min), Int.min)
+    assert_equal(gcd(Int.min, 4), 4)
+    assert_equal(gcd(Int.min, Int.min + 1), 1)
 
 
 def test_lcm() raises:
@@ -961,6 +1031,9 @@ def test_lcm() raises:
     assert_equal(lcm(0, 4), 0)
     assert_equal(lcm(5, 33), 165)
     assert_equal(lcm(-34, -56, -32), 3808)
+    assert_equal(lcm(-5), 5)
+    var negative_single = [-5]
+    assert_equal(lcm(Span(negative_single)), 5)
     var il: Array[Int, 5] = [4, 16, 2, 8, 6]
     assert_equal(lcm(Span[Int](il)), 48)
     assert_equal(lcm(345, 623, 364, 84, 93), 346475220)
@@ -972,7 +1045,7 @@ def test_ulp() raises:
     assert_true(isinf(ulp(inf[.float32]())))
     assert_true(isinf(ulp(-inf[.float32]())))
     assert_almost_equal(ulp(Float64(0)), 5e-324)
-    assert_equal(ulp(Float64.MAX_FINITE), 1.99584030953472e292)
+    assert_equal(ulp(Float64.max_finite), 1.99584030953472e292)
     assert_equal(ulp(Float64(5)), 8.881784197001252e-16)
     assert_equal(ulp(Float64(-5)), 8.881784197001252e-16)
 
@@ -983,7 +1056,7 @@ def test_ulp_at_comptime() raises:
     assert_equal(u1, ulp(Float32(1.0)))
     comptime u5 = ulp(Float64(5))
     assert_equal(u5, 8.881784197001252e-16)
-    comptime u_max = ulp(Float64.MAX_FINITE)
+    comptime u_max = ulp(Float64.max_finite)
     assert_equal(u_max, 1.99584030953472e292)
 
 
@@ -1025,9 +1098,9 @@ def test_ceildiv_unsigned_overflow() raises:
     # Regression test for https://github.com/modular/modular/issues/6836:
     # `self + denominator - 1` overflows near the unsigned type's max, which
     # used to wrap the result to a small value instead of the true ceiling.
-    assert_equal(ceildiv(UInt.MAX, UInt(2)), UInt(9223372036854775808))
-    assert_equal(ceildiv(UInt.MAX, UInt(3)), UInt(6148914691236517205))
-    assert_equal(ceildiv(UInt.MAX, UInt(1)), UInt.MAX)
+    assert_equal(ceildiv(UInt.max, UInt(2)), UInt(9223372036854775808))
+    assert_equal(ceildiv(UInt.max, UInt(3)), UInt(6148914691236517205))
+    assert_equal(ceildiv(UInt.max, UInt(1)), UInt.max)
 
     # Exact multiples must not round up.
     assert_equal(ceildiv(UInt(8), UInt(4)), UInt(2))
@@ -1042,7 +1115,7 @@ def test_ceildiv_unsigned_overflow() raises:
     assert_equal(ceildiv(Int(548), Int(-7)), -78)
 
     # SIMD vector width > 1, near the type max in every lane.
-    comptime max8 = UInt8.MAX
+    comptime max8 = UInt8.max
     var lanes = SIMD[.uint8, 4](max8, max8 - 1, 8, 7)
     var divisors = SIMD[.uint8, 4](2, 2, 4, 2)
     assert_equal(
@@ -1300,26 +1373,150 @@ def test_atanh_float16() raises:
     assert_true(isnan(atanh(bitcast[.float16](domain_bits))).reduce_and())
 
 
-def test_sinh() raises:
-    comptime n = 1_000
-    for i in range(n):
-        var val = Float32(i) / (n * 2) - 1
-        assert_almost_equal(
-            sinh(val),
-            _call_libm["sinh"](val),
-            msg=String("mismatch for the value = ", val),
-        )
+def test_sinh_cosh_near_overflow() raises:
+    # e^|x| overflows about ln 2 before sinh and cosh do. Widths of 16 and
+    # more reach the AVX-512 ldexp.
+    _sweep_sinh_cosh[.float32, 1](88.001, 89.5, 1e-4)
+    _sweep_sinh_cosh[.float32, 16](88.001, 89.5, 1e-4)
+    _sweep_sinh_cosh[.float32, 32](88.001, 89.5, 1e-3)
+    _sweep_sinh_cosh[.float64, 1](709.001, 710.6, 1e-3)
+    _sweep_sinh_cosh[.float64, 8](709.001, 710.6, 1e-3)
+
+    # Pin the exact last-finite and first-infinite inputs.
+    comptime f32_last = Float32(89.415985107421875)
+    comptime f32_inf = Float32(89.41599273681640625)
+    assert_false(isinf(sinh(f32_last)))
+    assert_false(isinf(cosh(f32_last)))
+    assert_equal(sinh(f32_inf), inf[.float32]())
+    assert_equal(sinh(-f32_inf), -inf[.float32]())
+    assert_equal(cosh(f32_inf), inf[.float32]())
+    assert_equal(cosh(-f32_inf), inf[.float32]())
+
+    comptime f64_last = Float64(710.4758600739439)
+    comptime f64_inf = Float64(710.475860073944)
+    assert_false(isinf(sinh(f64_last)))
+    assert_false(isinf(cosh(f64_last)))
+    assert_equal(sinh(f64_inf), inf[.float64]())
+    assert_equal(sinh(-f64_inf), -inf[.float64]())
+    assert_equal(cosh(f64_inf), inf[.float64]())
+    assert_equal(cosh(-f64_inf), inf[.float64]())
+
+    _check_sinh_cosh_inf[.float32, 1]()
+    _check_sinh_cosh_inf[.float32, 16]()
+    _check_sinh_cosh_inf[.float64, 1]()
+    _check_sinh_cosh_inf[.float64, 8]()
 
 
-def test_cosh() raises:
-    comptime n = 1_000
-    for i in range(n):
-        var val = Float32(i) / (n * 2) - 1
-        assert_almost_equal(
-            cosh(val),
-            _call_libm["cosh"](val),
-            msg=String("mismatch for the value = ", val),
-        )
+def test_sinh_cosh_small() raises:
+    # Covers the Taylor branch of sinh and its boundary at |x| = 1.
+    _sweep_sinh_cosh[.float32, 1](0.0005, 1.2, 1e-4)
+    _sweep_sinh_cosh[.float32, 16](0.0005, 1.2, 1e-4)
+    _sweep_sinh_cosh[.float64, 1](0.0005, 1.2, 1e-4)
+    _sweep_sinh_cosh[.float64, 8](0.0005, 1.2, 1e-4)
+
+    # Zero, -0, and subnormal inputs.
+    _check_sinh_cosh_tiny[.float32]()
+    _check_sinh_cosh_tiny[.float64]()
+
+
+def test_sinh_cosh_midrange() raises:
+    # Covers the exponential branch across the middle range, including around
+    # x ~= 21.5 where _clamp_quarter_exp engages.
+    _sweep_sinh_cosh[.float32, 16](1.2, 88.0, 0.05)
+    _sweep_sinh_cosh[.float32, 16](20.0, 23.0, 1e-3)
+    _sweep_sinh_cosh[.float64, 8](1.2, 709.0, 0.25)
+    _sweep_sinh_cosh[.float64, 8](20.0, 23.0, 1e-3)
+
+
+def test_sinh_cosh_16bit_exhaustive() raises:
+    _check_sinh_cosh_16bit[.float16, width=1]()
+    _check_sinh_cosh_16bit[.float16, width=16]()
+    _check_sinh_cosh_16bit[.bfloat16, width=1]()
+    _check_sinh_cosh_16bit[.bfloat16, width=16]()
+
+
+def _check_sinh_cosh_16bit[
+    dtype: DType, width: Int
+]() raises where dtype.is_floating_point():
+    for base in range(0, 1 << 16, width):
+        var bits = SIMD[.uint16, width]()
+        comptime for lane in range(width):
+            bits[lane] = UInt16(base + lane)
+        var x = bitcast[dtype](bits)
+        var sinh_x = sinh(x)
+        var cosh_x = cosh(x)
+        for lane in range(width):
+            if isnan(x[lane]):
+                assert_true(isnan(sinh_x[lane]))
+                assert_true(isnan(cosh_x[lane]))
+            else:
+                var max_ulp = 0 if x[lane] == 0 else 1
+                _assert_ulp_vs_libm["sinh"](x[lane], sinh_x[lane], max_ulp)
+                _assert_ulp_vs_libm["cosh"](x[lane], cosh_x[lane], max_ulp)
+
+
+def _check_sinh_cosh_tiny[
+    dtype: DType
+]() raises where dtype.is_floating_point():
+    comptime uint_type = DType.uint32 if dtype == .float32 else DType.uint64
+    comptime sign_bit = Scalar[uint_type](1) << Scalar[uint_type](
+        bit_width_of[dtype]() - 1
+    )
+    for bits in [Scalar[uint_type](0), 1, 2, 0x10]:
+        for sign in [Scalar[uint_type](0), sign_bit]:
+            var x = bitcast[dtype](bits | sign)
+            assert_equal(bitcast[uint_type](sinh(x)), bits | sign)
+            assert_equal(cosh(x), Scalar[dtype](1.0))
+
+
+def _check_sinh_cosh_inf[
+    dtype: DType, width: Int
+]() raises where dtype.is_floating_point():
+    comptime T = SIMD[dtype, width]
+    var pos_inf = T(inf[dtype]())
+    assert_equal(sinh(pos_inf), pos_inf)
+    assert_equal(sinh(-pos_inf), -pos_inf)
+    assert_equal(cosh(pos_inf), pos_inf)
+    assert_equal(cosh(-pos_inf), pos_inf)
+    # A NaN lane must not reach the integer conversion in ldexp.
+    var mixed = T(1)
+    mixed[0] = nan[dtype]()
+    assert_true(isnan(sinh(mixed)[0]))
+    assert_true(isnan(cosh(mixed)[0]))
+    comptime if width > 1:
+        assert_equal(sinh(mixed)[width - 1], sinh(Scalar[dtype](1)))
+        assert_equal(cosh(mixed)[width - 1], cosh(Scalar[dtype](1)))
+    var huge = T(1e300 if dtype == .float64 else 1e30)
+    assert_equal(sinh(huge), pos_inf)
+    assert_equal(sinh(-huge), -pos_inf)
+    assert_equal(cosh(huge), pos_inf)
+    assert_equal(cosh(-huge), pos_inf)
+
+
+def _sweep_sinh_cosh[
+    dtype: DType, width: Int
+](
+    start: Float64, stop: Float64, step: Float64
+) raises where dtype.is_floating_point():
+    var x = start
+    while x < stop:
+        var v = SIMD[dtype, width]()
+        comptime for i in range(width):
+            v[i] = Scalar[dtype](x + Float64(i) * step)
+        _check_sinh_cosh_ulp(v)
+        x += Float64(width) * step
+
+
+def _check_sinh_cosh_ulp[
+    dtype: DType, width: Int
+](x: SIMD[dtype, width]) raises where dtype.is_floating_point():
+    var sinh_x = sinh(x)
+    var cosh_x = cosh(x)
+    assert_equal(sinh(-x), -sinh_x)
+    assert_equal(cosh(-x), cosh_x)
+    comptime for i in range(width):
+        _assert_ulp_vs_libm["sinh"](x[i], sinh_x[i], 2)
+        _assert_ulp_vs_libm["cosh"](x[i], cosh_x[i], 2)
 
 
 def test_expm1() raises:
@@ -1453,18 +1650,18 @@ def _ulp_diff[
 ) -> Int where dtype.is_floating_point():
     """Counts the floats between `got` and `want`. Bit-identical values give
     0; a NaN, an infinity, or differing signs (other than +0 and -0) give
-    `Int.MAX`."""
+    `Int.max`."""
     comptime sign = UInt64(1) << UInt64(bit_width_of[dtype]() - 1)
     var a = got.to_bits().cast[.uint64]()
     var b = want.to_bits().cast[.uint64]()
     if a == b:
         return 0
     if isnan(got) or isnan(want) or isinf(got) or isinf(want):
-        return Int.MAX
+        return Int.max
     var ma = a & (sign - 1)
     var mb = b & (sign - 1)
     if ((a ^ b) & sign) != 0:
-        return Int(ma + mb) if ma == 0 or mb == 0 else Int.MAX
+        return Int(ma + mb) if ma == 0 or mb == 0 else Int.max
     return Int(max(ma, mb) - min(ma, mb))
 
 

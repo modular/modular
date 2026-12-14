@@ -239,7 +239,7 @@ A lambda that isn't a closure is `thin`. To be thin, a lambda captures
 nothing, uses no explicit capture conventions, and doesn't declare its
 own parameters. Thin lambdas can be:
 
-- Used as a thin function pointer, including `abi("C")` callbacks.
+- Used as a thin function pointer, including `abi(.c)` callbacks.
 - Passed as a thin function-type parameter.
 - Bound to a symbol with `comptime`.
 - Returned from a function.
@@ -255,13 +255,13 @@ Thin lambdas can cross C ABI boundaries because they don't carry
 runtime state:
 
 ```mojo
-var fp = lambda (a: Int32, b: Int32) abi("C") -> Int32: a + b
+var fp = lambda (a: Int32, b: Int32) abi(.c) -> Int32: a + b
 print(fp(1, 2))  # 3
 ```
 
-The `abi("C")` effect must appear on the lambda declaration. It's not
+The `abi(.c)` effect must appear on the lambda declaration. It's not
 enough to type the variable. If you choose to use explicit typing, the type
-must *also* carry the `abi("C")` effect.
+must *also* carry the `abi(.c)` effect.
 
 ### Compile-time use
 

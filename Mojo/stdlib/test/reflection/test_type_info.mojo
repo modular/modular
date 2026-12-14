@@ -67,7 +67,7 @@ def test_get_linkage_name_on_itself() raises:
 
 
 @export("export_as_other_name")
-def export_func() abi("Mojo"):
+def export_func() abi(.mojo):
     pass
 
 
@@ -100,6 +100,23 @@ def test_get_function_name_parameterized() raises:
 def test_get_function_name_export() raises:
     var name = get_function_name[export_func]()
     assert_equal(name, "export_func")
+
+
+def two_args(a: Int, b: Float32):
+    pass
+
+
+def _variadic_function_name[
+    ret_type: AnyType,
+    arg_types: TypeList[Trait=AnyType, ...],
+    //,
+    func: def(*args: *arg_types) thin -> ret_type,
+]() -> StaticString:
+    return get_function_name[func]()
+
+
+def test_get_function_name_through_variadic_function_type() raises:
+    assert_equal(_variadic_function_name[two_args](), "two_args")
 
 
 struct WhatsMyName:
@@ -218,7 +235,7 @@ def test_get_type_name_ctor_param_direct() raises:
     var name = reflect[WrapperWithValue[SimpleParam(True)]].name()
     assert_equal(
         name,
-        "test_type_info.WrapperWithValue[test_type_info.SimpleParam, True]",
+        "test_type_info.WrapperWithValue[test_type_info.SimpleParam, {True}]",
     )
 
 
@@ -284,7 +301,7 @@ def test_get_type_name_uint_int_simd_value() raises:
     """Test that DType.uint and DType.int SIMD values are printed correctly."""
 
     # Test unsigned uindex value - should print as large positive number
-    comptime uint_max: UInt = UInt.MAX
+    comptime uint_max: UInt = UInt.max
     var name = reflect[UIndexParam[uint_max]].name()
     if is_64bit():
         assert_equal(

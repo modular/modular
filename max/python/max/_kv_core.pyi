@@ -35,7 +35,7 @@ which narrows it again.
 """
 
 from collections.abc import Iterator, Mapping, Sequence
-from typing import TypeAlias, TypeVar, final, overload
+from typing import Literal, TypeAlias, TypeVar, final, overload
 
 import numpy as np
 import numpy.typing as npt
@@ -135,6 +135,48 @@ def blocks_held_of_hit(
     ``num_hit_blocks - n`` slots below are the null block.
     """
 
+def hash_block_tokens(
+    algo: Literal["ahash64", "sha256"],
+    tokens: bytes,
+    token_width: int,
+    block_size: int,
+    parent: bytes | None = None,
+    seed: bytes | None = None,
+    salt: str | None = None,
+    overrides: Sequence[tuple[int, int]] = (),
+) -> list[bytes]:
+    """Hashes the whole blocks of a token buffer into a chain of block hashes.
+
+    A trailing partial block is dropped. Each hash covers its block and the
+    hash before it, so it identifies the whole prefix up to that block. The
+    hashes key the device prefix cache and the dKV and disk tiers.
+
+    A numpy array crosses as ``tokens.tobytes()`` with its ``itemsize`` as
+    ``token_width``: the stable ABI has no buffer protocol, and this is one
+    memcpy where ``tolist()`` would build an int per token. The GIL is
+    released while hashing.
+
+    Args:
+        algo: ``"ahash64"`` (8-byte hashes) or ``"sha256"`` (32-byte hashes).
+        tokens: The tokens back to back, native little-endian.
+        token_width: Bytes per token, 4 or 8. 8-byte tokens are narrowed to
+            their low 32 bits, as ``astype(np.int32)`` wraps them.
+        block_size: Tokens per block, greater than 0.
+        parent: The previous block's hash: 8 bytes for ``ahash64``, 32 for
+            ``sha256``. ``None`` starts a chain: zeros for ``ahash64`` and
+            the seed/salt root for ``sha256``.
+        seed: 32 bytes of cluster-level key material, zeros by default.
+        salt: A per-request salt, XORed into the seed after SHA-256. An empty
+            salt is the same as none.
+        overrides: ``(index, value)`` pairs, the index relative to ``tokens``,
+            that replace tokens (by their low 32 bits) while hashing, for
+            media placeholders. Out-of-range indices are ignored and, for a
+            repeated index, the last wins.
+
+    Raises:
+        ValueError: If ``algo`` is unknown or an argument has a bad length.
+    """
+
 class InsufficientBlocksError(Exception):
     """Exception raised when there are insufficient free blocks to satisfy an allocation.
 
@@ -166,13 +208,13 @@ class LittleKVCacheBlock:
 
     @property
     def is_null(self) -> bool:
-        """Whether this is the null block, ``bid`` 0, that dummy and padding requests share."""
+        """Whether this is its cache's null block, which dummy and padding requests share."""
 
     @property
     def ref_cnt(self) -> int:
         """How many requests hold this block.
 
-        Always 0 for the null block, whose references are never counted.
+        Always 1 for the null block, which pins its huge block for life.
 
         Raises:
             RuntimeError: If the block's pool no longer exists, as does
@@ -213,27 +255,26 @@ class JengaBlockPool:
     """A pool of huge blocks, each subdividable into one cache's little blocks.
 
     Every cache tiles the same bytes at its own page size, so a huge block is
-    ``cache_ratios[cache_id]`` blocks of cache ``cache_id``. Huge block 0 is
-    spent on the null block (``N``) that dummy and padding requests share,
-    which leaves the rest of it (``.``) unusable, and starts real ids at 1 and
-    at ``ratio``::
+    ``cache_ratios[cache_id]`` blocks of cache ``cache_id``. Each cache pins
+    a huge block for life, in cache order from the lowest, and its first page
+    is the null block (``N``) that the cache's dummy and padding requests
+    share; the rest of it are ordinary pages of that cache::
 
       huge block     |     0     |     1     |     2     |     3     |
-      global  (x4)   | N| .| .| .| 4| 5| 6| 7| 8| 9|10|11|12|13|14|15|
-      sliding (x2)   |  N  |  .  |  2  |  3  |  4  |  5  |  6  |  7  |
+      global  (x4)   | N| 1| 2| 3| - - - - - | 8| 9|10|11|12|13|14|15|
+      sliding (x2)   | - - - - - |  N  |  3  |  4  |  5  |  6  |  7  |
 
-    A little block's ``bid`` is thus its index in its own cache's id space.
-    ``num_huge_blocks`` counts huge block 0, so a pool needs at least two of
-    them to hand anything out.
+    A little block's ``bid`` is thus its index in its own cache's id space,
+    and a pool needs a huge block per cache.
 
     Those views alias, so a huge block serves one cache at a time -- its
     ``little_block_type`` -- and at most one row of each column exists. Here
-    the global cache holds huge block 1, the sliding cache holds 2, and 3 is
-    free for either of them to claim::
+    the global cache holds huge blocks 0 and 2, the sliding cache holds 1,
+    and 3 is free for either of them to claim::
 
       huge block     |     0     |     1     |     2     |     3     |
-      global  (x4)   | N| .| .| .| 4| 5| 6| 7| - - - - - | - - - - - |
-      sliding (x2)   |  N  |  .  | - - - - - |  4  |  5  | - - - - - |
+      global  (x4)   | N| 1| 2| 3| - - - - - | 8| 9|10|11| - - - - - |
+      sliding (x2)   | - - - - - |  N  |  3  | - - - - - | - - - - - |
 
     Bytes change hands only while nothing references them, so the split
     between caches follows live demand rather than a knob. A huge block is
@@ -272,26 +313,33 @@ class JengaBlockPool:
     ``Exception``.
 
     Args:
-        num_huge_blocks: How many huge blocks the pool tiles, huge block 0
-            (the null block) included.
+        num_huge_blocks: How many huge blocks the pool tiles, the ones the
+            null blocks pin included.
         cache_ratios: How many little blocks of each cache fit in a huge
             block, by cache id.
+        min_huge_bid: The lowest huge block allocation may hand out. Tests
+            raise it to put every block at the top of its id space, where
+            index arithmetic overflows first; ``0`` allows every block.
 
     Raises:
-        ValueError: If ``num_huge_blocks`` is below 2, or ``cache_ratios`` is
-            empty or not all positive.
+        ValueError: If ``cache_ratios`` is empty or not all positive, or
+            ``min_huge_bid`` leaves fewer huge blocks than caches.
     """
 
     def __init__(
-        self, num_huge_blocks: int, cache_ratios: Mapping[str, int]
+        self,
+        num_huge_blocks: int,
+        cache_ratios: Mapping[str, int],
+        *,
+        min_huge_bid: int = 0,
     ) -> None: ...
     @property
     def num_huge_blocks(self) -> int:
-        """How many huge blocks the pool tiles, the null block's included."""
+        """How many huge blocks the pool tiles."""
 
     @property
     def num_allocatable_huge_blocks(self) -> int:
-        """How many huge blocks allocation can hand out: all but the null block's."""
+        """How many huge blocks allocation can hand out, past ``min_huge_bid``."""
 
     @property
     def num_free_huge_blocks(self) -> int:
@@ -309,21 +357,30 @@ class JengaBlockPool:
     def null_little_blocks(self) -> dict[str, LittleKVCacheBlock]:
         """Each cache's null block, which dummy and padding requests share.
 
-        Its reference count is never counted, so no path can free it, evict
-        it, or hand it out.
+        It pins its huge block, and no path can free it, evict it, or hand it
+        out.
         """
 
     def alloc_block(self, cache_id: str) -> LittleKVCacheBlock:
         """Returns a fresh block of ``cache_id``, claiming huge blocks as needed.
 
-        Prefers claiming a pristine huge block over handing out a free little
-        block that is still committed, so a prefix is evicted only when
-        nothing else is left. Handing out a committed block evicts it: its
-        bytes are about to be overwritten.
+        Prefers uncommitted free blocks in huge blocks a request already
+        holds, so idle huge blocks stay parked for any cache, then a pristine
+        huge block. Only when neither is left does it hand out a committed
+        block, the least recently used one, which evicts that commit.
 
         Raises:
             InsufficientBlocksError: If the pool has no bytes left to serve
                 this cache.
+        """
+
+    def alloc_block_with_retype(
+        self, cache_id: str
+    ) -> tuple[LittleKVCacheBlock, bool]:
+        """Returns an allocation and whether its huge block changed cache type.
+
+        The Python memory owner clears retyped bytes before exposing the block
+        to writes. Pristine and same-leaf allocations report ``False``.
         """
 
     def free_block(self, block: LittleKVCacheBlock) -> None:
@@ -340,6 +397,14 @@ class JengaBlockPool:
 
         Reviving a block whose huge block is parked claims the huge block back
         for its cache. Touching the null block does nothing.
+        """
+
+    def refresh(self, block: LittleKVCacheBlock) -> None:
+        """Moves an unreferenced block to the recently used end of eviction.
+
+        Reorders the pool as :meth:`touch` then :meth:`free_block` would,
+        without claiming back a parked huge block. A referenced block and the
+        null block are left alone.
         """
 
     def uncommit_block(self, block: LittleKVCacheBlock) -> None:
@@ -370,8 +435,7 @@ class JengaBlockPool:
         """Returns the little block ``bid`` of ``cache_id``.
 
         Raises:
-            IndexError: If ``cache_id`` has no such block. Of huge block 0
-                only bid 0, the null block, exists.
+            IndexError: If ``cache_id`` has no such block.
         """
 
     def num_free_blocks(self, cache_id: str) -> int:
@@ -383,6 +447,19 @@ class JengaBlockPool:
         not add up; ask :meth:`can_satisfy_demand` for a joint answer.
         """
 
+    def occupancy(self, cache_id: str) -> tuple[int, int, int, int, int]:
+        """Returns what ``cache_id`` holds, scanning the whole pool.
+
+        Returns:
+            ``(referenced, cached, free, claimed_huge_blocks,
+            parked_huge_blocks)``, leaving out the null block and the huge
+            block it pins.
+        """
+
+    @property
+    def num_pristine_huge_blocks(self) -> int:
+        """How many parked huge blocks no cache has ever claimed."""
+
     def can_satisfy_demand(
         self, demand: Mapping[str, int], at_capacity: bool = False
     ) -> bool:
@@ -392,6 +469,14 @@ class JengaBlockPool:
         the same of a pool that has handed nothing out yet, making the answer
         a property of the pool's geometry rather than of what it currently
         holds. A count of 0 or less asks for nothing.
+        """
+
+    def max_satisfiable_multiple(
+        self, unit: Mapping[str, int], at_capacity: bool = False
+    ) -> int:
+        """Returns the most multiples of ``unit`` :meth:`can_satisfy_demand` accepts.
+
+        Returns 0 if ``unit`` asks for nothing.
         """
 
     def reset_prefix_cache(self) -> dict[str, int]:

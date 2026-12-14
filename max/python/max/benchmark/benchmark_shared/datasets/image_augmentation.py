@@ -22,13 +22,15 @@ via `augment_samples_with_images`.
 from __future__ import annotations
 
 import dataclasses
+import enum
 import logging
 import math
-import random
 from collections.abc import Mapping, Sequence
 from typing import NamedTuple
 
 import numpy as np
+from max.benchmark.benchmark_shared.ratio_split import RatioSplit
+from max.benchmark.benchmark_shared.seeds import Seeds, Stream
 from PIL import Image
 from typing_extensions import assert_never
 
@@ -57,12 +59,17 @@ _REFERENCE_LONG_SIDE = 512
 _REFERENCE_TOKENS = 256
 
 
-def generate_random_image(height: int, width: int) -> Image.Image:
+def generate_random_image(height: int, width: int, rng: Stream) -> Image.Image:
     """Generate a placeholder image with a limited color palette.
 
     Truly random images end up too large and incompressible; a block-based
     random image with a limited palette keeps encoded payload sizes
     realistic.
+
+    Args:
+        height: Image height, in pixels.
+        width: Image width, in pixels.
+        rng: The random stream the block colors are drawn from.
     """
     block_size = 16
     colors = np.array([0, 64, 128, 192, 255], dtype=np.uint8)
@@ -70,7 +77,7 @@ def generate_random_image(height: int, width: int) -> Image.Image:
     blocks_h = (height + block_size - 1) // block_size
     blocks_w = (width + block_size - 1) // block_size
 
-    block_colors = np.random.choice(len(colors), size=(blocks_h, blocks_w, 3))
+    block_colors = rng.choice(len(colors), size=(blocks_h, blocks_w, 3))
     block_array = colors[block_colors]
 
     array = np.repeat(
@@ -89,7 +96,9 @@ class ImageDimensions(NamedTuple):
 
 
 def sample_image_dimensions(
-    long_side_dist: BaseDistribution, aspect_ratio_dist: BaseDistribution
+    long_side_dist: BaseDistribution,
+    aspect_ratio_dist: BaseDistribution,
+    rng: Stream,
 ) -> ImageDimensions:
     """Sample pixel dimensions from long-side and aspect-ratio distributions.
 
@@ -98,6 +107,7 @@ def sample_image_dimensions(
         aspect_ratio_dist: Distribution for width / height. Values >= 1
             produce a landscape image (long side is the width); values < 1
             produce a portrait image (long side is the height).
+        rng: The random stream both sides are drawn from.
 
     Returns:
         An `ImageDimensions(width, height)`, each floored at 1 pixel.
@@ -105,8 +115,8 @@ def sample_image_dimensions(
     Raises:
         ValueError: If the sampled aspect ratio is not positive and finite.
     """
-    long_side = max(round(long_side_dist.sample_value()), 1)
-    aspect_ratio = aspect_ratio_dist.sample_value()
+    long_side = max(round(long_side_dist.sample_value(rng)), 1)
+    aspect_ratio = aspect_ratio_dist.sample_value(rng)
     if not math.isfinite(aspect_ratio) or aspect_ratio <= 0:
         raise ValueError(
             "--image-aspect-ratio must sample positive, finite values (width /"
@@ -124,22 +134,61 @@ def sample_image_dimensions(
 def estimate_image_token_len(width: int, height: int) -> int:
     """Estimate the vision-token cost of one image, scaled by pixel area.
 
-    Anchored on the same 512x512 -> 256-token reference the `random` dataset
-    already used for a fixed image size. Scaling by area rather than by the
-    long side alone keeps `--image-aspect-ratio` meaningful: a 1024x256 image
-    costs a quarter of a 1024x1024 one, matching how patch-based vision
-    encoders price an image.
+    Anchored on a 512x512 image costing 256 tokens. Scaling by area rather
+    than by the long side alone keeps `--image-aspect-ratio` meaningful: a
+    1024x256 image costs a quarter of a 1024x1024 one, matching how
+    patch-based vision encoders price an image.
     """
     scale = (width * height) / (_REFERENCE_LONG_SIDE**2)
     return max(round(_REFERENCE_TOKENS * scale), 1)
 
 
-def _sample_one_image(
-    long_side_dist: BaseDistribution, aspect_ratio_dist: BaseDistribution
-) -> tuple[OpenAIImage, int]:
-    width, height = sample_image_dimensions(long_side_dist, aspect_ratio_dist)
-    image = encode_image(generate_random_image(height, width))
-    return image, estimate_image_token_len(width, height)
+class _ImagePlan(NamedTuple):
+    """The images one request or turn will carry, before any pixels exist."""
+
+    dimensions: list[ImageDimensions]
+    tokens: int
+
+
+def _plan_images(
+    count_dist: BaseDistribution,
+    long_side_dist: BaseDistribution,
+    aspect_ratio_dist: BaseDistribution,
+    rng: Stream,
+) -> _ImagePlan:
+    """Draws one request's or turn's image count and sizes."""
+    dimensions = [
+        sample_image_dimensions(long_side_dist, aspect_ratio_dist, rng)
+        for _ in range(max(round(count_dist.sample_value(rng)), 1))
+    ]
+    return _ImagePlan(
+        dimensions,
+        sum(estimate_image_token_len(w, h) for w, h in dimensions),
+    )
+
+
+def _render_images(plan: _ImagePlan, rng: Stream) -> list[OpenAIImage]:
+    """Generates and encodes the images ``plan`` describes."""
+    return [
+        encode_image(generate_random_image(height, width, rng))
+        for width, height in plan.dimensions
+    ]
+
+
+class _Refusal(enum.Enum):
+    """Why a request or session cannot carry images."""
+
+    NO_USER_MESSAGE = enum.auto()
+    UNMEASURABLE = enum.auto()
+
+
+@dataclasses.dataclass(frozen=True)
+class _SessionPlan:
+    """The images a session will carry, and the messages that carry them."""
+
+    # The session's messages, cut to the drawn turn count when there is one.
+    messages: list[SessionMessage]
+    images: dict[int, _ImagePlan]
 
 
 def augment_samples_with_images(
@@ -153,7 +202,7 @@ def augment_samples_with_images(
     num_turns: DistributionParameter | None = None,
     max_chat_len: int | None = None,
     run_prefix_len: int = 0,
-    seed: int | None = None,
+    seeds: Seeds,
 ) -> None:
     """Mix generated images into a fraction of already-sampled requests/sessions.
 
@@ -163,16 +212,17 @@ def augment_samples_with_images(
     Nothing is counted that will not be sent: a request or session whose
     images could not reach the wire -- no user message to attach them to, or
     a chat session the driver would abandon for exceeding `max_chat_len` --
-    is left untouched and the next one in the shuffled order is tried
-    instead. Chat-judge workloads are skipped outright, since their driver
-    sends text only.
+    is left untouched. Chat-judge workloads are skipped outright, since their
+    driver sends text only.
 
     Args:
         samples: Already-sampled requests or chat sessions, mutated in place.
-        fraction: Fraction (0.0-1.0) of requests (single-turn) or sessions
-            (multi-turn) that get images. Exactly ``fraction * n`` are
-            picked, rounded up or down at random so the mean is exact, and
-            fewer only when too few can carry images.
+        fraction: Share (0.0-1.0) of requests (single-turn) or sessions
+            (multi-turn) that get images. The first ``n`` of them hold
+            ``fraction * n`` image-bearing ones to within about two, spread
+            through the run rather than bunched. One that cannot carry
+            images passes its place to the next one that can, so the share
+            falls short only when too few can carry images.
 
             Drawn per *session* in multi-turn, where
             `augment_samples_with_response_format` draws per turn. The
@@ -194,11 +244,13 @@ def augment_samples_with_images(
             their first measured turn are skipped rather than counted.
         run_prefix_len: Tokens the per-run unique prefix adds to the first
             measured turn under ``--force-unique-runs``.
-        seed: Seed for this function's own selection RNG. Drawing from a
-            private stream rather than the global one keeps which
-            requests/sessions are picked stable when another augmentation is
-            added ahead of this one. Image sizes, counts and pixels still come
-            from the global numpy stream via `BaseDistribution`.
+        seeds: Seeds of the benchmark's random draws. ``seeds.image_order``
+            places the image-bearing requests or sessions, and request or
+            session ``i`` draws its images' counts and sizes from
+            ``seeds.images(i)`` and their pixels from
+            ``seeds.image_pixels(i)``. So its images do not depend on how
+            many others were sampled or on another augmentation, unless one
+            that could not carry images passed it its place.
 
     Raises:
         ValueError: If `fraction` is outside [0, 1], or if
@@ -209,8 +261,6 @@ def augment_samples_with_images(
         raise ValueError(f"image_fraction must be in [0, 1], got {fraction}")
     if fraction == 0:
         return
-
-    rng = random.Random(seed)
 
     count_dist = BaseDistribution.from_distribution_parameter(image_count)
     long_side_dist = BaseDistribution.from_distribution_parameter(
@@ -231,7 +281,7 @@ def augment_samples_with_images(
             count_dist,
             long_side_dist,
             aspect_ratio_dist,
-            rng,
+            seeds,
         )
     elif isinstance(samples, ChatJudgeChatSamples):
         # chat_judge_session_driver sends text-only messages, so augmenting
@@ -248,7 +298,7 @@ def augment_samples_with_images(
             long_side_dist,
             aspect_ratio_dist,
             turn,
-            rng,
+            seeds,
             max_chat_len,
             run_prefix_len,
             turns_dist,
@@ -257,24 +307,9 @@ def augment_samples_with_images(
         raise TypeError(f"Unsupported samples type: {type(samples)}")
 
 
-class _Selection(NamedTuple):
-    """Items to try, in order, and how many of them to augment."""
-
-    order: list[int]
-    target: int
-
-
-def _select(population: int, fraction: float, rng: random.Random) -> _Selection:
-    """Shuffles the items and rounds ``fraction * population`` at random.
-
-    A draw per item makes a small population's share swing widely: at 0.068
-    over 40 sessions it often picks none.
-    """
-    expected = fraction * population
-    target = math.floor(expected)
-    if rng.random() < expected - target:
-        target += 1
-    return _Selection(rng.sample(range(population), population), target)
+def _image_split(fraction: float, seeds: Seeds) -> RatioSplit:
+    """Splits conversations into those with images (category 0) and without."""
+    return RatioSplit([fraction, 1.0 - fraction], order=seeds.image_order)
 
 
 def _first_user_turns(
@@ -308,28 +343,34 @@ def _augment_request_samples(
     count_dist: BaseDistribution,
     long_side_dist: BaseDistribution,
     aspect_ratio_dist: BaseDistribution,
-    rng: random.Random,
+    seeds: Seeds,
 ) -> None:
-    augmented = 0
+    plans = [
+        _plan_images(
+            count_dist,
+            long_side_dist,
+            aspect_ratio_dist,
+            seeds.images(index).stream(),
+        )
+        if _prompt_accepts_images(request.prompt_formatted)
+        else _Refusal.NO_USER_MESSAGE
+        for index, request in enumerate(samples.requests)
+    ]
+    selection = _image_split(fraction, seeds).select(
+        0, len(plans), lambda index: isinstance(plans[index], _ImagePlan)
+    )
     added_images = 0
-    no_user_message = 0
-    selection = _select(len(samples.requests), fraction, rng)
-    for index in selection.order:
-        if augmented == selection.target:
-            break
+    for index in selection.taken:
+        plan = plans[index]
+        assert isinstance(plan, _ImagePlan)
         request = samples.requests[index]
-        if not _prompt_accepts_images(request.prompt_formatted):
-            no_user_message += 1
-            continue
-        num_images = max(round(count_dist.sample_value()), 1)
-        added_tokens = 0
-        for _ in range(num_images):
-            image, tokens = _sample_one_image(long_side_dist, aspect_ratio_dist)
-            request.encoded_images.append(image)
-            added_tokens += tokens
-        request.prompt_len += added_tokens
-        added_images += num_images
-        augmented += 1
+        request.encoded_images.extend(
+            _render_images(plan, seeds.image_pixels(index).stream())
+        )
+        request.prompt_len += plan.tokens
+        added_images += len(plan.dimensions)
+    augmented = len(selection.taken)
+    no_user_message = len(selection.refused)
     if no_user_message:
         logger.warning(
             "Image augmentation: skipped %d request(s) with no user message;"
@@ -401,32 +442,24 @@ def _augment_chat_samples(
     long_side_dist: BaseDistribution,
     aspect_ratio_dist: BaseDistribution,
     turn: TurnSelector,
-    rng: random.Random,
+    seeds: Seeds,
     max_chat_len: int | None = None,
     run_prefix_len: int = 0,
     turns_dist: BaseDistribution | None = None,
 ) -> None:
-    augmented = 0
-    added_images = 0
-    unmeasurable: list[int | None] = []
-    selection = _select(len(samples.chat_sessions), fraction, rng)
-    for index in selection.order:
-        if augmented == selection.target:
-            break
-        session = samples.chat_sessions[index]
+    def plan(position: int) -> _SessionPlan | _Refusal:
+        session = samples.chat_sessions[position]
+        rng = seeds.images(position).stream()
+        messages = list(session.messages)
         if turns_dist is not None:
-            # Cut a copy; the sampled session stays whole if it's rejected.
-            session = dataclasses.replace(
-                session,
-                messages=_first_user_turns(
-                    session.messages, max(round(turns_dist.sample_value()), 1)
-                ),
+            messages = _first_user_turns(
+                messages, max(round(turns_dist.sample_value(rng)), 1)
             )
         user_turn_indices = [
-            i for i, m in enumerate(session.messages) if m.source == "user"
+            i for i, m in enumerate(messages) if m.source == "user"
         ]
         if not user_turn_indices:
-            continue
+            return _Refusal.NO_USER_MESSAGE
         if turn == "first":
             target_indices = [user_turn_indices[0]]
         elif turn == "last":
@@ -435,39 +468,46 @@ def _augment_chat_samples(
             target_indices = user_turn_indices
         else:
             assert_never(turn)
-
-        # Generate first, attach second. Attaching is itself what can push a
-        # session past the budget, so a session we end up rejecting must not
-        # keep the images that caused the rejection -- otherwise num_tokens
-        # and the --dry-run tables describe a request that never gets sent.
-        pending: dict[int, tuple[list[OpenAIImage], int]] = {}
-        for idx in target_indices:
-            num_images = max(round(count_dist.sample_value()), 1)
-            images: list[OpenAIImage] = []
-            added_tokens = 0
-            for _ in range(num_images):
-                image, tokens = _sample_one_image(
-                    long_side_dist, aspect_ratio_dist
-                )
-                images.append(image)
-                added_tokens += tokens
-            pending[idx] = (images, added_tokens)
-
+        images = {
+            idx: _plan_images(
+                count_dist, long_side_dist, aspect_ratio_dist, rng
+            )
+            for idx in target_indices
+        }
+        # A session that its images would push past the budget before its
+        # first measured turn never sends them, so it does not carry them.
         if max_chat_len is not None and _sends_no_measured_turns(
-            session,
+            dataclasses.replace(session, messages=messages),
             max_chat_len,
-            extra_tokens={idx: tokens for idx, (_, tokens) in pending.items()},
+            extra_tokens={idx: p.tokens for idx, p in images.items()},
             run_prefix_len=run_prefix_len,
         ):
-            unmeasurable.append(session.id)
-            continue
+            return _Refusal.UNMEASURABLE
+        return _SessionPlan(messages, images)
 
-        samples.chat_sessions[index].messages = session.messages
-        for idx, (images, added_tokens) in pending.items():
-            session.messages[idx].images.extend(images)
-            session.messages[idx].num_tokens += added_tokens
-            added_images += len(images)
-        augmented += 1
+    plans = [plan(position) for position in range(len(samples.chat_sessions))]
+    selection = _image_split(fraction, seeds).select(
+        0,
+        len(plans),
+        lambda position: isinstance(plans[position], _SessionPlan),
+    )
+    added_images = 0
+    for position in selection.taken:
+        session_plan = plans[position]
+        assert isinstance(session_plan, _SessionPlan)
+        session = samples.chat_sessions[position]
+        session.messages = session_plan.messages
+        rng = seeds.image_pixels(position).stream()
+        for idx, image_plan in session_plan.images.items():
+            session.messages[idx].images.extend(_render_images(image_plan, rng))
+            session.messages[idx].num_tokens += image_plan.tokens
+            added_images += len(image_plan.dimensions)
+    augmented = len(selection.taken)
+    unmeasurable = [
+        samples.chat_sessions[position].id
+        for position in selection.refused
+        if plans[position] is _Refusal.UNMEASURABLE
+    ]
     if unmeasurable:
         logger.warning(
             "Image augmentation: skipped %d session(s) whose images would"

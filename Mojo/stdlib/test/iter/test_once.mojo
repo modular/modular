@@ -19,14 +19,14 @@ from std.iter import once
 def test_once() raises:
     var it = once(10)
     assert_equal(next(it), 10)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
 def test_once_owned() raises:
     var it = iter(once(10))
     assert_equal(next(it), 10)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
 
@@ -35,11 +35,11 @@ def test_once_iter_copyable() raises:
     var it_copy = iter(it)
 
     assert_equal(next(it), 10)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it)
 
     assert_equal(next(it_copy), 10)
-    with assert_raises():
+    with assert_raises[StopIteration]():
         _ = next(it_copy)
 
 

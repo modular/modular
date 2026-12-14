@@ -975,7 +975,7 @@ comptime _ProducerValue[T: ProducesCopyable]: Copyable = T.Value
 
 
 struct VariantFromMappedPack[*P: ProducesCopyable](HasCopyableValue):
-    comptime Mapped = TypeList.of[Trait=ProducesCopyable, *Self.P]().map[
+    comptime Mapped = TypeList.Of[Trait=ProducesCopyable, *Self.P]().Map[
         _ProducerValue
     ]()
     comptime Value = Variant[*Self.Mapped]

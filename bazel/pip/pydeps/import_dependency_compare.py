@@ -75,6 +75,7 @@ _THIRD_PARTY_IMPORTS = {
     "pyyaml": ["yaml"],
     "pygithub": ["github"],
     "pyzmq": ["zmq"],
+    "z3_solver": ["z3"],
 }
 
 
@@ -121,10 +122,15 @@ class _ImportFinder(cst.BatchableMetadataProvider[list[str]]):
 
     @override
     def visit_Import(self, node: cst.Import) -> None:
-        for name in node.names:
-            self.set_metadata(
-                node, [f"{cst_help.get_full_name_for_node_or_raise(name.name)}"]
-            )
+        # Every name of `import a, b`: setting the metadata once per name
+        # would keep only the last one.
+        self.set_metadata(
+            node,
+            [
+                cst_help.get_full_name_for_node_or_raise(name.name)
+                for name in node.names
+            ],
+        )
 
     @override
     def visit_ImportFrom(self, node: cst.ImportFrom) -> None:

@@ -73,12 +73,12 @@ def _mfma_format[fmt: FP6Format]() -> CDNA4F8F6F4MatrixFormat:
 def _mxfp6_matmul_ref[
     fmt: FP6Format
 ](
-    a_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    b_ptr: ImmPointer[UInt8, ImmutAnyOrigin],
-    a_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    b_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmutAnyOrigin],
-    c_ptr: MutPointer[Float32, MutAnyOrigin],
-    mag_ptr: MutPointer[Float32, MutAnyOrigin],
+    a_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
+    b_ptr: ImmPointer[UInt8, ImmUntrackedOrigin],
+    a_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
+    b_sf_ptr: ImmPointer[Float8_e8m0fnu, ImmUntrackedOrigin],
+    c_ptr: MutPointer[Float32, MutUntrackedOrigin],
+    mag_ptr: MutPointer[Float32, MutUntrackedOrigin],
     M_dev: Int32,
     N_dev: Int32,
     K_dev: Int32,
@@ -114,10 +114,10 @@ def _mxfp6_matmul_ref[
         var fb = SIMD[.uint8, 32](0)
         comptime for chunk in range(3):
             fa = fa.insert[offset=chunk * 8](
-                a_ptr.load[width=8](a_base + chunk * 8)
+                a_ptr.unsafe_load[width=8](a_base + chunk * 8)
             )
             fb = fb.insert[offset=chunk * 8](
-                b_ptr.load[width=8](b_base + chunk * 8)
+                b_ptr.unsafe_load[width=8](b_base + chunk * 8)
             )
 
         var av = decode_fp6_to_f32[fmt](unpack_fp6_x32(fa)) * a_scale
@@ -175,18 +175,8 @@ def test_mxfp6_grouped_matmul[
         max_tokens = max(max_tokens, num_tokens_by_expert[i])
 
     print(
-        "  ",
-        fmt_name,
-        " grouped matmul: num_experts=",
-        num_experts,
-        " N=",
-        N,
-        " K=",
-        K,
-        " num_active=",
-        num_active_experts,
-        " total_tokens=",
-        total_tokens,
+        t"   {fmt_name}  grouped matmul: num_experts= {num_experts}  N= {N}  K="
+        t" {K}  num_active= {num_active_experts}  total_tokens= {total_tokens}"
     )
 
     var a_host = ctx.enqueue_create_host_buffer[.uint8](total_tokens * K_BYTES)
@@ -270,12 +260,12 @@ def test_mxfp6_grouped_matmul[
             continue
 
         ctx.enqueue_function[_mxfp6_matmul_ref[fmt]](
-            a_dev.unsafe_ptr() + token_start * K_BYTES,
-            b_dev.unsafe_ptr() + expert_id * N * K_BYTES,
-            a_scales_dev.unsafe_ptr() + token_start * scale_K,
-            b_scales_dev.unsafe_ptr() + expert_id * N * scale_K,
-            c_ref_dev.unsafe_ptr() + token_start * N,
-            mag_dev.unsafe_ptr() + token_start * N,
+            a_dev.unsafe_ptr().unsafe_offset(token_start * K_BYTES),
+            b_dev.unsafe_ptr().unsafe_offset(expert_id * N * K_BYTES),
+            a_scales_dev.unsafe_ptr().unsafe_offset(token_start * scale_K),
+            b_scales_dev.unsafe_ptr().unsafe_offset(expert_id * N * scale_K),
+            c_ref_dev.unsafe_ptr().unsafe_offset(token_start * N),
+            mag_dev.unsafe_ptr().unsafe_offset(token_start * N),
             Int32(num_tokens),
             Int32(N),
             Int32(K),
@@ -338,16 +328,8 @@ def test_mxfp6_grouped_matmul[
         if abs(got - want) > rel_tol * Float64(mag_host[i]):
             if mismatches < 3:
                 print(
-                    "      [",
-                    i // N,
-                    ",",
-                    i % N,
-                    "] got=",
-                    got,
-                    " want=",
-                    want,
-                    " mag=",
-                    Float64(mag_host[i]),
+                    t"      [ {i // N} , {i % N} ] got= {got}  want= {want} "
+                    t" mag= {Float64(mag_host[i])}"
                 )
             mismatches += 1
 

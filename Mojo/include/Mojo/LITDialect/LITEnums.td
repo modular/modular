@@ -36,6 +36,23 @@ def LIT_ImplicitConversionKind : I32EnumAttr<
 }
 
 //===----------------------------------------------------------------------===//
+// NestedOriginAccess
+//===----------------------------------------------------------------------===//
+
+// The values are ordered from the broadest access to the narrowest promise.
+// Function subtyping and overlapping annotations rely on this ordering.
+def LIT_NestedOriginAccess : I32EnumAttr<
+  "NestedOriginAccess", "access permitted through origins nested in values",
+[
+  I32EnumAttrCase<"Unrestricted", 0, "unrestricted">,
+  I32EnumAttrCase<"ReadOnly", 1, "read_only">,
+  I32EnumAttrCase<"ReadNone", 2, "read_none">
+]> {
+  let cppNamespace = "::M::KGEN::LIT";
+  let genSpecializedAttr = 0;
+}
+
+//===----------------------------------------------------------------------===//
 // TypeConvention
 //===----------------------------------------------------------------------===//
 

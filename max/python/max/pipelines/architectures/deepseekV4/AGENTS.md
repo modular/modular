@@ -34,15 +34,16 @@ numbers below refer to `ISSUES.md` / `DECISIONS.md` there).
   capture records the decode step, and a device-to-host copy cannot be
   captured (it also closed a 2-GPU collective deadlock, DRIV-462). The one
   size a ragged batch derives from its lengths, the per-ratio window count,
-  arrives as the length of a host input (`layers/ragged.py`
-  `window_count`). Ops without a GPU kernel (`ops.tile`)
-  round-trip through the host implicitly; keep them out.
+  never reaches the host: `attention.compress_windows.ragged.paged`
+  (`max.nn._graph_ops.compress_windows_ragged`) sizes its output by a bound
+  taken from shapes and reads the count from the window offsets on the
+  device. Ops without a GPU kernel (`ops.tile`) round-trip through the host
+  implicitly; keep them out.
 - **A compressed zone is a `slots_per_page = page_size // ratio` leaf written
-  by the stock ragged store with `cache_lengths // ratio`** (the kernel takes
-  the page size from the buffer's static slot dim). Each chunk stores
-  `ceil(s / ratio)` candidate entries; the trailing one may be an unclosed
-  window and lands on the open slot, which is allocated and unread
-  (`layers/csa.py` docstring has the proof). Do not add a conditional store.
+  by the compressor op at entry `cache_lengths // ratio + j`** (the kernel
+  takes the page size from the buffer's static slot dim). Each chunk stores
+  the entries of the windows it closes; a window still open after the chunk
+  is not stored, and its slot is unread until a later chunk closes it.
 - **The compressor is stateless.** Its open state is the last `coff · ratio`
   raw `wkv` / `wgate` rows in a sliding-window leaf (`*_state`, K/V of an MHA
   leaf); `ape` is added at read by slot. Chunk boundaries anywhere are
@@ -52,20 +53,30 @@ numbers below refer to `ISSUES.md` / `DECISIONS.md` there).
   bringup lengths it selects everything and is exact by construction.
 - **Attention reads the leaves through
   `mo.latent_sparse_attention.ragged.paged`**
-  (`max.nn.kernels.latent_sparse_attention_ragged`): window by position from
-  `cache_lengths`, zone by the entry numbers `CompressedStream.entries`
+  (`max.nn._graph_ops.latent_sparse_attention_ragged`): window by position
+  from `cache_lengths`, zone by the entry numbers `CompressedStream.entries`
   resolves, both leaves already holding the chunk's rows. Window-only layers
   pass the window leaf as the compressed operand with a `[rows, 0]` entry list.
   The indexer scores its zone leaf in place through
-  `mo.indexer_score.ragged.paged` (`max.nn.kernels.indexer_score_ragged`), so
-  no per-token candidate table exists on the cached path. The compressor state
-  reads are still `buffer_load` + `gather_nd` per layer -- a copy of the leaf
-  per read; do not size a real deployment on them. The cache-less path
-  (`cache=None`) keeps the gathered-table attention as the gates' reference.
+  `mo.indexer_score.ragged.paged`
+  (`max.nn._graph_ops.indexer_score_ragged`), so no per-token candidate
+  table exists on the cached path. The compressor is one op per stream, the
+  same op for the attention's and the indexer's: it stores the chunk's raw
+  rows into the state leaf, pools every window the chunk closes reading that
+  leaf in place, and stores the entries into the zone leaf. The cache-less
+  path (`cache=None`) keeps
+  the graph-op compressor over per-window tables and the gathered-table
+  attention as the gates' reference.
 - **Routed experts: grouped W4A8 for native weights, dense otherwise.**
   Native fp4 experts run `DeepseekV4RoutedExperts` (tokens sorted by expert);
   wide-dtype (dequantized) weights still take the dense every-expert path,
   42× the routed work at 256 experts, so do not size a deployment on it.
+- **A block's layer numbers are graph values, not constants.** With
+  `use_subgraphs` the trunk blocks of one compress ratio and routing kind
+  share one subgraph body (`subgraph_layer_groups`), so which window and zone
+  layer a block reads arrives as a `LayerIndex` operand. Baking
+  `self.swa_layer` / `self.zone_layer` into an op inside the block makes every
+  layer of the group read the first one's leaves, silently.
 - RoPE: no mscale, and two schedules — compressed layers use
   `compress_rope_theta` + YaRN, window-only layers base theta, YaRN off.
   `apply_rope_tail` takes a `[seq, ...]` or `[batch, seq, ...]` table.

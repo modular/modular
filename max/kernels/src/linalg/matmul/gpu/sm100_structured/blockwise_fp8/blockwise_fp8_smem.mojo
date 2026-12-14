@@ -26,7 +26,6 @@ BlockwiseFP8TileCore and shared with BlockwiseFP8_1D2DSmem. Each SMEM struct
 is a thin wrapper that adds the appropriate pipeline bundle.
 """
 
-from std.utils.index import IndexList
 
 from ..structured_kernels.config import MatmulConfig
 from structured_kernels.pipeline_storage import (
@@ -92,11 +91,11 @@ struct BlockwiseFP8TileCore[
         Self.b_type,
         Self.c_type,
         Self.a_scales_type,
-        IndexList[2](Self.BM, Self.BK),  # A tile shape
-        IndexList[2](Self.BN, Self.BK),  # B tile shape
+        (Self.BM, Self.BK),  # A tile shape
+        (Self.BN, Self.BK),  # B tile shape
         Self.OutputM,
         Self.OutputN,
-        IndexList[2](1, Self.BM),  # A-scales shape
+        (1, Self.BM),  # A-scales shape
         Self.num_pipeline_stages,
         Self.num_output_stages,
     ]
@@ -112,9 +111,9 @@ struct BlockwiseFP8TileCore[
         Self.a_type,
         Self.b_type,
         Self.a_scales_type,
-        IndexList[2](Self.BM, Self.BK),  # A tile shape
-        IndexList[2](Self.BN, Self.BK),  # B tile shape
-        IndexList[2](1, Self.BM),  # A-scales shape
+        (Self.BM, Self.BK),  # A tile shape
+        (Self.BN, Self.BK),  # B tile shape
+        (1, Self.BM),  # A-scales shape
         Self.num_pipeline_stages,
     ]
 
@@ -123,22 +122,22 @@ struct BlockwiseFP8TileCore[
 
     # ========== Tile Accessors ==========
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.ATileArray:
         """Get A tile array accessor."""
         return self.tiles.a_tiles()
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.BTileArray:
         """Get B tile array accessor."""
         return self.tiles.b_tiles()
 
     @inline(.always)
-    def c_tiles(ref[AddressSpace.SHARED] self) -> Self.CTileArray:
+    def c_tiles(ref[AddressSpace.shared] self) -> Self.CTileArray:
         """Get C tile array accessor."""
         return self.tiles.c_tiles()
 
     @inline(.always)
-    def a_scales_tiles(ref[AddressSpace.SHARED] self) -> Self.AScalesTileArray:
+    def a_scales_tiles(ref[AddressSpace.shared] self) -> Self.AScalesTileArray:
         """Get A-scales tile array accessor."""
         return self.tiles.a_scales_tiles()
 
@@ -224,23 +223,23 @@ struct BlockwiseFP8Smem[
 
     # ========== Tile Accessors (forwarding) ==========
     @inline(.always)
-    def a_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.ATileArray:
+    def a_tiles(ref[AddressSpace.shared] self) -> Self.Core.ATileArray:
         """Get A tile array accessor."""
         return self.core.a_tiles()
 
     @inline(.always)
-    def b_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.BTileArray:
+    def b_tiles(ref[AddressSpace.shared] self) -> Self.Core.BTileArray:
         """Get B tile array accessor."""
         return self.core.b_tiles()
 
     @inline(.always)
-    def c_tiles(ref[AddressSpace.SHARED] self) -> Self.Core.CTileArray:
+    def c_tiles(ref[AddressSpace.shared] self) -> Self.Core.CTileArray:
         """Get C tile array accessor."""
         return self.core.c_tiles()
 
     @inline(.always)
     def a_scales_tiles(
-        ref[AddressSpace.SHARED] self,
+        ref[AddressSpace.shared] self,
     ) -> Self.Core.AScalesTileArray:
         """Get A-scales tile array accessor."""
         return self.core.a_scales_tiles()

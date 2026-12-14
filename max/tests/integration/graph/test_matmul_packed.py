@@ -144,3 +144,40 @@ def test_matmul_transpose(session: InferenceSession) -> None:
         )
 
     check_matmul_transpose()
+
+
+def test_batch_matmul_mixed_integer_dtypes(session: InferenceSession) -> None:
+    """Checks that a batched uint8 by int8 matmul accumulates into an int32
+    result.
+    """
+    shapes = [([3, 1, 3], [3, 3, 1]), ([4, 128, 64], [4, 64, 128])]
+    input_types = [
+        TensorType(dtype, shape, device=DeviceRef.CPU())
+        for lhs_shape, rhs_shape in shapes
+        for dtype, shape in ((DType.uint8, lhs_shape), (DType.int8, rhs_shape))
+    ]
+    with Graph("batch_matmul_u8_s8", input_types=input_types) as graph:
+        small_lhs, small_rhs, large_lhs, large_rhs = (
+            v.tensor for v in graph.inputs
+        )
+        graph.output(
+            ops.matmul(small_lhs, small_rhs, out_dtype=DType.int32),
+            ops.matmul(large_lhs, large_rhs, out_dtype=DType.int32),
+        )
+
+    model = session.load(graph)
+    rng = np.random.default_rng(0)
+    inputs = [
+        np.eye(3, dtype=np.uint8).reshape(3, 1, 3),
+        np.arange(1, 10, dtype=np.int8).reshape(3, 3, 1),
+        rng.integers(0, 256, size=shapes[1][0], dtype=np.uint8),
+        rng.integers(-128, 128, size=shapes[1][1], dtype=np.int8),
+    ]
+    small, large = model.execute(*(Buffer.from_numpy(a) for a in inputs))
+    assert isinstance(small, Buffer)
+    assert isinstance(large, Buffer)
+    np.testing.assert_array_equal(
+        small.to_numpy(), np.array([1, 5, 9], dtype=np.int32).reshape(3, 1, 1)
+    )
+    expected = np.matmul(inputs[2].astype(np.int32), inputs[3].astype(np.int32))
+    np.testing.assert_array_equal(large.to_numpy(), expected)

@@ -41,7 +41,7 @@ from std.math import align_up
 def _permute_filter_frsc_to_rscf_host[
     dtype: DType
 ](
-    src_ptr: ImmPointer[Scalar[dtype], ImmutAnyOrigin],
+    src_ptr: ImmPointer[Scalar[dtype], ImmAnyOrigin],
     dst_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
     *,
     F: Int,
@@ -166,9 +166,9 @@ def _bench_one[
             input_miopen,
             filter_miopen,
             output_miopen,
-            IndexList[2](stride_h, stride_w),
-            IndexList[2](1, 1),
-            IndexList[2](pad_h, pad_w),
+            Coord(stride_h, stride_w),
+            Coord(1, 1),
+            Coord(pad_h, pad_w),
             1,
             ctx,
         )
@@ -194,9 +194,9 @@ def _bench_one[
             input_miopen,
             filter_miopen,
             output_miopen,
-            IndexList[2](stride_h, stride_w),
-            IndexList[2](1, 1),
-            IndexList[2](pad_h, pad_w),
+            Coord(stride_h, stride_w),
+            Coord(1, 1),
+            Coord(pad_h, pad_w),
             1,
             ctx,
         )
@@ -229,39 +229,10 @@ def _bench_one[
     var ratio = tflops_cv / tflops_mio
 
     print(
-        "| ",
-        label,
-        " | NHWC=",
-        N_batch,
-        "x",
-        H,
-        "x",
-        W,
-        "x",
-        C_in,
-        " | RxS=",
-        R,
-        "x",
-        S,
-        " stride=",
-        stride_h,
-        " pad=",
-        pad_h,
-        " | Cout=",
-        C_out,
-        " | M=",
-        M_total,
-        " K=",
-        K_real,
-        " | ",
-        path,
-        " | conv ",
-        tflops_cv,
-        " | miopen ",
-        tflops_mio,
-        " | ",
-        ratio,
-        " |",
+        t"|  {label}  | NHWC= {N_batch} x {H} x {W} x {C_in}  | RxS= {R} x {S} "
+        t" stride= {stride_h}  pad= {pad_h}  | Cout= {C_out}  | M= {M_total} "
+        t" K= {K_real}  |  {path}  | conv  {tflops_cv}  | miopen  {tflops_mio} "
+        t" |  {ratio}  |"
     )
 
     keep(output_4wave_dev.unsafe_ptr())

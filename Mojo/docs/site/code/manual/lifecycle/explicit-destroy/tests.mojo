@@ -35,7 +35,7 @@
 #      raises; implicitly destructible fields are cleaned up during unwinding.
 #      -> test_dispose_before_raise, test_implicit_field_cleaned_on_unwind;
 #         raising with a live linear field is claim C4
-#   6. A custom `where` message improves the diagnostic.
+#   6. A custom `else` message improves the diagnostic.
 #      -> not runtime-testable; claim C1 carries the message text
 #   7. Parameterized code over `AnyType`/`Movable` accepts explicitly destroyed
 #      values but can't destroy them, except by returning them or by receiving
@@ -55,7 +55,7 @@
 # 2026-08-21, Mojo 1.1.0.dev0, and recorded with the diagnostic that fires:
 #   C1. A value left unconsumed: "'tally' abandoned without being explicitly
 #       destroyed: type 'Tally' does not conform to 'Deinitable' and must be
-#       explicitly destroyed". With a `where` message, that message replaces
+#       explicitly destroyed". With an `else` message, that message replaces
 #       the trailing explanation.
 #   C2. `raises` on `__deinit__()`: "destructor must not declare 'raises';
 #       remove the 'raises' keyword"
@@ -101,11 +101,11 @@ from std.testing import assert_equal, assert_raises
 
 # --- Recording helper: an origin-erased handle to a list of events ---
 
-comptime Recorder = Pointer[List[String], MutUntrackedOrigin]
+comptime Recorder = Pointer[List[String], MutUnsafeUntrackedOrigin]
 
 
 def recorder(mut events: List[String]) -> Recorder:
-    return Pointer(to=events).unsafe_origin_cast[MutUntrackedOrigin]()
+    return Pointer(to=events).unsafe_origin_cast[MutUnsafeUntrackedOrigin]()
 
 
 def record(into: Recorder, var event: String):
@@ -202,9 +202,9 @@ def test_cleanup_order_with_a_guard() raises:
     var events = List[String]()
     var log = recorder(events)
 
-    var guard = MutexGuard(log)
+    var guard_value = MutexGuard(log)
     record(log, "critical section")
-    guard^.unlock()  # the lock releases exactly here
+    guard_value^.unlock()  # the lock releases exactly here
 
     var expected = ["locked", "critical section", "unlocked"]
     for i in range(len(expected)):
@@ -245,7 +245,7 @@ struct Counters(not Deinitable else "call 'flush()' or 'drop()'", Movable):
     var events: Recorder
 
     def __init__(out self, buckets: Int, events: Recorder):
-        self.counts = alloc(Layout[Int64](count=buckets))
+        self.counts = alloc(Layout[Int64](length=buckets))
         self.counts.unsafe_span().fill(0)
         self.events = events
 
@@ -351,7 +351,7 @@ struct Tally(
     var events: Recorder
 
     def __init__(out self, buckets: Int, events: Recorder):
-        self.counts = alloc(Layout[Int64](count=buckets))
+        self.counts = alloc(Layout[Int64](length=buckets))
         self.counts.unsafe_span().fill(0)
         self.events = events
 

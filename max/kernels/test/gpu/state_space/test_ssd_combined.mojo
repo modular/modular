@@ -70,40 +70,47 @@ def run_ssd_combined_gpu[
 
     # Allocate host memory
 
-    var output_cpu_h = alloc[Scalar[dtype]](batch * dim * seqlen)
-    var output_gpu_h = alloc[Scalar[dtype]](batch * dim * seqlen)
-    var x_cpu_h = alloc[Scalar[dtype]](batch * dim * n_chunks * 2 * dstate)
-    var x_gpu_h = alloc[Scalar[dtype]](batch * dim * n_chunks * 2 * dstate)
-    var out_z_cpu_h = alloc[Scalar[dtype]](batch * dim * seqlen)
-    var out_z_gpu_h = alloc[Scalar[dtype]](batch * dim * seqlen)
-    var residual_h = alloc[Scalar[dtype]](batch * dim * seqlen)
-    var u_h = alloc[Scalar[dtype]](batch * dim * seqlen)
-    var delta_h = alloc[Scalar[dtype]](batch * dim * seqlen)
-    var A_h = alloc[Scalar[dtype]](dim * dstate)
-    var B_h = alloc[Scalar[dtype]](batch * n_groups * dstate * seqlen)
-    var C_h = alloc[Scalar[dtype]](batch * n_groups * dstate * seqlen)
+    var output_cpu_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var output_gpu_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var x_cpu_h = List(
+        length=batch * dim * n_chunks * 2 * dstate, fill=Scalar[dtype](0)
+    )
+    var out_z_cpu_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var out_z_gpu_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var residual_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var u_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var delta_h = List(length=batch * dim * seqlen, fill=Scalar[dtype](0))
+    var A_h = List(length=dim * dstate, fill=Scalar[dtype](0))
+    var B_h = List(
+        length=batch * n_groups * dstate * seqlen, fill=Scalar[dtype](0)
+    )
+    var C_h = List(
+        length=batch * n_groups * dstate * seqlen, fill=Scalar[dtype](0)
+    )
     var D_size = dim if has_D else 0
-    var D_h = alloc[Scalar[dtype]](max(D_size, 1))
+    var D_h = List(length=max(D_size, 1), fill=Scalar[dtype](0))
     var z_size = batch * dim * seqlen if has_z else 0
-    var z_h = alloc[Scalar[dtype]](max(z_size, 1))
+    var z_h = List(length=max(z_size, 1), fill=Scalar[dtype](0))
     var delta_bias_size = dim if has_delta_bias else 0
-    var delta_bias_h = alloc[Scalar[dtype]](max(delta_bias_size, 1))
-    var gamma_h = alloc[Scalar[dtype]](dim)
+    var delta_bias_h = List(
+        length=max(delta_bias_size, 1), fill=Scalar[dtype](0)
+    )
+    var gamma_h = List(length=dim, fill=Scalar[dtype](0))
 
     # Initialize with random data
-    rand[dtype](u_h, batch * dim * seqlen)
-    rand[dtype](delta_h, batch * dim * seqlen)
-    rand[dtype](residual_h, batch * dim * seqlen)
-    rand[dtype](A_h, dim * dstate)
-    rand[dtype](B_h, batch * n_groups * dstate * seqlen)
-    rand[dtype](C_h, batch * n_groups * dstate * seqlen)
+    rand(u_h)
+    rand(delta_h)
+    rand(residual_h)
+    rand(A_h)
+    rand(B_h)
+    rand(C_h)
     if has_D:
-        rand[dtype](D_h, D_size)
+        rand(D_h)
     if has_z:
-        rand[dtype](z_h, z_size)
+        rand(z_h)
     if has_delta_bias:
-        rand[dtype](delta_bias_h, delta_bias_size)
-    rand[dtype](gamma_h, dim)
+        rand(delta_bias_h)
+    rand(gamma_h)
 
     # Initialize gamma to positive values
     for i in range(dim):
@@ -330,11 +337,8 @@ def run_ssd_combined_gpu[
             )
 
     # Reference implementation for numerical verification
-    var output_ref_h = alloc[Scalar[dtype]](flattened_size)
-    var out_z_ref_h = alloc[Scalar[dtype]](flattened_size)
-    for i in range(flattened_size):
-        output_ref_h[i] = Scalar[dtype](0)
-        out_z_ref_h[i] = Scalar[dtype](0)
+    var output_ref_h = List(length=flattened_size, fill=Scalar[dtype](0))
+    var out_z_ref_h = List(length=flattened_size, fill=Scalar[dtype](0))
 
     for b_idx in range(batch):
         for d_idx in range(dim):
@@ -424,26 +428,6 @@ def run_ssd_combined_gpu[
                 rtol=rtol,
             )
 
-    output_ref_h.free()
-    out_z_ref_h.free()
-
-    # Cleanup
-    output_cpu_h.free()
-    output_gpu_h.free()
-    x_cpu_h.free()
-    x_gpu_h.free()
-    out_z_cpu_h.free()
-    out_z_gpu_h.free()
-    residual_h.free()
-    u_h.free()
-    delta_h.free()
-    A_h.free()
-    B_h.free()
-    C_h.free()
-    D_h.free()
-    z_h.free()
-    delta_bias_h.free()
-    gamma_h.free()
     # Device buffers are automatically freed when they go out of scope
     _ = output_gpu_gpu^
     _ = x_gpu_gpu^

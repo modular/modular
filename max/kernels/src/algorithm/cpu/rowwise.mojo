@@ -29,8 +29,9 @@ Tier mapping CPU ↔ GPU:
 - **Inner-axis pointwise split-axis** (normalize-shaped, one long row):
   the row splits across workers, one `sync_parallelize` per phase.
   Mirrors the GPU K+1-launch pointwise split-K tier.
-- **Non-inner-axis tiled** (`emit_tile_width > 1`, `supports_tiled`): one
-  worker per slice; tile the innermost-non-axis dim with
+- **Non-inner-axis tiled** (`emit_tile_width > 1`, `supports_tiled`):
+  workers take slices, or column blocks of them when there are fewer
+  slices than workers; tile the innermost-non-axis dim with
   `W = simd_width` independent accumulators. Mirrors the GPU tiled
   tier.
 - **Non-inner-axis cooperative** (`emit_tile_width == 1`, `!supports_tiled`):
@@ -42,20 +43,17 @@ owns each output, so the monoid state is already final after `reduce`.
 """
 
 from std.atomic import Atomic
-from std.math import align_down, ceildiv
-from std.math.math import min as _min
-from std.memory import UnsafePointer, unsafe_memset_zero
-from std.memory import alloc as ptr_alloc
+from std.math import align_down, align_up, ceildiv, gcd
+from std.memory import alloc, Allocation, Layout, dealloc, unsafe_memset_zero
 from std.sys import size_of
 
-from std.utils.coord import Coord, coord_to_index_list
+from std.utils.coord import Coord
 
 from algorithm.rowwise_types import (
     Context,
     ContextParams,
     ReduceTier,
     RowBody,
-    RowCoord,
     _SPLITK_STATE_BYTES,
     _num_outputs_excluding_axis,
 )
@@ -65,6 +63,12 @@ from max.algorithm.backend.cpu.parallelize import (
 )
 from algorithm.reduce_op import ReduceOp, Reducer
 from max.algorithm.reduction import _get_nd_indices_from_flat_index
+
+# Each split-K slot holds one monoid state, so aligning the scratch to the slot
+# size aligns every state it holds.
+comptime _SplitkScratch = Layout[
+    UInt8, alignment=.of_bytes[_SPLITK_STATE_BYTES]()
+]
 
 
 # Gating constants for the CPU axis-split tier. Enable only when the
@@ -77,6 +81,34 @@ from max.algorithm.reduction import _get_nd_indices_from_flat_index
 # `_CPU_SPLITK_MIN_AXIS_PER_SPLIT` caps the split factor so each split
 # keeps enough work to amortize.
 comptime _CPU_SPLITK_MIN_AXIS = 262144
+
+
+@inline(.always)
+def _splitk_stripe(
+    axis_size: Int, num_splits: Int, split: Int, width: Int
+) -> Tuple[Int, Int]:
+    """Returns the `[lo, hi)` range of the reduce axis that `split` walks.
+
+    Stripes are an even share rounded up to a multiple of `width`, so every
+    vector starts on one: a fused concat keeps each vector inside one input
+    only then. The stripes tile `[0, axis_size)`; the last ones may be empty.
+
+    Args:
+        axis_size: Length of the reduce axis.
+        num_splits: The number of stripes.
+        split: The stripe's number.
+        width: The vector width.
+
+    Returns:
+        The stripe's bounds.
+    """
+    var stripe = align_up(ceildiv(axis_size, num_splits), width)
+    return (
+        min(split * stripe, axis_size),
+        min((split + 1) * stripe, axis_size),
+    )
+
+
 comptime _CPU_SPLITK_MIN_AXIS_PER_SPLIT = 32768
 comptime _CPU_SPLITK_MIN_SPLITS = 2
 # Split cap for the pointwise (normalize-shaped) split-axis tier. Each phase
@@ -85,20 +117,25 @@ comptime _CPU_SPLITK_MIN_SPLITS = 2
 comptime _CPU_POINTWISE_SPLIT_MAX_SPLITS = 8
 
 
-# Inner-axis cooperative tier, wide-accumulator (opt-in via `associative`).
+# Inner-axis cooperative tier, wide-accumulator (reduce-shaped bodies).
 # The `reduce` else-branch issues `UNROLL` `state.accumulate` calls per block
 # into ONE monoid state, forming a depth-`UNROLL` serial `acc += v_u`
 # dependency chain (add-latency-bound → ~half bandwidth on large contiguous
 # rows). Widening the monoid *width* (NOT its dtype — accumulation stays in the
 # input dtype) to `_CPU_ILP_ACCUMULATORS * simd_width` makes each link
 # `_CPU_ILP_ACCUMULATORS`-way lane-parallel, recovering the ILP the legacy
-# inner reducer got from its `SIMD[dtype, UNROLL*simd_width]` fat vector. Only
-# additive reductions (sum/mean) opt in — the wider bf16 reassociation stays in
-# tolerance (and is closer to legacy's own wide bf16 accumulator); product's
-# bf16 numerics can't widen safely, and max/min gain nothing. Row-size gated so
-# small rows keep native width; decoupled from the non-inner tiled tier.
+# inner reducer got from its `SIMD[dtype, UNROLL*simd_width]` fat vector. Every
+# monoid is already reordered across its `simd_width` lanes, so a wider one
+# reorders no differently. Row-size gated so small rows keep native width;
+# decoupled from the non-inner tiled tier.
 comptime _CPU_ILP_ACCUMULATORS = 4
+# How much `launch` may widen a long row's accumulator; `_rowwise` reads it to
+# tell when a width limit allows that widening.
+comptime CPU_WIDE_ACCUMULATOR_FACTOR = _CPU_ILP_ACCUMULATORS
 comptime _CPU_WIDE_ACC_MIN_ROW = 2048
+# Non-inner tiers: the fewest output columns a worker takes from a slice when
+# slices alone can't keep every worker busy.
+comptime _CPU_NONINNER_MIN_BLOCK_COLUMNS = 64
 
 
 # ===-----------------------------------------------------------------------===#
@@ -186,11 +223,14 @@ struct SerialReducer(Reducer, TrivialRegisterPassable):
 @inline(.always)
 def _simd_walk_unrolled[
     W: Int,
-    rank: Int,
     //,
     axis: Int,
-    TileFn: ImplicitlyCopyable & (def[ws: Int](RowCoord[rank]) -> None),
-](mut coords: RowCoord[rank], lo: Int, hi: Int, tile_fn: TileFn):
+](
+    mut coords: Coord,
+    lo: Int,
+    hi: Int,
+    tile_fn: Some[ImplicitlyCopyable & (def[ws: Int](type_of(coords)) -> None)],
+):
     """8-way-unrolled SIMD walk over `[lo, hi)` along `axis`, then SIMD
     and scalar tails. Shared by the split-axis tier (`[lo, hi)` a
     per-worker stripe) and the inner-axis cooperative tier
@@ -205,15 +245,15 @@ def _simd_walk_unrolled[
     var k = lo
     while k < simd_unrolled:
         comptime for u in range(UNROLL):
-            coords.write_axis[axis](k + u * W)
+            coords.replace_dynamic[axis](k + u * W)
             tile_fn[W](coords)
         k += W_U
     while k < simd_aligned:
-        coords.write_axis[axis](k)
+        coords.replace_dynamic[axis](k)
         tile_fn[W](coords)
         k += W
     while k < hi:
-        coords.write_axis[axis](k)
+        coords.replace_dynamic[axis](k)
         tile_fn[1](coords)
         k += 1
 
@@ -222,17 +262,16 @@ def _simd_walk_unrolled[
 def _simd_walk_unrolled[
     State: ReduceOp,
     W: Int,
-    rank: Int,
     //,
     axis: Int,
-    TileFn: ImplicitlyCopyable
-    & (def[ws: Int](mut State, RowCoord[rank]) -> None),
 ](
-    mut coords: RowCoord[rank],
+    mut coords: Coord,
     lo: Int,
     hi: Int,
     mut state: State,
-    tile_fn: TileFn,
+    tile_fn: Some[
+        ImplicitlyCopyable & (def[ws: Int](mut State, type_of(coords)) -> None)
+    ],
 ):
     """State-carrying overload of `_simd_walk_unrolled` — see there for
     the tier-sharing rationale."""
@@ -244,15 +283,15 @@ def _simd_walk_unrolled[
     var k = lo
     while k < simd_unrolled:
         comptime for u in range(UNROLL):
-            coords.write_axis[axis](k + u * W)
+            coords.replace_dynamic[axis](k + u * W)
             tile_fn[W](state, coords)
         k += W_U
     while k < simd_aligned:
-        coords.write_axis[axis](k)
+        coords.replace_dynamic[axis](k)
         tile_fn[W](state, coords)
         k += W
     while k < hi:
-        coords.write_axis[axis](k)
+        coords.replace_dynamic[axis](k)
         tile_fn[1](state, coords)
         k += 1
 
@@ -260,14 +299,14 @@ def _simd_walk_unrolled[
 @inline(.always)
 def reduce[
     params: ContextParams,
-    rank: Int,
     //,
-    TileFn: ImplicitlyCopyable & (def[ws: Int](RowCoord[rank]) -> None),
 ](
-    row_coords: RowCoord[rank],
+    row_coords: Coord,
     axis_size: Int,
     ctx: Context[params],
-    tile_fn: TileFn,
+    tile_fn: Some[
+        ImplicitlyCopyable & (def[ws: Int](type_of(row_coords)) -> None)
+    ],
 ):
     """Drives `tile_fn` over the reduce axis, CPU-side, with no monoid
     state — pure per-tile iteration for map/emit terminals (see the
@@ -278,7 +317,6 @@ def reduce[
 
     Parameters:
         params: Comptime dispatch parameters.
-        TileFn: The value-closure type of `tile_fn`.
 
     Args:
         row_coords: The current row's coords.
@@ -290,21 +328,24 @@ def reduce[
     var coords = row_coords
 
     comptime if ctx._tier == ReduceTier.Splitk:
-        var num_splits = Int(ctx._blocks_per_row)
-        var split = Int(ctx._block_in_row)
-        var stripe = ceildiv(axis_size, num_splits)
-        var lo = split * stripe
-        var hi = _min((split + 1) * stripe, axis_size)
-        _simd_walk_unrolled[W=ctx.simd_width, rank=rank, axis=ctx.axis](
+        var stripe = _splitk_stripe(
+            axis_size,
+            Int(ctx._blocks_per_row),
+            Int(ctx._block_in_row),
+            ctx.simd_width,
+        )
+        var lo = stripe[0]
+        var hi = stripe[1]
+        _simd_walk_unrolled[W=ctx.simd_width, axis=ctx.axis](
             coords, lo, hi, tile_fn
         )
     elif ctx.emit_tile_width > 1:
         comptime W = ctx.emit_tile_width
         for k in range(axis_size):
-            coords.write_axis[ctx.axis](k)
+            coords.replace_dynamic[ctx.axis](k)
             tile_fn[W](coords)
     else:
-        _simd_walk_unrolled[W=ctx.simd_width, rank=rank, axis=ctx.axis](
+        _simd_walk_unrolled[W=ctx.simd_width, axis=ctx.axis](
             coords, 0, axis_size, tile_fn
         )
 
@@ -313,16 +354,16 @@ def reduce[
 def reduce[
     State: ReduceOp,
     params: ContextParams,
-    rank: Int,
     //,
-    TileFn: ImplicitlyCopyable
-    & (def[ws: Int](mut State, RowCoord[rank]) -> None),
 ](
-    row_coords: RowCoord[rank],
+    row_coords: Coord,
     axis_size: Int,
     ctx: Context[params],
     mut state: State,
-    tile_fn: TileFn,
+    tile_fn: Some[
+        ImplicitlyCopyable
+        & (def[ws: Int](mut State, type_of(row_coords)) -> None)
+    ],
 ):
     """Drives `tile_fn` over the reduce axis, CPU-side.
 
@@ -347,7 +388,6 @@ def reduce[
     Parameters:
         State: The monoid type being accumulated.
         params: Comptime dispatch parameters.
-        TileFn: The value-closure type of `tile_fn`.
 
     Args:
         row_coords: The current row's coords.
@@ -372,24 +412,25 @@ def reduce[
         # workers, so worker 0 walks the whole row alone (see `pjoin`).
         comptime fits = size_of[State.Single]() <= _SPLITK_STATE_BYTES
         var num_splits = Int(ctx._blocks_per_row) if fits else 1
-        var split = Int(ctx._block_in_row)
-        var stripe = ceildiv(axis_size, num_splits)
-        var lo = _min(split * stripe, axis_size)
-        var hi = _min((split + 1) * stripe, axis_size)
-        _simd_walk_unrolled[W=ctx.simd_width, rank=rank, axis=ctx.axis](
+        var stripe = _splitk_stripe(
+            axis_size, num_splits, Int(ctx._block_in_row), ctx.simd_width
+        )
+        var lo = stripe[0]
+        var hi = stripe[1]
+        _simd_walk_unrolled[W=ctx.simd_width, axis=ctx.axis](
             coords, lo, hi, state, tile_fn
         )
     elif ctx.emit_tile_width > 1:
         comptime W = ctx.emit_tile_width
         for k in range(axis_size):
-            coords.write_axis[ctx.axis](k)
+            coords.replace_dynamic[ctx.axis](k)
             tile_fn[W](state, coords)
     else:
         # 8-way unrolled SIMD walk along the whole axis (unroll factor
         # from `_reduce_along_inner_dimension`); the unroll lets the OoO
         # core overlap loads + reduces. Shared with the split-axis tier
         # above via `_simd_walk_unrolled` — same walk, `[0, axis_size)`.
-        _simd_walk_unrolled[W=ctx.simd_width, rank=rank, axis=ctx.axis](
+        _simd_walk_unrolled[W=ctx.simd_width, axis=ctx.axis](
             coords, 0, axis_size, state, tile_fn
         )
 
@@ -445,7 +486,9 @@ def pjoin[
             var num_splits = Int(ctx._blocks_per_row)
             var split = Int(ctx._block_in_row)
             ctx.row_partial[State.Single](split)[0] = sc
-            var counter_ptr = ctx._counters_base + Int(ctx._row_idx)
+            var counter_ptr = ctx._counters_base.unsafe_offset(
+                Int(ctx._row_idx)
+            )
             # `fetch_add` returns the prior value; `prev + 1 == num_splits`
             # means this worker arrived last.
             var prev = Atomic[Int32].fetch_add(counter_ptr, Int32(1))
@@ -568,9 +611,10 @@ def launch[
     axis: Int,
     simd_width: Int,
     supports_tiled: Bool = False,
-    associative: Bool = False,
+    reduce_shaped: Bool = False,
     supports_splitk: Bool = False,
     num_phases: Int = 0,
+    max_simd_width: Int = 0,
 ](body: Body, shape: Coord) raises:
     """Top-level CPU scaffolder. Picks the tier from `axis` and
     `supports_tiled`, parallelizes over outputs (or output tiles), and
@@ -580,9 +624,10 @@ def launch[
 
     - **Inner axis** (`axis == rank - 1`) — one worker per row,
       vectorize within the row at `simd_width`. `emit_tile_width = 1`.
-    - **Non-inner axis** with `supports_tiled` — one worker per slice;
-      each walks the innermost-non-axis dim in `simd_width` tiles, with
-      a scalar tail for the remainder. `emit_tile_width = simd_width`.
+    - **Non-inner axis** with `supports_tiled` — workers take slices, or
+      column blocks of them when there are fewer slices than workers;
+      each walks its columns in `simd_width` tiles, with a scalar tail
+      for the remainder. `emit_tile_width = simd_width`.
     - **Non-inner axis** without `supports_tiled` — one worker per
       output, scalar reduce. `emit_tile_width = 1`.
 
@@ -595,12 +640,11 @@ def launch[
             (`emit_tile_width > 1`). Single-output reductions (`reduce_sum`,
             …) set this `True`; multi-output kernels (softmax,
             layernorm) set it `False`.
-        associative: Opt in the inner-axis cooperative tier's wide
-            (`_CPU_ILP_ACCUMULATORS * simd_width`) same-dtype accumulator
-            for rows `>= _CPU_WIDE_ACC_MIN_ROW`, breaking the serial
-            accumulate dependency chain. Additive reductions
-            (`reduce_sum`, `reduce_mean`) set this `True`; everything
-            else keeps the native width.
+        reduce_shaped: Whether the body is reduce-shaped (one output per
+            row). Only then does the inner-axis cooperative tier widen the
+            accumulator to `_CPU_ILP_ACCUMULATORS * simd_width` lanes for
+            rows `>= _CPU_WIDE_ACC_MIN_ROW`, breaking the serial accumulate
+            dependency chain.
         supports_splitk: Whether the body can run in the inner-axis
             split-axis tier, where only the last worker to arrive sees the
             joined state. Reduce-shaped bodies set this `True`;
@@ -609,6 +653,8 @@ def launch[
             tier: `num_phases - 1` dependent reduces, then the
             per-element write, each run as its own `sync_parallelize`.
             `<= 1` disables it.
+        max_simd_width: The widest load the body may take, `0` for any;
+            the wide-accumulator path widens only up to it.
 
     Args:
         body: The per-row computation. Receives a `Context` and the
@@ -622,9 +668,8 @@ def launch[
     comptime rank = shape.rank
     comptime effective_simd = simd_width
 
-    var shape_il = coord_to_index_list(shape)
-    var axis_size = shape_il[axis]
-    var total_size = shape_il.flattened_length()
+    var axis_size = Int(shape[axis])
+    var total_size = Int(shape.product())
     # `num_outputs` is the product of every dim other than `axis`, so it
     # stays well-defined when the reduce axis itself is empty
     # (`axis_size == 0`) — unlike `total_size // axis_size`, which is a
@@ -656,7 +701,7 @@ def launch[
         # split keeps enough work to amortize.
         var splits_pool = num_workers // num_outputs if num_outputs > 0 else 1
         var splits_axis = axis_size // _CPU_SPLITK_MIN_AXIS_PER_SPLIT
-        var splits_per_row = _min(splits_pool, splits_axis)
+        var splits_per_row = min(splits_pool, splits_axis)
 
         comptime if num_phases > 1:
             # Only a single row splits: with two or more rows the
@@ -664,8 +709,8 @@ def launch[
             # phase launches plus the lost per-core cache locality between
             # phases outweigh the added parallelism (f32 measured 1.4-2x
             # slower from 4 rows up on a 2-socket, 192-thread host).
-            var phased_splits = _min(
-                _min(num_workers, axis_size // _CPU_SPLITK_MIN_AXIS_PER_SPLIT),
+            var phased_splits = min(
+                min(num_workers, axis_size // _CPU_SPLITK_MIN_AXIS_PER_SPLIT),
                 _CPU_POINTWISE_SPLIT_MAX_SPLITS,
             )
             if (
@@ -690,16 +735,16 @@ def launch[
                 var total_workers = num_outputs * num_splits
                 # No memset: slot [row, reduce, split] is written in its
                 # reduce's partial phase before any combine reads it.
-                var phased_buf = rebind[
-                    UnsafePointer[UInt8, MutUntrackedOrigin]
-                ](
-                    ptr_alloc[UInt8](
-                        num_outputs
-                        * (num_phases - 1)
-                        * num_splits
-                        * _SPLITK_STATE_BYTES
-                    )
+                var phased_layout = _SplitkScratch(
+                    length=num_outputs
+                    * (num_phases - 1)
+                    * num_splits
+                    * _SPLITK_STATE_BYTES
                 )
+                # SAFETY: `Context` holds untracked pointers. The `dealloc`
+                # after the phase loop frees this buffer once every worker
+                # has joined.
+                var phased_buf = alloc(phased_layout).unsafe_leak()
 
                 for phase in range(num_phases):
 
@@ -711,25 +756,29 @@ def launch[
                     }:
                         var row_idx, split_idx = divmod(w, num_splits)
                         var row_coords = _get_nd_indices_from_flat_index(
-                            row_idx, shape_il, axis
+                            row_idx, shape, axis
                         )
                         var ctx = Context[params_phased](
                             partials_base=phased_buf,
-                            counters_base=UnsafePointer[
-                                Int32, MutUntrackedOrigin
-                            ](unsafe_from_address=1),
+                            counters_base=MutPointer[Int32, MutUntrackedOrigin](
+                                unsafe_from_address=1
+                            ),
                             blocks_per_row=Int32(num_splits),
                             block_in_row=Int32(split_idx),
                             row_idx=Int32(row_idx),
                             is_last_block=False,
                             phase=Int32(phase),
                         )
-                        body[params_phased](
-                            Coord(row_coords.canonicalize()), ctx
-                        )
+                        body[params_phased](row_coords, ctx)
 
                     sync_parallelize(phase_worker, total_workers)
-                phased_buf.free()
+                # SAFETY: `phased_buf` came from `alloc(phased_layout)`, and
+                # every worker that used it has joined.
+                dealloc(
+                    Allocation(
+                        unsafe_owned_ptr=phased_buf, layout=phased_layout
+                    )
+                )
                 return
 
         if (
@@ -757,13 +806,14 @@ def launch[
             # Heap scratch: per-row counter + per-(row,split) partial
             # slot. Both freed at the end of the function.
             var partials_size = num_outputs * num_splits * _SPLITK_STATE_BYTES
-            var partials_buf = rebind[UnsafePointer[UInt8, MutUntrackedOrigin]](
-                ptr_alloc[UInt8](partials_size)
-            )
+            var partials_layout = _SplitkScratch(length=partials_size)
+            # SAFETY: `Context` holds untracked pointers. The `dealloc`s after
+            # `sync_parallelize` free both buffers once every worker has
+            # joined.
+            var partials_buf = alloc(partials_layout).unsafe_leak()
             unsafe_memset_zero(partials_buf, partials_size)
-            var counters_buf = rebind[UnsafePointer[Int32, MutUntrackedOrigin]](
-                ptr_alloc[Int32](num_outputs)
-            )
+            var counters_layout = Layout[Int32](length=num_outputs)
+            var counters_buf = alloc(counters_layout).unsafe_leak()
             unsafe_memset_zero(counters_buf, num_outputs)
 
             @inline(.always)
@@ -778,7 +828,7 @@ def launch[
             }:
                 var row_idx, split_idx = divmod(w, num_splits)
                 var row_coords = _get_nd_indices_from_flat_index(
-                    row_idx, shape_il, axis
+                    row_idx, shape, axis
                 )
                 var ctx = Context[params_splitk](
                     partials_base=partials_buf,
@@ -788,20 +838,29 @@ def launch[
                     row_idx=Int32(row_idx),
                     is_last_block=False,
                 )
-                body[params_splitk](Coord(row_coords.canonicalize()), ctx)
+                body[params_splitk](row_coords, ctx)
 
             sync_parallelize(split_worker, total_workers)
-            partials_buf.free()
-            counters_buf.free()
+            # SAFETY: Each buffer came from `alloc` with the layout it is
+            # rebuilt with, and every worker that used them has joined.
+            dealloc(
+                Allocation(
+                    unsafe_owned_ptr=partials_buf, layout=partials_layout
+                )
+            )
+            dealloc(
+                Allocation(
+                    unsafe_owned_ptr=counters_buf, layout=counters_layout
+                )
+            )
         else:
             # ---- cooperative tier (one worker per row) ----
             # Clamp worker count to `num_outputs` to avoid paying
-            # sync_parallelize per-worker setup for empty slots (legacy
-            # `_argn` does this too). Without it, (32, 128256) on a
-            # 96-thread pool launches 96 workers, 64 of which return
-            # immediately — ~700μs of empty-worker setup, larger than
-            # the reduction itself.
-            var actual_workers = _min(num_workers, num_outputs)
+            # sync_parallelize per-worker setup for empty slots. Without
+            # it, (32, 128256) on a 96-thread pool launches 96 workers, 64
+            # of which return immediately — ~700μs of empty-worker setup,
+            # larger than the reduction itself.
+            var actual_workers = min(num_workers, num_outputs)
             var chunk = ceildiv(num_outputs, actual_workers)
 
             @inline(.always)
@@ -809,29 +868,39 @@ def launch[
                 @inline(.always)
                 def row_worker(w: Int) {var body, imm}:
                     var start = w * chunk
-                    var end = _min((w + 1) * chunk, num_outputs)
+                    var end = min((w + 1) * chunk, num_outputs)
                     if start >= end:
                         return
                     var ctx = Context[params].empty()
                     for flat_idx in range(start, end):
                         var row_coords = _get_nd_indices_from_flat_index(
-                            flat_idx, shape_il, axis
+                            flat_idx, shape, axis
                         )
-                        body[params](Coord(row_coords.canonicalize()), ctx)
+                        body[params](row_coords, ctx)
 
                 sync_parallelize(row_worker, actual_workers)
 
-            # Opt-in wide-bf16-accumulator path for large rows (`associative`,
-            # sum/mean only): a `_CPU_ILP_ACCUMULATORS * simd_width`-wide monoid
-            # (same dtype) breaks the serial `acc += v_u` chain into lane-
-            # parallel adds, recovering bandwidth. Small rows and non-opted-in
-            # ops (product/max/min/arg) run the native `params_scalar` width.
-            comptime if associative and effective_simd > 1 and _CPU_ILP_ACCUMULATORS > 1:
+            # Wide-accumulator path for large rows: a
+            # `_CPU_ILP_ACCUMULATORS * simd_width`-wide monoid (same dtype)
+            # breaks the serial accumulate chain into lane-parallel steps,
+            # recovering bandwidth. Small rows run the native width.
+            # A width limit (`max_simd_width`) caps the widening too.
+            comptime wide_simd = (
+                effective_simd * _CPU_ILP_ACCUMULATORS if max_simd_width
+                == 0 else min(
+                    effective_simd * _CPU_ILP_ACCUMULATORS, max_simd_width
+                )
+            )
+            comptime if (
+                reduce_shaped
+                and effective_simd > 1
+                and wide_simd > effective_simd
+            ):
                 comptime params_wide = ContextParams(
                     axis=axis,
                     emit_tile_width=1,
                     BLOCK_SIZE=1,
-                    simd_width=effective_simd * _CPU_ILP_ACCUMULATORS,
+                    simd_width=wide_simd,
                     target="cpu",
                 )
                 if axis_size >= _CPU_WIDE_ACC_MIN_ROW:
@@ -840,14 +909,31 @@ def launch[
             run_coop[params_scalar]()
     else:
         comptime inner_axis = rank - 1
-        var inner_dim = shape_il[inner_axis]
+        var inner_dim = Int(shape[inner_axis])
         # `num_outputs // inner_dim` rather than `total_size // (axis_size *
         # inner_dim)`: the latter is `0 // 0` when `axis_size == 0`.
         # `inner_dim` is one of the dims `num_outputs` multiplies over (it
         # isn't `axis` in this non-inner-axis branch), so `num_outputs > 0`
         # (checked above) guarantees `inner_dim > 0` here.
         var slice_size = num_outputs // inner_dim
-        var chunk = ceildiv(slice_size, num_workers)
+        comptime W = effective_simd
+        # Work items are column blocks of slices. With fewer slices than
+        # workers, as for a reduction over the outermost axis, each slice's
+        # innermost dim splits into blocks of a multiple of `W` columns.
+        var blocks_per_slice = 1
+        if slice_size < num_workers:
+            # `slice_size * blocks_per_slice` is then a multiple of the
+            # workers, so each one walks the same share of a slice.
+            blocks_per_slice = max(
+                1,
+                min(
+                    num_workers // gcd(num_workers, slice_size),
+                    inner_dim // _CPU_NONINNER_MIN_BLOCK_COLUMNS,
+                ),
+            )
+        var block_columns = align_up(ceildiv(inner_dim, blocks_per_slice), W)
+        blocks_per_slice = ceildiv(inner_dim, block_columns)
+        var chunk = ceildiv(slice_size * blocks_per_slice, num_workers)
 
         # NON-inner axis. Two sub-tiers, mirroring the GPU non-inner split:
         #
@@ -873,7 +959,6 @@ def launch[
             simd_width=1,
             target="cpu",
         )
-        comptime W = effective_simd
         comptime params_tiled = ContextParams(
             axis=axis,
             emit_tile_width=W,
@@ -884,33 +969,39 @@ def launch[
 
         @inline(.always)
         def slice_worker(w: Int) {var body, imm}:
-            var s_start = w * chunk
-            var s_end = _min((w + 1) * chunk, slice_size)
-            if s_start >= s_end:
+            var item_start = w * chunk
+            var item_end = min((w + 1) * chunk, slice_size * blocks_per_slice)
+            if item_start >= item_end:
                 return
             var ctx_scalar = Context[params_scalar_strided].empty()
-            for s in range(s_start, s_end):
+            for item in range(item_start, item_end):
+                var s, block = divmod(item, blocks_per_slice)
                 # Compute the slice's coords ONCE, then mutate
                 # `coords[inner_axis]` per tile/column. Flat encoding matches
                 # the legacy outer-dim reducer: `flat = s * inner_dim` with
                 # skip_dim=axis decodes to `coords[axis] = 0`,
                 # `coords[inner_axis] = 0`, other dims from the slice.
-                var slice_coords = _get_nd_indices_from_flat_index(
-                    s * inner_dim, shape_il, axis
-                ).canonicalize()
-                var k = 0
+                var slice_coords = _get_nd_indices_from_flat_index[
+                    out_dtype=DType.int
+                ](s * inner_dim, shape, axis)
+                var k = block * block_columns
+                var k_end = min(k + block_columns, inner_dim)
                 comptime if supports_tiled and W > 1:
                     var ctx_tiled = Context[params_tiled].empty()
-                    var bulk = align_down(inner_dim, W)
+                    var bulk = k + align_down(k_end - k, W)
                     while k < bulk:
-                        slice_coords[inner_axis] = k
-                        body[params_tiled](Coord(slice_coords), ctx_tiled)
+                        slice_coords.replace_dynamic[inner_axis](
+                            Scalar[DType.int](k)
+                        )
+                        body[params_tiled](slice_coords, ctx_tiled)
                         k += W
                 # Scalar tail: the odd `inner_dim % W` remainder, or every
                 # column when the tiled tier is comptime-disabled.
-                while k < inner_dim:
-                    slice_coords[inner_axis] = k
-                    body[params_scalar_strided](Coord(slice_coords), ctx_scalar)
+                while k < k_end:
+                    slice_coords.replace_dynamic[inner_axis](
+                        Scalar[DType.int](k)
+                    )
+                    body[params_scalar_strided](slice_coords, ctx_scalar)
                     k += 1
 
         sync_parallelize(slice_worker, num_workers)

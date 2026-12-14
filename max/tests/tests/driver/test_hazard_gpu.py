@@ -14,9 +14,10 @@
 
 Precision is only observable on a device whose queue can be stalled from the
 host. Each test gates the default queue with a host-signalled
-``CompletionFlag`` and places the producing write *ahead* of that gate, so the
-producer finishes on its own: a read that returns while the gate is held was
-scoped to that producer, and one that blocks drained the device instead.
+``CompletionFlag`` and places the producing write *ahead* of that gate, and
+lets it finish before the gate engages: a read that returns while the gate is
+held was scoped to that producer, and one that blocks drained the device
+instead.
 
 Each test carries a positive control -- a full ``device.synchronize()`` on a
 second thread, required to stay blocked -- so a gate that stopped engaging
@@ -107,6 +108,10 @@ def _read_ahead_of_a_gate(
     control_completed_while_gated = True
     try:
         enqueue_write()
+        # CI GPUs are shared, so the producer can take longer than the hold.
+        # Let it land first: a scoped read then returns at once, and a read
+        # that drains the device still blocks on the gate.
+        queue.record_event().synchronize()
         queue.wait_for_host_value(flag, 1)
         unrelated_dst.inplace_copy_from(unrelated_src)
         worker_thread.start()
@@ -170,11 +175,13 @@ def test_a_borrowed_handle_inherits_its_parents_history(
     """A borrowed handle carries a copy of the parent's record, so a copy
     issued through it is stamped and the read stays scoped to that copy.
     """
-    staging = Buffer(
+    # A borrowed handle owns no memory, so `owner` keeps it allocated for the
+    # whole test, as the graph's arena does in production.
+    owner = Buffer(
         dtype=DType.int32, shape=[4], device=gpu, usage=Usage.STAGING
     )
     src = Buffer.from_numpy(_SENTINEL).to(gpu)
-    (staging,) = _release_buffers_to_borrowed([staging])
+    (staging,) = _release_buffers_to_borrowed([owner])
     assert staging._host_hazard_tracked
 
     completed_while_gated, value = _read_ahead_of_a_gate(

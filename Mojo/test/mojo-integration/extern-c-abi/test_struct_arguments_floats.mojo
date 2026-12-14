@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# C reference: c_abi_test_float_structs.c
 # RUN: mkdir -p %t.dir
 # RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_floats
 # RUN: %t.dir/test_floats | FileCheck %s
@@ -18,9 +17,6 @@
 from std.ffi import external_call
 
 
-# ============================================================================
-# 4-byte float struct (single Float32)
-# ============================================================================
 @fieldwise_init
 struct FloatStruct4(TrivialRegisterPassable):
     var f: Float32
@@ -35,9 +31,6 @@ def test_float_4byte():
 # CHECK: float_4byte: 11.5
 
 
-# ============================================================================
-# 8-byte float struct (two Float32)
-# ============================================================================
 @fieldwise_init
 struct FloatStruct8(TrivialRegisterPassable):
     var f1: Float32
@@ -53,9 +46,6 @@ def test_float_8byte():
 # CHECK: float_8byte: 11.5 21.5
 
 
-# ============================================================================
-# 8-byte double struct (single Float64)
-# ============================================================================
 @fieldwise_init
 struct DoubleStruct8(TrivialRegisterPassable):
     var d: Float64
@@ -70,9 +60,6 @@ def test_double_8byte():
 # CHECK: double_8byte: 101.25
 
 
-# ============================================================================
-# 12-byte float struct (three Float32)
-# ============================================================================
 @fieldwise_init
 struct FloatStruct12(TrivialRegisterPassable):
     var f1: Float32
@@ -89,9 +76,6 @@ def test_float_12byte():
 # CHECK: float_12byte: 11.5 21.5 31.5
 
 
-# ============================================================================
-# 16-byte float struct (four Float32)
-# ============================================================================
 @fieldwise_init
 struct FloatStruct16(TrivialRegisterPassable):
     var f1: Float32
@@ -109,9 +93,6 @@ def test_float_16byte():
 # CHECK: float_16byte: 11.5 21.5 31.5 41.5
 
 
-# ============================================================================
-# 16-byte double struct (two Float64)
-# ============================================================================
 @fieldwise_init
 struct DoubleStruct16(TrivialRegisterPassable):
     var d1: Float64
@@ -127,9 +108,6 @@ def test_double_16byte():
 # CHECK: double_16byte: 101.25 201.25
 
 
-# ============================================================================
-# 17-byte float struct (four Float32 + UInt8) - MEMORY class
-# ============================================================================
 @fieldwise_init
 struct FloatStruct17(TrivialRegisterPassable):
     var f1: Float32
@@ -155,9 +133,6 @@ def test_float_17byte():
 # CHECK: float_17byte: 11.5 21.5 31.5 41.5 101
 
 
-# ============================================================================
-# 33-byte float struct (eight Float32 + UInt8) - MEMORY class
-# ============================================================================
 @fieldwise_init
 struct FloatStruct33(TrivialRegisterPassable):
     var f1: Float32
@@ -191,13 +166,9 @@ def test_float_33byte():
 # CHECK: float_33byte: 2.5 3.5 4.5 5.5 6.5 7.5 8.5 9.5 11
 
 
-# ============================================================================
-# 12-byte heterogeneous float struct (Float32 + Float64) - Non-HFA
 # ARM64 AAPCS: Mixed float types (f32 ≠ f64) violate HFA homogeneity
 # requirement, so this is NOT an HFA and must use GPR (integer) coercion.
-# C layout: {float f; /* 4 bytes padding */ double d;} = 16 bytes
 # On ARM64: IntegerPair (two i64 in X0, X1)
-# ============================================================================
 @fieldwise_init
 struct MixedFloat32Float64(TrivialRegisterPassable):
     var f: Float32
@@ -213,13 +184,8 @@ def test_mixed_f32_f64():
 # CHECK: mixed_f32_f64: 11.5 101.25
 
 
-# ============================================================================
-# 12-byte heterogeneous float struct (Float64 + Float32) - Non-HFA
 # ARM64 AAPCS: Like above, but reversed field order to test that
 # heterogeneity is detected regardless of field ordering.
-# C layout: {double d; float f; /* 4 bytes padding */} = 16 bytes
-# On ARM64: IntegerPair (two i64 in X0, X1)
-# ============================================================================
 @fieldwise_init
 struct MixedFloat64Float32(TrivialRegisterPassable):
     var d: Float64
@@ -235,12 +201,9 @@ def test_mixed_f64_f32():
 # CHECK: mixed_f64_f32: 101.25 11.5
 
 
-# ============================================================================
-# 20-byte homogeneous float struct (5x Float32) - Non-HFA (exceeds field limit)
 # ARM64 AAPCS: HFAs are limited to at most 4 fields. With 5 fields, this
 # violates the field count limit and must be treated as a regular aggregate.
 # On ARM64: >16 bytes → passed by pointer (MEMORY class)
-# ============================================================================
 @fieldwise_init
 struct FiveFloats(TrivialRegisterPassable):
     var f1: Float32
@@ -259,23 +222,15 @@ def test_five_floats():
 # CHECK: five_floats: 2.5 3.5 4.5 5.5 6.5
 
 
-# ============================================================================
-# Main - run all tests
-# ============================================================================
 def main():
-    # Homogeneous float structs (valid HFAs or HFA-like)
     test_float_4byte()
     test_float_8byte()
     test_double_8byte()
     test_float_12byte()
     test_float_16byte()
     test_double_16byte()
-
-    # Large structs (>16 bytes, passed by pointer)
     test_float_17byte()
     test_float_33byte()
-
-    # Edge cases: heterogeneous and field-count violations
     test_mixed_f32_f64()
     test_mixed_f64_f32()
     test_five_floats()

@@ -28,6 +28,7 @@ from collections.abc import Mapping, Sequence
 from max.driver import Device
 from max.nn.kv_cache import KVCacheGroupId
 from max.nn.kv_cache.cache_params import (
+    TIERED_CONNECTOR_TYPES,
     KVCacheMemory,
     KVCacheParamInterface,
     KVConnectorType,
@@ -62,6 +63,7 @@ def create_connector(
     inherits ``rust_tiered``'s CUDA/HIP requirement.
 
     Args:
+        leaves: Leaf ids and the KV cache group each one belongs to.
         devices: Devices for the KV cache tensors (all participating devices).
         replica_kv_memory: Per-replica offload-ready KV memory units, one
             mapping per DP replica, keyed by the leaf ids ``params.leaves()``
@@ -98,15 +100,12 @@ def create_connector(
             local_block_store_endpoint=cfg.block_store_endpoint,
             devices=devices,
             params=params,
+            sequence_major_striping=cfg.sequence_major_striping,
         )
 
     # ``tiered`` is a backward-compatible alias for ``rust_tiered``, kept after
     # its Python implementation was deleted.
-    if connector in (
-        KVConnectorType.tiered,
-        KVConnectorType.rust_tiered,
-        KVConnectorType.mojo_tiered,
-    ):
+    if connector in TIERED_CONNECTOR_TYPES:
         from .tier_connector import TierConnector
 
         return TierConnector.create(

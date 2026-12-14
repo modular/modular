@@ -21,6 +21,7 @@
 #include "Config/Version.h"
 #include "Support/ErrorOr.h"
 #include "Support/LLVMCompilerForwardDecls.h"
+#include "Support/SymbolExport.h"
 #include "llvm/Support/MemoryBuffer.h"
 
 namespace M::KGEN {
@@ -164,7 +165,8 @@ struct MojoPrecompiledFileHeader {
 /// Write the bytecode for the given operation to the provided output stream as
 /// a Mojo package file. For streams where it matters, the given stream should
 /// be in "binary" mode.
-LogicalResult writePrecompiledFile(Operation *op, raw_ostream &os);
+MODULAR_CXX_EXPORT LogicalResult writePrecompiledFile(Operation *op,
+                                                      raw_ostream &os);
 
 /// Write the bytecode for the given operation to the provided output stream as
 /// a Mojo package file. For streams where it matters, the given stream should
@@ -187,10 +189,6 @@ struct MojoPrecompiledFileMLIRBuffer {
 /// Returns whether the memory buffer points to a valid Mojo pre-compiled File
 /// (.mojoc) file. Checks only the magic bytes at the beginning of the buffer.
 bool isMojoPrecompiledFile(llvm::MemoryBufferRef buffer);
-
-/// Returns whether the Mojo package (represented by its header) is compatible
-/// with the current compiler.
-bool isCompatiblePrecompiledFile(const MojoPrecompiledFileHeader &header);
 
 /// Returns whether the Mojo package (represented by its header) is compatible
 /// with the current compiler, and returns a message explaining any cause of
@@ -224,7 +222,7 @@ getMLIRBufferAndHeaderFromPrecompiledFile(llvm::MemoryBufferRef buffer);
 // or else an error if ignoreIncompatiblePrecompiledFiles is false. For
 // compressed packages, the returned MojoPrecompiledFileMLIRBuffer owns the
 // decompressed data.
-ErrorOr<MojoPrecompiledFileMLIRBuffer>
+MODULAR_CXX_EXPORT ErrorOr<MojoPrecompiledFileMLIRBuffer>
 getMLIRBufferFromPrecompiledFile(llvm::MemoryBufferRef buffer,
                                  bool ignoreIncompatiblePrecompiledFiles);
 

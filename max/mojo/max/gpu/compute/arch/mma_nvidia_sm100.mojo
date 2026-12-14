@@ -12,16 +12,17 @@
 # ===----------------------------------------------------------------------=== #
 """This module includes utilities for working with the SM100 MMA instructions."""
 
+from std.builtin._enum import EnumLike
 from std.os import abort
 from std.sys import size_of
 from std.sys._assembly import inlined_assembly
-from std.sys.info import _has_blackwell_tcgen05
+from std.sys.info import current_accelerator
 
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.compute.mma_operand_descriptor import MMAOperandDescriptor
 
-from std.utils.index import IndexList
-from std.hashlib.hasher import Hasher
+from std.utils.coord import DynamicCoord
+from std.hash.hasher import Hasher
 
 # ===----------------------------------------------------------------------=== #
 # MMA Instruction Descriptor
@@ -66,7 +67,7 @@ struct UMMAKind(
     # enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "KIND_TF32".value,
         "KIND_F16".value,
         "KIND_F8F6F4".value,
@@ -76,8 +77,8 @@ struct UMMAKind(
         "KIND_MXF4NVF4".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].size, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)
@@ -172,400 +173,6 @@ struct UMMAKind(
                 writer.write("kind::mxf4nvf4")
             case _:
                 writer.write("kind::unknown")
-
-
-@inline(.always)
-def _constrained_mma_m[
-    mma_m: Int,
-    mma_m_valid: Tuple[Int, Int],
-    mma_kind: UMMAKind,
-    /,
-    *,
-    use_cta_pair: Bool = False,
-]():
-    """Constrain the MMA M value based on the MMA valid range and use peer cta flag.
-
-    This function constrains the MMA M value to be within the valid range and returns the constrained value.
-    """
-
-    comptime using_pair_string = (
-        " when using pair cta." if use_cta_pair else " when not using pair cta."
-    )
-
-    comptime assert mma_m in mma_m_valid, String(
-        "Invalid MMA M: ",
-        mma_m,
-        " , MMA M has to be ",
-        mma_m_valid[0],
-        " or ",
-        mma_m_valid[1],
-        " for ",
-        mma_kind,
-        using_pair_string,
-    )
-
-
-@inline(.always)
-def _constrained_mma_n[
-    mma_n: Int,
-    mma_n_range: Tuple[Int, Int],
-    multiple_of: Int,
-    mma_kind: UMMAKind,
-    /,
-    *,
-    use_cta_pair: Bool = False,
-]():
-    """Constrain the MMA N value based on the MMA valid range and use peer cta flag.
-
-    This function constrains the MMA N value to be within the valid range and returns the constrained value.
-    """
-
-    comptime using_pair_string = (
-        " when using pair cta." if use_cta_pair else " when not using pair cta."
-    )
-
-    comptime lower_bound = mma_n_range[0]
-    comptime upper_bound = mma_n_range[1]
-
-    comptime assert (
-        mma_n >= lower_bound
-        and mma_n <= upper_bound
-        and mma_n % multiple_of == 0
-    ), String(
-        "Invalid MMA N: ",
-        mma_n,
-        " ,MMA N has to be between ",
-        lower_bound,
-        " and ",
-        upper_bound,
-        " and a multiple of ",
-        lower_bound % 8,
-        " for ",
-        mma_kind,
-        using_pair_string,
-    )
-
-
-@inline(.always)
-def _get_f16_mma_shape[
-    output_shape: IndexList[2, element_type=.uint32],
-    /,
-    *,
-    use_cta_pair: Bool = False,
-]() -> IndexList[3, element_type=.uint32]:
-    """Get the shape of the MMA instruction for F16 MMA kind.
-
-    This function returns the shape of the MMA instruction for F16 MMA kind.
-    """
-    comptime mma_m = output_shape[0]
-    comptime mma_n = output_shape[1]
-
-    comptime if not use_cta_pair:
-        _constrained_mma_m[
-            mma_m,
-            (64, 128),
-            UMMAKind.KIND_F16,
-            use_cta_pair=use_cta_pair,
-        ]()
-
-        comptime match mma_m:
-            case 64:
-                _constrained_mma_n[
-                    mma_n,
-                    (8, 256),
-                    8,
-                    UMMAKind.KIND_F16,
-                    use_cta_pair=use_cta_pair,
-                ]()
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 16)
-            case 128:
-                _constrained_mma_n[
-                    mma_n,
-                    (16, 256),
-                    16,
-                    UMMAKind.KIND_F16,
-                    use_cta_pair=use_cta_pair,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 16)
-            case _:
-                comptime assert False, String(
-                    "Invalid MMA shape: ", mma_m, mma_n
-                )
-
-    else:
-        _constrained_mma_m[
-            mma_m,
-            (128, 256),
-            UMMAKind.KIND_F16,
-            use_cta_pair=use_cta_pair,
-        ]()
-
-        comptime match mma_m:
-            case 128:
-                _constrained_mma_n[
-                    mma_n,
-                    (32, 256),
-                    32,
-                    UMMAKind.KIND_F16,
-                    use_cta_pair=use_cta_pair,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 16)
-            case 256:
-                _constrained_mma_n[
-                    mma_n,
-                    (32, 256),
-                    32,
-                    UMMAKind.KIND_F16,
-                    use_cta_pair=use_cta_pair,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 16)
-            case _:
-                comptime assert False, String(
-                    "Invalid MMA shape: ", mma_m, mma_n
-                )
-
-
-@inline(.always)
-def _get_tf32_mma_shape[
-    output_shape: IndexList[2, element_type=.uint32],
-    /,
-    *,
-    use_pair_cta: Bool = False,
-]() -> IndexList[3, element_type=.uint32]:
-    """Get the shape of the MMA instruction for TF32 MMA kind.
-
-    This function returns the shape of the MMA instruction for TF32 MMA kind.
-    """
-
-    comptime mma_m = output_shape[0]
-    comptime mma_n = output_shape[1]
-
-    comptime if not use_pair_cta:
-        _constrained_mma_m[
-            mma_m,
-            (64, 128),
-            UMMAKind.KIND_TF32,
-            use_cta_pair=use_pair_cta,
-        ]()
-
-        comptime match mma_m:
-            case 64:
-                _constrained_mma_n[
-                    mma_n,
-                    (8, 256),
-                    8,
-                    UMMAKind.KIND_TF32,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 8)
-            case 128:
-                _constrained_mma_n[
-                    mma_n,
-                    (16, 256),
-                    16,
-                    UMMAKind.KIND_TF32,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 8)
-            case _:
-                comptime assert False, String(
-                    "Invalid MMA shape: ", mma_m, mma_n
-                )
-    else:
-        _constrained_mma_m[
-            mma_m,
-            (128, 256),
-            UMMAKind.KIND_TF32,
-            use_cta_pair=use_pair_cta,
-        ]()
-
-        comptime match mma_m:
-            case 128:
-                _constrained_mma_n[
-                    mma_n,
-                    (32, 256),
-                    32,
-                    UMMAKind.KIND_TF32,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 8)
-            case 256:
-                _constrained_mma_n[
-                    mma_n,
-                    (32, 256),
-                    32,
-                    UMMAKind.KIND_TF32,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 8)
-            case _:
-                comptime assert False, String(
-                    "Invalid MMA shape: ", mma_m, mma_n
-                )
-
-
-@inline(.always)
-def _get_f8f6f4_mma_shape[
-    output_shape: IndexList[2, element_type=.uint32],
-    /,
-    *,
-    use_pair_cta: Bool = False,
-]() -> IndexList[3, element_type=.uint32]:
-    """Get the shape of the MMA instruction for F8F6F4 MMA kind.
-
-    This function returns the shape of the MMA instruction for F8F6F4 MMA kind.
-    """
-
-    comptime mma_m = output_shape[0]
-    comptime mma_n = output_shape[1]
-
-    comptime if not use_pair_cta:
-        _constrained_mma_m[
-            mma_m,
-            (64, 128),
-            UMMAKind.KIND_F8F6F4,
-            use_cta_pair=use_pair_cta,
-        ]()
-
-        comptime match mma_m:
-            case 64:
-                _constrained_mma_n[
-                    mma_n,
-                    (8, 256),
-                    8,
-                    UMMAKind.KIND_F8F6F4,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 32)
-            case 128:
-                _constrained_mma_n[
-                    mma_n,
-                    (16, 256),
-                    16,
-                    UMMAKind.KIND_F8F6F4,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 32)
-
-            case _:
-                comptime assert False, String(
-                    "Invalid MMA shape: ", mma_m, mma_n
-                )
-
-    else:
-        _constrained_mma_m[
-            mma_m,
-            (128, 256),
-            UMMAKind.KIND_F8F6F4,
-            use_cta_pair=use_pair_cta,
-        ]()
-
-        comptime match mma_m:
-            case 128:
-                _constrained_mma_n[
-                    mma_n,
-                    (32, 256),
-                    32,
-                    UMMAKind.KIND_F8F6F4,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 32)
-            case 256:
-                _constrained_mma_n[
-                    mma_n,
-                    (32, 256),
-                    32,
-                    UMMAKind.KIND_F8F6F4,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 32)
-            case _:
-                comptime assert False, String(
-                    "Invalid MMA shape: ", mma_m, mma_n
-                )
-
-
-@inline(.always)
-def _get_mxf8f6f4_mma_shape[
-    output_shape: IndexList[2, element_type=.uint32],
-    /,
-    *,
-    use_pair_cta: Bool = False,
-]() -> IndexList[3, element_type=.uint32]:
-    """Get the shape of the MMA instruction for MXF8F6F4 MMA kind.
-
-    This function returns the shape of the MMA instruction for MXF8F6F4 MMA kind.
-    """
-
-    comptime mma_m = output_shape[0]
-    comptime mma_n = output_shape[1]
-
-    comptime if not use_pair_cta:
-        _constrained_mma_m[
-            mma_m,
-            (128, -1),
-            UMMAKind.KIND_MXF8F6F4,
-            use_cta_pair=use_pair_cta,
-        ]()
-
-        comptime if mma_m == 128:
-            _constrained_mma_n[
-                mma_n,
-                (8, 256),
-                8,
-                UMMAKind.KIND_MXF8F6F4,
-                use_cta_pair=use_pair_cta,
-            ]()
-
-            return IndexList[3, element_type=.uint32](mma_m, mma_n, 32)
-
-        else:
-            comptime assert False, String("Invalid MMA shape: ", mma_m, mma_n)
-
-    else:
-        _constrained_mma_m[
-            mma_m,
-            (128, 256),
-            UMMAKind.KIND_MXF8F6F4,
-            use_cta_pair=use_pair_cta,
-        ]()
-
-        comptime match mma_m:
-            case 128:
-                _constrained_mma_n[
-                    mma_n,
-                    (16, 256),
-                    16,
-                    UMMAKind.KIND_MXF8F6F4,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 32)
-            case 256:
-                _constrained_mma_n[
-                    mma_n,
-                    (16, 256),
-                    16,
-                    UMMAKind.KIND_MXF8F6F4,
-                    use_cta_pair=use_pair_cta,
-                ]()
-
-                return IndexList[3, element_type=.uint32](mma_m, mma_n, 32)
-            case _:
-                comptime assert False, String(
-                    "Invalid MMA shape: ", mma_m, mma_n
-                )
 
 
 @inline(.always)
@@ -893,7 +500,7 @@ struct UMMAInsDescriptor[
         d_type: DType,
         a_type: DType,
         b_type: DType,
-        output_shape: IndexList[2, element_type=.uint32],
+        output_shape: DynamicCoord[.uint32, 2],
         /,
         *,
         transpose_a: Bool = False,
@@ -959,7 +566,7 @@ struct UMMAInsDescriptor[
         a_type: DType,
         b_type: DType,
         scale_type: DType,
-        output_shape: IndexList[2, element_type=.uint32],
+        output_shape: DynamicCoord[.uint32, 2],
         /,
         *,
         transpose_a: Bool = False,
@@ -1037,6 +644,24 @@ struct UMMAInsDescriptor[
 
         return Self(inst_desc.desc | sfb_bit)
 
+    def with_n(self, n: UInt32) -> Self:
+        """Returns this descriptor with its N dimension set to `n`.
+
+        N is bits 17-22, as `n >> 3`; every other field is kept, so a
+        run-time `n` narrows one instruction's B operand and accumulator
+        columns without building a new descriptor.
+
+        Args:
+            n: The N dimension: a multiple of 8 below 512 that the
+                instruction kind and CTA group accept.
+
+        Returns:
+            The updated descriptor.
+        """
+
+        comptime n_mask = UInt32(0x3F) << UInt32(17)
+        return Self((self.desc & ~n_mask) | ((n >> 3) << UInt32(17)))
+
 
 # ===----------------------------------------------------------------------=== #
 # MMA Shared Memory Descriptor
@@ -1111,7 +736,7 @@ struct MMASmemDescriptor(MMAOperandDescriptor, TrivialRegisterPassable):
         stride_byte_offset: Int,
         leading_byte_offset: Int,
         swizzle_mode: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
-    ](smem_ptr: Pointer[_, _, address_space=.SHARED]) -> Self:
+    ](smem_ptr: Pointer[_, _, address_space=.shared]) -> Self:
         """Create a descriptor for shared memory operand.
 
         Parameters:
@@ -1271,7 +896,7 @@ struct MMASmemDescriptorPair(TrivialRegisterPassable):
         stride_byte_offset: Int,
         leading_byte_offset: Int,
         swizzle_mode: TensorMapSwizzle = TensorMapSwizzle.SWIZZLE_NONE,
-    ](smem_ptr: Pointer[_, _, address_space=.SHARED],) -> Self:
+    ](smem_ptr: Pointer[_, _, address_space=.shared],) -> Self:
         """Create a descriptor for shared memory operand.
 
         Parameters:
@@ -1397,7 +1022,7 @@ def mma[
         inst_desc: The descriptor for the MMA instruction.
     """
     comptime assert (
-        _has_blackwell_tcgen05()
+        current_accelerator()._has_blackwell_tcgen05()
     ), "tcgen05.mma not supported on this GPU"
 
     comptime assert c_scale == 0 or c_scale == 1, String(
@@ -1406,7 +1031,7 @@ def mma[
 
     comptime match cta_group:
         case 1:
-            var masks = IndexList[4, element_type=DType.uint32](0)
+            var masks = DynamicCoord[.uint32, 4]()
 
             inlined_assembly[
                 """{
@@ -1430,7 +1055,7 @@ def mma[
                 masks[3],
             )
         case 2:
-            var masks = IndexList[8, element_type=DType.uint32](0)
+            var masks = DynamicCoord[.uint32, 8]()
 
             inlined_assembly[
                 """{
@@ -1492,7 +1117,7 @@ def mma[
         c_scale: Scale factor for the C matrix, 0 or 1.
     """
     comptime assert (
-        _has_blackwell_tcgen05()
+        current_accelerator()._has_blackwell_tcgen05()
     ), "tcgen05.mma not supported on this GPU"
 
     comptime assert kind in (
@@ -1586,12 +1211,12 @@ def mma[
         c_scale: Scale factor for the C matrix. Any non-zero value is translated to `1`.
     """
     comptime assert (
-        _has_blackwell_tcgen05()
+        current_accelerator()._has_blackwell_tcgen05()
     ), "tcgen05.mma not supported on this GPU"
 
     comptime match cta_group:
         case 1:
-            var masks = IndexList[4, element_type=DType.uint32](0)
+            var masks = DynamicCoord[.uint32, 4]()
 
             inlined_assembly[
                 """{
@@ -1615,7 +1240,7 @@ def mma[
                 masks[3],
             )
         case 2:
-            var masks = IndexList[8, element_type=DType.uint32](0)
+            var masks = DynamicCoord[.uint32, 8]()
 
             inlined_assembly[
                 """{
@@ -1673,12 +1298,12 @@ def mma[
         c_scale: Scale factor for the C matrix. Any non-zero value is interpreted as `1`.
     """
     comptime assert (
-        _has_blackwell_tcgen05()
+        current_accelerator()._has_blackwell_tcgen05()
     ), "tcgen05.mma not supported on this GPU"
 
     comptime match cta_group:
         case 1:
-            var masks = IndexList[4, element_type=DType.uint32](0)
+            var masks = DynamicCoord[.uint32, 4]()
 
             inlined_assembly[
                 """{
@@ -1702,7 +1327,7 @@ def mma[
                 masks[3],
             )
         case 2:
-            var masks = IndexList[8, element_type=DType.uint32](0)
+            var masks = DynamicCoord[.uint32, 8]()
 
             inlined_assembly[
                 """{
@@ -1761,7 +1386,7 @@ def mma[
         inst_desc: The descriptor for the MMA instruction.
     """
     comptime assert (
-        _has_blackwell_tcgen05()
+        current_accelerator()._has_blackwell_tcgen05()
     ), "tcgen05.mma not supported on this GPU"
 
     comptime assert c_scale == 0 or c_scale == 1, String(
@@ -1770,7 +1395,7 @@ def mma[
 
     comptime match cta_group:
         case 1:
-            var masks = IndexList[4, element_type=DType.uint32](0)
+            var masks = DynamicCoord[.uint32, 4]()
 
             inlined_assembly[
                 """{
@@ -1794,7 +1419,7 @@ def mma[
                 masks[3],
             )
         case 2:
-            var masks = IndexList[8, element_type=DType.uint32](0)
+            var masks = DynamicCoord[.uint32, 8]()
 
             inlined_assembly[
                 """{
@@ -1833,7 +1458,7 @@ def mma[
 @inline(.always)
 def mma_arrive[
     cta_group: Int = 1,
-](mbar_ptr: Pointer[_, _, address_space=.SHARED]):
+](mbar_ptr: Pointer[_, _, address_space=.shared]):
     """Arrive at the mbar pointer for the MMA instruction.
 
     Parameters:
@@ -1862,7 +1487,7 @@ def mma_arrive[
 @inline(.always)
 def mma_arrive_multicast[
     cta_group: Int = 1,
-](mbar_ptr: Pointer[_, _, address_space=.SHARED], cta_mask: UInt16,):
+](mbar_ptr: Pointer[_, _, address_space=.shared], cta_mask: UInt16,):
     """Arrive at the mbar pointer for the MMA instruction for multiple ctas.
 
     Parameters:

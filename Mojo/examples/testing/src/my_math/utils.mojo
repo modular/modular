@@ -35,7 +35,7 @@ def inc(n: Int) raises -> Int:
     ```mojo
     k = 0
     try:
-         k = inc(Int.MAX)
+         k = inc(Int.max)
     except e:
          print(e)  # inc overflow
     ```
@@ -47,9 +47,9 @@ def inc(n: Int) raises -> Int:
          The input value plus one.
 
     Raises:
-         An error if the incremented value exceeds `Int.MAX`.
+         An error if the incremented value exceeds `Int.max`.
     """
-    if n == Int.MAX:
+    if n == Int.max:
         raise Error("inc overflow")
     return n + 1
 
@@ -68,7 +68,7 @@ def dec(n: Int) raises -> Int:
     ```mojo
     k = 0
     try:
-         k = dec(Int.MIN)
+         k = dec(Int.min)
     except e:
          print(e)  # inc overflow
     ```
@@ -80,9 +80,9 @@ def dec(n: Int) raises -> Int:
          The input value minus one.
 
     Raises:
-         An error if the decremented value is less than `Int.MIN`.
+         An error if the decremented value is less than `Int.min`.
 
     """
-    if n == Int.MIN:
+    if n == Int.min:
         raise Error("dec overflow")
     return n - 1

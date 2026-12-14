@@ -1,0 +1,68 @@
+[SelectionDAG] Don't fold to FP vector constants of illegal scalars
+
+SimplifyDemandedBits replaces a node whose demanded bits are all known
+with a constant. A target can have a legal vector type whose scalar
+type is illegal: Hexagon HVX has v64f16 but no scalar f16. When this
+happens after type legalization, the new constant has operands of an
+illegal type and LegalizeDAG hits the assertion "Unexpected illegal
+type!".
+
+This can happen on Hexagon with a maxnum/minnum of an HVX vector pair
+and a constant operand. The operation on the pair is split into two
+operations, and each one extracts its part of the vector constant.
+The NaN handling of each operation then demands all bits of that
+part, so SimplifyDemandedBits replaces it with a constant of f16
+scalars.
+
+Skip the fold once types are legal if the scalar type of the vector
+is not legal on the target.
+
+https://github.com/llvm/llvm-project/pull/247214
+---
+diff --git a/llvm/lib/CodeGen/SelectionDAG/TargetLowering.cpp b/llvm/lib/CodeGen/SelectionDAG/TargetLowering.cpp
+index af57616..7c8133b 100644
+--- a/llvm/lib/CodeGen/SelectionDAG/TargetLowering.cpp
++++ b/llvm/lib/CodeGen/SelectionDAG/TargetLowering.cpp
+@@ -3456,7 +3456,11 @@ bool TargetLowering::SimplifyDemandedBits(
+       return false;
+     if (VT.isInteger())
+       return TLO.CombineTo(Op, TLO.DAG.getConstant(Known.One, dl, VT));
+-    if (VT.isFloatingPoint())
++    // The operands of a floating-point vector constant have the element type
++    // of the vector, which can be illegal even when the vector type is legal.
++    // Do not create such a constant once types have been legalized.
++    if (VT.isFloatingPoint() &&
++        (!TLO.LegalTypes() || isTypeLegal(VT.getScalarType())))
+       return TLO.CombineTo(
+           Op, TLO.DAG.getConstantFP(APFloat(VT.getFltSemantics(), Known.One),
+                                     dl, VT));
+diff --git a/llvm/test/CodeGen/Hexagon/autohvx/isel-fminmaxnum-pair-const.ll b/llvm/test/CodeGen/Hexagon/autohvx/isel-fminmaxnum-pair-const.ll
+new file mode 100644
+index 0000000..fae26cd
+--- /dev/null
++++ b/llvm/test/CodeGen/Hexagon/autohvx/isel-fminmaxnum-pair-const.ll
+@@ -0,0 +1,24 @@
++; RUN: llc -mtriple=hexagon -mattr=+hvxv68,+hvx-length128b,+hvx-ieee-fp < %s | FileCheck %s
++
++; Check that a float min/max of an HVX vector pair with a constant operand
++; compiles. The pair is split into two single-vector operations, and each one
++; extracts its part of the constant. SimplifyDemandedBits must not replace
++; that part with a constant of f16 scalars, because f16 is not a legal scalar
++; type.
++
++define <128 x half> @maxnum_const(<128 x half> %x) {
++; CHECK-LABEL: maxnum_const:
++; CHECK: = vmax(v{{[0-9]+}}.hf,v{{[0-9]+}}.hf)
++  %m = call <128 x half> @llvm.maxnum.v128f16(<128 x half> %x, <128 x half> zeroinitializer)
++  ret <128 x half> %m
++}
++
++define <128 x half> @minnum_const(<128 x half> %x) {
++; CHECK-LABEL: minnum_const:
++; CHECK: = vmin(v{{[0-9]+}}.hf,v{{[0-9]+}}.hf)
++  %m = call <128 x half> @llvm.minnum.v128f16(<128 x half> %x, <128 x half> splat (half 1.0))
++  ret <128 x half> %m
++}
++
++declare <128 x half> @llvm.maxnum.v128f16(<128 x half>, <128 x half>)
++declare <128 x half> @llvm.minnum.v128f16(<128 x half>, <128 x half>)

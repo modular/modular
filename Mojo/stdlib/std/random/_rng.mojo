@@ -275,10 +275,10 @@ def _get_global_random_state(
         A pointer to the global _RandomState instance.
     """
     try:
-        result = _global_random_state.get_or_create_ptr()
+        result = _GlobalRandomState.get_or_create_ptr()
     except:
         abort("Failed to initialize global random state")
 
 
 # Global random state (using _Global for proper global storage)
-comptime _global_random_state = _Global["random_state", _init_random_state]
+comptime _GlobalRandomState = _Global["random_state", _init_random_state]

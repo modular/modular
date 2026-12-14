@@ -23,7 +23,7 @@ from std.math.math import max as _max, min as _min
 from std.testing import TestSuite
 
 from std.utils.index import StaticTuple
-from std.utils.coord import Coord
+from std.utils.coord import Coord, Idx
 
 
 # CHECK-LABEL: test_reductions
@@ -74,23 +74,22 @@ def test_fused_reductions_inner() raises:
         vector[i] = Float32(i + 1)
 
     @inline(.always)
-    @__copy_capture(vector)
-    @__parameter
     def input_fn[
         dtype: DType, width: Int
-    ](indices: Coord) -> SIMD[dtype, width]:
+    ](indices: Coord) {var vector} -> SIMD[dtype, width]:
         var loaded_val = vector.unsafe_ptr().unsafe_load[width=width](
-            Int(indices[0].value())
+            Int(indices[0])
         )
         return loaded_val._refine[dtype]()
 
     var out = StaticTuple[Scalar[test_type], num_reductions]()
 
     @inline(.always)
-    @__parameter
     def output_fn[
         dtype: DType, width: SIMDLength
-    ](indices: Coord, val: StaticTuple[SIMD[dtype, width], num_reductions],):
+    ](indices: Coord, val: StaticTuple[SIMD[dtype, width], num_reductions]) {
+        mut out
+    }:
         comptime assert (
             width == 1
         ), "Cannot write output if width is not equal to 1"
@@ -98,7 +97,6 @@ def test_fused_reductions_inner() raises:
         out = rebind[StaticTuple[Scalar[test_type], num_reductions]](val)
 
     @inline(.always)
-    @__parameter
     def reduce_fn[
         ty: DType,
         width: SIMDLength,
@@ -113,18 +111,29 @@ def test_fused_reductions_inner() raises:
         else:
             return left + right
 
-    var init_min = Scalar[test_type].MAX
-    var init_max = Scalar[test_type].MIN
+    var init_min = Scalar[test_type].max
+    var init_max = Scalar[test_type].min
     var init = StaticTuple[Scalar[test_type], num_reductions](
         init_min, init_max, 0
     )
     var shape = Coord((size,))
 
-    _reduce_generator[
-        num_reductions, test_type, input_fn, output_fn, reduce_fn, reduce_dim=0
-    ](
-        shape,
-        init=init,
+    _reduce_generator[reduce_dim=0](shape, init, input_fn, output_fn, reduce_fn)
+
+    # CHECK: 1.0
+    print(out[0])
+
+    # CHECK: 100.0
+    print(out[1])
+
+    # CHECK: 5050.0
+    print(out[2])
+
+    # A static shape takes the same path. Clear `out` so the checks below
+    # can only pass if this call writes it.
+    out = StaticTuple[Scalar[test_type], num_reductions](0, 0, 0)
+    _reduce_generator[reduce_dim=0](
+        Coord(Idx[size]), init, input_fn, output_fn, reduce_fn
     )
 
     # CHECK: 1.0
@@ -155,18 +164,15 @@ def test_fused_reductions_outer() raises:
         vector[i] = Float32(i + 1)
 
     @inline(.always)
-    @__copy_capture(vector)
-    @__parameter
     def input_fn[
         dtype: DType, width: Int
-    ](indices: Coord) -> SIMD[dtype, width]:
+    ](indices: Coord) {var vector} -> SIMD[dtype, width]:
         var loaded_val = vector.unsafe_ptr().unsafe_load[width=width](
-            Int(indices[0].value()) * 2 + Int(indices[1].value())
+            Int(indices[0]) * 2 + Int(indices[1])
         )
         return loaded_val._refine[dtype]()
 
     @inline(.always)
-    @__parameter
     def reduce_fn[
         ty: DType,
         width: SIMDLength,
@@ -181,8 +187,8 @@ def test_fused_reductions_outer() raises:
         else:
             return left + right
 
-    var init_min = Scalar[test_type].MAX
-    var init_max = Scalar[test_type].MIN
+    var init_min = Scalar[test_type].max
+    var init_max = Scalar[test_type].min
     var init = StaticTuple[Scalar[test_type], num_reductions](
         init_min, init_max, 0
     )
@@ -205,11 +211,13 @@ def test_fused_reductions_outer() raises:
             val[2],
         )
 
-    _reduce_generator[
-        num_reductions, test_type, input_fn, output_fn, reduce_fn, reduce_dim=0
-    ](
-        shape,
-        init=init,
+    _reduce_generator[reduce_dim=0](shape, init, input_fn, output_fn, reduce_fn)
+
+    # A static reduced dim with a runtime inner dim takes the same path.
+    # CHECK: Column: 0  min:  1.0  max:  99.0  sum:  2500.0
+    # CHECK: Column: 1  min:  2.0  max:  100.0  sum:  2550.0
+    _reduce_generator[reduce_dim=0](
+        Coord(Idx[50], Int64(2)), init, input_fn, output_fn, reduce_fn
     )
 
 
@@ -222,9 +230,7 @@ def test_product() raises:
     comptime size = 10
 
     # Create a mem of size size
-    var vector = Array[Float32, size](
-        fill_with=lambda (i: Int) -> Float32: Float32(i + 1)
-    )
+    var vector = Array[Float32, size](fill_with=lambda i: Float32(i + 1))
 
     # CHECK: 3628800.0
     print(product(vector))

@@ -24,7 +24,7 @@ from max.gpu.compute.mma import (
     wgmma_wait_group_sync,
 )
 from layout import TensorLayout, Coord, Idx, TileTensor, row_major
-from layout.tile_layout import Layout as TileLayout
+from layout.layout import Layout
 from layout.tile_tensor import stack_allocation
 from layout._host_device_tile_tensor import HostDeviceTileTensor
 
@@ -42,10 +42,13 @@ def wgmma_f32_kernel[
     smem_operand_b_layout: BSmemLayout,
     a_type: DType,
     b_type: DType,
+    operand_a_origin: MutOrigin,
+    operand_b_origin: MutOrigin,
+    result_c_origin: MutOrigin,
 ](
-    operand_a: TileTensor[a_type, type_of(row_major[M, K]()), MutAnyOrigin],
-    operand_b: TileTensor[b_type, type_of(row_major[K, N]()), MutAnyOrigin],
-    result_c: TileTensor[.float32, type_of(row_major[M, N]()), MutAnyOrigin],
+    operand_a: TileTensor[a_type, type_of(row_major[M, K]()), operand_a_origin],
+    operand_b: TileTensor[b_type, type_of(row_major[K, N]()), operand_b_origin],
+    result_c: TileTensor[.float32, type_of(row_major[M, N]()), result_c_origin],
 ):
     comptime assert (
         K == WMMA_K
@@ -58,11 +61,11 @@ def wgmma_f32_kernel[
     comptime assert type_of(operand_b).LayoutType.shape_known
     comptime assert result_c.rank == result_c.flat_rank == 2
     var smem_operand_a = stack_allocation[
-        dtype=a_type, address_space=.SHARED, alignment=128
+        dtype=a_type, address_space=.shared, alignment=128
     ](smem_operand_a_layout)
 
     var smem_operand_b = stack_allocation[
-        dtype=b_type, address_space=.SHARED, alignment=128
+        dtype=b_type, address_space=.shared, alignment=128
     ](smem_operand_b_layout)
 
     var c_reg = SIMD[.float32, 4](0)
@@ -79,8 +82,12 @@ def wgmma_f32_kernel[
 
         barrier()
 
-        var mat_a_desc = WGMMADescriptor.create[8, 64](operand_a_sm_tile.ptr)
-        var mat_b_desc = WGMMADescriptor.create[1, 8](operand_b_sm_tile.ptr)
+        var mat_a_desc = WGMMADescriptor.create[8, 64](
+            operand_a_sm_tile.unsafe_ptr()
+        )
+        var mat_b_desc = WGMMADescriptor.create[1, 8](
+            operand_b_sm_tile.unsafe_ptr()
+        )
 
         wgmma_fence_aligned()
 
@@ -206,13 +213,13 @@ def wgmma_e4m3_e4m3_f32_64x8x32(ctx: DeviceContext) raises:
     )
 
     # https://docs.nvidia.com/cuda/parallel-thread-execution/_images/wgmma-64N32-core-matrices-A.png
-    comptime a_smem_layout = TileLayout(
+    comptime a_smem_layout = Layout(
         Coord(Coord(Idx[8], Idx[8]), Coord(Idx[16], Idx[2])),
         Coord(Coord(Idx[16], Idx[128]), Coord(Idx[1], Idx[1024])),
     )
 
     # https://docs.nvidia.com/cuda/parallel-thread-execution/_images/wgmma-64N32-core-matrices-B.png
-    comptime b_smem_layout = TileLayout(
+    comptime b_smem_layout = Layout(
         Coord(Coord(Idx[16], Idx[2]), Idx[8]),
         Coord(Coord(Idx[1], Idx[128]), Idx[16]),
     )
@@ -230,13 +237,16 @@ def wgmma_e4m3_e4m3_f32_64x8x32(ctx: DeviceContext) raises:
         b_smem_layout,
         a_type=DType.float8_e4m3fn,
         b_type=DType.float8_e4m3fn,
+        operand_a_origin=origin_of(lhs),
+        operand_b_origin=origin_of(rhs),
+        result_c_origin=origin_of(res),
     ]
     lhs.to_device()
     rhs.to_device()
     ctx.enqueue_function[wgmma_e4m3_e4m3_f32_kernel_fn](
-        lhs.device_tensor().as_unsafe_any_origin(),
-        rhs.device_tensor().as_unsafe_any_origin(),
-        res.device_tensor().as_unsafe_any_origin(),
+        lhs.device_tensor(),
+        rhs.device_tensor(),
+        res.device_tensor(),
         grid_dim=(1, 1),
         block_dim=(128),
     )
@@ -345,13 +355,13 @@ def wgmma_e5m2_e5m2_f32_64x8x32(ctx: DeviceContext) raises:
     )
 
     # https://docs.nvidia.com/cuda/parallel-thread-execution/_images/wgmma-64N32-core-matrices-A.png
-    comptime a_smem_layout = TileLayout(
+    comptime a_smem_layout = Layout(
         Coord(Coord(Idx[8], Idx[8]), Coord(Idx[16], Idx[2])),
         Coord(Coord(Idx[16], Idx[128]), Coord(Idx[1], Idx[1024])),
     )
 
     # https://docs.nvidia.com/cuda/parallel-thread-execution/_images/wgmma-64N32-core-matrices-B.png
-    comptime b_smem_layout = TileLayout(
+    comptime b_smem_layout = Layout(
         Coord(Coord(Idx[16], Idx[2]), Idx[8]),
         Coord(Coord(Idx[1], Idx[128]), Idx[16]),
     )
@@ -369,13 +379,16 @@ def wgmma_e5m2_e5m2_f32_64x8x32(ctx: DeviceContext) raises:
         b_smem_layout,
         a_type=DType.float8_e5m2,
         b_type=DType.float8_e5m2,
+        operand_a_origin=origin_of(lhs),
+        operand_b_origin=origin_of(rhs),
+        result_c_origin=origin_of(res),
     ]
     lhs.to_device()
     rhs.to_device()
     ctx.enqueue_function[kernel](
-        lhs.device_tensor().as_unsafe_any_origin(),
-        rhs.device_tensor().as_unsafe_any_origin(),
-        res.device_tensor().as_unsafe_any_origin(),
+        lhs.device_tensor(),
+        rhs.device_tensor(),
+        res.device_tensor(),
         grid_dim=(1, 1),
         block_dim=(128),
     )
@@ -484,13 +497,13 @@ def wgmma_e4m3_e5m2_f32_64x8x32(ctx: DeviceContext) raises:
     )
 
     # https://docs.nvidia.com/cuda/parallel-thread-execution/_images/wgmma-64N32-core-matrices-A.png
-    comptime a_smem_layout = TileLayout(
+    comptime a_smem_layout = Layout(
         Coord(Coord(Idx[8], Idx[8]), Coord(Idx[16], Idx[2])),
         Coord(Coord(Idx[16], Idx[128]), Coord(Idx[1], Idx[1024])),
     )
 
     # https://docs.nvidia.com/cuda/parallel-thread-execution/_images/wgmma-64N32-core-matrices-B.png
-    comptime b_smem_layout = TileLayout(
+    comptime b_smem_layout = Layout(
         Coord(Coord(Idx[16], Idx[2]), Idx[8]),
         Coord(Coord(Idx[1], Idx[128]), Idx[16]),
     )
@@ -508,13 +521,16 @@ def wgmma_e4m3_e5m2_f32_64x8x32(ctx: DeviceContext) raises:
         b_smem_layout,
         a_type=DType.float8_e4m3fn,
         b_type=DType.float8_e5m2,
+        operand_a_origin=origin_of(lhs),
+        operand_b_origin=origin_of(rhs),
+        result_c_origin=origin_of(res),
     ]
     lhs.to_device()
     rhs.to_device()
     ctx.enqueue_function[kernel](
-        lhs.device_tensor().as_unsafe_any_origin(),
-        rhs.device_tensor().as_unsafe_any_origin(),
-        res.device_tensor().as_unsafe_any_origin(),
+        lhs.device_tensor(),
+        rhs.device_tensor(),
+        res.device_tensor(),
         grid_dim=(1, 1),
         block_dim=(128),
     )
@@ -623,13 +639,13 @@ def wgmma_e5m2_e4m3_f32_64x8x32(ctx: DeviceContext) raises:
     )
 
     # https://docs.nvidia.com/cuda/parallel-thread-execution/_images/wgmma-64N32-core-matrices-A.png
-    comptime a_smem_layout = TileLayout(
+    comptime a_smem_layout = Layout(
         Coord(Coord(Idx[8], Idx[8]), Coord(Idx[16], Idx[2])),
         Coord(Coord(Idx[16], Idx[128]), Coord(Idx[1], Idx[1024])),
     )
 
     # https://docs.nvidia.com/cuda/parallel-thread-execution/_images/wgmma-64N32-core-matrices-B.png
-    comptime b_smem_layout = TileLayout(
+    comptime b_smem_layout = Layout(
         Coord(Coord(Idx[16], Idx[2]), Idx[8]),
         Coord(Coord(Idx[1], Idx[128]), Idx[16]),
     )
@@ -647,13 +663,16 @@ def wgmma_e5m2_e4m3_f32_64x8x32(ctx: DeviceContext) raises:
         b_smem_layout,
         a_type=DType.float8_e5m2,
         b_type=DType.float8_e4m3fn,
+        operand_a_origin=origin_of(lhs),
+        operand_b_origin=origin_of(rhs),
+        result_c_origin=origin_of(res),
     ]
     lhs.to_device()
     rhs.to_device()
     ctx.enqueue_function[kernel](
-        lhs.device_tensor().as_unsafe_any_origin(),
-        rhs.device_tensor().as_unsafe_any_origin(),
-        res.device_tensor().as_unsafe_any_origin(),
+        lhs.device_tensor(),
+        rhs.device_tensor(),
+        res.device_tensor(),
         grid_dim=(1, 1),
         block_dim=(128),
     )

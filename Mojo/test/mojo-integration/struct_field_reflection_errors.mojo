@@ -37,11 +37,11 @@ def test_nonexistent_field_index():
         ), "should not reach here"
 
 
-# Test that `field` produces an error for non-existent field.
+# Test that `Field` produces an error for non-existent field.
 def test_nonexistent_field_type():
     comptime if get_defined_bool["TEST_NONEXISTENT_TYPE", False]():
         # CHECK-TYPE: has no field named 'missing_field'
-        comptime field_handle = reflect[TestStruct].field["missing_field"]
+        comptime field_handle = reflect[TestStruct].Field["missing_field"]
         # Force evaluation by using the type
         comptime assert field_handle.name() == "Int", "should not reach here"
 

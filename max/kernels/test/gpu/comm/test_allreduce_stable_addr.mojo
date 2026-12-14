@@ -44,11 +44,11 @@ from extensibility.stable_addr_engine import (
     StableTileTensor,
     stable_tile_tensor,
 )
-from layout import Coord, TileTensor, coord_to_index_list, row_major
+from layout import Coord, TileTensor, row_major
 from max.gpu.host import DeviceBuffer, DeviceContext, StableAddr, get_gpu_target
 from max.gpu.primitives.grid_controls import PDLLevel
 from std.testing import assert_almost_equal, assert_true
-from std.utils import IndexList, StaticTuple
+from std.utils import StaticTuple
 
 comptime dtype = DType.float32
 
@@ -84,7 +84,7 @@ def _point_slot_at(
 
 
 def _check_outputs(
-    ctxs: List[DeviceContext],
+    ctxs: List[DeviceContext[]],
     out_dev: List[DeviceBuffer[dtype]],
     length: Int,
     expected: Float32,
@@ -104,7 +104,7 @@ def _check_outputs(
 
 def stable_allreduce_test[
     ngpus: Int, *, force_2stage: Bool
-](ctxs: List[DeviceContext], length: Int) raises:
+](ctxs: List[DeviceContext[]], length: Int) raises:
     var in_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
     var in_dev_alt = List[DeviceBuffer[dtype]](capacity=ngpus)
     var out_dev = List[DeviceBuffer[dtype]](capacity=ngpus)
@@ -131,10 +131,8 @@ def stable_allreduce_test[
     for i in range(ngpus):
         ctxs[i].synchronize()
 
-    var rank_sigs = Array[_, ngpus](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_buffers[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], ngpus](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_buffers[i])
     )
 
     # Built over the slots before either slot holds a pointer; no data
@@ -149,8 +147,8 @@ def stable_allreduce_test[
     comptime OutType = TileTensor[
         dtype, type_of(row_major(length)), MutAnyOrigin
     ]
-    var out_tensors = Array[_, ngpus](
-        fill_with=lambda (i: Int) {mut out_dev, imm} -> OutType: TileTensor(
+    var out_tensors = Array[OutType, ngpus](
+        fill_with=lambda i {mut out_dev, imm}: TileTensor(
             out_dev[i], row_major(length)
         ).as_unsafe_any_origin()
     )
@@ -161,22 +159,6 @@ def stable_allreduce_test[
     for i in range(ngpus):
         out_capture[i] = out_tensors[i]
 
-    @inline(.always)
-    @__copy_capture(out_capture)
-    def store_epilogue[
-        input_index: Int,
-        _dtype: DType,
-        _width: SIMDLength,
-        *,
-        _alignment: Int,
-    ](coords: Coord, val: SIMD[_dtype, _width]) capturing -> None:
-        out_capture[input_index].store_linear[
-            width=_width, alignment=_alignment
-        ](
-            rebind[IndexList[1]](coord_to_index_list(coords)),
-            rebind[SIMD[dtype, _width]](val),
-        )
-
     var two_stage_cfg = AllReduceTuningConfig(
         ngpus=ngpus,
         num_bytes=length * size_of[dtype](),
@@ -185,17 +167,29 @@ def stable_allreduce_test[
         algorithm=AllReduceAlgorithm.TWO_STAGE,
     )
 
+    @__allow_legacy_any_origin_fields
     def run_and_check(expected: Float32) raises {imm}:
         group_start()
         comptime for i in range(ngpus):
             comptime if force_2stage:
-                _allreduce_p2p[
-                    ngpus=ngpus,
-                    output_lambda=store_epilogue[input_index=i, ...],
-                    pdl_level=PDLLevel(),
-                ](
+
+                @inline(.always)
+                def store_epilogue[
+                    _dtype: DType,
+                    _width: SIMDLength,
+                    *,
+                    alignment: Int,
+                ](coords: Coord, val: SIMD[_dtype, _width]) {
+                    var out_capture
+                } -> None:
+                    out_capture[i].store[width=_width, alignment=alignment](
+                        coords, rebind[SIMD[dtype, _width]](val)
+                    )
+
+                _allreduce_p2p[ngpus=ngpus, pdl_level=PDLLevel.OFF](
                     in_tensors,
                     out_tensors[i].layout,
+                    store_epilogue,
                     rank_sigs,
                     two_stage_cfg,
                     ctxs[i],
@@ -258,7 +252,7 @@ def main() raises:
         if DeviceContext.number_of_devices() < ngpus:
             continue
 
-        var ctxs = List[DeviceContext]()
+        var ctxs = List[DeviceContext[]]()
         for i in range(ngpus):
             ctxs.append(DeviceContext(device_id=i))
 

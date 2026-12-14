@@ -22,8 +22,8 @@ def test_repeat_finite() raises:
     assert_equal(next(it), 42)
     assert_equal(next(it), 42)
     assert_equal(next(it), 42)
-    with assert_raises():
-        _ = next(it)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it)
 
 
 def test_repeat_string() raises:
@@ -41,8 +41,8 @@ def test_repeat_string() raises:
 def test_repeat_zero_times() raises:
     """Tests repeat with zero repetitions."""
     var it = repeat(99, times=0)
-    with assert_raises():
-        _ = next(it)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it)
 
 
 def test_repeat_one_time() raises:
@@ -50,8 +50,8 @@ def test_repeat_one_time() raises:
     var it = repeat(7, times=1)
 
     assert_equal(next(it), 7)
-    with assert_raises():
-        _ = next(it)  # raises StopIteration
+    with assert_raises[StopIteration]():
+        _ = next(it)
 
 
 def test_repeat_large_count() raises:

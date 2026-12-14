@@ -29,12 +29,6 @@
 // CHECK-DAG: ![[SUBROUTINE:.*]] = !debuginfo.subroutine<(![[INDEX]]) -> (![[INDEX]]): DW_CC_normal>
 // CHECK-DAG: ![[SIGNATURE:.*]] = !debuginfo.ptr<![[SUBROUTINE]] {sizeInBits = 64, alignInBits = 64}>
 
-// CHECK-DAG: ![[CHAR:.*]] = !debuginfo.basic<kgen.dtype.si8 {sizeInBits = 8, alignInBits = 8, encoding = DW_ATE_signed}>
-// CHECK-DAG: ![[SIZE_MEMBER:.*]] = !debuginfo.member<size: ![[INDEX]]>
-// CHECK-DAG: ![[CHAR_PTR:.*]] = !debuginfo.ptr<![[CHAR]] {sizeInBits = 64, alignInBits = 64}>
-// CHECK-DAG: ![[DATA_MEMBER:.*]] = !debuginfo.member<data: ![[CHAR_PTR]]>
-// CHECK-DAG: ![[STRING:.*]] = !debuginfo.struct<"!kgen.string"(![[DATA_MEMBER]], ![[SIZE_MEMBER]])>
-
 // CHECK-DAG: ![[STRUCT_INT_MEMBER:.*]] = !debuginfo.member<value: ![[INDEX]]>
 // CHECK-DAG: ![[STRUCT_INT:.*]] = !debuginfo.struct<Int(![[STRUCT_INT_MEMBER]])>
 // CHECK-DAG: ![[I1:.*]] = !debuginfo.basic<i1 {sizeInBits = 8, alignInBits = 8, encoding = DW_ATE_unsigned}>
@@ -57,7 +51,7 @@
 // CHECK-DAG: ![[SCALAR_INDEX:.*]] = !debuginfo.vector<1 x ![[KGEN_INDEX]]
 // CHECK-DAG: ![[SCALAR_UINDEX:.*]] = !debuginfo.vector<1 x ![[KGEN_UINDEX]]
 
-// CHECK-DAG: !debuginfo.subroutine<(![[PTR]], ![[VOID_PTR]], ![[STRUCT]], ![[VARIANT]], ![[SIGNATURE]], ![[STRING]], ![[NONE]], ![[STRUCT_PAIR]], ![[STRUCT_LISTNODE]], ![[SCALAR_INDEX]], ![[SCALAR_UINDEX]]) -> (): DW_CC_normal>
+// CHECK-DAG: !debuginfo.subroutine<(![[PTR]], ![[VOID_PTR]], ![[STRUCT]], ![[VARIANT]], ![[SIGNATURE]], ![[NONE]], ![[STRUCT_PAIR]], ![[STRUCT_LISTNODE]], ![[SCALAR_INDEX]], ![[SCALAR_UINDEX]]) -> (): DW_CC_normal>
 
 !test = !debuginfo.subroutine<(
   !debuginfo.unresolved<!pointerTest>,
@@ -65,7 +59,6 @@
   !debuginfo.unresolved<!structTest>,
   !debuginfo.unresolved<!variantTest>,
   !debuginfo.unresolved<!signatureTest>,
-  !debuginfo.unresolved<!kgen.string>,
   !debuginfo.unresolved<!kgen.none>,
   !debuginfo.unresolved<!typeValuePairTest>,
   !debuginfo.unresolved<!typeValueRecursionTest>,

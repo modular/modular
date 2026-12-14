@@ -30,7 +30,7 @@ import tokenize
 import traceback
 from contextlib import contextmanager
 from dataclasses import replace
-from enum import Enum
+from `enum` import Enum
 from json.decoder import JSONDecodeError
 from std.pathlib import Path
 from typing import (

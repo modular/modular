@@ -17,14 +17,22 @@ the accepted token followed by ``K - 1`` mask tokens, and reads every proposal
 out of that single pass. That makes it the structural complement of the
 sequential drafts in :mod:`.driver`: no per-step loop, so no carried hidden
 state, no per-step cache advance, no token shift and no stack at the end.
+
+Like :class:`~.driver.SequentialDriver`, this driver runs on graph values, but
+nothing outside it has to. A caller may pass experimental
+:class:`~max.tensor.Tensor` inputs, one per device, and gets
+``Tensor`` outputs back; an adapter that subclasses
+:class:`~.driver.TensorAdapter` reads and returns ``Tensor`` values too. Both
+convert at the boundary, so a ModuleV3 model never reaches for the graph API.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, Generic, Literal, Protocol, TypeVar
+from typing import Any, Generic, Literal, NamedTuple, Protocol, TypeVar
 
+from max import tree
 from max.dtype import DType
 from max.graph import (
     BufferType,
@@ -37,16 +45,37 @@ from max.graph import (
     Value,
     ops,
 )
-from max.nn.kernels import topk_fused_sampling_with_dist
-from max.nn.kv_cache import PagedCacheValues
-from max.nn.layer import Module
-from max.nn.sampling.rejection_sampler import (
-    AcceptanceSampler,
-    _draft_step_seed,
+from max.nn import Module as ModuleV3
+from max.nn._graph_ops import (
+    _dspark_draft_sample,
+    _is_amd_gpu,
+    _is_sm10x_gpu,
+    gumbel_argmax_from_probs,
 )
+from max.nn._graph_ops.sampling import AcceptanceSampler, _draft_step_seed
+from max.nn.kv_cache import (
+    KVCacheInputsPerDevice,
+    PagedCacheValues,
+    RecurrentStateInputsPerDevice,
+)
+from max.nn.legacy.layer import Module
+from max.tensor import Tensor
+from max.tensor.realization_context import current_realization_context
 from typing_extensions import override
 
+from ._tensor_compat import as_graph_values, as_tensors
 from .config import MAGIC_DRAFT_TOKEN_ID, SpeculativeConfig
+from .draft_prefix import merge_draft_prefixes
+from .driver import (
+    _B,
+    _T,
+    _V,
+    BufferLike,
+    SequentialBatch,
+    TensorLike,
+    _for_adapter,
+    _from_adapter,
+)
 from .ragged_token_merger import (
     RaggedTokenMerger,
     _shape_to_scalar,
@@ -55,10 +84,20 @@ from .ragged_token_merger import (
 from .spec_input_types import (
     SpecDecodeGraphSignature,
     SpecDecodeInputTypeSpec,
+    draft_probs_rows_name,
+    replica_leader_devices,
+    without_mixed_step_split,
 )
-from .spec_target import SpecDecodeTarget
+from .spec_target import Verified
 from .spec_width_policy import declares_skippable_draft
 from .unified_graph_ops import apply_overlap_bitmask, broadcast_per_device
+from .verify_budget import (
+    floored_survival,
+    merged_draft_counts,
+    rows_without_proposals,
+    select_replica_verify_lengths,
+    unverified_draft_placeholders,
+)
 
 __all__ = [
     "Accepted",
@@ -67,12 +106,18 @@ __all__ = [
     "BlockCaches",
     "BlockDriver",
     "BlockProposer",
+    "DraftRowParameters",
     "DraftSampler",
     "SampledDraftSampler",
     "block_dispatch_metadata",
     "block_kv_with_dispatch",
+    "block_mla_dispatch_metadata",
     "local_row_offsets",
 ]
+
+
+_MLA_DISPATCH_WIDTHS = (3, 6)
+"""An MLA dispatch record before and after its mixed-step decode view."""
 
 
 def block_dispatch_metadata(meta: TensorValue | None, k: int) -> TensorValue:
@@ -92,8 +137,17 @@ def block_dispatch_metadata(meta: TensorValue | None, k: int) -> TensorValue:
 
     Returns:
         The rebuilt dispatch metadata buffer.
+
+    Raises:
+        AssertionError: If ``meta`` is not an MHA leaf's 4-int buffer.
     """
     assert meta is not None
+    assert meta.shape[0] == 4, (
+        "MHA dispatch metadata holds four host ints [batch_size, "
+        "q_max_seq_len, num_partitions, max_cache_valid_length]; got a "
+        f"{meta.shape[0]!r}-wide buffer. An MLA leaf's three device ints are "
+        "rebuilt by block_mla_dispatch_metadata."
+    )
     cpu = DeviceRef.CPU()
     return ops.concat(
         [
@@ -106,14 +160,88 @@ def block_dispatch_metadata(meta: TensorValue | None, k: int) -> TensorValue:
     )
 
 
+def block_mla_dispatch_metadata(
+    meta: TensorValue | None, k: int
+) -> TensorValue:
+    """Rebuilds the MLA dispatch metadata at the draft block's query width.
+
+    The device buffer is ``[batch_size, max_prompt_length, num_partitions]``,
+    followed on a 6-int buffer by the mixed-step decode view's three, which a
+    draft block zeroes because it never splits. Like the MHA one, the
+    leaf's own metadata carries the *verify* query width; the block rewrites
+    it to its own width so no consumer of the buffer sees the verify's. (On
+    AMD the decode fold's query bound comes from the collection's
+    ``max_prompt_length`` input, which :func:`block_kv_with_dispatch` also
+    pins to the block width.)
+    ``num_partitions`` is passed through as fetched rather than zeroed: AMD
+    dense MLA sizes its split from the batch and cache length, not the query
+    width, so the fetched count is the block's too. Elsewhere (SM100, AMD
+    sparse) the count was sized for the verify width, which only makes the
+    split suboptimal, never wrong.
+
+    Args:
+        meta: The leaf's verify-width dispatch metadata buffer.
+        k: The draft block width (anchor slot plus drafted tokens).
+
+    Returns:
+        The rebuilt dispatch metadata buffer.
+
+    Raises:
+        AssertionError: If ``meta`` is not an MLA leaf's 3-int or 6-int
+            buffer.
+    """
+    assert meta is not None
+    width = int(meta.shape[0])
+    assert width in _MLA_DISPATCH_WIDTHS, (
+        "MLA dispatch metadata holds three device ints [batch_size, "
+        "max_prompt_length, num_partitions], or six with the decode view; got "
+        f"a {meta.shape[0]!r}-wide buffer. An MHA leaf's four host ints are "
+        "rebuilt by block_dispatch_metadata."
+    )
+    parts = [
+        meta[0:1],
+        ops.constant(k, DType.int64, device=meta.device).reshape((1,)),
+        meta[2:3],
+    ]
+    if width > 3:
+        parts.append(
+            ops.constant(0, DType.int64, device=meta.device).broadcast_to(
+                [width - 3]
+            )
+        )
+    return ops.concat(parts, axis=0)
+
+
+def _block_kv_dispatch_metadata(
+    meta: TensorValue | None, k: int
+) -> TensorValue:
+    """Rebuilds the dispatch metadata whichever leaf packed ``meta``.
+
+    The metadata's static width names its leaf: four ints are the MHA
+    kernel's host buffer, three or six the MLA kernel's device one. Each builder
+    then refuses the other leaf's buffer, so a mis-routed cache fails at
+    graph build instead of slicing past its metadata's end.
+    """
+    assert meta is not None
+    if int(meta.shape[0]) in _MLA_DISPATCH_WIDTHS:
+        return block_mla_dispatch_metadata(meta, k)
+    return block_dispatch_metadata(meta, k)
+
+
 def block_kv_with_dispatch(
     block_kv: list[PagedCacheValues], k: int
 ) -> list[PagedCacheValues]:
-    """The block caches with the dispatch buffer rebuilt at width ``k``."""
+    """The block caches with the dispatch buffer rebuilt at width ``k``.
+
+    The builder is picked per leaf: an MHA leaf packs four host ints, an MLA
+    leaf three or six on-device ones. The block width also becomes the
+    caches' ``max_prompt_length`` for both leaf kinds alike, since the kernel
+    router reads the query width off that input.
+    """
     return [
         replace(
             kv,
-            attention_dispatch_metadata=block_dispatch_metadata(
+            attention_dispatch_metadata=_block_kv_dispatch_metadata(
                 kv.attention_dispatch_metadata, k
             ),
             max_prompt_length=ops.constant(
@@ -144,7 +272,7 @@ def local_row_offsets(
 _TargetHiddenT = TypeVar("_TargetHiddenT", contravariant=True)
 """The target's captured-hidden payload, opaque to the driver.
 
-Handed from :meth:`SpecDecodeTarget.verify` straight to
+Handed from the verify callable straight to
 :meth:`BlockProposer.materialize`. Contravariant because it is only ever
 consumed here -- nothing on this side hands it back out.
 """
@@ -157,50 +285,59 @@ Handed from :meth:`BlockProposer.forward_block` straight to
 """
 
 
-@dataclass(frozen=True)
-class BlockBatch:
+@tree.dataclass(frozen=True)
+class BlockBatch(Generic[_T, _B, _V]):
     """One block spec-decode iteration's graph inputs, merged.
 
-    Mirrors :class:`~.driver.SequentialBatch` for the block shape. The optional
-    fields are the ones a ``distributed=False`` signature does not declare;
-    the single-device DFlash graphs leave them unset.
+    Mirrors :class:`~.driver.SequentialBatch` for the block shape, including
+    the value types: graph values by default, single-device
+    :class:`~max.tensor.Tensor` values for the adapters that
+    subclass :class:`~.driver.TensorAdapter`. The optional fields are the
+    ones a ``distributed=False`` signature does not declare; the
+    single-device DFlash graphs leave them unset.
     """
 
-    tokens: TensorValue
-    input_row_offsets: TensorValue
-    draft_tokens: TensorValue
-    kv_collections: list[PagedCacheValues]
-    draft_kv_collections: list[PagedCacheValues]
-    passthrough_kv: Mapping[str, list[PagedCacheValues]]
+    tokens: _T
+    input_row_offsets: _T
+    draft_tokens: _T
+    kv_collections: list[KVCacheInputsPerDevice[_T, _B]]
+    draft_kv_collections: list[KVCacheInputsPerDevice[_T, _B]]
+    passthrough_kv: Mapping[
+        str,
+        Sequence[
+            KVCacheInputsPerDevice[_T, _B]
+            | RecurrentStateInputsPerDevice[_T, _B]
+        ],
+    ]
     """Target cache leaves past the primary one, keyed by the model's name.
 
     The primary leaf anchors the draft: its pre-iteration ``cache_lengths`` is
     where the draft materializes the target's context KV."""
-    return_n_logits: TensorValue
+    return_n_logits: _T
     devices: Sequence[DeviceRef]
-    signal_buffers: list[BufferValue]
-    ep_inputs: list[Value[Any]] | None
+    signal_buffers: list[_B]
+    ep_inputs: list[_V] | None
 
-    merged_tokens: TensorValue
-    merged_offsets: TensorValue
-    merged_offsets_per_dev: list[TensorValue]
+    merged_tokens: _T
+    merged_offsets: _T
+    merged_offsets_per_dev: list[_T]
 
-    host_merged_offsets: TensorValue | None
+    host_merged_offsets: _T | None
     """CPU mirror of :attr:`merged_offsets`, letting a sharded target size its
     collectives without waiting on the device."""
-    data_parallel_splits: TensorValue | None
+    data_parallel_splits: _T | None
     """Per-replica batch boundaries, ``None`` on a single-replica graph."""
     data_parallel_degree: int
-    batch_context_lengths: list[TensorValue]
+    batch_context_lengths: list[_T]
     """Per-device cache-length tensors, for a target with a sparse-attention
     budget to size."""
 
-    vision_embeddings: list[TensorValue]
+    vision_embeddings: list[_T]
     """Per-device merged vision embeddings, empty for a text-only target.
 
     A vision target scatters these into the merged sequence before running its
     stack."""
-    vision_scatter_indices: list[TensorValue]
+    vision_scatter_indices: list[_T]
     """Per-device merge positions for :attr:`vision_embeddings`."""
 
     extra: Mapping[str, Any]
@@ -210,13 +347,16 @@ class BlockBatch:
     them from its adapters through here, rather than the driver growing a
     field per model for values none of its phases understand."""
 
-    num_accepted: TensorValue | None
+    num_accepted: _T | None
     """How many draft tokens each request accepted, ``None`` before the accept.
 
     Set for the phases that run after the accept, so a target carrying state
     no length pointer can rewind -- a linear-attention recurrence, say -- can
     roll that state onto the accepted prefix without the driver knowing what
     the state is."""
+
+    host_input_row_offsets: _T | None = None
+    """CPU mirror of the original chunk offsets, before adding draft rows."""
 
     draft_slot_ids: TensorValue | None = None
     """Which block rows this step drafts, ``None`` on a graph that always
@@ -226,10 +366,40 @@ class BlockBatch:
     draft_block_offsets: TensorValue | None = None
     """Runtime replacement for the block's fixed-``K``-stride row offsets,
     ``None`` on a graph that always drafts."""
+    verify_lengths: _T | None = None
+    """Each row's merged draft count, ``None`` on a graph that verifies
+    a fixed prefix. A row with proposals merges its verify length; a
+    no-proposal row merges all ``K`` slots on a full-width step, as the
+    fixed-prefix merge does, and none on a narrower one."""
+    packed_drafts: Dim | None = None
+    """The per-row step's packed draft count, ``None`` on other exports.
+
+    A per-row export binds all ``K`` drafts every step, so the draft axis
+    cannot tell a context step from a decode one; this count can.
+    """
+
+    packed_verify_width: Dim | None = None
+    """The per-row step's verify width, ``None`` on other exports: ``K``
+    when the step packs drafts, zero on a context step."""
+
+    prompt_chunk: TensorValue | None = None
+    """Per-row only: a host bool, whether a row brings prompt tokens, since
+    narrow rows can hide a long one under the ``B * (K + 1)`` token count."""
 
     block_size: int = 0
     """``K``, so a phase can turn :attr:`draft_slot_ids`' extent into a
     sequence count. Zero only on a batch built before the driver knew it."""
+
+    merged_live_ends: _T | None = None
+    """Each row's live end in the merged frame, ``None`` on other exports.
+
+    An anchored per-row merge parks a replica's unspent budget as filler
+    behind its last row's live end, so a consumer that wants a row's last
+    live row reads this tensor instead of ``merged_offsets[j + 1]``."""
+
+    no_proposals: TensorValue | None = None
+    """Per-row only: each row without real drafts, computed once at the
+    merge so the accept and the output phases share one build."""
 
     @property
     def drafts_all_rows(self) -> bool:
@@ -244,11 +414,16 @@ class BlockBatch:
         than branching on which of the two it is.
         """
         if self.draft_slot_ids is None:
-            return Dim("batch_size")
+            return self.batch_size
         assert self.block_size > 0, (
             "a skippable-draft batch must carry its block size"
         )
         return self.draft_slot_ids.shape[0] // self.block_size
+
+    @property
+    def batch_size(self) -> Dim:
+        """The batch's row count, read off the draft tokens' leading dim."""
+        return self.draft_tokens.shape[0]
 
     @property
     def devices_per_replica(self) -> int:
@@ -276,8 +451,34 @@ class BlockBatch:
         """How many tokens the previous iteration proposed."""
         return self.draft_tokens.shape[1]
 
+    @property
+    def verify_width(self) -> Dim:
+        """The draft width the target's verify reads.
 
-@dataclass(frozen=True)
+        :attr:`num_draft_tokens`, except on a per-row export, which binds
+        all ``K`` drafts even on a context step that packs none.
+        """
+        if self.packed_verify_width is None:
+            return self.num_draft_tokens
+        return self.packed_verify_width
+
+
+def batch_data_parallel_splits(
+    batch: BlockBatch[_T, _B, _V] | SequentialBatch[_T, _B, _V],
+) -> _T | None:
+    """Returns the batch's per-replica row boundaries, ``None`` without DP.
+
+    A block batch carries its splits directly; a sequential one holds them
+    in its distributed inputs, which a single-device graph omits.
+    """
+    if isinstance(batch, BlockBatch):
+        return batch.data_parallel_splits
+    if batch.distributed is None:
+        return None
+    return batch.distributed.data_parallel_splits
+
+
+@tree.dataclass(frozen=True)
 class Accepted:
     """What the accept phase produced, corrected.
 
@@ -311,8 +512,13 @@ class BlockCaches:
     block: list[PagedCacheValues]
 
 
-class BlockProposer(Protocol[_TargetHiddenT, _BlockHiddenT]):
-    """A draft that emits all ``K - 1`` proposals from one parallel forward."""
+class BlockProposer(Protocol[_TargetHiddenT, _BlockHiddenT, _T, _B, _V]):
+    """A draft that emits all ``K - 1`` proposals from one parallel forward.
+
+    Runs on graph values unless it subclasses
+    :class:`~.driver.TensorAdapter`, in which case its type arguments are
+    ``Tensor``.
+    """
 
     block_size: int
     """``K``: the anchor slot plus the ``K - 1`` tokens drafted after it."""
@@ -336,36 +542,42 @@ class BlockProposer(Protocol[_TargetHiddenT, _BlockHiddenT]):
 
     def materialize(
         self,
-        batch: BlockBatch,
+        batch: BlockBatch[_T, _B, _V],
         target_hidden: _TargetHiddenT,
-        ctx_kv: list[PagedCacheValues],
+        ctx_kv: list[KVCacheInputsPerDevice[_T, _B]],
     ) -> None:
         """Writes the target's context KV into the draft's cache."""
         ...
 
     def embed_block(
-        self, batch: BlockBatch, block_ids: TensorValue
-    ) -> list[TensorValue]:
-        """Embeds the flattened block token ids, per device."""
+        self, batch: BlockBatch[_T, _B, _V], block_ids: _T
+    ) -> list[_T]:
+        """Embeds the flattened block token ids, per device.
+
+        The driver only carries the result to :meth:`forward_block`, so what
+        the list holds is this proposer's own convention: a draft that needs
+        more than one per-rank value packs them into it, as long as
+        :meth:`forward_block` unpacks them the same way.
+        """
         ...
 
     def forward_block(
         self,
-        batch: BlockBatch,
-        embeds: list[TensorValue],
-        offsets: list[TensorValue],
-        block_kv: list[PagedCacheValues],
+        batch: BlockBatch[_T, _B, _V],
+        embeds: list[_T],
+        offsets: list[_T],
+        block_kv: list[KVCacheInputsPerDevice[_T, _B]],
     ) -> _BlockHiddenT:
         """Runs the draft over the whole block; returns its hidden states."""
         ...
 
     def head(
         self,
-        batch: BlockBatch,
+        batch: BlockBatch[_T, _B, _V],
         block_hs: _BlockHiddenT,
         accepted: Accepted,
         sampler: DraftSampler,
-    ) -> TensorValue:
+    ) -> _T | tuple[_T, ...]:
         """Turns the block's hidden states into the next step's proposals.
 
         ``[batch.num_draft_seqs, K - 1]``, or ``[batch.num_draft_seqs,
@@ -378,6 +590,11 @@ class BlockProposer(Protocol[_TargetHiddenT, _BlockHiddenT]):
         sliced off before or after the projection, logit softcapping. The
         tokens themselves come from ``sampler``, which the driver picks for
         the configured ``draft_proposal``.
+
+        A proposer that declares ``confidence_outputs`` returns its drafts
+        beside one head-free score per position; the driver unpacks and
+        pads each beside the drafts. Every other proposer returns the
+        drafts alone.
         """
         ...
 
@@ -431,7 +648,9 @@ class ArgmaxDraftSampler(DraftSampler):
 
     @override
     def sample_all(self, logits: TensorValue) -> TensorValue:
-        return ops.squeeze(ops.argmax(logits, axis=-1), axis=-1)
+        return ops.squeeze(
+            ops.argmax(as_graph_values(logits), axis=-1), axis=-1
+        )
 
     @override
     def sample_next(
@@ -441,18 +660,63 @@ class ArgmaxDraftSampler(DraftSampler):
         token_ids: TensorValue | None = None,
     ) -> TensorValue:
         del position, token_ids
-        return ops.squeeze(ops.argmax(logits, axis=-1), axis=-1)
+        return ops.squeeze(
+            ops.argmax(as_graph_values(logits), axis=-1), axis=-1
+        )
+
+
+class DraftRowParameters(NamedTuple):
+    """A sampled draft's per-row sampling parameters, each ``[rows]``."""
+
+    seed: TensorValue
+    temperature: TensorValue
+    top_k: TensorValue
+    top_p: TensorValue
 
 
 class SampledDraftSampler(DraftSampler):
-    """Draws each position at its request's temperature, top-k and top-p.
+    """Draws each position from the tempered full softmax of its logits.
 
     Serves ``draft_proposal="sampled"``, keeping the distribution each draw
     came from, in target-vocab positions, for the verifier. The driver builds
     one per iteration from the per-row sampling parameters. Position ``i`` is
     keyed like sequential draft step ``i``, so no two positions of a request
     share a draw.
+
+    The draft proposal carries no top-k/top-p truncation: the request's
+    top-k and top-p shape the target's distribution the verifier builds, and
+    the verifier's rejection test is exact for any distribution the draft
+    really samples from. Keeping the draw and the stored ``q`` on one full
+    softmax is what stops them disagreeing. ``top_k`` and ``top_p`` stay on
+    the constructor because the driver builds one sampler per iteration from
+    the request's sampling parameters.
     """
+
+    @staticmethod
+    def _draw(
+        logits: TensorValue, *, seed: TensorValue, temperature: TensorValue
+    ) -> tuple[TensorValue, TensorValue]:
+        """Draws one token per row from the tempered full softmax.
+
+        Returns the drawn column index and the float32 distribution it was
+        drawn from: the full softmax of ``logits / max(temperature, 1e-6)``,
+        rows summing to one. The Gumbel noise is keyed by ``seed``, one key
+        per row, so a row's draw depends only on its own seed, never on its
+        slot among co-launched rows.
+
+        Args:
+            logits: ``[rows, width]`` logits over whatever columns the head
+                scored: the target vocabulary, a pruned one, a candidate
+                list.
+            seed: Per-row RNG keys, uint64 ``[rows]``.
+            temperature: Per-row temperature, float32 ``[rows]``.
+        """
+        tempered = logits.cast(DType.float32) / ops.max(
+            ops.unsqueeze(temperature, axis=-1),
+            ops.constant(1e-6, DType.float32, device=logits.device),
+        )
+        dist = ops.softmax(tempered).cast(DType.float32)
+        return gumbel_argmax_from_probs(dist, seed=seed), dist
 
     def __init__(
         self,
@@ -474,10 +738,12 @@ class SampledDraftSampler(DraftSampler):
         self._rows = rows
         self._all_dists: TensorValue | None = None
         self._next_dists: list[TensorValue] = []
+        self._replica_dists: list[TensorValue] | None = None
 
     @override
     def sample_all(self, logits: TensorValue) -> TensorValue:
         assert self._all_dists is None and not self._next_dists
+        logits = as_graph_values(logits)
         n = int(logits.shape[1])
         vocab = logits.shape[2]
 
@@ -489,12 +755,10 @@ class SampledDraftSampler(DraftSampler):
         seeds = ops.stack(
             [_draft_step_seed(self._seed, i) for i in range(n)], axis=1
         ).reshape((-1,))
-        tokens, dist = topk_fused_sampling_with_dist(
+        tokens, dist = self._draw(
             logits.rebind([self._rows, n, vocab]).reshape((-1, vocab)),
-            top_k=per_position(self._top_k),
-            temperature=per_position(self._temperature),
-            top_p=per_position(self._top_p),
             seed=seeds,
+            temperature=per_position(self._temperature),
         )
         self._all_dists = dist.reshape((self._rows, n, vocab))
         return tokens.reshape((self._rows, n))
@@ -510,15 +774,60 @@ class SampledDraftSampler(DraftSampler):
         assert position == len(self._next_dists), (
             "positions must be drawn in order"
         )
-        index, dist = topk_fused_sampling_with_dist(
+        logits = as_graph_values(logits)
+        if token_ids is not None:
+            token_ids = as_graph_values(token_ids)
+        index, dist = self._draw(
             logits.rebind([self._rows, logits.shape[1]]),
-            top_k=self._top_k,
-            temperature=self._temperature,
-            top_p=self._top_p,
             seed=_draft_step_seed(self._seed, position),
+            temperature=self._temperature,
         )
         if token_ids is not None:
             dist = _scatter_to_vocab(dist, token_ids, self._vocab_size)
+        self._next_dists.append(dist)
+        return index
+
+    def sample_biased(
+        self,
+        logits: TensorValue,
+        bias: TensorValue,
+        position: int,
+    ) -> TensorValue:
+        """Draws one position's token from the tempered softmax of logits+bias.
+
+        One fused kernel adds the bias, scales by the row's temperature, draws
+        the token by Gumbel-max and writes the distribution it drew from,
+        reading the head logits once. A caller whose head adds a per-position
+        bias in-graph uses this instead of :meth:`sample_next`, so the bias
+        and the draw share the logits' single read. The fused kernel needs an
+        SM100 GPU. Elsewhere the bias is added in the graph and the draw goes
+        through :meth:`sample_next`.
+
+        Args:
+            logits: ``[rows, vocab_size]`` head logits, bfloat16 or float32,
+                before the bias.
+            bias: ``[rows, vocab_size]`` per-position bias, float32.
+            position: The position in the block, from 0.
+
+        Returns:
+            The ``[rows]`` drawn column index.
+        """
+        assert self._all_dists is None
+        assert position == len(self._next_dists), (
+            "positions must be drawn in order"
+        )
+        logits = as_graph_values(logits)
+        bias = as_graph_values(bias)
+        if not _is_sm10x_gpu():
+            return self.sample_next(
+                ops.cast(logits, DType.float32) + bias, position
+            )
+        index, dist = _dspark_draft_sample(
+            logits.rebind([self._rows, logits.shape[1]]),
+            bias.rebind([self._rows, bias.shape[1]]),
+            temperature=self._temperature,
+            seed=_draft_step_seed(self._seed, position),
+        )
         self._next_dists.append(dist)
         return index
 
@@ -527,6 +836,103 @@ class SampledDraftSampler(DraftSampler):
         if self._all_dists is not None:
             return self._all_dists
         return ops.stack(self._next_dists, axis=1)
+
+    @property
+    def row_parameters(self) -> DraftRowParameters:
+        """This sampler's per-row sampling parameters, on its device."""
+        return DraftRowParameters(
+            seed=self._seed,
+            temperature=self._temperature,
+            top_k=self._top_k,
+            top_p=self._top_p,
+        )
+
+    def split(
+        self,
+        select: Callable[[TensorValue], Sequence[TensorValue]],
+        rows: Sequence[DimLike],
+    ) -> list[SampledDraftSampler]:
+        """Returns samplers that each draw a subset of this one's rows.
+
+        A data-parallel head takes one per device, so each replica draws its
+        own rows. Every draw is keyed by its row's own seed and never by the
+        row's position in the batch, so a row draws the same token either way.
+
+        Args:
+            select: Maps a ``[rows]`` sampling parameter to its subsets, each
+                on the device that draws it.
+            rows: Each subset's row count.
+
+        Returns:
+            One sampler per subset. Their distributions come back through
+            :meth:`adopt_distributions`.
+        """
+        return self.split_placed(
+            [
+                DraftRowParameters(*subset)
+                for subset in zip(
+                    *map(select, self.row_parameters), strict=True
+                )
+            ],
+            rows,
+        )
+
+    def split_placed(
+        self,
+        subsets: Sequence[DraftRowParameters],
+        rows: Sequence[DimLike],
+    ) -> list[SampledDraftSampler]:
+        """Returns :meth:`split`'s samplers from subsets already on device.
+
+        The caller moves each subset of :attr:`row_parameters` onto the
+        device that draws it, so it can carry them in the same collective
+        as its own per-row values.
+
+        Args:
+            subsets: Each subset's rows of :attr:`row_parameters`, on the
+                device that draws them.
+            rows: Each subset's row count.
+
+        Returns:
+            One sampler per subset. Their distributions come back through
+            :meth:`adopt_distributions`.
+        """
+        return [
+            SampledDraftSampler(
+                seed=subset.seed,
+                temperature=subset.temperature,
+                top_k=subset.top_k,
+                top_p=subset.top_p,
+                vocab_size=self._vocab_size,
+                rows=subset_rows,
+            )
+            for subset, subset_rows in zip(subsets, rows, strict=True)
+        ]
+
+    def adopt_distributions(self, dists: TensorValue) -> None:
+        """Takes the distributions the :meth:`split` samplers drew.
+
+        Args:
+            dists: ``[rows, n, vocab_size]``, reassembled in this sampler's
+                row order on its device.
+        """
+        assert self._all_dists is None and not self._next_dists
+        self._all_dists = dists
+
+    def adopt_replica_distributions(self, dists: Sequence[TensorValue]) -> None:
+        """Takes the distributions the :meth:`split` samplers drew, unmerged.
+
+        Args:
+            dists: One ``[rows, n, vocab_size]`` per replica, each on the
+                device that drew it.
+        """
+        assert self._all_dists is None and not self._next_dists
+        self._replica_dists = list(dists)
+
+    @property
+    def replica_distributions(self) -> list[TensorValue] | None:
+        """The per-replica distributions, or ``None`` when merged."""
+        return self._replica_dists
 
 
 def _scatter_to_vocab(
@@ -562,11 +968,12 @@ class BlockDriver(
 
     def __init__(
         self,
-        target: SpecDecodeTarget[BlockBatch, _TargetHiddenT],
-        proposer: BlockProposer[_TargetHiddenT, _BlockHiddenT],
+        verify: Callable[[BlockBatch], Verified[_TargetHiddenT]],
+        proposer: BlockProposer[_TargetHiddenT, _BlockHiddenT]
+        | BlockProposer[_TargetHiddenT, _BlockHiddenT, Tensor, Tensor, Tensor],
         *,
-        target_model: Module,
-        draft_model: Module,
+        target_model: Module | ModuleV3[..., Any],
+        draft_model: Module | ModuleV3[..., Any],
         input_spec: SpecDecodeInputTypeSpec,
         speculative_config: SpeculativeConfig,
         enable_structured_output: bool = False,
@@ -575,15 +982,53 @@ class BlockDriver(
         num_speculative_tokens: int | None = None,
         use_greedy_acceptance: bool = False,
         vocab_size: int | None = None,
+        ep_input_types: Sequence[TensorType | BufferType] = (),
+        trailing_input_types: Sequence[TensorType | BufferType] = (),
+        hisparse_input_types: Sequence[TensorType | BufferType] = (),
+        fold_index_glue: bool = False,
+        merged_rows_marker: bool = False,
     ) -> None:
         super().__init__()
-        self._target = target
+        self._verify = verify
+        self._ep_input_types = tuple(ep_input_types)
+        self._trailing_input_types = tuple(trailing_input_types)
+        self._hisparse_input_types = tuple(hisparse_input_types)
         self._proposer = proposer
+        self.block_size = proposer.block_size
+        # The block always runs at its trained width; a step may verify fewer
+        # of its proposals than it holds.
+        max_drafts = self.block_size - (
+            0 if proposer.samples_from_anchor else 1
+        )
+        if num_speculative_tokens is None:
+            num_speculative_tokens = max_drafts
+        elif not 1 <= num_speculative_tokens <= max_drafts:
+            raise ValueError(
+                f"A block of {self.block_size} holds 1 to {max_drafts}"
+                " proposals; got"
+                f" num_speculative_tokens={num_speculative_tokens}."
+            )
+        speculative_config.check_per_row_acceptance()
+        if speculative_config.per_row_verify and not getattr(
+            proposer, "confidence_outputs", False
+        ):
+            raise ValueError(
+                f"{type(proposer).__name__} declares no confidence_outputs,"
+                " so it cannot run the per-row verify the config asks for"
+            )
+        self.num_speculative_tokens = num_speculative_tokens
         self._input_spec = replace(
             input_spec,
+            draft_query_len=self.block_size,
             enable_structured_output=enable_structured_output,
             include_skippable_draft=declares_skippable_draft(
                 speculative_config
+            ),
+            include_per_row_verify=speculative_config.per_row_verify,
+            num_draft_positions=num_speculative_tokens,
+            # Only a per-row verify reads the width off the merged extent.
+            include_merged_rows_marker=(
+                merged_rows_marker and speculative_config.per_row_verify
             ),
         )
         self.devices = self._input_spec.devices
@@ -601,21 +1046,7 @@ class BlockDriver(
         # normally advance together.
         self._ctx_at_draft_cache_length = ctx_at_draft_cache_length
         self.enable_structured_output = enable_structured_output
-        self.block_size = proposer.block_size
-        # The block always runs at its trained width; a step may verify fewer
-        # of its proposals than it holds.
-        max_drafts = self.block_size - (
-            0 if proposer.samples_from_anchor else 1
-        )
-        if num_speculative_tokens is None:
-            num_speculative_tokens = max_drafts
-        elif not 1 <= num_speculative_tokens <= max_drafts:
-            raise ValueError(
-                f"A block of {self.block_size} holds 1 to {max_drafts}"
-                " proposals; got"
-                f" num_speculative_tokens={num_speculative_tokens}."
-            )
-        self.num_speculative_tokens = num_speculative_tokens
+        self._bitmask_side_stream = speculative_config.bitmask_side_stream
 
         draft_proposal: Literal["argmax", "sampled"] = (
             speculative_config.draft_proposal
@@ -628,11 +1059,6 @@ class BlockDriver(
                     "vocab_size is required when draft_proposal='sampled':"
                     " draft_probs_full's trailing dim has to be static"
                 )
-            if speculative_config.synthetic_acceptance_rate is not None:
-                raise ValueError(
-                    "draft_proposal='sampled' is incompatible with "
-                    "synthetic_acceptance_rate"
-                )
             if use_greedy_acceptance:
                 raise ValueError(
                     "draft_proposal='sampled' requires stochastic acceptance:"
@@ -643,6 +1069,23 @@ class BlockDriver(
                 enable_sampled_draft_proposal=True,
                 vocab_size=vocab_size,
             )
+        self._replica_probs = (
+            self._sampled and speculative_config.draft_probs_layout == "replica"
+        )
+        if self._replica_probs:
+            if self.data_parallel_degree == 1 or len(self.devices) != (
+                self.data_parallel_degree
+            ):
+                raise ValueError(
+                    "draft_probs_layout='replica' needs one device per"
+                    " data-parallel replica of more than one"
+                )
+            self._input_spec = replace(
+                self._input_spec,
+                draft_probs_replicas=self.data_parallel_degree,
+            )
+            # Fail at construction rather than at the first compile.
+            replica_leader_devices(self._input_spec)
 
         relaxed_topk: int | None = None
         relaxed_delta: float | None = None
@@ -676,6 +1119,10 @@ class BlockDriver(
             relaxed_delta=relaxed_delta,
             draft_proposal=draft_proposal,
             vocab_size=vocab_size,
+            fold_index_glue=fold_index_glue,
+            synthetic_acceptance_schedule=(
+                speculative_config.synthetic_acceptance_schedule
+            ),
         )
         # Registered under the hand-written modules' names, so state_dict keys
         # and the weights registry are unchanged.
@@ -685,42 +1132,56 @@ class BlockDriver(
 
     def __call__(
         self,
-        tokens: TensorValue,
-        input_row_offsets: TensorValue,
-        draft_tokens: TensorValue,
-        kv_collections: list[PagedCacheValues],
-        draft_kv_collections: list[PagedCacheValues],
-        return_n_logits: TensorValue,
-        seed: TensorValue,
-        temperature: TensorValue,
-        top_k: TensorValue,
-        max_k: TensorValue,
-        top_p: TensorValue,
-        min_top_p: TensorValue,
-        signal_buffers: list[BufferValue] | None = None,
-        passthrough_kv: Mapping[str, list[PagedCacheValues]] | None = None,
-        in_thinking_phase: TensorValue | None = None,
-        ep_inputs: list[Value[Any]] | None = None,
-        host_input_row_offsets: TensorValue | None = None,
-        data_parallel_splits: TensorValue | None = None,
-        batch_context_lengths: list[TensorValue] | None = None,
-        vision_embeddings: list[TensorValue] | None = None,
-        vision_scatter_indices: list[TensorValue] | None = None,
-        pinned_bitmask: TensorValue | None = None,
-        wait_payload: BufferValue | None = None,
-        device_bitmask_scratch: BufferValue | None = None,
-        draft_slot_ids: TensorValue | None = None,
-        draft_block_offsets: TensorValue | None = None,
+        tokens: TensorLike,
+        input_row_offsets: TensorLike,
+        draft_tokens: TensorLike,
+        kv_collections: Sequence[
+            KVCacheInputsPerDevice[TensorLike, BufferLike]
+        ],
+        draft_kv_collections: Sequence[
+            KVCacheInputsPerDevice[TensorLike, BufferLike]
+        ],
+        return_n_logits: TensorLike,
+        seed: TensorLike,
+        temperature: TensorLike,
+        top_k: TensorLike,
+        max_k: TensorLike,
+        top_p: TensorLike,
+        min_top_p: TensorLike,
+        signal_buffers: Sequence[BufferLike | BufferValue] | None = None,
+        passthrough_kv: Mapping[
+            str, Sequence[KVCacheInputsPerDevice[TensorLike, BufferLike]]
+        ]
+        | None = None,
+        in_thinking_phase: TensorLike | None = None,
+        ep_inputs: Sequence[Value[Any] | Tensor] | None = None,
+        host_input_row_offsets: TensorLike | None = None,
+        data_parallel_splits: TensorLike | None = None,
+        batch_context_lengths: Sequence[TensorLike] | None = None,
+        vision_embeddings: Sequence[TensorLike] | None = None,
+        vision_scatter_indices: Sequence[TensorLike] | None = None,
+        pinned_bitmask: TensorLike | None = None,
+        wait_payload: BufferLike | BufferValue | None = None,
+        device_bitmask_scratch: BufferLike | BufferValue | None = None,
+        draft_slot_ids: TensorLike | None = None,
+        draft_block_offsets: TensorLike | None = None,
+        draft_scores: TensorLike | None = None,
+        draft_score_coeffs: TensorLike | None = None,
         extra: Mapping[str, Any] | None = None,
-        draft_probs_full: TensorValue | None = None,
-    ) -> tuple[TensorValue, ...]:
-        """Runs one block spec-decode iteration: verify K-1, propose K-1.
+        draft_probs_full: TensorLike | None = None,
+        draft_probs_replicas: Sequence[TensorLike] | None = None,
+    ) -> tuple[TensorLike, ...]:
+        """Runs one block iteration at the configured proposal width.
+
+        Takes either graph values or single-device experimental ``Tensor``
+        values, one per device wherever an argument is a list, and returns
+        the outputs as the same type.
 
         Args:
             tokens: 1-D ragged prompt token IDs ``[total_seq_len]``.
             input_row_offsets: ``[batch + 1]`` exclusive prefix sum of the
                 per-request sequence lengths.
-            draft_tokens: ``[batch, K - 1]`` proposals from the previous
+            draft_tokens: ``[batch, num_draft_tokens]`` proposals from the previous
                 iteration, or ``[batch, 0]`` on a prefill.
             kv_collections: Per-device target caches for the primary leaf.
             draft_kv_collections: Per-device draft caches.
@@ -732,7 +1193,10 @@ class BlockDriver(
                 row has no top-k limit, on CPU.
             top_p: Per-row nucleus cutoff.
             min_top_p: The batch-wide minimum of ``top_p``, on CPU.
-            signal_buffers: One buffer per device; empty when not distributed.
+            signal_buffers: One buffer per device; empty when not
+                distributed. A ``Tensor`` caller may omit them: the driver
+                then uses the current realization context's, which is where
+                a ModuleV3 trace keeps them.
             passthrough_kv: Target cache leaves past the primary one.
             in_thinking_phase: Per-row flag enabling relaxed acceptance.
             ep_inputs: Expert-parallel collective inputs, or None.
@@ -752,23 +1216,145 @@ class BlockDriver(
                 :meth:`decode_inputs` when not passed.
             draft_block_offsets: Runtime row offsets for the block forward,
                 paired with ``draft_slot_ids``.
+            draft_scores: The previous step's per-draft scores, which a
+                per-row verify chooses each row's verified prefix from.
+                Declared only under ``include_per_row_verify``, and taken
+                from :meth:`decode_inputs` when not passed.
+            draft_score_coeffs: The host-fitted calibrator coefficients
+                over the draft positions, paired with ``draft_scores``.
             extra: This model's own graph inputs, reaching its adapters
                 through :attr:`BlockBatch.extra` untouched.
             draft_probs_full: ``[batch, num_speculative_tokens, vocab_size]``
                 distributions the previous iteration's draft drew its
-                proposals from. Required iff ``draft_proposal="sampled"``.
+                proposals from. Required iff ``draft_proposal="sampled"``
+                and ``draft_probs_layout="device0"``.
+            draft_probs_replicas: The same distributions as one
+                ``[replica rows, num_speculative_tokens, vocab_size]`` tensor
+                per replica, on that replica's leader device. Required iff
+                ``draft_probs_layout="replica"``.
 
         Returns:
             ``(num_accepted, next_tokens, next_draft_tokens)``, plus
-            ``next_draft_probs_full`` under ``draft_proposal="sampled"``.
+            ``next_draft_probs_full`` under ``draft_proposal="sampled"``, or
+            one such tensor per replica under ``draft_probs_layout="replica"``.
         """
-        if (draft_probs_full is not None) != self._sampled:
+        takes_tensors = isinstance(tokens, Tensor)
+        signals: Sequence[BufferLike | BufferValue] | None = signal_buffers
+        if signals is None and takes_tensors:
+            # Read as the collective ops read it; not every context holds one.
+            signals = getattr(
+                current_realization_context(None), "signal_buffers", None
+            )
+        outputs = self._run(
+            **as_graph_values(
+                dict(
+                    tokens=tokens,
+                    input_row_offsets=input_row_offsets,
+                    draft_tokens=draft_tokens,
+                    kv_collections=list(kv_collections),
+                    draft_kv_collections=list(draft_kv_collections),
+                    return_n_logits=return_n_logits,
+                    seed=seed,
+                    temperature=temperature,
+                    top_k=top_k,
+                    max_k=max_k,
+                    top_p=top_p,
+                    min_top_p=min_top_p,
+                    signal_buffers=list(signals) if signals else None,
+                    passthrough_kv={
+                        name: list(leaf)
+                        for name, leaf in (passthrough_kv or {}).items()
+                    },
+                    in_thinking_phase=in_thinking_phase,
+                    ep_inputs=list(ep_inputs) if ep_inputs else None,
+                    host_input_row_offsets=host_input_row_offsets,
+                    data_parallel_splits=data_parallel_splits,
+                    batch_context_lengths=list(batch_context_lengths or []),
+                    vision_embeddings=list(vision_embeddings or []),
+                    vision_scatter_indices=list(vision_scatter_indices or []),
+                    pinned_bitmask=pinned_bitmask,
+                    wait_payload=wait_payload,
+                    device_bitmask_scratch=device_bitmask_scratch,
+                    draft_slot_ids=draft_slot_ids,
+                    draft_block_offsets=draft_block_offsets,
+                    draft_scores=draft_scores,
+                    draft_score_coeffs=draft_score_coeffs,
+                    extra=dict(extra or {}),
+                    draft_probs_full=draft_probs_full,
+                    draft_probs_replicas=(
+                        list(draft_probs_replicas)
+                        if draft_probs_replicas
+                        else None
+                    ),
+                )
+            )
+        )
+        # Per-element Any: the constrained return type cannot narrow on the
+        # runtime check.
+        result: tuple[Any, ...] = (
+            as_tensors(outputs) if takes_tensors else outputs
+        )
+        return result
+
+    def _run(
+        self,
+        tokens: TensorValue,
+        input_row_offsets: TensorValue,
+        draft_tokens: TensorValue,
+        kv_collections: list[PagedCacheValues],
+        draft_kv_collections: list[PagedCacheValues],
+        return_n_logits: TensorValue,
+        seed: TensorValue,
+        temperature: TensorValue,
+        top_k: TensorValue,
+        max_k: TensorValue,
+        top_p: TensorValue,
+        min_top_p: TensorValue,
+        signal_buffers: list[BufferValue] | None = None,
+        passthrough_kv: Mapping[
+            str,
+            Sequence[
+                PagedCacheValues
+                | RecurrentStateInputsPerDevice[TensorValue, BufferValue]
+            ],
+        ]
+        | None = None,
+        in_thinking_phase: TensorValue | None = None,
+        ep_inputs: list[Value[Any]] | None = None,
+        host_input_row_offsets: TensorValue | None = None,
+        data_parallel_splits: TensorValue | None = None,
+        batch_context_lengths: list[TensorValue] | None = None,
+        vision_embeddings: list[TensorValue] | None = None,
+        vision_scatter_indices: list[TensorValue] | None = None,
+        pinned_bitmask: TensorValue | None = None,
+        wait_payload: BufferValue | None = None,
+        device_bitmask_scratch: BufferValue | None = None,
+        draft_slot_ids: TensorValue | None = None,
+        draft_block_offsets: TensorValue | None = None,
+        draft_scores: TensorValue | None = None,
+        draft_score_coeffs: TensorValue | None = None,
+        extra: Mapping[str, Any] | None = None,
+        draft_probs_full: TensorValue | None = None,
+        draft_probs_replicas: list[TensorValue] | None = None,
+    ) -> tuple[TensorValue, ...]:
+        """Runs one block spec-decode iteration on graph values."""
+        if (draft_probs_full is not None) != (
+            self._sampled and not self._replica_probs
+        ):
             raise ValueError(
                 "draft_probs_full is required iff the driver was built with"
-                " draft_proposal='sampled'"
+                " draft_proposal='sampled' and draft_probs_layout='device0'"
+            )
+        if (draft_probs_replicas is not None) != self._replica_probs:
+            raise ValueError(
+                "draft_probs_replicas is required iff the driver was built"
+                " with draft_probs_layout='replica'"
             )
         draft_slot_ids, draft_block_offsets = self._draft_rows(
             draft_slot_ids, draft_block_offsets
+        )
+        draft_scores, draft_score_coeffs = self._per_row_verify(
+            draft_scores, draft_score_coeffs
         )
         if not self._skips_draft_rows:
             # The pipeline binds the row inputs whenever the schedule can
@@ -776,9 +1362,87 @@ class BlockDriver(
             # rows, so it leaves them unread and drafts every row.
             draft_slot_ids = draft_block_offsets = None
         signals = signal_buffers or []
-        merged_tokens, merged_offsets = self.merger(
-            tokens, input_row_offsets, draft_tokens
-        )
+        verify_lengths: TensorValue | None = None
+        merged_live_ends: TensorValue | None = None
+        packed: Dim | None = None
+        packed_verify_width: Dim | None = None
+        prompt_chunk: TensorValue | None = None
+        no_proposals: TensorValue | None = None
+        if self._input_spec.include_per_row_verify:
+            assert draft_scores is not None and draft_score_coeffs is not None
+            num_draft_positions = self._input_spec.num_draft_positions
+            assert num_draft_positions is not None
+            # The per-row export binds all K drafts, so a [B, w] binding
+            # fails at this rebind rather than mis-shaping the selection.
+            draft_tokens = draft_tokens.rebind(
+                ["batch_size", num_draft_positions]
+            )
+            # The adapter reads a static K + 1 slots per row; the merged
+            # extent, not the staged scalar, carries the step's verify width.
+            return_n_logits = ops.constant(
+                num_draft_positions + 1, DType.int64, DeviceRef.CPU()
+            ).broadcast_to([1])
+            # The export binds `merged_seq_len` at the uniform merged
+            # extent, so the packed count is that dim minus the prompt tokens.
+            packed = Dim("merged_seq_len") - tokens.shape[0]
+
+            def width(device: DeviceRef, dtype: DType) -> TensorValue:
+                return _shape_to_scalar(packed, device, dtype) // (
+                    _shape_to_scalar(draft_tokens.shape[0], device, dtype)
+                )
+
+            # The verify reads a zero width on a context step, as a fixed
+            # export that binds no drafts there does.
+            host_packed = _shape_to_scalar(packed, DeviceRef.CPU(), DType.int64)
+            packed_verify_width = ops.range(
+                start=0,
+                stop=ops.where(
+                    host_packed > 0,
+                    ops.constant(
+                        num_draft_positions, DType.int64, DeviceRef.CPU()
+                    ),
+                    ops.constant(0, DType.int64, DeviceRef.CPU()),
+                ),
+                out_dim="verify_draft_width",
+                device=DeviceRef.CPU(),
+                dtype=DType.int64,
+            ).shape[0]
+            # A decode row brings one token before its drafts.
+            prompt_chunk = _shape_to_scalar(
+                tokens.shape[0], DeviceRef.CPU()
+            ) > _shape_to_scalar(draft_tokens.shape[0], DeviceRef.CPU())
+            w = width(self.devices[0], DType.int32)
+            no_proposals = rows_without_proposals(
+                draft_tokens,
+                Dim(num_draft_positions),
+                self.devices[0],
+                padded=False,
+            )
+            survival = floored_survival(
+                draft_scores, draft_score_coeffs, no_proposals
+            )
+            verify_lengths = merged_draft_counts(
+                select_replica_verify_lengths(
+                    survival, w, data_parallel_splits
+                ),
+                no_proposals,
+                w,
+                num_draft_positions,
+            )
+            merged_tokens, merged_offsets, merged_live_ends = (
+                merge_draft_prefixes(
+                    tokens,
+                    input_row_offsets,
+                    draft_tokens,
+                    verify_lengths,
+                    packed,
+                    data_parallel_splits,
+                )
+            )
+        else:
+            merged_tokens, merged_offsets = self.merger(
+                tokens, input_row_offsets, draft_tokens
+            )
         # Clean symbolic dims so the target's attention reshapes simplify.
         merged_tokens = merged_tokens.rebind(["merged_seq_len"])
         merged_offsets = merged_offsets.rebind(["input_row_offsets_len"])
@@ -801,12 +1465,18 @@ class BlockDriver(
             ),
             host_merged_offsets=(
                 compute_host_merged_offsets(
-                    host_input_row_offsets, draft_tokens
+                    host_input_row_offsets,
+                    (
+                        width(DeviceRef.CPU(), DType.uint32)
+                        if verify_lengths is not None
+                        else draft_tokens.shape[1]
+                    ),
                 )
                 if host_input_row_offsets is not None
                 else None
             ),
             data_parallel_splits=data_parallel_splits,
+            host_input_row_offsets=host_input_row_offsets,
             data_parallel_degree=self.data_parallel_degree,
             batch_context_lengths=batch_context_lengths or [],
             vision_embeddings=vision_embeddings or [],
@@ -815,21 +1485,37 @@ class BlockDriver(
             num_accepted=None,
             draft_slot_ids=draft_slot_ids,
             draft_block_offsets=draft_block_offsets,
+            verify_lengths=verify_lengths,
+            packed_drafts=packed,
+            packed_verify_width=packed_verify_width,
+            prompt_chunk=prompt_chunk,
             block_size=self.block_size,
+            merged_live_ends=merged_live_ends,
+            no_proposals=no_proposals,
         )
 
         pre_cache_lengths = self._pre_cache_lengths(batch)
 
-        verified = self._target.verify(batch)
+        def copy_bitmasks(side_stream: bool) -> TensorValue | None:
+            return apply_overlap_bitmask(
+                pinned_bitmask,
+                wait_payload,
+                device_bitmask_scratch,
+                num_steps=batch.num_draft_tokens,
+                device=batch.device0,
+                side_stream=side_stream,
+            )
+
+        # On its own stream the copy is issued first and overlaps the target
+        # forward; inline, it follows the forward on device 0's stream.
+        side_stream = self._bitmask_side_stream
+        effective_bitmasks = copy_bitmasks(True) if side_stream else None
+
+        verified = self._verify(batch)
         target_logits, target_hidden = verified.logits, verified.hidden
 
-        effective_bitmasks = apply_overlap_bitmask(
-            pinned_bitmask,
-            wait_payload,
-            device_bitmask_scratch,
-            num_steps=batch.num_draft_tokens,
-            device=batch.device0,
-        )
+        if not side_stream:
+            effective_bitmasks = copy_bitmasks(False)
 
         accepted = self._accept(
             batch,
@@ -843,30 +1529,69 @@ class BlockDriver(
             in_thinking_phase=in_thinking_phase,
             token_bitmasks=effective_bitmasks,
             draft_probs_full=draft_probs_full,
+            draft_probs_replicas=draft_probs_replicas,
+            replica_logits=verified.replica_logits,
         )
 
         # Every phase below runs after the accept, so each sees the count
         # rather than re-deriving it.
         batch = replace(batch, num_accepted=accepted.num_accepted)
+        if verified.roll_forward is not None:
+            verified.roll_forward(batch)
 
+        # The split record describes the verify rows, not the block's.
+        batch = without_mixed_step_split(batch)
         caches = self._block_caches(
             batch, pre_cache_lengths, accepted.commit_lengths
         )
-        self._proposer.materialize(batch, target_hidden, caches.ctx)
+        self._proposer.materialize(
+            _for_adapter(self._proposer, batch),
+            _for_adapter(self._proposer, target_hidden),
+            _for_adapter(self._proposer, caches.ctx),
+        )
 
         block_ids, block_offsets = self._build_block(batch, accepted)
-        embeds = self._proposer.embed_block(batch, block_ids)
-        block_hs = self._proposer.forward_block(
-            batch, embeds, block_offsets, caches.block
+        embeds = _from_adapter(
+            self._proposer,
+            self._proposer.embed_block(
+                _for_adapter(self._proposer, batch),
+                _for_adapter(self._proposer, block_ids),
+            ),
+        )
+        block_hs = _from_adapter(
+            self._proposer,
+            self._proposer.forward_block(
+                _for_adapter(self._proposer, batch),
+                _for_adapter(self._proposer, embeds),
+                _for_adapter(self._proposer, block_offsets),
+                _for_adapter(self._proposer, caches.block),
+            ),
         )
         if not self._sampled:
-            next_draft_tokens = self._proposer.head(
-                batch, block_hs, accepted, ArgmaxDraftSampler()
+            headed = _from_adapter(
+                self._proposer,
+                self._proposer.head(
+                    _for_adapter(self._proposer, batch),
+                    _for_adapter(self._proposer, block_hs),
+                    _for_adapter(self._proposer, accepted),
+                    ArgmaxDraftSampler(),
+                ),
             )
+            if not getattr(self._proposer, "confidence_outputs", False):
+                return (
+                    accepted.num_accepted,
+                    accepted.next_tokens,
+                    self._pad_skipped_rows(batch, headed),
+                    *self._verify_length_outputs(batch),
+                )
+            # A row with no real proposal carries no score to read.
+            drafts, scores = headed
             return (
                 accepted.num_accepted,
                 accepted.next_tokens,
-                self._pad_skipped_rows(batch, next_draft_tokens),
+                self._pad_skipped_rows(batch, drafts),
+                self._pad_skipped_rows(batch, scores, fill=0),
+                *self._verify_length_outputs(batch),
             )
 
         assert self._vocab_size is not None
@@ -890,10 +1615,30 @@ class BlockDriver(
             vocab_size=self._vocab_size,
             rows=rows,
         )
-        next_draft_tokens = self._proposer.head(
-            batch, block_hs, accepted, sampler
+        next_draft_tokens = _from_adapter(
+            self._proposer,
+            self._proposer.head(
+                _for_adapter(self._proposer, batch),
+                _for_adapter(self._proposer, block_hs),
+                _for_adapter(self._proposer, accepted),
+                sampler,
+            ),
         )
         n = self.num_speculative_tokens
+        if self._replica_probs:
+            dists = sampler.replica_distributions
+            assert dists is not None, (
+                "draft_probs_layout='replica' needs a proposer that keeps"
+                " its distributions per replica"
+            )
+            return (
+                accepted.num_accepted,
+                accepted.next_tokens,
+                self._pad_skipped_rows(
+                    batch, next_draft_tokens.rebind([rows, n])
+                ),
+                *dists,
+            )
         return (
             accepted.num_accepted,
             accepted.next_tokens,
@@ -922,6 +1667,8 @@ class BlockDriver(
         in_thinking_phase: TensorValue | None,
         token_bitmasks: TensorValue | None,
         draft_probs_full: TensorValue | None,
+        draft_probs_replicas: list[TensorValue] | None = None,
+        replica_logits: list[TensorValue] | None = None,
     ) -> Accepted:
         """Verifies the proposals, then corrects the rows that had none.
 
@@ -933,52 +1680,75 @@ class BlockDriver(
         block forward past the tokens the iteration actually commits.
         """
         device = batch.device0
-        num_accepted, recovered, bonus = self.acceptance_sampler(
-            batch.draft_tokens,
-            target_logits,
-            seed=seed,
-            temperature=temperature,
-            top_k=top_k,
-            max_k=max_k,
-            top_p=top_p,
-            min_top_p=min_top_p,
-            in_thinking_phase=in_thinking_phase,
-            token_bitmasks=token_bitmasks,
-            draft_probs_full=draft_probs_full,
-        )
+        if draft_probs_replicas is not None:
+            assert replica_logits is not None, (
+                "per-replica distributions need per-replica verify logits"
+            )
+            num_accepted, recovered, bonus = self._verdict_per_replica(
+                batch,
+                replica_logits,
+                draft_probs_replicas,
+                seed=seed,
+                temperature=temperature,
+                top_k=top_k,
+                max_k=max_k,
+                top_p=top_p,
+                min_top_p=min_top_p,
+                token_bitmasks=token_bitmasks,
+            )
+        else:
+            # Only the sampler reads the masked copy; the magic-token count
+            # needs the real drafts or a k_r = 0 row would look all-magic.
+            num_accepted, recovered, bonus = self.acceptance_sampler(
+                (
+                    unverified_draft_placeholders(
+                        batch.draft_tokens, batch.verify_lengths
+                    )
+                    if batch.verify_lengths is not None
+                    else batch.draft_tokens
+                ),
+                target_logits,
+                seed=seed,
+                temperature=temperature,
+                top_k=top_k,
+                max_k=max_k,
+                top_p=top_p,
+                min_top_p=min_top_p,
+                in_thinking_phase=in_thinking_phase,
+                token_bitmasks=token_bitmasks,
+                draft_probs_full=draft_probs_full,
+            )
 
-        num_steps_u32 = _shape_to_scalar(
-            batch.num_draft_tokens, device, dtype=DType.uint32
+        # A per-row export binds all K drafts every step, so the draft axis
+        # cannot tell a context step from a decode one; the packed count can.
+        steps_dim = (
+            batch.packed_drafts
+            if batch.packed_drafts is not None
+            else batch.num_draft_tokens
         )
-        is_prefill = (num_steps_u32 == 0).broadcast_to(["batch_size"])
+        num_steps_u32 = _shape_to_scalar(steps_dim, device, dtype=DType.uint32)
+        batch_size = batch.draft_tokens.shape[0]
+        is_prefill = (num_steps_u32 == 0).broadcast_to([batch_size])
 
-        num_magic_tokens = ops.squeeze(
-            ops.sum(
-                (batch.draft_tokens == MAGIC_DRAFT_TOKEN_ID)
-                .cast(DType.int32)
-                .rebind(["batch_size", "num_steps"]),
-                axis=-1,
-            ),
-            axis=-1,
-        )
-        num_steps_i32 = _shape_to_scalar(
-            batch.num_draft_tokens, device, dtype=DType.int32
-        )
-        is_dummy_draft = num_magic_tokens == num_steps_i32.broadcast_to(
-            ["batch_size"]
+        is_dummy_draft = (
+            batch.no_proposals
+            if batch.no_proposals is not None
+            else rows_without_proposals(
+                batch.draft_tokens, batch.num_draft_tokens, device, padded=False
+            )
         )
         no_proposals = is_prefill | is_dummy_draft
         num_accepted = ops.where(
             no_proposals,
             ops.constant(0, num_accepted.dtype, device=device).broadcast_to(
-                ["batch_size"]
+                [batch_size]
             ),
             num_accepted,
         )
 
         prompt_lens = (
             batch.input_row_offsets[1:] - batch.input_row_offsets[:-1]
-        ).rebind(["batch_size"])
+        ).rebind([batch_size])
         # A dummy-draft row in a K>0 batch is either a decode row with no real
         # drafts (both branches equal) or a prefill row in a mixed batch, which
         # commits its whole chunk. The nested ``ops.where`` keeps
@@ -994,13 +1764,21 @@ class BlockDriver(
         # The committed token is ``recovered`` at the accepted count, or
         # ``bonus`` when every proposal was accepted. A prefill row reads 0.
         target_tokens = ops.concat([recovered, bonus], axis=1)
-        gather_idx = ops.where(
-            is_prefill,
-            ops.constant(0, DType.int64, device=device).broadcast_to(
-                ["batch_size"]
-            ),
-            num_accepted.cast(DType.int64),
-        )
+        if _is_amd_gpu():
+            # A prefill row already has zero accepted, so the select is
+            # redundant. AMD drops it to avoid llvm/llvm-project#231154, a dead
+            # SCC def on a cloned S_CMP.
+            # TODO(CLIN-1968): restore the select on AMD once the LLVM pin
+            # carries the fix.
+            gather_idx = num_accepted.cast(DType.int64)
+        else:
+            gather_idx = ops.where(
+                is_prefill,
+                ops.constant(0, DType.int64, device=device).broadcast_to(
+                    [batch_size]
+                ),
+                num_accepted.cast(DType.int64),
+            )
         next_tokens = ops.gather_nd(
             target_tokens, ops.unsqueeze(gather_idx, axis=-1), batch_dims=1
         )
@@ -1010,6 +1788,117 @@ class BlockDriver(
             next_tokens=next_tokens,
             commit_lengths=commit_lengths,
             is_prefill=is_prefill,
+        )
+
+    def _verdict_per_replica(
+        self,
+        batch: BlockBatch,
+        replica_logits: list[TensorValue],
+        draft_probs: list[TensorValue],
+        *,
+        seed: TensorValue,
+        temperature: TensorValue,
+        top_k: TensorValue,
+        max_k: TensorValue,
+        top_p: TensorValue,
+        min_top_p: TensorValue,
+        token_bitmasks: TensorValue | None,
+    ) -> tuple[TensorValue, TensorValue, TensorValue]:
+        """Judges each replica's proposals on its own device.
+
+        The proposals' distributions never leave the device that drew them, so
+        the ratio test and the residual read them in place. Every draw is keyed
+        by its row's own seed and position in the request, never by the row's
+        slot, so a row gets the verdict it would have in the whole batch. Only
+        the small verdicts return to device 0, in one gather.
+        """
+        signals = batch.signal_buffers
+        splits = batch.data_parallel_splits
+        assert splits is not None
+        n_replicas = self.data_parallel_degree
+        assert batch.devices_per_replica == 1, (
+            "per-replica verification holds one device per replica"
+        )
+        n = batch.num_draft_tokens
+
+        def rows_of(
+            per_device: list[TensorValue], name: str
+        ) -> list[TensorValue]:
+            return [
+                ops.rebind(
+                    ops.slice_tensor(
+                        value,
+                        [
+                            (
+                                slice(splits[replica], splits[replica + 1]),
+                                f"{name}_{replica}",
+                            ),
+                            ...,
+                        ],
+                    ),
+                    [draft_probs_rows_name(replica), *value.shape[1:]],
+                )
+                for replica, value in enumerate(per_device)
+            ]
+
+        def broadcast(value: TensorValue, name: str) -> list[TensorValue]:
+            return rows_of(
+                broadcast_per_device(value, signals, batch.n_devs), name
+            )
+
+        draft_tokens = broadcast(batch.draft_tokens, "block_verdict_tokens")
+        params = [
+            broadcast(value, f"block_verdict_{name}")
+            for name, value in (
+                ("seed", seed),
+                ("temperature", temperature),
+                ("top_k", top_k),
+                ("top_p", top_p),
+            )
+        ]
+        bitmasks = (
+            broadcast(token_bitmasks, "block_verdict_bitmask")
+            if token_bitmasks is not None
+            else [None] * n_replicas
+        )
+        verdicts = []
+        dtypes: tuple[DType, DType, DType] | None = None
+        for replica in range(n_replicas):
+            rows = draft_probs_rows_name(replica)
+            first_rejected, recovered, bonus = self.acceptance_sampler(
+                draft_tokens[replica],
+                replica_logits[replica],
+                seed=params[0][replica],
+                temperature=params[1][replica],
+                top_k=params[2][replica],
+                max_k=max_k,
+                top_p=params[3][replica],
+                min_top_p=min_top_p,
+                token_bitmasks=bitmasks[replica],
+                draft_probs_full=draft_probs[replica],
+                rows=rows,
+            )
+            dtypes = (first_rejected.dtype, recovered.dtype, bonus.dtype)
+            # One int64 matrix per replica: ``[first_rejected | recovered |
+            # bonus]``, so a single gather carries all three.
+            verdicts.append(
+                ops.concat(
+                    [
+                        ops.unsqueeze(first_rejected.cast(DType.int64), axis=1),
+                        recovered.cast(DType.int64),
+                        bonus.cast(DType.int64),
+                    ],
+                    axis=1,
+                )
+            )
+        gathered = ops.allgather(verdicts, signals)[0].rebind(
+            ["batch_size", n + 2]
+        )
+        assert dtypes is not None
+        return (
+            ops.squeeze(gathered[:, 0:1], axis=1).cast(dtypes[0]),
+            gathered[:, 1:-1].cast(dtypes[1]),
+            gathered[:, -1:].cast(dtypes[2]),
         )
 
     def _pre_cache_lengths(self, batch: BlockBatch) -> list[TensorValue]:
@@ -1027,7 +1916,9 @@ class BlockDriver(
             # A device's cache lengths cover its replica's rows, so the global
             # name would be a false assertion.
             return [kv.cache_lengths for kv in source]
-        return [ops.rebind(kv.cache_lengths, ["batch_size"]) for kv in source]
+        return [
+            ops.rebind(kv.cache_lengths, [batch.batch_size]) for kv in source
+        ]
 
     def _commit_lengths_per_device(
         self, batch: BlockBatch, commit_lengths: TensorValue
@@ -1100,7 +1991,7 @@ class BlockDriver(
         device = batch.device0
         mask_tail = ops.constant(
             self._proposer.mask_token_id, DType.int64, device=device
-        ).broadcast_to(["batch_size", k - 1])
+        ).broadcast_to([batch.batch_size, k - 1])
         block_ids = ops.concat(
             [ops.unsqueeze(accepted.next_tokens, axis=1), mask_tail], axis=1
         )
@@ -1157,7 +2048,9 @@ class BlockDriver(
         ``batch_size`` rows, because device-graph capture records the output
         shapes and replays into them. Proposals are filled with
         :data:`MAGIC_DRAFT_TOKEN_ID`, which the next step's accept already
-        recognizes as "this row carried no proposal" and scores zero.
+        recognizes as "this row carried no proposal" and scores zero; the
+        float scores pad with ``fill=0``, a skipped row's no-score value —
+        a float output must never see the int fill.
         ``broadcast_to`` of a constant hoists out of the step, so the fill
         costs nothing per iteration.
         """
@@ -1166,12 +2059,29 @@ class BlockDriver(
         # The head may return fewer than ``K - 1`` columns when the driver
         # verifies fewer proposals than the block holds.
         trailing = list(draft_values.shape[1:])
+        batch_size = batch.batch_size
         skipped = ops.constant(
             fill, draft_values.dtype, device=batch.device0
-        ).broadcast_to([Dim("batch_size") - batch.num_draft_seqs, *trailing])
+        ).broadcast_to([batch_size - batch.num_draft_seqs, *trailing])
         return ops.concat([draft_values, skipped], axis=0).rebind(
-            ["batch_size", *trailing]
+            [batch_size, *trailing]
         )
+
+    def _verify_length_outputs(
+        self, batch: BlockBatch
+    ) -> tuple[TensorValue, ...]:
+        """The per-row verify lengths as the graph's last output, if any.
+
+        Already one row per batch row, so no skipped-row pad applies.
+        """
+        if batch.verify_lengths is None:
+            return ()
+        # The engine reads the selection, which gives a no-proposal row no
+        # slot, not the filler slots that row merged.
+        assert batch.no_proposals is not None, (
+            "a per-row batch carries its no-proposal rows from the merge"
+        )
+        return (ops.where(batch.no_proposals, 0, batch.verify_lengths),)
 
     @override
     @property
@@ -1180,4 +2090,12 @@ class BlockDriver(
 
     @override
     def ep_input_types(self) -> Sequence[TensorType | BufferType]:
-        return self._target.ep_input_types()
+        return self._ep_input_types
+
+    @override
+    def hisparse_input_types(self) -> Sequence[TensorType | BufferType]:
+        return self._hisparse_input_types
+
+    @override
+    def trailing_input_types(self) -> Sequence[TensorType | BufferType]:
+        return self._trailing_input_types

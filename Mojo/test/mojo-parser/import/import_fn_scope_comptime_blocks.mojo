@@ -12,13 +12,13 @@
 # ===----------------------------------------------------------------------=== #
 
 # Imports are allowed inside comptime control flow (unlike runtime control
-# flow, see import_errors.mojo), but the binding is scoped to the comptime
+# flow, see import_diags.mojo), but the binding is scoped to the comptime
 # block like any other declaration there: it is usable within the block and
 # does not escape to the rest of the function, regardless of whether the
 # branch is taken. Imports in dead comptime branches are still resolved
 # eagerly, so a nonexistent module is an error even under `comptime if False`.
 
-# RUN: %parse-mojo-isolated -split-input-file -verify-diagnostics -I=%S/inputs %s
+# RUN: %parse-mojo-isolated -split-input-file -verify-diagnostics -I%S/inputs %s
 
 # The import is usable within the comptime block.
 

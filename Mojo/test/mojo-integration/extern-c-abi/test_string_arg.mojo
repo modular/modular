@@ -10,18 +10,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# Known bug: StringLiteral and String passed to external_call expecting
-# const char* receive garbage instead of the string data pointer.
-# Uses strlen() from libc — no C reference file needed.
+# Known bug: a StringLiteral or String passed to external_call where C expects
+# const char* is passed as the 24-byte string struct (indirect on arm64, byval
+# on x86-64), not as the string data pointer.
 #
 # XFAIL: *
 # RUN: %mojo %s | FileCheck %s
-#
-# Bug: The C ABI lowering in LowerPOPToLLVMExternalCalls applies AAPCS
-# indirect-passing to 24-byte memoryOnly structs (StringLiteral and String
-# both lower to !kgen.struct<(pointer<none>, index, index) memoryOnly>).
-# strlen() receives a pointer to the alloca holding the struct instead of the
-# string data pointer, returning a garbage value instead of the correct length.
 #
 # TODO: Remove XFAIL when fixed in MOCO-3375.
 
@@ -46,7 +40,7 @@ def test_string_literal_empty():
 
 
 def test_string():
-    # String constructed from a literal has FLAG_HAS_NUL_TERMINATOR set.
+    # String constructed from a literal has _flag_has_nul_terminator set.
     var s = String("hello")
     var n = external_call["strlen", Int](s)
     print("string:", n)

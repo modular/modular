@@ -52,7 +52,7 @@ from comm.device_query import dispatch_select_comm_config
 from comm.relay import RelayTuningConfig
 from comm.sync import enable_p2p
 from internal_utils import arg_parse, human_readable_size
-from layout import TileTensor, row_major
+from layout import TensorLayout, TileTensor, row_major
 from max.algorithm import sync_parallelize
 from max.gpu import (
     MAX_THREADS_PER_BLOCK_METADATA,
@@ -105,8 +105,10 @@ def _res_pattern(group_id: Int, j: Int) -> Scalar[accum_type]:
 @__llvm_metadata(
     MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](Int32(256))
 )
-def _check_kernel(
-    out_ptr: MutPointer[Scalar[dtype], MutAnyOrigin],
+def _check_kernel[
+    out_layout: TensorLayout
+](
+    output: TileTensor[dtype, out_layout, MutAnyOrigin],
     length: Int32,
     part_start: Int32,
     group_base: Int32,
@@ -130,7 +132,7 @@ def _check_kernel(
                 rounded.cast[accum_type]()
                 + _res_pattern(Int(group_base) // GROUP, Int(part_start) + i)
             ).cast[dtype]()
-        if out_ptr[i] != rounded:
+        if output[i] != rounded:
             first_bad[] = Int32(i) + 1
 
 
@@ -152,7 +154,7 @@ def main() raises:
         print("P2P not enabled, skipping benchmark.")
         return
 
-    var list_of_ctx = List[DeviceContext]()
+    var list_of_ctx = List[DeviceContext[]]()
     for i in range(WORLD):
         list_of_ctx.append(DeviceContext(device_id=i))
 
@@ -192,22 +194,18 @@ def main() raises:
         )
         ctx.enqueue_memset[.uint8](relay_signal_bufs[gpu_idx], 0)
 
-    var rank_sigs = Array[_, WORLD](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(signal_bufs[i])
+    var rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], WORLD](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(signal_bufs[i])
     )
-    var relay_rank_sigs = Array[_, WORLD](
-        fill_with=lambda (i: Int) {ref} -> MutPointer[
-            Signal, MutAnyOrigin
-        ]: Signal.unsafe_ptr_from(relay_signal_bufs[i])
+    var relay_rank_sigs = Array[MutPointer[Signal, MutAnyOrigin], WORLD](
+        fill_with=lambda i {ref}: Signal.unsafe_ptr_from(relay_signal_bufs[i])
     )
 
     for gpu_idx in range(WORLD):
         list_of_ctx[gpu_idx].synchronize()
 
     comptime PtrType = MutPointer[Scalar[dtype], MutAnyOrigin]
-    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmutAnyOrigin]
+    comptime SrcPtrType = ImmPointer[Scalar[dtype], ImmAnyOrigin]
     var in_ptrs = List[PtrType](capacity=WORLD)
     var out_ptrs = List[PtrType](capacity=WORLD)
     var res_ptrs = List[SrcPtrType](capacity=WORLD)
@@ -221,21 +219,23 @@ def main() raises:
         )
 
     comptime InTileType = TileTensor[
-        dtype, type_of(row_major(max_input)), ImmutAnyOrigin
+        dtype, type_of(row_major(max_input)), ImmAnyOrigin
     ]
     comptime OutTileType = TileTensor[
         dtype, type_of(row_major(max_part)), MutAnyOrigin
     ]
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def in_tile(rank: Int, numel: Int) {imm} -> InTileType:
         return TileTensor(in_ptrs[rank], row_major(numel)).as_imm()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def out_tile(rank: Int, numel: Int) {imm} -> OutTileType:
         return TileTensor(out_ptrs[rank], row_major(numel))
 
-    comptime sm_version = DeviceContext.default_device_info.version
+    comptime sm_version = DeviceContext[].default_device_info.version
 
     @inline(.always)
     def table_recipe(part: Int) {imm} -> RelayTuningConfig:
@@ -246,33 +246,29 @@ def main() raises:
         )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_baseline(
-        rank: Int, ctx: DeviceContext, part: Int, max_num_blocks: Optional[Int]
+        rank: Int,
+        ctx: DeviceContext[],
+        part: Int,
+        max_num_blocks: Optional[Int],
     ) raises {imm}:
         # The group is presented as its own world, so `reducescatter` sees one
         # group and leaves the relay gate shut.
         var group_base = ualign_down(rank, GROUP)
-        var group_in = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> InTileType: in_tile(
-                group_base + i, GROUP * part
-            )
+        var group_in = Array[InTileType, GROUP](
+            fill_with=lambda i: in_tile(group_base + i, GROUP * part)
         )
-        var group_out = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> OutTileType: out_tile(
-                group_base + i, part
-            )
+        var group_out = Array[OutTileType, GROUP](
+            fill_with=lambda i: out_tile(group_base + i, part)
         )
-        var group_sigs = Array[_, GROUP](
-            fill_with=lambda (i: Int) -> MutPointer[
-                Signal, MutAnyOrigin
-            ]: rank_sigs[group_base + i]
+        var group_sigs = Array[MutPointer[Signal, MutAnyOrigin], GROUP](
+            fill_with=lambda i: rank_sigs[group_base + i]
         )
 
         comptime if HAS_RESIDUAL:
-            var group_res = Array[_, GROUP](
-                fill_with=lambda (i: Int) -> SrcPtrType: res_ptrs[
-                    group_base + i
-                ]
+            var group_res = Array[SrcPtrType, GROUP](
+                fill_with=lambda i: res_ptrs[group_base + i]
             )
             reducescatter[ngpus=GROUP, group_size=GROUP, has_residual=True](
                 group_in,
@@ -294,9 +290,10 @@ def main() raises:
             )
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def launch_relay(
         rank: Int,
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
         part: Int,
         override: Optional[RelayTuningConfig],
     ) raises {imm}:
@@ -316,23 +313,21 @@ def main() raises:
         var peer_numels = StaticTuple[Int32, GROUP](Int32(part))
         for i in range(GROUP):
             my_in_ptrs[i] = rebind[SrcPtrType](
-                in_tile(group_base + i, GROUP * part).ptr
+                in_tile(group_base + i, GROUP * part).unsafe_ptr()
             )
             peer_in_ptrs[i] = rebind[SrcPtrType](
-                in_tile(peer_base + i, GROUP * part).ptr
+                in_tile(peer_base + i, GROUP * part).unsafe_ptr()
             )
-            peer_out_ptrs[i] = out_tile(peer_base + i, part).ptr
+            peer_out_ptrs[i] = out_tile(peer_base + i, part).unsafe_ptr()
             peer_starts[i] = Int32(i * part)
             peer_res_ptrs[i] = res_ptrs[peer_base + i]
 
-        var pair_sigs = Array[_, PAIR](
-            fill_with=lambda (i: Int) -> MutPointer[
-                Signal, MutAnyOrigin
-            ]: relay_rank_sigs[pair_base + i]
+        var pair_sigs = Array[MutPointer[Signal, MutAnyOrigin], PAIR](
+            fill_with=lambda i: relay_rank_sigs[pair_base + i]
         )
 
         _reducescatter_p2p_relay[has_residual=HAS_RESIDUAL](
-            out_tile(rank, part).ptr,
+            out_tile(rank, part).unsafe_ptr(),
             my_in_ptrs,
             peer_out_ptrs,
             peer_in_ptrs,
@@ -354,8 +349,8 @@ def main() raises:
             var ctx = list_of_ctx[gpu_idx]
             var group_base = ualign_down(gpu_idx, GROUP)
             ctx.enqueue_memset[.int32](flag_bufs[gpu_idx], 0)
-            ctx.enqueue_function[_check_kernel](
-                out_tile(gpu_idx, part).ptr,
+            ctx.enqueue_function[_check_kernel[OutTileType.LayoutType]](
+                out_tile(gpu_idx, part),
                 Int32(part),
                 Int32((gpu_idx - group_base) * part),
                 Int32(group_base),
@@ -381,7 +376,7 @@ def main() raises:
 
     @inline(.always)
     def measure[
-        LaunchType: def(Int, DeviceContext) raises -> None
+        LaunchType: def(Int, DeviceContext[]) raises -> None
     ](launch: LaunchType, part: Int) raises {mut times_ms, imm} -> Float64:
         for gpu_idx in range(WORLD):
             list_of_ctx[gpu_idx].enqueue_memset[dtype](out_bufs[gpu_idx], 0)
@@ -390,7 +385,7 @@ def main() raises:
         def per_gpu(rank: Int) raises {mut times_ms, imm}:
             var ctx = list_of_ctx[rank]
 
-            def one_iter(c: DeviceContext) raises {imm}:
+            def one_iter(c: DeviceContext[]) raises {imm}:
                 launch(rank, c)
 
             for _ in range(warmup):
@@ -410,7 +405,7 @@ def main() raises:
     def run_baseline(
         part: Int, max_num_blocks: Optional[Int], label: String
     ) raises {mut times_ms, imm} -> Float64:
-        def launch(rank: Int, ctx: DeviceContext) raises {imm}:
+        def launch(rank: Int, ctx: DeviceContext[]) raises {imm}:
             launch_baseline(rank, ctx, part, max_num_blocks)
 
         var ms = measure(launch, part)
@@ -421,7 +416,7 @@ def main() raises:
     def run_relay(
         part: Int, override: Optional[RelayTuningConfig], label: String
     ) raises {mut times_ms, imm} -> Float64:
-        def launch(rank: Int, ctx: DeviceContext) raises {imm}:
+        def launch(rank: Int, ctx: DeviceContext[]) raises {imm}:
             launch_relay(rank, ctx, part, override)
 
         var ms = measure(launch, part)
@@ -434,20 +429,9 @@ def main() raises:
 
     comptime simd_width = simd_width_of[dtype, target=get_gpu_target()]()
     print(
-        "# relay reduce-scatter:",
-        WORLD,
-        "GPUs,",
-        WORLD // GROUP,
-        "groups of",
-        GROUP,
-        "| dtype",
-        dtype,
-        "| simd_width",
-        simd_width,
-        "| iters",
-        iters,
-        "| residual",
-        HAS_RESIDUAL,
+        t"# relay reduce-scatter: {WORLD} GPUs, {WORLD // GROUP} groups of"
+        t" {GROUP} | dtype {dtype} | simd_width {simd_width} | iters {iters} |"
+        t" residual {HAS_RESIDUAL}"
     )
 
     var part_kb = List[Int](capacity=8)
@@ -471,12 +455,8 @@ def main() raises:
             var part = part_kb[si] * 1024 // size_of[dtype]()
             var base_ms = run_baseline(part, None, "baseline")
             print(
-                "CSV,",
-                part_kb[si],
-                ",baseline,-,-,",
-                base_ms,
-                ",",
-                gbps(part, base_ms),
+                t"CSV, {part_kb[si]} ,baseline,-,-, {base_ms} ,"
+                t" {gbps(part, base_ms)}"
             )
             for di in range(len(direct_blocks)):
                 for ri in range(len(relay_blocks)):
@@ -490,18 +470,9 @@ def main() raises:
                         )
                         var ms = run_relay(part, Optional(cfg), "relay")
                         print(
-                            "CSV,",
-                            part_kb[si],
-                            ",",
-                            direct_blocks[di],
-                            ",",
-                            relay_blocks[ri],
-                            ",",
-                            percents[pi],
-                            ",",
-                            ms,
-                            ",",
-                            gbps(part, ms),
+                            t"CSV, {part_kb[si]} , {direct_blocks[di]} ,"
+                            t" {relay_blocks[ri]} , {percents[pi]} , {ms} ,"
+                            t" {gbps(part, ms)}"
                         )
         return
 
@@ -514,31 +485,17 @@ def main() raises:
 
         if table_recipe(part).relay_percent == 0:
             print(
-                "|",
-                human_readable_size(part * size_of[dtype]()),
-                "|",
-                base_ms,
-                "|",
-                gbps(part, base_ms),
-                "| relay declined by the tuning table |",
+                t"| {human_readable_size(part * size_of[dtype]())} |"
+                t" {base_ms} | {gbps(part, base_ms)} | relay declined by the"
+                t" tuning table |"
             )
             continue
 
         var relay_ms = run_relay(part, None, "relay")
         print(
-            "|",
-            human_readable_size(part * size_of[dtype]()),
-            "|",
-            base_ms,
-            "|",
-            gbps(part, base_ms),
-            "|",
-            relay_ms,
-            "|",
-            gbps(part, relay_ms),
-            "|",
-            base_ms / relay_ms,
-            "|",
+            t"| {human_readable_size(part * size_of[dtype]())} | {base_ms} |"
+            t" {gbps(part, base_ms)} | {relay_ms} | {gbps(part, relay_ms)} |"
+            t" {base_ms / relay_ms} |"
         )
 
     _ = host_buffer^

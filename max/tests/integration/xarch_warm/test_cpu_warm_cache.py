@@ -22,12 +22,11 @@ from __future__ import annotations
 
 import pytest
 import torch
+from max import functional as F
 from max._interpreter_ops import gc_compile
 from max.driver import accelerator_count
-from max.experimental import functional as F
-from max.experimental import realization_context as rc
-from max.experimental.executor import InterpreterExecutor, set_default_executor
-from max.experimental.tensor import Tensor, realization_context
+from max.tensor import realization_context as rc
+from max.tensor.tensor import Tensor, realization_context
 
 
 def test_cpu_only_box_has_no_accelerator() -> None:
@@ -45,12 +44,11 @@ def test_every_family_loaded_from_the_store(
     a = torch.randn(8, 16, dtype=torch.float32)
     w = torch.randn(16, 32, dtype=torch.float32)
     s = torch.randn(64, dtype=torch.float32).abs()
-    with set_default_executor(InterpreterExecutor()):
-        with rc.EagerRealizationContext() as ctx, realization_context(ctx):
-            y = Tensor.from_dlpack(a) @ Tensor.from_dlpack(w)
-            z = F.sqrt(Tensor.from_dlpack(s))
-        out = torch.from_dlpack(y)
-        out_z = torch.from_dlpack(z)
+    with rc.EagerRealizationContext() as ctx, realization_context(ctx):
+        y = Tensor.from_dlpack(a) @ Tensor.from_dlpack(w)
+        z = F.sqrt(Tensor.from_dlpack(s))
+    out = torch.from_dlpack(y)
+    out_z = torch.from_dlpack(z)
     torch.testing.assert_close(out, a @ w, rtol=1e-2, atol=1e-2)
     torch.testing.assert_close(out_z, s.sqrt(), rtol=1e-2, atol=1e-2)
 

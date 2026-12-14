@@ -10,15 +10,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# C reference: c_abi_variadic_floats.c
 # RUN: mkdir -p %t.dir
 # RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_variadic_floats_basic
 # RUN: %t.dir/test_variadic_floats_basic | FileCheck %s
 
-# Note: Variadic C functions require the numFixedArgs attribute on
-# pop.external_call to generate correct LLVM IR with isVarArg=true.
-# Without it, float/double args would go in SIMD registers instead of
-# on the stack where va_arg reads them (on ARM64).
+# A Float32 arg is promoted to double, as in C.
 
 
 # CHECK: variadic_floats: 64.5
@@ -27,7 +23,7 @@ def test_variadic_floats():
         func="c_func_variadic_floats".value,
         numFixedArgs=__mlir_attr[`1 : index`],
         _type=Float64,
-    ](Int(3), Float64(10.5), Float64(20.5), Float64(30.5))
+    ](Int(3), Float32(10.5), Float32(20.5), Float32(30.5))
     print("variadic_floats:", result)
 
 
@@ -47,7 +43,7 @@ def test_variadic_int_float():
         func="c_func_variadic_int_float".value,
         numFixedArgs=__mlir_attr[`1 : index`],
         _type=Float64,
-    ](Int(999), Int(10), Float64(20.5))
+    ](Int(999), Int(10), Float32(20.5))
     print("variadic_int_float:", result)
 
 

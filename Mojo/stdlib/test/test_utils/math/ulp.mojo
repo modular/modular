@@ -36,24 +36,24 @@ def ulp_distance[dtype: DType](a: Scalar[dtype], b: Scalar[dtype]) -> Int:
         b: Second value.
 
     Returns:
-        0 for any two NaNs. `Int.MAX` for a NaN against a non-NaN, an infinity
+        0 for any two NaNs. `Int.max` for a NaN against a non-NaN, an infinity
         against a finite value, or operands of opposite sign (including `+0.0`
         against `-0.0`). Otherwise the distance between the magnitudes.
     """
     comptime if dtype.is_floating_point():
         if isnan(a) or isnan(b):
-            return 0 if isnan(a) and isnan(b) else Int.MAX
+            return 0 if isnan(a) and isnan(b) else Int.max
         if isinf(a) != isinf(b):
-            return Int.MAX
+            return Int.max
 
     comptime T = _integral_type_of[dtype]()
     # widen to Int first to avoid overflow
     var a_int = Int(bitcast[T](a))
     var b_int = Int(bitcast[T](b))
     if (a_int < 0) != (b_int < 0):
-        return Int.MAX
-    # Clear the sign bit; Int.MAX >> (64 - w) keeps the low w - 1 bits.
-    comptime magnitude_mask = Int.MAX >> (64 - bit_width_of[dtype]())
+        return Int.max
+    # Clear the sign bit; Int.max >> (64 - w) keeps the low w - 1 bits.
+    comptime magnitude_mask = Int.max >> (64 - bit_width_of[dtype]())
     return abs((a_int & magnitude_mask) - (b_int & magnitude_mask))
 
 
@@ -62,7 +62,7 @@ def ulp_diff[dtype: DType, //](a: Scalar[dtype], b: Scalar[dtype]) -> Int:
 
     Bit-identical values (two NaNs, or a zero or infinity of the same sign)
     and +0 vs -0 are 0 apart. Otherwise a NaN or an infinity on either side,
-    or differing signs, are `Int.MAX` apart so that no tolerance accepts them.
+    or differing signs, are `Int.max` apart so that no tolerance accepts them.
     Unlike `ulp_distance`, +0 and -0 are 0 apart, and two NaNs are 0 apart
     only when their bits match.
 
@@ -74,7 +74,7 @@ def ulp_diff[dtype: DType, //](a: Scalar[dtype], b: Scalar[dtype]) -> Int:
         b: The second value.
 
     Returns:
-        The ULP distance, or `Int.MAX` when no tolerance should accept the
+        The ULP distance, or `Int.max` when no tolerance should accept the
         pair.
     """
     comptime U = _unsigned_integral_type_of[dtype]()
@@ -84,11 +84,11 @@ def ulp_diff[dtype: DType, //](a: Scalar[dtype], b: Scalar[dtype]) -> Int:
     if a_bits == b_bits:
         return 0
     if isnan(a) or isnan(b) or isinf(a) or isinf(b):
-        return Int.MAX
+        return Int.max
     var a_mag = Int(a_bits & ~sign_bit)
     var b_mag = Int(b_bits & ~sign_bit)
     if (a_bits ^ b_bits) & sign_bit != 0:
-        return 0 if a_mag == 0 and b_mag == 0 else Int.MAX
+        return 0 if a_mag == 0 and b_mag == 0 else Int.max
     return abs(a_mag - b_mag)
 
 
@@ -116,6 +116,6 @@ def within_two_ulp[
     var want_bits = want._to_bits_signed()
     if (got_bits < 0) != (want_bits < 0):
         return False
-    # Same-sign finite bit patterns span less than Int.MAX, so neither the
+    # Same-sign finite bit patterns span less than Int.max, so neither the
     # subtraction nor its absolute value can overflow.
     return abs(Int(got_bits) - Int(want_bits)) <= 2

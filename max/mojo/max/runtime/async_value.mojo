@@ -21,6 +21,7 @@ backing memory alive (for example, inside the `OwnedByteBuffer` and
 """
 
 from std.ffi import external_call
+from std.memory import OpaquePointer
 
 from max.gpu.host import DeviceBuffer
 
@@ -32,14 +33,14 @@ struct _AsyncValueCpp:
 
 
 # Typed, nullable C pointer to the C++ `AsyncValue`. A null handle is the empty /
-# non-tracked reference, so `OptionalPointer` (nullable) is required rather than a bare
-# `UnsafePointer`; the default `UntrackedOrigin` marks the pointee as living
+# non-tracked reference, so `Optional[Pointer]` (nullable) is required rather than a bare
+# `Pointer`; the default `UntrackedOrigin` marks the pointee as living
 # outside the Mojo program, mirroring `_DeviceBufferPtr`.
 comptime _AsyncValuePtr[
     mut: Bool,
     //,
     origin: Origin[mut=mut] = UntrackedOrigin[mut=mut],
-] = OptionalPointer[_AsyncValueCpp, origin]
+] = Optional[Pointer[_AsyncValueCpp, origin]]
 
 
 struct AnyAsyncValueRef(ImplicitlyCopyable, Movable):

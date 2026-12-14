@@ -1,0 +1,40 @@
+[Hexagon] Fix HVX trunc to i1 for i16/i32 vectors
+
+A truncation of halfword or word HVX lanes to i1 was selected as
+V6_vandvrt with the mask 0x01010101. An HVX predicate has one bit per
+byte, and V6_vandvrt sets each bit from the low bit of its own byte, so
+a lane's predicate bits took the low bits of the lane's bytes instead
+of the lane's low bit. A vmux on that predicate then mixed the bytes of
+its two operands inside a lane: the word 0x00000100 has a clear low
+bit, but its byte 1 came from the true operand.
+
+Shift the low bit of each lane into the top bit and compare the lane
+with zero, unsigned, which sets every predicate bit of the lane. Byte
+lanes keep V6_vandvrt, which is correct for them.
+---
+diff --git a/llvm/lib/Target/Hexagon/HexagonPatternsHVX.td b/llvm/lib/Target/Hexagon/HexagonPatternsHVX.td
+index 4a79d5202aa80b..5474f2ec62479c 100644
+--- a/llvm/lib/Target/Hexagon/HexagonPatternsHVX.td
++++ b/llvm/lib/Target/Hexagon/HexagonPatternsHVX.td
+@@ -763,15 +763,15 @@ let Predicates = [UseHVX] in {
+   def: Pat<(VecQ8 (trunc HVI8:$Vs)),
+            (V6_vandvrt HvxVR:$Vs, (ToI32 0x01010101))>;
+   def: Pat<(VecQ16 (trunc HVI16:$Vs)),
+-           (V6_vandvrt HvxVR:$Vs, (ToI32 0x01010101))>;
++           (V6_vgtuh (V6_vaslh $Vs, (ToI32 15)), (V6_vd0))>;
+   def: Pat<(VecQ32 (trunc HVI32:$Vs)),
+-           (V6_vandvrt HvxVR:$Vs, (ToI32 0x01010101))>;
++           (V6_vgtuw (V6_vaslw $Vs, (ToI32 31)), (V6_vd0))>;
+   def: Pat<(VecQ8 (trunc HWI16:$Vss)),
+-           (Combineq(VecQ16(V6_vandvrt (HiVec $Vss), (ToI32 0x01010101))),
+-           (VecQ16 (V6_vandvrt (LoVec $Vss), (ToI32 0x01010101))))>;
++           (Combineq (VecQ16 (V6_vgtuh (V6_vaslh (HiVec $Vss), (ToI32 15)), (V6_vd0))),
++                     (VecQ16 (V6_vgtuh (V6_vaslh (LoVec $Vss), (ToI32 15)), (V6_vd0))))>;
+   def: Pat<(VecQ16 (trunc HWI32:$Vss)),
+-           (Combineq(VecQ32(V6_vandvrt (HiVec $Vss), (ToI32 0x01010101))),
+-           (VecQ32 (V6_vandvrt (LoVec $Vss), (ToI32 0x01010101))))>;
++           (Combineq (VecQ32 (V6_vgtuw (V6_vaslw (HiVec $Vss), (ToI32 31)), (V6_vd0))),
++                     (VecQ32 (V6_vgtuw (V6_vaslw (LoVec $Vss), (ToI32 31)), (V6_vd0))))>;
+ }
+ 
+ let Predicates = [UseHVX] in {

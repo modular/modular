@@ -36,7 +36,6 @@ import numpy as np
 import yaml
 from max.benchmark.benchmark_shared.config import (
     Backend,
-    BenchmarkTask,
     ServingBenchmarkConfig,
 )
 from max.benchmark.benchmark_shared.datasets.chat_judge import (
@@ -59,9 +58,11 @@ from max.benchmark.benchmark_shared.metrics import (
     ThroughputMetrics,
 )
 from max.benchmark.benchmark_shared.percentile_metrics import (
+    InteractivityMetrics,
     json_safe,
 )
 from max.benchmark.benchmark_shared.server_metrics import print_server_metrics
+from max.benchmark.benchmark_shared.tasks import BenchmarkTask
 from max.benchmark.benchmark_shared.utils import print_section
 from max.benchmark.benchmark_shared.workload_stats import (
     Distribution,
@@ -71,6 +72,10 @@ from PIL import Image, UnidentifiedImageError
 from tabulate import tabulate
 
 logger = logging.getLogger(__name__)
+
+# Above this share of bunched reads, the evenly split ITLs are the run's own
+# bound on ITL p99 rather than a property of the server, so the console says so.
+_BUNCHED_READS_WARN_SHARE = 0.01
 
 
 def hash_string(s: str) -> str:
@@ -124,41 +129,42 @@ def print_input_prompts(samples: Samples) -> None:
         print(elide_data_uris_in_string(str(prompt_info)))
 
 
-def _format_distribution_table(
-    values: Sequence[float | int], label: str
+def _format_distribution(
+    dist: Distribution | Sequence[float | int], label: str
 ) -> str:
-    """Format distribution statistics as a mini-table with header and value rows."""
-    _STAT_COLUMNS = (
-        "min",
-        "max",
-        "mean",
-        "std",
-        "p5",
-        "p25",
-        "p50",
-        "p75",
-        "p95",
-        "p99",
-    )
-    _COL_WIDTH = 10
+    """Formats a distribution as a mini-table with header and value rows.
 
-    arr = np.array(values, dtype=float)
-    p5, p25, p50, p75, p95, p99 = np.percentile(arr, [5, 25, 50, 75, 95, 99])
-    stat_values = (
-        np.min(arr),
-        np.max(arr),
-        np.mean(arr),
-        np.std(arr),
-        p5,
-        p25,
-        p50,
-        p75,
-        p95,
-        p99,
-    )
-    header = "    " + "".join(f"{name:<{_COL_WIDTH}}" for name in _STAT_COLUMNS)
-    row = "    " + "".join(f"{v:<{_COL_WIDTH}.2f}" for v in stat_values)
-    return f"  {label}:\n{header}\n{row}"
+    Every table carries the workload stats JSON's percentiles, so the sections
+    of the dry-run report line up with each other and with production. Raw
+    values also get std, p5 and p25, which show the spread and the low end of
+    per-session quantities that a :class:`Distribution` does not keep.
+    """
+    spread: dict[str, float] = {}
+    if not isinstance(dist, Distribution):
+        summary = Distribution.of(dist)
+        assert summary is not None, f"{label}: no values to summarize"
+        arr = np.asarray(dist, dtype=float)
+        p5, p25 = np.percentile(arr, (5, 25))
+        spread = {"std": float(arr.std()), "p5": float(p5), "p25": float(p25)}
+        dist = summary
+    cells = {
+        "count": f"{dist.count}",
+        "min": f"{dist.min:.2f}",
+        "mean": f"{dist.mean:.2f}",
+        **{name: f"{v:.2f}" for name, v in spread.items()},
+        **{f"p{p}": f"{v:.2f}" for p, v in dist.percentiles.items()},
+        "max": f"{dist.max:.2f}",
+    }
+    header = "    " + "".join(f"{name:<10}" for name in cells)
+    row = "    " + "".join(f"{v:<10}" for v in cells.values())
+    lines = [f"  {label}:", header, row]
+    if dist.fraction_above:
+        shares = ", ".join(
+            f">{t // 1000}k: {share:.2%}"
+            for t, share in dist.fraction_above.items()
+        )
+        lines.append(f"    share above {shares}")
+    return "\n".join(lines)
 
 
 def _image_dimensions(image: OpenAIImage) -> tuple[int, int] | None:
@@ -189,7 +195,7 @@ def _print_image_stats(
     if sum(images_per_item) == 0:
         return
     print()
-    print(_format_distribution_table(images_per_item, f"Image count ({label})"))
+    print(_format_distribution(images_per_item, f"Image count ({label})"))
     # One decode per image feeds both tables; long side alone cannot show
     # what shapes a sampled --image-aspect-ratio actually produced.
     dimensions = [
@@ -198,31 +204,16 @@ def _print_image_stats(
     if dimensions:
         print()
         print(
-            _format_distribution_table(
+            _format_distribution(
                 [max(d) for d in dimensions], "Image long side (px)"
             )
         )
         print()
         print(
-            _format_distribution_table(
+            _format_distribution(
                 [w / h for w, h in dimensions], "Image aspect ratio (w/h)"
             )
         )
-
-
-def _format_stats_distribution(dist: Distribution, label: str) -> str:
-    columns = ["count", "mean", *(f"p{p}" for p in dist.percentiles), "max"]
-    values = [dist.count, dist.mean, *dist.percentiles.values(), dist.max]
-    header = "    " + "".join(f"{name:<10}" for name in columns)
-    row = "    " + "".join(f"{v:<10.2f}" for v in values)
-    lines = [f"  {label}:", header, row]
-    if dist.fraction_above:
-        shares = ", ".join(
-            f">{t // 1000}k: {share:.2%}"
-            for t, share in dist.fraction_above.items()
-        )
-        lines.append(f"    share above {shares}")
-    return "\n".join(lines)
 
 
 def _print_requests_sent(stats: WorkloadStats) -> None:
@@ -242,11 +233,13 @@ def _print_requests_sent(stats: WorkloadStats) -> None:
         (stats.input_len_first_turn, "Input length (first turn)"),
         (stats.input_len_later_turn, "Input length (later turns)"),
         (stats.output_len, "Output length"),
+        (stats.output_len_first_turn, "Output length (first turn)"),
+        (stats.output_len_later_turn, "Output length (later turns)"),
         (stats.tools_per_request, "Tools per tool-offering request"),
     ):
         if dist is not None:
             print()
-            print(_format_stats_distribution(dist, label))
+            print(_format_distribution(dist, label))
     print()
     for share, label in (
         (stats.tool_request_fraction, "Tool-offering requests:"),
@@ -278,10 +271,10 @@ def print_workload_stats(
 
         print(f"  {'Total requests:':<30} {len(samples.requests)}")
         print()
-        print(_format_distribution_table(input_lens, "Input length"))
+        print(_format_distribution(input_lens, "Input length"))
         if output_lens:
             print()
-            print(_format_distribution_table(output_lens, "Output length"))
+            print(_format_distribution(output_lens, "Output length"))
         else:
             print()
             print("  Output length:  not specified (server-determined)")
@@ -347,28 +340,22 @@ def print_workload_stats(
         else:
             print(f"  {'Total turns (across all):':<30} {total_turns}")
         print()
-        print(
-            _format_distribution_table(
-                all_input_lens, "Input length (per turn)"
-            )
-        )
+        print(_format_distribution(all_input_lens, "Input length (per turn)"))
         print()
         if all_output_lens:
             print(
-                _format_distribution_table(
+                _format_distribution(
                     all_output_lens, "Output length (per turn)"
                 )
             )
         else:
             print("  Output length (per turn):  none recorded")
         print()
-        print(
-            _format_distribution_table(num_turns_list, "Num turns per session")
-        )
+        print(_format_distribution(num_turns_list, "Num turns per session"))
         if all_delays:
             print()
             print(
-                _format_distribution_table(
+                _format_distribution(
                     all_delays, "Delay between chat turns (ms)"
                 )
             )
@@ -396,7 +383,6 @@ def print_workload_stats(
 
 def print_lora_benchmark_results(metrics: LoRAMetrics) -> None:
     """Print LoRA benchmark statistics if available."""
-
     print_section(title=" LoRA Adapter Benchmark Results ", char="=")
     print("{:<40} {:<10}".format("Total LoRA loads:", metrics.total_loads))
     print("{:<40} {:<10}".format("Total LoRA unloads:", metrics.total_unloads))
@@ -439,6 +425,13 @@ class PercentileRow(NamedTuple):
     metrics: _PercentileLike
 
 
+class InteractivityRow(NamedTuple):
+    """A labeled interactivity metric for the interactivity summary table."""
+
+    label: str
+    metrics: InteractivityMetrics
+
+
 def format_gpu_statistics_title(n_devices: int) -> str:
     """Section title stating GPU rows are derived across the sampled devices."""
     assert n_devices > 0, "GPU statistics title requires at least one device"
@@ -463,6 +456,40 @@ def format_percentile_table(rows: Sequence[PercentileRow]) -> str:
             f"{row.metrics.p90:.2f}",
             f"{row.metrics.p95:.2f}",
             f"{row.metrics.p99:.2f}",
+        ]
+        for row in rows
+    ]
+    return tabulate(
+        table,
+        headers=headers,
+        tablefmt="simple_outline",
+        colalign=("left", *("right",) * (len(headers) - 1)),
+        disable_numparse=True,
+    )
+
+
+def format_interactivity_table(rows: Sequence[InteractivityRow]) -> str:
+    """Render interactivity stats as one table, one row per metric.
+
+    Interactivity carries the mean and the 50th/75th/90th/95th/99th
+    percentiles but no std, so it gets its own column set rather than the
+    Mean/Std/P50/P90/P95/P99 layout of the percentile table.
+    """
+    headers = ["Metric", "Mean", "P50", "P75", "P90", "P95", "P99"]
+    table = [
+        [
+            row.label,
+            *(
+                f"{value:.2f}"
+                for value in (
+                    row.metrics.mean,
+                    row.metrics.p50,
+                    row.metrics.p75,
+                    row.metrics.p90,
+                    row.metrics.p95,
+                    row.metrics.p99,
+                )
+            ),
         ]
         for row in rows
     ]
@@ -539,6 +566,29 @@ def print_benchmark_summary(
             "Request throughput (req/s):", summary.request_throughput
         )
     )
+    goodput_targets = " ".join(
+        f"{key}:{target:g}"
+        for key, target in (
+            ("ttft", summary.goodput_ttft_ms),
+            ("tpot", summary.goodput_tpot_ms),
+            ("e2el", summary.goodput_e2el_ms),
+        )
+        if target is not None
+    )
+    if goodput_targets:
+        if summary.request_goodput is not None:
+            print(
+                "{:<40} {:<10.5f}".format(
+                    "Request goodput (req/s):", summary.request_goodput
+                )
+            )
+        if summary.goodput_attainment is not None:
+            print(
+                "{:<40} {:<10.2%}".format(
+                    "Goodput attainment:", summary.goodput_attainment
+                )
+            )
+        print("{:<40} {:<10}".format("Goodput targets (ms):", goodput_targets))
     print("{:<40} {:<10}".format("Max Concurrency:", summary.max_concurrency))
     if (
         metrics.text_data is not None
@@ -556,6 +606,13 @@ def print_benchmark_summary(
             "{:<40} {:<10.2f}".format(
                 "Total TPM (input+output, whole bench):",
                 summary.aggregate_tokens_per_minute,
+            )
+        )
+    if summary.total_tokens_per_second_per_gpu is not None:
+        print(
+            "{:<40} {:<10.2f}".format(
+                "Total throughput per GPU (tok/s):",
+                summary.total_tokens_per_second_per_gpu,
             )
         )
 
@@ -627,12 +684,35 @@ def print_benchmark_summary(
             )
             if pm is not None
         ]
-        if throughput_rows:
+        interactivity_rows = [
+            InteractivityRow(label, im)
+            for label, im in (
+                ("Interactivity (tok/s)", throughput.interactivity_tok_s),
+                (
+                    "Full-response interactivity (tok/s)",
+                    throughput.full_response_interactivity_tok_s,
+                ),
+                (
+                    "E2E normalized interactivity (tok/s)",
+                    throughput.e2e_normalized_interactivity_tok_s,
+                ),
+            )
+            if im is not None
+        ]
+        if throughput_rows or interactivity_rows:
             print_section(title="Throughput Stats")
+        if throughput_rows:
             print(format_percentile_table(throughput_rows))
             print(
                 "  Throughput P90/P95/P99 are reversed"
                 " (bottom 10/5/1%; higher is better)"
+            )
+        if interactivity_rows:
+            print(format_interactivity_table(interactivity_rows))
+            print(
+                "  Interactivity is content-bounded (first to last content"
+                " chunk); full-response spans to request completion; E2E"
+                " normalized is content-bounded with TTFT included"
             )
 
     cache = groups.cache_stats
@@ -777,21 +857,77 @@ def print_benchmark_summary(
             (label, value)
             for label, value in (
                 ("Server startup time (s):", diag.server_startup_time),
+                (
+                    "Steady-state filtering:",
+                    "disabled"
+                    if diag.steady_state_mode == "disabled"
+                    else None,
+                ),
                 ("Steady-state detected:", diag.steady_state_detected),
                 ("Steady-state windows:", diag.steady_state_window_count),
                 ("Outliers rejected:", diag.num_outliers_rejected),
+                (
+                    "Worst client loop lag (ms, incl. pauses):",
+                    diag.client_loop_lag_max_ms,
+                ),
             )
             if value is not None
         ]
-        if diag_rows or diag.steady_state_warning:
+        client_rows = [
+            PercentileRow(label, pm)
+            for label, pm in (
+                ("Client event-loop lag (ms)", diag.client_loop_lag_ms),
+                ("Client loop thread busy (%)", diag.client_loop_busy),
+            )
+            if pm is not None
+        ]
+        if (
+            diag_rows
+            or diag.steady_state_warning
+            or client_rows
+            or diag.client_warning
+            or diag.stream_reads_bunched
+            or metrics.itl_unresolved
+        ):
             print_section(title="Diagnostics")
             for label, value in diag_rows:
                 if isinstance(value, float):
-                    print(f"{label:<40} {value:<10.2f}")
+                    print(f"{label:<45} {value:<10.2f}")
                 else:
-                    print(f"{label:<40} {value:<10}")
+                    print(f"{label:<45} {value:<10}")
             if diag.steady_state_warning:
                 print(f"Steady-state warning: {diag.steady_state_warning}")
+            # The result JSON always carries these; the console says them only
+            # when some of the run's reads carried several events.
+            if diag.stream_reads_bunched and diag.stream_reads:
+                share = diag.stream_reads_bunched / diag.stream_reads
+                print(
+                    f"{diag.stream_reads_bunched} of {diag.stream_reads}"
+                    " reads carried several text events;"
+                    " their ITLs were split evenly."
+                )
+                if share > _BUNCHED_READS_WARN_SHARE:
+                    print(
+                        f"WARNING: {share:.1%} of reads carried several text"
+                        " events, so their ITLs come from the read's arrival"
+                        " split evenly, not from when each token landed."
+                        " ITL p99 is bounded by the client here, not by the"
+                        " server."
+                    )
+            # A request's first text read has no earlier token to measure to,
+            # so its other text events carry no ITL sample at all. The count
+            # lives on the result rather than the diagnostics group, which is
+            # schema-mirrored in the dashboard tree.
+            if metrics.itl_unresolved:
+                print(
+                    f"{metrics.itl_unresolved} text events shared their"
+                    " read's arrival with an earlier one and carry no ITL"
+                    " sample."
+                )
+            if client_rows:
+                print(format_percentile_table(client_rows))
+            if diag.client_warning:
+                print(f"WARNING: {diag.client_warning}")
     print("=" * 50)
     if lora_manager:
         print_lora_benchmark_results(lora_manager.metrics)

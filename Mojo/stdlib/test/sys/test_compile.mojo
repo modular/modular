@@ -11,15 +11,15 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
-from std.sys.compile import DebugLevel, OptimizationLevel
+from std.sys.compile import debug_level, optimization_level
 
 from std.testing import assert_equal
 from std.testing import TestSuite
 
 
 def test_compile_options() raises:
-    assert_equal(Int(OptimizationLevel), 3)
-    assert_equal(String(DebugLevel), "none")
+    assert_equal(Int(optimization_level), 3)
+    assert_equal(String(debug_level), "none")
 
 
 def main() raises:

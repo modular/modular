@@ -26,7 +26,7 @@
 // COM: check that  static code does not use GOTOFF for accessing the string constant
 // CHECK-STATIC: static_string
 // CHECK-STATIC-NOT: GOTOFF
-kgen.generator export @main() -> !kgen.string {
-  %0 = kgen.param.constant : !kgen.string = <"I am a string.">
-  hlcf.return %0 : !kgen.string
+kgen.generator export @main() -> !kgen.pointer<scalar<si8>> {
+  %0 = kgen.param.constant : !kgen.pointer<scalar<si8>> = <string_address("I am a string.")>
+  hlcf.return %0 : !kgen.pointer<scalar<si8>>
 }

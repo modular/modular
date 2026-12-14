@@ -14,7 +14,7 @@
 # Benchmarks three SM100 (Blackwell) BF16 matmul+1D-bias epilogue variants:
 #
 #   1. plain              — bare _matmul_gpu (no epilogue tensor)
-#   2. compute_lambda_bias — 1D bias via elementwise_compute_lambda_fn (broadcast)
+#   2. compute_lambda_bias — 1D bias via a compute closure (broadcast)
 #   3. tma_bias           — 1D bias loaded via TMA epilogue (cp.async.bulk)
 #
 # Only runs on SM100+ (B200) GPUs; prints a warning and exits on other hardware.
@@ -65,8 +65,8 @@ from linalg.matmul.gpu.sm100_structured.default.dispatch_fused_bias_residual imp
 def _verify_buffers_gpu[
     c_type: DType, BLOCK_SIZE: Int
 ](
-    output: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
-    reference: ImmPointer[Scalar[c_type], ImmutAnyOrigin],
+    output: ImmPointer[Scalar[c_type], ImmAnyOrigin],
+    reference: ImmPointer[Scalar[c_type], ImmAnyOrigin],
     length: Int32,
     atol: Float32,
     rtol: Float32,
@@ -74,7 +74,7 @@ def _verify_buffers_gpu[
 ):
     var abs_diff_sum: Float32 = 0
     var abs_ref_sum: Float32 = 0
-    var max_violation = Float32.MIN_FINITE
+    var max_violation = Float32.min_finite
     var out_nz: Float32 = 0
     var ref_nz: Float32 = 0
 
@@ -112,7 +112,7 @@ def _check_verification_result[
     BLOCK_SIZE: Int,
     NUM_BLOCKS: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     c_device: DeviceBuffer[c_type],
     c_device_ref: DeviceBuffer[c_type],
     c_size: Int,
@@ -139,7 +139,7 @@ def _check_verification_result[
     )
 
     var result_host_alloc = alloc[Float32](
-        {count = NUM_BLOCKS * 5}
+        {length = NUM_BLOCKS * 5}
     ).into_managed()
     var result_host = result_host_alloc.unsafe_ptr()
     ctx.enqueue_copy(result_host, result_device)
@@ -147,7 +147,7 @@ def _check_verification_result[
 
     var total_abs_diff: Float32 = 0
     var total_abs_ref: Float32 = 0
-    var worst_violation = Float32.MIN_FINITE
+    var worst_violation = Float32.min_finite
     var any_out_nz: Float32 = 0
     var any_ref_nz: Float32 = 0
 
@@ -198,7 +198,7 @@ def bench_matmul_1d_tma_epilogue[
     *,
     variant: StringLiteral,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut b: Bench,
     M: Int,
     init_type: InitializationType,
@@ -228,9 +228,10 @@ def bench_matmul_1d_tma_epilogue[
     cb_b.init_on_device(init_type, ctx)
     cb_bias.init_on_device(init_type, ctx)
 
-    @__copy_capture(cb_a, cb_b, cb_c, cb_bias)
     @inline(.always)
-    def kernel_launch(ctx: DeviceContext, iteration: Int) raises {imm}:
+    def kernel_launch(
+        ctx: DeviceContext[], iteration: Int
+    ) raises {var cb_a, var cb_b, var cb_c, var cb_bias, imm}:
         var tensor_a = TileTensor(
             cb_a.offset_ptr(iteration), row_major(shape_a)
         )
@@ -278,8 +279,8 @@ def bench_matmul_1d_tma_epilogue[
             # pointer for 1D bias.
             var epi_1 = Int64(1)
             var epi_n = Int64(N)
-            var epilogue_for_gpu = TileTensor(
-                bias_tile.ptr, row_major(epi_1, epi_n)
+            var epilogue_for_gpu = bias_tile.reshape(
+                row_major(epi_1, epi_n)
             ).as_imm()
             fused_bias_residual_matmul_dispatch_sm100[
                 transpose_b=transpose_b,
@@ -403,11 +404,11 @@ def bench_matmul_1d_tma_epilogue[
         # Add 1D bias to reference output (broadcast across M rows).
         comptime if variant != "plain":
             var bias_host_alloc = alloc[Scalar[dtype]](
-                {count = N}
+                {length = N}
             ).into_managed()
             var bias_host = bias_host_alloc.unsafe_ptr()
             var c_ref_host_alloc = alloc[Scalar[dtype]](
-                {count = c_size}
+                {length = c_size}
             ).into_managed()
             var c_ref_host = c_ref_host_alloc.unsafe_ptr()
             ctx.enqueue_copy(bias_host, bias_ver_dev)
@@ -454,7 +455,7 @@ def create_1d_tma_epilogue_benches[
     N: Int,
     K: Int,
 ](
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
     mut b: Bench,
     M: Int,
     init_type: InitializationType,

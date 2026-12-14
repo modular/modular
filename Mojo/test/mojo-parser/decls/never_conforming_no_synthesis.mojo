@@ -23,7 +23,7 @@
 # belongs in every row rather than in a matrix of its own.
 #
 # The use-site "value has no attribute" diagnostics for these opt-outs are
-# pinned separately in `traits_errors.mojo`.
+# pinned separately in `traits_diags.mojo`.
 #
 # The ambient-false spelling (`... where False` on the struct) additionally makes
 # the struct linear: an unsatisfiable body clause contradicts even the
@@ -135,20 +135,22 @@ struct GreeterAmbient[T: AnyType](
     pass
 
 
-# --- Deinitable: struct becomes linear, same message per spelling --
+# --- Deinitable: struct becomes linear, no destructor per spelling --
+# The default abandonment message for each spelling is checked in
+# explicit_destroy_diags.mojo.
 
 # CHECK-LABEL: lit.struct.decl @IDLiteral
-# CHECK-SAME: does not conform to 'Deinitable' and must be explicitly destroyed
+# CHECK-NOT: __deinit__
 struct IDLiteral(Deinitable where False):
     pass
 
 # CHECK-LABEL: lit.struct.decl @IDNot
-# CHECK-SAME: does not conform to 'Deinitable' and must be explicitly destroyed
+# CHECK-NOT: __deinit__
 struct IDNot(not Deinitable):
     pass
 
 # CHECK-LABEL: lit.struct.decl @IDArith
-# CHECK-SAME: does not conform to 'Deinitable' and must be explicitly destroyed
+# CHECK-NOT: __deinit__
 struct IDArith[n: Int](Deinitable where not (n > 0)) where n > 0:
     pass
 

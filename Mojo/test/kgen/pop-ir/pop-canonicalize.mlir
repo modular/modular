@@ -939,7 +939,7 @@ kgen.func @pointer_bitcast_of_bitcast(%arg0: !kgen.pointer<si32>) -> !kgen.point
 // SROA see element-wise access instead of an opaque cast).
 // CHECK-LABEL: @pointer_bitcast_array_to_elem0
 kgen.func @pointer_bitcast_array_to_elem0(%arg0: !kgen.pointer<array<4, si32>>) -> !kgen.pointer<si32> {
-  // CHECK: %[[Z:.+]] = kgen.param.constant = <0>
+  // CHECK: %[[Z:.+]] = kgen.param.constant: scalar<index> = <0>
   // CHECK: %[[G:.+]] = pop.array.gep %arg0[%[[Z]]] : <array<4, si32>>
   // CHECK: return %[[G]]
   %0 = pop.pointer.bitcast %arg0 : !kgen.pointer<array<4, si32>> to !kgen.pointer<si32>
@@ -958,7 +958,7 @@ kgen.func @pointer_bitcast_array_reinterpret(%arg0: !kgen.pointer<array<4, si32>
 
 // Bitcast that also changes address space is a genuine reinterpret (the
 // resulting element pointer could not be expressed by `pop.array.gep`, whose
-// result is always the default address space), so it must stay a bitcast.
+// result keeps the array's address space), so it must stay a bitcast.
 // CHECK-LABEL: @pointer_bitcast_array_addrspace
 kgen.func @pointer_bitcast_array_addrspace(%arg0: !kgen.pointer<array<4, si32>>) -> !kgen.pointer<si32, 5> {
   // CHECK: pop.pointer.bitcast %arg0
@@ -967,23 +967,32 @@ kgen.func @pointer_bitcast_array_addrspace(%arg0: !kgen.pointer<array<4, si32>>)
   hlcf.return %0 : !kgen.pointer<si32, 5>
 }
 
-// A non-default address space *on the source array* still canonicalizes:
-// `pop.array.gep` always yields a default-address-space element pointer, which
-// is exactly the element-0 pointer type here, so the rewrite is valid.
+// A bitcast from an array in a non-default address space to the default
+// address space also changes address space, so it stays a bitcast.
 // CHECK-LABEL: @pointer_bitcast_array_src_addrspace
 kgen.func @pointer_bitcast_array_src_addrspace(%arg0: !kgen.pointer<array<4, si32>, 5>) -> !kgen.pointer<si32> {
-  // CHECK: %[[Z:.+]] = kgen.param.constant = <0>
-  // CHECK: %[[G:.+]] = pop.array.gep %arg0[%[[Z]]] : <array<4, si32>, 5>
-  // CHECK: return %[[G]]
+  // CHECK: pop.pointer.bitcast %arg0
+  // CHECK-NOT: pop.array.gep
   %0 = pop.pointer.bitcast %arg0 : !kgen.pointer<array<4, si32>, 5> to !kgen.pointer<si32>
   hlcf.return %0 : !kgen.pointer<si32>
+}
+
+// A bitcast that keeps the array's non-default address space is element 0,
+// in that address space.
+// CHECK-LABEL: @pointer_bitcast_array_same_addrspace
+kgen.func @pointer_bitcast_array_same_addrspace(%arg0: !kgen.pointer<array<4, si32>, 5>) -> !kgen.pointer<si32, 5> {
+  // CHECK: %[[Z:.+]] = kgen.param.constant: scalar<index> = <0>
+  // CHECK: %[[G:.+]] = pop.array.gep %arg0[%[[Z]]] : <array<4, si32>, 5>
+  // CHECK: return %[[G]]
+  %0 = pop.pointer.bitcast %arg0 : !kgen.pointer<array<4, si32>, 5> to !kgen.pointer<si32, 5>
+  hlcf.return %0 : !kgen.pointer<si32, 5>
 }
 
 // Nested array: a bitcast to the (array-typed) element pointer is element 0 of
 // the outer array, so it is rewritten to `pop.array.gep %p[0]` as well.
 // CHECK-LABEL: @pointer_bitcast_nested_array_to_elem0
 kgen.func @pointer_bitcast_nested_array_to_elem0(%arg0: !kgen.pointer<array<4, array<2, si32>>>) -> !kgen.pointer<array<2, si32>> {
-  // CHECK: %[[Z:.+]] = kgen.param.constant = <0>
+  // CHECK: %[[Z:.+]] = kgen.param.constant: scalar<index> = <0>
   // CHECK: %[[G:.+]] = pop.array.gep %arg0[%[[Z]]] : <array<4, array<2, si32>>>
   // CHECK: return %[[G]]
   %0 = pop.pointer.bitcast %arg0 : !kgen.pointer<array<4, array<2, si32>>> to !kgen.pointer<array<2, si32>>
@@ -1406,8 +1415,8 @@ kgen.func @fptrunc_and_fptrunc(%v0 : !kgen.simd<2, f64>) -> !kgen.simd<2, f16> {
 kgen.func @fptrunc_and_fptrunc_fast(
     %v0 : !kgen.simd<2, f64>) -> !kgen.simd<2, f16> {
   // CHECK-NEXT: pop.cast %arg0 : !kgen.simd<2, f64> to !kgen.simd<2, f16>
-  %v1 = pop.cast %v0 {fastmathFlags = #pop.fmf<fast>} : !kgen.simd<2, f64> to !kgen.simd<2, f32>
-  %v2 = pop.cast %v1 {fastmathFlags = #pop.fmf<fast>} : !kgen.simd<2, f32> to !kgen.simd<2, f16>
+  %v1 = pop.cast %v0 : !kgen.simd<2, f64> to !kgen.simd<2, f32> <fastmathFlags = fast>
+  %v2 = pop.cast %v1 : !kgen.simd<2, f32> to !kgen.simd<2, f16> <fastmathFlags = fast>
   hlcf.return %v2 : !kgen.simd<2, f16>
 }
 
@@ -1415,9 +1424,9 @@ kgen.func @fptrunc_and_fptrunc_fast(
 // CHECK-LABEL: @fptrunc_and_fptrunc_inner_fast_only
 kgen.func @fptrunc_and_fptrunc_inner_fast_only(
     %v0 : !kgen.simd<2, f64>) -> !kgen.simd<2, f16> {
-  // CHECK-NEXT: pop.cast %arg0 {fastmathFlags = #pop.fmf<fast>} : !kgen.simd<2, f64> to !kgen.simd<2, f32>
+  // CHECK-NEXT: pop.cast %arg0 : !kgen.simd<2, f64> to !kgen.simd<2, f32> <fastmathFlags = fast>
   // CHECK-NEXT: pop.cast {{.*}} : !kgen.simd<2, f32> to !kgen.simd<2, f16>
-  %v1 = pop.cast %v0 {fastmathFlags = #pop.fmf<fast>} : !kgen.simd<2, f64> to !kgen.simd<2, f32>
+  %v1 = pop.cast %v0 : !kgen.simd<2, f64> to !kgen.simd<2, f32> <fastmathFlags = fast>
   %v2 = pop.cast %v1 : !kgen.simd<2, f32> to !kgen.simd<2, f16>
   hlcf.return %v2 : !kgen.simd<2, f16>
 }
@@ -1494,15 +1503,15 @@ kgen.func @unsupported_conv_conv(%arg0 : !kgen.simd<2, ui16>, %arg1 : !kgen.simd
 // CHECK-LABEL: @simd_extractelement
 kgen.func @simd_extractelement() -> (!kgen.scalar<si8>) {
   // CHECK-NEXT: <20>
-  %idx1 = index.constant 1
+  %idx1 = kgen.param.constant: scalar<index> = <1>
   %0 = kgen.param.constant: simd<2, si8> = <<10, 20>>
   %1 = pop.simd.extractelement %0[%idx1] : !kgen.simd<2, si8>
   hlcf.return %1 : !kgen.scalar<si8>
 }
 
 // CHECK-LABEL: @simd_extractelement_scalar
-kgen.func @simd_extractelement_scalar(%scalar : !kgen.scalar<f32>, %arg : index) -> (!kgen.scalar<f32>) {
-  // CHECK: (%[[SCALAR:.*]]: !kgen.scalar<f32>, %[[ARG:.*]]: index)
+kgen.func @simd_extractelement_scalar(%scalar : !kgen.scalar<f32>, %arg : !kgen.scalar<index>) -> (!kgen.scalar<f32>) {
+  // CHECK: (%[[SCALAR:.*]]: !kgen.scalar<f32>, %[[ARG:.*]]: !kgen.scalar<index>)
   // CHECK-NEXT: hlcf.return %[[SCALAR]]
   %1 = pop.simd.extractelement %scalar[%arg] : !kgen.scalar<f32>
   hlcf.return %1 : !kgen.scalar<f32>
@@ -1511,7 +1520,7 @@ kgen.func @simd_extractelement_scalar(%scalar : !kgen.scalar<f32>, %arg : index)
 // CHECK-LABEL: @simd_insertelement
 kgen.func @simd_insertelement() -> (!kgen.simd<2, si8>) {
   // CHECK-NEXT: <30, 20>
-  %idx0 = index.constant 0
+  %idx0 = kgen.param.constant: scalar<index> = <0>
   %0 = kgen.param.constant: simd<2, si8> = <<10, 20>>
   %1 = kgen.param.constant: scalar<si8> = <30>
   %2 = pop.simd.insertelement %1, %0[%idx0] : !kgen.simd<2, si8>
@@ -1521,13 +1530,34 @@ kgen.func @simd_insertelement() -> (!kgen.simd<2, si8>) {
 // CHECK-LABEL: @simd_insertelement2
 kgen.func @simd_insertelement2() -> (!kgen.simd<2, si8>) {
   // CHECK-NEXT: <30, 0>
-  %idx0 = index.constant 0
+  %idx0 = kgen.param.constant: scalar<index> = <0>
 
   // Start from uninitialized memory instead of a constant.
   %0 = kgen.param.constant: simd<2, si8> = <#interp.uninitmem : !kgen.simd<2, si8>>
   %1 = kgen.param.constant: scalar<si8> = <30>
   %2 = pop.simd.insertelement %1, %0[%idx0] : !kgen.simd<2, si8>
   hlcf.return %2 : !kgen.simd<2, si8>
+}
+
+// Inserting into uninitialized memory works for the pointer-sized dtypes too.
+// CHECK-LABEL: @simd_insertelement_index_uninit
+kgen.func @simd_insertelement_index_uninit() -> (!kgen.simd<2, index>, !kgen.simd<2, uindex>, !kgen.simd<2, address>) {
+  // CHECK-DAG: %[[IDX:.*]] = kgen.param.constant: simd<2, index> = <<1099511627776, 0>>
+  // CHECK-DAG: %[[UIDX:.*]] = kgen.param.constant: simd<2, uindex> = <<0, 30>>
+  // CHECK-DAG: %[[ADDR:.*]] = kgen.param.constant: simd<2, address> = <<0, 5>>
+  // CHECK: hlcf.return %[[IDX]], %[[UIDX]], %[[ADDR]]
+  %idx0 = kgen.param.constant: scalar<index> = <0>
+  %idx1 = kgen.param.constant: scalar<index> = <1>
+  %0 = kgen.param.constant: simd<2, index> = <#interp.uninitmem : !kgen.simd<2, index>>
+  %1 = kgen.param.constant: scalar<index> = <1099511627776>
+  %2 = pop.simd.insertelement %1, %0[%idx0] : !kgen.simd<2, index>
+  %3 = kgen.param.constant: simd<2, uindex> = <#interp.uninitmem : !kgen.simd<2, uindex>>
+  %4 = kgen.param.constant: scalar<uindex> = <30>
+  %5 = pop.simd.insertelement %4, %3[%idx1] : !kgen.simd<2, uindex>
+  %6 = kgen.param.constant: simd<2, address> = <#interp.uninitmem : !kgen.simd<2, address>>
+  %7 = kgen.param.constant: scalar<address> = <5>
+  %8 = pop.simd.insertelement %7, %6[%idx1] : !kgen.simd<2, address>
+  hlcf.return %2, %5, %8 : !kgen.simd<2, index>, !kgen.simd<2, uindex>, !kgen.simd<2, address>
 }
 
 // CHECK-LABEL: @simd_shuffle
@@ -1560,6 +1590,63 @@ kgen.func @array_create() -> !pop.array<2, index> {
   // CHECK-NEXT: constant: array<2, index> = <[0, 0]>
   %idx0 = index.constant 0
   %0 = pop.array.create [%idx0, %idx0] : !pop.array<2, index>
+  hlcf.return %0 : !pop.array<2, index>
+}
+
+// CHECK-LABEL: @trivial_array_copy
+kgen.func @trivial_array_copy(%a: !pop.array<2, index>, %b: !pop.array<2, index>,
+                              %wide: !pop.array<4, index>)
+    -> (!pop.array<2, index>, !pop.array<2, index>, !pop.array<2, index>,
+        !pop.array<2, index>) {
+  // CHECK: %[[A0:.*]] = pop.array.get %arg0[0]
+  %a0 = pop.array.get %a[0] : !pop.array<2, index>
+  // CHECK: %[[A1:.*]] = pop.array.get %arg0[1]
+  %a1 = pop.array.get %a[1] : !pop.array<2, index>
+  %0 = pop.array.create [%a0, %a1] : !pop.array<2, index>
+
+  // A permuted rebuild holds different elements.
+  // CHECK: %[[PERM:.*]] = pop.array.create [%[[A1]], %[[A0]]] :
+  %1 = pop.array.create [%a1, %a0] : !pop.array<2, index>
+
+  // Elements taken from two arrays name neither of them.
+  // CHECK: %[[B1:.*]] = pop.array.get %arg1[1]
+  %b1 = pop.array.get %b[1] : !pop.array<2, index>
+  // CHECK: %[[MIX:.*]] = pop.array.create [%[[A0]], %[[B1]]] :
+  %2 = pop.array.create [%a0, %b1] : !pop.array<2, index>
+
+  // A prefix of a longer array is not that array.
+  // CHECK: %[[W0:.*]] = pop.array.get %arg2[0]
+  %w0 = pop.array.get %wide[0] : !pop.array<4, index>
+  // CHECK: %[[W1:.*]] = pop.array.get %arg2[1]
+  %w1 = pop.array.get %wide[1] : !pop.array<4, index>
+  // CHECK: %[[PREFIX:.*]] = pop.array.create [%[[W0]], %[[W1]]] :
+  %3 = pop.array.create [%w0, %w1] : !pop.array<2, index>
+
+  // CHECK: hlcf.return %arg0, %[[PERM]], %[[MIX]], %[[PREFIX]]
+  hlcf.return %0, %1, %2, %3 : !pop.array<2, index>, !pop.array<2, index>,
+      !pop.array<2, index>, !pop.array<2, index>
+}
+
+// An operand the fold cannot trace to a `pop.array.get` names no array.
+// CHECK-LABEL: @array_rebuild_from_a_plain_value
+kgen.func @array_rebuild_from_a_plain_value(%a: !pop.array<2, index>, %x: index)
+    -> !pop.array<2, index> {
+  %a1 = pop.array.get %a[1] : !pop.array<2, index>
+  // CHECK: %[[PLAIN:.*]] = pop.array.create [%arg1, %{{.*}}] :
+  %0 = pop.array.create [%x, %a1] : !pop.array<2, index>
+  // CHECK: hlcf.return %[[PLAIN]]
+  hlcf.return %0 : !pop.array<2, index>
+}
+
+// A parametric index is not known to name the position the element returns to.
+// CHECK-LABEL: @array_rebuild_through_a_parametric_index
+kgen.generator @array_rebuild_through_a_parametric_index<I>(
+    %a: !pop.array<2, index>) -> !pop.array<2, index> {
+  %aI = pop.array.get %a[I] : !pop.array<2, index>
+  %a1 = pop.array.get %a[1] : !pop.array<2, index>
+  // CHECK: %[[PARAM:.*]] = pop.array.create
+  %0 = pop.array.create [%aI, %a1] : !pop.array<2, index>
+  // CHECK: hlcf.return %[[PARAM]]
   hlcf.return %0 : !pop.array<2, index>
 }
 
@@ -1622,9 +1709,9 @@ kgen.func @array_get_non_const_1(%arg0: index, %arg1: index) -> index {
 }
 
 // CHECK-LABEL: @array_gep
-kgen.func @array_gep(%array: !kgen.pointer<array<1, index>>, %idx: index) -> !kgen.pointer<index> {
-  // CHECK: (%[[ARRAY:.*]]: !kgen.pointer<array<1, index>>, %[[IDX:.*]]: index)
-  // CHECK-NEXT: %[[ZERO:.*]] = kgen.param.constant = <0>
+kgen.func @array_gep(%array: !kgen.pointer<array<1, index>>, %idx: !kgen.scalar<index>) -> !kgen.pointer<index> {
+  // CHECK: (%[[ARRAY:.*]]: !kgen.pointer<array<1, index>>, %[[IDX:.*]]: !kgen.scalar<index>)
+  // CHECK-NEXT: %[[ZERO:.*]] = kgen.param.constant: scalar<index> = <0>
   // CHECK-NEXT: %[[GEP:.*]] = pop.array.gep %[[ARRAY]][%[[ZERO]]]
   // CHECK-NEXT: hlcf.return %[[GEP]]
   %1 = pop.array.gep %array[%idx] : !kgen.pointer<array<1, index>>
@@ -1632,8 +1719,8 @@ kgen.func @array_gep(%array: !kgen.pointer<array<1, index>>, %idx: index) -> !kg
 }
 
 // CHECK-LABEL: @array_gep_unchanged
-kgen.func @array_gep_unchanged(%array: !kgen.pointer<array<2, index>>, %idx: index) -> !kgen.pointer<index> {
-  // CHECK: (%[[ARRAY:.*]]: !kgen.pointer<array<2, index>>, %[[IDX:.*]]: index)
+kgen.func @array_gep_unchanged(%array: !kgen.pointer<array<2, index>>, %idx: !kgen.scalar<index>) -> !kgen.pointer<index> {
+  // CHECK: (%[[ARRAY:.*]]: !kgen.pointer<array<2, index>>, %[[IDX:.*]]: !kgen.scalar<index>)
   // CHECK-NEXT: %[[GEP:.*]] = pop.array.gep %[[ARRAY]][%[[IDX]]]
   // CHECK-NEXT: hlcf.return %[[GEP]]
   %1 = pop.array.gep %array[%idx] : !kgen.pointer<array<2, index>>
@@ -1671,20 +1758,20 @@ kgen.func @array_replace_with_const(%idx0: index, %idx1: index) -> !pop.array<3,
 }
 
 // CHECK-LABEL: @pointer_to_index
-kgen.func @pointer_to_index() -> index {
+kgen.func @pointer_to_index() -> !kgen.scalar<index> {
   // CHECK-DAG: <1>
   %0 = kgen.param.constant: pointer<i8> = <#interp.pointer<1>>
   %1 = pop.pointer_to_index %0 : !kgen.pointer<i8>
-  hlcf.return %1 : index
+  hlcf.return %1 : !kgen.scalar<index>
 }
 
 // CHECK-LABEL: kgen.func @bitcast_ptr_to_index
-kgen.func @bitcast_ptr_to_index(%arg0: !kgen.pointer<none>) -> index {
+kgen.func @bitcast_ptr_to_index(%arg0: !kgen.pointer<none>) -> !kgen.scalar<index> {
   %0 = pop.pointer.bitcast %arg0 : !kgen.pointer<none> to !kgen.pointer<index>
   // CHECK-NEXT: %0 = pop.pointer_to_index %arg0
   %1 = pop.pointer_to_index %0 : !kgen.pointer<index>
   // CHECK-NEXT: return %0
-  hlcf.return %1 : index
+  hlcf.return %1 : !kgen.scalar<index>
 }
 
 // CHECK-LABEL: @cast_to_builtin
@@ -1791,7 +1878,7 @@ kgen.func @dtype_from_ui8() -> !kgen.dtype {
 // CHECK: ([[ARG0:%.*]]:
 kgen.func @fold_offset(%arg0: !kgen.pointer<index>) -> (!kgen.pointer<index>) {
   // CHECK-NEXT: hlcf.return [[ARG0]]
-  %0 = kgen.param.constant = <0>
+  %0 = kgen.param.constant: scalar<index> = <0>
   %1 = pop.offset %arg0[%0] : !kgen.pointer<index>
   hlcf.return %1 : !kgen.pointer<index>
 }
@@ -1815,43 +1902,71 @@ kgen.func @select_to_cond(%cond: !kgen.scalar<bool>) -> !kgen.scalar<bool> {
 }
 
 
-// CHECK-LABEL: @string_ops
-kgen.func @string_ops() -> index {
-  %str = kgen.param.constant: string = <"four">
-  // CHECK-DAG: kgen.param.constant = <4>
-  %0 = pop.string.size %str
-  %hello_world = kgen.param.constant: string = <"hello world">
-  %world = kgen.param.constant: string = <" world">
-  %empty_str = kgen.param.constant: string = <"">
-  hlcf.return %0 : index
-}
-
-
 // CHECK-LABEL: @offset_of_offset
 kgen.func @offset_of_offset(%arg0: !kgen.pointer<index>) -> !kgen.pointer<index> {
-  %idx3 = index.constant 3
+  %idx3 = kgen.param.constant: scalar<index> = <3>
   %0 = pop.offset %arg0[%idx3] : !kgen.pointer<index>
-  %idx200 = index.constant 200
-  // CHECK: %0 = pop.offset %arg0[%index203]
+  %idx200 = kgen.param.constant: scalar<index> = <200>
+  // CHECK: [[C203:%.*]] = kgen.param.constant: scalar<index> = <203>
+  // CHECK: [[OFF:%.*]] = pop.offset %arg0[[[C203]]]
   %1 = pop.offset %0[%idx200] : !kgen.pointer<index>
-  // CHECK: return %0
+  // CHECK: return [[OFF]]
   hlcf.return %1 : !kgen.pointer<index>
 }
 
+// A constant offset inside the array folds into the array.gep.
 // CHECK-LABEL: @array_gep_offset
-kgen.func @array_gep_offset(%arg1: !pop.array<4, index>, %arg2: index) -> index {
-  // CHECK: %0 = pop.stack_allocation 1 x array<4, index>
-  %0 = kgen.param.constant = <0>
-  %array = pop.stack_allocation 1 x array<4, index>
-  // CHECK-NEXT: pop.store %arg0, %0
-  pop.store %arg1, %array : !kgen.pointer<array<4, index>>
-  %gep = pop.array.gep %array[%0] : <array<4, index>>
-  // Fold gep+offset into just gep.
-  // CHECK: %1 = pop.array.gep %0[%arg1]
-  // CHECK: %2 = pop.load %1
-  %offset = pop.offset %gep[%arg2] : !kgen.pointer<index>
-  %load = pop.load %offset : !kgen.pointer<index>
-  hlcf.return %load : index
+kgen.func @array_gep_offset(%arg0: !kgen.pointer<array<4, index>>) -> !kgen.pointer<index> {
+  // CHECK: %[[C3:.+]] = kgen.param.constant: scalar<index> = <3>
+  // CHECK: %[[G:.+]] = pop.array.gep %arg0[%[[C3]]] : <array<4, index>>
+  // CHECK-NOT: pop.offset
+  // CHECK: return %[[G]]
+  %0 = kgen.param.constant: scalar<index> = <0>
+  %3 = kgen.param.constant: scalar<index> = <3>
+  %gep = pop.array.gep %arg0[%0] : <array<4, index>>
+  %offset = pop.offset %gep[%3] : !kgen.pointer<index>
+  hlcf.return %offset : !kgen.pointer<index>
+}
+
+// A dynamic offset can go past the end of the array, so it must not fold into
+// the array.gep.
+// CHECK-LABEL: @array_gep_dynamic_offset
+kgen.func @array_gep_dynamic_offset(%arg0: !kgen.pointer<array<4, index>>, %arg1: !kgen.scalar<index>) -> !kgen.pointer<index> {
+  // CHECK: %[[G:.+]] = pop.array.gep %arg0[
+  // CHECK: %[[O:.+]] = pop.offset %[[G]][%arg1]
+  // CHECK: return %[[O]]
+  %0 = kgen.param.constant: scalar<index> = <0>
+  %gep = pop.array.gep %arg0[%0] : <array<4, index>>
+  %offset = pop.offset %gep[%arg1] : !kgen.pointer<index>
+  hlcf.return %offset : !kgen.pointer<index>
+}
+
+// A constant offset past the end of the array must not fold into the
+// array.gep.
+// CHECK-LABEL: @array_gep_out_of_bounds_offset
+kgen.func @array_gep_out_of_bounds_offset(%arg0: !kgen.pointer<array<4, index>>) -> !kgen.pointer<index> {
+  // CHECK: %[[C4:.+]] = kgen.param.constant: scalar<index> = <4>
+  // CHECK: %[[G:.+]] = pop.array.gep %arg0[
+  // CHECK: %[[O:.+]] = pop.offset %[[G]][%[[C4]]]
+  // CHECK: return %[[O]]
+  %0 = kgen.param.constant: scalar<index> = <0>
+  %4 = kgen.param.constant: scalar<index> = <4>
+  %gep = pop.array.gep %arg0[%0] : <array<4, index>>
+  %offset = pop.offset %gep[%4] : !kgen.pointer<index>
+  hlcf.return %offset : !kgen.pointer<index>
+}
+
+// A bitcast from a one-element array pointer becomes `array.gep %p[0]`. A
+// dynamic offset from it must stay an offset. If it folds into the array.gep,
+// the index of the one-element array is then replaced by zero.
+// CHECK-LABEL: @array1_bitcast_dynamic_offset
+kgen.func @array1_bitcast_dynamic_offset(%arg0: !kgen.pointer<array<1, index>>, %arg1: !kgen.scalar<index>) -> !kgen.pointer<index> {
+  // CHECK: %[[G:.+]] = pop.array.gep %arg0[
+  // CHECK: %[[O:.+]] = pop.offset %[[G]][%arg1]
+  // CHECK: return %[[O]]
+  %0 = pop.pointer.bitcast %arg0 : !kgen.pointer<array<1, index>> to !kgen.pointer<index>
+  %1 = pop.offset %0[%arg1] : !kgen.pointer<index>
+  hlcf.return %1 : !kgen.pointer<index>
 }
 
 // CHECK-LABEL: @large_int_memory_leak
@@ -2343,6 +2458,53 @@ module attributes {M.target_info = #M.target<triple="", arch="", features="", da
     // CHECK: hlcf.return %[[RES]] : !kgen.scalar<uindex>
     hlcf.return %6 : !kgen.scalar<uindex>
   }
+
+  // 1099511627776 (2^40) truncates to 0 at 32 bits, so these fold only when
+  // the target's index bit width is known.
+  // CHECK-LABEL: @index_min_max
+  kgen.func @index_min_max() -> (!kgen.scalar<index>, !kgen.scalar<index>, !kgen.scalar<uindex>, !kgen.scalar<uindex>) {
+    // CHECK-DAG: %[[SMALL:.*]] = kgen.param.constant: scalar<index> = <11>
+    // CHECK-DAG: %[[LARGE:.*]] = kgen.param.constant: scalar<index> = <1099511627776>
+    // CHECK-DAG: %[[USMALL:.*]] = kgen.param.constant: scalar<uindex> = <3>
+    // CHECK-DAG: %[[ULARGE:.*]] = kgen.param.constant: scalar<uindex> = <1099511627776>
+    // CHECK: hlcf.return %[[SMALL]], %[[LARGE]], %[[USMALL]], %[[ULARGE]]
+    %small = kgen.param.constant: scalar<index> = <11>
+    %large = kgen.param.constant: scalar<index> = <1099511627776>
+    %usmall = kgen.param.constant: scalar<uindex> = <3>
+    %ularge = kgen.param.constant: scalar<uindex> = <1099511627776>
+    %0 = pop.min %small, %large : !kgen.scalar<index>
+    %1 = pop.max %small, %large : !kgen.scalar<index>
+    %2 = pop.min %ularge, %usmall : !kgen.scalar<uindex>
+    %3 = pop.max %ularge, %usmall : !kgen.scalar<uindex>
+    hlcf.return %0, %1, %2, %3 : !kgen.scalar<index>, !kgen.scalar<index>, !kgen.scalar<uindex>, !kgen.scalar<uindex>
+  }
+}
+
+// -----
+
+// Without target info, pop.min and pop.max on index values still fold only when
+// 32-bit and 64-bit arithmetic agree.
+// CHECK-LABEL: @index_min_max_no_target_info
+kgen.func @index_min_max_no_target_info() -> (!kgen.scalar<index>, !kgen.scalar<index>, !kgen.scalar<index>, !kgen.scalar<index>, !kgen.scalar<uindex>, !kgen.scalar<uindex>) {
+  // CHECK-DAG: %[[SMALL:.*]] = kgen.param.constant: scalar<index> = <11>
+  // CHECK-DAG: %[[MID:.*]] = kgen.param.constant: scalar<index> = <1048576>
+  // CHECK-DAG: %[[MIN:.*]] = pop.min %{{.*}} : !kgen.scalar<index>
+  // CHECK-DAG: %[[MAX:.*]] = pop.max %{{.*}} : !kgen.scalar<index>
+  // CHECK-DAG: %[[UMIN:.*]] = pop.min %{{.*}} : !kgen.scalar<uindex>
+  // CHECK-DAG: %[[UMAX:.*]] = pop.max %{{.*}} : !kgen.scalar<uindex>
+  // CHECK: hlcf.return %[[MIN]], %[[SMALL]], %[[MAX]], %[[MID]], %[[UMIN]], %[[UMAX]]
+  %small = kgen.param.constant: scalar<index> = <11>
+  %large = kgen.param.constant: scalar<index> = <1099511627776>
+  %mid = kgen.param.constant: scalar<index> = <1048576>
+  %0 = pop.min %small, %large : !kgen.scalar<index>
+  %1 = pop.min %small, %mid : !kgen.scalar<index>
+  %2 = pop.max %small, %large : !kgen.scalar<index>
+  %3 = pop.max %small, %mid : !kgen.scalar<index>
+  %usmall = kgen.param.constant: scalar<uindex> = <11>
+  %ularge = kgen.param.constant: scalar<uindex> = <1099511627776>
+  %4 = pop.min %usmall, %ularge : !kgen.scalar<uindex>
+  %5 = pop.max %usmall, %ularge : !kgen.scalar<uindex>
+  hlcf.return %0, %1, %2, %3, %4, %5 : !kgen.scalar<index>, !kgen.scalar<index>, !kgen.scalar<index>, !kgen.scalar<index>, !kgen.scalar<uindex>, !kgen.scalar<uindex>
 }
 
 // -----
@@ -2392,18 +2554,16 @@ kgen.func @cmp_uindex_both_const_no_target_info() -> (!kgen.scalar<bool>, !kgen.
 
 // A `pop.load` of a bitcast from a struct pointer to a pointer to the struct's
 // leading (offset-zero, nested) element is rewritten into a `kgen.struct.gep`
-// chain feeding the load, dropping the opaque cast so SROA/mem2reg can
-// decompose the allocation.
+// feeding the load, dropping the opaque cast so SROA/mem2reg can decompose the
+// allocation.
 // CHECK-LABEL: @load_bitcast_leading_struct_element
 // CHECK-SAME: (%[[P:.*]]: !kgen.pointer<struct<(struct<(struct<(pointer<none>) memoryOnly>)>)>>)
 kgen.func @load_bitcast_leading_struct_element(
     %p: !kgen.pointer<struct<(struct<(struct<(pointer<none>) memoryOnly>)>)>>)
     -> !kgen.pointer<none> {
   // CHECK-NOT: pop.pointer.bitcast
-  // CHECK: %[[G0:.*]] = kgen.struct.gep %[[P]][0]
-  // CHECK: %[[G1:.*]] = kgen.struct.gep %[[G0]][0]
-  // CHECK: %[[G2:.*]] = kgen.struct.gep %[[G1]][0]
-  // CHECK: %[[L:.*]] = pop.load %[[G2]]
+  // CHECK: %[[G:.*]] = kgen.struct.gep %[[P]][0][0][0]
+  // CHECK: %[[L:.*]] = pop.load %[[G]]
   // CHECK: hlcf.return %[[L]]
   %cast = pop.pointer.bitcast %p : !kgen.pointer<struct<(struct<(struct<(pointer<none>) memoryOnly>)>)>> to !kgen.pointer<pointer<none>>
   %load = pop.load %cast : !kgen.pointer<pointer<none>>
@@ -2473,9 +2633,8 @@ kgen.func @load_bitcast_leading_two_level(
     %p: !kgen.pointer<struct<(struct<(scalar<f32>, scalar<f64>)>)>>)
     -> !kgen.scalar<f32> {
   // CHECK-NOT: pop.pointer.bitcast
-  // CHECK: %[[G0:.*]] = kgen.struct.gep %{{.*}}[0]
-  // CHECK: %[[G1:.*]] = kgen.struct.gep %[[G0]][0]
-  // CHECK: pop.load %[[G1]]
+  // CHECK: %[[G:.*]] = kgen.struct.gep %{{.*}}[0][0]
+  // CHECK: pop.load %[[G]]
   %c = pop.pointer.bitcast %p : !kgen.pointer<struct<(struct<(scalar<f32>, scalar<f64>)>)>> to !kgen.pointer<scalar<f32>>
   %l = pop.load %c : !kgen.pointer<scalar<f32>>
   hlcf.return %l : !kgen.scalar<f32>
@@ -2517,6 +2676,605 @@ kgen.func @same_width_sign_differs_does_not_fold(%v0 : !kgen.scalar<ui32>) -> !k
   %v1 = pop.cast %v0 : !kgen.scalar<ui32> to !kgen.scalar<index>
   %v2 = pop.cast %v1 : !kgen.scalar<index> to !kgen.scalar<si64>
   hlcf.return %v2 : !kgen.scalar<si64>
+}
+
+}
+
+// A store of a zero-sized aggregate writes no bytes, so the canonicalizer
+// drops it.
+// CHECK-LABEL: @store_zero_sized_struct
+// CHECK-NOT: pop.store
+kgen.func @store_zero_sized_struct() {
+  %slot = pop.stack_allocation 1 x !kgen.struct<()>
+  %empty = kgen.struct.create() : !kgen.struct<()>
+  pop.store %empty, %slot : !kgen.pointer<!kgen.struct<()>>
+  hlcf.return
+}
+
+// -----
+
+// The aggregate is recognized through nesting, so a store of one still goes.
+// CHECK-LABEL: @store_nested_zero_sized_struct
+// CHECK-NOT: pop.store
+kgen.func @store_nested_zero_sized_struct() {
+  %slot = pop.stack_allocation 1 x !kgen.struct<(struct<()>)>
+  %inner = kgen.struct.create() : !kgen.struct<()>
+  %outer = kgen.struct.create(%inner) : !kgen.struct<(struct<()>)>
+  pop.store %outer, %slot : !kgen.pointer<!kgen.struct<(struct<()>)>>
+  hlcf.return
+}
+
+// -----
+
+// An array is zero-sized when it has no elements, or when its element type is.
+// CHECK-LABEL: @store_zero_sized_arrays
+// CHECK-NOT: pop.store
+kgen.func @store_zero_sized_arrays(%empty: !pop.array<0, index>,
+                                   %ofEmpty: !pop.array<2, struct<()>>) {
+  %noElements = pop.stack_allocation 1 x !pop.array<0, index>
+  %emptyElements = pop.stack_allocation 1 x !pop.array<2, struct<()>>
+  pop.store %empty, %noElements : !kgen.pointer<array<0, index>>
+  pop.store %ofEmpty, %emptyElements : !kgen.pointer<array<2, struct<()>>>
+  hlcf.return
+}
+
+// -----
+
+// A chain of geps on concrete structs becomes one compact gep.
+// CHECK-LABEL: @struct_gep_merge
+// CHECK-SAME: (%[[P:.*]]: !kgen.pointer<struct<(struct<(i32, struct<(i64, f32)>)>)>>)
+kgen.func @struct_gep_merge(
+    %p: !kgen.pointer<struct<(struct<(i32, struct<(i64, f32)>)>)>>)
+    -> !kgen.pointer<f32> {
+  // CHECK-NEXT: %[[G:.*]] = kgen.struct.gep %[[P]][0][1][1]
+  // CHECK-NEXT: hlcf.return %[[G]]
+  %0 = kgen.struct.gep %p[0] : <struct<(struct<(i32, struct<(i64, f32)>)>)>>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, struct<(i64, f32)>)>>
+  %2 = kgen.struct.gep %1[1] : <struct<(i64, f32)>>
+  hlcf.return %2 : !kgen.pointer<f32>
+}
+
+// -----
+
+// The merge keeps the container's address space.
+// CHECK-LABEL: @struct_gep_merge_addrspace
+kgen.func @struct_gep_merge_addrspace(
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>, 4>)
+    -> !kgen.pointer<i64, 4> {
+  // CHECK: kgen.struct.gep %{{.*}}[0][1] : <struct<(struct<(i32, i64)>)>, 4>
+  %0 = kgen.struct.gep %p[0] : <struct<(struct<(i32, i64)>)>, 4>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, i64)>, 4>
+  hlcf.return %1 : !kgen.pointer<i64, 4>
+}
+
+// -----
+
+// A parent every gep absorbs dies with the last of them.
+// CHECK-LABEL: @struct_gep_merge_every_user
+kgen.func @struct_gep_merge_every_user(
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>>)
+    -> (!kgen.pointer<i64>, !kgen.pointer<i32>) {
+  // CHECK-NEXT: %[[G1:.*]] = kgen.struct.gep %{{.*}}[0][1]
+  // CHECK-NEXT: %[[G2:.*]] = kgen.struct.gep %{{.*}}[0][0]
+  // CHECK-NEXT: hlcf.return %[[G1]], %[[G2]]
+  %0 = kgen.struct.gep %p[0] : <struct<(struct<(i32, i64)>)>>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, i64)>>
+  %2 = kgen.struct.gep %0[0] : <struct<(i32, i64)>>
+  hlcf.return %1, %2 : !kgen.pointer<i64>, !kgen.pointer<i32>
+}
+
+// -----
+
+// A parent another op reads stays, so merging would add an address
+// computation rather than remove one.
+// CHECK-LABEL: @struct_gep_no_merge_other_user
+kgen.func @struct_gep_no_merge_other_user(
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>>)
+    -> (!kgen.pointer<i64>, !kgen.pointer<struct<(i32, i64)>>) {
+  // CHECK: %[[G0:.*]] = kgen.struct.gep %{{.*}}[0]
+  // CHECK: %[[G1:.*]] = kgen.struct.gep %[[G0]][1]
+  %0 = kgen.struct.gep %p[0] : <struct<(struct<(i32, i64)>)>>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, i64)>>
+  hlcf.return %1, %0
+      : !kgen.pointer<i64>, !kgen.pointer<struct<(i32, i64)>>
+}
+
+// -----
+
+// A parametric level has no concrete chain to merge into.
+// CHECK-LABEL: @struct_gep_no_merge_parametric
+kgen.generator @struct_gep_no_merge_parametric<I: index>(
+    %p: !kgen.pointer<struct<(struct<(i32, i64)>)>>) -> !kgen.pointer<i64> {
+  // CHECK: %[[G0:.*]] = kgen.struct.gep %{{.*}}[I]
+  // CHECK: %[[G1:.*]] = kgen.struct.gep %[[G0]][1]
+  %0 = kgen.struct.gep %p[I] : <struct<(struct<(i32, i64)>)>> -> <struct<(i32, i64)>>
+  %1 = kgen.struct.gep %0[1] : <struct<(i32, i64)>>
+  hlcf.return %1 : !kgen.pointer<i64>
+}
+
+// -----
+
+// CHECK-LABEL: @struct_extract_merge
+// CHECK-SAME: (%[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>)
+kgen.func @struct_extract_merge(
+    %s: !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>) -> f32 {
+  // CHECK-NEXT: %[[E:.*]] = kgen.struct.extract %[[S]][0][1][1]
+  // CHECK-NEXT: hlcf.return %[[E]]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, struct<(i64, f32)>)>)>
+  %1 = kgen.struct.extract %0[1] : !kgen.struct<(i32, struct<(i64, f32)>)>
+  %2 = kgen.struct.extract %1[1] : !kgen.struct<(i64, f32)>
+  hlcf.return %2 : f32
+}
+
+// -----
+
+// A parent with another user stays, so merging would add an extraction rather
+// than remove one.
+// CHECK-LABEL: @struct_extract_no_merge_multi_use
+kgen.func @struct_extract_no_merge_multi_use(
+    %s: !kgen.struct<(struct<(i32, i64)>)>) -> (i64, i32) {
+  // CHECK: %[[E0:.*]] = kgen.struct.extract %{{.*}}[0]
+  // CHECK: %[[E1:.*]] = kgen.struct.extract %[[E0]][1]
+  // CHECK: %[[E2:.*]] = kgen.struct.extract %[[E0]][0]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, i64)>)>
+  %1 = kgen.struct.extract %0[1] : !kgen.struct<(i32, i64)>
+  %2 = kgen.struct.extract %0[0] : !kgen.struct<(i32, i64)>
+  hlcf.return %1, %2 : i64, i32
+}
+
+// -----
+
+// A parametric level has no concrete chain to merge into.
+// CHECK-LABEL: @struct_extract_no_merge_parametric
+kgen.generator @struct_extract_no_merge_parametric<I: index>(
+    %s: !kgen.struct<(struct<(i32, i64)>)>) {
+  // CHECK: %[[E0:.*]] = kgen.struct.extract %{{.*}}[I]
+  // CHECK: %[[E1:.*]] = kgen.struct.extract %[[E0]][1]
+  %0 = kgen.struct.extract %s[I] : !kgen.struct<(struct<(i32, i64)>)>
+  %1 = kgen.struct.extract %0[1] : !kgen.struct<(i32, i64)>
+  "test.use"(%1) : (i64) -> ()
+  hlcf.return
+}
+
+// -----
+
+// A chain that starts at a struct built here reads the field it was given.
+// CHECK-LABEL: @struct_extract_through_create
+kgen.func @struct_extract_through_create(%a: i32, %b: f32) -> f32 {
+  // CHECK-NEXT: hlcf.return %arg1
+  %0 = kgen.struct.create(%a, %b) : !kgen.struct<(i32, f32)>
+  %1 = kgen.struct.create(%0) : !kgen.struct<(struct<(i32, f32)>)>
+  %2 = kgen.struct.extract %1[0][1] : !kgen.struct<(struct<(i32, f32)>)>
+  hlcf.return %2 : f32
+}
+
+// -----
+
+// A parametric leading index names no field of the create.
+// CHECK-LABEL: @struct_extract_through_create_parametric
+kgen.generator @struct_extract_through_create_parametric<I: index>(
+    %a: !kgen.struct<(i32, f32)>, %b: !kgen.struct<(i32, f32)>) {
+  // CHECK: kgen.struct.create
+  // CHECK: kgen.struct.extract %{{.*}}[I][1]
+  %0 = kgen.struct.create(%a, %b)
+    : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  %1 = kgen.struct.extract %0[I][1]
+    : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  "test.use"(%1) : (f32) -> ()
+  hlcf.return
+}
+
+// -----
+
+// A nested update reads, updates and writes back; that is one insert.
+// CHECK-LABEL: @struct_replace_merge
+// CHECK-SAME: (%[[V:.*]]: f32, %[[S:.*]]: !kgen.struct<(struct<(i32, f32)>)>)
+kgen.func @struct_replace_merge(%v: f32, %s: !kgen.struct<(struct<(i32, f32)>)>)
+    -> !kgen.struct<(struct<(i32, f32)>)> {
+  // CHECK-NEXT: %[[R:.*]] = kgen.struct.replace %[[V]], %[[S]][0][1]
+  // CHECK-NEXT: hlcf.return %[[R]]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  %1 = kgen.struct.replace %v, %0[1] : !kgen.struct<(i32, f32)>
+  %2 = kgen.struct.replace %1, %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  hlcf.return %2 : !kgen.struct<(struct<(i32, f32)>)>
+}
+
+// -----
+
+// CHECK-LABEL: @struct_replace_no_merge_multi_use
+kgen.func @struct_replace_no_merge_multi_use(
+    %v: f32, %s: !kgen.struct<(struct<(i32, f32)>)>)
+    -> !kgen.struct<(struct<(i32, f32)>)> {
+  // The inner replace has a second user, so merging it into the outer one
+  // would leave it computed as well as merged.
+  // CHECK: %[[I:.*]] = kgen.struct.replace %{{.*}}[1]
+  // CHECK: kgen.struct.replace %[[I]], %{{.*}}[0]
+  // CHECK: "test.use"(%[[I]])
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  %1 = kgen.struct.replace %v, %0[1] : !kgen.struct<(i32, f32)>
+  %2 = kgen.struct.replace %1, %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  "test.use"(%1) : (!kgen.struct<(i32, f32)>) -> ()
+  hlcf.return %2 : !kgen.struct<(struct<(i32, f32)>)>
+}
+
+// -----
+
+// The write back must land where the read came from.
+// CHECK-LABEL: @struct_replace_no_merge_other_field
+kgen.func @struct_replace_no_merge_other_field(
+    %v: f32, %s: !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>)
+    -> !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)> {
+  // CHECK: kgen.struct.extract %{{.*}}[0]
+  // CHECK: %[[R0:.*]] = kgen.struct.replace %{{.*}}[1]
+  // CHECK: kgen.struct.replace %[[R0]], %{{.*}}[1]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  %1 = kgen.struct.replace %v, %0[1] : !kgen.struct<(i32, f32)>
+  %2 = kgen.struct.replace %1, %s[1] : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  hlcf.return %2 : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+}
+
+// -----
+
+// Rebuilding a nested struct field by field is the field itself.
+// CHECK-LABEL: @struct_create_nested_copy
+// CHECK-SAME: (%[[S:.*]]: !kgen.struct<(struct<(i32, f32)>)>)
+kgen.func @struct_create_nested_copy(%s: !kgen.struct<(struct<(i32, f32)>)>)
+    -> !kgen.struct<(i32, f32)> {
+  // CHECK-NEXT: %[[E:.*]] = kgen.struct.extract %[[S]][0] :
+  // CHECK-NEXT: hlcf.return %[[E]]
+  %0 = kgen.struct.extract %s[0][0] : !kgen.struct<(struct<(i32, f32)>)>
+  %1 = kgen.struct.extract %s[0][1] : !kgen.struct<(struct<(i32, f32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, f32)>
+  hlcf.return %2 : !kgen.struct<(i32, f32)>
+}
+
+// -----
+
+// Fields taken out of order build a different struct.
+// CHECK-LABEL: @struct_create_nested_swapped
+kgen.func @struct_create_nested_swapped(%s: !kgen.struct<(struct<(i32, i32)>)>)
+    -> !kgen.struct<(i32, i32)> {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][1] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[0][0] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[0][1] : !kgen.struct<(struct<(i32, i32)>)>
+  %1 = kgen.struct.extract %s[0][0] : !kgen.struct<(struct<(i32, i32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, i32)>
+  hlcf.return %2 : !kgen.struct<(i32, i32)>
+}
+
+// -----
+
+// Fields from two different structs do not come from one of them.
+// CHECK-LABEL: @struct_create_nested_two_containers
+kgen.func @struct_create_nested_two_containers(
+    %a: !kgen.struct<(struct<(i32, i32)>)>,
+    %b: !kgen.struct<(struct<(i32, i32)>)>) -> !kgen.struct<(i32, i32)> {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][0] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[0][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %a[0][0] : !kgen.struct<(struct<(i32, i32)>)>
+  %1 = kgen.struct.extract %b[0][1] : !kgen.struct<(struct<(i32, i32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, i32)>
+  hlcf.return %2 : !kgen.struct<(i32, i32)>
+}
+
+// -----
+
+// A prefix reaching a wider struct leaves fields the create does not rebuild.
+// CHECK-LABEL: @struct_create_nested_wider
+kgen.func @struct_create_nested_wider(
+    %s: !kgen.struct<(struct<(i32, f32, i64)>)>) -> !kgen.struct<(i32, f32)> {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][0] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[0][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[0][0] : !kgen.struct<(struct<(i32, f32, i64)>)>
+  %1 = kgen.struct.extract %s[0][1] : !kgen.struct<(struct<(i32, f32, i64)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, f32)>
+  hlcf.return %2 : !kgen.struct<(i32, f32)>
+}
+
+// -----
+
+// Fields read below different prefixes come from two structs, not one.
+// CHECK-LABEL: @struct_create_nested_other_prefix
+kgen.func @struct_create_nested_other_prefix(
+    %s: !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>)
+    -> !kgen.struct<(i32, f32)> {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][0] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[1][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[0][0]
+    : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  %1 = kgen.struct.extract %s[1][1]
+    : !kgen.struct<(struct<(i32, f32)>, struct<(i32, f32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, f32)>
+  hlcf.return %2 : !kgen.struct<(i32, f32)>
+}
+
+// -----
+
+// A parametric last index names no field position, so the create cannot be
+// matched against one.
+// CHECK-LABEL: @struct_create_nested_parametric_field
+kgen.generator @struct_create_nested_parametric_field<I: index>(
+    %s: !kgen.struct<(struct<(i32, i32)>)>) {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[0][I] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[0][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[0][I] : !kgen.struct<(struct<(i32, i32)>)>
+  %1 = kgen.struct.extract %s[0][1] : !kgen.struct<(struct<(i32, i32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, i32)>
+  "test.use"(%2) : (!kgen.struct<(i32, i32)>) -> ()
+  hlcf.return
+}
+
+// -----
+
+// A parametric prefix reaches a struct elaboration has yet to resolve, so the
+// rewrite has no type to check the rebuild against.
+// CHECK-LABEL: @struct_create_nested_parametric_prefix
+kgen.generator @struct_create_nested_parametric_prefix<I: index>(
+    %s: !kgen.struct<(struct<(i32, i32)>, struct<(i32, i32)>)>) {
+  // CHECK: %[[A:.*]] = kgen.struct.extract %{{.*}}[I][0] :
+  // CHECK: %[[B:.*]] = kgen.struct.extract %{{.*}}[I][1] :
+  // CHECK: kgen.struct.create(%[[A]], %[[B]])
+  %0 = kgen.struct.extract %s[I][0]
+    : !kgen.struct<(struct<(i32, i32)>, struct<(i32, i32)>)>
+  %1 = kgen.struct.extract %s[I][1]
+    : !kgen.struct<(struct<(i32, i32)>, struct<(i32, i32)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, i32)>
+  "test.use"(%2) : (!kgen.struct<(i32, i32)>) -> ()
+  hlcf.return
+}
+
+// -----
+
+// The prefix the create collapses to can be more than one index long.
+// CHECK-LABEL: @struct_create_nested_deep_prefix
+// CHECK-SAME: (%[[S:.*]]: !kgen.struct<(struct<(i32, struct<(i32, f32)>)>)>)
+kgen.func @struct_create_nested_deep_prefix(
+    %s: !kgen.struct<(struct<(i32, struct<(i32, f32)>)>)>)
+    -> !kgen.struct<(i32, f32)> {
+  // CHECK-NEXT: %[[E:.*]] = kgen.struct.extract %[[S]][0][1] :
+  // CHECK-NEXT: hlcf.return %[[E]]
+  %0 = kgen.struct.extract %s[0][1][0]
+    : !kgen.struct<(struct<(i32, struct<(i32, f32)>)>)>
+  %1 = kgen.struct.extract %s[0][1][1]
+    : !kgen.struct<(struct<(i32, struct<(i32, f32)>)>)>
+  %2 = kgen.struct.create(%0, %1) : !kgen.struct<(i32, f32)>
+  hlcf.return %2 : !kgen.struct<(i32, f32)>
+}
+
+// -----
+
+// Operands that spell the same chain differently still rebuild one struct.
+// The parent stays for its other user, so its own chain was never merged.
+// CHECK-LABEL: @struct_create_nested_mixed_parents
+// CHECK-SAME: (%[[S:.*]]: !kgen.struct<(struct<(i32, f32)>)>)
+kgen.func @struct_create_nested_mixed_parents(
+    %s: !kgen.struct<(struct<(i32, f32)>)>) -> !kgen.struct<(i32, f32)> {
+  // CHECK: %[[P:.*]] = kgen.struct.extract %[[S]][0] :
+  // CHECK: "test.use"(%[[P]])
+  // CHECK: %[[E:.*]] = kgen.struct.extract %[[S]][0] :
+  // CHECK: hlcf.return %[[E]]
+  %0 = kgen.struct.extract %s[0] : !kgen.struct<(struct<(i32, f32)>)>
+  "test.use"(%0) : (!kgen.struct<(i32, f32)>) -> ()
+  %1 = kgen.struct.extract %s[0][0] : !kgen.struct<(struct<(i32, f32)>)>
+  %2 = kgen.struct.extract %0[1] : !kgen.struct<(i32, f32)>
+  %3 = kgen.struct.create(%1, %2) : !kgen.struct<(i32, f32)>
+  hlcf.return %3 : !kgen.struct<(i32, f32)>
+}
+
+// -----
+
+// A byte offset that lands exactly on an element becomes a GEP, and one that
+// lands in the padding before it does not. `i24` stores 3 bytes but strides 4,
+// so element 1 begins at byte 4.
+
+module attributes {M.target_info = #M.target<triple = "x86_64-unknown-linux-gnu", arch = "", features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width = 128>} {
+
+// CHECK-LABEL: @offset_byte_to_padded_array_element
+// CHECK: pop.array.gep %{{.*}}[%{{.*}}]
+kgen.func @offset_byte_to_padded_array_element(
+    %p: !kgen.pointer<array<2, i24>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<2, i24>> to !kgen.pointer<scalar<ui8>>
+  %four = kgen.param.constant: scalar<index> = <4>
+  %q = pop.offset %b[%four] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// CHECK-LABEL: @offset_byte_into_padding_stays_an_offset
+// CHECK-NOT: pop.array.gep
+// CHECK: pop.offset
+kgen.func @offset_byte_into_padding_stays_an_offset(
+    %p: !kgen.pointer<array<2, i24>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<2, i24>> to !kgen.pointer<scalar<ui8>>
+  %three = kgen.param.constant: scalar<index> = <3>
+  %q = pop.offset %b[%three] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// CHECK-LABEL: @offset_byte_to_struct_field
+// CHECK: kgen.struct.gep %{{.*}}[1]
+kgen.func @offset_byte_to_struct_field(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// The aggregate is found through however many casts stand between it and the
+// byte pointer, typically an opaque `pointer<none>` result slot.
+// CHECK-LABEL: @offset_byte_through_two_bitcasts
+// CHECK: kgen.struct.gep %{{.*}}[1]
+kgen.func @offset_byte_through_two_bitcasts(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %none = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<none>
+  %b = pop.pointer.bitcast %none : !kgen.pointer<none> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// The aggregate's own size is the end of the last element, not the start of
+// another, and a byte past it names nothing at all.
+// CHECK-LABEL: @offset_byte_to_the_end_stays_an_offset
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_byte_to_the_end_stays_an_offset(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<scalar<ui8>>
+  %sixteen = kgen.param.constant: scalar<index> = <16>
+  %q = pop.offset %b[%sixteen] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// CHECK-LABEL: @offset_byte_past_the_end_stays_an_offset
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_byte_past_the_end_stays_an_offset(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<scalar<ui8>>
+  %c24 = kgen.param.constant: scalar<index> = <24>
+  %q = pop.offset %b[%c24] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// A field that occupies nothing starts where the next one does, so it is not
+// what a byte offset landing there names.
+// CHECK-LABEL: @offset_byte_past_a_zero_sized_field
+// CHECK: kgen.struct.gep %{{.*}}[2]
+kgen.func @offset_byte_past_a_zero_sized_field(
+    %p: !kgen.pointer<struct<(index, struct<()>, index)>>)
+    -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, struct<()>, index)>> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+}
+
+// -----
+
+// Which element a byte offset names is a question about the layout, so with
+// no module attribute to supply one the offset stays as it is.
+
+// CHECK-LABEL: @offset_byte_without_a_layout_stays_an_offset
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_byte_without_a_layout_stays_an_offset(
+    %p: !kgen.pointer<struct<(index, index)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(index, index)>> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// -----
+
+// `pop.offset` advances by the pointee's alloc size, so the byte it lands on
+// is the index scaled by that stride, not the index itself. Here `i1` is
+// two-byte aligned, so index 2 is byte 4.
+
+module attributes {M.target_info = #M.target<triple = "x86_64-unknown-linux-gnu", arch = "", features = "", data_layout = "e-p:64:64-i1:16-i16:16-i32:32-i64:64-n8:16:32:64-S128", simd_bit_width = 128>} {
+
+// Byte 4 is where element 2 of `array<3, i16>` begins.
+// CHECK-LABEL: @offset_by_an_overaligned_unit_names_an_element
+// CHECK: %[[GEP:.*]] = pop.array.gep
+// CHECK: pop.pointer.bitcast %[[GEP]]
+// CHECK-NOT: pop.offset
+kgen.func @offset_by_an_overaligned_unit_names_an_element(
+    %p: !kgen.pointer<array<3, i16>>) -> !kgen.pointer<i1> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<3, i16>> to !kgen.pointer<i1>
+  %two = kgen.param.constant: scalar<index> = <2>
+  %q = pop.offset %b[%two] : !kgen.pointer<i1>
+  hlcf.return %q : !kgen.pointer<i1>
+}
+
+// The same stride into an array of wider elements lands at byte 2, part way
+// through element 0.
+// CHECK-LABEL: @offset_landing_inside_an_element_stays_an_offset
+// CHECK-NOT: pop.array.gep
+// CHECK: pop.offset
+kgen.func @offset_landing_inside_an_element_stays_an_offset(
+    %p: !kgen.pointer<array<3, i32>>) -> !kgen.pointer<i1> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<3, i32>> to !kgen.pointer<i1>
+  %one = kgen.param.constant: scalar<index> = <1>
+  %q = pop.offset %b[%one] : !kgen.pointer<i1>
+  hlcf.return %q : !kgen.pointer<i1>
+}
+
+}
+
+// -----
+
+// An element of a large array is found by arithmetic. Building a table of
+// every element's offset would cost memory proportional to the array.
+
+module attributes {M.target_info = #M.target<triple = "x86_64-unknown-linux-gnu", arch = "", features = "", data_layout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128", simd_bit_width = 128>} {
+
+// CHECK-LABEL: @offset_byte_into_a_large_array
+// CHECK: pop.array.gep %{{.*}}[%{{.*}}]
+kgen.func @offset_byte_into_a_large_array(
+    %p: !kgen.pointer<array<1000000000, i32>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<1000000000, i32>> to !kgen.pointer<scalar<ui8>>
+  %eight = kgen.param.constant: scalar<index> = <8>
+  %q = pop.offset %b[%eight] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// An offset part way through an element still names none.
+// CHECK-LABEL: @offset_between_large_array_elements
+// CHECK-NOT: pop.array.gep
+// CHECK: pop.offset
+kgen.func @offset_between_large_array_elements(
+    %p: !kgen.pointer<array<1000000000, i32>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<array<1000000000, i32>> to !kgen.pointer<scalar<ui8>>
+  %six = kgen.param.constant: scalar<index> = <6>
+  %q = pop.offset %b[%six] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+
+// Doing the arithmetic on the aggregate's pointer instead of the byte view
+// only computes the same address while both name the same address space.
+// CHECK-LABEL: @offset_across_address_spaces
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_across_address_spaces(
+    %p: !kgen.pointer<struct<(si32, si32)>, 270>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(si32, si32)>, 270> to !kgen.pointer<scalar<ui8>>
+  %four = kgen.param.constant: scalar<index> = <4>
+  %q = pop.offset %b[%four] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// A field whose store size is not a multiple of its alignment starts the next
+// one after the padding, so field 1 of `struct<(si24, si8)>` begins at byte 4.
+// CHECK-LABEL: @offset_past_a_padded_field
+// CHECK: kgen.struct.gep %{{.*}}[1]
+kgen.func @offset_past_a_padded_field(
+    %p: !kgen.pointer<struct<(si24, si8)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(si24, si8)>> to !kgen.pointer<scalar<ui8>>
+  %four = kgen.param.constant: scalar<index> = <4>
+  %q = pop.offset %b[%four] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
+}
+
+// The byte the field's store size ends at is inside that padding and names no
+// element.
+// CHECK-LABEL: @offset_into_a_field_s_padding
+// CHECK-NOT: kgen.struct.gep
+// CHECK: pop.offset
+kgen.func @offset_into_a_field_s_padding(
+    %p: !kgen.pointer<struct<(si24, si8)>>) -> !kgen.pointer<scalar<ui8>> {
+  %b = pop.pointer.bitcast %p : !kgen.pointer<struct<(si24, si8)>> to !kgen.pointer<scalar<ui8>>
+  %three = kgen.param.constant: scalar<index> = <3>
+  %q = pop.offset %b[%three] : !kgen.pointer<scalar<ui8>>
+  hlcf.return %q : !kgen.pointer<scalar<ui8>>
 }
 
 }

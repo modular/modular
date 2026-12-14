@@ -17,7 +17,7 @@ from std.sys import has_accelerator
 from std.complex import ComplexScalar
 from max.gpu import global_idx
 from max.gpu.host import DeviceContext
-from layout import TileTensor, row_major
+from layout import MutTileTensor, TileTensor, row_major
 
 comptime GRID_WIDTH = 60
 comptime GRID_HEIGHT = 25
@@ -68,7 +68,7 @@ def main() raises:
 
 
 def mandelbrot(
-    tensor: TileTensor[int_dtype, type_of(layout), MutAnyOrigin],
+    tensor: MutTileTensor[int_dtype, type_of(layout), MutUntrackedOrigin],
 ):
     """The per-element calculation of iterations to escape in the Mandelbrot set.
     """
@@ -102,7 +102,7 @@ def mandelbrot(
 
 def draw_mandelbrot(tensor: TileTensor[int_dtype, type_of(layout), ...]) raises:
     """A helper function to visualize the Mandelbrot set in ASCII art."""
-    comptime sr = StringSlice("....,c8M@jawrpogOQEPGJ")
+    comptime sr = StringSpan("....,c8M@jawrpogOQEPGJ")
     for row in range(GRID_HEIGHT):
         for col in range(GRID_WIDTH):
             var v = tensor[row, col]

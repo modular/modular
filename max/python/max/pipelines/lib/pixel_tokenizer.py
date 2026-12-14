@@ -28,7 +28,7 @@ import numpy as np
 import numpy.typing as npt
 import PIL.Image
 from max.pipelines.context import PixelContext, TokenBuffer
-from max.pipelines.context.exceptions import PromptTooLongError
+from max.pipelines.context.exceptions import InputError, PromptTooLongError
 from max.pipelines.context.outputs import GenerationOutput
 from max.pipelines.diffusion.schedulers import SchedulerFactory
 from max.pipelines.lib.request_text import retrieve_input_text
@@ -251,6 +251,7 @@ class PixelGenerationTokenizer(
             raise ValueError(
                 "pipeline_config is required for PixelGenerationTokenizer."
             )
+        self._pipeline_config = pipeline_config
         models = pipeline_config.models
         metadata = models.metadata
 
@@ -696,6 +697,10 @@ class PixelGenerationTokenizer(
 
         Returns:
             PIL Image if found, None otherwise.
+
+        Raises:
+            InputError: If the data URI is malformed or its bytes are not an
+                image.
         """
         # Only check list inputs
         if not isinstance(request.body.input, list):
@@ -716,11 +721,23 @@ class PixelGenerationTokenizer(
                 # Parse data URI and convert to PIL Image
                 image_url = item.image_url
                 if image_url.startswith("data:"):
-                    # Extract base64 data from data URI
-                    # Format: data:image/png;base64,<base64_data>
-                    _, base64_data = image_url.split(",", 1)
-                    image_bytes = base64.b64decode(base64_data)
-                    return PIL.Image.open(BytesIO(image_bytes))
+                    # Format: data:image/png;base64,<base64_data>. Decode the
+                    # whole image here so a bad one is a 400 for the client
+                    # rather than a failure inside the model worker.
+                    try:
+                        _, base64_data = image_url.split(",", 1)
+                        image_bytes = base64.b64decode(base64_data)
+                        image = PIL.Image.open(BytesIO(image_bytes))
+                        image.load()
+                    except (
+                        ValueError,
+                        OSError,
+                        PIL.Image.DecompressionBombError,
+                    ) as e:
+                        raise InputError(
+                            f"input_image couldn't be decoded as an image: {e}"
+                        ) from e
+                    return image
 
         return None
 
@@ -737,6 +754,21 @@ class PixelGenerationTokenizer(
 
         # Extract input image from request content (takes precedence over input_image parameter)
         input_image = self._retrieve_image(request) or input_image
+        # A Wan model compiles for text-to-video or for image-to-video, not
+        # both, so the other input set fails in the model worker.
+        # TI2V-5B runs as WanPipeline; its image conditioning isn't built.
+        if self._pipeline_class_name is PipelineClassName.WAN and (
+            input_image is not None
+        ):
+            raise InputError(
+                "This model is text-to-video and doesn't accept an input image."
+            )
+        if self._pipeline_class_name is PipelineClassName.WAN_I2V and (
+            input_image is None
+        ):
+            raise InputError(
+                "This model is image-to-video and requires an input_image."
+            )
 
         # Resolve generation options. Shared (modality-agnostic) fields are
         # read from whichever modality block the request carries; image-only
@@ -869,6 +901,22 @@ class PixelGenerationTokenizer(
             if pixel_options.steps is not None
             else self._default_num_inference_steps
         )
+        # Diffusion manifests have no "main" role. Every component carries
+        # the same request limits, so any one of them will do.
+        model_config = next(iter(self._pipeline_config.models.values()))
+        max_dimension = model_config.max_image_dimension
+        for name, value in (("width", width), ("height", height)):
+            if value > max_dimension:
+                raise InputError(
+                    f"{name}={value} exceeds the maximum of {max_dimension}."
+                )
+        max_steps = model_config.max_diffusion_steps
+        if num_inference_steps > max_steps:
+            raise InputError(
+                f"steps={num_inference_steps} exceeds the maximum of "
+                f"{max_steps}."
+            )
+
         timesteps, sigmas = self._scheduler.retrieve_timesteps_and_sigmas(
             image_seq_len, num_inference_steps, sigma_min=None
         )

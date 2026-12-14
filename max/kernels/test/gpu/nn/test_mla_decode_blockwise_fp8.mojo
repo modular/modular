@@ -39,7 +39,7 @@ from kv_cache.types import KVCacheStaticParams, PagedKVCacheCollection
 from layout import Idx, TileTensor, row_major
 from nn.attention.gpu.mha import mha_gpu_naive
 from nn.attention.mha_mask import NullMask
-from nn.attention.gpu.mla import flare_mla_decoding
+from nn.attention.gpu.mla import SM100MLA, flare_mla_decoding
 from nn.attention.gpu.nvidia.sm100.mla_decode_dispatch import (
     MLADispatchScalarArgs,
 )
@@ -91,27 +91,15 @@ def run_test_blockwise_fp8[
     num_heads: Int,
     page_size: Int,
     quant_granularity: Int,
-](name: StringLiteral, cache_lengths: List[Int], ctx: DeviceContext,) raises:
+](name: StringLiteral, cache_lengths: List[Int], ctx: DeviceContext[],) raises:
     comptime head_dim_gran = ceildiv(DEPTH, quant_granularity)
 
     var batch_size = len(cache_lengths)
     print(
-        "test:",
-        name,
-        " batch_size:",
-        batch_size,
-        " num_heads:",
-        num_heads,
-        " q_type:",
-        q_type,
-        " kv_type:",
-        kv_type,
-        " page_size:",
-        page_size,
-        " quant_granularity:",
-        quant_granularity,
-        " scales_per_token:",
-        head_dim_gran,
+        t"test: {name}  batch_size: {batch_size}  num_heads: {num_heads} "
+        t" q_type: {q_type}  kv_type: {kv_type}  page_size: {page_size} "
+        t" quant_granularity: {quant_granularity}  scales_per_token:"
+        t" {head_dim_gran}"
     )
     for i in range(batch_size):
         print("  batch", i, ": cache_len=", cache_lengths[i])
@@ -127,7 +115,7 @@ def run_test_blockwise_fp8[
             max_cache_len = cache_lengths[i]
         # Allocate pages like production: ceildiv(cache_len + 1, page_size).
         # The +1 accounts for the new token that is written at position
-        # cache_len by the fused_rope_rmsnorm kernel BEFORE attention runs.
+        # cache_len by the fused rope + RMSNorm kernel BEFORE attention runs.
         total_pages += ceildiv(cache_lengths[i] + q_max_seq_len, page_size)
 
     comptime scale = Float32(0.125)
@@ -141,7 +129,7 @@ def run_test_blockwise_fp8[
     )
     comptime kv_dim2 = 1  # MLA: is_mla=True => dim[1]=1
 
-    var block_shape = IndexList[6](
+    var block_shape = (
         total_pages,
         kv_dim2,
         NUM_LAYERS,
@@ -176,7 +164,7 @@ def run_test_blockwise_fp8[
     #          per-token scales
     # -----------------------------------------------------------------------
     # Scales 6D shape: [total_pages, kv_dim2, NUM_LAYERS, PAGE_SIZE, num_heads, head_dim_gran]
-    var scales_shape = IndexList[6](
+    var scales_shape = (
         total_pages,
         kv_dim2,
         NUM_LAYERS,
@@ -265,7 +253,7 @@ def run_test_blockwise_fp8[
 
     # Zero out tail slots in each page (tokens beyond num_keys).
     # The new token at position cache_len has real randn data (written by
-    # the fused_rope_rmsnorm kernel in production). Tokens beyond num_keys
+    # the fused rope + RMSNorm kernel in production). Tokens beyond num_keys
     # are zeroed so TMA reads produce zeros that get masked out.
     var _tok_stride = kv_params.num_heads * kv_params.head_size
     var _page_stride = (
@@ -382,8 +370,8 @@ def run_test_blockwise_fp8[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=quant_granularity,
@@ -429,6 +417,7 @@ def run_test_blockwise_fp8[
         rank=3,
         config=MHAConfig[q_type](num_heads, DEPTH),
         ragged=True,
+        kernels=SM100MLA,
     ](
         out_tt,
         q_tt,
@@ -465,7 +454,7 @@ def run_test_blockwise_fp8[
     # The MLA kernel with _is_cache_length_accurate=False processes
     # num_keys = cache_len + q_max_seq_len tokens. The new token at
     # position cache_len has real data and a real scale (written by the
-    # fused_rope_rmsnorm kernel in production, and by randn in this test).
+    # fused rope + RMSNorm kernel in production, and by randn in this test).
     # The reference dequantizes all num_keys tokens from the paged blocks.
     for b in range(batch_size):
         var cache_len = cache_lengths[b]
@@ -617,19 +606,13 @@ def run_bench_blockwise_fp8[
     num_heads: Int,
     page_size: Int,
     quant_granularity: Int,
-](name: StringLiteral, cache_lengths: List[Int], ctx: DeviceContext) raises:
+](name: StringLiteral, cache_lengths: List[Int], ctx: DeviceContext[]) raises:
     comptime head_dim_gran = ceildiv(DEPTH, quant_granularity)
 
     var batch_size = len(cache_lengths)
     print(
-        "bench:",
-        name,
-        " batch_size:",
-        batch_size,
-        " num_heads:",
-        num_heads,
-        " quant_granularity:",
-        quant_granularity,
+        t"bench: {name}  batch_size: {batch_size}  num_heads: {num_heads} "
+        t" quant_granularity: {quant_granularity}"
     )
     for i in range(batch_size):
         print("  batch", i, ": cache_len=", cache_lengths[i])
@@ -652,7 +635,7 @@ def run_bench_blockwise_fp8[
     )
     comptime kv_dim2 = 1
 
-    var block_shape = IndexList[6](
+    var block_shape = (
         total_pages,
         kv_dim2,
         NUM_LAYERS,
@@ -680,7 +663,7 @@ def run_bench_blockwise_fp8[
         blocks_host[i] = blocks_bf16[i].cast[kv_type]()
 
     # Scales tensor
-    var scales_shape = IndexList[6](
+    var scales_shape = (
         total_pages,
         kv_dim2,
         NUM_LAYERS,
@@ -823,8 +806,8 @@ def run_bench_blockwise_fp8[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=quant_granularity,
@@ -863,8 +846,9 @@ def run_bench_blockwise_fp8[
     var scalar_args_buf_tt = mla_args.gpu_tile_tensor()
 
     @inline(.always)
+    @__allow_legacy_any_origin_fields
     def kernel_launch(
-        ctx: DeviceContext,
+        ctx: DeviceContext[],
     ) raises {
         var out_tt,
         var q_tt,
@@ -877,6 +861,7 @@ def run_bench_blockwise_fp8[
             rank=3,
             config=MHAConfig[q_type](num_heads, DEPTH),
             ragged=True,
+            kernels=SM100MLA,
         ](
             out_tt,
             q_tt,
@@ -898,7 +883,7 @@ def run_bench_blockwise_fp8[
         nrun
     )
     var mstime = nstime / 1000000
-    print("  ", nrun, "runs avg", mstime, "ms")
+    print(t"   {nrun} runs avg {mstime} ms")
     print()
 
     _ = mla_args
@@ -939,7 +924,7 @@ def run_bench_uniform[
     config_name: StringLiteral,
     count: Int,
     value: Int,
-    ctx: DeviceContext,
+    ctx: DeviceContext[],
 ) raises:
     """Run blockwise FP8 benchmark with uniform cache lengths."""
     run_bench_blockwise_fp8[

@@ -18,7 +18,7 @@ from std.collections.string.string_span import _get_kgen_string
 from std.sys import get_defined_bool
 
 
-# expected-note @below {{function instantiation failed}}
+# expected-note @below @times(2) {{function instantiation failed}}
 # expected-note @below {{remaining errors after}}
 # expected-note-re @below {{error recurses {{[0-9]+}} times}}
 # expected-note-re @below {{elaborator expansion is {{[0-9]+}} levels deep - infinite recursion?}}

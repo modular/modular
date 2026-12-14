@@ -20,7 +20,9 @@ from typing import Any
 
 import pytest
 from max import _xgrammar as xgr
-from max.pipelines.architectures.glm5_1.tool_parser import GlmToolParser
+from max.pipelines.architectures.glm5_1_modulev3.tool_parser import (
+    GlmToolParser,
+)
 from max.pipelines.context.exceptions import InputError
 from max.pipelines.modeling.types import ParsedToolResponse
 
@@ -332,8 +334,10 @@ def test_generate_tool_call_grammar_allows_response_format() -> None:
 def test_parsers_registered_under_glm45() -> None:
     """The arch wires ``tool_parser="glm45"`` / ``reasoning_parser="glm45"``."""
     # Importing the arch triggers the @register side effects.
-    import max.pipelines.architectures.glm5_1.arch  # noqa: F401
-    from max.pipelines.architectures.glm5_1.reasoning import GlmReasoningParser
+    import max.pipelines.architectures.glm5_1_modulev3.arch  # noqa: F401
+    from max.pipelines.architectures.glm5_1_modulev3.reasoning import (
+        GlmReasoningParser,
+    )
     from max.pipelines.lib.reasoning import (
         get_parser_cls as get_reasoning_cls,
     )

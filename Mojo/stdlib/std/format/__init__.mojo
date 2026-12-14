@@ -73,8 +73,11 @@ print(repr(p)) # Point: x=1.5, y=2.7
 ```
 """
 
+# Imported as a module: binding `EnumLike` would make `std.format` export it.
+from std.builtin import _enum
+from std.builtin._enum import __TupleLike, __Union
 from std.builtin.constrained import _field_conforms_to_error
-from std.builtin.enum_like import EnumLike
+from std.builtin.rebind import downcast
 from std.builtin.variadics import ParameterList, TypeList
 from std.collections import Span
 from std.reflection import reflect
@@ -94,7 +97,7 @@ trait Writer:
     as strings, files, or network sockets. Types implementing `Writable` write
     their output to a `Writer`.
 
-    The core method is `write_string()`, which accepts a `StringSlice` for
+    The core method is `write_string()`, which accepts a `StringSpan` for
     efficient, allocation-free output. The convenience method `write()` accepts
     multiple `Writable` arguments.
 
@@ -105,7 +108,7 @@ trait Writer:
     struct StringBuilder(Writer):
         var s: String
 
-        def write_string(mut self, string: StringSlice):
+        def write_string(mut self, string: StringSpan):
             self.s += string
 
     var builder = StringBuilder("")
@@ -114,9 +117,9 @@ trait Writer:
     ```
     """
 
-    def write_string(mut self, string: StringSlice):
+    def write_string(mut self, string: StringSpan):
         """
-        Write a `StringSlice` to this `Writer`.
+        Write a `StringSpan` to this `Writer`.
 
         Args:
             string: The string slice to write to this Writer.
@@ -200,9 +203,10 @@ trait Writable:
 
         The default implementation uses reflection to format all fields as
         `TypeName(field1=value1, field2=value2, ...)`, calling `write_to()`
-        on each field. All fields must conform to `Writable`. `EnumLike` types
-        are instead formatted as `TypeName.case(payload)`, or `TypeName.case`
-        when the active case's payload is `NoneType`.
+        on each field. All fields must conform to `Writable`. Enums, unions
+        and `Optional` are instead formatted as `TypeName.case`, followed
+        for a case with a payload by the payload's elements in parentheses,
+        as in `Token.span(1, 2)`.
 
         Args:
             writer: The destination for formatted output.
@@ -238,9 +242,10 @@ trait Writable:
 
         The default implementation uses reflection to format all fields as
         `TypeName(field1=value1, field2=value2, ...)`, calling `write_repr_to()`
-        on each field. All fields must conform to `Writable`. `EnumLike` types
-        are instead formatted as `TypeName.case(payload)`, or `TypeName.case`
-        when the active case's payload is `NoneType`.
+        on each field. All fields must conform to `Writable`. Enums, unions
+        and `Optional` are instead formatted as `TypeName.case`, followed
+        for a case with a payload by the payload's elements in parentheses,
+        each written with `write_repr_to()`.
 
         Args:
             writer: The destination for formatted output.
@@ -281,7 +286,7 @@ def _reflection_write_to[
     //,
     f: def[FieldType: Writable](field: FieldType, mut writer: W) thin,
 ](this: T, mut writer: W,):
-    comptime if conforms_to(T, EnumLike):
+    comptime if conforms_to(T, _enum.EnumLike):
         _enum_reflection_write_to[f=f](this, writer)
         return
 
@@ -298,8 +303,8 @@ def _reflection_write_to[
             FieldType, Writable
         ), _field_conforms_to_error[
             Parent=T,
-            FieldIndex=i,
-            ParentConformsTo="Writable",
+            field_index=i,
+            parent_conforms_to="Writable",
         ]()
 
         comptime if i > 0:
@@ -315,13 +320,13 @@ def _reflection_write_to[
 
 @inline(.always)
 def _enum_reflection_write_to[
-    T: EnumLike & Writable,
+    T: _enum.EnumLike & Writable,
     W: Writer,
     //,
     f: def[FieldType: Writable](field: FieldType, mut writer: W) thin,
 ](this: T, mut writer: W):
-    """Writes `TypeName.case(payload)`, or `TypeName.case` for `NoneType`
-    payloads."""
+    """Writes `TypeName.case`, followed by the payload's elements in
+    parentheses."""
     comptime names = ParameterList[T._enum_case_names]()
     comptime types = TypeList[Trait=AnyType, T._enum_case_types]()
     comptime type_name = _unqualified_type_name[T]()
@@ -329,18 +334,42 @@ def _enum_reflection_write_to[
     writer.write_string(".")
 
     var discriminant = this._get_enum_discriminant()
-    comptime for i in range(names.size):
+    comptime for i in range(names.length):
         if discriminant == i:
-            writer.write_string(StaticString(names[i]))
+            writer.write_string(StringLiteral[names[i]]().as_string_slice())
 
-            comptime PayloadType = types[i]
-            comptime if PayloadType != NoneType:
-                comptime assert conforms_to(PayloadType, Writable), (
-                    "the payload of every case must conform to `Writable` to"
-                    " use the default `Writable` implementation for an"
-                    " `EnumLike` type"
-                )
-                writer.write_string("(")
-                f(this._unsafe_get_enum_payload[i](), writer)
-                writer.write_string(")")
+            # Enum value cases omit the constructor's parentheses.
+            comptime if not conforms_to(T, __Union) and types[i] == Tuple[]:
+                return
+            _enum_write_payload_elements[f=f](
+                this._unsafe_get_enum_payload[i](), writer
+            )
             return
+
+
+def _enum_write_payload_elements[
+    P: AnyType,
+    W: Writer,
+    //,
+    f: def[FieldType: Writable](field: FieldType, mut writer: W) thin,
+](ref payload: P, mut writer: W):
+    """Writes the payload's elements in parentheses."""
+    comptime assert conforms_to(
+        P, __TupleLike
+    ), "every case payload of an `EnumLike` type must be a `Tuple`"
+    comptime element_types = TypeList[
+        Trait=AnyType, downcast[P, __TupleLike].__element_types
+    ]()
+    comptime assert (
+        P == Tuple[*element_types]
+    ), "every case payload of an `EnumLike` type must be a `Tuple`"
+    writer.write_string("(")
+    comptime for j in range(element_types.length):
+        comptime assert conforms_to(element_types[j], Writable), (
+            "the payload of every case must conform to `Writable` to use the"
+            " default `Writable` implementation for an `EnumLike` type"
+        )
+        comptime if j > 0:
+            writer.write_string(", ")
+        f(payload[j], writer)
+    writer.write_string(")")

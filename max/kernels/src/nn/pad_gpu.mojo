@@ -14,24 +14,35 @@
 
 from std.algorithm.functional import vectorize
 from max.gpu import block_dim, block_idx, thread_idx
-from max.gpu.host import DeviceContext, DeviceBuffer, DeviceAttribute
-from layout import Coord, TensorEngine, TensorLayout, TileTensor
-from layout.tile_layout import Layout
+from max.gpu.host import DeviceContext, DeviceBuffer
+from max.gpu.primitives.grid_controls import (
+    PDL,
+    PDLLevel,
+    pdl_launch_attributes,
+)
+from layout import (
+    Coord,
+    TensorEngine,
+    TensorLayout,
+    TileTensor,
+)
+from layout.coord import DynamicCoord
+from layout.layout import Layout
 from std.math import align_down, ceildiv
 from std.sys.info import align_of
 from std.collections import Array
 from std.utils import StaticTuple
-from std.utils.index import IndexList
+from nn.pad import _pad_reflect_repeat_src_index
 
 
-def _fill_strides_indexlist[
+def _fill_strides[
     rank: Int,
-](input_shape: IndexList[rank], mut strides: Array[Int, rank],):
+](shape: Coord, mut strides: Array[Int, rank]):
     """
     Fill `strides`, which will be an array of strides indexed by axis, assuming
-    `buf` contains contiguous buf.
+    `shape` describes a contiguous buffer.
 
-    Note that `buf` is only used for querying its dimensions.
+    Note that `shape` is only used for querying its dimensions.
     """
     comptime assert rank > 0
     strides[rank - 1] = 1
@@ -39,7 +50,7 @@ def _fill_strides_indexlist[
     comptime for idx in range(rank - 1):
         comptime axis = rank - idx - 2
         var next_axis_stride = strides[axis + 1]
-        var next_axis_dim = input_shape[axis + 1]
+        var next_axis_dim = Int(shape[axis + 1])
         var curr_axis_stride = next_axis_stride * next_axis_dim
         strides[axis] = curr_axis_stride
 
@@ -49,8 +60,8 @@ def _vectorized_copy_row[
     dtype: DType,
     simd_width: Int,
 ](
-    input_ptr: UnsafePointer[mut=False, Scalar[dtype], _],
-    output_ptr: UnsafePointer[mut=True, Scalar[dtype], _],
+    input_ptr: ImmPointer[Scalar[dtype], _],
+    output_ptr: MutPointer[Scalar[dtype], _],
     row_length: Int,
     threads_per_row: Int,
 ):
@@ -84,9 +95,11 @@ def _vectorized_copy_row[
         def _copy_aligned[n: Int](blk: Int) {input_ptr, output_ptr, mut}:
             for j in range(n):
                 var off = my_start + (blk + j) * stride
-                output_ptr.store[width=simd_width, alignment=alignment](
+                output_ptr.unsafe_store[width=simd_width, alignment=alignment](
                     off,
-                    input_ptr.load[width=simd_width, alignment=alignment](off),
+                    input_ptr.unsafe_load[
+                        width=simd_width, alignment=alignment
+                    ](off),
                 )
 
         vectorize[simd_width](num_blocks, _copy_aligned)
@@ -95,8 +108,8 @@ def _vectorized_copy_row[
         def _copy[n: Int](blk: Int) {input_ptr, output_ptr, mut}:
             for j in range(n):
                 var off = my_start + (blk + j) * stride
-                output_ptr.store[width=simd_width](
-                    off, input_ptr.load[width=simd_width](off)
+                output_ptr.unsafe_store(
+                    off, input_ptr.unsafe_load[width=simd_width](off)
                 )
 
         vectorize[simd_width](num_blocks, _copy)
@@ -138,20 +151,25 @@ def padded_copy_kernel[
 
     start_row += thread_idx.y
 
-    for row in range(start_row, end_row, rows_per_iter):
-        var coord = input_tensor.layout.idx2crd(row * _row_length)
-        var output_offset = Int(output_tensor.layout(coord))
-        var input_offset = row * _row_length
+    with PDL():
+        for row in range(start_row, end_row, rows_per_iter):
+            var coord = input_tensor.layout.idx2crd(row * _row_length)
+            var output_offset = Int(output_tensor.layout(coord))
+            var input_offset = row * _row_length
 
-        var output_ptr = output_tensor.ptr + output_offset
-        var input_ptr = input_tensor.ptr + input_offset
+            var output_ptr = output_tensor.unsafe_ptr().unsafe_offset(
+                output_offset
+            )
+            var input_ptr = input_tensor.unsafe_ptr().unsafe_offset(
+                input_offset
+            )
 
-        _vectorized_copy_row[dtype, simd_width](
-            input_ptr,
-            output_ptr,
-            _row_length,
-            threads_per_row,
-        )
+            _vectorized_copy_row[dtype, simd_width](
+                input_ptr,
+                output_ptr,
+                _row_length,
+                threads_per_row,
+            )
 
 
 def _pad_constant_impl[
@@ -160,8 +178,8 @@ def _pad_constant_impl[
     max_threads: Int = 256,
     threads_per_row: Int = 16,
 ](
-    input_tensor: TileTensor[mut=False, dtype, address_space=.GENERIC, ...],
-    output_tensor: TileTensor[mut=True, dtype, address_space=.GENERIC, ...],
+    input_tensor: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    output_tensor: TileTensor[mut=True, dtype, address_space=.generic, ...],
     ctx: DeviceContext,
 ) raises:
     # Zero-element input (e.g. a ``(B, C, 0, 0)`` tensor padded out to
@@ -181,7 +199,7 @@ def _pad_constant_impl[
 
     comptime assert threads_per_row > 0 and max_threads % threads_per_row == 0
 
-    var sm_count = ctx.get_attribute(DeviceAttribute.MULTIPROCESSOR_COUNT)
+    var sm_count = ctx.device().multiprocessor_count()
 
     var linear_block_count: Int
 
@@ -214,17 +232,18 @@ def _pad_constant_impl[
         Int32(row_length),
         grid_dim=(linear_block_count),
         block_dim=(threads_per_row, block_rows),
+        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
 def pad_constant[
-    rank: Int, dtype: DType, padding_type: DType
+    dtype: DType, padding_type: DType
 ](
-    output: UnsafePointer[mut=True, Scalar[dtype], _],
-    output_shape: IndexList[rank],
-    input: UnsafePointer[mut=False, Scalar[dtype], _],
-    input_shape: IndexList[rank],
-    paddings: UnsafePointer[mut=False, Scalar[padding_type], _],
+    output: MutPointer[Scalar[dtype], _],
+    output_shape: Coord,
+    input: ImmPointer[Scalar[dtype], _],
+    input_shape: Coord,
+    paddings: ImmPointer[Scalar[padding_type], _],
     constant: Scalar[dtype],
     ctx: DeviceContext,
 ) raises:
@@ -254,52 +273,83 @@ def pad_constant[
         ```
     """
 
-    var input_strides = Array[Int, rank]()
+    var input_strides = Array[Int, input_shape.rank]()
+    _fill_strides[input_shape.rank](input_shape, input_strides)
+
+    var input_tensor = TileTensor(
+        input,
+        Layout(input_shape, Coord(input_strides)),
+    )
+    pad_constant[dtype, padding_type](
+        output, output_shape, input_tensor, paddings, constant, ctx
+    )
+
+
+def pad_constant[
+    dtype: DType, padding_type: DType
+](
+    output: MutPointer[Scalar[dtype], _],
+    output_shape: Coord,
+    input: TileTensor[mut=False, dtype, address_space=.generic, ...],
+    paddings: ImmPointer[Scalar[padding_type], _],
+    constant: Scalar[dtype],
+    ctx: DeviceContext,
+) raises:
+    """
+    Fill `output` with values from `input`, and edges padded with `constant`
+    based on `paddings`.
+
+    Args:
+        output: The output buffer.
+        output_shape: The output shape.
+        input: The input tensor, copied with its own layout.
+        paddings: Ordered (before, after) padding sizes for each axis.
+        constant: The constant to pad output with.
+        ctx: Device context for participating GPU.
+    """
+
+    comptime rank = output_shape.rank
+    var input_shape = input.layout.shape_coord()
+    comptime assert (
+        input_shape.rank == rank
+    ), "input and output shapes must have the same rank"
     var output_strides = Array[Int, rank]()
 
     var output_size: Int = 1
 
     comptime for i in range(rank):
-        output_size *= output_shape[i]
+        output_size *= Int(output_shape[i])
 
     var output_buffer = DeviceBuffer[dtype](
         ctx, output, output_size, owning=False
     )
     output_buffer.enqueue_fill(constant)
 
-    _fill_strides_indexlist[rank](input_shape, input_strides)
-    _fill_strides_indexlist[rank](output_shape, output_strides)
-
-    var input_tensor = TileTensor(
-        input,
-        Layout(Coord(input_shape), Coord(input_strides)),
-    )
+    _fill_strides[rank](output_shape, output_strides)
 
     var pre_pad_offset = 0
 
     for i in range(rank):
         pre_pad_offset += Int(paddings[2 * i]) * output_strides[i]
 
-    var adjusted_output_ptr = output + pre_pad_offset
+    var adjusted_output_ptr = output.unsafe_offset(pre_pad_offset)
 
     var output_tensor = TileTensor(
         adjusted_output_ptr,
-        Layout(Coord(input_shape), Coord(output_strides)),
+        Layout(input_shape, Coord(output_strides)),
     )
 
     _pad_constant_impl[dtype](
-        input_tensor,
+        input,
         output_tensor,
         ctx,
     )
 
 
-def get_padding_output_shape[
-    rank: Int
-](
-    input_shape: IndexList[rank],
+def get_padding_output_shape(
+    input_shape: Coord,
     paddings: TileTensor[mut=False, .int, ...],
-) -> IndexList[rank]:
+) -> DynamicCoord[.int, input_shape.rank]:
     """Computes the output shape produced by padding `input_shape` with the
     before/after amounts given in `paddings`.
 
@@ -315,58 +365,21 @@ def get_padding_output_shape[
     Returns:
         The padded output shape with the same rank as `input_shape`.
     """
+    comptime rank = input_shape.rank
     comptime assert (
         paddings.flat_rank == 1 and paddings.static_shape[0] == 2 * rank
     )
-    var output_shape = IndexList[rank]()
-    for i in range(rank):
+    var output_shape = DynamicCoord[.int, rank]()
+    comptime for i in range(rank):
         var before = paddings[2 * i]
         var after = paddings[2 * i + 1]
-        output_shape[i] = Int(before) + input_shape[i] + Int(after)
+        output_shape.replace_dynamic[i](
+            Int(before) + Int(input_shape[i]) + Int(after)
+        )
     return output_shape
 
 
-@inline(.always)
-def _pad_src_index[mode: StaticString](p: Int, in_len: Int, pre: Int) -> Int:
-    """Shared output-to-input index map for the non-constant pad modes.
-
-    For output position `p` along an axis with input length `in_len` and
-    pre-padding `pre`, return the input index to source from:
-
-    - `mode == "reflect"`: folds `p - pre` into a period of
-      `2 * (in_len - 1)` and mirrors it back, so positions in
-      `[0, in_len)` map to themselves and positions beyond the input are
-      reflected at the boundary. When `in_len == 1` the period is zero, so
-      the source is always 0.
-    - `mode == "repeat"`: clamps `p - pre` to `[0, in_len)`, repeating the
-      boundary value outside the input.
-
-    Args:
-        p: The output position along the axis.
-        in_len: The input length along the axis.
-        pre: The pre-padding amount along the axis.
-
-    Returns:
-        The input index to read for output position `p`.
-    """
-    var src = p - pre
-    comptime if mode == "reflect":
-        if in_len == 1:
-            return 0
-        var period = 2 * (in_len - 1)
-        var r = src % period
-        if r < 0:
-            r += period
-        if r < in_len:
-            return r
-        return period - r
-    else:
-        comptime assert mode == "repeat", "unknown pad mode " + mode
-        if src < 0:
-            return 0
-        if src >= in_len:
-            return in_len - 1
-        return src
+comptime _pad_src_index = _pad_reflect_repeat_src_index
 
 
 @__name(t"padded_{mode}_{dtype}")
@@ -410,52 +423,51 @@ def padded_index_mode_kernel[
 
     start_row += thread_idx.y
 
-    for row in range(start_row, end_row, rows_per_iter):
-        var out_coord = output_tensor.layout.idx2crd(row * _row_length)
+    with PDL():
+        for row in range(start_row, end_row, rows_per_iter):
+            # `idx2crd` yields an all-dynamic coordinate, so the last axis can be
+            # rewritten in place per element below.
+            var out_coord = output_tensor.layout.idx2crd(row * _row_length)
 
-        # Compute the source base offset for axes 0..rank-2 via the shared
-        # index map. The last axis is handled per-element below.
-        var base_offset = 0
-        comptime for axis in range(output_tensor.rank - 1):
-            var in_len = Int(input_tensor.layout.shape[axis]().value())
-            var src = _pad_src_index[mode](
-                Int(out_coord[axis].value()), in_len, Int(pre_pads[axis])
-            )
-            base_offset += src * Int(input_tensor.layout.stride[axis]().value())
+            # Compute the source coordinate for axes 0..rank-2 via the shared
+            # index map. The last axis is handled per-element below.
+            var src_idx = DynamicCoord[.int, rank]()
+            comptime for axis in range(output_tensor.rank - 1):
+                var in_len = Int(input_tensor.dim[axis]())
+                src_idx.replace_dynamic[axis](
+                    _pad_src_index[mode](
+                        Int(out_coord[axis]), in_len, Int(pre_pads[axis])
+                    )
+                )
 
-        var in_last = Int(
-            input_tensor.layout.shape[output_tensor.rank - 1]().value()
-        )
-        var pre_last = Int(pre_pads[output_tensor.rank - 1])
-        var in_stride_last = Int(
-            input_tensor.layout.stride[output_tensor.rank - 1]().value()
-        )
+            var in_last = Int(input_tensor.dim[output_tensor.rank - 1]())
+            var pre_last = Int(pre_pads[output_tensor.rank - 1])
 
-        var output_ptr = output_tensor.ptr + Int(
-            output_tensor.layout(out_coord)
-        )
-        var input_ptr = input_tensor.ptr + base_offset
-
-        var tid = thread_idx.x % threads_per_row
-        for j in range(tid, _row_length, threads_per_row):
-            var src_last = _pad_src_index[mode](j, in_last, pre_last)
-            output_ptr[j] = input_ptr[src_last * in_stride_last]
+            var tid = thread_idx.x % threads_per_row
+            for j in range(tid, _row_length, threads_per_row):
+                src_idx.replace_dynamic[rank - 1](
+                    _pad_src_index[mode](j, in_last, pre_last)
+                )
+                out_coord.replace_dynamic[rank - 1](Int64(j))
+                output_tensor.store(
+                    out_coord,
+                    input_tensor.load[invariant=False](src_idx),
+                )
 
 
 def _pad_index_mode_impl[
     mode: StaticString,
-    rank: Int,
     dtype: DType,
     //,
     padding_type: DType,
     max_threads: Int = 256,
     threads_per_row: Int = 16,
 ](
-    output: UnsafePointer[mut=True, Scalar[dtype], _],
-    output_shape: IndexList[rank],
-    input: UnsafePointer[mut=False, Scalar[dtype], _],
-    input_shape: IndexList[rank],
-    paddings: UnsafePointer[mut=False, Scalar[padding_type], _],
+    output: MutPointer[Scalar[dtype], _],
+    output_shape: Coord,
+    input: ImmPointer[Scalar[dtype], _],
+    input_shape: Coord,
+    paddings: ImmPointer[Scalar[padding_type], _],
     ctx: DeviceContext,
 ) raises:
     """Launch `padded_index_mode_kernel` for the given pad `mode`.
@@ -464,11 +476,15 @@ def _pad_index_mode_impl[
     the launch geometry (rows split across SMs, `threads_per_row` lanes
     handling the last axis) are shared by every mode.
     """
-    var input_strides = Array[Int, rank]()
-    var output_strides = Array[Int, rank]()
+    comptime rank = output_shape.rank
+    comptime assert (
+        input_shape.rank == rank
+    ), "input and output shapes must have the same rank"
+    var input_strides = Array[Int, input_shape.rank]()
+    var output_strides = Array[Int, output_shape.rank]()
 
-    _fill_strides_indexlist[rank](input_shape, input_strides)
-    _fill_strides_indexlist[rank](output_shape, output_strides)
+    _fill_strides[input_shape.rank](input_shape, input_strides)
+    _fill_strides[output_shape.rank](output_shape, output_strides)
 
     var pre_pads = StaticTuple[Int32, rank](fill=0)
     for axis in range(rank):
@@ -476,11 +492,11 @@ def _pad_index_mode_impl[
 
     var input_tensor = TileTensor(
         input,
-        Layout(Coord(input_shape), Coord(input_strides)),
+        Layout(input_shape, Coord(input_strides)),
     )
     var output_tensor = TileTensor(
         output,
-        Layout(Coord(output_shape), Coord(output_strides)),
+        Layout(output_shape, Coord(output_strides)),
     )
 
     # Zero-element input: nothing to reflect or repeat. The output is left
@@ -494,7 +510,7 @@ def _pad_index_mode_impl[
 
     comptime assert threads_per_row > 0 and max_threads % threads_per_row == 0
 
-    var sm_count = ctx.get_attribute(DeviceAttribute.MULTIPROCESSOR_COUNT)
+    var sm_count = ctx.device().multiprocessor_count()
 
     var linear_block_count: Int
     var rows_per_block: Int
@@ -528,17 +544,18 @@ def _pad_index_mode_impl[
         Int32(row_length),
         grid_dim=(linear_block_count),
         block_dim=(threads_per_row, block_rows),
+        attributes=pdl_launch_attributes(PDLLevel.ON),
     )
 
 
 def pad_reflect[
-    rank: Int, dtype: DType, padding_type: DType
+    dtype: DType, padding_type: DType
 ](
-    output: UnsafePointer[mut=True, Scalar[dtype], _],
-    output_shape: IndexList[rank],
-    input: UnsafePointer[mut=False, Scalar[dtype], _],
-    input_shape: IndexList[rank],
-    paddings: UnsafePointer[mut=False, Scalar[padding_type], _],
+    output: MutPointer[Scalar[dtype], _],
+    output_shape: Coord,
+    input: ImmPointer[Scalar[dtype], _],
+    input_shape: Coord,
+    paddings: ImmPointer[Scalar[padding_type], _],
     ctx: DeviceContext,
 ) raises:
     """
@@ -563,7 +580,7 @@ def pad_reflect[
         ```
     """
     _pad_index_mode_impl[
-        mode="reflect", rank=rank, dtype=dtype, padding_type=padding_type
+        mode="reflect", dtype=dtype, padding_type=padding_type
     ](
         output,
         output_shape,
@@ -575,13 +592,13 @@ def pad_reflect[
 
 
 def pad_repeat[
-    rank: Int, dtype: DType, padding_type: DType
+    dtype: DType, padding_type: DType
 ](
-    output: UnsafePointer[mut=True, Scalar[dtype], _],
-    output_shape: IndexList[rank],
-    input: UnsafePointer[mut=False, Scalar[dtype], _],
-    input_shape: IndexList[rank],
-    paddings: UnsafePointer[mut=False, Scalar[padding_type], _],
+    output: MutPointer[Scalar[dtype], _],
+    output_shape: Coord,
+    input: ImmPointer[Scalar[dtype], _],
+    input_shape: Coord,
+    paddings: ImmPointer[Scalar[padding_type], _],
     ctx: DeviceContext,
 ) raises:
     """
@@ -605,9 +622,7 @@ def pad_repeat[
           input[clamp(x - x0), clamp(y - y0), clamp(z - z0)]
         ```
     """
-    _pad_index_mode_impl[
-        mode="repeat", rank=rank, dtype=dtype, padding_type=padding_type
-    ](
+    _pad_index_mode_impl[mode="repeat", dtype=dtype, padding_type=padding_type](
         output,
         output_shape,
         input,

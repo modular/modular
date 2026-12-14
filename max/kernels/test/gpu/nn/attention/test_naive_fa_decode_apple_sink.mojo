@@ -35,10 +35,9 @@ combine.
 """
 
 from std.collections import OptionalReg
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, default_accelerator
 from std.math import exp
 from std.random import seed
-from std.sys import default_accelerator
 
 from kv_cache.types import (
     ContinuousBatchingKVCacheCollection,
@@ -80,17 +79,8 @@ def _run_sink_closed_form[
     var max_context_len = num_keys
 
     print(
-        "  decode-sink",
-        "dtype:",
-        dtype,
-        "depth:",
-        depth,
-        "q_heads:",
-        num_q_heads,
-        "kv_heads:",
-        kv_params.num_heads,
-        "num_keys:",
-        num_keys,
+        t"  decode-sink dtype: {dtype} depth: {depth} q_heads:"
+        t" {num_q_heads} kv_heads: {kv_params.num_heads} num_keys: {num_keys}"
     )
 
     # ---- q [batch, 1, num_q_heads, depth]; value irrelevant (scale=0). ---- #
@@ -172,7 +162,7 @@ def _run_sink_closed_form[
 
     var sink_dev = sink_managed.device_tensor()
     var sink_opt = OptionalReg[ImmutTileTensor1D[dtype]](
-        immut_tile_tensor_1d(sink_dev.ptr, num_q_heads)
+        immut_tile_tensor_1d(sink_dev.unsafe_ptr(), num_q_heads)
     )
     var valid_lengths_dev = valid_lengths.device_tensor()
 
@@ -187,7 +177,7 @@ def _run_sink_closed_form[
         NullMask(),
         test_output.device_tensor(),
         immut_tile_tensor_1d(
-            valid_lengths_dev.ptr, valid_lengths_dev.num_elements()
+            valid_lengths_dev.unsafe_ptr(), valid_lengths_dev.num_elements()
         ),
         Float32(0.0),  # scale = 0 -> all QK logits exactly 0
         batch_size,
@@ -266,7 +256,7 @@ def main() raises:
         return
     seed(42)
     with DeviceContext() as ctx:
-        if ctx.compute_capability() != 5:
+        if ctx.compute_capability() < 5:
             # The sink seed is dtype-agnostic, but keep this Apple-decode test
             # aligned with the M5-gated suite.
             print("SKIP: Apple M5 required")

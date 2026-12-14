@@ -10,7 +10,6 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
-# C reference: c_abi_test_int_structs.c
 # RUN: mkdir -p %t.dir
 # RUN: mojo build -Xlinker $(dirname %s)/libc_abi_reference.lo %s -o %t.dir/test_integers
 # RUN: %t.dir/test_integers | FileCheck %s
@@ -18,9 +17,6 @@
 from std.ffi import external_call
 
 
-# ============================================================================
-# 1-byte struct (single UInt8)
-# ============================================================================
 @fieldwise_init
 struct Struct1(TrivialRegisterPassable):
     var a: UInt8
@@ -35,9 +31,6 @@ def test_1byte():
 # CHECK: 1byte: 11
 
 
-# ============================================================================
-# 2-byte struct (two UInt8)
-# ============================================================================
 @fieldwise_init
 struct Struct2(TrivialRegisterPassable):
     var a: UInt8
@@ -53,9 +46,6 @@ def test_2byte():
 # CHECK: 2byte: 11 21
 
 
-# ============================================================================
-# 4-byte struct (four UInt8)
-# ============================================================================
 @fieldwise_init
 struct Struct4(TrivialRegisterPassable):
     var a: UInt8
@@ -79,9 +69,6 @@ def test_4byte():
 # CHECK: 4byte: 19 53 87 121
 
 
-# ============================================================================
-# 8-byte struct (single UInt64)
-# ============================================================================
 @fieldwise_init
 struct Struct8(TrivialRegisterPassable):
     var a: UInt64
@@ -96,9 +83,6 @@ def test_8byte():
 # CHECK: 8byte: 1001
 
 
-# ============================================================================
-# 9-byte struct (UInt64 + UInt8)
-# ============================================================================
 @fieldwise_init
 struct Struct9(TrivialRegisterPassable):
     var a: UInt64
@@ -114,9 +98,6 @@ def test_9byte():
 # CHECK: 9byte: 101 201
 
 
-# ============================================================================
-# 12-byte struct (three UInt32)
-# ============================================================================
 @fieldwise_init
 struct Struct12(TrivialRegisterPassable):
     var a: UInt32
@@ -133,9 +114,6 @@ def test_12byte():
 # CHECK: 12byte: 101 201 301
 
 
-# ============================================================================
-# 16-byte struct (two UInt64)
-# ============================================================================
 @fieldwise_init
 struct Struct16(TrivialRegisterPassable):
     var a: UInt64
@@ -151,9 +129,6 @@ def test_16byte():
 # CHECK: 16byte: 1001 2001
 
 
-# ============================================================================
-# 17-byte struct (two UInt64 + UInt8) - MEMORY class
-# ============================================================================
 @fieldwise_init
 struct Struct17(TrivialRegisterPassable):
     var a: UInt64
@@ -170,9 +145,6 @@ def test_17byte():
 # CHECK: 17byte: 11 21 31
 
 
-# ============================================================================
-# 31-byte struct - MEMORY class
-# ============================================================================
 @fieldwise_init
 struct Struct31(TrivialRegisterPassable):
     var a: UInt64
@@ -200,9 +172,6 @@ def test_31byte():
 # CHECK: 31byte: 11 21 31 41 51 61
 
 
-# ============================================================================
-# 33-byte struct (four UInt64 + UInt8) - MEMORY class
-# ============================================================================
 @fieldwise_init
 struct Struct33(TrivialRegisterPassable):
     var a: UInt64
@@ -228,19 +197,14 @@ def test_33byte():
 # CHECK: 33byte: 101 201 301 401 6
 
 
-# ============================================================================
-# Main - run all tests
-# ============================================================================
 def main():
-    # Passing tests
     test_1byte()
-    test_2byte()  # INTEGER class coercion - Phase 1
-    test_4byte()  # INTEGER class coercion - Phase 1
-    test_8byte()  # INTEGER class coercion - Phase 1
+    test_2byte()
+    test_4byte()
+    test_8byte()
     test_9byte()
-    test_12byte()  # INTEGER class coercion - Phase 2
+    test_12byte()
     test_16byte()
-
     test_17byte()
     test_31byte()
     test_33byte()

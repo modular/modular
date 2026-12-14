@@ -56,7 +56,7 @@ from std.memory import alloc
 from nn.attention.gpu.mha import mha_gpu_naive
 from nn.attention.mha_mask import CausalMask
 from nn.attention.mha_operand import TileTensorMHAOperand
-from nn.attention.gpu.mla import flare_mla_prefill
+from nn.attention.gpu.mla import SM100MLA, flare_mla_prefill
 from std.testing import assert_almost_equal
 from max.gpu.host.info import _is_sm10x_gpu
 
@@ -103,19 +103,9 @@ def run_test_paged_prefill_blockscale[
     batch_size: Int = 1,
 ](seq_len: Int, num_keys: Int, ctx: DeviceContext) raises:
     print(
-        "test_mla_prefill_blockscale_paged",
-        " batch_size:",
-        batch_size,
-        " seq_len:",
-        seq_len,
-        " num_keys:",
-        num_keys,
-        " page_size:",
-        page_size,
-        " qkv_type:",
-        qkv_type,
-        " k_rope_type:",
-        k_rope_type,
+        t"test_mla_prefill_blockscale_paged  batch_size: {batch_size}  seq_len:"
+        t" {seq_len}  num_keys: {num_keys}  page_size: {page_size}  qkv_type:"
+        t" {qkv_type}  k_rope_type: {k_rope_type}"
     )
 
     comptime scale = Float32(0.125)
@@ -129,25 +119,26 @@ def run_test_paged_prefill_blockscale[
     var v_size = k_size
     var o_size = batch_size * seq_len * num_heads * kv_depth
 
-    var q_ptr = alloc[Scalar[qkv_type]](q_size)
-    var k_ptr = alloc[Scalar[qkv_type]](k_size)
-    var v_ptr = alloc[Scalar[qkv_type]](v_size)
-    var output_ptr = alloc[Scalar[output_type]](o_size)
+    var q_ptr = List(length=q_size, fill=Scalar[qkv_type](0))
+    var k_ptr = List(length=k_size, fill=Scalar[qkv_type](0))
+    var v_ptr = List(length=v_size, fill=Scalar[qkv_type](0))
+    var output_ptr = List(length=o_size, fill=Scalar[output_type](0))
 
-    randn[qkv_type](q_ptr, q_size)
-    randn[qkv_type](k_ptr, k_size)
-    randn[qkv_type](v_ptr, v_size)
+    randn(q_ptr)
+    randn(k_ptr)
+    randn(v_ptr)
 
     # ------------------------------------------------------------------
     # Step 2: Build the row-offset tables.
     # ------------------------------------------------------------------
-    var input_row_offsets_host = alloc[UInt32](batch_size + 1)
-    var cache_row_offsets_host = alloc[UInt32](batch_size + 1)
-    for i in range(batch_size):
-        input_row_offsets_host[i] = UInt32(i * seq_len)
-        cache_row_offsets_host[i] = UInt32(i * num_keys)
-    input_row_offsets_host[batch_size] = UInt32(batch_size * seq_len)
-    cache_row_offsets_host[batch_size] = UInt32(batch_size * num_keys)
+    var input_row_offsets_host = List[UInt32](
+        length=batch_size + 1,
+        fill_with=lambda i: UInt32(i * seq_len),
+    )
+    var cache_row_offsets_host = List[UInt32](
+        length=batch_size + 1,
+        fill_with=lambda i: UInt32(i * num_keys),
+    )
 
     # ------------------------------------------------------------------
     # Step 3: Allocate paged K_rope blocks (FP8) and per-block scales
@@ -163,24 +154,24 @@ def run_test_paged_prefill_blockscale[
     var block_elems = paged_block_elems(total_pages, page_size, CACHE_DEPTH)
     var scales_elems = paged_scale_block_elems(total_pages, page_size)
 
-    var blocks_host = alloc[Scalar[k_rope_type]](block_elems)
-    var scales_host = alloc[Float32](scales_elems)
-    var cache_lengths_host = alloc[UInt32](batch_size)
-    var lookup_table_host = alloc[UInt32](lut_size)
-
-    fill_paged_blocks_uniform[k_rope_type](
-        blocks_host, batch_size, num_keys, page_size
-    )
-    fill_paged_block_scales(scales_host, batch_size, num_keys, page_size)
+    var blocks_host = List(length=block_elems, fill=Scalar[k_rope_type](0))
+    var scales_host = List(length=scales_elems, fill=Float32(0))
     # For the SM100 paged path, ``cache_length(b)`` is interpreted as the
     # PRE-EXISTING cache length (start_pos in the kernel). For fresh
     # prefill (self-attention with no preceding tokens), this is 0; the
     # kernel then attends to keys ``[0, seq_len)`` which is where this
     # test places its K_rope data.
-    for i in range(batch_size):
-        cache_lengths_host[i] = UInt32(0)
+    var cache_lengths_host = List(length=batch_size, fill=UInt32(0))
+    var lookup_table_host = List(length=lut_size, fill=UInt32(0))
+
+    fill_paged_blocks_uniform[k_rope_type](
+        blocks_host.unsafe_ptr(), batch_size, num_keys, page_size
+    )
+    fill_paged_block_scales(
+        scales_host.unsafe_ptr(), batch_size, num_keys, page_size
+    )
     fill_uniform_lookup_table(
-        lookup_table_host,
+        lookup_table_host.unsafe_ptr(),
         batch_size,
         num_keys,
         page_size,
@@ -283,8 +274,8 @@ def run_test_paged_prefill_blockscale[
         kv_params,
         page_size,
         MutAnyOrigin,
-        ImmutAnyOrigin,
-        ImmutAnyOrigin,
+        ImmAnyOrigin,
+        ImmAnyOrigin,
         MutAnyOrigin,
         scale_dtype_=DType.float32,
         quantization_granularity_=SCALE_BLOCK_SIZE,
@@ -308,7 +299,7 @@ def run_test_paged_prefill_blockscale[
     # ------------------------------------------------------------------
     print("  Launching MLA prefill kernel (paged FP8 K_rope)...")
 
-    flare_mla_prefill[rank=3](
+    flare_mla_prefill[rank=3, kernels=SM100MLA](
         output_device,
         q_device,
         k_device,
@@ -339,20 +330,23 @@ def run_test_paged_prefill_blockscale[
     # ``out_bf16 = fp8_val.cast[float32]() * scale``.
     # ------------------------------------------------------------------
     var ref_size = batch_size * num_keys * num_heads * depth
-    var k_ref_host = alloc[Scalar[qkv_type]](ref_size)
-    var v_ref_host = alloc[Scalar[qkv_type]](ref_size)
-    var output_ref_host = alloc[Scalar[output_type]](
-        batch_size * seq_len * num_heads * depth
+    var k_ref_host = List(length=ref_size, fill=Scalar[qkv_type](0))
+    var v_ref_host = List(length=ref_size, fill=Scalar[qkv_type](0))
+    var output_ref_host = List(
+        length=batch_size * seq_len * num_heads * depth,
+        fill=Scalar[output_type](0),
     )
 
     # Dequantized rope window per batch (reused).
-    var k_rope_one_batch = alloc[Scalar[qkv_type]](num_keys * ROPE_DEPTH)
+    var k_rope_one_batch = List(
+        length=num_keys * ROPE_DEPTH, fill=Scalar[qkv_type](0)
+    )
 
     for b in range(batch_size):
         extract_dequantized_k_rope_for_batch[k_rope_type, qkv_type](
-            blocks_host,
-            scales_host,
-            k_rope_one_batch,
+            blocks_host.unsafe_ptr(),
+            scales_host.unsafe_ptr(),
+            k_rope_one_batch.unsafe_ptr(),
             b,
             num_keys,
             page_size,
@@ -457,31 +451,21 @@ def run_test_paged_prefill_blockscale[
         for s in range(seq_len):
             for h in range(num_heads):
                 for d in range(kv_depth):
-                    var actual = output_ptr.load(
+                    var actual = output_ptr[
                         (b * seq_len + s) * num_heads * kv_depth
                         + h * kv_depth
                         + d
-                    ).cast[.float64]()
-                    var expect = output_ref_host.load(
+                    ].cast[.float64]()
+                    var expect = output_ref_host[
                         ((b * seq_len + s) * num_heads + h) * depth + d
-                    ).cast[.float64]()
+                    ].cast[.float64]()
                     var abs_err = abs(actual - expect)
                     if abs_err > max_abs_err:
                         max_abs_err = abs_err
                     if abs_err > atol:
                         print(
-                            "mismatch at b=",
-                            b,
-                            " s=",
-                            s,
-                            " h=",
-                            h,
-                            " d=",
-                            d,
-                            " actual=",
-                            actual,
-                            " expect=",
-                            expect,
+                            t"mismatch at b= {b}  s= {s}  h= {h}  d= {d} "
+                            t" actual= {actual}  expect= {expect}"
                         )
                     assert_almost_equal(actual, expect, atol=atol, rtol=rtol)
 
@@ -490,20 +474,14 @@ def run_test_paged_prefill_blockscale[
     # ------------------------------------------------------------------
     # Cleanup
     # ------------------------------------------------------------------
-    q_ptr.free()
-    k_ptr.free()
-    v_ptr.free()
-    output_ptr.free()
-    k_ref_host.free()
-    v_ref_host.free()
-    output_ref_host.free()
-    k_rope_one_batch.free()
-    blocks_host.free()
-    scales_host.free()
-    cache_lengths_host.free()
-    lookup_table_host.free()
-    input_row_offsets_host.free()
-    cache_row_offsets_host.free()
+    # Keep these host lists alive until their async copies complete.
+    _ = q_ptr^
+    _ = k_ref_host^
+    _ = v_ref_host^
+    _ = cache_lengths_host^
+    _ = lookup_table_host^
+    _ = input_row_offsets_host^
+    _ = cache_row_offsets_host^
 
     _ = q_device_buf
     _ = k_device_buf

@@ -191,10 +191,15 @@ class ReasoningParser(ABC):
         state machine and decide whether grammar enforcement should be
         suspended for the first generated tokens.
 
+        A prompt that no chat template rendered, such as a raw
+        ``/v1/completions`` prompt, has no pre-filled reasoning opener, so it
+        returns ``False``. Decide from the prompt's own tokens rather than
+        assuming the template's pre-fill.
+
         The default implementation delegates to :meth:`stream`, which
-        scans left-to-right and returns ``is_still_reasoning``.
-        Architectures should override this when they have a more
-        reliable signal (such as a dedicated think-enable token).
+        scans left-to-right from the content state and returns
+        ``is_still_reasoning``. Architectures should override this when they
+        have a more reliable signal (such as a dedicated think-enable token).
 
         Args:
             prompt_token_ids: The full prompt token id sequence.
@@ -203,7 +208,33 @@ class ReasoningParser(ABC):
             ``True`` if the model will start with reasoning tokens;
             ``False`` otherwise.
         """
-        return self.stream(prompt_token_ids).is_still_reasoning
+        return self.stream(
+            prompt_token_ids, is_currently_reasoning=False
+        ).is_still_reasoning
+
+    def may_reason_after_prompt(
+        self,
+        prompt_token_ids: Sequence[int],
+    ) -> bool:
+        """Whether constrained decoding should wait for the reasoning end.
+
+        Called once at turn initiation when the request carries a grammar or
+        JSON schema. ``True`` suspends grammar enforcement until the
+        reasoning-end token, so the model can reason before its constrained
+        output; ``False`` enforces the grammar from the first token.
+
+        Unlike :meth:`will_reason_after_prompt`, which must be exact because
+        it routes tokens to reasoning or content, this may also be ``True``
+        when the model only might reason, provided it always closes with the
+        end token either way. The default is :meth:`will_reason_after_prompt`.
+
+        Args:
+            prompt_token_ids: The full prompt token id sequence.
+
+        Returns:
+            ``True`` if grammar enforcement should wait for the reasoning end.
+        """
+        return self.will_reason_after_prompt(prompt_token_ids)
 
     def reset(self) -> None:
         """Resets per-request state.

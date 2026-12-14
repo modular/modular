@@ -11,6 +11,8 @@
 # limitations under the License.
 # ===----------------------------------------------------------------------=== #
 
+"""ZMQ transport between the API process and the model worker."""
+
 from __future__ import annotations
 
 import asyncio
@@ -53,6 +55,8 @@ class ZmqModelWorkerProxy(
     Generic[BaseContextType, PipelineOutputType],
     ModelWorkerProxy[BaseContextType, PipelineOutputType],
 ):
+    """API-side handle that sends requests to the model worker."""
+
     def __init__(
         self,
         request_queue: MAXAsyncPushQueue[BaseContextType],
@@ -60,8 +64,10 @@ class ZmqModelWorkerProxy(
             dict[RequestID, SchedulerResult[PipelineOutputType]]
         ],
         cancel_queue: MAXAsyncPushQueue[list[RequestID]],
+        sample_admission_backlog: bool = True,
     ):
         self.request_queue = request_queue
+        self._sample_admission_backlog = sample_admission_backlog
         self.response_queue = response_queue
         self.cancel_queue = cancel_queue
         # Serializes admission (the writability probe + push) so the probe is
@@ -234,8 +240,7 @@ class ZmqModelWorkerProxy(
             del self.pending_out_queues[req_id]
 
     def cancel(self, req_id: RequestID) -> None:
-        """
-        Cancel a specific request by its ID (non-blocking).
+        """Cancel a specific request by its ID (non-blocking).
 
         This method sends a cancellation message to the worker for the given request ID.
 
@@ -261,9 +266,10 @@ class ZmqModelWorkerProxy(
             backlog = self.egress_backlog()
             METRICS.responses_buffered(backlog)
             METRICS.responses_buffered_dist(backlog)
-            METRICS.requests_awaiting_admission_dist(
-                self._awaiting_admission_count
-            )
+            if self._sample_admission_backlog:
+                METRICS.requests_awaiting_admission_dist(
+                    self._awaiting_admission_count
+                )
 
 
 def _response_type_for_task(
@@ -295,6 +301,8 @@ class ZmqModelWorkerInterface(
     Generic[BaseContextType, PipelineOutputType],
     ModelWorkerInterface[BaseContextType, PipelineOutputType],
 ):
+    """Worker-side loop that receives requests and replies."""
+
     def __init__(
         self,
         pipeline_task: PipelineTask,
@@ -302,8 +310,10 @@ class ZmqModelWorkerInterface(
             TextContext | EmbeddingsContext | PixelContext | AudioContext
         ],
         request_queue_size: int | None = None,
+        sample_admission_backlog: bool = True,
     ) -> None:
         response_type = _response_type_for_task(pipeline_task)
+        self.sample_admission_backlog = sample_admission_backlog
 
         # Bound the request queue (cap N) so an overloaded worker exerts
         # backpressure: once the queue is full, ``stream`` raises
@@ -321,6 +331,7 @@ class ZmqModelWorkerInterface(
     async def model_worker_queues(
         self,
     ) -> AsyncGenerator[WorkerQueues[BaseContextType, PipelineOutputType]]:
+        """Yields the worker's request and response queues."""
         yield WorkerQueues[BaseContextType, PipelineOutputType](
             request_queue=self.request_queue_config.pull(),
             response_queue=self.response_queue_config.push(),
@@ -333,10 +344,12 @@ class ZmqModelWorkerInterface(
     ) -> AsyncGenerator[
         ZmqModelWorkerProxy[BaseContextType, PipelineOutputType]
     ]:
+        """Yields a proxy that the API side sends requests through."""
         proxy = ZmqModelWorkerProxy(
             self.request_queue_config.async_push(),
             self.response_queue_config.async_pull(),
             self.cancel_queue_config.async_push(),
+            self.sample_admission_backlog,
         )
         worker_task = asyncio.create_task(proxy.response_worker())
         metrics_task = asyncio.create_task(proxy._metrics_worker())

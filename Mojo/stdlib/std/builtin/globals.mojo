@@ -16,7 +16,7 @@ This module provides helper functions for efficiently creating references to
 compile-time constants without materializing entire data structures in memory.
 """
 
-from std.traits import IsTriviallyCopyable, IsTriviallyDeinitable
+from std.traits import is_trivially_copyable, is_trivially_deinitable
 
 
 def global_constant[
@@ -38,7 +38,7 @@ def global_constant[
 
     Parameters:
         T: The type of the constant value. Must have trivial copy and destroy
-            semantics (`IsTriviallyCopyable[T]` and `IsTriviallyDeinitable[T]` must be `True`).
+            semantics (`is_trivially_copyable[T]` and `is_trivially_deinitable[T]` must be `True`).
         value: The compile-time constant value.
 
     Returns:
@@ -62,12 +62,12 @@ def global_constant[
     print(data_ref[0], data_ref[1], data_ref[2])  # Prints: 1 11 100
     ```
     """
-    comptime assert IsTriviallyCopyable[T] and IsTriviallyDeinitable[T], (
+    comptime assert is_trivially_copyable[T] and is_trivially_deinitable[T], (
         "global_constant requires a type with trivial copy and destroy"
         " semantics. Types with heap allocations like Dict, List, or String"
         " are not supported because their internal pointers would be"
         " invalid at runtime."
     )
     return ImmPointer[origin=ImmStaticOrigin](
-        _mlir_value=__mlir_op.`pop.global_constant`[value=value]()
+        kgen_pointer=__mlir_op.`pop.global_constant`[value=value]()
     )[]

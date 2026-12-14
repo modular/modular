@@ -47,7 +47,7 @@ from max.gpu import (
     warp_id,
 )
 from max.gpu import barrier, syncwarp
-from max.gpu.host import DeviceContext
+from max.gpu.host import DeviceContext, default_accelerator
 from max.gpu.primitives import block
 from max.gpu.primitives import warp
 from max.gpu.primitives.grid_controls import (
@@ -57,10 +57,10 @@ from max.gpu.primitives.grid_controls import (
 )
 from std.math import ceildiv
 from std.math.uutils import udivmod
-from std.memory import UnsafePointer, stack_allocation
 from std.sys import size_of, get_defined_int
-from std.sys.info import default_accelerator, is_apple_gpu
-from std.utils.coord import Coord, DynamicCoord, coord_to_index_list
+from std.sys.info import is_apple_gpu
+from std.utils.coord import Coord, CoordLike, DynamicCoord, coord_to_index_list
+from std.utils.fast_div import FastDiv
 from std.utils.static_tuple import StaticTuple
 
 from algorithm.rowwise_types import (
@@ -68,7 +68,6 @@ from algorithm.rowwise_types import (
     ContextParams,
     ReduceTier,
     RowBody,
-    RowCoord,
     _SPLITK_STATE_BYTES,
     _num_outputs_excluding_axis,
 )
@@ -77,8 +76,27 @@ from algorithm.reduce_op import ReduceOp, Reducer
 from max.algorithm.reduction import _get_nd_indices_from_flat_index
 
 
-comptime _PDL_LEVEL = PDLLevel.ON
+# Kernel-name suffix of the 64-bit row-decode instantiations.
+comptime _wide_tag[wide: Bool]: StaticString = "_wide" if wide else ""
 comptime _SM_OVERPROVISION = 32
+
+# Threads per block when the warp tier packs short rows into lane groups,
+# as in the hand-written head-norm kernel (32 rows of 8 lanes). Each thread
+# covers its row group once, so smaller blocks make many short rows bound by
+# the number of blocks launched.
+comptime _LANE_GROUP_BLOCK_SIZE = 256
+
+
+def _static_dims[
+    Ts: TypeList[Trait=CoordLike, ...]
+]() -> StaticTuple[Int, Ts.length]:
+    """Each dim's compile-time extent, or 0 for a dim known only at run time."""
+    var dims = StaticTuple[Int, Ts.length](fill=0)
+    comptime for i in range(Ts.length):
+        comptime if Ts[i].is_static_value:
+            dims[i] = Ts[i].static_value
+    return dims
+
 
 # Output rows per SM the long-reduce-axis tiled kernel needs to beat
 # cooperative.
@@ -110,10 +128,12 @@ comptime _SIMD_FULL_ITERS_SAT = 2
 # when `num_rows < sm_count`; split-K only pays off (over its
 # cross-block atomic-finish overhead) on narrow-SIMD dtypes
 # (fp32 / int32, simd_width <= 4), where one-block-per-row leaves
-# the row bandwidth-bound. Gated on:
+# the row bandwidth-bound, and on few long rows of a body whose
+# per-element work keeps one block per row compute-bound. Gated on:
 #   - `num_rows < sm_count` (block-per-row would leave SMs idle),
 #   - `row_size >= _SPLITK_MIN_ROW` (amortizes the atomic finish),
-#   - `effective_simd <= _SPLITK_MAX_SIMD` (narrow-SIMD dtype).
+#   - `effective_simd <= _SPLITK_MAX_SIMD` (narrow-SIMD dtype), or few long
+#     rows for a body with heavy per-element work (`_SPLITK_WIDE_MAX_ROWS`).
 comptime _SPLITK_MIN_ROW = 32768
 
 # Per-element-output split-K (normalize-shaped bodies) engages only when the row's
@@ -134,6 +154,15 @@ comptime _SPLITK_MIN_ROW = 32768
 comptime _SPLITK_MIN_ROW_BYTES = 224 * 1024
 comptime _SPLITK_MAX_SIMD = 4
 
+# A reduce-shaped body whose per-element work is heavy may split above
+# `_SPLITK_MAX_SIMD` on at most `_SPLITK_WIDE_MAX_ROWS` rows of at least
+# `_SPLITK_WIDE_MIN_ROW` elements: one block per row is then too little
+# parallelism even at full width (B200: bf16 argmax 1x262144 0.67x on the
+# block tier). On more rows (64x128256: 2.9x over split-K) or shorter rows
+# (bf16 sum(exp) 8x128256: 1.44x) the block tier wins.
+comptime _SPLITK_WIDE_MAX_ROWS = 16
+comptime _SPLITK_WIDE_MIN_ROW = 196608
+
 # Threads per block for the PER-ELEMENT-OUTPUT split-K tier. Matches the
 # legacy `twophase_reduce_kernel`'s `unsaturated_block_size`. Smaller than
 # `BLOCK_SIZE = 256` so more blocks fit per SM under the scattered
@@ -144,7 +173,10 @@ comptime _SPLITK_BLOCK_SIZE = 128
 # row, wide stripe — was measured on MI355X only. Other targets keep the
 # pre-tuning path until swept there; the sibling per-element tier's own B200
 # A/B (see `_SPLITK_TOTAL_BLOCKS_TARGET`) changes sign past ~20 rows, so the
-# direction does not transfer for free.
+# direction does not transfer for free. The one exception is a heavy body
+# above `_SPLITK_MAX_SIMD` (`_SPLITK_WIDE_MAX_ROWS`), which takes the tuned
+# blocks per row and wide stripe on every target, keeping its block size and
+# finish ordering.
 comptime _SPLITK_ROW_TIER_TUNED = default_accelerator().is_amd_gpu()
 
 # Threads per block for the PER-ROW split-K tier — each block pays a fixed
@@ -217,12 +249,31 @@ but past ~16 chunks the per-warp serial work — amplified by phases — loses
 badly for multi-phase ops (softmax 4096x8192 1.84x -> 0.71x), so the cap keeps
 longer rows on the block tier."""
 
+comptime _WARP_TIER_CHUNK_CAP_EXPENSIVE = 4
+"""`_WARP_TIER_CHUNK_CAP` for a reduce-shaped body whose per-element work is
+heavy (`computationally_expensive`, e.g. a value-and-index fold). Normalize-shaped bodies keep `_WARP_TIER_CHUNK_CAP`:
+at 1 row the lower cap costs them 0.91-0.96x."""
+
+comptime _WARP_TIER_LANE_ELEMENTS_EXPENSIVE = 16
+"""The warp-tier cap of such a body on a SIMD row, in elements per lane, and
+at most `_WARP_TIER_CHUNK_CAP_EXPENSIVE` chunks: 4 chunks at width 4 or
+less, 2 at width 8. Each element costs more per lane, so one
+block per row wins past it (B200: bf16 argmax 1x1024 0.78x on the warp tier
+at width 8 and 4 chunks)."""
+
 comptime _WARP_SHUFFLE_MAX_WORDS = 4
 """ReduceOp states up to this many `uint32` words use the register-only
 warp-shuffle butterfly inside `generic`; larger states fall back to the shmem
 tree, where the per-word shuffle + register pressure would dominate. `ReduceOp`
 is `TrivialRegisterPassable`, so any state is byte-shuffle-safe; this is purely
-a size cutoff (Welford = 3 words → shuffle; ArgMax/ArgMin → tree)."""
+a size cutoff (Welford = 3 words, float32 ArgMax = 4 words → shuffle)."""
+
+
+@inline(.always)
+def _lanes_per_row[params: ContextParams]() -> Int:
+    """Returns the lanes that cover one row on the warp tier: the whole warp,
+    or the aligned group the launcher gave each short row."""
+    return params.row_lanes if params.row_lanes > 0 else WARP_SIZE
 
 
 @inline(.always)
@@ -252,11 +303,11 @@ def _state_fits_warp_shuffle[S: ReduceOp]() -> Bool:
 
 
 @inline(.always)
-def _warp_shuffle_combine[S: ReduceOp](mut state: S):
-    """Within-warp butterfly all-reduce over `state.join`, exchanging
-    the multi-field state between lanes as `uint32` words. Register-only
-    (`log2(WARP_SIZE)` levels, no shmem); on return **every** lane holds
-    the warp-wide combined state.
+def _warp_shuffle_combine[S: ReduceOp, lanes: Int = WARP_SIZE](mut state: S):
+    """Butterfly all-reduce over `state.join` within each aligned group of
+    `lanes` lanes, exchanging the multi-field state between lanes as `uint32`
+    words. Register-only (`log2(lanes)` levels, no shmem); on return
+    **every** lane holds its group's combined state.
 
     Uses `shuffle_xor` (not `shuffle_down`) for a true all-reduce: at
     each level lane `L` and lane `L ^ stride` swap and both `join`, so
@@ -275,11 +326,11 @@ def _warp_shuffle_combine[S: ReduceOp](mut state: S):
     """
     comptime n_words = size_of[S]() // 4
 
-    comptime for step in reversed(range(log2_floor(WARP_SIZE))):
+    comptime for step in reversed(range(log2_floor(lanes))):
         var stride = UInt32(1 << step)
         var partner = S()
-        var state_ptr = UnsafePointer(to=state).bitcast[UInt32]()
-        var partner_ptr = UnsafePointer(to=partner).bitcast[UInt32]()
+        var state_ptr = Pointer(to=state).unsafe_bitcast[UInt32]()
+        var partner_ptr = Pointer(to=partner).unsafe_bitcast[UInt32]()
 
         comptime for word in range(n_words):
             partner_ptr[word] = warp.shuffle_xor(state_ptr[word], stride)
@@ -374,7 +425,9 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
             _warp_shuffle_combine(state)
 
             comptime n_warps = Self.BLOCK_SIZE // WARP_SIZE
-            var shmem = stack_allocation[n_warps, S, address_space=.SHARED]()
+            @__address_space(.shared)
+            var shmem_storage = Array[S, n_warps](uninitialized=True)
+            var shmem = shmem_storage.unsafe_ptr()
             var w_idx = Int(warp_id())
             var l_idx = Int(lane_id())
 
@@ -409,9 +462,9 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
                 barrier()
         else:
             # Block-wide shmem tree: log2(BLOCK_SIZE) halving steps.
-            var shmem = stack_allocation[
-                Self.BLOCK_SIZE, S, address_space=.SHARED
-            ]()
+            @__address_space(.shared)
+            var shmem_storage = Array[S, Self.BLOCK_SIZE](uninitialized=True)
+            var shmem = shmem_storage.unsafe_ptr()
             var tid = thread_idx.x
             shmem[tid] = state
             barrier()
@@ -435,9 +488,11 @@ struct BlockReducer[BLOCK_SIZE: Int](Reducer, TrivialRegisterPassable):
                 barrier()
 
 
-struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
-    """Reduces a scalar across all lanes in a warp. Broadcasts the
-    result to every lane.
+struct WarpReducer[WARPS_PER_BLOCK: Int = 1, LANES: Int = WARP_SIZE](
+    Reducer, TrivialRegisterPassable
+):
+    """Reduces a scalar across each aligned group of `LANES` lanes (the
+    whole warp by default). Broadcasts each group's result to its lanes.
 
     Only `generic` uses `WARPS_PER_BLOCK`; the scalar paths use
     hardware warp ops and are warp-count-oblivious. Default `1` keeps
@@ -445,6 +500,8 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
 
     Parameters:
         WARPS_PER_BLOCK: Number of warps in the launching block.
+        LANES: Lanes that combine together: the whole warp, or an aligned
+            power-of-two group of it, each group with its own result.
     """
 
     @inline(.always)
@@ -454,7 +511,7 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
 
     @inline(.always)
     def sum[dtype: DType](self, val: Scalar[dtype]) -> Scalar[dtype]:
-        """Returns the sum of `val` across the warp.
+        """Returns the sum of `val` across the lane group.
 
         Parameters:
             dtype: The scalar dtype.
@@ -463,13 +520,13 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
             val: The per-lane value.
 
         Returns:
-            The warp-wide sum, broadcast to every lane.
+            The lane group's sum, broadcast to its lanes.
         """
-        return warp.sum(val)
+        return warp.lane_group_sum[num_lanes=Self.LANES](val)
 
     @inline(.always)
     def max[dtype: DType](self, val: Scalar[dtype]) -> Scalar[dtype]:
-        """Returns the maximum of `val` across the warp.
+        """Returns the maximum of `val` across the lane group.
 
         Parameters:
             dtype: The scalar dtype.
@@ -478,13 +535,13 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
             val: The per-lane value.
 
         Returns:
-            The warp-wide maximum, broadcast to every lane.
+            The lane group's maximum, broadcast to its lanes.
         """
-        return warp.max(val)
+        return warp.lane_group_max[num_lanes=Self.LANES](val)
 
     @inline(.always)
     def min[dtype: DType](self, val: Scalar[dtype]) -> Scalar[dtype]:
-        """Returns the minimum of `val` across the warp.
+        """Returns the minimum of `val` across the lane group.
 
         Parameters:
             dtype: The scalar dtype.
@@ -493,21 +550,21 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
             val: The per-lane value.
 
         Returns:
-            The warp-wide minimum, broadcast to every lane.
+            The lane group's minimum, broadcast to its lanes.
         """
-        return warp.min(val)
+        return warp.lane_group_min[num_lanes=Self.LANES](val)
 
     @inline(.always)
     def generic[S: ReduceOp](self, mut state: S):
-        """Warp-wide all-reduce over `state.join`; on return every lane
-        holds the combined value.
+        """All-reduce over `state.join` within each lane group; on return
+        every lane holds its group's combined value.
 
         Dispatches on state size (a perf choice — either path is
         byte-safe): small states (`<= _WARP_SHUFFLE_MAX_WORDS` uint32
         words) use a register-only `shuffle_xor` butterfly (no shmem);
-        larger states use a per-warp shmem tree over the warp's
-        `[warp_id*WARP_SIZE, ...)` slice, so concurrent warps don't
-        clobber each other.
+        larger states use a shmem tree over the group's slice of its
+        warp's `[warp_id*WARP_SIZE, ...)` slots, so concurrent groups
+        don't clobber each other.
 
         The tree's `syncwarp()`s are load-bearing, not defensive: each
         step reads the slot its partner lane wrote in the previous one,
@@ -522,23 +579,26 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
             S: The monoid type being combined.
 
         Args:
-            state: The per-lane state; on return, holds the warp-wide
+            state: The per-lane state; on return, holds the group's
                 combined value on every lane.
         """
         comptime if _state_fits_warp_shuffle[S]():
-            _warp_shuffle_combine(state)
+            _warp_shuffle_combine[S, Self.LANES](state)
         else:
-            var shmem = stack_allocation[
-                Self.WARPS_PER_BLOCK * WARP_SIZE,
-                S,
-                address_space=.SHARED,
-            ]()
-            var warp_base = Int(warp_id()) * WARP_SIZE
-            var lid = Int(lane_id())
+            @__address_space(.shared)
+            var shmem_storage = Array[S, Self.WARPS_PER_BLOCK * WARP_SIZE](
+                uninitialized=True
+            )
+            var shmem = shmem_storage.unsafe_ptr()
+            var warp_base = (
+                Int(warp_id()) * WARP_SIZE
+                + (Int(lane_id()) // Self.LANES) * Self.LANES
+            )
+            var lid = Int(lane_id()) % Self.LANES
             shmem[warp_base + lid] = state
             syncwarp()
 
-            comptime n_steps = log2_floor(WARP_SIZE)
+            comptime n_steps = log2_floor(Self.LANES)
 
             comptime for inv_step in range(n_steps):
                 comptime step = n_steps - 1 - inv_step
@@ -561,14 +621,14 @@ struct WarpReducer[WARPS_PER_BLOCK: Int = 1](Reducer, TrivialRegisterPassable):
 @inline(.always)
 def reduce[
     params: ContextParams,
-    rank: Int,
     //,
-    TileFn: ImplicitlyCopyable & (def[ws: Int](RowCoord[rank]) -> None),
 ](
-    row_coords: RowCoord[rank],
+    row_coords: Coord,
     axis_size: Int,
     mut ctx: Context[params],
-    tile_fn: TileFn,
+    tile_fn: Some[
+        ImplicitlyCopyable & (def[ws: Int](type_of(row_coords)) -> None)
+    ],
 ):
     """Drives the tier-aware iteration over the reduce axis, with no
     monoid state — pure per-tile iteration for map/emit terminals (see
@@ -604,7 +664,6 @@ def reduce[
 
     Parameters:
         params: The comptime dispatch parameters.
-        TileFn: The value-closure type of `tile_fn`.
 
     Args:
         row_coords: The current row's coords. `ctx.axis` is the
@@ -617,7 +676,7 @@ def reduce[
 
     comptime if ctx._tier == ReduceTier.Serial:
         for k in range(axis_size):
-            coords.write_axis[ctx.axis](k)
+            coords.replace_dynamic[ctx.axis](k)
             tile_fn[1](coords)
     elif ctx._tier == ReduceTier.Warp:
         # One warp covers the row, grid-striding by `WARP_SIZE * sw` to
@@ -628,18 +687,19 @@ def reduce[
         # past one pass, so the `lane_count == sw` fast path holds except
         # for a possible scalar tail on a non-divisible single-pass row.
         comptime sw = ctx.simd_width
-        comptime warp_span = WARP_SIZE * sw
-        var lid = lane_id()
+        comptime lanes = _lanes_per_row[params]()
+        comptime warp_span = lanes * sw
+        var lid = lane_id() % lanes
         for chunk_base in range(0, axis_size, warp_span):
             var lane_base = chunk_base + Int(lid) * sw
             if lane_base < axis_size:
                 var lane_count = min(axis_size - lane_base, sw)
                 if lane_count == sw:
-                    coords.write_axis[ctx.axis](lane_base)
+                    coords.replace_dynamic[ctx.axis](lane_base)
                     tile_fn[sw](coords)
                 else:
                     for j in range(lane_count):
-                        coords.write_axis[ctx.axis](lane_base + j)
+                        coords.replace_dynamic[ctx.axis](lane_base + j)
                         tile_fn[1](coords)
     elif ctx.emit_tile_width > 1:
         # Tiled (SIMD-on-outputs). One thread owns `emit_tile_width`
@@ -647,7 +707,7 @@ def reduce[
         # dim — the body's tile_fn dispatches each lane.
         comptime W = ctx.emit_tile_width
         for k in range(axis_size):
-            coords.write_axis[ctx.axis](k)
+            coords.replace_dynamic[ctx.axis](k)
             tile_fn[W](coords)
     elif ctx._tier == ReduceTier.Splitk:
         # Split-K iteration: threads stripe `sw`-wide tiles across
@@ -657,14 +717,14 @@ def reduce[
         var blocks_per_row = Int(ctx._blocks_per_row)
         var block_in_row = Int(ctx._block_in_row)
         var tid = thread_idx.x
-        var row_tid = block_in_row * ctx.BLOCK_SIZE + Int(tid)
+        var row_tid = block_in_row * ctx.BLOCK_SIZE + tid
         var row_total_threads = blocks_per_row * ctx.BLOCK_SIZE
 
         # `sw > 1` is dispatched only when `sw` divides the row, so the stripe
         # needs no ragged tail: every in-range `elem_idx` has a full tile behind
         # it.
         for elem_idx in range(row_tid * sw, axis_size, row_total_threads * sw):
-            coords.write_axis[ctx.axis](elem_idx)
+            coords.replace_dynamic[ctx.axis](elem_idx)
             tile_fn[sw](coords)
     else:
         # Block tier (cooperative, simd along axis).
@@ -675,11 +735,11 @@ def reduce[
             if lane_base < axis_size:
                 var lane_count = min(axis_size - lane_base, ctx.simd_width)
                 if lane_count == ctx.simd_width:
-                    coords.write_axis[ctx.axis](lane_base)
+                    coords.replace_dynamic[ctx.axis](lane_base)
                     tile_fn[ctx.simd_width](coords)
                 else:
                     for j in range(lane_count):
-                        coords.write_axis[ctx.axis](lane_base + j)
+                        coords.replace_dynamic[ctx.axis](lane_base + j)
                         tile_fn[1](coords)
 
 
@@ -687,16 +747,16 @@ def reduce[
 def reduce[
     State: ReduceOp,
     params: ContextParams,
-    rank: Int,
     //,
-    TileFn: ImplicitlyCopyable
-    & (def[ws: Int](mut State, RowCoord[rank]) -> None),
 ](
-    row_coords: RowCoord[rank],
+    row_coords: Coord,
     axis_size: Int,
     mut ctx: Context[params],
     mut state: State,
-    tile_fn: TileFn,
+    tile_fn: Some[
+        ImplicitlyCopyable
+        & (def[ws: Int](mut State, type_of(row_coords)) -> None)
+    ],
 ):
     """State-carrying overload of `reduce`: same tier-aware iteration as
     above, but `tile_fn` takes the caller's monoid `state` as a `mut`
@@ -706,7 +766,6 @@ def reduce[
     Parameters:
         State: The monoid type being accumulated.
         params: The comptime dispatch parameters.
-        TileFn: The value-closure type of `tile_fn`.
 
     Args:
         row_coords: The current row's coords. `ctx.axis` is the
@@ -722,27 +781,28 @@ def reduce[
 
     comptime if ctx._tier == ReduceTier.Serial:
         for k in range(axis_size):
-            coords.write_axis[ctx.axis](k)
+            coords.replace_dynamic[ctx.axis](k)
             tile_fn[1](state, coords)
     elif ctx._tier == ReduceTier.Warp:
         comptime sw = ctx.simd_width
-        comptime warp_span = WARP_SIZE * sw
-        var lid = lane_id()
+        comptime lanes = _lanes_per_row[params]()
+        comptime warp_span = lanes * sw
+        var lid = lane_id() % lanes
         for chunk_base in range(0, axis_size, warp_span):
             var lane_base = chunk_base + Int(lid) * sw
             if lane_base < axis_size:
                 var lane_count = min(axis_size - lane_base, sw)
                 if lane_count == sw:
-                    coords.write_axis[ctx.axis](lane_base)
+                    coords.replace_dynamic[ctx.axis](lane_base)
                     tile_fn[sw](state, coords)
                 else:
                     for j in range(lane_count):
-                        coords.write_axis[ctx.axis](lane_base + j)
+                        coords.replace_dynamic[ctx.axis](lane_base + j)
                         tile_fn[1](state, coords)
     elif ctx.emit_tile_width > 1:
         comptime W = ctx.emit_tile_width
         for k in range(axis_size):
-            coords.write_axis[ctx.axis](k)
+            coords.replace_dynamic[ctx.axis](k)
             tile_fn[W](state, coords)
     elif ctx._tier == ReduceTier.Splitk:
         comptime sw = ctx.simd_width
@@ -752,14 +812,14 @@ def reduce[
         var blocks_per_row = Int(ctx._blocks_per_row) if fits else 1
         var block_in_row = Int(ctx._block_in_row)
         var tid = thread_idx.x
-        var row_tid = block_in_row * ctx.BLOCK_SIZE + Int(tid)
+        var row_tid = block_in_row * ctx.BLOCK_SIZE + tid
         var row_total_threads = blocks_per_row * ctx.BLOCK_SIZE
 
         if fits or block_in_row == 0:
             for elem_idx in range(
                 row_tid * sw, axis_size, row_total_threads * sw
             ):
-                coords.write_axis[ctx.axis](elem_idx)
+                coords.replace_dynamic[ctx.axis](elem_idx)
                 tile_fn[sw](state, coords)
     else:
         comptime BLOCK_SPAN = ctx.BLOCK_SIZE * ctx.simd_width
@@ -769,11 +829,11 @@ def reduce[
             if lane_base < axis_size:
                 var lane_count = min(axis_size - lane_base, ctx.simd_width)
                 if lane_count == ctx.simd_width:
-                    coords.write_axis[ctx.axis](lane_base)
+                    coords.replace_dynamic[ctx.axis](lane_base)
                     tile_fn[ctx.simd_width](state, coords)
                 else:
                     for j in range(lane_count):
-                        coords.write_axis[ctx.axis](lane_base + j)
+                        coords.replace_dynamic[ctx.axis](lane_base + j)
                         tile_fn[1](state, coords)
 
 
@@ -819,7 +879,9 @@ def pjoin[
         # broadcast back across the lanes. Branchless: `reduce` is identity at
         # `W == 1` (empty fold) and the broadcast ctor is a no-op there.
         var s = state.reduce()
-        s.join_parallel(WarpReducer[warps_per_block]())
+        s.join_parallel(
+            WarpReducer[warps_per_block, _lanes_per_row[params]()]()
+        )
         state = State(s)
     elif ctx.emit_tile_width > 1:
         # Tiled tier: the `W` lanes are independent outputs — no
@@ -846,16 +908,20 @@ def pjoin[
             # never launches on Metal (gated in `launch`), but the phased
             # split-K params still instantiate this.
             comptime _finish_ordering = (
-                Ordering.RELEASE if _SPLITK_ROW_TIER_TUNED else (
-                    Ordering.RELAXED if is_apple_gpu() else Ordering.SEQUENTIAL
+                Ordering.release if _SPLITK_ROW_TIER_TUNED else (
+                    Ordering.relaxed if is_apple_gpu() else Ordering.sequential
                 )
             )
             # The slot holds `State.Single`, not the `W`-lane broadcast: the
             # block's result is a scalar, which holds the second `BlockReducer`
             # tree's shmem at width-1 whatever `simd_width` the tier runs at.
             var blocks_per_row_ = Int(ctx._blocks_per_row)
-            var counter_ptr = ctx._counters_base + Int(ctx._row_idx)
-            var last_shmem = stack_allocation[1, Bool, address_space=.SHARED]()
+            var counter_ptr = ctx._counters_base.unsafe_offset(
+                Int(ctx._row_idx)
+            )
+            @__address_space(.shared)
+            var last_shmem_storage = Array[Bool, 1](uninitialized=True)
+            var last_shmem = last_shmem_storage.unsafe_ptr()
             var tid_ = thread_idx.x
             if tid_ == 0:
                 ctx.row_partial[State.Single](Int(ctx._block_in_row))[0] = s
@@ -872,25 +938,17 @@ def pjoin[
                 # thread 0. On gfx9 `barrier()` invalidates no cache, so it is
                 # no substitute. Redundant when the counter is seq_cst.
                 comptime if _SPLITK_ROW_TIER_TUNED:
-                    fence[Ordering.ACQUIRE]()
+                    fence[Ordering.acquire]()
                 # Cross-block join: the first `blocks_per_row` threads each
                 # load one partial, the rest pad with the monoid identity,
                 # then one block-wide combine folds them.
                 #
                 # Goes through `join_parallel`, not `BlockReducer.generic`
-                # directly: `generic` is only the *default* implementation of
-                # the cross-thread step, and a monoid that overrides it does
-                # so because a field-wise `join` alone does not finish the
-                # combine. `ArgMax`/`ArgMin` are the case in point -- their
-                # override publishes the winning index into `acc_indices[0]`,
-                # which is the field the body's emit reads, after resetting
-                # the SIMD acc that `join` compares. Calling `generic` here
-                # skipped that publish and left every partial's acc tied at
-                # the identity, so the lowest per-block index won the
-                # tie-break instead of the row's argmax.
+                # directly: `generic` is only the default cross-thread step,
+                # and a monoid may override it.
                 var local = State.Single()
-                if Int(tid_) < blocks_per_row_:
-                    local = ctx.row_partial[State.Single](Int(tid_))[0]
+                if tid_ < blocks_per_row_:
+                    local = ctx.row_partial[State.Single](tid_)[0]
                 local.join_parallel(BlockReducer[ctx.BLOCK_SIZE]())
                 state = State(local)
     else:
@@ -933,7 +991,7 @@ def once[
     comptime if ctx._tier == ReduceTier.Serial:
         emit()
     elif ctx._tier == ReduceTier.Warp:
-        if lane_id() == 0:
+        if lane_id() % _lanes_per_row[params]() == 0:
             emit()
     elif ctx.emit_tile_width > 1:
         emit()
@@ -999,6 +1057,116 @@ def _pointwise_splitk_combine[
 
 
 # ===-----------------------------------------------------------------------===#
+# Row decode: flat output-row index -> n-d coordinates.
+# ===-----------------------------------------------------------------------===#
+
+
+struct _RowIndexer[
+    rank: Int,
+    axis: Int,
+    wide: Bool = False,
+    static_dims: StaticTuple[Int, rank] = StaticTuple[Int, rank](fill=0),
+](TrivialRegisterPassable):
+    """Decodes a flat output-row index into n-d coordinates with `axis`
+    pinned to 0, as `_get_nd_indices_from_flat_index` does.
+
+    A runtime 64-bit divide per dim, run by every warp of every row, made
+    narrow rows issue-bound (about 40% of the issued instructions of a
+    4096-wide bf16 row), so the per-dim reciprocals are built on the host
+    and the decode is a multiply and a shift. Only the non-axis dims past the
+    outermost one need a reciprocal: the outermost quotient is discarded, and
+    every in-range row is below its extent. With a single non-axis dim (rank
+    2) there is nothing to decode and this struct has no fields, so those
+    kernels compile to the pre-reciprocal code.
+
+    A dim with a nonzero `static_dims` entry divides by that constant
+    instead, which the compiler lowers to a shift or a multiply.
+
+    `wide` selects the 64-bit divide path for row counts that do not fit in
+    32 bits. `launch` picks it on the host and routes it to a single
+    grid-strided block kernel, so the common kernels carry neither the
+    check nor the fallback's registers.
+    """
+
+    comptime Coords = DynamicCoord[.int64, Self.rank]
+    comptime _first = 0 if Self.axis != 0 else 1
+    comptime _fast = not Self.wide and Self.rank > 2
+    comptime _num_divs = Self.rank - 2 if Self._fast else 0
+
+    var _divs: StaticTuple[FastDiv[.uint32], Self._num_divs]
+
+    @staticmethod
+    @inline(.always)
+    def _slot[dim: Int]() -> Int:
+        """Index of `dim`'s reciprocal: its rank among the divided dims."""
+        return (
+            dim
+            - (1 if Self.axis < dim else 0)
+            - (1 if Self._first < dim else 0)
+        )
+
+    @inline(.always)
+    def __init__(out self, shape: Self.Coords):
+        self._divs = StaticTuple[FastDiv[.uint32], Self._num_divs]()
+        comptime if Self._fast:
+            comptime for i in range(Self.rank):
+                comptime if (
+                    i != Self.axis
+                    and i != Self._first
+                    and Self.static_dims[i] == 0
+                ):
+                    self._divs[Self._slot[i]()] = FastDiv[.uint32](
+                        max(Int(shape[i].value()), 1)
+                    )
+
+    @inline(.always)
+    def coords(self, shape: Self.Coords, row_idx: Int) -> Self.Coords:
+        """Returns the coordinates of output row `row_idx`.
+
+        Args:
+            shape: The shape this indexer was built from.
+            row_idx: Flat index in `[0, num_rows)`; below 2**32 unless `wide`.
+
+        Returns:
+            The row's coordinates, with `axis` pinned to 0.
+        """
+        comptime if not Self._fast:
+            # The same `Coord[Int64 x rank]` as `Self.Coords`, spelled through
+            # a different comptime expression.
+            return rebind[Self.Coords](
+                _get_nd_indices_from_flat_index[out_dtype=DType.int64](
+                    row_idx, shape, Self.axis
+                )
+            )
+
+        var res = Self.Coords()
+        comptime FastUInt = Scalar[FastDiv[.uint32].uint_type]
+        var rem = FastUInt(row_idx)
+        comptime for i in reversed(range(Self.rank)):
+            comptime if i == Self.axis:
+                res[i] = rebind[Self.Coords.Ts[i]](Scalar[.int64](0))
+            elif i == Self._first:
+                res[i] = rebind[Self.Coords.Ts[i]](
+                    Scalar[.int64](rem.cast[.int64]())
+                )
+            elif Self.static_dims[i] > 0:
+                comptime d = FastUInt(Self.static_dims[i])
+                res[i] = rebind[Self.Coords.Ts[i]](
+                    Scalar[.int64]((rem % d).cast[.int64]())
+                )
+                rem = rem // d
+            else:
+                var quot, dim_coord = self._divs[Self._slot[i]()].__divmod__(
+                    rem
+                )
+                res[i] = rebind[Self.Coords.Ts[i]](
+                    Scalar[.int64](dim_coord.cast[.int64]())
+                )
+                rem = quot
+        return res
+
+
+# ===-----------------------------------------------------------------------===#
 # Kernels — one per tier; each binds `ctx` and calls the body.
 # ===-----------------------------------------------------------------------===#
 
@@ -1014,13 +1182,14 @@ def _pointwise_splitk_combine[
 # moves onto `__call__` (mirrors `linalg/fp8_quantization.mojo`).
 
 
-struct _BlockKernel[rank: Int, params: ContextParams, Body: RowBody](
-    ImplicitlyCopyable, RegisterPassable, def() -> None
-):
+struct _BlockKernel[
+    rank: Int, params: ContextParams, Body: RowBody, wide: Bool = False
+](ImplicitlyCopyable, RegisterPassable, def() -> None):
     """Block-per-row kernel: one block per row, grid-strided over rows."""
 
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
+    var rows: _RowIndexer[Self.rank, Self.params.axis, Self.wide]
 
     @inline(.always)
     def __init__(
@@ -1033,32 +1202,47 @@ struct _BlockKernel[rank: Int, params: ContextParams, Body: RowBody](
         # copy-captured value.
         self.body = body
         self.shape = shape
+        self.rows = _RowIndexer[Self.rank, Self.params.axis, Self.wide](shape)
 
+    @__name(
+        t"{Self.params.name}_block_t{Self.params._tier.value}_r{Self.rank}_ax{Self.params.axis}_w{Self.params.simd_width}_bs{Self.params.BLOCK_SIZE}{_wide_tag[Self.wide]}",
+    )
     @__llvm_metadata(
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
             Int32(Self.params.BLOCK_SIZE)
         )
     )
-    def __call__(self) capturing:
+    def __call__(self):
         var num_rows = _num_outputs_excluding_axis[Self.params.axis](self.shape)
 
-        with PDL():
+        with PDL[Self.params.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING]():
             var ctx = Context[Self.params].empty()
             for row_idx in range(block_idx.x, num_rows, grid_dim.x):
-                var row_coords = _get_nd_indices_from_flat_index(
-                    row_idx, self.shape, Self.params.axis
-                )
+                var row_coords = self.rows.coords(self.shape, row_idx)
                 self.body[Self.params](row_coords, ctx)
 
 
-struct _WarpKernel[rank: Int, params: ContextParams, Body: RowBody](
-    ImplicitlyCopyable, RegisterPassable, def() -> None
-):
-    """Warp-per-row kernel: one warp per row, multiple rows per block,
-    grid-strided over row groups."""
+struct _WarpKernel[
+    rank: Int,
+    params: ContextParams,
+    Body: RowBody,
+    wide: Bool = False,
+    static_dims: StaticTuple[Int, rank] = StaticTuple[Int, rank](fill=0),
+](ImplicitlyCopyable, RegisterPassable, def() -> None):
+    """Warp-tier kernel: one warp per row, multiple rows per block,
+    grid-strided over rows. Short rows pack `WARP_SIZE // row_lanes` to a
+    warp, one per aligned lane group, and each thread covers its row group
+    once. Whole warps past the last row exit together; in the last warp, a
+    group past it redoes the last row, so every lane of a warp reaches the
+    shuffles and the lane count depends on the row length alone.
+    """
 
+    comptime lanes = _lanes_per_row[Self.params]()
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
+    var rows: _RowIndexer[
+        Self.rank, Self.params.axis, Self.wide, Self.static_dims
+    ]
 
     @inline(.always)
     def __init__(
@@ -1068,40 +1252,62 @@ struct _WarpKernel[rank: Int, params: ContextParams, Body: RowBody](
     ):
         self.body = body
         self.shape = shape
+        self.rows = _RowIndexer[
+            Self.rank, Self.params.axis, Self.wide, Self.static_dims
+        ](shape)
 
+    @__name(
+        t"{Self.params.name}_warp_t{Self.params._tier.value}_r{Self.rank}_ax{Self.params.axis}_w{Self.params.simd_width}_bs{Self.params.BLOCK_SIZE}_l{Self.lanes}{_wide_tag[Self.wide]}",
+    )
     @__llvm_metadata(
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
             Int32(Self.params.BLOCK_SIZE)
         )
     )
-    def __call__(self) capturing:
-        comptime warps_per_block = Self.params.BLOCK_SIZE // WARP_SIZE
+    def __call__(self):
+        comptime rows_per_block = Self.params.BLOCK_SIZE // Self.lanes
         var num_rows = _num_outputs_excluding_axis[Self.params.axis](self.shape)
 
-        with PDL():
+        with PDL[Self.params.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING]():
             var ctx = Context[Self.params].empty()
-            for block_base in range(
-                block_idx.x * warps_per_block,
-                num_rows,
-                grid_dim.x * warps_per_block,
-            ):
-                var row_idx = block_base + warp_id()
-                if row_idx < num_rows:
-                    var row_coords = _get_nd_indices_from_flat_index(
-                        row_idx, self.shape, Self.params.axis
+            comptime if Self.lanes < WARP_SIZE:
+                # No stride loop: in one, ptxas cannot prove the warp
+                # converged at the shuffles, and the branch it adds there
+                # keeps the body's later loads from issuing with the row's.
+                var row_idx = Int(
+                    block_idx.x * rows_per_block + thread_idx.x // Self.lanes
+                )
+                var warp_first_row = row_idx - Int(
+                    (thread_idx.x % WARP_SIZE) // Self.lanes
+                )
+                if warp_first_row < num_rows:
+                    # A spare group stores the last row's bits again.
+                    var row_coords = self.rows.coords(
+                        self.shape, min(row_idx, num_rows - 1)
                     )
                     self.body[Self.params](row_coords, ctx)
+            else:
+                for block_base in range(
+                    block_idx.x * rows_per_block,
+                    num_rows,
+                    grid_dim.x * rows_per_block,
+                ):
+                    var row_idx = block_base + thread_idx.x // Self.lanes
+                    if row_idx < num_rows:
+                        var row_coords = self.rows.coords(self.shape, row_idx)
+                        self.body[Self.params](row_coords, ctx)
 
 
-struct _TiledKernel[rank: Int, params: ContextParams, Body: RowBody](
-    ImplicitlyCopyable, RegisterPassable, def() -> None
-):
+struct _TiledKernel[
+    rank: Int, params: ContextParams, Body: RowBody, wide: Bool = False
+](ImplicitlyCopyable, RegisterPassable, def() -> None):
     """Tiled outer-axis kernel: each thread handles `params.emit_tile_width`
     consecutive flat-output positions of the innermost non-axis dim.
     Grid-strided over output tiles."""
 
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
+    var rows: _RowIndexer[Self.rank, Self.params.axis, Self.wide]
 
     @inline(.always)
     def __init__(
@@ -1111,13 +1317,17 @@ struct _TiledKernel[rank: Int, params: ContextParams, Body: RowBody](
     ):
         self.body = body
         self.shape = shape
+        self.rows = _RowIndexer[Self.rank, Self.params.axis, Self.wide](shape)
 
+    @__name(
+        t"{Self.params.name}_tiled_t{Self.params._tier.value}_r{Self.rank}_ax{Self.params.axis}_ew{Self.params.emit_tile_width}_w{Self.params.simd_width}_bs{Self.params.BLOCK_SIZE}{_wide_tag[Self.wide]}",
+    )
     @__llvm_metadata(
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
             Int32(Self.params.BLOCK_SIZE)
         )
     )
-    def __call__(self) capturing:
+    def __call__(self):
         # The body needs one of these to take the one-thread-per-output
         # branches; without either it compiles fine and reduces across
         # output rows.
@@ -1138,19 +1348,17 @@ struct _TiledKernel[rank: Int, params: ContextParams, Body: RowBody](
         var base = (
             block_idx.x * Self.params.BLOCK_SIZE + thread_idx.x
         ) * Self.params.emit_tile_width
-        with PDL():
+        with PDL[Self.params.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING]():
             var ctx = Context[Self.params].empty()
             while base < num_outputs:
-                var row_coords = _get_nd_indices_from_flat_index(
-                    base, self.shape, Self.params.axis
-                )
+                var row_coords = self.rows.coords(self.shape, base)
                 self.body[Self.params](row_coords, ctx)
                 base += stride
 
 
-struct _SplitkKernel[rank: Int, params: ContextParams, Body: RowBody](
-    ImplicitlyCopyable, RegisterPassable, def() -> None
-):
+struct _SplitkKernel[
+    rank: Int, params: ContextParams, Body: RowBody, wide: Bool = False
+](ImplicitlyCopyable, RegisterPassable, def() -> None):
     """Split-K inner-axis kernel: `blocks_per_row` blocks cooperate on
     one row. Per-block runtime values (partials/counters pointers +
     block position) ride in the `Context`'s var fields, so the body
@@ -1159,8 +1367,9 @@ struct _SplitkKernel[rank: Int, params: ContextParams, Body: RowBody](
 
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
-    var partials: UnsafePointer[UInt8, MutUntrackedOrigin]
-    var counters: UnsafePointer[Int32, MutUntrackedOrigin]
+    var rows: _RowIndexer[Self.rank, Self.params.axis, Self.wide]
+    var partials: MutPointer[UInt8, MutUntrackedOrigin]
+    var counters: MutPointer[Int32, MutUntrackedOrigin]
     var blocks_per_row: Int32
 
     @inline(.always)
@@ -1168,22 +1377,26 @@ struct _SplitkKernel[rank: Int, params: ContextParams, Body: RowBody](
         out self,
         body: Self.Body,
         shape: DynamicCoord[.int64, Self.rank],
-        partials: UnsafePointer[UInt8, MutUntrackedOrigin],
-        counters: UnsafePointer[Int32, MutUntrackedOrigin],
+        partials: MutPointer[UInt8, MutUntrackedOrigin],
+        counters: MutPointer[Int32, MutUntrackedOrigin],
         blocks_per_row: Int32,
     ):
         self.body = body
         self.shape = shape
+        self.rows = _RowIndexer[Self.rank, Self.params.axis, Self.wide](shape)
         self.partials = partials
         self.counters = counters
         self.blocks_per_row = blocks_per_row
 
+    @__name(
+        t"{Self.params.name}_splitk_t{Self.params._tier.value}_r{Self.rank}_ax{Self.params.axis}_w{Self.params.simd_width}_bs{Self.params.BLOCK_SIZE}{_wide_tag[Self.wide]}",
+    )
     @__llvm_metadata(
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
             Int32(Self.params.BLOCK_SIZE)
         )
     )
-    def __call__(self) capturing:
+    def __call__(self):
         var num_rows = _num_outputs_excluding_axis[Self.params.axis](self.shape)
 
         var qr = udivmod(block_idx.x, Int(self.blocks_per_row))
@@ -1194,10 +1407,8 @@ struct _SplitkKernel[rank: Int, params: ContextParams, Body: RowBody](
 
         # `row_coords` is not data-dependent — compute it before the PDL
         # wait so it overlaps with the prior grid's tail.
-        var row_coords = _get_nd_indices_from_flat_index(
-            row_idx_, self.shape, Self.params.axis
-        )
-        with PDL():
+        var row_coords = self.rows.coords(self.shape, row_idx_)
+        with PDL[Self.params.pdl_level == PDLLevel.OVERLAP_AT_BEGINNING]():
             var ctx = Context[Self.params](
                 partials_base=self.partials,
                 counters_base=self.counters,
@@ -1209,18 +1420,21 @@ struct _SplitkKernel[rank: Int, params: ContextParams, Body: RowBody](
             self.body[Self.params](row_coords, ctx)
 
 
-struct _PointwiseSplitkKernel[rank: Int, params: ContextParams, Body: RowBody](
-    ImplicitlyCopyable, RegisterPassable, def() -> None
-):
+struct _PointwiseSplitkKernel[
+    rank: Int, params: ContextParams, Body: RowBody, wide: Bool = False
+](ImplicitlyCopyable, RegisterPassable, def() -> None):
     """Per-element-output split-K kernel: `num_splits` blocks cooperate on
-    one row for phase `phase` of the K+1-launch schedule. No PDL and no
-    atomic counter — the launch boundary is the cross-block sync, so a
-    later phase reads the prior phase's partials directly. The body runs
-    unchanged; the `Row`'s pointwise-split-K branch reads `ctx._phase`."""
+    one row for phase `phase` of the K+1-launch schedule. No atomic counter:
+    a phase can start while the previous one still runs, so its PDL wait at
+    entry is what orders the read of the previous phase's partials, and must
+    stay. It always releases dependents at exit, whatever `pdl_level`. The
+    body runs unchanged; the `Row`'s pointwise-split-K branch reads `ctx._phase`.
+    """
 
     var body: Self.Body
     var shape: DynamicCoord[.int64, Self.rank]
-    var partials: UnsafePointer[UInt8, MutUntrackedOrigin]
+    var rows: _RowIndexer[Self.rank, Self.params.axis, Self.wide]
+    var partials: MutPointer[UInt8, MutUntrackedOrigin]
     var num_splits: Int32
     var phase: Int32
 
@@ -1229,22 +1443,26 @@ struct _PointwiseSplitkKernel[rank: Int, params: ContextParams, Body: RowBody](
         out self,
         body: Self.Body,
         shape: DynamicCoord[.int64, Self.rank],
-        partials: UnsafePointer[UInt8, MutUntrackedOrigin],
+        partials: MutPointer[UInt8, MutUntrackedOrigin],
         num_splits: Int32,
         phase: Int32,
     ):
         self.body = body
         self.shape = shape
+        self.rows = _RowIndexer[Self.rank, Self.params.axis, Self.wide](shape)
         self.partials = partials
         self.num_splits = num_splits
         self.phase = phase
 
+    @__name(
+        t"{Self.params.name}_splitk_pointwise_t{Self.params._tier.value}_r{Self.rank}_ax{Self.params.axis}_ph{Self.params._num_phases}_w{Self.params.simd_width}_bs{Self.params.BLOCK_SIZE}{_wide_tag[Self.wide]}",
+    )
     @__llvm_metadata(
         MAX_THREADS_PER_BLOCK_METADATA=StaticTuple[Int32, 1](
             Int32(Self.params.BLOCK_SIZE)
         )
     )
-    def __call__(self) capturing:
+    def __call__(self):
         var num_rows = _num_outputs_excluding_axis[Self.params.axis](self.shape)
 
         var qr = udivmod(block_idx.x, Int(self.num_splits))
@@ -1253,21 +1471,22 @@ struct _PointwiseSplitkKernel[rank: Int, params: ContextParams, Body: RowBody](
         if row_idx_ >= num_rows:
             return
 
-        var row_coords = _get_nd_indices_from_flat_index(
-            row_idx_, self.shape, Self.params.axis
-        )
-        var ctx = Context[Self.params](
-            partials_base=self.partials,
-            counters_base=UnsafePointer[Int32, MutUntrackedOrigin](
-                unsafe_from_address=1
-            ),
-            blocks_per_row=self.num_splits,
-            block_in_row=Int32(split_),
-            row_idx=Int32(row_idx_),
-            is_last_block=False,
-            phase=self.phase,
-        )
-        self.body[Self.params](row_coords, ctx)
+        var row_coords = self.rows.coords(self.shape, row_idx_)
+        # Releases at exit: the next phase's blocks only spin on their wait,
+        # and releasing them early measured no better (B200, GEMM -> softmax).
+        with PDL():
+            var ctx = Context[Self.params](
+                partials_base=self.partials,
+                counters_base=MutPointer[Int32, MutUntrackedOrigin](
+                    unsafe_from_address=1
+                ),
+                blocks_per_row=self.num_splits,
+                block_in_row=Int32(split_),
+                row_idx=Int32(row_idx_),
+                is_last_block=False,
+                phase=self.phase,
+            )
+            self.body[Self.params](row_coords, ctx)
 
 
 # ===-----------------------------------------------------------------------===#
@@ -1287,8 +1506,101 @@ def launch[
     WARP_BLOCK_WARPS: Int = 4,
     num_phases: Int = 0,
     dtype_size: Int = 0,
+    name: StaticString = "rowwise",
+    pdl_level: PDLLevel = PDLLevel.OVERLAP_AT_BEGINNING,
 ](body: Body, shape: Coord, ctx: DeviceContext) raises:
     """Top-level scaffolder. Picks the tier from shape + axis,
+    instantiates the matching kernel, and launches. See `_launch`.
+
+    Parameters:
+        axis: Axis being reduced.
+        simd_width: SIMD width for tile dispatch.
+        supports_splitk: Whether the body can run in the split-K tier.
+        computationally_expensive: Per-element work is heavy.
+        BLOCK_SIZE: Threads per block for the inner-axis block tier.
+        COOPERATIVE_BLOCK_SIZE: Threads per block for the cooperative tier.
+        WARP_BLOCK_WARPS: Warps per block for the warp tier.
+        num_phases: Per-element-output split-K opt-in.
+        dtype_size: Byte size of the body's primary dtype.
+        name: Operation name for the tier kernels' `@__name`.
+        pdl_level: Programmatic dependent launch level of the tier kernels.
+
+    Args:
+        body: The per-row computation.
+        shape: Tensor shape.
+        ctx: Device context.
+
+    Raises:
+        If the underlying GPU kernel launch fails.
+    """
+    comptime assert (
+        pdl_level != PDLLevel.NO_WAIT_OVERLAP_AT_END
+    ), "the row-wise kernels always wait at entry; NO_WAIT is unsupported"
+    # The row decode's reciprocals take a 32-bit row index. A row count
+    # past that leaves the fast path here, on the host: one grid-strided
+    # block kernel that decodes with plain 64-bit divides, so the common
+    # kernels carry neither the check nor the fallback's registers, and
+    # `_launch`'s tier set elaborates once. Outputs alone for a row count
+    # past 2**32 exceed 4 GiB, so this path is correctness-only and never
+    # perf-critical. With one non-axis dim nothing is decoded, so rank 2
+    # never takes it.
+    comptime if shape.rank > 2:
+        var num_rows = _num_outputs_excluding_axis[axis](shape)
+        if num_rows > Int(UInt32.max):
+            comptime wide_params = ContextParams(
+                axis=axis,
+                emit_tile_width=1,
+                BLOCK_SIZE=COOPERATIVE_BLOCK_SIZE,
+                simd_width=1,
+                target="gpu",
+                name=name,
+                pdl_level=pdl_level,
+            )
+            var num_blocks = min(
+                num_rows,
+                ctx.default_device_info.sm_count * _SM_OVERPROVISION,
+            )
+            ctx.enqueue_closure(
+                _BlockKernel[shape.rank, wide_params, Body, True](
+                    body,
+                    shape.make_dynamic[.int64](),
+                ),
+                grid_dim=num_blocks,
+                block_dim=COOPERATIVE_BLOCK_SIZE,
+                attributes=pdl_launch_attributes(pdl_level),
+            )
+            return
+    _launch[
+        axis=axis,
+        simd_width=simd_width,
+        supports_splitk=supports_splitk,
+        computationally_expensive=computationally_expensive,
+        BLOCK_SIZE=BLOCK_SIZE,
+        COOPERATIVE_BLOCK_SIZE=COOPERATIVE_BLOCK_SIZE,
+        WARP_BLOCK_WARPS=WARP_BLOCK_WARPS,
+        num_phases=num_phases,
+        dtype_size=dtype_size,
+        name=name,
+        pdl_level=pdl_level,
+    ](body, shape, ctx)
+
+
+def _launch[
+    Body: RowBody,
+    //,
+    axis: Int,
+    simd_width: Int,
+    supports_splitk: Bool,
+    computationally_expensive: Bool,
+    BLOCK_SIZE: Int,
+    COOPERATIVE_BLOCK_SIZE: Int,
+    WARP_BLOCK_WARPS: Int,
+    num_phases: Int,
+    dtype_size: Int,
+    name: StaticString,
+    pdl_level: PDLLevel,
+](body: Body, shape: Coord, ctx: DeviceContext) raises:
+    """Tier dispatch behind `launch`. Picks the tier from shape + axis,
     instantiates the matching kernel, and launches.
 
     Tier choice:
@@ -1325,8 +1637,12 @@ def launch[
             address math is in the noise. When `True`, the inner-axis
             block tier picks SIMD-full as soon as alignment permits,
             bypassing the `iters_full` threshold that amortizes
-            address math for cheap reductions. Softmax / log-softmax
-            / layernorm set this; plain sum / max do not.
+            address math for cheap reductions. A reduce-shaped body
+            (`supports_splitk`) also leaves the warp tier sooner
+            (`_WARP_TIER_LANE_ELEMENTS_EXPENSIVE`), may split above
+            `_SPLITK_MAX_SIMD` on few rows, and halves its block-tier width
+            rather than dropping to scalar. Softmax / log-softmax / layernorm
+            and argmax / argmin set this; plain sum / max do not.
         BLOCK_SIZE: Threads per block for the inner-axis block tier.
         COOPERATIVE_BLOCK_SIZE: Threads per block for the non-inner
             cooperative tier.
@@ -1344,6 +1660,10 @@ def launch[
         dtype_size: Byte size of the body's primary dtype, used only by the
             per-element-output split-K byte gate above (`0` when the tier is
             off). Bodies pass `size_of[dtype]()`.
+        name: Operation name interpolated into each tier kernel's
+            `@__name` so a profile row identifies the op (defaults to
+            `"rowwise"`).
+        pdl_level: Programmatic dependent launch level of the tier kernels.
 
     Args:
         body: The per-row computation. Receives a `Context` and the
@@ -1357,10 +1677,14 @@ def launch[
     """
     comptime rank = shape.rank
     comptime sm_count = ctx.default_device_info.sm_count
+    comptime warp_size = ctx.default_device_info.warp_size
     comptime effective_simd = simd_width
+    # A reduce-shaped body with heavy per-element work: the warp, split-K and
+    # block tiers each adjust for it below.
+    comptime heavy_reduce = computationally_expensive and supports_splitk
 
     # One wave per block: the smallest tiled block that leaves no lane idle.
-    comptime tiled_block_size = ctx.default_device_info.warp_size
+    comptime tiled_block_size = warp_size
 
     comptime is_nvidia_device = ctx.default_device_info.api == "cuda"
     comptime tiled_min_rows_per_sm = (
@@ -1414,16 +1738,18 @@ def launch[
                 BLOCK_SIZE=tiled_block_size,
                 simd_width=W,
                 target="gpu",
+                name=name,
+                pdl_level=pdl_level,
             )
             var num_blocks = min(
                 ceildiv(num_rows, tiled_block_size * W),
                 sm_count * _SM_OVERPROVISION,
             )
-            ctx.enqueue_function(
+            ctx.enqueue_closure(
                 _TiledKernel[rank, tiled_params, Body](body, shape_dc),
                 grid_dim=num_blocks,
                 block_dim=tiled_block_size,
-                attributes=pdl_launch_attributes(_PDL_LEVEL),
+                attributes=pdl_launch_attributes(pdl_level),
             )
             return
 
@@ -1445,16 +1771,18 @@ def launch[
                 simd_width=1,
                 target="gpu",
                 tier=ReduceTier.Serial,
+                name=name,
+                pdl_level=pdl_level,
             )
             var w1_num_blocks = min(
                 ceildiv(num_rows, tiled_block_size),
                 sm_count * _SM_OVERPROVISION,
             )
-            ctx.enqueue_function(
+            ctx.enqueue_closure(
                 _TiledKernel[rank, w1_params, Body](body, shape_dc),
                 grid_dim=w1_num_blocks,
                 block_dim=tiled_block_size,
-                attributes=pdl_launch_attributes(_PDL_LEVEL),
+                attributes=pdl_launch_attributes(pdl_level),
             )
             return
 
@@ -1465,13 +1793,15 @@ def launch[
             BLOCK_SIZE=COOPERATIVE_BLOCK_SIZE,
             simd_width=1,
             target="gpu",
+            name=name,
+            pdl_level=pdl_level,
         )
         var coop_num_blocks = min(num_rows, sm_count * _SM_OVERPROVISION)
-        ctx.enqueue_function(
+        ctx.enqueue_closure(
             _BlockKernel[rank, coop_params, Body](body, shape_dc),
             grid_dim=coop_num_blocks,
             block_dim=COOPERATIVE_BLOCK_SIZE,
-            attributes=pdl_launch_attributes(_PDL_LEVEL),
+            attributes=pdl_launch_attributes(pdl_level),
         )
         return
 
@@ -1534,13 +1864,15 @@ def launch[
                     simd_width=sw,
                     target="gpu",
                     num_phases=num_phases,
+                    name=name,
+                    pdl_level=pdl_level,
                 )
 
                 # K+1 launches on this stream (`num_phases == K + 1`). Phase
                 # p = 0..K: same-stream ordering makes launch p's global
                 # writes visible to p+1.
                 for phase in range(num_phases):
-                    ctx.enqueue_function(
+                    ctx.enqueue_closure(
                         _PointwiseSplitkKernel[rank, splitk_params, Body](
                             body,
                             shape_dc,
@@ -1550,6 +1882,7 @@ def launch[
                         ),
                         grid_dim=total_blocks,
                         block_dim=_SPLITK_BLOCK_SIZE,
+                        attributes=pdl_launch_attributes(pdl_level),
                     )
 
             # Wide tiles only when the width divides the row (so every tile
@@ -1581,14 +1914,24 @@ def launch[
     # not drop past the warp tier at `WARP_SIZE` (32) elements — it can stay
     # on the warp tier, scalar, up to the same `_WARP_TIER_CHUNK_CAP` chunks
     # the divisible case gets (just narrower ones). Not doing this cost
-    # `reduce_min_and_max` a whole tier at cols=129 (0.87x vs legacy; the
+    # a two-field fold a whole tier at cols=129 (0.87x vs legacy; the
     # cols=128 divisible neighbor won 2.44x) — see
     # `Kernels/claude_kb/entries/known-limitations/rowwise-gpu-warp-tier-simd-divisibility-cliffs.md`.
+    comptime simd_chunk_cap = max(
+        1,
+        min(
+            _WARP_TIER_CHUNK_CAP_EXPENSIVE,
+            _WARP_TIER_LANE_ELEMENTS_EXPENSIVE // effective_simd,
+        ),
+    ) if heavy_reduce else _WARP_TIER_CHUNK_CAP
+    comptime scalar_chunk_cap = (
+        _WARP_TIER_CHUNK_CAP_EXPENSIVE if heavy_reduce else _WARP_TIER_CHUNK_CAP
+    )
     var warp_max = (
-        WARP_SIZE * effective_simd * _WARP_TIER_CHUNK_CAP
-    ) if warp_simd else WARP_SIZE * _WARP_TIER_CHUNK_CAP
+        warp_size * effective_simd * simd_chunk_cap
+    ) if warp_simd else warp_size * scalar_chunk_cap
     if row_size <= warp_max:
-        comptime WARP_BLOCK_SIZE = WARP_SIZE * WARP_BLOCK_WARPS
+        comptime WARP_BLOCK_SIZE = warp_size * WARP_BLOCK_WARPS
         var num_blocks = min(
             ceildiv(num_rows, WARP_BLOCK_WARPS),
             sm_count * _SM_OVERPROVISION,
@@ -1604,12 +1947,14 @@ def launch[
                 tier=ReduceTier.Warp,
                 simd_width=sw,
                 target="gpu",
+                name=name,
+                pdl_level=pdl_level,
             )
-            ctx.enqueue_function(
+            ctx.enqueue_closure(
                 _WarpKernel[rank, warp_params, Body](body, shape_dc),
                 grid_dim=num_blocks,
                 block_dim=WARP_BLOCK_SIZE,
-                attributes=pdl_launch_attributes(_PDL_LEVEL),
+                attributes=pdl_launch_attributes(pdl_level),
             )
 
         # Clamp the per-lane SIMD width so one warp pass keeps all WARP_SIZE
@@ -1624,8 +1969,63 @@ def launch[
         var warp_sw = 1
         if warp_simd:
             warp_sw = effective_simd
-            while warp_sw > 1 and WARP_SIZE * warp_sw > row_size:
+            while warp_sw > 1 and warp_size * warp_sw > row_size:
                 warp_sw //= 2
+
+        # A row shorter than one warp's span at the full width gets an aligned
+        # group of `lanes` lanes at that width instead of the whole warp at a
+        # narrower one, so a warp holds `warp_size // lanes` rows. The choice
+        # depends on the row length only, so a row gets the same bits at every
+        # row count.
+        var lanes = row_size // effective_simd
+        if (
+            warp_simd
+            and warp_sw < effective_simd
+            and lanes > 0
+            and lanes.is_power_of_two()
+        ):
+
+            def dispatch_lanes[
+                row_lanes: Int
+            ]() raises {var shape_il, var body, imm}:
+                comptime rows_per_block = _LANE_GROUP_BLOCK_SIZE // row_lanes
+                comptime lanes_params = ContextParams(
+                    axis=axis,
+                    emit_tile_width=1,
+                    BLOCK_SIZE=_LANE_GROUP_BLOCK_SIZE,
+                    tier=ReduceTier.Warp,
+                    simd_width=effective_simd,
+                    target="gpu",
+                    name=name,
+                    pdl_level=pdl_level,
+                    row_lanes=row_lanes,
+                )
+                ctx.enqueue_closure(
+                    _WarpKernel[
+                        rank,
+                        lanes_params,
+                        Body,
+                        static_dims=_static_dims[type_of(shape).Ts](),
+                    ](body, shape_dc),
+                    grid_dim=ceildiv(num_rows, rows_per_block),
+                    block_dim=_LANE_GROUP_BLOCK_SIZE,
+                    attributes=pdl_launch_attributes(pdl_level),
+                )
+
+            # A static row length has one lane count, so only its kernel is
+            # compiled.
+            comptime AxisDim = type_of(shape).Ts[axis]
+            comptime if AxisDim.is_static_value:
+                comptime static_lanes = AxisDim.static_value // effective_simd
+                comptime if static_lanes > 0 and static_lanes < warp_size:
+                    dispatch_lanes[static_lanes]()
+                    return
+            else:
+                comptime for i in range(log2_floor(warp_size)):
+                    comptime cand = 1 << i
+                    if lanes == cand:
+                        dispatch_lanes[cand]()
+                        return
 
         comptime for i in range(log2_floor(effective_simd) + 1):
             comptime cand = 1 << i
@@ -1652,19 +2052,33 @@ def launch[
     # tier is correct, just single-block on an under-saturated shape.
     # TODO(KERN-3391): re-enable when backend supports coherent(device)
     # buffer plus atomic_thread_fence with thread_scope_device
+    comptime wide_splitk = effective_simd > _SPLITK_MAX_SIMD
+    # A wide body splits with the tuned stripes: scalar stripes leave a
+    # bandwidth-bound body slower than the block tier.
+    comptime tuned_splitk = _SPLITK_ROW_TIER_TUNED or wide_splitk
     comptime if (
         supports_splitk
-        and effective_simd <= _SPLITK_MAX_SIMD
+        and (not wide_splitk or heavy_reduce)
         and not ctx.target.is_apple_gpu()
     ):
-        if num_rows < sm_count and row_size >= _SPLITK_MIN_ROW:
+        if (
+            num_rows < sm_count
+            and row_size >= _SPLITK_MIN_ROW
+            and (
+                not wide_splitk
+                or (
+                    num_rows <= _SPLITK_WIDE_MAX_ROWS
+                    and row_size >= _SPLITK_WIDE_MIN_ROW
+                )
+            )
+        ):
             # Cap `blocks_per_row` at `_SPLITK_ROW_BLOCK_SIZE`: the
             # last-arriving block folds one partial per thread, so past
             # `BLOCK_SIZE` the reduce silently drops partials. Below the cap,
             # keep splitting while the rows alone cannot fill the device — a
             # single huge row needs every block it can get.
             var blocks_per_row: Int
-            comptime if _SPLITK_ROW_TIER_TUNED:
+            comptime if tuned_splitk:
                 blocks_per_row = min(
                     _SPLITK_ROW_BLOCK_SIZE,
                     max(
@@ -1711,8 +2125,10 @@ def launch[
                     tier=ReduceTier.Splitk,
                     simd_width=sw,
                     target="gpu",
+                    name=name,
+                    pdl_level=pdl_level,
                 )
-                ctx.enqueue_function(
+                ctx.enqueue_closure(
                     _SplitkKernel[rank, splitk_params, Body](
                         body,
                         shape_dc,
@@ -1722,7 +2138,7 @@ def launch[
                     ),
                     grid_dim=total_blocks,
                     block_dim=_SPLITK_ROW_BLOCK_SIZE,
-                    attributes=pdl_launch_attributes(_PDL_LEVEL),
+                    attributes=pdl_launch_attributes(pdl_level),
                 )
 
             # Same two conditions as the block tier's `use_simd_full`: the width
@@ -1737,7 +2153,7 @@ def launch[
             # `unswitch` instantiates both arms, so gate it comptime rather than
             # folding the tier flag into the predicate: off the tuned path the
             # wide-stripe kernel could never launch but would still be compiled.
-            comptime if _SPLITK_ROW_TIER_TUNED:
+            comptime if tuned_splitk:
                 unswitch(use_simd_full, dispatch_splitk)
             else:
                 dispatch_splitk[False]()
@@ -1781,12 +2197,14 @@ def launch[
                 BLOCK_SIZE=BS,
                 simd_width=sw,
                 target="gpu",
+                name=name,
+                pdl_level=pdl_level,
             )
-            ctx.enqueue_function(
+            ctx.enqueue_closure(
                 _BlockKernel[rank, block_params, Body](body, shape_dc),
                 grid_dim=num_blocks,
                 block_dim=BS,
-                attributes=pdl_launch_attributes(_PDL_LEVEL),
+                attributes=pdl_launch_attributes(pdl_level),
             )
 
         var use_simd_full = (
@@ -1813,23 +2231,40 @@ def launch[
             )
         )
 
-        def dispatch[use_simd: Bool]() raises {imm}:
-            comptime sw = effective_simd if use_simd else 1
+        def dispatch_width[sw: Int]() raises {imm}:
             comptime block_params = ContextParams(
                 axis=axis,
                 emit_tile_width=1,
                 BLOCK_SIZE=BLOCK_SIZE,
                 simd_width=sw,
                 target="gpu",
+                name=name,
+                pdl_level=pdl_level,
             )
-            ctx.enqueue_function(
+            ctx.enqueue_closure(
                 _BlockKernel[rank, block_params, Body](body, shape_dc),
                 grid_dim=num_blocks,
                 block_dim=BLOCK_SIZE,
-                attributes=pdl_launch_attributes(_PDL_LEVEL),
+                attributes=pdl_launch_attributes(pdl_level),
             )
 
-        unswitch(use_simd_full, dispatch)
+        # A heavy reduce-shaped body too short for one full-width pass halves
+        # the width instead of dropping to scalar, as the warp tier does.
+        comptime half_simd = effective_simd // 2
+        comptime if heavy_reduce and half_simd > 1:
+            if use_simd_full:
+                dispatch_width[effective_simd]()
+            elif row_size % half_simd == 0 and (
+                row_size >= BLOCK_SIZE * half_simd
+            ):
+                dispatch_width[half_simd]()
+            else:
+                dispatch_width[1]()
+        else:
+            if use_simd_full:
+                dispatch_width[effective_simd]()
+            else:
+                dispatch_width[1]()
 
     def dispatch_bs_large[
         BS: Int
@@ -1849,12 +2284,14 @@ def launch[
                 BLOCK_SIZE=BS,
                 simd_width=sw,
                 target="gpu",
+                name=name,
+                pdl_level=pdl_level,
             )
-            ctx.enqueue_function(
+            ctx.enqueue_closure(
                 _BlockKernel[rank, block_params, Body](body, shape_dc),
                 grid_dim=num_blocks,
                 block_dim=BS,
-                attributes=pdl_launch_attributes(_PDL_LEVEL),
+                attributes=pdl_launch_attributes(pdl_level),
             )
 
         # SIMD width only on SIMD-divisible rows so a body's `ws > 1`

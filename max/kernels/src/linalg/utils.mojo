@@ -16,14 +16,14 @@
 from std.collections import Optional
 from std.math import align_down, align_up, ceildiv, iota
 from std.sys._build import is_debug_build
-from std.sys.info import CompilationTarget, simd_width_of, size_of
-from std.sys.intrinsics import masked_load, masked_store
-from std.utils.index import Index, IndexList
+from std.sys.info import CompilationTarget, align_of, simd_width_of, size_of
+from std.sys.intrinsics import masked_store
 from std.algorithm import vectorize
-from layout.layout import *
 from layout import TileTensor, Coord, TensorLayout
-from layout.tile_layout import Layout as _NewLayout
+from layout.layout import Layout as _NewLayout, row_major
+from std.builtin._enum import EnumLike
 from std.builtin.device_passable import DevicePassable, DeviceTypeEncoder
+from std.memory import MutOpaquePointer
 from std.reflection import reflect
 
 
@@ -31,7 +31,7 @@ from std.reflection import reflect
 def partial_simd_load[
     dtype: DType, //, width: Int
 ](
-    storage: UnsafePointer[mut=False, Scalar[dtype], ...],
+    storage: ImmPointer[Scalar[dtype], ...],
     lbound: Int,
     rbound: Int,
     pad_value: Scalar[dtype],
@@ -59,20 +59,20 @@ def partial_simd_load[
     Returns:
         The SIMD vector loaded and zero-filled.
     """
-    # Create a mask based on input bounds.
-    var effective_lbound = SIMD[.int32, width](max(lbound, 0))
-    var effective_rbound = SIMD[.int32, width](min(width, rbound))
-    var incr = iota[.int32, width]()
-    var mask = incr.ge(effective_lbound) & incr.lt(effective_rbound)
-
-    return masked_load[width](storage, mask, pad_value)
+    # Fill lane by lane: the masked-load intrinsic rejects the alignment
+    # this call site needs once the enclosing kernel is compiled for an
+    # accelerator target, and the bounds only ever clip one partial vector.
+    var result = SIMD[dtype, width](pad_value)
+    for i in range(max(lbound, 0), min(width, rbound)):
+        result[i] = storage[i]
+    return result
 
 
 @inline(.always)
 def partial_simd_store[
     dtype: DType, //, width: SIMDLength
 ](
-    storage: UnsafePointer[mut=True, Scalar[dtype], ...],
+    storage: MutPointer[Scalar[dtype], ...],
     lbound: Int,
     rbound: Int,
     data: SIMD[dtype, width],
@@ -107,27 +107,6 @@ def partial_simd_store[
     return masked_store(data, storage, mask)
 
 
-comptime elementwise_epilogue_type = def[
-    dtype: DType, width: SIMDLength, *, alignment: Int = 1
-](Coord, SIMD[dtype, width]) capturing -> None
-"""Fused elementwise epilogue lambda: `(coord, value) -> None`.
-
-The coordinate is always rank 2 (row, column) in the output's own space.
-`Coord` cannot express that constraint in the type -- it is variadic over
-`CoordLike`, and `Coord[_, _]` is rejected as unbound variadic syntax -- so
-every implementation asserts `coord.rank == 2` instead. Kernels whose epilogue
-is genuinely rank-N (concat, conv, allreduce, the reduction generators) use
-their own aliases and do not share this one.
-"""
-
-comptime elementwise_compute_lambda_type = def[
-    dtype: DType, width: SIMDLength, *, alignment: Int = 1
-](Coord, SIMD[dtype, width]) capturing -> SIMD[dtype, width]
-"""Fused elementwise compute lambda: `(coord, value) -> value`.
-
-Same rank-2 coordinate contract as `elementwise_epilogue_type`; see there.
-"""
-
 comptime _elementwise_compute_fn_signature = def[
     dtype: DType, width: SIMDLength, *, alignment: Int
 ](Coord, SIMD[dtype, width]) -> SIMD[dtype, width]
@@ -135,12 +114,12 @@ comptime _elementwise_compute_fn_signature = def[
 comptime ElementwiseComputeFn = (
     ImplicitlyCopyable & RegisterPassable & _elementwise_compute_fn_signature
 )
-"""Value-taking counterpart of `elementwise_compute_lambda_type`.
+"""Fused elementwise compute closure: `(coord, value) -> value`.
 
-A unified closure passed as a runtime value carries the origins of its
+The coordinate has the same rank-2 contract as `ElementwiseEpilogueFn`; see
+there. A unified closure passed as a runtime value carries the origins of its
 captures, so the buffers it reads stay alive until the kernel that calls it
-has launched. `alignment` has no default; pass `alignment=1` where the
-legacy type relied on its default.
+has launched.
 """
 
 comptime _elementwise_output_compute_fn_signature = def[
@@ -168,12 +147,17 @@ comptime _elementwise_epilogue_fn_signature = def[
 comptime ElementwiseEpilogueFn = (
     ImplicitlyCopyable & RegisterPassable & _elementwise_epilogue_fn_signature
 )
-"""Value-taking counterpart of `elementwise_epilogue_type`.
+"""Fused elementwise epilogue closure: `(coord, value) -> None`.
+
+The coordinate is always rank 2 (row, column) in the output's own space.
+`Coord` cannot express that constraint in the type -- it is variadic over
+`CoordLike`, and `Coord[_, _]` is rejected as unbound variadic syntax -- so
+every implementation asserts `coord.rank == 2` instead. Kernels whose epilogue
+is genuinely rank-N (concat, conv, allreduce, the reduction generators) use
+their own aliases and do not share this one.
 
 The closure stores the output itself, so a kernel that receives one writes
-nothing to its output argument. Pass it to a named kernel with `host_arg=`.
-`alignment` has no default; pass `alignment=1` where the legacy type relied
-on its default.
+nothing to its output argument. Pass it to a named kernel with `host_args=`.
 """
 
 
@@ -191,7 +175,7 @@ def _as_epilogue_fn[
     """Binds a parametric function to its `ElementwiseEpilogueFn` closure type.
 
     A bare parametric function only converts where a function-type bound gives
-    it context, so neither `type_of` nor a `host_arg` slot accepts it directly.
+    it context, so neither `type_of` nor a `host_args` slot accepts it directly.
 
     Parameters:
         EpilogueFnType: Type of the epilogue function (inferred).
@@ -208,41 +192,6 @@ def _as_epilogue_fn[
 comptime no_epilogue_fn = _as_epilogue_fn(_no_epilogue_body)
 """Stands in for an `ElementwiseEpilogueFn` argument on code paths that store
 the output directly."""
-
-
-@inline(.always)
-def apply_elementwise_epilogue[
-    EpilogueFnType: ElementwiseEpilogueFn,
-    dtype: DType,
-    width: SIMDLength,
-    //,
-    elementwise_lambda_fn: Optional[elementwise_epilogue_type],
-    *,
-    alignment: Int = 1,
-](epilogue_fn: EpilogueFnType, idx: Coord, val: SIMD[dtype, width],):
-    """Applies the legacy epilogue lambda if set, otherwise `epilogue_fn`.
-
-    Kernels that accept both epilogue forms call this under
-    `comptime if elementwise_lambda_fn or has_epilogue_fn`.
-
-    Parameters:
-        EpilogueFnType: Type of `epilogue_fn` (inferred).
-        dtype: Element dtype of `val` (inferred).
-        width: SIMD width of `val` (inferred).
-        elementwise_lambda_fn: Legacy epilogue lambda; takes precedence
-            when set.
-        alignment: Alignment of `val` in elements.
-
-    Args:
-        epilogue_fn: Value epilogue, used when `elementwise_lambda_fn` is
-            unset.
-        idx: Output coordinates.
-        val: Output value.
-    """
-    comptime if case .Some(elementwise_lambda) = elementwise_lambda_fn:
-        elementwise_lambda[dtype, width, alignment=alignment](idx, val)
-    else:
-        epilogue_fn[dtype, width, alignment=alignment](idx, val)
 
 
 @inline(.always)
@@ -296,17 +245,13 @@ trait TileConsumer(DevicePassable, TrivialRegisterPassable):
 
     # Default `DevicePassable` boilerplate so conformers need not restate it:
     # the device type is the consumer itself, encoding recurses into the
-    # fields, and the name comes from reflection.
+    # fields, and the name is the `DevicePassable` default.
     comptime device_type: AnyType = Self
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return String(reflect[Self].name())
 
     def __call__[
         dtype: DType,
@@ -351,17 +296,13 @@ trait TileOperation(DevicePassable, TrivialRegisterPassable):
 
     # Default `DevicePassable` boilerplate so conformers need not restate it:
     # the device type is the op itself, encoding recurses into the fields, and
-    # the name comes from reflection.
+    # the name is the `DevicePassable` default.
     comptime device_type: AnyType = Self
 
     def _to_device_type(
         self, mut encoder: Some[DeviceTypeEncoder], target: MutOpaquePointer[_]
     ):
         encoder.encode_fields[Self](self, target)
-
-    @staticmethod
-    def get_type_name() -> String:
-        return String(reflect[Self].name())
 
     def __call__[
         dtype: DType,
@@ -388,7 +329,7 @@ trait TileOperation(DevicePassable, TrivialRegisterPassable):
         Args:
             tile_coord: Absolute element coord of this sub-tile's top-left in
                 the global output tensor — consistent with `TileConsumer.__call__`
-                and the legacy `elementwise_compute_lambda_type`.
+                and `ElementwiseComputeFn`.
             thread_layout: Logical layout of the threads collaborating on this
                 call. Passed as a value (its static dims are comptime-readable
                 via `type_of(thread_layout)`), so the kernel states "this call
@@ -408,7 +349,7 @@ struct NullTileConsumer(TileConsumer):
     None.
     """
 
-    comptime src_address_space = AddressSpace.LOCAL
+    comptime src_address_space = AddressSpace.local
 
     def __init__(out self):
         comptime assert (
@@ -435,7 +376,7 @@ struct NullTileOperation(TileOperation):
     op compile without callers having to spell out a placeholder.
     """
 
-    comptime src_address_space = AddressSpace.LOCAL
+    comptime src_address_space = AddressSpace.local
 
     def __init__(out self):
         comptime assert (
@@ -479,7 +420,7 @@ def is_valid_epilogue[T: AnyType]() -> Bool:
 
 @inline(.always)
 def lora_qkv_plane_row_offset[
-    splits: IndexList[2]
+    splits: Tuple[Int, Int]
 ](out_col: Int, plane_stride: Int) -> Int:
     """Additive row offset into a 3-plane row-stacked activation `[3*M, K]`.
 
@@ -564,7 +505,6 @@ struct GemmShape(TrivialRegisterPassable):
 
         return GemmShape(Int(c.dim[0]()), Int(c.dim[1]()), Int(a.dim[1]()))
 
-    # TODO: re-enable using IndexList.
     @inline(.always)
     def __getitem__(self, idx: Int) -> Int:
         if idx == 0:
@@ -584,32 +524,13 @@ struct GemmShape(TrivialRegisterPassable):
             self.K = value
             return
 
-    def __init__(out self, index: IndexList[3]):
-        """Constructor of a gemm shape record from a index tuple.
-
-        Args:
-            index: The int tuple containing the index(m,n,k).
-        """
-        self.M = index[0]
-        self.N = index[1]
-        self.K = index[2]
-
-    def as_index(self) -> IndexList[3]:
-        """Utility to convert the underlying data to an index tuple. So that the
-        utilities such as elementwise add can be used.
-
-        Returns:
-            The constructed index tuple.
-        """
-        return Index(self.M, self.N, self.K)
-
     def __add__(self, rhs: GemmShape) -> GemmShape:
         """Coordinate-wise addition of two gemm shape records.
 
         Args:
             rhs: Another gemm shape record to add with.
         """
-        return GemmShape(self.as_index() + rhs.as_index())
+        return GemmShape(self.M + rhs.M, self.N + rhs.N, self.K + rhs.K)
 
     def __sub__(self, rhs: GemmShape) -> GemmShape:
         """Coordinate-wise subtraction of two gemm shape records.
@@ -617,7 +538,7 @@ struct GemmShape(TrivialRegisterPassable):
         Args:
             rhs: Another gemm shape record to subtract with.
         """
-        return GemmShape(self.as_index() - rhs.as_index())
+        return GemmShape(self.M - rhs.M, self.N - rhs.N, self.K - rhs.K)
 
 
 # Helper heuristic function to decide on tile size
@@ -628,7 +549,7 @@ def calculate_tile_n_k[
     b_type: DType,
     c_type: DType,
     kernel_cols: Int,
-](n: Int, k: Int) -> IndexList[2]:
+](n: Int, k: Int) -> Tuple[Int, Int]:
     """Helper heuristic function to decide on tile size to partition the matmul
     given the cache size and desired data layout.
 
@@ -671,7 +592,7 @@ def calculate_tile_n_k[
     # Calculate tile_n size.
     var tile_n = tile_n_in_inner_size * kernel_cols
 
-    return Index(tile_n, tile_k)
+    return (tile_n, tile_k)
 
 
 def calculate_tile_n_k[
@@ -679,7 +600,7 @@ def calculate_tile_n_k[
     b_type: DType,
     c_type: DType,
     kernel_cols: Int,
-](global_tile_shape: GemmShape) -> IndexList[2]:
+](global_tile_shape: GemmShape) -> Tuple[Int, Int]:
     return calculate_tile_n_k[a_type, b_type, c_type, kernel_cols](
         global_tile_shape.N, global_tile_shape.K
     )
@@ -692,20 +613,17 @@ def _get_tile_n_k[
     c_type: DType,
     kernel_cols: Int,
     transpose_b: Bool,
-](b: TileTensor[mut=False, ...]) -> IndexList[2]:
+](b: TileTensor[mut=False, ...]) -> Tuple[Int, Int]:
     comptime assert b.rank == 2
-    var tile_n_k: IndexList[2]
 
     comptime if not transpose_b:
-        tile_n_k = calculate_tile_n_k[a_type, b_type, c_type, kernel_cols](
+        return calculate_tile_n_k[a_type, b_type, c_type, kernel_cols](
             Int(b.dim[1]()), Int(b.dim[0]())
         )
     else:
-        tile_n_k = calculate_tile_n_k[a_type, b_type, c_type, kernel_cols](
+        return calculate_tile_n_k[a_type, b_type, c_type, kernel_cols](
             Int(b.dim[0]()), Int(b.dim[1]())
         )
-
-    return tile_n_k
 
 
 # The number of registers used for the inner kernel is:
@@ -874,14 +792,14 @@ struct SubMatmulConfig(ImplicitlyCopyable):
     """Static configuration of sub-matrices in parallel matmul."""
 
     # Starting Indices of sub-matrices.
-    var offset: IndexList[3]
+    var offset: Tuple[Int, Int, Int]
 
     # Dimension of sub-matrices.
-    var shape: IndexList[3]
+    var shape: Tuple[Int, Int, Int]
 
     @inline(.always)
     def is_valid(self) -> Bool:
-        return self.shape > Index(0, 0, 0)
+        return self.shape[0] > 0 and self.shape[1] > 0 and self.shape[2] > 0
 
 
 # The work is first grouped into blocks for alignment and load/store efficiency.
@@ -889,7 +807,7 @@ struct SubMatmulConfig(ImplicitlyCopyable):
 @inline(.always)
 def partition_work(
     task_id: Int, num_tasks: Int, work: Int, work_block_size: Int
-) -> IndexList[2]:
+) -> Tuple[Int, Int]:
     """Partitions `work` into blocks distributed across `num_tasks` tasks.
 
     The work is first grouped into `work_block_size`-sized blocks for alignment
@@ -918,9 +836,9 @@ def partition_work(
     if task_id < blocks_per_task_extra:
         work_per_task = (blocks_per_task + 1) * work_block_size
         work_id = task_id * work_per_task
-        return IndexList[2](work_id, min(work - work_id, work_per_task))
+        return (work_id, min(work - work_id, work_per_task))
 
-    return IndexList[2](work_id, min(work - work_id, work_per_task))
+    return (work_id, min(work - work_id, work_per_task))
 
 
 def get_partitioned_matmul[
@@ -1010,8 +928,8 @@ def get_partitioned_matmul_mojo[
     var row_range = partition_work(row_task_id, num_row_tasks, m, kernel_rows)
     var col_range = partition_work(col_task_id, num_col_tasks, n, kernel_cols)
     return SubMatmulConfig(
-        Index(row_range[0], col_range[0], 0),
-        Index(row_range[1], col_range[1], k),
+        (row_range[0], col_range[0], 0),
+        (row_range[1], col_range[1], k),
     )
 
 
@@ -1020,7 +938,7 @@ def get_partitioned_matmul_mojo_shape[
     kernel_rows: Int,
     kernel_cols: Int,
     use_i8mm: Bool,
-](m: Int, n: Int, k: Int, num_tasks: Int) -> IndexList[2]:
+](m: Int, n: Int, k: Int, num_tasks: Int) -> Tuple[Int, Int]:
     """Returns the row and column task counts that best balance a parallel matmul.
 
     Searches over feasible task grids and selects the one that minimizes the
@@ -1083,7 +1001,7 @@ def get_partitioned_matmul_mojo_shape[
         num_row_tasks = 1
         num_col_tasks = num_tasks
 
-    return Index(num_row_tasks, num_col_tasks)
+    return (num_row_tasks, num_col_tasks)
 
 
 def get_pack_data_size[dtype: DType]() -> Int:
@@ -1270,8 +1188,8 @@ def packA_i8mm[
     t0: Int,
     t1: Int,
     k: Int,
-    a_ptr: UnsafePointer[mut=False, Scalar[a_type], ...],
-    a_packed_ptr: UnsafePointer[mut=True, Scalar[a_type], ...],
+    a: TileTensor[a_type, ...],
+    a_packed_ptr: MutPointer[Scalar[a_type], ...],
 ):
     """Packs a range of rows of matrix A for the i8mm kernel layout.
 
@@ -1282,28 +1200,33 @@ def packA_i8mm[
         t0: The starting row index of the range to pack.
         t1: The ending row index of the range to pack (exclusive).
         k: The K dimension of the matmul.
-        a_ptr: Pointer to the source A matrix in row-major layout.
+        a: The source A matrix in row-major layout.
         a_packed_ptr: Pointer to the destination packed A buffer.
     """
+
+    comptime assert a.flat_rank == 2, "a must be rank 2"
 
     @inline(.always)
     def packA_helper[
         nrow: Int
-    ](offset: Int) {var k, var t0, imm a_ptr, imm a_packed_ptr}:
+    ](offset: Int) {var k, var t0, imm a, imm a_packed_ptr}:
         var kl = align_down(k, 8)
         var kh = align_up(k, 8)
         var j = t0 + offset
+        var a_rows = a.reshape(row_major(Int(a.dim[0]()), k))
         for l in range(0, k, 8):
             comptime for idx in range(nrow):
-                var t0 = a_ptr.load[width=8]((j + idx) * k + l)
-                a_packed_ptr.store(kh * j + 2 * l + 8 * idx, t0)
+                var t0 = a_rows.load[
+                    width=8, alignment=align_of[a_type](), invariant=False
+                ](Coord(j + idx, l))
+                a_packed_ptr.unsafe_store(kh * j + 2 * l + 8 * idx, t0)
 
         comptime for idx in range(nrow):
             var t0 = partial_simd_load[8](
-                a_ptr + ((j + idx) * k + kl), 0, k - kl, 0
+                a.ptr_at_offset(Coord(j + idx, kl)), 0, k - kl, 0
             )
             partial_simd_store(
-                a_packed_ptr + (kh * j + 2 * kl + 8 * idx),
+                a_packed_ptr.unsafe_offset(kh * j + 2 * kl + 8 * idx),
                 0,
                 k - kl,
                 t0,
@@ -1327,15 +1250,15 @@ struct InnerKernelID(EnumLike, TrivialRegisterPassable):
     # cases, so the enum is not exhaustive.
     comptime _enum_is_exhaustive = False
 
-    comptime _enum_case_names = ParameterList.of[
+    comptime _enum_case_names = ParameterList.Of[
         "DEFAULT".value,
         "VNNI".value,
         "NEON".value,
         "I8MM".value,
     ].values
 
-    comptime _enum_case_types = TypeList.splat[
-        ParameterList[Self._enum_case_names].size, NoneType
+    comptime _enum_case_types = TypeList.Splat[
+        ParameterList[Self._enum_case_names].length, Tuple[]
     ].values
 
     @inline(.always)

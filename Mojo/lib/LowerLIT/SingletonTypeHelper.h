@@ -26,10 +26,6 @@
 namespace M::KGEN::LIT {
 
 struct StructDecl {
-  /// Return true if the struct should be flattened when lowered.
-  /// Single-element register-passable structs are flattened to their element
-  /// type, UNLESS @align is specified with a value > 1 - in that case we
-  /// preserve the struct to maintain the alignment metadata.
   /// True when the struct is unconditionally register-passable (isMemoryOnly
   /// is a concrete false).
   bool isRegisterPassable() const {
@@ -38,15 +34,12 @@ struct StructDecl {
     return false;
   }
 
-  bool isSingleElement() const {
-    if (!isRegisterPassable() || fields.size() != 1)
-      return false;
-    if (!minAlignment)
-      return true;
-    if (auto intAttr = dyn_cast<IntegerAttr>(minAlignment))
-      return intAttr.getInt() == 1;
-    return false;
-  }
+  /// True when the struct is a "transparent wrapper". Lowering replaces such a
+  /// struct with its single field.
+  bool isTransparentWrapper = false;
+
+  /// Whether this struct is compiler-generated closure capture storage.
+  bool isClosureStorage = false;
 
   /// The un-parameterized SourceNameAttr for the struct decl.
   DebugInfo::SourceNameAttr sourceName;
@@ -84,6 +77,11 @@ struct StructDecls {
 /// Flatten the given symbol reference, collapsing all nested scopes into one
 /// mangled name.
 FlatSymbolRefAttr flattenSymbolRefAttr(SymbolRefAttr ref);
+
+/// Emits an error for each cycle of structs that hold each other by value,
+/// which have no finite size. `decls` is keyed by flattened symbol name.
+LogicalResult checkNoByValueStructCycles(StructDecls &decls);
+
 /// Helper class for identifying singleton types.
 /// Currently only considers a struct type as singleton if for all possible
 /// parameter bindings, the struct type always yields a singleton type.
@@ -99,6 +97,14 @@ public:
   /// If `type` is a singleton type, this returns the singleton value of that
   /// type. Otherwise, returns a null result.
   mlir::TypedAttr getSingletonValue(mlir::Type type);
+
+  /// Classifies every processed struct decl, so that later lookups of those
+  /// decls only read the caches.
+  void populateAll();
+
+  /// While frozen, the caches are read from several threads and must not
+  /// change, so a lookup that would populate them is a fatal error.
+  void setFrozen(bool value) { frozen = value; }
 
 private:
   using StructCacheTy = llvm::DenseMap<
@@ -140,6 +146,8 @@ private:
   /// again, it is not checked again, but immediately returns as _not_ a
   /// singleton type (since it is actually illegal, and will be caught later).
   llvm::DenseSet<mlir::StringAttr> inProgressStructs;
+
+  bool frozen = false;
 };
 
 } // namespace M::KGEN::LIT

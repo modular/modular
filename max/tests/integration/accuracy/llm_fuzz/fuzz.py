@@ -22,7 +22,6 @@ Usage (with ``LLM_FUZZ="./bazelw run //max/tests/integration/accuracy:llm-fuzz -
     $LLM_FUZZ --url http://localhost:8000 --model my-model --scenarios malformed_payloads,streaming_attacks
     $LLM_FUZZ --url http://localhost:8000 --model my-model --tags crash --verbose
     $LLM_FUZZ --url http://localhost:8000 --model my-model --validation-only
-    $LLM_FUZZ --url http://localhost:8200 --model kimi-k2.5 --model-profile kimi-k2.5
     $LLM_FUZZ --url http://localhost:8000 --model my-model --list
     $LLM_FUZZ --url https://api.openai.com --api-key sk-... --model gpt-4o-mini
 """
@@ -37,6 +36,7 @@ from typing import Any
 
 from _version import __version__
 from client import FuzzClient, RunConfig
+from helpers import normalize_test_id, parse_exclude
 from model_config import MODEL_PROFILES, build_model_config
 from reporting import (
     BOLD,
@@ -89,7 +89,6 @@ Examples:
   %(prog)s --url http://localhost:8000 --model llama3 --scenarios malformed_payloads
   %(prog)s --url http://localhost:8000 --model llama3 --tags crash,streaming
   %(prog)s --url http://localhost:8000 --model llama3 --validation-only
-  %(prog)s --url http://localhost:8200 --model kimi-k2.5 --model-profile kimi-k2.5
   %(prog)s --url https://api.openai.com --api-key $OPENAI_API_KEY --model gpt-4o-mini
   %(prog)s --list
         """,
@@ -226,7 +225,7 @@ Examples:
         "--model-profile",
         choices=list(MODEL_PROFILES.keys()),
         default=None,
-        help="Activate model-specific test scenarios (e.g. kimi-k2.5, glm-5.1, gemma4)",
+        help="Activate model-specific test scenarios (e.g. glm-5.1, gemma4)",
     )
     profile_group.add_argument(
         "--image-stress-nodes",
@@ -235,13 +234,6 @@ Examples:
         metavar="N",
         help="Scale image_stress concurrency for an N-node deployment (default: 1)",
     )
-    profile_group.add_argument(
-        "--k2vv-mode",
-        choices=["quick", "full"],
-        default="quick",
-        help="K2VV benchmark mode: quick=500 samples, full=2000 (default: quick)",
-    )
-
     needle_group = p.add_argument_group(
         "needle prefix cache",
         "Size of the needle_prefix_cache scenario (defaults run in minutes; "
@@ -278,6 +270,17 @@ Examples:
             "Fail when any follow-up turn reuses less than its whole previous "
             "prompt, for a deployment expected to serve every reload (a KV "
             "connector behind a GPU pool sized to evict)"
+        ),
+    )
+    needle_group.add_argument(
+        "--needle-settle-seconds",
+        type=float,
+        default=0.0,
+        metavar="SECONDS",
+        help=(
+            "Wait before each follow-up turn, so a KV tier that saves "
+            "asynchronously has stored the previous turn before it is "
+            "reloaded (default: 0)"
         ),
     )
     needle_group.add_argument(
@@ -367,23 +370,22 @@ def list_scenarios() -> None:
     print(f"  {DIM}Total: {len(scenarios)} scenarios{RESET}")
     if model_scenarios:
         profiles = sorted(
-            {cls.model_filter for _, cls in model_scenarios if cls.model_filter}
+            {
+                profile
+                for _, cls in model_scenarios
+                if cls.model_filter
+                for profile in _profiles(cls.model_filter)
+            }
         )
         print(f"  {DIM}Model profiles: {', '.join(profiles)}{RESET}")
     print()
 
 
-def parse_exclude(spec: str | None) -> tuple[set[str], set[str]]:
-    """Split an --exclude value into whole-scenario names and scenario:test
-    names (the tokens containing a ":")."""
-    exclude_groups: set[str] = set()
-    exclude_tests: set[str] = set()
-    for token in (spec or "").split(","):
-        token = token.strip()
-        if not token:
-            continue
-        (exclude_tests if ":" in token else exclude_groups).add(token)
-    return exclude_groups, exclude_tests
+def _profiles(model_filter: str | tuple[str, ...]) -> tuple[str, ...]:
+    """The profiles a scenario's `model_filter` runs under."""
+    if isinstance(model_filter, str):
+        return (model_filter,)
+    return model_filter
 
 
 def select_scenarios(
@@ -427,7 +429,8 @@ def select_scenarios(
         selected = [
             s
             for s in selected
-            if s.model_filter is None or s.model_filter == model_profile
+            if s.model_filter is None
+            or model_profile in _profiles(s.model_filter)
         ]
     else:
         selected = [s for s in selected if s.model_filter is None]
@@ -449,6 +452,9 @@ async def run(args: argparse.Namespace) -> int:
             return 1
     if args.needle_long_conversations < 0:
         print(f"{RED}--needle-long-conversations must be >= 0{RESET}")
+        return 1
+    if args.needle_settle_seconds < 0:
+        print(f"{RED}--needle-settle-seconds must be >= 0{RESET}")
         return 1
 
     model_config = build_model_config(
@@ -474,12 +480,15 @@ async def run(args: argparse.Namespace) -> int:
         needle_turns=args.needle_turns,
         needle_context_tokens=args.needle_context_tokens,
         needle_strict_cache_hits=args.needle_strict_cache_hits,
+        needle_settle_seconds=args.needle_settle_seconds,
     )
 
     exclude_groups: set[str] = set()
     exclude_tests: set[str] = set()
     if args.exclude:
-        exclude_groups, exclude_tests = parse_exclude(args.exclude)
+        exclude_groups, exclude_tests = parse_exclude(
+            args.exclude, get_all_scenarios()
+        )
 
     scenario_classes = select_scenarios(args, exclude_groups)
 
@@ -516,7 +525,6 @@ async def run(args: argparse.Namespace) -> int:
 
     # Store validator and extra config for scenarios to access
     config.validator = validator
-    config.k2vv_mode = args.k2vv_mode
 
     print_banner()
 
@@ -714,10 +722,14 @@ async def _run_body(
                             )
                         )
                     if exclude_tests:
+                        # Entries may contain whitespace (the loaders strip it):
+                        # compare whitespace-free.
                         scenario_results = [
                             r
                             for r in scenario_results
-                            if f"{r.scenario_name}:{r.test_name}"
+                            if normalize_test_id(
+                                f"{r.scenario_name}:{r.test_name}"
+                            )
                             not in exclude_tests
                         ]
                     all_results.extend(scenario_results)

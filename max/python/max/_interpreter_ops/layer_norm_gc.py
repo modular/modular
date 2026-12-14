@@ -13,13 +13,14 @@
 
 """Graph-compiler layer_norm model cache for the MO interpreter.
 
-Covers ``ReduceLayerNormOp`` only. ``epsilon`` is a runtime host (CPU) tensor
-operand on the MO op (``MO_SingleDeviceWithHostOperands<["epsilon"]>``,
-confirmed in ``MOOps.td``), so it is a graph input rather than a baked
+Covers ``CompositeReduceLayerNormOp`` only. ``epsilon`` is a runtime host
+(CPU) tensor operand on the MO op
+(``MO_SingleDeviceWithHostOperands<["epsilon"]>``, confirmed in
+``MOCompositeOps.td``), so it is a graph input rather than a baked
 constant -- the family key is ``(device, dtype)`` with no epsilon-specific
 variant, mirroring ``conv_gc``.
 
-Built directly against ``mo.ReduceLayerNormOp`` (not the ``ops.layer_norm``
+Built directly against ``mo.CompositeReduceLayerNormOp`` (not the ``ops.layer_norm``
 graph-construction wrapper in ``max/python/max/graph/ops/layer_norm.py``)
 because that wrapper bakes ``epsilon`` in as a Python-float constant at trace
 time; this family instead needs epsilon as a genuine per-call graph input --
@@ -36,7 +37,7 @@ Two compile modes, selected by ``MAX_EAGER_OP_PRECOMPILE`` (see
 """
 
 from max import engine
-from max._core.dialects import kgen, mo
+from max._core.dialects import mo
 from max._interpreter_ops import gc_compile
 from max.driver import Device
 from max.dtype import DType
@@ -66,13 +67,12 @@ def _layer_norm_graph(module: Module, device: Device, dtype: DType) -> None:
     with graph:
         x, gamma, beta, epsilon = (v.tensor for v in graph.inputs)
         result = Graph.current._add_op_generated(
-            mo.ReduceLayerNormOp,
+            mo.CompositeReduceLayerNormOp,
             result=TensorType(dtype=x.dtype, shape=x.shape, device=x.device),
             input=x,
             gamma=gamma,
             beta=beta,
             epsilon=epsilon,
-            output_param_decls=kgen.ParamDeclArrayAttr([]),
         )[0].tensor
         graph.output(result)
 

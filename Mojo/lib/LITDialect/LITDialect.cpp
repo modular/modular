@@ -96,6 +96,7 @@ using WrappedOriginMutCastAttr = WrappedAttrType<OriginMutCastAttr>;
 using WrappedOriginSetAttr = WrappedAttrType<OriginSetAttr>;
 using WrappedOriginSetUnionAttr = WrappedAttrType<OriginSetUnionAttr>;
 using WrappedOriginFieldAttr = WrappedAttrType<OriginFieldAttr>;
+using WrappedOriginElementAttr = WrappedAttrType<OriginElementAttr>;
 using WrappedInteriorOriginAttr = WrappedAttrType<InteriorOriginAttr>;
 using WrappedOriginSubtreeAttr = WrappedAttrType<OriginSubtreeAttr>;
 

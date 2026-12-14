@@ -28,9 +28,9 @@ comptime IN_TILE_DIM = OUT_TILE_DIM + ((STENCIL_WIDTH - 1) // STENCIL_ORDER)
 
 # ========================== KERNEL CODE ==========================
 def stencil_kernel(
-    d_in: UnsafePointer[Float32, ImmutAnyOrigin],
-    d_out: UnsafePointer[Float32, MutAnyOrigin],
-    d_c: UnsafePointer[Float32, ImmutAnyOrigin],  # Stencil coefficients
+    d_in: ImmPointer[Float32, ImmUntrackedOrigin],
+    d_out: MutPointer[Float32, MutUntrackedOrigin],
+    d_c: ImmPointer[Float32, ImmUntrackedOrigin],  # Stencil coefficients
     n_dev: Int32,
 ):
     """3D stencil kernel with shared memory tiling and halo cells.
@@ -47,7 +47,7 @@ def stencil_kernel(
     var in_s = unsafe_stack_allocation[
         IN_TILE_DIM * IN_TILE_DIM * IN_TILE_DIM,
         Float32,
-        address_space=.SHARED,
+        address_space=.shared,
     ]()
 
     # Get thread and block indices
@@ -107,10 +107,10 @@ def stencil_kernel(
 
 # ========================== TEST CODE ==========================
 def cpu_3d_stencil(
-    h_in: UnsafePointer[mut=False, Float32, _],
-    h_out: UnsafePointer[mut=True, Float32, _],
+    h_in: ImmPointer[Float32, _],
+    h_out: MutPointer[Float32, _],
     N: Int,
-    coeffs: UnsafePointer[mut=False, Float32, _],
+    coeffs: ImmPointer[Float32, _],
 ):
     """CPU reference implementation of 3D stencil."""
     for i, j, k in product(range(N), range(N), range(N)):
@@ -143,29 +143,25 @@ def main() raises:
 
     # Define stencil coefficients
     # c[0] = center, c[1] = k-1, c[2] = k+1, c[3] = j-1, c[4] = j+1, c[5] = i-1, c[6] = i+1
-    var h_c = alloc[Float32](7)
-    h_c[0] = 1.0  # center
-    h_c[1] = 1.0  # k-1
-    h_c[2] = 1.0  # k+1
-    h_c[3] = 1.0  # j-1
-    h_c[4] = 1.0  # j+1
-    h_c[5] = 1.0  # i-1
-    h_c[6] = 1.0  # i+1
+    var h_c: List[Float32] = [
+        1.0,  # center
+        1.0,  # k-1
+        1.0,  # k+1
+        1.0,  # j-1
+        1.0,  # j+1
+        1.0,  # i-1
+        1.0,  # i+1
+    ]
 
     # Host memory allocation
-    var h_in = alloc[Float32](total_elements)
-    var h_out = alloc[Float32](total_elements)
-    var h_ref = alloc[Float32](total_elements)
+    var h_in = List(length=total_elements, fill=Float32(0))
+    var h_out = List(length=total_elements, fill=Float32(0))
+    var h_ref = List(length=total_elements, fill=Float32(0))
 
     # Initialize input with random values
     print("Initializing input data...")
     for i in range(total_elements):
         h_in[i] = Float32(random_float64(0, 1.0))
-
-    # Initialize output to zero
-    for i in range(total_elements):
-        h_out[i] = Float32(0.0)
-        h_ref[i] = Float32(0.0)
 
     # Create GPU context
     var ctx = DeviceContext()
@@ -228,7 +224,7 @@ def main() raises:
 
     # Run CPU reference
     print("Running CPU reference...")
-    cpu_3d_stencil(h_in, h_ref, N, h_c)
+    cpu_3d_stencil(h_in.unsafe_ptr(), h_ref.unsafe_ptr(), N, h_c.unsafe_ptr())
     print()
 
     # Verify results
@@ -262,9 +258,3 @@ def main() raises:
         print("✓ SUCCESS: All values match!")
     else:
         print("✗ FAILED: Found", errors, "errors")
-
-    # Cleanup
-    h_in.free()
-    h_out.free()
-    h_ref.free()
-    h_c.free()

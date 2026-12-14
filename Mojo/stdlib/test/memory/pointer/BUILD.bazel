@@ -11,6 +11,12 @@ _EXPECT_CRASH = [
     "test_unsafe_from_address_overflow.mojo",
 ]
 
+# Crash tests that time out in external CI after the crash handler prints its
+# trace. Temporary, until crash-test slowness is fixed.
+_SKIP_EXTERNAL_CI = [
+    "test_unsafe_from_address_null_abort.mojo",
+]
+
 _GPU_CONSTRAINTS = {
     # Metal `SHARED` pointers are as wide as `Int`, so the width guard under
     # test is compiled out and there is no assert left to trip.
@@ -28,6 +34,7 @@ _GPU_CONSTRAINTS = {
             "--debug-level",
             "full",
         ],
+        tags = ["skip-external-ci"] if src in _SKIP_EXTERNAL_CI else [],
         target_compatible_with = select({
             "//:asan": ["@platforms//:incompatible"],
             "//conditions:default": [],

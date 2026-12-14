@@ -26,7 +26,7 @@ __extension List:
         var strategy: StrategyType,
         *,
         min_len: Int = 0,
-        max_len: Int = Int.MAX,
+        max_len: Int = Int.max,
     ) raises -> _ListStrategy[StrategyType]:
         """Returns a strategy for generating lists with random elements.
 
@@ -59,7 +59,7 @@ struct _ListStrategy[T: Strategy](Movable, Strategy):
         var strategy: Self.T,
         *,
         min_len: Int = 0,
-        max_len: Int = Int.MAX,
+        max_len: Int = Int.max,
     ) raises:
         if min_len < 0 or min_len > max_len:
             raise Error("Invalid min/max for list length")

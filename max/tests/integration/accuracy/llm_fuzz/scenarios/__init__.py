@@ -163,7 +163,8 @@ class BaseScenario(abc.ABC):
 
     Optional class attributes:
         requires_validator: bool  - True if scenario needs ValidatorClient (OpenAI SDK)
-        model_filter: str | None  - e.g. "kimi", "glm" — only runs with matching --model-profile
+        model_filter: str | tuple[str, ...] | None  - e.g. "kimi", or several
+                                  profiles; only runs with a matching --model-profile
         scenario_type: str        - "fuzz" or "validation" (for --fuzz-only / --validation-only)
 
     And implement:
@@ -174,7 +175,7 @@ class BaseScenario(abc.ABC):
     description: str = ""
     tags: list[str] = []
     requires_validator: bool = False
-    model_filter: str | None = None
+    model_filter: str | tuple[str, ...] | None = None
     scenario_type: str = "fuzz"
 
     @abc.abstractmethod

@@ -72,7 +72,7 @@ from std.sys import size_of
 
 from max.gpu import thread_idx
 from max.gpu.sync import barrier
-from max.gpu.host import DeviceContext, FuncAttribute
+from max.gpu.host import DeviceContext
 from max.gpu.host.info import _is_sm10x_gpu
 from max.gpu.host.nvidia.tma import TensorMapSwizzle
 from max.gpu.memory import external_memory
@@ -154,6 +154,7 @@ comptime OStoreT[depth: Int] = RaggedTMA3DTile[
 # GPU kernel: inject known O_p into TMEM, run the two-level combine + TMA egress.
 # ---------------------------------------------------------------------------
 @__llvm_arg_metadata(o_store, `nvvm.grid_constant`)
+@__allow_legacy_any_origin_fields
 def combine_kernel[
     depth: Int,
 ](
@@ -184,17 +185,17 @@ def combine_kernel[
     # ---- Dynamic SMEM carve ----
     # [stage0 | stage1 | maxsum0 | maxsum1 | l2_stage | l2_maxsum | pad | o_smem | meta]
     var smem_base = external_memory[
-        UInt8, address_space=.SHARED, alignment=1024
+        UInt8, address_space=.shared, alignment=1024
     ]()
-    var f32_base = smem_base.bitcast[Scalar[ACC_TYPE]]()
+    var f32_base = smem_base.unsafe_bitcast[Scalar[ACC_TYPE]]()
     var stage0 = f32_base
-    var stage1 = stage0 + STAGE
-    var maxsum0 = stage1 + STAGE
-    var maxsum1 = maxsum0 + ML
-    var l2_stage = maxsum1 + ML
-    var l2_maxsum = l2_stage + L2STAGE
-    var o_smem = f32_base + o_smem_offset[depth]()
-    var ptr_tmem_addr = (o_smem + OSMEM).bitcast[UInt32]()
+    var stage1 = stage0.unsafe_offset(STAGE)
+    var maxsum0 = stage1.unsafe_offset(STAGE)
+    var maxsum1 = maxsum0.unsafe_offset(ML)
+    var l2_stage = maxsum1.unsafe_offset(ML)
+    var l2_maxsum = l2_stage.unsafe_offset(L2STAGE)
+    var o_smem = f32_base.unsafe_offset(o_smem_offset[depth]())
+    var ptr_tmem_addr = o_smem.unsafe_offset(OSMEM).unsafe_bitcast[UInt32]()
 
     var tid = thread_idx.x
     var wid = Int(tid >> 5)  # 0..7 : global warp
@@ -216,10 +217,8 @@ def combine_kernel[
 
     # ---- (A) inject known O_p into this WG's C-TMEM band (shared base per WG) ----
     for t in range(num_d_tiles):
-        var o_frag = Array[_, DEPTH_TILE](
-            fill_with=lambda (j: Int) -> Scalar[ACC_TYPE]: O_in[
-                p * ROWS + row, t * DEPTH_TILE + j
-            ]
+        var o_frag = Array[Scalar[ACC_TYPE], DEPTH_TILE](
+            fill_with=lambda j: O_in[p * ROWS + row, t * DEPTH_TILE + j]
         )
         tcgen05_st[datapaths=32, bits=32, repeat=DEPTH_TILE, pack=False](
             c_tmem + UInt32(t) * UInt32(DEPTH_TILE), o_frag
@@ -329,8 +328,8 @@ def test_combine[depth: Int, mode: Int](ctx: DeviceContext) raises:
     var l_host = l_in.host_tensor()
 
     # O ~ N(0,1); l = |N(0,1)| + 1 (strictly positive, it is a sum of exp).
-    randn[ACC_TYPE](O_host.unsafe_ptr(), NUM_PARTITIONS * ROWS * depth)
-    randn[ACC_TYPE](l_host.unsafe_ptr(), NUM_PARTITIONS * ROWS)
+    randn[ACC_TYPE](O_host.as_span())
+    randn[ACC_TYPE](l_host.as_span())
     for p in range(NUM_PARTITIONS):
         for r in range(ROWS):
             l_host[p, r] = abs(l_host[p, r]) + 1.0
@@ -377,7 +376,9 @@ def test_combine[depth: Int, mode: Int](ctx: DeviceContext) raises:
     _ = o_dev.host_tensor().fill(SENTINEL)
     o_dev.to_device()
     var dev_ptr = o_dev.device_tensor().unsafe_ptr()
-    var o_store = OStoreT[depth].create(ctx, dev_ptr + ROWS * depth, rows=ROWS)
+    var o_store = OStoreT[depth].create(
+        ctx, dev_ptr.unsafe_offset(ROWS * depth), rows=ROWS
+    )
 
     O_in.to_device()
     m_in.to_device()
@@ -391,9 +392,6 @@ def test_combine[depth: Int, mode: Int](ctx: DeviceContext) raises:
         grid_dim=(1, 1),
         block_dim=(NUM_THREADS),
         shared_mem_bytes=total_smem,
-        func_attribute=FuncAttribute.MAX_DYNAMIC_SHARED_SIZE_BYTES(
-            UInt32(total_smem)
-        ),
     )
     ctx.synchronize()
 

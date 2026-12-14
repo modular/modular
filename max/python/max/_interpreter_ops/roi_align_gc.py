@@ -18,9 +18,9 @@ Two compile modes, selected by ``MAX_EAGER_OP_PRECOMPILE`` (see
 
 The op carries ``MO_SingleDeviceWithHostOperands``: ``input``/``rois`` and the
 result live on the device inferred from the first device operand, while the
-four numeric scalars stay host-side. The family therefore sweeps every
-discovered device (CPU and accelerators), one graph per
-(device, dtype, aligned, mode).
+four numeric scalars stay host-side. The warm sweeps only CPU variants;
+accelerator variants compile and cache on their first dispatch. ROI Align's
+attribute matrix would otherwise make every accelerator warm expensive.
 
 Unlike every other family in this package, ``aligned`` and ``mode`` are genuine
 MLIR attributes and the GC kernel takes them as comptime parameters
@@ -29,7 +29,7 @@ cache key alongside dtype: one graph per (dtype, aligned, mode). The four
 numeric scalars (``output_height``, ``output_width``, ``spatial_scale``,
 ``sampling_ratio``) stay ordinary runtime operands. The public ``ops.roi_align``
 folds them into graph constants, which would grow the cache key with every
-distinct value, so this module emits ``rmo.MoRoiAlignOp`` directly instead (the
+distinct value, so this module emits ``mo.RoiAlignOp`` directly instead (the
 same reason ``band_part_gc`` bypasses ``ops.band_part``).
 
 The output's ROI and spatial dims depend on two host operands, so the graph
@@ -41,13 +41,15 @@ declares them symbolic and the op's registered shape function
 from dataclasses import dataclass
 
 from max import engine
-from max._core.dialects import kgen, rmo
+from max._core.dialects import kgen, mo
 from max._interpreter_ops import gc_compile
 from max.driver import Device
 from max.dtype import DType
 from max.graph import DeviceRef, Graph, Module, TensorType
 
 _GRAPH_BASE_NAME = "roi_align"
+
+_CPU_DEVICES = [d for d in gc_compile.DISCOVERED_DEVICES if d.label == "cpu"]
 
 
 @dataclass(frozen=True)
@@ -69,8 +71,8 @@ class CompilationTarget:
 
 _COMPILATION_TARGETS = [
     CompilationTarget(device, dtype, aligned, mode)
-    for device in gc_compile.DISCOVERED_DEVICES
-    for dtype in gc_compile.float_dtypes(device)
+    for device in _CPU_DEVICES
+    for dtype in gc_compile.CPU_FLOAT_DTYPES
     for aligned in (False, True)
     for mode in ("AVG", "MAX")
 ]
@@ -101,7 +103,7 @@ def _roi_align_graph(module: Module, target: CompilationTarget) -> None:
         )
         graph.output(
             Graph.current._add_op_generated(
-                rmo.MoRoiAlignOp,
+                mo.RoiAlignOp,
                 out_type,
                 x,
                 rois,
@@ -118,6 +120,9 @@ def _roi_align_graph(module: Module, target: CompilationTarget) -> None:
 
 class _RoiAlignFamily(gc_compile.GCFamilySpec):
     name = "roi_align"
+
+    def sweep_devices(self) -> list[Device]:
+        return list(_CPU_DEVICES)
 
     def build_module(self) -> Module:
         module = Module()
@@ -148,8 +153,8 @@ def roi_align_model(
 ) -> engine.Model:
     """Returns the roi_align :class:`~max.engine.Model` for the given key.
 
-    Lazy by default (compiled and cached on first use); the first miss adopts a
-    whole warm cache. ``MAX_EAGER_OP_PRECOMPILE=1`` makes this a pure lookup.
+    CPU variants adopt the whole warm cache. Accelerator variants compile and
+    cache on first use because they are intentionally excluded from the warm.
 
     Args:
         device: The device the ``input``/``rois``/output live on.
