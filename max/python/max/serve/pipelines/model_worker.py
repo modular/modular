@@ -90,6 +90,7 @@ from max.serve.worker_interface import (
 from max.serve.worker_interface.lora_request_processor import (
     LoRARequestProcessor,
 )
+from max.support.human_readable_formatter import to_human_readable_bytes
 
 # Annotation only: _configure_kernel_capture() imports the module lazily.
 if TYPE_CHECKING:
@@ -708,6 +709,56 @@ def _enable_driver_staging_for_worker(pipeline_config: PipelineConfig) -> None:
         os.environ["HSA_USERPTR_FOR_PAGED_MEM"] = "0"
 
 
+_MEMORY_MANAGER_SIZE_ENV = "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE"
+_MEMORY_MANAGER_PERCENT_ENV = (
+    "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_SIZE_PERCENT"
+)
+_MEMORY_MANAGER_ONLY_ENV = "MODULAR_DEVICE_CONTEXT_MEMORY_MANAGER_ONLY"
+
+
+_set_for_worker: dict[str, str] = {}
+"""What :func:`_cap_unified_memory_manager_for_worker` last set, so a later
+worker recomputes it instead of reading it as the user's setting."""
+
+
+def _cap_unified_memory_manager_for_worker(
+    pipeline_config: PipelineConfig,
+) -> None:
+    """Caps the worker's memory manager at the ledger budget on unified memory.
+
+    By default the manager takes 95% of free memory and falls back to the
+    driver past that, which on unified memory starves the host until the
+    kernel kills the worker. The device context reads its configuration once
+    per process, so this runs before the worker spawns.
+    """
+    if os.environ.get(_MEMORY_MANAGER_SIZE_ENV) == _set_for_worker.get(
+        _MEMORY_MANAGER_SIZE_ENV
+    ):
+        os.environ.pop(_MEMORY_MANAGER_SIZE_ENV, None)
+    if (
+        _MEMORY_MANAGER_SIZE_ENV in os.environ
+        or _MEMORY_MANAGER_PERCENT_ENV in os.environ
+    ):
+        return
+    try:
+        model_config = pipeline_config.model
+    except ValueError:
+        return
+    budget = memory_ledger.unified_manager_budget(
+        load_device(model_config.device_specs[0]),
+        model_config.kv_cache.device_memory_utilization,
+    )
+    if budget is None or budget <= 0:
+        return
+    os.environ[_MEMORY_MANAGER_SIZE_ENV] = str(budget)
+    _set_for_worker[_MEMORY_MANAGER_SIZE_ENV] = str(budget)
+    os.environ.setdefault(_MEMORY_MANAGER_ONLY_ENV, "1")
+    logger.info(
+        "Capping the device memory manager at %s for unified memory",
+        to_human_readable_bytes(budget),
+    )
+
+
 def _served_plan(
     memory_plan: MemoryPlan | None, liveness: Liveness
 ) -> MemoryPlan | None:
@@ -777,6 +828,7 @@ async def start_model_worker(
     # Must happen before the subprocess spawns below: HIP reads the
     # environment once, at its own init, inside the worker.
     _enable_driver_staging_for_worker(pipeline_config)
+    _cap_unified_memory_manager_for_worker(pipeline_config)
 
     mp = multiprocessing.get_context("spawn")
     async with subprocess_manager(MODEL_WORKER_NAME) as proc:
