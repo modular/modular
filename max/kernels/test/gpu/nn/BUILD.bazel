@@ -825,6 +825,12 @@ _EXTRA_CONSTRAINTS = {
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
     }),
+    # Apple GPUs have no deterministic sampler path, and the fused sampler
+    # rejects `emit_dist` on Apple GPUs at compile time.
+    "test_topk_coop_token_identity.mojo": select({
+        "//:apple_gpu": ["@platforms//:incompatible"],
+        "//conditions:default": [],
+    }),
     "test_scatter_set_constant.mojo": select({
         "//:apple_gpu": ["@platforms//:incompatible"],
         "//conditions:default": [],
