@@ -2454,6 +2454,7 @@ def MOGG_TensorCreateReshapeOp : MOGG_Op<"tensor.create.reshape", [
 def MOGG_TensorCreateCollapseOp : MOGG_Op<"tensor.create.collapse", [
   Pure,
   DeclareOpInterfaceMethods<EmitsMojoInterface>,
+  DeclareOpInterfaceMethods<MOGG_LaunchOperandInterface>,
   DeclareOpInterfaceMethods<MOGG_TensorCreateInterface>,
 ]> {
   let summary = "Build a codegen tensor that merges groups of adjacent dims of another.";

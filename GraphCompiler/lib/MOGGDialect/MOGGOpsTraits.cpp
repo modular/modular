@@ -296,6 +296,10 @@ LaunchPlacement TensorCreateBroadcastOp::getLaunchPlacement() {
   return LaunchPlacement::Kernel;
 }
 
+LaunchPlacement TensorCreateCollapseOp::getLaunchPlacement() {
+  return LaunchPlacement::Kernel;
+}
+
 // A run-time permutation is read from `$permutations` on the host.
 LaunchPlacement TensorCreateTransposeOp::getLaunchPlacement() {
   return getPermutations() ? LaunchPlacement::HostOnly

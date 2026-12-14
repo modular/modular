@@ -266,6 +266,41 @@ mo.graph @broadcast(%arg0: !mo.tensor<[1, 2], f32>) -> !mo.tensor<[2, 2], f32> {
   mo.output %0#1 : !mo.tensor<[2, 2], f32>
 }
 
+// A collapse view is rebuilt in the call region from the tensor it views.
+
+// CHECK-LABEL: mo.graph @collapse
+// CHECK:        inputs (%[[A:[^ ,)]+]])
+// CHECK:        mogg.graph_blob.launch context(%{{[^)]+}}) config(%{{[^)]+}}) args {%[[X:[^ ]+]] = %[[A]] : !mogg.pointer,
+// CHECK-NEXT:     mogg.graph_blob.call
+// CHECK:            %[[T:.+]] = mogg.tensor.create(%[[X]],
+// CHECK:            %[[V:.+]] = mogg.tensor.create.collapse(%[[T]])
+// CHECK:            %[[IN:.+]] = mogg.trait.create(%[[V]])
+// CHECK:            mogg.call.execute_device @testing_kernels.testing_kernels.MapLowerDeclarative inputs(%[[IN]] : !mogg.tensor)
+// CHECK:          mogg.graph_blob.barrier
+mo.graph @collapse(%arg0: !mo.tensor<[2, 2], f32>) -> !mo.tensor<[4], f32> {
+  %0:2 = mogg.routine (%arg0 : !mo.tensor<[2, 2], f32>) -> (!mo.tensor<[4], f32>, !mo.tensor<[4], f32>)
+    inputs (%a)
+    outputs (%b, %c)
+    context (%ctx) attributes {device = #M.device_ref<"gpu", 0>} {
+    mogg.graph_blob {
+      %s0 = mogg.shape.create() <shape = #mosh<ape[4]> : !mosh.ape>
+      %s1 = mogg.shape.create() <shape = #mosh<ape[2, 2]> : !mosh.ape>
+      %a0 = mogg.tensor.create(%a, %s1) <device = "gpu", elementType = f32, io = Input, mut = false, shapeAttr = #mosh<ape[2, 2]> : !mosh.ape> : !mogg.tensor
+      %a1 = mogg.tensor.create.collapse(%a0) <elementType = f32, mut = false, outShape = #mosh<ape[4]> : !mosh.ape, groups = [2]> : !mogg.tensor
+      %b0 = mogg.tensor.create(%b, %s0) <device = "gpu", elementType = f32, io = Output, mut = true, shapeAttr = #mosh<ape[4]> : !mosh.ape> : !mogg.tensor
+      %a2 = mogg.trait.create(%a1) contract = <{role = input, fused = false, access = none, capabilities = none}>, device = "gpu" : (!mogg.tensor) -> !mogg.tensor
+      %b1 = mogg.trait.create(%b0) contract = <{role = output, fused = false, access = none, capabilities = none}>, device = "gpu" : (!mogg.tensor) -> !mogg.tensor
+      mogg.call.opaque @testing_kernels.testing_kernels.MapLowerDeclarative inputs(%a2 : !mogg.tensor) outputs(%b1 : !mogg.tensor) context(%ctx : !mogg.context)
+      %b2 = mogg.tensor.create(%b, %s0) <device = "gpu", elementType = f32, io = Input, mut = false, shapeAttr = #mosh<ape[4]> : !mosh.ape> : !mogg.tensor
+      %c0 = mogg.tensor.create(%c, %s0) <device = "gpu", elementType = f32, io = Output, mut = true, shapeAttr = #mosh<ape[4]> : !mosh.ape> : !mogg.tensor
+      %b3 = mogg.trait.create(%b2) contract = <{role = input, fused = false, access = none, capabilities = none}>, device = "gpu" : (!mogg.tensor) -> !mogg.tensor
+      %c1 = mogg.trait.create(%c0) contract = <{role = output, fused = false, access = none, capabilities = none}>, device = "gpu" : (!mogg.tensor) -> !mogg.tensor
+      mogg.call.opaque @testing_kernels.testing_kernels.MapLowerDeclarative inputs(%b3 : !mogg.tensor) outputs(%c1 : !mogg.tensor) context(%ctx : !mogg.context)
+    }
+  }
+  mo.output %0#1 : !mo.tensor<[4], f32>
+}
+
 // A transpose view with a static permutation is rebuilt in the call region from
 // the tensor it views. The permutation tensor lives on the host, and it
 // doesn't cross.
