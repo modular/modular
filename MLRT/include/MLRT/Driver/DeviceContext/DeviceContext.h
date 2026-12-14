@@ -580,7 +580,7 @@ public:
   lookup(const std::vector<DeviceContextRef> &contexts);
 };
 
-class DeviceEvent : public ReferenceCounted<DeviceEvent> {
+class MODULAR_CXX_EXPORT DeviceEvent : public ReferenceCounted<DeviceEvent> {
 public:
   virtual ~DeviceEvent() = default;
   Device &device() const;
@@ -971,7 +971,7 @@ private:
   DeviceContextRef context_;
 };
 
-class DeviceTimer : public ReferenceCounted<DeviceTimer> {
+class MODULAR_CXX_EXPORT DeviceTimer : public ReferenceCounted<DeviceTimer> {
 public:
   virtual ~DeviceTimer() = default;
 
@@ -1553,7 +1553,7 @@ enum class Device::Attribute : int {
 // Internal implementation details follow.
 //
 
-class DeviceFunctionCacheEntry
+class MODULAR_CXX_EXPORT DeviceFunctionCacheEntry
     : public ReferenceCounted<DeviceFunctionCacheEntry> {
 public:
   explicit DeviceFunctionCacheEntry(const std::string name);
