@@ -336,14 +336,7 @@ Create a Python project to install our APIs and CLI tools:
 
 ### Serve your model
 
-First, enable the `v1/responses` endpoint by setting the `MAX_SERVE_API_TYPES`
-[environment variable](/environment-variables):
-
-```bash
-export MAX_SERVE_API_TYPES='["responses"]'
-```
-
-Then, use the [`max serve`](/cli/serve) command to start a local model
+Use the [`max serve`](/cli/serve) command to start a local model
 server with the FLUX.2-klein-4B model:
 
 ```bash
