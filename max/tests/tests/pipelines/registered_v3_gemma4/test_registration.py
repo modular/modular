@@ -67,8 +67,8 @@ from max.pipelines.lib.interfaces.arch_config import ModelOutputConfig
 from max.pipelines.lib.module_registration import (
     ModuleV3DecoderPipelineModel,
     RegisteredDecoderBuilder,
+    VisionGraph,
     _registered_weight_naming,
-    _VisionGraph,
 )
 from max.pipelines.lib.pipeline_variants.spec_decode_pipeline_model import (
     _SpecDecodeModuleV3VisionCachePipelineModel,
@@ -488,7 +488,7 @@ def test_the_vision_graph_records_its_named_trees() -> None:
     vision: Any = object.__new__(Gemma4Vision)
     vision.config = _vision_config(DeviceRef.CPU())
     types = vision.input_types()
-    staged, _ = _VisionGraph(_Echo()).stage(types)
+    staged, _ = VisionGraph(_Echo()).stage(types)
 
     assert treedef_to_json(staged.in_tree) == treedef_to_json(
         tree.flatten(((types,), {}))[1]
@@ -518,7 +518,7 @@ def test_the_vision_graph_keeps_each_devices_embeddings() -> None:
     the output group, rather than nesting the tuple in one entry."""
     vision: Any = object.__new__(Gemma4Vision)
     vision.config = _vision_config(DeviceRef.CPU())
-    staged, _ = _VisionGraph(_EchoPerDevice()).stage(vision.input_types())
+    staged, _ = VisionGraph(_EchoPerDevice()).stage(vision.input_types())
 
     assert treedef_to_json(staged.out_tree) == treedef_to_json(
         tree.flatten(vision_outputs([object(), object()]))[1]

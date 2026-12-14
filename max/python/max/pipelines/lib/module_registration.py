@@ -249,6 +249,7 @@ __all__ = [
     "ModuleV3DecoderPipelineModel",
     "RegisteredDecoderBuilder",
     "VisionBatchProcessor",
+    "VisionGraph",
     "bind_decoder_scratch",
     "bind_state_store",
     "construct_module",
@@ -2317,7 +2318,7 @@ def _vision_enabled(
     return enabled is None or bool(enabled(model_config))
 
 
-class _VisionGraph(
+class VisionGraph(
     Module[
         [Mapping[str, Mapping[str, Tensor]]],
         OrderedDict[str, VisionEmbeddings[Tensor]],
@@ -2370,12 +2371,12 @@ def _vision_spec(
     """Returns a registered ``VISION`` module's graph.
 
     An encoder whose ``input_types()`` is a named tree takes it through a
-    :class:`_VisionGraph`, which names the graph's outputs too.
+    :class:`VisionGraph`, which names the graph's outputs too.
     """
     input_types = vision.input_types()
     graph: Module[..., Any] = vision
     if isinstance(input_types, Mapping):
-        graph = _VisionGraph(vision)
+        graph = VisionGraph(vision)
         input_types = (input_types,)
     return GraphSpec(
         graph,
