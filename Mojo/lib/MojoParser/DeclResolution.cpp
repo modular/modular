@@ -4584,10 +4584,15 @@ checkRegisterPassableFields(StructASTDecl &structDecl,
     // register-only types to support things like this correctly:
     //  struct P[T: mlirtype]:
     //    var storage : T
-    bool conforms =
-        requiresTrivial
-            ? fieldType.isTrivialRegisterType(fieldDecl->getLoc(), shared)
-            : fieldType.isRegisterPassable(fieldDecl->getLoc(), shared);
+    SMLoc loc = fieldDecl->getLoc();
+    bool conforms = fieldType.isRegisterPassable(loc, shared);
+
+    // If we are checking for TrivialRegisterPassable, make sure all the fields
+    // conform or are raw MLIR types.
+    if (requiresTrivial && fieldType.getDecl(shared))
+      conforms &= fieldType.provenConformsToBuiltinTrait(
+          "TrivialRegisterPassable", loc, shared,
+          structDecl.getScopeAssumptions());
     if (!conforms) {
       StringRef requiredTrait =
           requiresTrivial ? "TrivialRegisterPassable" : "RegisterPassable";
