@@ -258,7 +258,7 @@ def test_raised_error_within_context_manager_is_not_discarded() raises:
     with assert_raises(contains="this error should reach the caller"):
         with TemporaryDirectory() as tmp:
             print("in the block:", tmp != "")
-            raise Error("this error should reach the caller:")
+            raise Error("this error should reach the caller")
 
 
 def test_optional_named_temporary_file_uses_niche() raises:
