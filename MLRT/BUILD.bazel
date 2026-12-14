@@ -964,14 +964,19 @@ modular_cc_library(
 
 # The device memory allocator. It includes no driver header, so it compiles the
 # same under --config=hal-device-context. A driver supplies the memory and
-# streams through AllocatorChunks and AllocatorContext.
+# streams through AllocatorChunks and AllocatorContext, and the device and its
+# config through MemoryManagerTarget.
 modular_cc_library(
     name = "Driver/MemoryManager",
-    srcs = ["lib/Driver/MemoryManager/MemoryManager.cpp"],
+    srcs = [
+        "lib/Driver/MemoryManager/MemoryManager.cpp",
+        "lib/Driver/MemoryManager/MemoryManagerFactory.cpp",
+    ],
     hdrs = [
         "lib/Driver/MemoryManager/AllocatorBacking.h",
         "lib/Driver/MemoryManager/AllocatorContext.h",
         "lib/Driver/MemoryManager/MemoryManager.h",
+        "lib/Driver/MemoryManager/MemoryManagerFactory.h",
     ],
     visibility = ["//MLRT:__subpackages__"],
     deps = [
