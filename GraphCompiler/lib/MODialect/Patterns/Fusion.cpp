@@ -389,6 +389,8 @@ struct MatmulConstBPattern
 
     MO::TensorType weightsType = cast<MO::TensorType>(weight.getType());
     MO::LayoutAttr weightsLayout = op.getInputB().getType().getLayoutAttr();
+    if (!weightsLayout)
+      return rewriter.notifyMatchFailure(op, "weights have no layout");
     if (weightsLayout.getFormat() == "KNkni")
       return rewriter.notifyMatchFailure(op, "Matmul is already packed");
 
@@ -477,6 +479,8 @@ struct MatmulTranspBPattern
       return rewriter.notifyMatchFailure(op, "invalid transpose");
 
     MO::LayoutAttr weightLayout = op.getInputB().getType().getLayoutAttr();
+    if (!weightLayout)
+      return rewriter.notifyMatchFailure(op, "weights have no layout");
     if (weightLayout.getFormat() == "NK")
       return rewriter.notifyMatchFailure(op, "Matmul is already transposed");
 
@@ -534,7 +538,8 @@ struct ForceMatmulTransposeBForGPU
 
     DeviceRefAttr defaultDevice = getTargetDevice(matmul, targetDevice);
 
-    if (weights.getType().getLayoutAttr().getFormat() != "KN")
+    MO::LayoutAttr weightsLayout = weights.getType().getLayoutAttr();
+    if (!weightsLayout || weightsLayout.getFormat() != "KN")
       return rewriter.notifyMatchFailure(
           matmul, "Matmul use of weights is not annotated with the "
                   "expected default layout.");
@@ -735,6 +740,8 @@ struct ConvConstFilterPattern
     MO::TensorValue filter = op.getFilter();
     MO::TensorType filterType = filter.getType();
     MO::LayoutAttr filterLayout = filterType.getLayoutAttr();
+    if (!filterLayout)
+      return rewriter.notifyMatchFailure(op, "filter has no layout");
 
     if (llvm::is_contained({"FQRSCf", "FRSCf"}, filterLayout.getFormat()))
       return rewriter.notifyMatchFailure(op, "filter is already packed");
@@ -902,6 +909,8 @@ struct ConvTransposeConstFilterPattern
     MO::TensorValue filter = op.getFilter();
     MO::TensorType filterType = filter.getType();
     MO::LayoutAttr filterLayout = filterType.getLayoutAttr();
+    if (!filterLayout)
+      return rewriter.notifyMatchFailure(op, "filter has no layout");
 
     if (llvm::is_contained({"FQRSCf", "FRSCf"}, filterLayout.getFormat()))
       return rewriter.notifyMatchFailure(op, "filter is already packed");
