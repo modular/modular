@@ -592,7 +592,7 @@ def borrow_noncopyable_field() -> Int:
     return borrow_noncopyable_value(owner.value)
 
 
-struct TrivialValue(TrivialRegisterPassable):
+struct TrivialCopyValue(ImplicitlyCopyable, RegisterPassable):
     var value: Int
 
     @implicit
@@ -600,7 +600,22 @@ struct TrivialValue(TrivialRegisterPassable):
         self.value = value
 
 
-def choose_borrow(value: TrivialValue):
+struct NontrivialCopyValue(ImplicitlyCopyable, RegisterPassable):
+    var value: Int
+
+    @implicit
+    def __init__(out self, value: Int):
+        self.value = value
+
+    def __init__(out self, *, copy: Self):
+        self.value = copy.value + 1
+
+
+def choose_borrow(value: TrivialCopyValue):
+    pass
+
+
+def choose_borrow(value: NontrivialCopyValue):
     pass
 
 
@@ -609,7 +624,7 @@ def choose_borrow(value: NonCopyableValue):
 
 
 # CHECK-LABEL: lit.fn @"rank_register_borrows(
-# CHECK: lit.call {{.*}}@"choose_borrow(ownership_opzns::TrivialValue)"
+# CHECK: lit.call {{.*}}@"choose_borrow(ownership_opzns::TrivialCopyValue)"
 def rank_register_borrows(value: Int):
     choose_borrow(value)
 

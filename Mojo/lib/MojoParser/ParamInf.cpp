@@ -1762,13 +1762,13 @@ LogicalResult CallParamInf::inferOneOperand(ASTExprAnd<AnyValue> operand,
             operandIdx, expectedRVType,
             getSpillConvention(calleeSignature, argIdx)));
 
-  // Keep the ranking preference for trivially copyable register borrows.
-  // Passing a borrow in a register does not make its type trivially copyable.
-  TypeConvention passability = expectedRVType.getRegisterPassability(
-      operand.expr->getLoc(), getShared());
-  if (passability != TypeConvention::MemoryOnly &&
+  // Favor immutable register borrows when an implicit copy is provably
+  // trivial. The calling convention alone does not establish copy cost.
+  SMLoc operandLoc = operand.expr->getLoc();
+  if (expectedRVType.isRegisterPassable(operandLoc, getShared()) &&
       (expectedConvention != ArgConvention::ImmReg ||
-       passability != TypeConvention::RegisterPassableTrivial))
+       !expectedRVType.isProvablyImplicitlyTriviallyCopyable(
+           operandLoc, getShared(), getDeclScope())))
     ++numMismatchedConventions;
 
   // Penalize a copy out of the operand's address space as much as an implicit

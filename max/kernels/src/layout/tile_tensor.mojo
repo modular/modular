@@ -385,11 +385,13 @@ union _IndexOrSlice[
         """
         self = .slice()
 
+    # Omitted bounds arrive as raw None. Match them without a conversion so
+    # the full slice wins over the overload that takes Optional bounds.
     @inline(.nodebug)
     def __init__(
         out self: _IndexOrSlice[kept=True, start_index=0],
-        start: NoneType,
-        end: NoneType,
+        start: NoneType._mlir_type,
+        end: NoneType._mlir_type,
         stride: NoneType,
         __slice_literal__: NoneType = None,
     ):
