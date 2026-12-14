@@ -165,6 +165,7 @@ def test_construct_kv_params_builds_a_tree_the_dkv_connector_serves(
             ),
             model=SimpleNamespace(data_parallel_degree=1),
             speculative=SpeculativeConfig(speculative_method="dflash"),
+            artifact_export=False,
         ),
     )
     kv_cache_config = KVCacheConfig(
@@ -297,6 +298,7 @@ def test_a_drafter_block_past_the_split_decode_route_is_refused(
             speculative=SpeculativeConfig(
                 speculative_method="dflash", num_speculative_tokens=7
             ),
+            artifact_export=False,
         ),
     )
     target_kv = MiMoV2Config.construct_kv_params(

@@ -604,6 +604,7 @@ def _pipeline_config(
         speculative=(
             SimpleNamespace(draft_width=DRAFTS) if speculative else None
         ),
+        artifact_export=False,
     )
 
 

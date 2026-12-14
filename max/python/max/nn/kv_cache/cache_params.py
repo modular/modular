@@ -1788,14 +1788,16 @@ class KVCacheParams(KVCacheParamInterface):
     caching off there."""
 
     replayed_window: bool = False
-    """Whether this window cache is a drafter's, which a prefix hit rebuilds
-    exactly by replaying the target below the hit: the draft's KV at a
-    position is a function of the target's state there. The window never
-    limits a hit. Needs :attr:`window_size` and excludes
+    """Whether this window cache is a drafter's, which the drafter fills from
+    the target's state at each position and reads only from the prompt end
+    on. A prefix hit then needs only the part of the window that ends at the
+    prompt end and lies below the hit, and stops where that part starts when
+    its pages are gone. Needs :attr:`window_size` and excludes
     :attr:`request_private`.
 
-    A pipeline artifact records it for the Mach engine. MAX's own KV manager
-    shares every window's pages."""
+    A pipeline artifact records it for the Mach engine: the speculative
+    decoding pipeline sets it on a block draft's window caches when it
+    exports. MAX's own KV manager shares every window's pages."""
 
     v_head_dim: int | None = None
     """Dimensionality of each value head.

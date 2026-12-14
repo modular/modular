@@ -979,6 +979,27 @@ def _with_num_draft_tokens(
     )
 
 
+def _replayed_windows(
+    params: CacheLeafParamInterface,
+) -> CacheLeafParamInterface:
+    """Marks every window cache of a draft's KV params tree replayed.
+
+    See :attr:`~max.nn.kv_cache.cache_params.KVCacheParams.replayed_window`.
+    """
+    if isinstance(params, KVCacheParams):
+        if params.window_size is None or params.request_private:
+            return params
+        return replace(params, replayed_window=True)
+    if not isinstance(params, MultiKVCacheParams):
+        return params
+    return MultiKVCacheParams.from_params(
+        {
+            name: _replayed_windows(child)
+            for name, child in params.children.items()
+        }
+    )
+
+
 def _kv_tree(
     pipeline_config: PipelineConfig,
     pairing: _Pairing,
@@ -989,7 +1010,10 @@ def _kv_tree(
     The draft's params are its own config's, on the target's devices, page
     size and cache dtype, which the shared pool requires. A draft whose
     config has none reads and writes the target's leaves, so the tree has
-    no draft child.
+    no draft child. A block draft writes its KV at a position from the
+    target's state there and reads its window only from the prompt end on,
+    so an artifact records its window caches replayed; MAX Serve's KV
+    manager shares every window.
     """
     pool = _first_leaf(target_kv)
     draft_kv = _config_cls(pairing.draft).construct_kv_params(
@@ -1015,6 +1039,10 @@ def _kv_tree(
             {TARGET_KV: _with_num_draft_tokens(target_kv, width)}
         )
     width = max(width, _first_leaf(draft_kv).num_draft_tokens)
+    speculative = pipeline_config.speculative
+    assert speculative is not None
+    if pipeline_config.artifact_export and speculative.is_block_draft():
+        draft_kv = _replayed_windows(draft_kv)
     return MultiKVCacheParams.from_params(
         {
             TARGET_KV: _with_num_draft_tokens(target_kv, width),

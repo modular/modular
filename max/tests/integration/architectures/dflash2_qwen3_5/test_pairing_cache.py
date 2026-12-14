@@ -92,6 +92,7 @@ def _draft_tree(target_kv: MHAKVCacheParams) -> MultiKVCacheParams:
                 num_hidden_layers=DRAFT_LAYERS,
             )
         ),
+        artifact_export=False,
     )
     return _kv_tree(
         cast("PipelineConfig", pipeline_config),

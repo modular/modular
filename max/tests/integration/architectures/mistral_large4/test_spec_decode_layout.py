@@ -141,6 +141,7 @@ def _pipeline_config(checkpoint: Path) -> Any:
             speculative=SpeculativeConfig(
                 speculative_method="dspark", num_speculative_tokens=3
             ),
+            artifact_export=False,
             needs_bitmask_constraints=True,
             runtime=SimpleNamespace(
                 # EP8 beside TP8 attention: no data-parallel axis, but every
